@@ -14,6 +14,10 @@ public enum OrchestratorPlacement: Codable, Hashable, Sendable {
 /// interprets a missing record (including a crash between claim and send) as permission to send.
 public struct OrchestratorRemote: Codable, Hashable, Sendable {
     public let dispatchID: UUID
+    public var assignmentAttempt: UUID?
+    public var previousAttempt: UUID?
+    public var previousWasSend: Bool?
+    public var heldUnsent: Bool?
     public let hostID: UUID
     public let name: String
     public let repoKey: String
@@ -69,6 +73,19 @@ extension OrchestratorLead {
         return true
     }
 
+    /// A deliberate placement consumes the old attempt, even when sending to the same Mac.
+    public mutating func replaceHeldAssignment(_ id: Int, remote: OrchestratorRemote, at now: Date) {
+        guard let i = work.firstIndex(where: { $0.id == id }) else { return }
+        updates.removeAll { $0.work == id && $0.kind == .needsYou }
+        work[i].placement = .fleet(remote)
+        work[i].requestedHost = remote.hostID.uuidString
+        if remote.heldUnsent == true {
+            work[i].set(.needsYou, "Not sent. Choose Send it to dispatch.", at: now)
+        } else {
+            work[i].set(.waiting, "Preparing dispatch", at: now)
+        }
+    }
+
     /// State, receipt and lead news commit together. A replay after a save or restart cannot recreate
     /// an update even when the lead already consumed it. Remote branch names are not local Git refs.
     @discardableResult
@@ -80,7 +97,7 @@ extension OrchestratorLead {
             work[i].set(.waiting, "Checking delivery; no receipt, not resending", at: now)
             return true
         }
-        guard record.id == dispatch, record.orchestratorWork == id, record.targetHostID == remote.hostID,
+        guard record.id == dispatch, record.assignmentAttempt == remote.assignmentAttempt, record.orchestratorWork == id, record.targetHostID == remote.hostID,
               record.repoKey == remote.repoKey, record.commitSHA == remote.commit,
               remote.agentID == nil || remote.agentID == record.remoteAgentID,
               (record.workerRevision ?? 0) >= (remote.revision ?? 0) else { return false }
@@ -105,7 +122,8 @@ extension OrchestratorLead {
             tell(id, .failed, reason, at: now)
         case .heldRestart:
             remote.uncertain = true
-            let reason = "Fleet paused this dispatch on restart; verify its status before replacing it."
+            remote.heldUnsent = record.workerUnsent
+            let reason = record.workerUnsent == true ? "Not sent. Choose Send it to dispatch." : "Fleet paused this dispatch on restart; verify its status before replacing it."
             work[i].set(.needsYou, reason, at: now)
             tell(id, .needsYou, reason, at: now)
         default:

@@ -35,9 +35,10 @@ struct MessageSpecTests {
         // A paired device or this Mac's own app may change its host's spaces, a Mac in the fleet may not.
         if case .notFleetPeer = access(.spaceLifecycle) {} else { Issue.record("spaceLifecycle is for a device, never a fleet peer") }
         if case .notFleetPeer = access(.spaceIcon) {} else { Issue.record("spaceIcon is for a device, never a fleet peer") }
+        #expect(access(.assignmentControl) == .notFleetPeer(refusal: "Device control only."))
         // Everything else is served to any authenticated connection.
         let special: Set<RemoteRequest.Kind> = [.fleetIdentify, .fleetPair, .fleetPairDevice, .hello, .fleetPeerAnswer,
-                                                .drain, .terminalFlow, .hostUpdateGate, .focusThread, .projectExecutors, .startThread, .spaceAction, .spaceLifecycle, .spaceIcon, .projectRequest]
+                                                .drain, .terminalFlow, .hostUpdateGate, .focusThread, .projectExecutors, .startThread, .spaceAction, .spaceLifecycle, .spaceIcon, .assignmentControl, .projectRequest]
         for kind in Set(RemoteRequest.Kind.allCases).subtracting(special) { #expect(access(kind) == .authenticated) }
     }
 
@@ -56,6 +57,8 @@ struct MessageSpecTests {
         #expect(requirement(.logicalProjects)?.negotiated == false)
         #expect(requirement(.orchestrators)?.capability.rawValue == "orchestrators.v2")
         #expect(requirement(.orchestrators)?.negotiated == false)
+        #expect(requirement(.assignmentControl)?.capability.rawValue == "orchestrators.assignment.control.v1")
+        #expect(requirement(.assignmentControl)?.negotiated == true)
         #expect(requirement(.spaceLifecycle)?.capability.rawValue == "spaces.lifecycle.v1")
         #expect(requirement(.spaceLifecycle)?.negotiated == false)
         #expect(requirement(.hostSettings)?.capability == .hostSettings)

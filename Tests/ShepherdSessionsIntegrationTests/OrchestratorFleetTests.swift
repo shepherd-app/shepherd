@@ -101,6 +101,124 @@ struct OrchestratorFleetTests {
         await mac.server.queue.run { mac.server.fleet?.dispatch.writeLedger = FleetStore.write }
     }
 
+    @Test func mobileAssignmentControl() async throws {
+        let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model],
+                                             modelsB: [Self.model], orchestrators: true)
+        defer { a.stop(); b.stop() }
+        for mac in [a, b] { try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/web.git"], in: mac.folder) }
+        let (parent, desk) = try await lead(on: a)
+        let owner = parent.agent.id
+        let other = try await a.parent("Other").agent.id
+        try await a.server.setOrchestrator(other, true)
+        let (phone, client) = try await FleetDeviceViewTests.phone(port: a.port, local: a.local)
+        defer { phone.stop() }
+        let device = phone.intro.deviceID
+        let target = try await b.hostID()
+        let pin = try FleetDispatchGit.pin(cwd: a.folder.path).get()
+        let model = Self.model
+        let space = a.space
+        let agent = parent.agent
+        // Crash after persisting a pin but before any create. The old destination is offline.
+        let request = try await a.server.queue.runThrowing {
+            let engine = try #require(a.server.fleet?.dispatch)
+            var lead = OrchestratorLead()
+            let work = try lead.add(.init(title: "Held", brief: "stall", spaceID: space.id), at: Date())
+            let item = try #require(lead[work])
+            let flight = try #require(try engine.planWorker(item, parent: agent, project: space, pin: pin, model: model,
+                                                           thinking: .off, task: "stall", named: target))
+            var record = flight.record
+            let offline = UUID()
+            record.targetHostID = offline
+            record.requestedHost = offline.uuidString
+            var receipt = OrchestratorRemote(dispatchID: record.id, hostID: offline, name: "Offline", repoKey: record.repoKey, commit: pin.sha)
+            receipt.assignmentAttempt = record.assignmentAttempt
+            let claimed = lead.claimRemote(work, remote: receipt, model: model, thinking: .off, at: Date())
+            try #require(claimed)
+            let index = try #require(a.server.store.state.agents.firstIndex { $0.id == owner })
+            try a.server.mutateState { $0.agents[index].orchestrator = lead }
+            engine.orchestratorReservations[record.id] = nil
+            engine.outbound[record.id] = record
+            engine.pins[record.id] = pin
+            try #require(engine.commitLedger())
+            engine.load()
+            engine.evaluate()
+            return AssignmentControl(lead: owner, work: work, attempt: try #require(record.assignmentAttempt),
+                                     dispatch: record.id, action: .retarget(target))
+        }
+        await desk.workerChanged(owner, request.dispatch)
+        #expect(a.sent().first?.state == .heldRestart)
+        #expect(b.taken().isEmpty)
+        func forbidden(_ control: AssignmentControl) async {
+            do { try await client.controlAssignment(control); Issue.record("Accepted without a grant") }
+            catch RemoteHostClientError.rejected(let code, _) { #expect(code == FleetProtocol.Code.forbidden) }
+            catch { Issue.record("Unexpected refusal: \(error)") }
+        }
+        await forbidden(request)
+        try await a.server.setAssignmentControl(device: device, lead: other, allowed: true)
+        await forbidden(request)
+        try await a.server.setAssignmentControl(device: device, lead: owner, allowed: true)
+        let legacy = RemoteHostClient()
+        defer { legacy.disconnect() }
+        _ = try await legacy.connect(host: "127.0.0.1", port: a.port, token: phone.token, clientName: "Old", capabilities: [])
+        #expect(!legacy.capabilities.contains(RemoteProtocol.assignmentControlCapability))
+        await #expect(throws: (any Error).self) { try await legacy.controlAssignment(request) }
+        func denied(_ change: (inout AssignmentControl) -> Void) async {
+            var forged = request
+            change(&forged)
+            do { try await client.controlAssignment(forged); Issue.record("Accepted invalid assignment") }
+            catch RemoteHostClientError.rejected(let code, _) { #expect(code == "assignment_refused") }
+            catch { Issue.record("Unexpected refusal: \(error)") }
+        }
+        await denied { $0.lead = other }
+        await denied { $0.work += 1 }
+        await denied { $0.dispatch = UUID() }
+        await denied { $0.attempt = UUID() }
+        await denied { $0.action = .retarget(UUID()) }
+        a.settings.withValue { $0.apply(.fleetThreadsCanSend(false)) }
+        a.server.fleetHostSettingsChanged(a.settings.current)
+        await denied { _ in }
+        a.settings.withValue { $0.apply(.fleetThreadsCanSend(true)) }
+        a.server.fleetHostSettingsChanged(a.settings.current)
+        await a.server.queue.run { a.server.fleet?.dispatch.outbound[request.dispatch]?.checkingDelivery = true }
+        await denied { _ in }
+        await a.server.queue.run {
+            a.server.fleet?.dispatch.outbound[request.dispatch]?.checkingDelivery = nil
+            a.server.fleet?.dispatch.outbound[request.dispatch]?.workerUnsent = nil
+        }
+        await denied { _ in }
+        await denied { $0.action = .send }
+        await a.server.queue.run { a.server.fleet?.dispatch.outbound[request.dispatch]?.workerUnsent = true }
+        try await client.controlAssignment(request)
+        try await client.controlAssignment(request)
+        await denied { $0.action = .send }
+        var send = request
+        send.attempt = try #require(desk.lead(owner)?[request.work]?.placement?.remote?.assignmentAttempt)
+        send.action = .send
+        #expect(b.taken().isEmpty)
+        try await a.server.setAssignmentControl(device: device, lead: owner, allowed: false)
+        await forbidden(send)
+        try await a.server.setAssignmentControl(device: device, lead: owner, allowed: true)
+        try await client.controlAssignment(send)
+        client.disconnect()
+        let again = RemoteHostClient()
+        defer { again.disconnect() }
+        _ = try await again.connect(host: "127.0.0.1", port: a.port, token: phone.token, clientName: "Reconnected")
+        try await again.controlAssignment(send)
+        try await Fleet.wait("one running worker") { a.sent().first?.state == .running }
+        #expect(b.taken().count == 1 && a.sent().count == 1)
+        var cancel = send
+        cancel.attempt = try #require(a.sent().first?.assignmentAttempt)
+        cancel.action = .retarget(UUID())
+        await #expect(throws: (any Error).self) { try await again.controlAssignment(cancel) }
+        cancel.action = .cancel
+        try await again.controlAssignment(cancel)
+        try await again.controlAssignment(cancel)
+        try await Fleet.wait("confirmed stop") { b.taken().first?.state == .cancelled }
+        _ = try await a.local.fleetAction(.revokeDevice(device))
+        await #expect(throws: (any Error).self) { try await again.controlAssignment(cancel) }
+        await #expect(throws: (any Error).self) { try await a.server.setAssignmentControl(device: device, lead: owner, allowed: true) }
+    }
+
     @Test func workerRejectsGenericControlsAndForgedPushes() async throws {
         let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
         defer { a.stop(); b.stop() }

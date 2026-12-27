@@ -1493,6 +1493,12 @@ public final class RemoteHostClient: @unchecked Sendable {
         }
     }
 
+    public func controlAssignment(_ control: AssignmentControl) async throws {
+        try require(.assignmentControl, "Assignment control unavailable on this host.")
+        let reply = try await request { .assignmentControl(id: $0, request: control) }
+        guard case .ok = reply else { throw Self.unexpected(reply, "Unexpected assignment control reply.") }
+    }
+
     /// Starts, stops or resumes an Orchestrator; a start answers its thread's id.
     @discardableResult
     public func orchestrators(_ request: OrchestratorRequest) async throws -> AgentID? {

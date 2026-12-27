@@ -444,6 +444,7 @@ final class FleetDispatch: @unchecked Sendable {
             let held = switch record.state {
             // Whoever asked for this placement went with the old process.
             case .placing: true
+            case .preparing where record.orchestratorWork != nil && record.workerUnsent == true: !tookOver
             // One an older build saved without saying its checkout can't go by itself with its edits.
             case .waitingRoom, .waitingWake, .heldLimit: !tookOver || (wantsSnapshot(record) && pins[id] == nil)
             default: false
@@ -1129,6 +1130,8 @@ final class FleetDispatch: @unchecked Sendable {
     /// The create itself, with the snapshot's header when there is one. `sending` holds `id`.
     func sendCreate(_ id: UUID, completion: ((Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void)?) {
         guard let record = outbound[id], let target = record.targetHostID else { sending.remove(id); return }
+        // Burn the proof before the first possible network write, including an unanswered create.
+        if record.orchestratorWork != nil { outbound[id]?.workerUnsent = nil }
         if record.orchestratorWork != nil, !acceptsWorker(record) || !commitLedger() {
             sending.remove(id)
             cancel(id, workerOwner: record.parentAgentID)
@@ -1525,7 +1528,8 @@ final class FleetDispatch: @unchecked Sendable {
         if record.orchestratorWork != nil, workerOwner == nil || workerOwner != record.parentAgentID { return }
         if record.kind == .move { return cancelMove(id) }
         // A held one with a target may be running there: the answer to its create can have been lost before the restart.
-        let sent = record.targetHostID != nil && [.preparing, .running, .delivering, .waitingWake, .heldRestart].contains(record.state)
+        let unsent = record.orchestratorWork != nil && record.workerUnsent == true
+        let sent = !unsent && record.targetHostID != nil && [.preparing, .running, .delivering, .waitingWake, .heldRestart].contains(record.state)
         record.checkingDelivery = nil
         record.state = .cancelled
         workerRetries[id] = nil // Stop never waits for a failed status probe.

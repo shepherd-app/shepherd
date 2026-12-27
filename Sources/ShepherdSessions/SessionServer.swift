@@ -1207,6 +1207,7 @@ public final class SessionServer: @unchecked Sendable {
     private var localSocketPath: String?
     /// This host's fleet (`FleetService`), present from `startFleet` on. Server queue.
     var fleet: FleetService?
+    var assignmentGrants: [UUID: Set<AgentID>] = [:]
     /// Told, once the fleet is started and then on each change, whether this host needs its listener for the fleet: a Mac or a
     /// device is paired, or a code window is open (`FleetService.needsListener`). The host opens or closes the listener to match,
     /// keeping it open while Serve this Mac is on. Called on the server queue.
@@ -1559,6 +1560,12 @@ public final class SessionServer: @unchecked Sendable {
     /// What the host offers `client`: `files.v1` only to a client that listed it in `hello`. Server queue.
     private func offeredCapabilities(to client: ExtensionConnection) -> [String] {
         offeredCapabilities.filter { $0 != RemoteProtocol.filesCapability || client.clientCapabilities.contains($0) }
+            .filter { capability in
+                guard capability == RemoteProtocol.assignmentControlCapability else { return true }
+                guard orchestratorsAvailable, client.clientCapabilities.contains(capability),
+                      let device = client.fleetDeviceID else { return false }
+                return fleet?.activeMobile(device) == true
+            }
             .filter { client.fleetDeviceID == nil || FleetAccess.device.isOffered($0) }
             .filter { $0 != RemoteProtocol.pushNotificationsCapability || client.isLocal || client.fleetDeviceID != nil }
             + (client.isLocal ? [RemoteProtocol.localCapability, RemoteProtocol.changesWritesCapability] : [])
@@ -2301,6 +2308,7 @@ public final class SessionServer: @unchecked Sendable {
                 }
                 service.onDeviceRevoked = { [weak self] deviceID in
                     guard let self else { return }
+                    self.assignmentGrants[deviceID] = nil
                     self.pushNotifications.pruneRevokedDevices()
                     for client in Array(self.clients.values) where client.fleetDeviceID == deviceID { self.disconnect(client, reason: "device revoked") }
                     Task { await self.projects.cancelMCP(owner: deviceID) }
@@ -3483,6 +3491,7 @@ public final class SessionServer: @unchecked Sendable {
         }
         // A stopped host holds no links and watches no files: its fleet ends with it.
         fleet?.stop()
+        assignmentGrants.removeAll()
         fleet = nil
         pendingFleetStart = nil
         fleetRepoFinder.value = nil
@@ -5201,6 +5210,17 @@ public final class SessionServer: @unchecked Sendable {
                     self.send(.error(id: id, code: (error as? LogicalProjectsError)?.code ?? "project_failed",
                                      message: String(describing: error)), to: client)
                 }
+            }
+        case .assignmentControl(let id, let request):
+            guard clients[client.fd] === client, let device = client.fleetDeviceID,
+                  fleet?.activeMobile(device) == true, assignmentGrants[device]?.contains(request.lead) == true else {
+                return send(.error(id: id, code: "forbidden", message: "Assignment control not granted."), to: client)
+            }
+            do {
+                try controlAssignment(request)
+                send(.ok(id: id), to: client)
+            } catch {
+                send(.error(id: id, code: "assignment_refused", message: "Refresh the assignment and check placement eligibility."), to: client)
             }
         case .orchestrators(let id, let request):
             // Authorized by `MessageSpec` (offered only while `orchestratorsAvailable`).
@@ -9728,6 +9748,10 @@ public final class SessionServer: @unchecked Sendable {
     /// Server queue, after a successfully persisted commit (including an off-queue staged one).
     func stateDidCommit(before: ShepherdState) {
         let state = store.state
+        if !assignmentGrants.isEmpty {
+            let leads = Set(state.agents.compactMap { $0.orchestrator == nil ? nil : $0.id })
+            for device in assignmentGrants.keys { assignmentGrants[device]?.formIntersection(leads) }
+        }
         if before.spaces != state.spaces {
             _ = setSidebarIcons(Self.icons(sidebarIcons ?? [:], from: before.spaces, stillIn: Self.iconFolders(state.spaces)))
             scanIcons()

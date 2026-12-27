@@ -126,6 +126,8 @@ public struct MessageSpec: Hashable, Sendable {
         .skills: MessageSpec(.authenticated),
         .projects: MessageSpec(.authenticated),
         .logicalProjects: MessageSpec(.authenticated, requires: .offered(.logicalProjects, "Logical projects are unavailable on this host.")),
+        .assignmentControl: MessageSpec(.notFleetPeer(refusal: "Device control only."),
+            requires: .negotiated(.assignmentControl, "Assignment control unavailable.")),
         .orchestrators: MessageSpec(.authenticated, requires: .offered(.orchestrators, "Orchestrators are unavailable on this host.")),
         .hostConfig: MessageSpec(.authenticated),
         .hooks: MessageSpec(.authenticated),

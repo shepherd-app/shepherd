@@ -9,6 +9,29 @@ public enum OrchestratorRequest: Codable, Hashable, Sendable {
     case resume(AgentID)
 }
 
+/// A compare-and-set against the current sender receipt. Never accepts a task, path or caller identity.
+public struct AssignmentControl: Codable, Hashable, Sendable {
+    public enum Action: Codable, Hashable, Sendable {
+        case cancel
+        case retarget(UUID)
+        case send
+    }
+
+    public var lead: AgentID
+    public var work: Int
+    public var attempt: UUID
+    public var dispatch: UUID
+    public var action: Action
+
+    public init(lead: AgentID, work: Int, attempt: UUID, dispatch: UUID, action: Action) {
+        self.lead = lead
+        self.work = work
+        self.attempt = attempt
+        self.dispatch = dispatch
+        self.action = action
+    }
+}
+
 public struct OrchestratorStart: Codable, Hashable, Sendable {
     /// Where its work goes unless it says otherwise.
     public var spaceID: SpaceID

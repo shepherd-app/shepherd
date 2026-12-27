@@ -750,6 +750,9 @@ struct RemoteRequestTests {
                                                                  images: [NativeImage(mimeType: "image/png", data: Data([1, 2, 3]))],
                                                                  model: "sample/vision", thinking: .low, agentID: AgentID(rawValue: "a9")))),
         .orchestrators(id: 84, request: .stop(AgentID(rawValue: "a9"))),
+        .assignmentControl(id: 86, request: .init(lead: AgentID(rawValue: "a9"), work: 1, attempt: S.op, dispatch: S.dispatchID, action: .cancel)),
+        .assignmentControl(id: 86, request: .init(lead: AgentID(rawValue: "a9"), work: 1, attempt: S.op, dispatch: S.dispatchID, action: .send)),
+        .assignmentControl(id: 86, request: .init(lead: AgentID(rawValue: "a9"), work: 1, attempt: S.op, dispatch: S.dispatchID, action: .retarget(S.fleetHost))),
         .orchestrators(id: 85, request: .resume(AgentID(rawValue: "a9"))),
         .nativeThread(id: 80, agentID: S.agent, request: .snapshot(expectedSessionID: "s", beforeEntryID: "m:3", afterRevision: 9)),
         .nativeThread(id: 136, agentID: S.agent, request: .transcriptSnapshot()),
@@ -1769,7 +1772,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.fleetCapability, RemoteProtocol.fleetPressureCapability, RemoteProtocol.fleetCheckCapability, RemoteProtocol.fleetDispatchCapability, RemoteProtocol.fleetDispatchCloseCapability, RemoteProtocol.fleetDispatchRenameCapability,
             RemoteProtocol.fleetSyncCapability, RemoteProtocol.fleetSyncCompactCapability, RemoteProtocol.fleetSnapshotCapability, RemoteProtocol.fleetMoveCapability, RemoteProtocol.fleetMoveHarnessCapability, RemoteProtocol.fleetRendezvousCapability, RemoteProtocol.fleetLinkCapability, RemoteProtocol.fleetPairLinkCapability, RemoteProtocol.fleetUpdateCapability,
             RemoteProtocol.fleetDesignsCapability, RemoteProtocol.fleetDispatchLoopCapability, RemoteProtocol.fleetDispatchOrchestratorCapability,
-            RemoteProtocol.orchestratorsCapability,
+            RemoteProtocol.orchestratorsCapability, RemoteProtocol.assignmentControlCapability,
             // Offered to every client, a device included.
             RemoteProtocol.fleetViewCapability, RemoteProtocol.fleetFollowCapability, RemoteProtocol.fleetMoveViewCapability, RemoteProtocol.fleetUpdateViewCapability,
             // Offered whenever the host runs, and never to a client device (FleetAccess).
