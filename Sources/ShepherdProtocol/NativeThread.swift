@@ -212,6 +212,8 @@ public struct NativeQueuedMessage: Codable, Hashable, Sendable, Identifiable {
     /// Host to client only. Use workReports instead of the raw queue text when nonempty.
     public var workReportBatch: NativeWorkReportBatch?
     public var workReports: [NativeWorkReport] { workReportBatch?.reports(in: text) ?? [] }
+    /// Waiting human input that may move to a subagent (trusted worker reports stay in this thread).
+    public var canRunInSubagent: Bool { state == .queued && workReports.isEmpty }
 
     public init(id: UUID, text: String, images: [NativeQueuedImage] = [], sentAt: Double, state: State = .queued, held: Bool = false,
                 elements: [BrowserElement] = []) {

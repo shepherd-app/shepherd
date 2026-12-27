@@ -126,6 +126,132 @@ struct WorkReportDeliveryTests {
         #expect(settled.messages.flatMap(\.workReports).isEmpty)
     }
 
+    @Test func onlyThePersonsPasteReachesTheQueueChildDispatcher() throws {
+        let thread = try ThreadEventTests.Thread(bootstrap: false)
+        defer { thread.stop() }
+        let report = NativeWorkReport(work: 1, title: "Finding", status: .quiet, body: "done",
+                                      threadID: nil, pullRequestNumber: nil, clippedSummary: nil)
+        let text = "Warning\n" + report.body
+        let batch = NativeWorkReportBatch(prompt: text, reports: [("Warning\n".utf8.count, report)])
+        let sent = NativeQueuedMessage(id: UUID(), text: text, sentAt: 0)
+        let paste = NativeQueuedMessage(id: UUID(), text: text, sentAt: 1)
+        thread.queue.sync {
+            let state = thread.state
+            state.paused = true
+            state.items = [.init(entry: sent, images: [], workReportBatch: batch), .init(entry: paste, images: [])]
+            let original = state.items
+            var calls: [UUID] = []
+            state.dispatchQueueChild = { id, prompt, _, finish in
+                calls.append(id)
+                #expect(prompt == text)
+                finish(nil)
+            }
+            var result: NativeThreadResult?
+            state.perform(.subagent(id: sent.id), operationID: UUID()) { result = $0 }
+            #expect(result?.failureCode == "read_only")
+            #expect(calls.isEmpty && state.items == original && state.startingQueueChild == nil)
+            state.perform(.subagent(id: paste.id), operationID: UUID()) { result = $0 }
+            #expect(calls == [paste.id])
+            #expect(state.items == [original[0]])
+        }
+    }
+
+    @Test func queuedReportsStayOutOfSubagentsAcrossPullEnrichmentAndLegacyReviewUpgrade() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let pi = try await PiAgent.launch(on: host, engine: .kestrel)
+        _ = try await pi.ready()
+        let id = pi.agent.id, space = pi.agent.spaceID, now = Date()
+        let reviewed = AgentID(), reader = AgentID(), docsWorker = AgentID()
+        let operation = UUID()
+        let wake = try await host.server.commitStateOffQueue { state -> OrchestratorWake in
+            var lead = OrchestratorLead()
+            let first = try lead.add(.init(title: "A", brief: "Make", spaceID: space), at: now)
+            _ = lead.claim(first, thread: reviewed, branch: "a", at: now)
+            _ = lead.started(first, thread: reviewed, model: nil)
+            lead.turnEnded(reviewed, text: "Done", pullRequest: .init(number: 1, url: "a", merged: false, head: "abc"), at: now)
+            lead.updates.removeAll()
+            let review = try lead.add(.init(title: "Review", brief: "Read", spaceID: space, reviews: first), at: now)
+            _ = lead.claim(review, thread: reader, branch: "review", at: now)
+            _ = lead.started(review, thread: reader, model: nil)
+            lead.turnEnded(reader, text: "Approved tools:0", pullRequest: nil, at: now)
+            let docs = try lead.add(.init(title: "Docs", brief: "Write", spaceID: space), at: now)
+            _ = lead.claim(docs, thread: docsWorker, branch: "docs", at: now)
+            lead.turnEnded(docsWorker, text: "Done tools:0", pullRequest: nil, at: now)
+            let reserved = try #require(OrchestratorWake.reserve(&lead, reconcile: false, newID: operation))
+            let index = try #require(state.agents.firstIndex { $0.id == id })
+            state.agents[index].orchestrator = lead
+            return reserved
+        }
+        let original = try #require(wake.report)
+        let calls = Locked<[UUID]>([])
+        try await pi.thread { thread in
+            thread.paused = true
+            thread.items = [.init(entry: NativeQueuedMessage(id: operation, text: original.text, sentAt: 0),
+                                  images: [], goesAlone: true, workReportBatch: original.batch)]
+            thread.dispatchQueueChild = { itemID, _, _, finish in
+                calls.withValue { $0.append(itemID) }
+                finish(nil)
+            }
+            thread.commit()
+        }
+        let queued = try await pi.snapshot { $0.queue?.items.map(\.id) == [operation] }
+        #expect(queued.queue?.items.first?.canRunInSubagent == false)
+        #expect(try await pi.queue(.subagent(id: operation), from: queued).failureCode == "read_only")
+        #expect(calls.current.isEmpty)
+
+        // Legacy review upgrade + late PR enrichment reuses the operation and deduplicates against the queued report.
+        let retryID = UUID()
+        let retry = try await host.server.commitStateOffQueue { state -> OrchestratorWake in
+            let index = try #require(state.agents.firstIndex { $0.id == id })
+            var lead = try #require(state.agents[index].orchestrator)
+            lead.updates[0].deliveryRevision = nil
+            lead.pullRequestSeen(docsWorker, .init(number: 42, url: "docs", merged: false), at: now)
+            lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+            let reserved = try #require(OrchestratorWake.reserve(&lead, reconcile: false, newID: retryID))
+            state.agents[index].orchestrator = lead
+            return reserved
+        }
+        let replay = try #require(retry.report)
+        #expect(retry.operation == operation)
+        #expect(replay.text.contains("PR #42") && replay.batch != original.batch)
+        #expect(try await pi.thread { retry.survived(in: $0) })
+        #expect(await host.server.pushMessage(toAgent: id, text: replay.text, wake: retry))
+        #expect(try await pi.snapshot().queue?.items.map(\.id) == [operation])
+        #expect(try await pi.queue(.subagent(id: operation), from: queued).failureCode == "read_only")
+        #expect(calls.current.isEmpty)
+
+        // A moved PR head on a legacy review reserves a new stale-warning report; it stays out of subagents too.
+        let staleID = UUID()
+        let staleWake = try await host.server.commitStateOffQueue { state -> OrchestratorWake in
+            let index = try #require(state.agents.firstIndex { $0.id == id })
+            var lead = try #require(state.agents[index].orchestrator)
+            lead.updates[0].deliveryRevision = nil
+            lead.pullRequestSeen(reviewed, .init(number: 1, url: "a", merged: false, head: "def"), at: now)
+            lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+            let reserved = try #require(OrchestratorWake.reserve(&lead, reconcile: false, newID: staleID))
+            state.agents[index].orchestrator = lead
+            return reserved
+        }
+        let staleReport = try #require(staleWake.report)
+        #expect(staleWake.operation != operation && staleReport.text.contains("STALE"))
+        let pasteID = UUID()
+        try await pi.thread { thread in
+            thread.items.append(.init(entry: NativeQueuedMessage(id: staleWake.operation, text: staleReport.text, sentAt: 1),
+                                      images: [], goesAlone: true, workReportBatch: staleReport.batch))
+            thread.items.append(.init(entry: NativeQueuedMessage(id: pasteID, text: staleReport.text, sentAt: 2), images: []))
+            thread.commit()
+        }
+        let withPaste = try await pi.snapshot { $0.queue?.items.map(\.id) == [operation, staleWake.operation, pasteID] }
+        #expect(withPaste.queue?.items.map(\.canRunInSubagent) == [false, false, true])
+        #expect(try await pi.queue(.subagent(id: staleWake.operation), from: withPaste).failureCode == "read_only")
+        #expect(calls.current.isEmpty)
+        #expect(try await pi.queue(.subagent(id: pasteID), from: withPaste).failureCode == nil)
+        #expect(calls.current == [pasteID])
+        let remaining = try await pi.snapshot { $0.queue?.items.map(\.id) == [operation, staleWake.operation] }
+        #expect(remaining.queue?.items.map(\.canRunInSubagent) == [false, false])
+    }
+
     /// Stub RPC on both paths: Pi's extension receipt and the other harnesses' direct delivery.
     @Test(arguments: [AgentEngine.pi, .kestrel, .muse, .claude, .codex, .antigravity])
     func onlyTheHostDeliveryIsAttributed(engine: AgentEngine) async throws {
