@@ -43,6 +43,57 @@ struct WorkReportDeliveryTests {
         #expect(rows.flatMap(\.workReports) == [report])
     }
 
+    @Test(arguments: [false, true])
+    func interruptedRestoreKeepsHumanImageAfterReportDequeued(cancel: Bool) async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let pi = try await PiAgent.launch(on: host, engine: .kestrel)
+        _ = try await pi.send("tools:1 build", from: try await pi.ready())
+        let running = try await pi.snapshot { $0.running && $0.provisional.contains { $0.toolCallID != nil && $0.status == "running" } }
+        let text = "tools:0 identical", middle = "tools:0 intervening"
+        let report = NativeWorkReport(work: 1, title: "Docs", status: .finished, body: text,
+                                      threadID: nil, pullRequestNumber: nil, clippedSummary: nil)
+        let batch = NativeWorkReportBatch(prompt: text, reports: [(0, report)])
+        #expect(await host.server.pushMessage(toAgent: pi.agent.id, text: text, workReportBatch: batch))
+        let queued = try await pi.snapshot { $0.queue?.items.count == 1 }
+        let worker = try #require(queued.queue?.items.first?.id)
+        let between = UUID(), paste = UUID()
+        let image = NativeImage(mimeType: "image/png", data: Data([1, 2, 3]), name: "human.png")
+        #expect(try await pi.queue(.steer(ids: [worker]), from: running).failureCode == nil)
+        _ = try await pi.waitForStdin("prompt", count: 2)
+        _ = try await pi.send(middle, delivery: .steer, operationID: between, from: running)
+        _ = try await pi.send(text, delivery: .steer, images: [image], operationID: paste, from: running)
+
+        try Data().write(to: host.dir.appendingPathComponent("hold-steer-start"))
+        let release = host.dir.appendingPathComponent("release-steer-start")
+        defer { try? Data().write(to: release) }
+        pi.finishTool(1)
+        try await eventually("only the human suffix remains in pi") {
+            try await pi.thread { $0.piSteering == [middle, text] }
+        }
+        try await pi.thread { thread in
+            thread.onPrepareRecovery = { [weak thread] _, _, _, completion in
+                if cancel { thread?.cancelPreparingPrompts() }
+                completion(cancel) // A late successful save cannot undo cancellation.
+            }
+        }
+        let result = try await pi.queue(.unsteer(id: between), from: running)
+        #expect(result.failureCode == (cancel ? "send_cancelled" : "persist_failed"))
+        try await pi.thread { thread in
+            #expect(thread.items.filter { $0.entry.state == .steering }.map { $0.entry.id } == [worker])
+            #expect(thread.items.filter { $0.entry.state == .queued }.map { $0.entry.id } == [paste, between])
+            #expect(thread.items.first { $0.entry.id == paste }?.images == [image])
+            #expect(thread.items.filter { $0.workReportBatch != nil }.map { $0.entry.id } == [worker])
+        }
+        try Data().write(to: release)
+        let done = try await pi.snapshot { !$0.running && $0.messages.contains { $0.operationID == worker } }
+        #expect(done.messages.flatMap(\.workReports) == [report])
+        #expect(done.queue?.items.map(\.id) == [paste, between])
+        #expect(done.queue?.items.first?.images.first?.name == image.name)
+        #expect(done.queue?.items.allSatisfy { $0.workReportBatch == nil } == true)
+        #expect(pi.stdin("prompt").count == 4)
+    }
+
     @Test func editingAQueuedReturnCannotTransferItsAttribution() async throws {
         let host = try ScratchServer.fresh()
         defer { host.stop() }

@@ -1069,10 +1069,12 @@ extension RPCThreadState {
 
         // clear_queue returns only text. Match from the tail: pi may already have taken
         // a prefix without announcing message_start yet. Boundary sends precede explicit steers.
-        func match(_ steering: [String]) -> [(text: String, owned: UUID?, boundary: Dispatch?)] {
+        typealias Match = (text: String, owned: UUID?, boundary: Dispatch?)
+
+        func match(_ steering: [String]) -> [Match] {
             var remaining = items.filter { $0.entry.state == .steering }
             var boundary = dispatches.filter { $0.delivery == .steer }
-            var matched: [(text: String, owned: UUID?, boundary: Dispatch?)] = []
+            var matched: [Match] = []
             for text in steering.reversed() {
                 if let index = remaining.lastIndex(where: { ($0.piText ?? $0.promptText).utf8.elementsEqual(text.utf8) }) {
                     matched.append((text, remaining.remove(at: index).entry.id, nil))
@@ -1175,7 +1177,7 @@ extension RPCThreadState {
             guard saved else {
                 // clear_queue already took these out of pi. A failed/cancelled checkpoint
                 // must keep their original ownership and images, not silently lose the batch.
-                self.reclaim(steering: steering, followUp: followUp, origin: origin)
+                self.reclaim(matched: restoring, followUp: followUp, origin: origin)
                 self.paused = true
                 self.queueNotice = "The queued messages could not be restored to the agent. Resume the queue to try again."
                 self.commit()
@@ -1230,25 +1232,27 @@ extension RPCThreadState {
     /// Steering items pi still holds go back to the queue's head, in order; anything else pi
     /// had queued joins the queue after them, so nothing is lost. Items pi no longer holds have
     /// landed (or are landing).
-    func reclaim(steering: [String], followUp: [String], origin: QueueRestoration? = nil) {
-        let origin = origin ?? QueueRestoration(self)
+    func reclaim(steering: [String], followUp: [String]) {
+        let origin = QueueRestoration(self)
+        reclaim(matched: origin.match(steering), followUp: followUp, origin: origin)
+    }
+
+    // Reuse the same owners as readmission. A fresh search by text could revive a
+    // consumed prefix instead of returning the identical remaining steer and its images.
+    private func reclaim(matched: [QueueRestoration.Match], followUp: [String], origin: QueueRestoration) {
         let sameGeneration = origin.generation == generation
-        var remaining = steering
+        var remaining: [String] = []
         var back: [QueueItem] = []
-        // A boundary batch already belongs to pi but still has its original host parts and images.
-        // Reclaim those records, not a newly adopted text-only copy.
-        for dispatch in origin.dispatches where dispatch.delivery == .steer {
-            guard let index = remaining.firstIndex(of: dispatch.text) else { continue }
-            remaining.remove(at: index)
-            back.append(contentsOf: dispatch.items)
-            if sameGeneration { dropDispatch(dispatch.id) }
-        }
-        for item in origin.items where item.entry.state == .steering {
-            guard let index = remaining.firstIndex(of: item.piText ?? item.promptText) else { continue }
-            remaining.remove(at: index)
-            var returned = item
-            returned.piText = nil
-            back.append(returned)
+        for entry in matched {
+            if let dispatch = entry.boundary {
+                back.append(contentsOf: dispatch.items)
+                if sameGeneration { dropDispatch(dispatch.id) }
+            } else if let id = entry.owned, var item = origin.items.first(where: { $0.entry.id == id }) {
+                item.piText = nil
+                back.append(item)
+            } else {
+                remaining.append(entry.text)
+            }
         }
         if sameGeneration {
             // Already-queued records may have been edited while clear_queue was pending.
