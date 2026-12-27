@@ -8525,10 +8525,14 @@ public final class SessionServer: @unchecked Sendable {
         pending.dispatched = true
         peerDeliveries[id] = pending
         thread.lastInputFromPerson = false
-        thread.send(id: UUID(), text: pending.text, delivery: .followUp, images: [], alone: true, fleetResultID: pending.fleetResultID,
+        let operation = pending.automationDelivery ?? UUID()
+        thread.send(id: operation, text: pending.text, delivery: .followUp, images: [], alone: true, fleetResultID: pending.fleetResultID,
                     fromPerson: false) { [weak self] result in
             // Refusal stays fenced until exit; successful dispatch or queueing is now tracked.
             if case .accepted = result { self?.peerDeliveries.removeValue(forKey: id) }
+            else if pending.automationDelivery != nil {
+                self?.runLog.delivery(operation, agentID: pending.agentID, status: .refused("The thread did not confirm delivery."))
+            }
         }
     }
 
@@ -8536,6 +8540,11 @@ public final class SessionServer: @unchecked Sendable {
     /// connection, or directly to a live non-Pi RPC thread for `.task` delivery.
     /// Returns false when the agent has no live connection/servable thread, or dispatch fails.
     public func pushMessage(toAgent agentID: AgentID, text: String, delivery: AgentMessageDelivery = .task, fleetResultID: UUID? = nil) async -> Bool {
+        await pushMessage(toAgent: agentID, text: text, delivery: delivery, fleetResultID: fleetResultID, automationDelivery: nil)
+    }
+
+    func pushMessage(toAgent agentID: AgentID, text: String, delivery: AgentMessageDelivery,
+                     fleetResultID: UUID? = nil, automationDelivery: UUID?) async -> Bool {
         await withCheckedContinuation { continuation in
             queue.async { [self] in
                 guard !movingThreads.contains(agentID), peerDeliveries.count < 4096,
@@ -8561,7 +8570,7 @@ public final class SessionServer: @unchecked Sendable {
                     }?.key ?? store.state.agents.first(where: { $0.id == agentID }).flatMap { agent in
                         store.state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: agent.paneID ?? PaneID())?.sessionID
                     }
-                    peerDeliveries[id] = PendingPeerDelivery(agentID: agentID, client: client, sessionID: runtime, text: text, delivery: delivery, fleetResultID: fleetResultID)
+                    peerDeliveries[id] = PendingPeerDelivery(agentID: agentID, client: client, sessionID: runtime, text: text, delivery: delivery, fleetResultID: fleetResultID, automationDelivery: automationDelivery)
                     enqueuePayload(payload, to: client)
                     continuation.resume(returning: clients[client.fd] === client)
                     return
@@ -8576,7 +8585,7 @@ public final class SessionServer: @unchecked Sendable {
                     return
                 }
                 thread.lastInputFromPerson = false
-                thread.send(id: UUID(), text: text, delivery: .followUp, images: [], alone: true,
+                thread.send(id: automationDelivery ?? UUID(), text: text, delivery: .followUp, images: [], alone: true,
                             fleetResultID: fleetResultID, fromPerson: false) { result in
                     if case .accepted = result { continuation.resume(returning: true) }
                     else { continuation.resume(returning: false) }
@@ -9349,7 +9358,11 @@ public final class SessionServer: @unchecked Sendable {
                 // millisecond, or with the clock set back), so it is never mistaken for one already seen.
                 if status == .done, !restoring { $0.agents[index].completedAt = max(now, ($0.agents[index].completedAt ?? 0) + 1) }
             }
-            runLog.record(from: before, to: store.state)
+            // Failure metadata is written later. Settle with the actual turn's
+            // outcome now, not the previous turn's persisted lastFailure.
+            runLog.record(from: before, to: store.state) { agent in
+                agent.id == agentID ? failure.map { $0.message ?? "The turn failed." } : agent.lastFailure
+            }
             observeLoops(from: before, to: store.state)
             updateSleepAssertion()
             // A turn's failure outlives the status (which a relaunch resets): written to state.json.
@@ -9809,7 +9822,11 @@ public final class SessionServer: @unchecked Sendable {
             projects.remember(before)
             projects.remember(state)
         }
-        runLog.record(from: before, to: state)
+        runLog.record(from: before, to: state) { agent in
+            // A watcher may have completed even before its link committed.
+            guard agent.status == .done, let thread = self.rpcThread(forAgent: agent.id) else { return agent.lastFailure }
+            return thread.turnFailure.map { $0.message ?? "The turn failed." }
+        }
         observeLoops(from: before, to: state)
         // A fast watcher may settle before the GUI has linked its agent to the automation.
         for automation in state.automations where automation.deleteAfterRun && automation.projectID == nil {
@@ -12145,6 +12162,7 @@ public final class SessionServer: @unchecked Sendable {
         let text: String
         let delivery: AgentMessageDelivery
         let fleetResultID: UUID?
+        var automationDelivery: UUID?
         var received = false
         var dispatched = false
     }
@@ -12852,6 +12870,9 @@ public final class SessionServer: @unchecked Sendable {
             thread.onUserMessageConsumed = { [weak serverWeak, weak thread] operation, entry in
                 thread?.startup?.consumed(operation)
                 guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid) else { return }
+                if let operation, server.runLog.delivery(operation, agentID: agentID, status: .consumed) {
+                    thread.automationTurnIDs.insert(operation)
+                }
                 server.designMergeMessageConsumed(operation: operation)
                 server.projectChildUserStarted(agentID: agentID, thread: thread, operation: operation)
                 if let operation { server.projectPromptStarted(agentID: agentID, deliveryID: operation) }
@@ -12861,6 +12882,7 @@ public final class SessionServer: @unchecked Sendable {
                 thread?.startup?.retired(deliveryID)
                 guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid),
                       server.rpcThread(forAgent: agentID) === thread else { return }
+                server.runLog.delivery(deliveryID, agentID: agentID, status: .refused("Opening delivery was not confirmed."))
                 server.projectPromptRetired(agentID: agentID, deliveryID: deliveryID, thread: thread)
             }
             thread.onActualTurnSettled = { [weak serverWeak, weak thread] in
@@ -12884,8 +12906,15 @@ public final class SessionServer: @unchecked Sendable {
                 server.rememberHarnessSetting(agentID: agentID, model: model, thinking: thinking)
             }
             thread.onRunState = { [weak serverWeak, weak thread] running in
-                guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid),
-                      server.store.state.agents.first(where: { $0.id == agentID })?.runsOnPi == false else { return }
+                guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid) else { return }
+                if !running, !thread.automationTurnIDs.isEmpty {
+                    for operation in thread.automationTurnIDs {
+                        server.runLog.delivery(operation, agentID: agentID,
+                                               status: .settled(thread.turnFailure, stopped: thread.stopRequested))
+                    }
+                    thread.automationTurnIDs.removeAll()
+                }
+                guard server.store.state.agents.first(where: { $0.id == agentID })?.runsOnPi == false else { return }
                 server.applyHarnessStatus(agentID: agentID, thread: thread, running: running)
             }
             thread.onTurnEvent = { [weak serverWeak] event in
@@ -14636,7 +14665,8 @@ extension SessionServer {
             deliveries: peerDeliveries.map { id, pending in
                 HostHandoff.Delivery(id: id, agentID: pending.agentID, fd: pending.client.flatMap { $0.hostTools == nil ? $0.fd : nil },
                                      sessionID: pending.sessionID, text: pending.text, delivery: pending.delivery,
-                                     fleetResultID: pending.fleetResultID, received: pending.received, dispatched: pending.dispatched)
+                                     fleetResultID: pending.fleetResultID, automationDelivery: pending.automationDelivery,
+                                     received: pending.received, dispatched: pending.dispatched)
             },
             nextDeliveryID: nextPeerDeliveryID,
             kept: keptStarts.map { HostHandoff.Kept(session: $0.key, problem: $0.value.problem, openingPrompts: $0.value.openingPrompts) },
@@ -14650,7 +14680,8 @@ extension SessionServer {
         nextPeerDeliveryID = held.nextDeliveryID
         for saved in held.deliveries {
             var pending = PendingPeerDelivery(agentID: saved.agentID, client: saved.fd.flatMap { clients[$0] }, sessionID: saved.sessionID,
-                                              text: saved.text, delivery: saved.delivery, fleetResultID: saved.fleetResultID)
+                                              text: saved.text, delivery: saved.delivery, fleetResultID: saved.fleetResultID,
+                                              automationDelivery: saved.automationDelivery)
             pending.received = saved.received
             pending.dispatched = saved.dispatched
             peerDeliveries[saved.id] = pending

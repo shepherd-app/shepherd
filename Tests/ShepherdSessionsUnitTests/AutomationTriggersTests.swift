@@ -27,6 +27,7 @@ struct AutomationTriggersTests {
         var liveDelay: TimeInterval = 0
         var thread: AutomationTriggers.ThreadState = .idle
         var refusal: String?
+        var editOnStart = false
         var attempts = 0
         var failStarts = 0
         var failures: [String] = []
@@ -102,6 +103,10 @@ struct AutomationTriggersTests {
                 try world.with { w in
                     if let hold = w.hold { throw AutomationTriggers.SourceError(hold, permanent: false) }
                     w.attempts += 1
+                    if w.editOnStart {
+                        w.automations[0].model = "codex:openai/new"
+                        w.editOnStart = false
+                    }
                     if let refusal = w.refusal { throw AgentStartFailure(message: refusal) }
                     if w.failStarts > 0 {
                         w.failStarts -= 1
@@ -951,6 +956,27 @@ struct AutomationTriggersTests {
         #expect(world.started.count == 1)
     }
 
+    @Test(arguments: [false, true])
+    func editingDuringStartFencesTheRestOfTheBatch(refused: Bool) async {
+        let world = World()
+        world.automations = [Self.loop()]
+        let engine = await Self.engine(world)
+        await engine.tick()
+        world.advance(61)
+        world.items = [1, 2].map { Self.labeled($0, at: world.now.addingTimeInterval(-5)) }
+        world.editOnStart = true
+        if refused { world.refusal = "Old pick no longer available" }
+        await engine.tick()
+        let status = await engine.status(of: world.automations[0])
+        #expect(world.attempts == 1 && status.pending.count == 1)
+        #expect(status.state == .active && status.reason == nil)
+        #expect(world.failures.count == (refused ? 1 : 0))
+        world.refusal = nil
+        world.advance(61)
+        await engine.tick()
+        #expect(world.attempts == 2)
+    }
+
     @Test func admissionRefusalPausesWithoutRetry() async {
         let world = World()
         let automation = Self.loop()
@@ -1051,8 +1077,7 @@ struct AutomationTriggersTests {
         #expect(status.nextRunAt == Self.date("2026-12-08T09:00:00Z").timeIntervalSince1970 && status.runsToday == 1)
     }
 
-    /// Nothing else changes until the next run, so a run whose save failed would start again after a restart.
-    @Test func aScheduledRunWhoseSaveFailedIsSavedOnTheNextTick() async throws {
+    @Test func failedClaimWaitsForDurableStorageBeforeDispatch() async throws {
         let (root, url) = try Self.scratchTriggerFile()
         defer {
             try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
@@ -1069,13 +1094,22 @@ struct AutomationTriggersTests {
         world.advance(60)
         await engine.tick()
         await engine.tick()
-        #expect(world.with { $0.started.count } == 1)
+        #expect(world.with { $0.attempts } == 0)
+        let held = await engine.status(of: automation)
+        #expect(held.state == .paused && held.pending.count == 1 && held.runsToday == 0)
+        let event = try #require(held.pending.first)
+        await #expect(throws: AutomationTriggers.SourceError.self) {
+            try await engine.runPending(automation, eventID: event.id)
+        }
+        #expect(world.attempts == 0)
+        #expect(await engine.status(of: automation).pending == [event])
         let stale = await Self.engine(world, url: url)
         #expect(await stale.status(of: automation).nextRunAt == Self.date("2026-12-07T09:00:00Z").timeIntervalSince1970)
 
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
         world.advance(15)
         await engine.tick()
+        #expect(world.started == [[event]])
         let restarted = await Self.engine(world, url: url)
         await restarted.tick()
         #expect(world.with { $0.started.count } == 1)

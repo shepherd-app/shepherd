@@ -668,8 +668,10 @@ def script_turn(prompt, script):
             emit({"type": "extension_ui_request", "id": "uuid-script", "method": "select", **item["ask"]})
             STATE["messageCount"] = len(MESSAGES)
             return
-        if "text" in item:
-            message = {"role": "assistant", "content": [{"type": "text", "text": item["text"]}], "stopReason": "stop", "timestamp": now_ms()}
+        if "text" in item or "turnError" in item:
+            message = {"role": "assistant", "content": [{"type": "text", "text": item.get("text", "")}], "stopReason": "stop", "timestamp": now_ms()}
+            if "turnError" in item:
+                message.update(stopReason="error", errorMessage=item["turnError"])
             emit({"type": "message_start", "message": dict(message, content=[])})
             message_end(message)
             new.append(message)

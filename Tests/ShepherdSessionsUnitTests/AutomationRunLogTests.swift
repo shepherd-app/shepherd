@@ -52,6 +52,55 @@ final class AutomationRunLogTests {
         #expect(log.runs[automationID]?.last?.endedAt != nil)
     }
 
+    @Test(arguments: [true, false])
+    func settledWatcherFailureSurvivesLateMetadataRestartOrRemoval(restart: Bool) throws {
+        let id = Self.automation.id
+        let working = Self.state(agent: .working)
+        var done = Self.state(agent: .done)
+        log.record(from: Self.state(agent: nil), to: working, now: Self.start)
+        log.record(from: working, to: done, now: Self.start) { _ in "this turn failed" }
+        let first = try #require(log.runs[id]?.last)
+        #expect(first.result == .failed && first.endedAt == nil && first.settledAt != nil)
+        let before = done
+        done.agents[0].lastFailure = "this turn failed"
+        log.record(from: before, to: done, now: Self.start)
+        if restart {
+            log.flush()
+            log.reload()
+            log.closeOpenRuns(now: Self.start)
+        } else {
+            log.record(from: done, to: Self.state(agent: nil), now: Self.start)
+        }
+        let end = try #require(log.runs[id]?.last)
+        #expect(end.result == .failed && end.endedAt != nil && end.failure == "this turn failed")
+    }
+
+    @Test func queuedDeliveriesDoNotShareCompletions() throws {
+        let id = Self.automation.id
+        var working = Self.state(agent: .working)
+        working.automations[0].agentID = nil
+        let agent = working.agents[0].id
+        let first = UUID(), second = UUID()
+        for operation in [first, second] {
+            log.openThreadRun(id, agentID: agent, trigger: nil, triggerURL: nil, now: Self.start, runID: operation)
+        }
+        var done = working
+        done.agents[0].status = .done
+        // A person's earlier turn settles while both deliveries are pending.
+        log.record(from: working, to: done, now: Self.start)
+        #expect(log.runs[id]?.allSatisfy { $0.endedAt == nil } == true)
+        log.delivery(first, agentID: agent, status: .consumed)
+        log.delivery(second, agentID: agent, status: .settled(nil, stopped: false))
+        log.delivery(first, agentID: agent, status: .settled(TurnFailure(message: "failed"), stopped: false), now: Self.start)
+        log.flush()
+        log.reload()
+        #expect(log.runs[id]?.last?.deliveryID == second && log.runs[id]?.last?.endedAt == nil)
+        log.delivery(second, agentID: agent, status: .consumed)
+        log.delivery(second, agentID: agent, status: .settled(nil, stopped: false), now: Self.start)
+        #expect(log.runs[id]?.map(\.result) == [.failed, .finished])
+        #expect(log.runs[id]?.first?.failure == "failed")
+    }
+
     @Test func concurrentReceiptsAreIndependentAndPersisted() throws {
         let id = Self.automation.id
         let first = AgentID(), second = AgentID()

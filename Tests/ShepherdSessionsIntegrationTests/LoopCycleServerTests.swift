@@ -493,6 +493,30 @@ struct LoopCycleServerTests {
         #expect(h.server.state.agents.isEmpty)
     }
 
+    @Test func provisioningThrowAfterCheckoutClosesOneRunAndRollsBack() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let (automation, repo) = try await goalLoop(on: h)
+        let branch = "automation/provisioning"
+        let server = h.server
+        var hosting = try #require(server.automationHosting)
+        hosting.startAgent = { config in
+            try await server.startNewAgentWithReceipt(config, launch: .init(), defaultServiceTier: .standard, prepare: { _ in
+                throw AgentStartFailure(message: "Provisioning failed")
+            })
+        }
+        server.automationHosting = hosting
+        await #expect(throws: RecordedAutomationFailure.self) {
+            try await server.startLoopThread(automation, prompt: "Suggest", name: nil, branch: branch,
+                                             origin: AutomationOrigin(automationID: automation.id))
+        }
+        let runs = await server.automationRuns(automation.id)
+        #expect(runs.count == 1 && runs.first?.result == .failed && runs.first?.failure == "Provisioning failed")
+        #expect(server.state.agents.isEmpty)
+        #expect(try git(["branch", "--list", branch], in: repo).isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: GitWorktree.destination(repo: repo.path, branch: branch)))
+    }
+
     @Test(arguments: ["clean", "dirty", "ignored", "committed", "shared", "locked", "replaced"])
     func lateAdmissionRefusalOnlyRollsBackItsOwnUnusedCheckout(_ use: String) async throws {
         let h = try ScratchServer.fresh()
@@ -596,6 +620,69 @@ struct LoopCycleServerTests {
 
     private func held(by agentID: AgentID, on h: ScratchServer) async -> [UUID] {
         await h.server.enqueueValue { @Sendable in h.server.rpcThread(forAgent: agentID)?.unreadOpeningPrompts.map(\.entry.id) ?? [] }
+    }
+
+    @Test func refusedRecoverySaveWithdrawsOnlyTheStepOpening() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let boot = h.dir.appendingPathComponent("boot"), log = h.dir.appendingPathComponent("inputs.jsonl")
+        let (automation, suggest, note) = try await heldStep(on: h, boot: boot, env: ["STUB_PI_LOG": log.path])
+        let server = h.server
+        try await server.enqueue { @Sendable in
+            let thread = try #require(server.rpcThread(forAgent: suggest.id))
+            thread.onPrepareRecovery = { _, _, _, done in done(false) }
+        }
+        try Data().write(to: boot)
+        try await eventually("bounded save retries to leave the human note paused", timeout: .seconds(20)) { @Sendable in
+            await server.enqueueValue {
+                guard let thread = server.rpcThread(forAgent: suggest.id) else { return false }
+                return thread.paused && thread.items.map(\.entry.id) == [note]
+            }
+        }
+        try await eventually("the step failure to be recorded") { @Sendable in
+            await server.automationRuns(automation.id).last?.startup?.phase == .failed
+        }
+        try await server.enqueue { @Sendable in
+            let thread = try #require(server.rpcThread(forAgent: suggest.id))
+            thread.onPrepareRecovery = nil
+            thread.paused = false
+            thread.drainIfReady()
+        }
+        try await eventually("only the human note to be sent") { @Sendable in prompts(in: log).contains("Check the tax cache too") }
+        #expect(prompts(in: log) == ["Check the tax cache too"])
+    }
+
+    @Test func handledCommandAfterWorkingDoesNotStartBuildGrace() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let (automation, repo) = try await goalLoop(on: h)
+        let id = AgentID()
+        let now = Date().timeIntervalSince1970
+        let cycle = LoopCycle(number: 1, startedAt: now, phase: .building,
+                              steps: [LoopStepRecord(step: .build, agentID: id, startedAt: now)])
+        let server = h.server
+        try await server.enqueue { @Sendable in try server.loopStore.saveCycle(automation.id, cycle) }
+        let space = try #require(server.state.spaces.first { $0.path == repo.path })
+        var config = automation.launchConfig(spaceID: space.id, cwd: repo.path, prompt: "/session-name info build", defaults: .stub)
+        config.reservedAgentID = id
+        config.automationOrigin = AutomationOrigin(automationID: automation.id, loopStep: LoopStepRef(cycleID: cycle.id, step: .build))
+        let receipt = try await server.startNewAgentWithReceipt(config, launch: .init(), defaultServiceTier: .standard)
+        let reporter = try ExtensionClient(path: h.socketPath)
+        defer { reporter.closeConnection() }
+        try reporter.send(.setAgentStatus(agentID: id, status: .working))
+        try await eventuallyOnMain("Build working before the command receipt drains") {
+            server.state.agents.first { $0.id == id }?.status == .working
+        }
+        server.followAutomationStartup(receipt, automation: automation)
+        try await eventually("command handled") { @Sendable in
+            await server.automationRuns(automation.id).last?.startup?.phase == .handled
+        }
+        #expect(await server.automationRuns(automation.id).last?.settledAt == nil)
+        #expect(await server.enqueueValue { @Sendable in server.loopRuntime.buildSettled[id] == nil })
+        try reporter.send(.setAgentStatus(agentID: id, status: .done))
+        try await eventually("only completion starts the PR grace period") { @Sendable in
+            await server.enqueueValue { server.loopRuntime.buildSettled[id] != nil }
+        }
     }
 
     @Test func aStopWhileAStepsPiStartsTakesBackItsPrompt() async throws {

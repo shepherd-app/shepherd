@@ -188,10 +188,8 @@ extension SessionServer {
         if let opening { withdrawKeptPrompt(agentID: agentID, id: opening) }
         guard let thread = rpcThread(forAgent: agentID) else { return }
         // Until its pi serves, an abort is refused and the prompt it holds would still run.
-        guard thread.isServable, let session = thread.piSessionID else {
-            if let opening { thread.withdrawOpeningPrompt(id: opening) }
-            return
-        }
+        if let opening { thread.withdrawOpeningPrompt(id: opening) }
+        guard thread.isServable, let session = thread.piSessionID else { return }
         let request = NativeThreadRequest.abort(expectedSessionID: session, generation: thread.generation, operationID: UUID())
         Task { [weak self] in _ = try? await self?.nativeThread(agentID: agentID, request: request) }
     }

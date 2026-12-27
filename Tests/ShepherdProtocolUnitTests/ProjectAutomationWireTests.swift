@@ -32,7 +32,11 @@ struct ProjectAutomationWireTests {
         }
         let oldRun = Data(#"{"id":"00000000-0000-4000-8000-000000000001","startedAt":0,"result":"running"}"#.utf8)
         let oldStep = Data(#"{"step":"suggest","startedAt":0,"state":"running"}"#.utf8)
-        #expect(try JSONDecoder().decode(AutomationRun.self, from: oldRun).startup == nil)
+        var legacy = try JSONDecoder().decode(AutomationRun.self, from: oldRun)
+        #expect(legacy.startup == nil && legacy.deliveryID == nil)
+        legacy.deliveryID = UUID()
+        legacy.startup = AutomationStartup(phase: .pending)
+        #expect(try Wire.roundTrip(legacy) == legacy)
         #expect(try JSONDecoder().decode(LoopStepRecord.self, from: oldStep).startup == nil)
         let future = Data(#"{"phase":"future","delivery":"future","recovery":"future"}"#.utf8)
         let decoded = try JSONDecoder().decode(AutomationStartup.self, from: future)

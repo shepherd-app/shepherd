@@ -393,6 +393,58 @@ struct AutomationHostingTests {
                    trigger: .schedule(AutomationSchedule(rrule: "FREQ=DAILY")), destination: .thread(agentID))
     }
 
+    @Test(arguments: [false, true])
+    func existingThreadSettlesOnlyItsConsumedDelivery(viaExtension: Bool) async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h, engine: viaExtension ? nil : .kestrel)
+        _ = try await pi.ready()
+        serve(h)
+        let reporter = viaExtension ? try ExtensionClient(path: h.socketPath) : nil
+        defer { reporter?.closeConnection() }
+        try reporter?.send(.helloAgent(agentID: pi.agent.id))
+        let first = sender(to: pi.agent.id, in: h.dir)
+        var other = sender(to: pi.agent.id, in: h.dir)
+        other.prompt = "Second job"
+        let second = other
+        for spec in [first, second] { try await h.server.addAutomation(spec) }
+        let prompts = [
+            AutomationRunText.prompt(first, events: [], now: Date()): [["wait": "finish-first"], ["text": "first done"]],
+            AutomationRunText.prompt(second, events: [], now: Date()): [["wait": "finish-second"], ["turnError": "second failed"]]
+        ]
+        try JSONEncoder().encode(["prompts": prompts]).write(to: h.dir.appendingPathComponent("project-script.json"))
+        func deliver(_ spec: Automation) async throws {
+            try await h.server.startTriggeredRun(spec, events: [])
+            if let reporter {
+                guard case .message(let id, _, _) = try reporter.readReply() else { throw AgentStartFailure(message: "No peer message") }
+                try reporter.send(.peerMessageReceived(agentID: pi.agent.id, deliveryID: id))
+            }
+        }
+        try await deliver(first)
+        try await eventually("first delivery consumed") { @Sendable in
+            await h.server.automationRuns(first.id).last?.startup?.phase == .active
+        }
+        try await deliver(second)
+        let pending = try #require(await h.server.automationRuns(second.id).last?.deliveryID)
+        try await eventually("second delivery queued on this thread") { @Sendable in
+            try await pi.thread { $0.items.contains { $0.entry.id == pending } }
+        }
+        try Data().write(to: h.dir.appendingPathComponent("finish-first"))
+        try await eventually("second turn consumed") { @Sendable in
+            await h.server.automationRuns(second.id).last?.startup?.phase == .active
+        }
+        let finished = try #require(await h.server.automationRuns(first.id).last)
+        #expect(finished.result == .finished && finished.endedAt != nil)
+        #expect(await h.server.automationRuns(second.id).last?.endedAt == nil)
+        try Data().write(to: h.dir.appendingPathComponent("finish-second"))
+        try await eventually("second delivery failed") { @Sendable in
+            await h.server.automationRuns(second.id).last?.result == .failed
+        }
+        let failed = try #require(await h.server.automationRuns(second.id).last)
+        #expect(failed.failure == "second failed" && failed.unread && failed.endedAt != nil)
+        #expect(await h.server.automationRuns(first.id).last == finished)
+    }
+
     /// After a host start a thread nobody opened has no engine yet.
     @Test func anAutomationStartsItsThreadsEngineBeforeSendingToIt() async throws {
         try StubPi.installAsEngine()

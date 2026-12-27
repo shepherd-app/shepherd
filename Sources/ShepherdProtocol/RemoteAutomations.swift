@@ -59,6 +59,8 @@ public struct AutomationRun: Codable, Hashable, Sendable, Identifiable {
     public var cycleID: UUID?
     public var step: LoopStep?
     public var startup: AutomationStartup?
+    /// An existing thread's queued operation. Only its own turn settles this delivery.
+    public var deliveryID: UUID?
 
     public init(id: UUID = UUID(), startedAt: Double, settledAt: Double? = nil, endedAt: Double? = nil,
                 result: AutomationRunResult, agentID: AgentID? = nil, trigger: String? = nil,
@@ -81,7 +83,7 @@ public struct AutomationRun: Codable, Hashable, Sendable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, startedAt, settledAt, endedAt, result, agentID, trigger, triggerURL, pullRequestURL, unread, failure, cycleID, step, startup
+        case id, startedAt, settledAt, endedAt, result, agentID, trigger, triggerURL, pullRequestURL, unread, failure, cycleID, step, startup, deliveryID
     }
 
     public init(from decoder: Decoder) throws {
@@ -102,6 +104,7 @@ public struct AutomationRun: Codable, Hashable, Sendable, Identifiable {
         cycleID = try c.decodeIfPresent(UUID.self, forKey: .cycleID)
         step = try c.decodeIfPresent(LoopStep.self, forKey: .step)
         startup = try c.decodeIfPresent(AutomationStartup.self, forKey: .startup)
+        deliveryID = try c.decodeIfPresent(UUID.self, forKey: .deliveryID)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -120,6 +123,7 @@ public struct AutomationRun: Codable, Hashable, Sendable, Identifiable {
         try c.encodeIfPresent(cycleID, forKey: .cycleID)
         try c.encodeIfPresent(step, forKey: .step)
         try c.encodeIfPresent(startup, forKey: .startup)
+        try c.encodeIfPresent(deliveryID, forKey: .deliveryID)
     }
 
     /// How long it took: to its first finished turn, else to its end; nil while it runs.

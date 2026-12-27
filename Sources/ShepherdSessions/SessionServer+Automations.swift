@@ -137,7 +137,7 @@ extension SessionServer {
             spawn.mcp = mcp
             let opening = OpeningPrompt(config.initialPrompt, images: config.initialImages, agentID: id)
             let (updates, events) = AsyncStream<AgentStartupReceipt.Status>.makeStream(bufferingPolicy: .bufferingNewest(16))
-            spawn.startup = AgentStartup(opening: opening, events: events, waitsForBinding: true)
+            spawn.startup = AgentStartup(opening: opening, events: events, waitsForBinding: true, withdrawFailedOpening: config.isAutomation)
             spawn.stillWanted = { [weak self] in
                 !Task.isCancelled && self?.state.agents.contains(where: { $0.id == id && $0.tabID == tab.id }) == true
             }
@@ -196,8 +196,11 @@ extension SessionServer {
                     }
                     let evidence = AutomationStartup(status, problem: self.startProblem(of: receipt.sessionID)?.kind,
                                                      engine: agent.engine ?? .pi)
-                    self.runLog.startup(status, automationID: automation.id, agentID: id, current: agent.status, evidence: evidence)
-                    guard let ref = agent.automationOrigin?.loopStep else { return }
+                    let thread = self.rpcThread(forAgent: id)
+                    let completes = status == .handled && agent.status != .working && agent.status != .blocked
+                        && thread?.running != true && thread?.goal?.isActive != true && !self.isWaitingOnHelpers(id)
+                    self.runLog.startup(status, automationID: automation.id, agentID: id, current: agent.status,
+                                        evidence: evidence, completesCommand: completes)
                     // Retry step starts a fresh thread. Before failing the step,
                     // remove only its unread opening from both sides of exit;
                     // a later thread Retry must still deliver the person's notes.
@@ -205,20 +208,18 @@ extension SessionServer {
                         switch status {
                         case .failed, .cancelled:
                             self.withdrawKeptPrompt(agentID: id, id: opening)
-                            if let thread = self.rpcThread(forAgent: id),
-                               thread.unreadOpeningPrompts.contains(where: { $0.entry.id == opening }) {
-                                thread.withdrawOpeningPrompt(id: opening)
-                            }
+                            thread?.withdrawOpeningPrompt(id: opening)
                         default: break
                         }
                     }
+                    guard let ref = agent.automationOrigin?.loopStep else { return }
                     let failure: String? = switch status {
                     case .failed(let reason): reason
                     case .cancelled: "Startup cancelled"
                     default: nil
                     }
                     let event = LoopCycles.Event.startup(id, evidence, failure: failure, blocked: agent.status == .blocked)
-                    self.applyStepEvents(status == .handled ? [event, .settled(id)] : [event],
+                    self.applyStepEvents(completes ? [event, .settled(id)] : [event],
                                          agentID: id, automationID: automation.id, ref: ref)
                 }
             }
@@ -651,7 +652,7 @@ extension SessionServer {
                 self.runLog.openThreadRun(automation.id, agentID: agentID, trigger: AutomationRunText.summary(events),
                                           triggerURL: events.count == 1 ? events[0].url : nil, runID: runID)
             }
-            guard await pushMessage(toAgent: agentID, text: prompt, delivery: .task) else {
+            guard await pushMessage(toAgent: agentID, text: prompt, delivery: .task, automationDelivery: runID) else {
                 let reason = "The loop's thread didn't accept its message"
                 await enqueueValue {
                     self.runLog.startup(.failed(reason), automationID: automation.id, agentID: agentID,
