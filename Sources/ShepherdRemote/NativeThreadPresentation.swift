@@ -125,6 +125,9 @@ public struct NativeUserBubble: Equatable, Identifiable, Sendable {
     /// A screen capture's message (its text starts with `[capture `), read once here: clients draw
     /// it as a capture card with the note under it instead of the block.
     public var capture: NativeCaptureCard?
+    /// Nonempty replaces this bubble's text with ordered worker cards. The bubble ID is
+    /// the batch UUID; text remains the full prompt for clients without a card renderer.
+    public var workReports: [NativeWorkReport] = []
 }
 
 extension NativeThreadMessage {
@@ -158,6 +161,9 @@ public struct NativeSentCommand: Equatable, Sendable {
     public var words: String
     /// Additional attachment cards in the same message. Only the first carries the user's words.
     public private(set) var additionalSkills: [NativeSentCommand] = []
+
+    /// The command as it was typed, to send again.
+    public var typed: String { (["/" + (kind == .skill ? "skill:" : "") + name, words].filter { !$0.isEmpty }).joined(separator: " ") }
 
     /// "SKILL.md · 6.1k chars", or "38 lines" for a template.
     public var meta: String {
@@ -224,6 +230,13 @@ public func nativeUserBubbles(_ message: NativeThreadMessage) -> [NativeUserBubb
     let references = message.designReferences ?? []
     let elements = message.browserElements ?? []
     let text = message.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n")
+    if let batch = message.workReportBatch {
+        let reports = message.workReports
+        if !reports.isEmpty {
+            return [NativeUserBubble(id: batch.id.uuidString, text: text, sentAt: message.timestamp, images: 0,
+                                     pending: pending, workReports: reports)]
+        }
+    }
     // pi expands a command over the whole message, so one sent from the queue is one bubble too:
     // its part holds what was typed, not what pi read.
     let command = message.role == "user" ? NativeSentCommand.parse(text, typed: message.typedCommand) : nil

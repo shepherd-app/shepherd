@@ -424,6 +424,8 @@ public final class NativeThreadStore {
     public let compactions = NativeCompactionExpansion()
     /// Which errors in the thread show their Details, and which folded ones were opened.
     public let errors = NativeTurnErrorExpansion()
+    /// Which reports from dispatched threads are open.
+    public let workReports = NativeWorkReportExpansion()
     public private(set) var supportedActions: Set<String> = [] { didSet { bothVersions() } }
     /// What the thread says about what its snapshot shortened or could not read; nil when nothing
     /// (`NativeClipNotice`).
@@ -2896,9 +2898,9 @@ public final class NativeThreadStore {
     }
 
     /// Continue from the exact displayed checkpoint. Never fall back to sending a message. When the model, thinking or tools changed
-    /// since the failure, nothing can continue: the person's words come back to the composer to send again (never a Project's own
-    /// wake-up, named by `wakeups`).
-    public func retry(_ row: NativeThreadRow, wakeups: Set<UUID> = []) async {
+    /// since the failure, nothing can continue: the person's words and images come back to an empty composer to send again (never a
+    /// Project's own wake-up, named by `wakeups`, or what dispatched threads reported). `composer` is where the images go.
+    public func retry(_ row: NativeThreadRow, wakeups: Set<UUID> = [], composer: PromptComposer? = nil) async {
         guard row.offersRetry, let entryID = row.retryEntryID else { return }
         guard rows.last == row else {
             notice = "That reply changed. Use Continue on the current interrupted reply."; return
@@ -2909,7 +2911,9 @@ public final class NativeThreadStore {
         }
         guard let displayed = snapshot, let checkpoint = displayed.continuationCheckpoint else {
             notice = snapshot?.checkpointRecovery?.refusalMessage ?? "No safe settled failure checkpoint is available."
-            if snapshot?.checkpointRecovery?.refusal == "recovery_context_changed" { restorePrompt(of: row, wakeups: wakeups) }
+            if snapshot?.checkpointRecovery?.refusal == "recovery_context_changed" {
+                await restorePrompt(of: row, wakeups: wakeups, composer: composer)
+            }
             return
         }
         guard await readyToAct(), let current = snapshot, current.piSessionID == displayed.piSessionID,
@@ -2923,14 +2927,52 @@ public final class NativeThreadStore {
                              entryID: entryID, checkpoint: checkpoint), operation: operation, current: current)
     }
 
-    /// The failed reply's prompt back in an empty composer, so a refused Continue costs no retyping.
-    private func restorePrompt(of row: NativeThreadRow, wakeups: Set<UUID>) {
-        guard draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let prompt = row.promptText, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let index = rows.firstIndex(of: row), index > 0, rows[index - 1].turn.isUser,
-              !rows[index - 1].turn.messages.contains(where: { ProjectWakeups.contains($0, operations: wakeups) }) else { return }
-        draft = prompt
-        notice = (notice.map { $0 + " " } ?? "") + "Your message is back in the composer to send again."
+    /// The client's side of the composer, which the store does not hold: its images.
+    public struct PromptComposer {
+        /// Nothing attached or being attached.
+        let isEmpty: @MainActor () -> Bool
+        let attach: @MainActor ([NativeImage]) -> Void
+
+        public init(isEmpty: @escaping @MainActor () -> Bool, attach: @escaping @MainActor ([NativeImage]) -> Void) {
+            self.isEmpty = isEmpty
+            self.attach = attach
+        }
+    }
+
+    /// What the person sent for the failed reply back in an empty composer, so a refused Continue costs no retyping. What reached
+    /// the agent beside it (threads' reports, a Project's wake-ups) stays out.
+    private func restorePrompt(of row: NativeThreadRow, wakeups: Set<UUID>, composer: PromptComposer?) async {
+        func empty() -> Bool { !hasDraft && composer?.isEmpty() != false }
+        guard empty(), let index = rows.firstIndex(of: row), index > 0, rows[index - 1].turn.isUser, let session = snapshot?.piSessionID else { return }
+        func persons(_ turn: NativeTurn) -> [NativeThreadMessage] {
+            turn.messages.filter { $0.role == "user" && $0.workReports.isEmpty && !ProjectWakeups.contains($0, operations: wakeups) }
+        }
+        // A reply that reports opened may still have been steered by the person: those are their words for it.
+        let opener = persons(rows[index - 1].turn)
+        let sent = opener.isEmpty ? persons(row.turn) : opener
+        let text = sent.map(Self.originalText).filter { !$0.isEmpty }.joined(separator: "\n")
+        let pictures = sent.flatMap(\.blocks).filter { $0.kind == .unsupportedImage }
+        guard !text.isEmpty || !pictures.isEmpty else { return }
+        var restored: [NativeImage] = []
+        if composer != nil {
+            for ref in pictures.compactMap(\.image) {
+                if case .image(let data) = await images.image(ref) { restored.append(NativeImage(mimeType: ref.mimeType, data: data)) }
+            }
+            // Reading them took a moment: another thread's session, or words typed since, are left alone.
+            guard snapshot?.piSessionID == session, empty() else { return }
+        }
+        guard !text.isEmpty || !restored.isEmpty else { return }
+        draft = text
+        if !restored.isEmpty { composer?.attach(restored) }
+        let missing = pictures.count - restored.count
+        let lost = missing == 0 ? "" : missing == 1 ? " Attach its image again." : " Attach its \(missing) images again."
+        notice = (notice.map { $0 + " " } ?? "") + "Your message is back in the composer to send again." + lost
+    }
+
+    /// A message as the person sent it: a command as typed, not what it was expanded to.
+    private static func originalText(_ message: NativeThreadMessage) -> String {
+        let text = message.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n")
+        return (message.typedCommand ?? NativeSentCommand.parse(text, typed: nil)?.typed ?? text).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Send `text` as a new user message without touching the draft.

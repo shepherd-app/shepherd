@@ -109,6 +109,10 @@ extension ShepherdViewModel {
                     }
                     return try PiSessionFile.fork(sessionFile: file.path, cwd: cwd, sessionsRoot: root)
                 }.value
+                let origins = pi.home.deletingLastPathComponent().appendingPathComponent("thread-origins", isDirectory: true)
+                try await Task.detached(priority: .userInitiated) {
+                    try WorkReportArchive(origins: origins, sessionID: sessionID).copy(to: .init(origins: origins, sessionID: forked))
+                }.value
                 var config = NewAgentConfig(spaceID: source.agent.spaceID, workingDirectory: cwd, model: source.agent.modelContinuing(fallback: nil),
                                             thinking: source.agent.thinkingLevel ?? settings.defaultThinking, initialPrompt: nil)
                 config.initialName = Self.forkName(source.agent.name)
@@ -187,23 +191,27 @@ extension ShepherdViewModel {
         Task {
             let (sessionID, cwd, root) = (source.sessionID, source.cwd, pi.sessionsRoot)
             let engine = source.agent.engine
+            // Which messages were threads' reports: the host's own record, beside the harness's files.
+            let origins = pi.home.deletingLastPathComponent().appendingPathComponent("thread-origins", isDirectory: true)
             let muse = engine == .muse ? MuseSessionFile.home(beside: pi.home) : nil
             let claude = engine == .claude ? ClaudeHarness(support: pi.home.deletingLastPathComponent()) : nil
             let codex = engine == .codex ? CodexSessionFile.home(beside: pi.home) : nil
             let antigravity = engine == .antigravity ? AntigravitySessionFile.home(beside: pi.home) : nil
             let text = await Task.detached(priority: .userInitiated) { () -> String? in
-                if let muse, let said = KestrelSessionFile.transcriptText(file: MuseSessionFile.transcript(sessionID: sessionID, cwd: cwd, home: muse)) {
+                if let muse, let said = KestrelSessionFile.transcriptText(file: MuseSessionFile.transcript(sessionID: sessionID, cwd: cwd, home: muse), sessionID: sessionID, origins: origins) {
                     return said
                 }
-                if let said = KestrelSessionFile.transcriptText(file: claude?.transcript(sessionID: sessionID, cwd: cwd)) { return said }
-                if let codex, let said = KestrelSessionFile.transcriptText(file: CodexSessionFile.transcript(sessionID: sessionID, home: codex)) {
+                if let said = KestrelSessionFile.transcriptText(file: claude?.transcript(sessionID: sessionID, cwd: cwd), sessionID: sessionID, origins: origins) { return said }
+                if let codex, let said = KestrelSessionFile.transcriptText(file: CodexSessionFile.transcript(sessionID: sessionID, home: codex), sessionID: sessionID, origins: origins) {
                     return said
                 }
-                if let antigravity, let said = KestrelSessionFile.transcriptText(file: AntigravitySessionFile.transcript(sessionID: sessionID, cwd: cwd, home: antigravity)) {
+                if let antigravity, let said = KestrelSessionFile.transcriptText(file: AntigravitySessionFile.transcript(sessionID: sessionID, cwd: cwd, home: antigravity), sessionID: sessionID, origins: origins) {
                     return said
                 }
-                return engine == .kestrel ? KestrelSessionFile.transcriptText(sessionID: sessionID, cwd: cwd, home: KestrelEngine.appHome)
-                    : PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root).flatMap(PiSessionFile.transcript(file:))
+                return engine == .kestrel ? KestrelSessionFile.transcriptText(sessionID: sessionID, cwd: cwd, home: KestrelEngine.appHome, origins: origins)
+                    : PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root).flatMap {
+                        PiSessionFile.transcript(file: $0, sessionID: sessionID, origins: origins)
+                    }
             }.value
             guard let text else {
                 remoteActionError = "“\(source.agent.name)” has no transcript yet. Nothing was copied."

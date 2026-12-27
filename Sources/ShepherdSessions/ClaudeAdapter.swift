@@ -466,7 +466,7 @@ final class ClaudeAdapter: @unchecked Sendable {
     private func steer(_ command: Frame, into input: FileHandle) throws {
         let custom = Self.isReport(command)
         let raw = command[custom ? "content" : "message"] as? String ?? ""
-        let text = try custom ? raw : ClaudeSkills(skillRoots).expanded(raw)
+        let text = try (custom || command["workerReport"] as? Bool == true) ? raw : ClaudeSkills(skillRoots).expanded(raw)
         var blocks: [Frame] = [["type": "text", "text": text]]
         for image in command["images"] as? [Frame] ?? [] {
             guard let mime = image["mimeType"] as? String, let data = image["data"] as? String else { continue }
@@ -565,7 +565,7 @@ final class ClaudeAdapter: @unchecked Sendable {
         }
         let skills = ClaudeSkills(skillRoots)
         let raw = command[custom ? "content" : "message"] as? String ?? ""
-        let text = try (custom || resumingRecovery) ? raw : skills.expanded(raw)
+        let text = try (custom || resumingRecovery || command["workerReport"] as? Bool == true) ? raw : skills.expanded(raw)
         let images = command["images"] as? [Frame] ?? []
         var message: Frame = ["role": custom ? "custom" : "user", "timestamp": now, "content": [["type": "text", "text": text]] + images]
         if custom {

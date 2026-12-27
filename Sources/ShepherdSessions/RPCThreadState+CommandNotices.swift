@@ -46,7 +46,7 @@ extension RPCThreadState {
 
     /// Serialize input preflights while control commands and abort bypass this lane.
     /// A timeout fences the lane until its matching response or restart, without retrying the send.
-    func requestInput(prompt: String, images: [NativeImage], delivery: RPCStreamingBehavior,
+    func requestInput(prompt: String, images: [NativeImage], delivery: RPCStreamingBehavior, workerReport: Bool = false,
                       timeout: TimeInterval = RPCThreadState.promptTimeout, expiresAt: Double? = nil,
                       canSend: @escaping () -> Bool = { true }, admitted: @escaping () -> Void = {},
                       completion: @escaping (NativeThreadResult?) -> Void) {
@@ -78,7 +78,7 @@ extension RPCThreadState {
                     completion(.failure(code: "send_cancelled", message: "The send was cancelled before pi started it."))
                     return
                 }
-                self.requestInput(prompt: prompt, images: images, delivery: delivery, timeout: timeout, expiresAt: expiresAt,
+                self.requestInput(prompt: prompt, images: images, delivery: delivery, workerReport: workerReport, timeout: timeout, expiresAt: expiresAt,
                                   canSend: canSend, admitted: admitted, completion: completion)
             }
             return
@@ -118,13 +118,13 @@ extension RPCThreadState {
             let preparationBytes = textBytes * 12
                 + images.reduce(0) { $0 + $1.data.count } * 6 + 64 * 1024
             session.requestPrepared(type: "prompt", timeout: timeout, expiresAt: expiresAt, preparationBytes: preparationBytes, prepare: {
-                .prompt(message: prompt, images: images.map { RPCImage(data: $0.data.base64EncodedString(), mimeType: $0.mimeType) }, streamingBehavior: delivery)
+                .prompt(message: prompt, images: images.map { RPCImage(data: $0.data.base64EncodedString(), mimeType: $0.mimeType) }, streamingBehavior: delivery, workerReport: workerReport)
             }, isCurrent: { [weak self] in
                 guard let self else { return false }
                 return self.generation == generation && self.inputPreparationVersion == preparationVersion && self.workAdmission() && canSend()
             }, onAdmitted: admitted, onLateResponse: late, completion: receive)
         } else {
-            session.request(.prompt(message: prompt, streamingBehavior: delivery), timeout: timeout,
+            session.request(.prompt(message: prompt, streamingBehavior: delivery, workerReport: workerReport), timeout: timeout,
                             onAdmitted: admitted, onLateResponse: late, completion: receive)
         }
     }

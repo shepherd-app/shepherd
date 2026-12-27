@@ -266,7 +266,7 @@ struct PiSessionFileTests {
         defer { scratch.remove() }
         let file = scratch.cwd.appendingPathComponent("session.jsonl")
         try (lines.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
-        return PiSessionFile.transcript(file: file)
+        return PiSessionFile.transcript(file: file, sessionID: "s", origins: nil)
     }
 
     @Test func aTranscriptIsWhatWasSaidNeverThinkingOrTools() throws {

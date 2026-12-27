@@ -272,7 +272,9 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
 
     private mutating func tell(_ id: Int, _ kind: OrchestratorUpdate.Kind, _ text: String, at now: Date) {
         updates.removeAll { $0.work == id }
-        updates.append(OrchestratorUpdate(work: id, kind: kind, text: String(text.suffix(OrchestratorUpdate.textLimit)), at: now))
+        let body = text.suffix(OrchestratorUpdate.textLimit)
+        updates.append(OrchestratorUpdate(work: id, kind: kind, text: String(body), at: now,
+                                          clippedSummary: body.startIndex == text.startIndex ? nil : OrchestratorWork.firstLine(text)))
     }
 
     private mutating func trim() {
@@ -312,6 +314,8 @@ public struct OrchestratorUpdate: Codable, Hashable, Sendable {
     public var kind: Kind
     public var text: String
     public var at: Date
+    /// Only when the tail sent to the lead lost the start. Absent in older pending updates.
+    public var clippedSummary: String?
 }
 
 /// One piece of work an Orchestrator gave out: a thread of its own, and for a change its own branch and pull request.

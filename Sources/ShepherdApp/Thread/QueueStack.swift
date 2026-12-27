@@ -253,7 +253,7 @@ final class QueueStackState {
     /// Opens the editor on a queued message; it keeps its place, and the host holds the queue
     /// while it is open (the view renews the hold).
     func edit(_ id: UUID, store: NativeThreadStore) {
-        guard let message = visible.first(where: { $0.id == id && $0.state == .queued }) else { return }
+        guard let message = visible.first(where: { $0.id == id && $0.isEditable }) else { return }
         if let open = editing, open != id { cancelEdit(store: store) }
         draft = NativeCaptureCard.queueEditText(message.text)
         draftMayBeEmpty = NativeCaptureCard.parse(message.text) != nil
@@ -261,10 +261,10 @@ final class QueueStackState {
         derive()
     }
 
-    /// ↑ in an empty composer: the last queued message.
+    /// ↑ in an empty composer: the last queued message of the person's (a thread's report is read-only).
     @discardableResult
     func editLast(store: NativeThreadStore) -> Bool {
-        guard let last = visible.last(where: { $0.state == .queued }) else { return false }
+        guard let last = visible.last(where: \.isEditable) else { return false }
         edit(last.id, store: store)
         return true
     }
@@ -661,9 +661,10 @@ struct QueueRowView: View, Equatable {
 
     @ViewBuilder private func message(_ kind: SHQueueRow.Kind) -> some View {
         let id = readOnly ? nil : row.message?.id
-        // A capture waits as "Capture 0:33" and its note: its block and images are the agent's.
-        let text = NativeCaptureCard.queuePreview(row.message?.text ?? "")
+        // A capture waits as "Capture 0:33" and its note: its block and images are the agent's. Reports wait as their card's title.
+        let text = row.message?.queueLine ?? ""
         let steering = kind == .steering
+        let editable = row.message?.isEditable == true
         SHQueueRow(text, attachments: row.attachments, kind: kind, hovering: hover.hovering, focused: focused, lifted: lift != nil,
                    actions: SHQueueRowActions(
                     steer: id.map { id in { actions.steer(id) } },
@@ -672,7 +673,7 @@ struct QueueRowView: View, Equatable {
                     steerHelp: running ? NativeSendChoice.steerNowHelp : "Send this now",
                     // The next message to go wears Steer now at rest while pi works; idle, nothing changes.
                     steerLabelled: running && kind == .queued(number: 1),
-                    edit: id.map { id in { actions.edit(id) } },
+                    edit: editable ? id.map { id in { actions.edit(id) } } : nil,
                     delete: id.map { id in { actions.delete(id) } },
                     deleteShortcut: deleteShortcut,
                     back: id.map { id in { actions.unsteer(id) } },
@@ -689,7 +690,7 @@ struct QueueRowView: View, Equatable {
                     } else {
                         Button(running ? "Steer now" : "Send now") { actions.steer(id) }
                         if actions.store.supportsQueueSubagent { Button("Run in subagent") { actions.subagent(id) } }
-                        Button("Edit") { actions.edit(id) }
+                        if editable { Button("Edit") { actions.edit(id) } }
                         Button("Delete") { actions.delete(id) }
                         Button("Move up") { actions.move(id, by: -1) }
                         Button("Move down") { actions.move(id, by: 1) }

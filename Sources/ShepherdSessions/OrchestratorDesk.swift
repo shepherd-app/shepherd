@@ -382,15 +382,15 @@ final class OrchestratorDesk {
     }
 
     /// Writes to a thread, starting its agent first when none runs: after a restart a resting thread has none until someone opens it.
-    private func deliver(_ text: String, to id: AgentID) async -> Bool {
-        if await server.pushMessage(toAgent: id, text: text) { return true }
+    private func deliver(_ text: String, to id: AgentID, batch: NativeWorkReportBatch? = nil) async -> Bool {
+        if await server.pushMessage(toAgent: id, text: text, workReportBatch: batch) { return true }
         guard let agent = server.state.agents.first(where: { $0.id == id }) else { return false }
         let session = server.state.tabs.first { $0.id == agent.tabID }?.layout.leaf(withID: agent.paneID ?? PaneID())?.sessionID
         let runs = if let session { await server.sessionInfo(sessionID: session)?.isAlive == true } else { false }
         if !runs { await server.startThreadPi(id, hosting: hosting) }
         // Its extensions connect a moment after it starts. Under the tools' own 30 seconds.
         for _ in 0..<50 {
-            if await server.pushMessage(toAgent: id, text: text) { return true }
+            if await server.pushMessage(toAgent: id, text: text, workReportBatch: batch) { return true }
             try? await Task.sleep(for: .milliseconds(500))
         }
         return false
@@ -405,7 +405,8 @@ final class OrchestratorDesk {
         let sent = current.updates
         Task {
             defer { telling.remove(id) }
-            guard await deliver(OrchestratorText.updates(sent, in: current), to: id) else { return }
+            let news = OrchestratorText.updates(sent, in: current)
+            guard await deliver(news.text, to: id, batch: news.batch) else { return }
             // Only what was sent goes: something newer may have arrived since.
             await note(id) { lead, _ in lead.updates.removeAll { sent.contains($0) } }
         }
