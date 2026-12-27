@@ -323,6 +323,7 @@ struct ThreadView: View {
                         }
                         .environment(\.compactionExpansion, store.compactions)
                         .environment(\.turnErrorExpansion, store.errors)
+                        .environment(\.workReportExpansion, store.workReports)
                         // A local agent's images and file links resolve in its folder; a remote agent's files are not here
                         // (its host sends the images: `SHProsePictures`).
                         .environment(\.shProseFileRoot, workingDirectory.map {
@@ -856,7 +857,7 @@ struct ThreadView: View {
     /// A user turn a dispatch wrote: the result a dispatched thread sent back, or the task a dispatched thread started with. Nil for any other.
     private func fleetMessage(_ row: NativeThreadRow, _ fleet: FleetThreadSurface) -> FleetMessageRow? {
         let bubbles = row.turn.bubbles
-        guard bubbles.count == 1, let bubble = bubbles.first else { return nil }
+        guard bubbles.count == 1, let bubble = bubbles.first, bubble.workReports.isEmpty else { return nil }
         let time = bubble.sentAt.map { nativeClockText($0, meridiem: false) }
         if let result = FleetResultMessage.parse(bubble.text, dispatchID: row.turn.messages.first?.fleetResultID) {
             return FleetMessageRow(kind: .result(result, fleet.card(for: result)), time: time, actions: fleet.actions)

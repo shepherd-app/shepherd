@@ -16,6 +16,10 @@ public enum ThreadTranscript {
             pages.append(page.messages.compactMap { message in
                 guard seenEntries.insert(message.entryID).inserted,
                       message.role == "user" || message.role == "assistant" else { return nil }
+                // A dispatched thread's words are its own, not the person's.
+                if !message.workReports.isEmpty {
+                    return "reports: " + nativeUserBubbles(message).map(\.copyText).joined(separator: "\n\n")
+                }
                 let text = message.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 return text.isEmpty ? nil : "\(message.role): \(text)"

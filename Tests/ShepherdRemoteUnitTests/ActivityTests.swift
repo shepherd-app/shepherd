@@ -559,6 +559,7 @@ struct TurnPresentationTests {
             case .error(_, _, let final, let folded): final ? "error:final" : folded ? "error:folded" : "error"
             case .retrying: "retrying"
             case .steer(_, let text, _, _, _): "steer:" + text
+            case .workReports(_, let reports, _): "reports:\(reports.count)"
             case .compaction(let row): "compaction:" + row.title
             case .question(let row): "question:" + row.question
             }
