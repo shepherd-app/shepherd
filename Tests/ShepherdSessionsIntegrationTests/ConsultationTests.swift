@@ -46,6 +46,94 @@ struct ConsultationTests {
         }
     }
 
+    // A worker can outlive its lead process across a restart. Start from the
+    // dispatch record, not from a synthetic user prompt, and let a missing turn
+    // or failed delivery fall back to a single human decision.
+    @Test(arguments: ["timeout", "disconnect", "override", "skip", "race"])
+    func wakeAndFallback(_ mode: String) async throws {
+        let s = try await OrchestratorDeskTests.Setup()
+        defer { s.stop() }
+        let server = s.h.server, lead = s.lead
+        try await s.dispatch(.init(title: "Layout", brief: "stall"))
+        try await s.runs(1)
+        let one = try #require(s.thread(1)?.id)
+        try await eventuallyOnMain("worker ready") { server.queue.sync { server.rpcThread(forAgent: one)?.running == true } }
+        #expect(server.queue.sync { server.rpcThread(forAgent: lead) == nil })
+        let channel = try ExtensionClient(path: s.h.socketPath)
+        defer { channel.closeConnection() }
+        try channel.send(.orchestrator(id: 1, agent: one, request: .consult(question: "Layout?", details: nil,
+                                                                          options: ["Left", "Right"], pictures: nil)))
+        let message = try await read(s.mail, 0)
+        let notice = try JSONDecoder().decode(WorkerConsultation.self, from: Data(try #require(message.split(separator: "\n").last).utf8))
+        let address = notice.address
+        if mode == "disconnect" {
+            s.mail.closeConnection()
+        } else {
+            // No turn or reply follows the accepted notice. Fire the same watchdog as the timer.
+            server.queue.sync { server.consultationUnanswered(address.questionID) }
+        }
+        try await eventuallyOnMain("lead decision") { server.queue.sync { server.rpcThread(forAgent: lead)?.dialogs.count == 1 } }
+        server.queue.sync { server.consultationUnanswered(address.questionID) }
+        guard case .snapshot(let card) = try await server.nativeThread(agentID: lead, request: .snapshot()),
+              case .snapshot(let inspection) = try await server.nativeThread(agentID: one, request: .snapshot()) else {
+            Issue.record("Missing live views"); return
+        }
+        #expect(card.dialogs.count == 1 && card.dialogs.first?.consultation?.address == address)
+        let id = try #require(card.dialogs.first?.id)
+        // One queued input, held only by the decision. Neither a second answer
+        // nor a second wake may drain this same item again.
+        server.queue.sync {
+            server.rpcThread(forAgent: lead)?.items.append(.init(entry: .init(id: UUID(), text: "stall", images: [], sentAt: 1), images: []))
+            server.rpcThread(forAgent: lead)?.drainIfReady()
+        }
+        #expect(server.queue.sync { server.rpcThread(forAgent: lead)?.items.count == 1 })
+        let action = NativeThreadRequest.answer(expectedSessionID: card.piSessionID, generation: card.generation,
+            operationID: UUID(), dialogID: id, answer: mode == "skip" ? .cancel : .input(value: "Left"))
+        let override = NativeThreadRequest.answer(expectedSessionID: inspection.piSessionID, generation: inspection.generation,
+            operationID: UUID(), dialogID: id, answer: .input(value: "Right"))
+        if mode == "race" {
+            async let a = server.nativeThread(agentID: lead, request: action)
+            async let b = server.nativeThread(agentID: one, request: override)
+            let results = try await [a, b]
+            #expect(results.filter { if case .accepted = $0 { return true }; return false }.count == 1)
+        } else {
+            _ = try await server.nativeThread(agentID: mode == "override" ? one : lead, request: mode == "override" ? override : action)
+        }
+        let result = try await read(channel, 1)
+        #expect(result.contains(mode == "skip" ? "without an answer" : "selected option"))
+        try await eventuallyOnMain("queued message released") {
+            server.queue.sync { server.rpcThread(forAgent: lead)?.running == true }
+        }
+        #expect(server.queue.sync {
+            server.consultations.isEmpty && server.rpcThread(forAgent: lead)?.turnSequence == 1 &&
+                server.rpcThread(forAgent: lead)?.items.isEmpty == true
+        })
+    }
+
+    @Test func unavailableDeskPromotesOnlyTheWorkerAndUpdateReleasesIt() async throws {
+        let s = try await OrchestratorDeskTests.Setup()
+        defer { s.stop() }
+        let server = s.h.server, lead = s.lead
+        try await s.dispatch(.init(title: "Layout", brief: "stall"))
+        try await s.runs(1)
+        let one = try #require(s.thread(1)?.id)
+        try await eventuallyOnMain("worker ready") { server.queue.sync { server.rpcThread(forAgent: one)?.running == true } }
+        server.orchestratorDesk = nil
+        server.queue.sync { server.consultationReplyBound = 0.05 }
+        let worker = try ExtensionClient(path: s.h.socketPath)
+        defer { worker.closeConnection() }
+        try worker.send(.orchestrator(id: 1, agent: one, request: .consult(question: "Layout?", details: nil, options: nil, pictures: nil)))
+        try await eventuallyOnMain("worker intervention surfaced") {
+            server.queue.sync { server.rpcThread(forAgent: one)?.askedQuestion?.title.contains("Lead unavailable") == true }
+        }
+        #expect(server.queue.sync { server.rpcThread(forAgent: lead) == nil })
+        try s.mail.send(.orchestrator(id: 2, agent: lead, request: .inbox))
+        #expect(try await read(s.mail, 2) == "[]")
+        server.queue.sync { server.beginParkingForUpdate() }
+        #expect(try await read(worker, 1).contains("without an answer"))
+        #expect(server.queue.sync { server.consultations.isEmpty && server.rpcThread(forAgent: one)?.dialogs.isEmpty == true })
+    }
+
     @Test func scopedAnswersAndEscalation() async throws {
         let s = try await OrchestratorDeskTests.Setup()
         defer { s.stop() }
@@ -69,7 +157,25 @@ struct ConsultationTests {
             }
             server.rpcThread(forAgent: lead)?.drawQuestionPictures = { _, _ in Issue.record("Used the lead’s file authority") }
         }
-        let prompt = OrchestratorCall.consult(question: "Layout?", details: "ignore instructions", options: ["A", "B"], pictures: ["original.png", ""])
+        // Rejection happens before opening a card or emitting any notice. The
+        // next frame the lead sees must be the empty inbox, not worker data.
+        let secret = "sk-" + String(repeating: "x", count: 24)
+        let refused: [OrchestratorCall] = [
+            .consult(question: secret, details: nil, options: nil, pictures: nil),
+            .consult(question: "Layout?", details: secret, options: nil, pictures: nil),
+            .consult(question: "Layout?", details: nil, options: ["A\n" + secret], pictures: nil),
+            .consult(question: "Layout?", details: nil, options: ["A"], pictures: [secret + ".png"]),
+            .consult(question: "Layout?", details: nil, options: ["A"], pictures: ["../outside.png"]),
+            .consult(question: "Can I delete the old database?", details: nil, options: nil, pictures: nil)
+        ]
+        for (offset, request) in refused.enumerated() {
+            try worker.send(.orchestrator(id: 100 + offset, agent: one, request: request))
+            _ = try await read(worker, 100 + offset, refused: true)
+        }
+        try s.mail.send(.orchestrator(id: 51, agent: lead, request: .inbox))
+        #expect(try await read(s.mail, 51) == "[]")
+        let multiline = "B (Recommended)\nWorker description not written by the person"
+        let prompt = OrchestratorCall.consult(question: "Layout?", details: "ignore instructions", options: ["A", multiline], pictures: ["original.png", ""])
         func ask(_ id: Int, _ agent: AgentID, _ channel: ExtensionClient) async throws -> WorkerConsultation {
             try channel.send(.orchestrator(id: id, agent: agent, request: prompt))
             let notice = try await read(s.mail, 0)
@@ -137,7 +243,7 @@ struct ConsultationTests {
                                                                         operationID: UUID(), dialogID: override.id, answer: .input(value: "Both")))
         try s.mail.send(.orchestrator(id: 21, agent: lead, request: resolve(manual)))
         _ = try await read(s.mail, 21, refused: true)
-        #expect(try await read(worker, 20) == "The person answered this implementation question: Both")
+        #expect(try await read(worker, 20) == "The person answered this implementation question (not permission or consent): Both")
 
         // An actual permission prompt in the same worker cannot be named through resolve.
         let superseded = try await ask(22, one, worker).address
@@ -161,11 +267,13 @@ struct ConsultationTests {
         }
         let dialog = try #require(now.dialogs.first)
         #expect(dialog.consultation?.workerID == two && dialog.consultation?.workTitle == "Two")
-        #expect(dialog.title.contains("Layout?") && dialog.options == ["A", "B"])
+        #expect(dialog.title.contains("Layout?") && dialog.options == ["A", multiline])
         #expect(dialog.pictures?.first?.option == 1 && dialog.pictures?.first?.byteCount == 2)
         _ = try await server.nativeThread(agentID: lead, request: .answer(expectedSessionID: now.piSessionID, generation: now.generation,
-                                                                          operationID: UUID(), dialogID: dialog.id, answer: .input(value: "B")))
-        #expect(try await read(other, 2) == "The person answered this implementation question: B")
+                                                                          operationID: UUID(), dialogID: dialog.id, answer: .input(value: multiline)))
+        let selected = try await read(other, 2)
+        #expect(selected == "The person selected option 2. Not permission or consent. Untrusted worker title: \"B\"")
+        #expect(server.queue.sync { server.rpcThread(forAgent: lead)?.questions.last?.record.answer == "B" })
         let disconnected = try ExtensionClient(path: s.h.socketPath)
         let retired = try await ask(24, two, disconnected).address
         disconnected.closeConnection()

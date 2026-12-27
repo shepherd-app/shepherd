@@ -69,6 +69,7 @@ public struct WorkerConsultation: Codable, Hashable, Sendable {
     public enum Resolution: Sendable, Equatable {
         case advice(AgentID, String)
         case person(String)
+        case selection(number: Int, untrustedTitle: String)
         case dismissed
     }
 }

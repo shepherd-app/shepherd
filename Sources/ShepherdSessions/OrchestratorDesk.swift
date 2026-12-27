@@ -646,6 +646,18 @@ final class OrchestratorDesk {
 
     // MARK: Waking the lead
 
+    private var wakingForConsultations = Set<AgentID>()
+
+    /// Same launch as ordinary result delivery, but never inject the question as
+    /// a user message. The server binds the live attempt after registration.
+    func wakeForConsultation(_ id: AgentID) async {
+        guard wakingForConsultations.insert(id).inserted else { return }
+        defer { wakingForConsultations.remove(id) }
+        guard await server.enqueueValue({ self.server.canWakeForConsultation(id) }),
+              lead(id)?.stopped == false else { return }
+        await server.startThreadPi(id, hosting: hosting)
+    }
+
     /// Tells a resting lead everything new at once. A working one hears when its turn ends, so it is never interrupted by a result.
     private func tell(_ id: AgentID, reconcile: Bool = false) {
         let agents = server.state.agents
