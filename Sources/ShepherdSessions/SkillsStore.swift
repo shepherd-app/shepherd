@@ -410,7 +410,7 @@ public final class SkillsStore: @unchecked Sendable {
         let target = staging.appendingPathComponent(name, isDirectory: true)
         try writing {
             for file in files {
-                guard Self.isSafe(file.path) else { throw StoreError.invalidFiles("\(file.path) isn't a path inside the skill.") }
+                guard FleetFileTree.isSafe(file.path) else { throw StoreError.invalidFiles("\(file.path) isn't a path inside the skill.") }
                 try Self.write(file.contents, to: target.appendingPathComponent(file.path), executable: file.executable)
             }
             try Self.apply(invocation, to: target)
@@ -525,7 +525,7 @@ public final class SkillsStore: @unchecked Sendable {
     /// One file of a skill that is here, on or off, even before its SKILL.md has arrived (a skill whose
     /// files a sync is still writing); nil when it isn't.
     func syncedFile(_ name: String, _ path: String) -> URL? {
-        guard (try? Self.check(name)) != nil, Self.isSafe(path) else { return nil }
+        guard (try? Self.check(name)) != nil, FleetFileTree.isSafe(path) else { return nil }
         return lock.withLock {
             [directory, offDirectory].map { $0.appendingPathComponent(name, isDirectory: true).appendingPathComponent(path) }
                 .first { var info = stat(); return lstat($0.path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFREG }
@@ -1030,12 +1030,6 @@ public final class SkillsStore: @unchecked Sendable {
         guard isName(name) else {
             throw StoreError.invalidFiles("“\(name)” isn't a skill's name.")
         }
-    }
-
-    /// A relative path that stays inside its folder.
-    private static func isSafe(_ path: String) -> Bool {
-        guard !path.isEmpty, !path.hasPrefix("/"), !path.contains("\0") else { return false }
-        return !path.split(separator: "/", omittingEmptySubsequences: false).contains { $0.isEmpty || $0 == "." || $0 == ".." }
     }
 
     /// The text cut to at most `bytes`, at a line's end.

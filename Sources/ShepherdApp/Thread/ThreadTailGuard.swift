@@ -133,12 +133,8 @@ final class ThreadTailGuard {
 
     /// The reader asked for the tail (a send, the jump pill): put it back as often as it takes.
     func asked() {
-        resting?.cancel()
-        resting = nil
-        attempts = 0
-        rebuilt = false
         following = true
-        suspect()
+        turnFinished()
     }
 
     /// A completed turn gets a fresh bounded repair, without changing the reader's position.

@@ -974,7 +974,7 @@ public enum SidebarDerivation {
                 word = failed ? "failed" : "done"
             }
         } else {
-            leading = .dot(failed ? .failed : AgentState(sidebarStatus: agent.status))
+            leading = .dot(failed ? .failed : AgentState(agent.status))
             // No dot says it failed any more: the word does.
             accessory = agent.status == .working ? since.map { .elapsed(since: $0) } ?? .none
                 : failed ? .text("failed", tone: .failed) : .none
@@ -1065,7 +1065,7 @@ public enum SidebarDerivation {
             word = "stopped"
             accessory = .text(word, tone: .failed)
         } else {
-            leading = automation ? .glyph("bolt", attention: false) : .dot(AgentState(sidebarStatus: agent.status))
+            leading = automation ? .glyph("bolt", attention: false) : .dot(AgentState(agent.status))
             // A Mac of the fleet is tagged as the boards draw it: "mini", not "Mac mini".
             if namesHost {
                 accessory = .tag(host.fleetID == nil ? host.name : FleetWherePicker.tagName(host.name))
@@ -1135,7 +1135,7 @@ public enum SidebarDerivation {
     public static func destinations(shown: MainDestination?, newThreadChord: String, designs: Bool = false,
                              automations: SHSidebarDestination.Trailing = .none, forge: Int = 0) -> [Destination] {
         var rows = [
-            Destination(target: .page(.newThread), title: "New thread", icon: .newThread, selected: shown == .newThread,
+            Destination(target: .page(.newThread), title: "New thread", icon: .symbol("square.and.pencil"), selected: shown == .newThread,
                         child: false, trailing: newThreadChord.isEmpty ? .none : .keycaps(newThreadChord)),
         ]
         if designs {

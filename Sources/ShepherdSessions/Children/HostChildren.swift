@@ -138,11 +138,7 @@ final class HostChildren: @unchecked Sendable {
         + "- Do not ignore a question, and do not ask the user what you can answer. With several questions, answer what you can and put the rest in one message to the user, naming each child."
 
     static func clip(_ text: String?, _ limit: Int = maxText) -> String {
-        let value = text ?? ""
-        guard value.utf8.count > limit else { return value }
-        var bytes = Array(value.utf8.prefix(limit))
-        while !bytes.isEmpty, String(bytes: bytes, encoding: .utf8) == nil { bytes.removeLast() }
-        return String(decoding: bytes, as: UTF8.self)
+        RPCThreadState.clippedText(text ?? "", limit: limit)
     }
 
     /// A cut that says so and where the rest is. The marker fits inside the limit, so a later clip keeps it.

@@ -163,7 +163,3 @@ enum CaptureKeyName {
     /// The ANSI layout's codes, the inverse of `CarbonKeyCode`'s table.
     private static let letters: [Int: String] = Dictionary(uniqueKeysWithValues: CarbonKeyCode.table.map { (Int($0.value), String($0.key)) })
 }
-
-private extension String {
-    var nonEmpty: String? { isEmpty ? nil : self }
-}

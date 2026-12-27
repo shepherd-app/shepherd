@@ -383,8 +383,8 @@ struct ProjectPagePresentationTests {
 
     @Test func theAgeIsTheTasksOwnClockInMinutesHoursThenDays() {
         let now = Date().timeIntervalSince1970 * 1000
-        #expect(LogicalProjectPane.age(now - 29 * 60_000) == "29m")
-        #expect(LogicalProjectPane.age(now - 3 * 3_600_000) == "3h")
-        #expect(LogicalProjectPane.age(now - 2 * 86_400_000) == "2d")
+        #expect(ProjectAge.text(now - 29 * 60_000) == "29m")
+        #expect(ProjectAge.text(now - 3 * 3_600_000) == "3h")
+        #expect(ProjectAge.text(now - 2 * 86_400_000) == "2d")
     }
 }

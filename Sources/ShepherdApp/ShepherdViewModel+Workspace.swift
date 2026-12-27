@@ -292,10 +292,10 @@ extension ShepherdViewModel {
         if threadStores.store(for: agentID).startProblem?.kind != .harnessMissing,
            let agent = state.agents.first(where: { $0.id == agentID }),
            let cwd = state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: agent.paneID ?? PaneID())?.cwd,
-           !Self.folderExists(cwd) {
+           !SessionServer.folderExists(cwd) {
             // The space's picker only when the space's folder went and took this one with it: a
             // worktree lives elsewhere, and moving the space would leave this thread where it is.
-            if let space = state.spaces.first(where: { $0.id == agent.spaceID }), !space.holdsThreads, !Self.folderExists(space.path),
+            if let space = state.spaces.first(where: { $0.id == agent.spaceID }), !space.holdsThreads, !SessionServer.folderExists(space.path),
                SessionServer.relocated(cwd, from: space.path, to: space.path) != nil {
                 locateSpaceFromPanel(agent.spaceID)
             } else {
@@ -464,13 +464,7 @@ extension ShepherdViewModel {
 extension ShepherdViewModel {
     /// The provider a local agent's model uses (its own, else the default every launch resolves to); nil when none names one.
     func provider(of agentID: AgentID) -> String? {
-        (latestState.agents.first { $0.id == agentID }?.model ?? settings.defaultModel(piHome: pi.home)).flatMap(Self.provider(ofModel:))
-    }
-
-    /// "anthropic" from "anthropic/claude-sonnet": the provider a model id names, if it names one.
-    static func provider(ofModel model: String) -> String? {
-        guard let slash = model.firstIndex(of: "/"), slash != model.startIndex else { return nil }
-        return String(model[..<slash])
+        (latestState.agents.first { $0.id == agentID }?.model ?? settings.defaultModel(piHome: pi.home)).flatMap(FleetPlacement.provider(ofModel:))
     }
 }
 

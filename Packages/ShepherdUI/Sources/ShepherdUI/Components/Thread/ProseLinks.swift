@@ -9,9 +9,13 @@ public enum SHLinkSchemes {
 
     /// `text` with every other link as plain words, for a `Text` that no prose router stands behind.
     public static func filtered(_ text: AttributedString) -> AttributedString {
+        dropping(text) { !opens($0) }
+    }
+
+    /// `text` with the links `drops` picks as plain words.
+    static func dropping(_ text: AttributedString, where drops: (URL) -> Bool) -> AttributedString {
         var text = text
-        for run in text.runs {
-            guard let link = run.link, !opens(link) else { continue }
+        for run in text.runs where run.link.map(drops) ?? false {
             text[run.range].link = nil
             text[run.range].foregroundColor = nil
         }

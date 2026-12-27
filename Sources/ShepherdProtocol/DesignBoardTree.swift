@@ -163,11 +163,13 @@ struct DesignMarkupScan: Sendable {
     var texts: [(range: Range<Int>, owner: Int?)] = []
     var lineStarts: [Int] = [0]
 
-    func line(at offset: Int) -> Int {
-        var low = 0, high = lineStarts.count - 1
+    func line(at offset: Int) -> Int { Self.line(at: offset, in: lineStarts) }
+
+    static func line(at offset: Int, in starts: [Int]) -> Int {
+        var low = 0, high = starts.count - 1
         while low < high {
             let mid = (low + high + 1) >> 1
-            if lineStarts[mid] <= offset { low = mid } else { high = mid - 1 }
+            if starts[mid] <= offset { low = mid } else { high = mid - 1 }
         }
         return low + 1
     }

@@ -13,40 +13,19 @@ public typealias ShepherdToolHook = ShepherdSessions.ShepherdToolHook
 
 public enum ShepherdAntigravity {
     public static func main() -> Never {
-        do {
-            try AntigravityAdapter.run()
-            exit(0)
-        } catch {
-            let message = (error as? LocalizedError)?.errorDescription ?? "Couldn’t start Antigravity. Check it in Settings ▸ Antigravity."
-            FileHandle.standardError.write(Data((message + "\n").utf8))
-            exit(69)
-        }
+        runAdapter(fallback: "Couldn’t start Antigravity. Check it in Settings ▸ Antigravity.") { try AntigravityAdapter.run() }
     }
 }
 
 public enum ShepherdMuse {
     public static func main() -> Never {
-        do {
-            try MuseAdapter.runManaged()
-            exit(0)
-        } catch {
-            let message = (error as? LocalizedError)?.errorDescription ?? "Couldn’t start Muse Code. Check installation and sign-in in Settings."
-            FileHandle.standardError.write(Data((message + "\n").utf8))
-            exit(69)
-        }
+        runAdapter(fallback: "Couldn’t start Muse Code. Check installation and sign-in in Settings.") { try MuseAdapter.runManaged() }
     }
 }
 
 public enum ShepherdCodex {
     public static func main() -> Never {
-        do {
-            try CodexAdapter.runManaged()
-            exit(0)
-        } catch {
-            let message = (error as? LocalizedError)?.errorDescription ?? "Couldn’t start Codex. Check installation and sign-in in Settings."
-            FileHandle.standardError.write(Data((message + "\n").utf8))
-            exit(69)
-        }
+        runAdapter(fallback: "Couldn’t start Codex. Check installation and sign-in in Settings.") { try CodexAdapter.runManaged() }
     }
 }
 
@@ -77,4 +56,15 @@ public enum ShepherdKestrel {
         dispatchMain()
     }
     #endif
+}
+
+private func runAdapter(fallback: String, _ run: () throws -> Void) -> Never {
+    do {
+        try run()
+        exit(0)
+    } catch {
+        let message = (error as? LocalizedError)?.errorDescription ?? fallback
+        FileHandle.standardError.write(Data((message + "\n").utf8))
+        exit(69)
+    }
 }

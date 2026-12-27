@@ -7,6 +7,7 @@ import ShepherdUI
 import ShepherdSidebar
 import TerminalSurfaceKit
 import WebKit
+import ShepherdSessions
 
 /// A tab of the side pane beside a thread (FileOpenSplit board for Files).
 /// Pull request takes ⌃3 (the removed Artifacts tab's), Subagents ⌃4 and Files ⌃5. The digit is fixed per tab (not derived
@@ -267,7 +268,7 @@ extension ShepherdViewModel {
 
     /// A local thread's tree: its Saves tell the branch chip and the Changes tab (`workingTreeChanged`).
     private func makeFileTree(_ agentID: AgentID, cwd: String, replacing old: FileTreeModel?) -> FileTreeModel {
-        if let old, !Self.folderExists(old.rootPath) { unsavedFiles?.hold(old.unsaved(agent: agentID)) }
+        if let old, !SessionServer.folderExists(old.rootPath) { unsavedFiles?.hold(old.unsaved(agent: agentID)) }
         let model = FileTreeModel(rootPath: cwd)
         model.onSaved = { [weak self] _ in self?.workingTreeChanged(agentID) }
         model.onWrite = { [weak self] path in await self?.personWriteBegan(agentID, paths: [path]) }

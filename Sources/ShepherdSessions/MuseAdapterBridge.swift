@@ -561,13 +561,9 @@ final class MuseBridge: ToolHookAdapter {
         }
     }
 
-    private static func contextText(_ rows: [MuseFrame]) -> [String] {
-        rows.compactMap { $0["context"] as? Bool == false ? nil : $0["content"] as? String }
-    }
-
     /// Rows the model reads with whatever it is sent next.
     private func keepForModel(_ rows: [MuseFrame]) {
-        reports += Self.contextText(rows).map { Self.reportHeader + $0 }
+        reports += AdapterGates.contextText(rows).map { Self.reportHeader + $0 }
     }
 
     /// What the session spent since the host was last told.
@@ -586,7 +582,7 @@ final class MuseBridge: ToolHookAdapter {
             let timedOut = answer["timedOut"] as? Bool == true
             let rows = timedOut ? [gates.timeoutNote("before the turn ended")] : answer["messages"] as? [MuseFrame] ?? []
             try say(rows)
-            let back = Self.contextText(rows.filter { !AdapterGates.isHelperReport($0) }).joined(separator: "\n")
+            let back = AdapterGates.contextText(rows.filter { !AdapterGates.isHelperReport($0) }).joined(separator: "\n")
             if outcome == "completed", answer["continue"] as? Bool == true, !back.isEmpty {
                 keepForModel(rows.filter(AdapterGates.isHelperReport))
                 try submit(["type": "custom_message", "content": back, "message": back, Self.carried: true,

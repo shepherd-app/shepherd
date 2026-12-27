@@ -1280,17 +1280,8 @@ struct RemoteAgentThreadPane: View {
             request: { try await vm.remoteHosts.nativeThread(ref, request: $0) },
             commandKey: ThreadCommandCenter.key(remote: ref),
             agentName: agentName,
-            inspectSubagent: { run in
-                if vm.subagentInspector.remoteRuns[ref] == run.runID {
-                    vm.subagentInspector.remoteRuns.removeValue(forKey: ref)
-                } else {
-                    vm.subagentInspector.remoteRuns[ref] = run.runID
-                }
-            },
-            steerSubagent: { run in
-                vm.subagentInspector.remoteRuns[ref] = run.runID
-                vm.subagentInspector.steerRun = run.runID
-            },
+            inspectSubagent: { vm.toggleSubagentInspector(ref: ref, runID: $0.runID) },
+            steerSubagent: { vm.steerSubagent(ref: ref, runID: $0.runID) },
             inspectedRunID: inspectingRunID,
             review: { path in vm.openRemoteReview(ref, path: path) },
             turnActions: supportsChanges ? TurnChangesActions(
@@ -1327,17 +1318,8 @@ struct RemoteAgentThreadPane: View {
                                  changedFiles: branch?.changedFiles ?? 0, active: active, runsOn: hostName,
                                  subagents: designChat ? nil : ThreadDetailsSubagents(
                                     store: vm.remoteThreadStores.store(for: ref),
-                                    inspect: { run in
-                                        if vm.subagentInspector.remoteRuns[ref] == run.runID {
-                                            vm.subagentInspector.remoteRuns.removeValue(forKey: ref)
-                                        } else {
-                                            vm.subagentInspector.remoteRuns[ref] = run.runID
-                                        }
-                                    },
-                                    steer: { run in
-                                        vm.subagentInspector.remoteRuns[ref] = run.runID
-                                        vm.subagentInspector.steerRun = run.runID
-                                    })))
+                                    inspect: { vm.toggleSubagentInspector(ref: ref, runID: $0.runID) },
+                                    steer: { vm.steerSubagent(ref: ref, runID: $0.runID) })))
     }
 }
 
