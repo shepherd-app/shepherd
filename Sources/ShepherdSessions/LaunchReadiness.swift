@@ -15,23 +15,62 @@ final class LaunchProbes: @unchecked Sendable {
 
     typealias Answer = Result<[LaunchInventory.Choice], LaunchInventory.Problem>
     typealias Reply = @Sendable (Answer) -> Void
-    private let lock = NSLock()
-    private var pending: [Key: [Reply]] = [:]
+    private struct Flight {
+        let leader: UUID
+        var replies: [UUID: Reply] = [:]
+    }
 
-    func join(_ key: Key, reply: @escaping Reply) -> Bool {
-        lock.withLock {
-            pending[key, default: []].append(reply)
-            return pending[key]?.count == 1
+    private let lock = NSLock()
+    private var pending: [Key: Flight] = [:]
+
+    /// One per source per inventory. The host lock serializes cancellation with
+    /// registration, including cancellation while the source is still preparing.
+    final class Waiter: @unchecked Sendable {
+        private let probes: LaunchProbes
+        private let id = UUID()
+        private var key: Key?
+        private var cancelled = false
+
+        init(_ probes: LaunchProbes) { self.probes = probes }
+
+        func join(_ key: Key, reply: @escaping Reply) -> Bool {
+            let leader = probes.lock.withLock { () -> Bool? in
+                guard !cancelled else { return nil }
+                self.key = key
+                probes.pending[key, default: Flight(leader: id)].replies[id] = reply
+                return probes.pending[key]?.leader == id
+            }
+            guard let leader else {
+                reply(.failure(.checking))
+                return false
+            }
+            return leader
+        }
+
+        func cancel() {
+            let reply = probes.lock.withLock { () -> Reply? in
+                cancelled = true
+                guard let key else { return nil }
+                let removed = probes.pending[key]?.replies.removeValue(forKey: id)
+                if probes.pending[key]?.replies.isEmpty == true { probes.pending[key] = nil }
+                return removed
+            }
+            // Balance the inventory's group even if the blocking read never returns.
+            reply?(.failure(.checking))
+        }
+
+        func finish(with answer: Answer) {
+            let replies = probes.lock.withLock { () -> [UUID: Reply] in
+                // A cancelled leader can still serve peers, but never a replacement flight.
+                guard let key, probes.pending[key]?.leader == id else { return [:] }
+                return probes.pending.removeValue(forKey: key)?.replies ?? [:]
+            }
+            for reply in replies.values { reply(answer) }
         }
     }
 
     func waiterCount(_ key: Key) -> Int {
-        lock.withLock { pending[key]?.count ?? 0 }
-    }
-
-    func finish(_ key: Key, with answer: Answer) {
-        let waiters = lock.withLock { pending.removeValue(forKey: key) ?? [] }
-        for reply in waiters { reply(answer) }
+        lock.withLock { pending[key]?.replies.count ?? 0 }
     }
 }
 
@@ -49,9 +88,9 @@ struct LaunchSource: Sendable {
     var piForLaunch: PiModelCatalog?
     var executable: String?
 
-    private func start(_ reply: @escaping @Sendable (LaunchProbes.Answer, LaunchProbes.Key?) -> Void) {
+    private func start(_ waiter: LaunchProbes.Waiter?, reply: @escaping @Sendable (LaunchProbes.Answer, LaunchProbes.Key?) -> Void) {
         guard compatible else { return reply(.failure(.incompatible), nil) }
-        guard let host else { return reply(probe(), nil) }
+        guard let host, let waiter else { return reply(probe(), nil) }
         guard host.enabled(engine) else { return reply(.failure(.disabled), nil) }
         let store = host.runtimeStore(for: engine)
         let runtime = store?.active(engine.rawValue)
@@ -67,8 +106,8 @@ struct LaunchSource: Sendable {
             else { key.catalog = host.piCatalog.launchIdentity }
             guard key.catalog != nil else { return reply(.failure(.checking), nil) }
         }
-        guard host.launchProbes.join(key, reply: { [key] in reply($0, key) }) else { return }
-        host.launchProbes.finish(key, with: probe(expected: key.catalog))
+        guard waiter.join(key, reply: { [key] in reply($0, key) }) else { return }
+        waiter.finish(with: probe(expected: key.catalog))
     }
 
     /// Check at assembly, not when an individual probe finishes: another harness can
@@ -126,10 +165,14 @@ struct LaunchSource: Sendable {
         let stream = AsyncStream<LaunchInventory> { continuation in
             let answers = OSAllocatedUnfairLock(initialState: [AgentEngine: (LaunchProbes.Answer, LaunchProbes.Key?)]())
             let group = DispatchGroup()
-            for source in sources {
+            let waiters = sources.map { $0.host.map { LaunchProbes.Waiter($0.launchProbes) } }
+            continuation.onTermination = { reason in
+                if case .cancelled = reason { for waiter in waiters { waiter?.cancel() } }
+            }
+            for (source, waiter) in zip(sources, waiters) {
                 group.enter()
                 DispatchQueue.global(qos: .userInitiated).async {
-                    source.start { result, key in
+                    source.start(waiter) { result, key in
                         answers.withLock { $0[source.engine] = (result, key) }
                         group.leave()
                     }

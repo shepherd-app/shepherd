@@ -46,14 +46,16 @@ struct LaunchReadinessTests {
         let newer = LaunchProbes.Key(engine: .pi, revision: 2, runtime: nil)
         let replies = OSAllocatedUnfairLock(initialState: [LaunchProbes.Answer]())
         let reply: LaunchProbes.Reply = { value in replies.withLock { $0.append(value) } }
-        #expect(probes.join(key, reply: reply))
-        #expect(!probes.join(key, reply: reply))
-        #expect(probes.join(newer, reply: reply))
-        probes.finish(key, with: .failure(.checking))
-        probes.finish(newer, with: .success([]))
+        let first = LaunchProbes.Waiter(probes), second = LaunchProbes.Waiter(probes)
+        #expect(first.join(key, reply: reply))
+        #expect(!LaunchProbes.Waiter(probes).join(key, reply: reply))
+        #expect(second.join(newer, reply: reply))
+        first.finish(with: .failure(.checking))
+        second.finish(with: .success([]))
         #expect(replies.withLock { $0 } == [.failure(.checking), .failure(.checking), .success([])])
-        #expect(probes.join(newer, reply: reply), "completed authorization isn't cached")
-        probes.finish(newer, with: .failure(.noModels))
+        let fresh = LaunchProbes.Waiter(probes)
+        #expect(fresh.join(newer, reply: reply), "completed authorization isn't cached")
+        fresh.finish(with: .failure(.noModels))
         #expect(replies.withLock { $0.last } == .failure(.noModels))
     }
 
@@ -72,12 +74,14 @@ struct LaunchReadinessTests {
     private struct Gate: Sendable {
         let offer: HarnessOffer
         let key: LaunchProbes.Key
+        let leader: LaunchProbes.Waiter
 
         init(_ offer: HarnessOffer, _ engine: AgentEngine) {
             self.offer = offer
             key = LaunchProbes.Key(engine: engine, revision: offer.revision(of: engine), runtime: nil,
                                    catalog: engine == .pi ? offer.piCatalog.launchIdentity : nil)
-            #expect(offer.launchProbes.join(key) { _ in })
+            leader = LaunchProbes.Waiter(offer.launchProbes)
+            #expect(leader.join(key) { _ in })
         }
 
         var source: LaunchSource {
@@ -96,7 +100,7 @@ struct LaunchReadinessTests {
         }
 
         func release() {
-            offer.launchProbes.finish(key, with: .success([.init(engine: key.engine, model: "local/x", levels: nil)]))
+            leader.finish(with: .success([.init(engine: key.engine, model: "local/x", levels: nil)]))
         }
     }
 
@@ -269,6 +273,38 @@ struct LaunchReadinessTests {
         gate.release()
         let ready = await survivor.value
         #expect(try ready.resolve("pi:local/x").choice.engine == .pi)
+    }
+
+    @Test func lastCancellationRetiresFlightAndLateAnswerCannotFinishRetry() async throws {
+        let nowhere = URL(fileURLWithPath: "/nonexistent/launch-readiness")
+        let offer = HarnessOffer(pi: PiSetup(engine: .missing(app: nowhere), home: nowhere))
+        let old = Gate(offer, .pi)
+        let last = Task { await LaunchSource.inventory([old.source]) }
+        try await old.waitForCallers(1)
+        old.leader.cancel()
+        #expect(offer.launchProbes.waiterCount(old.key) == 1)
+        last.cancel()
+        #expect(await last.value.problems[.pi] == .checking)
+        #expect(offer.launchProbes.waiterCount(old.key) == 0)
+
+        let retry = Gate(offer, .pi)
+        let waiting = Task { await LaunchSource.inventory([retry.source]) }
+        try await retry.waitForCallers(1)
+        old.leader.finish(with: .failure(.noModels))
+        #expect(offer.launchProbes.waiterCount(retry.key) == 2)
+        retry.release()
+        #expect(await waiting.value.choices.map(\.model) == ["local/x"])
+    }
+
+    @Test func cancellationBeforeRegistrationDoesNotStartAnOrphan() {
+        let probes = LaunchProbes()
+        let key = LaunchProbes.Key(engine: .pi, revision: 0, runtime: nil)
+        let waiter = LaunchProbes.Waiter(probes)
+        waiter.cancel()
+        let answers = OSAllocatedUnfairLock(initialState: [LaunchProbes.Answer]())
+        #expect(!waiter.join(key) { result in answers.withLock { $0.append(result) } })
+        #expect(answers.withLock { $0 } == [.failure(.checking)])
+        #expect(probes.waiterCount(key) == 0)
     }
 
     @Test func freshProbeBypassesPickerAnswerButUsesSameCache() throws {
