@@ -28,6 +28,36 @@ struct ModelListingCacheTests {
         #expect(relaunched[host] == nil && KnownModels(cache: cache)[host] == nil)
     }
 
+    @Test func onlyAFreshMuseLogoutPromptsForSignIn() throws {
+        let root = try makeScratchDirectory("muse-listing")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = ModelListingCache(directory: root), host = UUID()
+        let known = KnownModels(cache: cache)
+        let current = "muse:meta/muse-spark-1.3"
+        var answer = ModelListing(models: [], defaultModel: nil, newThreadModels: [],
+                                  enabledHarnesses: ["muse"], museEmptyReason: .loggedOut)
+        let fresh = known.learn(answer, of: host)
+        cache.flush()
+        #expect(HarnessModelPicker(listing: fresh.forRunningThread(current: current)).rail().last?.signIn == true)
+        for cached in [known[host], KnownModels(cache: cache)[host]] {
+            let previous = try #require(cached)
+            #expect(HarnessModelPicker(listing: previous.forNewThreads).rail().last?.signIn == false)
+        }
+        answer.failedHarnesses = ["muse"]
+        let failed = known.learn(answer, of: host)
+        let picker = HarnessModelPicker(listing: failed.forRunningThread(current: current))
+        #expect(picker.failedBeside(.muse) && picker.rail().last?.signIn == false)
+        #expect(picker.sections(tab: .harness(.muse), current: current).first?.rows.first?.isCurrent == true)
+        #expect(failed.forNewThreads.models.isEmpty)
+        answer.failedHarnesses = nil
+        answer.museEmptyReason = .rejected
+        #expect(!HarnessModelPicker(listing: answer.forRunningThread(current: current)).offersModels(.muse))
+        answer.museEmptyReason = nil
+        answer.enabledHarnesses = []
+        #expect(!HarnessModelPicker(listing: answer.forRunningThread(current: current)).offersModels(.muse))
+        cache.flush()
+    }
+
     @Test func aHarnessThatCouldNotBeReadKeepsTheModelsItListedBefore() {
         let known = KnownModels(), host = UUID()
         known.learn(Self.listing, of: host)

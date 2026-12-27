@@ -422,8 +422,8 @@ final class HarnessOffer: @unchecked Sendable {
     /// fails leaves the list this runtime gave last, and is tried again sooner. `failed`: the ask failed
     /// (`AgentHarness.listingFailed`) and there's no list, or Muse has only a stale list.
     ///
-    /// `refreshing`: a picker's read, which never waits where there is any earlier list, from before a sign-in, an update or the
-    /// host's start too. That one is given as it is and asked for again in the background; `modelsChanged` says when that found
+    /// `refreshing`: a picker's read, which can reuse an earlier list, even from before a sign-in, an update or the host's
+    /// start, but not an expired Muse account answer. Background refresh calls `modelsChanged` when it found
     /// something else. Whoever decides on the answer once (a loop's run, a thread's start) waits for a current one instead.
     func offer(of harness: any AgentHarness, refreshing inBackground: Bool = false,
                clock: @escaping () -> Date = { Date() }) -> (listing: ModelListing, failed: Bool) {
@@ -434,7 +434,9 @@ final class HarnessOffer: @unchecked Sendable {
         let kept = lock.withLock { cache[harness.id] }
         if let kept, kept.runtime == runtime {
             if clock() < kept.until { return (kept.listing, kept.failed) }
-            if inBackground {
+            // Don't return an expired logout/rejection while rechecking it. With
+            // no models to show this is the same as a cold read.
+            if inBackground, kept.listing.museEmptyReason == nil {
                 refresh(harness, clock: clock)
                 return (kept.listing, kept.failed)
             }
@@ -470,7 +472,7 @@ final class HarnessOffer: @unchecked Sendable {
             let (last, before) = lock.withLock {
                 (cache[harness.id], unread && versions[harness.id, default: 0] == 0 ? earlier[harness.id] : nil)
             }
-            listing = last.flatMap { $0.runtime == runtime ? $0.listing : nil } ?? before
+            listing = last.flatMap { $0.runtime == runtime && $0.listing.museEmptyReason == nil ? $0.listing : nil } ?? before
                 ?? ModelListing(models: [], defaultModel: nil)
             // Short, but kept: a thread's start asks too, and must not wait out the same failure again.
             lifetime = 10

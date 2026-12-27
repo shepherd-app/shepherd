@@ -1270,7 +1270,8 @@ struct Composer: View, Equatable {
     private func pickerModels(_ catalog: ModelCatalog?, _ listing: ModelListing?) -> HarnessModelPicker? {
         var entries: [HarnessModelPicker.Entry]
         if let listing {
-            entries = HarnessModelPicker.entries(listing.everyHarness)
+            let current = projectSource == nil && harness == .muse ? pickerCurrent : nil
+            entries = HarnessModelPicker.entries(listing.forRunningThread(current: current))
         } else if let catalog {
             entries = catalog.models.map {
                 HarnessModelPicker.Entry(id: harness.qualified($0.id), context: $0.context, fast: $0.fast, name: $0.name)

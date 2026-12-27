@@ -94,7 +94,7 @@ public struct HarnessModelPicker: Equatable, Sendable {
     /// so one with nothing signed in still shows; else the harnesses are the ones `entries` list, and pi when they list none.
     public init(entries: [Entry], on: [Harness]? = nil, failed: Set<AgentEngine> = [],
                 museEmptyReason: ModelListing.MuseEmptyReason? = nil) {
-        self.museEmptyReason = museEmptyReason
+        self.museEmptyReason = failed.contains(.muse) ? nil : museEmptyReason
         self.failed = failed
         models = entries.map { entry in
             let (engine, bare) = AgentEngine.parse(entry.id)
@@ -178,8 +178,11 @@ public struct HarnessModelPicker: Equatable, Sendable {
         let words = Self.words(query)
         return [RailItem(tab: .recent, title: "Recent", count: nil, signIn: false)] + harnesses.map { harness in
             let count = words.isEmpty ? nil : models.filter { $0.engine == harness.id && Self.matches($0, words) }.count
+            // A qualified Muse launch can succeed without any catalog. Only account/read
+            // saying loggedOut authorizes the sign-in prompt, never an empty model list.
+            let signIn = harness.id == .muse ? museEmptyReason == .loggedOut : !failed.contains(harness.id)
             return RailItem(tab: .harness(harness.id), title: harness.name, count: count,
-                            signIn: !offersModels(harness.id) && !failedToLoad(harness.id) && !(harness.id == .muse && museEmptyReason == .rejected))
+                            signIn: signIn && !offersModels(harness.id))
         }
     }
 
@@ -262,7 +265,7 @@ public struct HarnessModelPicker: Equatable, Sendable {
         if engine == .muse {
             switch museEmptyReason {
             case .rejected: return ("Meta rejected the credential", "Check your Meta sign-in or API key in Settings.")
-            case nil: return ("No Muse Code models available", "Check your Meta sign-in or API key in Settings.")
+            case nil: return ("No Muse Code models available", "Reopen the picker to check again.")
             case .loggedOut: break
             }
         }
@@ -298,6 +301,18 @@ extension ModelListing {
         guard let enabledHarnesses else { return false }
         let listed = Set((newThreadModels ?? []).map { AgentEngine.parse($0).engine })
         return enabledHarnesses.contains { !listed.contains(AgentEngine(rawValue: $0)) }
+    }
+
+    /// A running thread can name a model the host couldn't list. Keep it selected
+    /// without treating it as a successful catalog read or adding it to new threads.
+    public func forRunningThread(current: String?) -> ModelListing {
+        var listing = everyHarness
+        guard let current, current.hasPrefix("muse:meta/"), current != "muse:meta/",
+              enabledHarnesses?.contains(AgentEngine.muse.rawValue) == true,
+              museEmptyReason == nil || failedEngines.contains(.muse),
+              !listing.models.contains(current) else { return listing }
+        listing.models.insert(current, at: 0)
+        return listing
     }
 
     /// The unrestricted pi catalog is still available to pi-specific callers. A thread picker

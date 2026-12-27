@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import ShepherdCore
 import ShepherdRemote
 import ShepherdProtocol
 @testable import ShepherdSessions
@@ -36,7 +37,7 @@ struct MuseAdapterTests {
             try bridge.receiveHost(["id": "state", "type": "get_state"])
             try bridge.receiveServer(["id": 1, "result": ["schema": ["version": 1], "sessionDurability": "durable",
                                                           "grantedCapabilities": ["sessionMcp"]] as MuseFrame])
-            var session: MuseFrame = ["sessionId": "native", "modelId": "spark"]
+            var session: MuseFrame = ["sessionId": "native", "modelId": config.model]
             if let savedMode { session["approvalMode"] = ["mode": savedMode] }
             try bridge.receiveServer(["id": 2, "result": ["session": session]])
             return bridge
@@ -90,6 +91,25 @@ struct MuseAdapterTests {
             #expect(start["permissionProfile"] == nil)
             #expect(start["approvalMode"] as? String == "promptUnmatched")
         }
+    }
+
+    @Test func explicitMuseSessionCanStartWithoutAPickerCatalog() throws {
+        let qualified = "muse:meta/muse-spark-1.3:max"
+        let level = try #require(qualified.firstMatch(of: HostChildren.thinkingSuffix))
+        let current = String(qualified[..<level.range.lowerBound])
+        let (engine, model) = AgentEngine.parse(current)
+        #expect(engine == .muse && model == "meta/muse-spark-1.3")
+        let fixture = Fixture()
+        let bridge = try fixture.open(["SHEPHERD_MUSE_MODEL": String(model.dropFirst("meta/".count)),
+                                       "SHEPHERD_MUSE_THINKING": String(level.output.1)])
+        let start = try fixture.params("session/start")
+        #expect(start["modelId"] as? String == "muse-spark-1.3")
+        #expect(bridge.model == "muse-spark-1.3" && bridge.thinking == "max")
+        let empty = ModelListing(models: [], defaultModel: nil, newThreadModels: [], enabledHarnesses: ["muse"])
+        #expect(HarnessModelPicker(listing: empty.forNewThreads).rail().last?.signIn == false)
+        let running = HarnessModelPicker(listing: empty.forRunningThread(current: current))
+        let row = try #require(running.sections(tab: .harness(.muse), current: current).first?.rows.first)
+        #expect(row.id == current && row.isCurrent && running.rail().last?.signIn == false)
     }
 
     @Test func standaloneKeyCannotSilentlyReplaceSubscription() throws {

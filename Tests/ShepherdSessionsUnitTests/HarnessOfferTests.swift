@@ -67,6 +67,10 @@ struct HarnessOfferTests {
         var merged = ModelListing(models: [], defaultModel: nil)
         merged.add(confirmed.listing, of: .muse)
         #expect(merged.forNewThreads.museEmptyReason == .loggedOut)
+        now += 61
+        harness.listed = nil
+        let expired = offer.offer(of: harness, refreshing: true, clock: { now })
+        #expect(expired.failed && expired.listing.museEmptyReason == nil)
     }
 
     @Test func aFailedListingKeepsTheLastOneAndAsksAgainSoon() {

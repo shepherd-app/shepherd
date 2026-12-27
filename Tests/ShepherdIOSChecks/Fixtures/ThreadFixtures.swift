@@ -201,6 +201,16 @@ extension FixtureCatalog {
             // A Kestrel thread's picker (the boards' state): on Kestrel, gpt-6 checked, its Thinking and Speed pinned under the list.
             FixtureScreen(name: "thread-models-kestrel", hosts: ThreadFixtures.harnesses(kestrelThread: true), routes: [.thread(preview)],
                           prepare: { app in app.navigator.composerPresentation.state(for: preview).choosingModel = true }),
+            FixtureScreen(name: "thread-muse-current", hosts: ThreadFixtures.museCurrent(), routes: [.thread(preview)],
+                          prepare: { app in
+                              app.navigator.composerPresentation.state(for: preview).choosingModel = true
+                              await FixtureWindows.wait("the thread’s active Muse model", seconds: 10) {
+                                  MobileHarnessPicker.active?.sections.first?.rows.first?.isCurrent == true
+                              }
+                              let picker = MobileHarnessPicker.active
+                              FixtureCheck.check(picker?.sections.first?.rows.first?.id == "muse:meta/muse-spark-1.3"
+                                                  && picker?.rail.last?.signIn == false, "current Muse model without a catalog")
+                          }),
         ] + ResponseVisibilityFixtures.screens
     }
 }
@@ -459,6 +469,21 @@ enum ThreadFixtures {
             snapshot.thinking = "high"
         }
         hosts[0].threads[FixtureData.preview] = snapshot
+        return hosts
+    }
+
+    static func museCurrent() -> [FixtureHostData] {
+        var snapshot = thread()
+        snapshot.model = "meta/muse-spark-1.3"
+        snapshot.thinking = "max"
+        snapshot.running = true
+        var hosts = hosts(preview: snapshot)
+        if let index = hosts[0].state.agents.firstIndex(where: { $0.id == FixtureData.preview }) {
+            hosts[0].state.agents[index].engine = .muse
+        }
+        hosts[0].enabledHarnesses = ["pi", "muse"]
+        hosts[0].newThreadModels = hosts[0].models
+        hosts[0].names = ["muse:meta/muse-spark-1.3": "Spark 1.3"]
         return hosts
     }
 

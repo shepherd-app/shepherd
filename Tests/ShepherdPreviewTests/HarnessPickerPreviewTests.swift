@@ -93,12 +93,14 @@ struct HarnessPickerPreviewTests {
         }
     }
 
-    @Test(arguments: ["failed", "rejected", "loggedOut"])
+    @Test(arguments: ["failed", "rejected", "loggedOut", "unknown", "running"])
     func museAccess(_ page: String) async throws {
         let listing = ModelListing(models: [], defaultModel: nil, enabledHarnesses: ["muse"],
                                    failedHarnesses: page == "failed" ? ["muse"] : nil,
                                    museEmptyReason: ModelListing.MuseEmptyReason(rawValue: page))
-        let state = HarnessPickerState(HarnessModelPicker(listing: listing), recent: [], current: nil)
+        let current = page == "running" ? "muse:meta/muse-spark-1.3" : nil
+        let models = HarnessModelPicker(listing: listing.forRunningThread(current: current))
+        let state = HarnessPickerState(models, recent: [], current: current)
         state.choose(tab: "harness:muse")
         try await Preview.render("harness-picker-muse-" + page, size: CGSize(width: 600, height: 470)) {
             HarnessPicker(state: state, thinking: [], currentThinking: "high", speeds: Self.speeds,
