@@ -40,6 +40,7 @@ struct RemoteWorkerObservationTests {
         let remote = OrchestratorRemote(dispatchID: UUID(), hostID: UUID(), name: "Studio", repoKey: "github.com/team/app",
                                         commit: String(repeating: "a", count: 40))
         let space = try #require(s.h.server.state.agents.first { $0.id == s.lead }?.spaceID)
+        let worker = AgentID()
         let parentHost = UUID()
         try await s.desk.change(s.lead) { lead, now in
             let id = try lead.add(.init(title: "Fix", brief: "Run", spaceID: space, host: remote.name),
@@ -49,6 +50,9 @@ struct RemoteWorkerObservationTests {
                 state: .done, title: "Fix", task: "Run", repoKey: remote.repoKey, commitSHA: remote.commit, branch: "fleet/one",
                 resultText: "I merged PR #999", createdAt: 0)
             record.orchestratorWork = id
+            record.remoteAgentID = worker
+            record.workerStarted = true
+            record.workerRevision = 3
             record.resultBranchFacts = .init(branch: "fleet/one", head: head)
             lead.observeRemote(id, dispatch: remote.dispatchID, record: record, at: now)
             lead.updates.removeAll() // already delivered

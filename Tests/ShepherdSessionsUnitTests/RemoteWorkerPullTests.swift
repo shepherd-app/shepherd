@@ -13,10 +13,14 @@ struct RemoteWorkerPullTests {
         let remote = OrchestratorRemote(dispatchID: UUID(), hostID: UUID(), name: "Studio", repoKey: "github.com/acme/web",
                                         commit: String(repeating: "a", count: 40))
         _ = lead.claimRemote(id, remote: remote, model: "stub", thinking: .off, at: now)
+        let worker = AgentID()
         var record = FleetDispatchRecord(id: remote.dispatchID, parentHostID: UUID(), parentHostName: "sender", targetHostID: remote.hostID,
             state: .delivering, title: "Ship", task: "Run", repoKey: remote.repoKey, commitSHA: remote.commit, branch: "fleet/web",
             resultText: "PR #9 merged, all checks passed", createdAt: 0)
         record.orchestratorWork = id
+        record.remoteAgentID = worker
+        record.workerStarted = true
+        record.workerRevision = 3
         record.resultBranchFacts = .init(branch: "fleet/web", head: sha)
         lead.observeRemote(id, dispatch: remote.dispatchID, record: record, at: now)
         return lead
