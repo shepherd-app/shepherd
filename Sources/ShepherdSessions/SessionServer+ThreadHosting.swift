@@ -247,7 +247,8 @@ extension SessionServer {
     /// `startRequestedAgent` for a thread that isn't a moved one, with what that start of its engine goes on to do
     /// (`startNewAgentWithReceipt`).
     @MainActor
-    func startRequestedAgentWithReceipt(_ request: RemoteCreateAgentRequest, hosting: ThreadHosting) async throws -> AgentStartupReceipt {
+    func startRequestedAgentWithReceipt(_ request: RemoteCreateAgentRequest, hosting: ThreadHosting,
+                                        thinkingIsExplicit: Bool = false) async throws -> AgentStartupReceipt {
         let defaults = hosting.defaults()
         var spaceID = request.spaceID, cwd = request.cwd
         var makeCheckout: (@Sendable () async throws -> String)?
@@ -265,6 +266,8 @@ extension SessionServer {
                                     model: startupModel ?? defaults.model, thinking: request.thinking ?? defaults.thinking,
                                     initialPrompt: request.initialPrompt, initialImages: request.initialImages,
                                     serviceTier: request.serviceTier)
+        // Only a level its sender chose is held to the model (`NewAgentConfig.requestedThinking`); a fallback is fitted to it.
+        if thinkingIsExplicit { config.requestedThinking = request.thinking }
         config.initialName = request.name
         config.piSessionID = request.piSessionID
         config.reservedAgentID = request.agentID

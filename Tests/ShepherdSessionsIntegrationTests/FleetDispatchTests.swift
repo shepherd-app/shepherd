@@ -814,6 +814,20 @@ struct FleetDispatchTests {
         #expect(held.states.sender == .failed && held.states.receiver == .failed)
     }
 
+    /// The engine took the task as a command and no turn follows: the dispatch ends with what the thread has to show (nothing),
+    /// not left running for a result that will never come, and the thread is started once.
+    @Test func aTaskTheEngineHandlesWithoutATurnEndsTheDispatchInsteadOfLeavingItRunning() async throws {
+        let held = try await Self.heldStart()
+        defer { try? held.open(); held.a.stop(); held.b.stop() }
+        let (b, id, agent) = (held.b, held.id, held.agent)
+        await b.server.enqueueValue { @Sendable in b.server.fleet?.dispatch.startupChanged(id, agent: agent, .handled) }
+        try await eventuallyOnMain("the dispatch to end on both Macs") { held.states.sender == .done && held.states.receiver == .done }
+        let read = try await held.parent.status(held.info)
+        #expect(read.failure == nil && (read.resultText ?? "").isEmpty, "no turn ran, so there is no answer to pass off as one")
+        #expect(b.dispatched.map(\.id) == [agent])
+        #expect(StubPi.launches().filter { $0.env["SHEPHERD_AGENT_ID"] == agent.rawValue }.count == 1, "nothing sent the task again")
+    }
+
     /// A person on the receiving Mac stops the thread before its engine took the task: the dispatch is stopped on both Macs, the
     /// thread stays, and nothing starts it again.
     @Test func aStartStoppedOnTheReceivingMacStopsTheDispatchAndKeepsTheThread() async throws {

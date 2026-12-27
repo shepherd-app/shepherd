@@ -23,7 +23,9 @@ extension SessionServer {
             if let moved = request.moved {
                 return .success(FleetStartedThread(agentID: try await adoptMovedThread(request, moved, hosting: hosting)))
             }
-            let receipt = try await startRequestedAgentWithReceipt(request, hosting: hosting)
+            // A thread or a loop named the level it sent; a person's picker sends its fallback, which is fitted to the model.
+            let explicit = request.dispatchedFrom?.agentID != nil || request.automationOrigin != nil
+            let receipt = try await startRequestedAgentWithReceipt(request, hosting: hosting, thinkingIsExplicit: explicit)
             return .success(FleetStartedThread(agentID: receipt.agentID, startup: receipt.updates, sessionID: receipt.sessionID))
         } catch {
             let failure = error as? AgentStartFailure
@@ -146,15 +148,13 @@ extension SessionServer {
         }
         // A thread that named no model takes this host's default only on its own harness: the conversation just installed is pi's.
         let ownDefault = defaults.model.map(AgentEngine.parseLaunch).flatMap { $0.engine == nil || $0.engine == .pi ? "pi:" + $0.model : nil }
-        // Nor does one that named no reasoning level take this host's default at a model that doesn't offer it, which would refuse the
-        // thread after its sender gave it up: it takes a level its model has here.
-        var thinking = request.thinking ?? defaults.thinking
-        if request.thinking == nil, let asked = request.model ?? ownDefault,
-           let levels = try? await resolveLaunch(asked).choice.levels, !levels.contains(thinking) {
-            thinking = levels.contains(.off) ? .off : levels.first ?? thinking
-        }
+        // The level it had is what it was left at, not a new choice: it is fitted to its model here (`admittedLaunch`), never a
+        // reason to refuse the thread after its sender gave it up.
+        let thinking = request.thinking ?? defaults.thinking
         var config = NewAgentConfig(spaceID: space.id, workingDirectory: cwd, model: request.model ?? ownDefault,
                                     thinking: thinking, initialPrompt: nil, serviceTier: request.serviceTier)
+        // The harness it ran on is a saved choice, a bare model's pi included: no other harness that lists the model takes it.
+        config.launchEngine = engine
         config.reservedAgentID = agentID
         config.initialName = request.name
         config.piSessionID = request.piSessionID

@@ -160,7 +160,8 @@ extension FleetDispatch {
             defer { self?.queue.async { [weak self] in self?.endWork(id) } }
             if let moving, let model = moving.model?.fleetNonEmpty {
                 let asked = (moving.engine ?? .pi).rawValue + ":" + model
-                if let problem = await admit(asked, moving.thinking) {
+                // Its level is what it was left at, which the taking Mac fits to the model: only the model is asked for.
+                if let problem = await admit(asked, nil) {
                     let refusal = Self.launchRefusal(problem, model: asked)
                     self?.queue.async { self?.failInbound(id, refusal.code, refusal.detail) }
                     return
@@ -363,12 +364,22 @@ extension FleetDispatch {
         switch status {
         case .pending:
             return
-        case .needsInput, .ready, .working, .handled:
-            // `handled`: the engine took the task as a command without a turn; it is up, and the thread says the rest.
+        case .needsInput, .ready, .working:
             if preparing { threadStarted(id) }
+        case .handled:
+            // The engine took the task as a command and no turn follows: the dispatch is over with what the thread has to show,
+            // not left running for a result nothing will produce.
+            if preparing { threadStarted(id) }
+            guard let started = inbound[id], started.record.state == .running, started.expectsResult,
+                  let facts = host.threadFacts(agent), facts.status != .working, facts.status != .blocked else { return }
+            finishRun(id, started, facts: facts)
         case .failed(let reason):
             guard preparing || (entry.record.state == .running && entry.expectsResult) else { return }
-            if let problem = host.threadFacts(agent)?.stopProblem { return failStoppedRun(id, entry, problem: problem) }
+            let facts = host.threadFacts(agent)
+            if let problem = facts?.stopProblem { return failStoppedRun(id, entry, problem: problem) }
+            // A start that couldn't confirm its opening isn't a dead engine: one seen working took the task, and its turn says the
+            // rest. Nothing here stops the engine or sends the task again.
+            if preparing, facts?.alive == true, facts?.status == .working || facts?.status == .blocked { return threadStarted(id) }
             failRun(id, entry, message: reason)
         case .cancelled:
             guard preparing else { return }
