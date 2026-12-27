@@ -2940,7 +2940,7 @@ public final class NativeThreadStore {
     }
 
     /// Send `text` as a new user message carrying `record` (what a design screen asks of its agent:
-    /// Variations, another direction), without touching the draft. While pi works it waits in the
+    /// Variations), without touching the draft. While pi works it waits in the
     /// queue; the host fences the record ahead of it where it takes one.
     public func send(text: String, designContext record: DesignViewRecord?, delivery: NativeThreadDelivery = .followUp) async {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, await readyToAct(),
