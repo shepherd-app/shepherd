@@ -311,6 +311,54 @@ struct ThreadHostingTests {
         #expect(side.runsOnPi && side.model == parent.model && side.sideChatOf == parent.id)
     }
 
+    @Test(arguments: [true, false])
+    func omittedEffortStaysAbsentAndUnsupportedEffortNeverLaunches(peer: Bool) async throws {
+        let h = try peerHost()
+        defer { h.stop() }
+        let harness = SpawnHarness()
+        h.server.harnesses = [.kestrel: harness]
+        h.server.setHarnesses(["kestrel": true])
+        let space = Space(name: "project", path: h.dir.path)
+        try await h.server.addSpace(space)
+        let pane = LeafPane(cwd: space.path)
+        let tab = ShepherdCore.Tab(spaceID: space.id, order: 0, layout: .leaf(pane))
+        let parent = Agent(name: "lead", spaceID: space.id, tabID: tab.id, paneID: pane.id)
+        try await h.server.addAgent(parent, withTab: tab)
+        let childID: AgentID
+        if peer {
+            // serveStubThreads uses saved Medium.
+            let caller = try ExtensionClient(path: h.socketPath)
+            defer { caller.closeConnection() }
+            try caller.send(.helloAgent(agentID: parent.id))
+            try caller.send(.spawnAgent(id: 1, agentID: parent.id, cwd: space.path, prompt: "Inspect", model: "acme/large"))
+            guard case .agents(1, let rows, _) = try await caller.reply(), let child = rows.first else {
+                Issue.record("omitted effort was refused"); return
+            }
+            childID = child.id
+            try caller.send(.spawnAgent(id: 2, agentID: parent.id, cwd: space.path, prompt: "Inspect",
+                                        model: "acme/high-only", thinking: "low"))
+            guard case .error(2, "spawn_failed", let message) = try await caller.reply() else {
+                Issue.record("unsupported explicit effort was not refused"); return
+            }
+            #expect(message == LaunchInventory.Problem.unsupportedThinking.localizedDescription)
+        } else {
+            let hosting = ThreadHosting(defaults: {
+                .init(model: nil, thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+            }, launch: { .init() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
+            let omitted = RemoteCreateAgentRequest(spaceID: space.id, cwd: nil, model: "acme/large", thinking: nil, initialPrompt: "Inspect")
+            childID = try await h.server.startRequestedAgent(omitted, hosting: hosting)
+            let explicit = RemoteCreateAgentRequest(spaceID: space.id, cwd: nil, model: "acme/high-only", thinking: .low, initialPrompt: "Inspect")
+            let failure = await #expect(throws: AgentStartFailure.self) {
+                try await h.server.startRequestedAgent(explicit, hosting: hosting)
+            }
+            #expect(failure?.message == LaunchInventory.Problem.unsupportedThinking.localizedDescription)
+        }
+        let child = try #require(h.server.state.agents.first { $0.id == childID })
+        #expect(child.engine == .kestrel && child.thinkingLevel == nil)
+        #expect(harness.efforts.current == [nil], "Only the omitted request reaches the harness, without saved Medium")
+        #expect(h.server.state.agents.count == 2)
+    }
+
     /// Explicit harnesses are pinned; bare provider/model uses live inventory, never the first available model.
     @Test func agentSpawnStartsOnAHarnessThatIsOnAndRefusesOneThatIsOff() async throws {
         let h = try peerHost()
@@ -1121,12 +1169,19 @@ struct ThreadHostingTests {
     }
 }
 
-/// A harness that lists two models and starts nothing, for agent_spawn's choice of harness.
+/// Capture the actual effort at the harness boundary, not just the caller's request.
 private struct SpawnHarness: AgentHarness {
+    let efforts = Locked<[ThinkingLevel?]>([])
     var id: AgentEngine { .kestrel }
     var name: String { "Kestrel" }
     var note: String { "0.0.0" }
     func runs(_ config: NewAgentConfig) -> Bool { true }
-    func models() -> ModelListing { ModelListing(models: ["acme/large", "acme/small", "stub/model-a"], defaultModel: "acme/large") }
-    func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand { SessionCommand(argv: ["/bin/sleep", "30"], env: [:]) }
+    func models() -> ModelListing {
+        ModelListing(models: ["acme/large", "acme/small", "stub/model-a", "acme/high-only"], defaultModel: "acme/large",
+                     thinkingLevels: ["acme/high-only": ["high"]])
+    }
+    func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
+        efforts.withValue { $0.append(launch.thinking) }
+        return SessionCommand(argv: ["/bin/sleep", "30"], env: [:])
+    }
 }

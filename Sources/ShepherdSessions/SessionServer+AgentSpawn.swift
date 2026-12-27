@@ -282,7 +282,9 @@ extension SessionServer {
                 guard let harness = harnesses[engine] else {
                     throw AgentStartFailure(message: "This thread runs on \(engine.rawValue), which this Shepherd doesn't have.")
                 }
-                let inherited = await projects.launchDefaults(for: cwd)
+                // A new launch or its startup retry has already been admitted. A nil
+                // effort there must stay absent, not be filled from a space preference.
+                let inherited = spawn.startup == nil ? await projects.launchDefaults(for: cwd) : nil
                 // A space's default model is pi's: a Codex thread with none of its own takes Codex's default.
                 var model = spawn.takeModelOverride() ?? agent.model ?? (engine == .codex ? nil : inherited?.model)
                 if model == nil {

@@ -24,6 +24,8 @@ public struct NewAgentConfig: Sendable {
     /// A caller's fallback (also used for previews), not evidence of an explicit pick.
     public var thinking: ThinkingLevel
     public var requestedThinking: ThinkingLevel?
+    /// Admission found no verified levels. Keep the preview fallback out of the launch.
+    var omitLaunchThinking = false
     /// Set for a saved engine/picker identity, including a legacy bare Pi row.
     public var launchEngine: AgentEngine?
     /// A stated preference pins only an otherwise unqualified request.
@@ -146,7 +148,7 @@ public struct NewAgentConfig: Sendable {
             paneID: primary.id,
             status: .idle,
             model: model,
-            thinkingLevel: thinking,
+            thinkingLevel: omitLaunchThinking ? nil : thinking,
             // Provisional: pi's namer replaces it with a real title from the
             // agent's opening prompt, whether that prompt came from the sheet
             // or was typed into the TUI afterwards (⌘N). A design names itself.

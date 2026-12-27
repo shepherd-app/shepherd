@@ -264,6 +264,7 @@ extension SessionServer {
             }
             let choice = resolution.choice
             config.model = legacy && choice.engine == .pi ? bare : choice.model
+            config.omitLaunchThinking = resolution.thinking == nil && choice.levels?.isEmpty != false
             config.thinking = resolution.thinking ?? config.thinking.clamped(to: choice.levels ?? [])
             return (config, choice.engine)
         } catch let problem as LaunchInventory.Problem {
