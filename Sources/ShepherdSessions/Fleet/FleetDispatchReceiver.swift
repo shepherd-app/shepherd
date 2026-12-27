@@ -385,12 +385,14 @@ extension FleetDispatch {
         case .ready, .working:
             if preparing { threadStarted(id, confirmedWorking: status == .working) }
         case .handled:
-            // The engine took the task as a command and no turn follows: the dispatch is over with what the thread has to show,
-            // not left running for a result nothing will produce.
-            if preparing { threadStarted(id) }
-            guard let started = inbound[id], started.record.state == .running, started.expectsResult,
-                  let facts = host.threadFacts(agent), facts.status != .working, facts.status != .blocked else { return }
-            finishRun(id, started, facts: facts)
+            // No model turn followed this command. Any assistant text in history
+            // belongs to an earlier turn, not to the sender's task.
+            guard preparing else { return }
+            let facts = host.threadFacts(agent)
+            if let problem = facts?.stopProblem { return failStoppedRun(id, entry, problem: problem) }
+            var started = entry
+            started.record.state = .running
+            finishRun(id, started, facts: facts, handledCommand: true)
         case .failed(let reason):
             guard preparing || (entry.record.state == .running && entry.expectsResult) else { return }
             let facts = host.threadFacts(agent)
@@ -707,7 +709,7 @@ extension FleetDispatch {
     }
 
     /// The thread settled: read its last message and its branch, keep them on the record, and push them.
-    private func finishRun(_ id: UUID, _ found: Inbound, facts: FleetThreadFacts?) {
+    private func finishRun(_ id: UUID, _ found: Inbound, facts: FleetThreadFacts?, handledCommand: Bool = false) {
         // A loop step waiting on its helpers may still report: `endHelperHold` comes back to it. One that has reported is over,
         // whatever its helpers do.
         if found.record.kind == .loopStep, facts?.waitingOnHelpers == true, found.record.loopReport?.answersStep != true { return }
@@ -717,7 +719,7 @@ extension FleetDispatch {
         let token = UUID()
         entry.finishingRun = token
         inbound[id] = entry
-        let text = entry.record.remoteAgentID.flatMap(host.threadResult) ?? ""
+        let text = handledCommand ? "" : entry.record.remoteAgentID.flatMap(host.threadResult) ?? ""
         let worktree = facts?.worktree ?? entry.worktree
         let branch = entry.record.branch
         let start = entry.record.commitSHA
