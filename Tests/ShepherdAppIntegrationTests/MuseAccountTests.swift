@@ -63,6 +63,13 @@ struct MuseAccountTests {
                 echo '{"jsonrpc":"2.0","method":"account/loginCompleted","params":{"outcome":"granted"}}'
                 sleep 0.5
                 if test -f delay-write; then save; fi
+                # What Muse saved changes without a new Meta login in it.
+                if test -f saved-garbage; then echo 'not json' > config/muse/auth.json; fi
+                if test -f saved-removed; then rm -f config/muse/auth.json; fi
+                if test -f saved-without-meta; then echo '{"providers":{"other":{"grant":"new"}}}' > config/muse/auth.json; fi
+                if test -f saved-other-provider; then
+                    echo '{"version":2,"providers":{"other":{"grant":"'"$$"'"},"meta":{"grant":"prior","storage":"file"}}}' > config/muse/auth.json
+                fi
                 rmdir busy 2>/dev/null || true
                 exit 0
             fi
@@ -147,6 +154,17 @@ struct MuseAccountTests {
             #expect(ended.phase == .failed && ended.message?.contains("can’t read the account") == true)
             #expect(saved(home) == prior && exists("signed-in", in: home))
             #expect(await store.inventory().map(\.auth) == [.signedIn, .notSignedIn])
+        }
+        // Neither losing sight of the saved login nor a change to anything but Meta's entry is a new grant.
+        for change in ["saved-garbage", "saved-removed", "saved-without-meta", "saved-other-provider"] {
+            try await signIn(["signed-in", "lose-write", change], savedBefore: prior) { home, _, ended in
+                #expect(ended.phase == .failed && ended.message?.contains("can’t read the account") == true, "\(change)")
+                #expect(saved(home) != prior && exists("signed-in", in: home), "\(change)")
+            }
+        }
+        // Nor is a saved login that could not be read when the challenge was issued.
+        try await signIn(["signed-in"], savedBefore: "not json") { home, _, ended in
+            #expect(ended.phase == .failed && saved(home)?.contains("grant") == true)
         }
         for markers in [["signed-in"], ["signed-in", "delay-write"]] {
             try await signIn(markers, savedBefore: prior) { home, store, ended in

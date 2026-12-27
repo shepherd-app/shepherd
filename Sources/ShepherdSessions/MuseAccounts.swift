@@ -101,8 +101,12 @@ public struct MuseAccounts: Sendable {
         do { saved = try exchange(.read) } catch is CancellationError { throw CancellationError() } catch { throw Self.unverified }
         guard saved.state == "accountLogin" else { throw Self.unverified }
         // An account that was already signed in reads the same whether or not the new grant was
-        // saved. Only what Muse saved having changed since the challenge tells them apart.
-        guard before.state == "loggedOut" || savedLogin() != before.saved else { throw Self.unverified }
+        // saved. Only Muse's saved Meta login, readable both at the challenge and now, and different,
+        // tells them apart. Not being able to read it is never evidence. A token Muse renews by
+        // itself while the person approves looks the same; nothing here can rule that out.
+        if before.state != "loggedOut" {
+            guard let then = before.saved, let now = savedLogin(), then != now else { throw Self.unverified }
+        }
     }
 
     /// What the login's own process saw before the grant. Never logged, sent or kept.
@@ -111,9 +115,14 @@ public struct MuseAccounts: Sendable {
         var saved: SHA256Digest?
     }
 
-    /// A digest of Muse's saved login (see `MuseHarness.environment`), only to compare; nil when unreadable.
+    /// A digest of Muse's saved Meta login alone (see `MuseHarness.environment`), only to compare.
+    /// Nil when the file or that entry is missing or unreadable. Other providers never count.
     private func savedLogin() -> SHA256Digest? {
-        (try? Data(contentsOf: home.appendingPathComponent("config/muse/auth.json"))).map { SHA256.hash(data: $0) }
+        guard let data = try? Data(contentsOf: home.appendingPathComponent("config/muse/auth.json")),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let meta = (object["providers"] as? [String: Any])?["meta"] as? [String: Any], !meta.isEmpty,
+              let entry = try? JSONSerialization.data(withJSONObject: meta, options: [.sortedKeys]) else { return nil }
+        return SHA256.hash(data: entry)
     }
 
     package func logout() throws {
