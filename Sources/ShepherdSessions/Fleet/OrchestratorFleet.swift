@@ -7,7 +7,7 @@ import ShepherdProtocol
 struct OrchestratorFlight: Sendable {
     struct Deferred: Error { let reason: String }
     var record: FleetDispatchRecord
-    var pin: FleetDispatchGit.Pin
+    var pin: FleetDispatchGit.Pin?
     var remote: OrchestratorRemote
 }
 
@@ -47,18 +47,25 @@ extension FleetDispatch {
         }
     }
 
-    func planWorker(_ item: OrchestratorWork, parent: Agent, project: Space, pin: FleetDispatchGit.Pin,
+    func planWorker(_ item: OrchestratorWork, parent: Agent, project: Space, pin: FleetDispatchGit.Pin?, dependency: FleetWorkerDependency?,
                     model: String, thinking: ThinkingLevel, task: String, named: UUID?) throws -> OrchestratorFlight? {
         try checkOrchestrator(parent.id)
         guard let key = project.repoKey, !key.isEmpty, task.utf8.count <= FleetDispatchProtocol.maxTaskBytes else {
             throw OrchestratorRefusal("The project has no Fleet identity or the brief is too long.")
         }
+        guard let sha = dependency?.head ?? pin?.sha else { throw OrchestratorRefusal("Missing worker revision.") }
+        if let dependency {
+            guard let named, pin == nil, authorizedSource(dependency, owner: parent.id, target: named, project: project) else {
+                throw OrchestratorRefusal("Cannot verify this result on the original Mac. Check pairing and update both Macs.")
+            }
+        }
         var record = FleetDispatchRecord(parentAgentID: parent.id, parentHostID: hostID, parentHostName: hostName(),
             parentTitle: parent.name, requestedHost: named?.uuidString, state: .preparing, title: "W\(item.id) \(item.title)",
-            titleGiven: true, task: task, repoKey: key, commitSHA: pin.sha, subdir: pin.subdir, model: model,
+            titleGiven: true, task: task, repoKey: key, commitSHA: sha, subdir: pin?.subdir, model: model,
             thinking: thinking.rawValue, spaceID: project.id, createdAt: now)
         record.parentDepth = parent.threadDepth
         record.orchestratorWork = item.id
+        record.workerDependency = dependency
         let macs = readyMacs(record)
         let provider = Self.launchProvider(model)
         if let provider, pressure.limitRemaining(provider) != nil { throw OrchestratorFlight.Deferred(reason: "Waiting for the \(provider) provider limit to lift") }
@@ -77,18 +84,34 @@ extension FleetDispatch {
         record.without = mac.withoutCommands
         orchestratorReservations[record.id] = target
         return OrchestratorFlight(record: record, pin: pin, remote: .init(dispatchID: record.id, hostID: target,
-            name: mac.name, repoKey: key, commit: pin.sha))
+            name: mac.name, repoKey: key, commit: sha))
     }
 
     func acceptsWorker(_ record: FleetDispatchRecord) -> Bool {
         guard let parent = record.parentAgentID, let number = record.orchestratorWork, let target = record.targetHostID,
               let model = record.model, target != hostID, (try? checkOrchestrator(parent)) != nil else { return false }
         let state = host.state()
-        guard let item = state.agents.first(where: { $0.id == parent })?.orchestrator?[number],
+        guard let lead = state.agents.first(where: { $0.id == parent })?.orchestrator, let item = lead[number],
               item.followsRemote, let receipt = item.placement?.remote, receipt.dispatchID == record.id,
               receipt.hostID == target, receipt.commit == record.commitSHA, receipt.repoKey == record.repoKey,
               state.spaces.contains(where: { !$0.hidden && $0.id == item.spaceID && $0.repoKey == record.repoKey }),
               let mac = readyMacs(record).first(where: { $0.hostID == target }) else { return false }
+        if let dependency = record.workerDependency {
+            guard let revision = try? OrchestratorRevision.required(for: item, in: lead),
+                  let remote = revision.remote, remote.hostID == target,
+                  FleetWorkerDependency(work: revision.source, remote: remote) == dependency,
+                  let project = state.spaces.first(where: { $0.id == item.spaceID }),
+                  revision.repository == item.repository,
+                  revision.repository == OrchestratorRepository(key: record.repoKey, path: (project.path as NSString).expandingTildeInPath),
+                  record.commitSHA == dependency.head,
+                  authorizedSource(dependency, owner: parent, target: target, project: project) else { return false }
+        }
+        if let source = item.reviews {
+            guard let producer = lead[source], producer.state == .inReview,
+                  let pr = producer.placement?.remote == nil ? producer.pullRequest : item.remoteReview,
+                  !pr.merged, pr.head == record.commitSHA,
+                  item.reviewingHead == record.commitSHA, producer.repository?.key == record.repoKey else { return false }
+        }
         let provider = Self.launchProvider(model)
         return mac.problems(needsXcode: needsXcode(record), provider: provider).isEmpty && provider.flatMap(pressure.limitRemaining) == nil
     }

@@ -2497,9 +2497,21 @@ public final class SessionServer: @unchecked Sendable {
 
     private var fleetSpacesSource: FleetSpacesSource?
 
+    /// Only the UI that implements the answer surface opts in at hello. Neither a
+    /// generic app connection nor the Fleet transport counts as a viewer.
+    private func canAnswerWorker(_ client: ExtensionConnection) -> Bool {
+        client.authenticated && client.fleetPeerID == nil && (client.isLocal || client.fleetDeviceID != nil)
+            && client.clientCapabilities.contains(RemoteProtocol.workerViewCapability)
+            && orchestratorsAvailable && !drainingForUpdate && !hostUpdateReserved
+    }
+
     /// Gives the dispatch engine what it needs of this server: the workspace and settings, the thread it
     /// starts and stops and messages, and the parent's own queue for results. Server queue.
     private func wireFleetDispatch(_ service: FleetService) {
+        service.dispatch.hasAnswerViewer = { [weak self] in
+            guard let self else { return false }
+            return self.clients.values.contains(where: self.canAnswerWorker)
+        }
         service.dispatch.servesWorkerFacts = { [weak self] in
             guard let self else { return false }
             return self.orchestratorsAvailable && !self.drainingForUpdate && !self.hostUpdateReserved
@@ -5263,15 +5275,14 @@ public final class SessionServer: @unchecked Sendable {
             // Authorized by `MessageSpec` (offered only while `orchestratorsAvailable`).
             switch request {
             case .worker(let query):
-                guard client.isLocal || client.fleetDeviceID != nil, client.fleetPeerID == nil,
-                      let fleet, orchestratorsAvailable else {
+                guard canAnswerWorker(client), let fleet else {
                     send(.error(id: id, code: "forbidden", message: "Worker unavailable."), to: client)
                     return
                 }
                 fleet.dispatch.forwardWorker(query, viewer: client.workerViewer, id: id,
                     authorized: { [weak self, weak client] in
                         guard let self, let client else { return false }
-                        return self.orchestratorsAvailable && client.authenticated && self.clients[client.fd] === client
+                        return self.canAnswerWorker(client) && self.clients[client.fd] === client
                     }) { [weak self, weak client] result in
                     guard let self, let client, client.authenticated, self.clients[client.fd] === client else { return }
                     self.send(result, to: client)
@@ -7525,7 +7536,7 @@ public final class SessionServer: @unchecked Sendable {
             if case .consult(let question, let details, let options, let pictures) = request,
                let origin = store.state.agents.first(where: { $0.id == agent })?.dispatchedFrom {
                 let prompt = WorkerConsultation.Prompt(question: question, details: details, options: options ?? [], pictures: pictures ?? [])
-                let reject = ExtensionReply.error(id: id, code: "consultation_unavailable", message: "No routine consultation is available. No permission was granted.")
+                let reject = ExtensionReply.error(id: id, code: "consultation_unavailable", message: "No supported consultation or answer viewer is available. Ask the person here. No permission was granted.")
                 guard !drainingForUpdate, let engine = fleet?.dispatch,
                       let intent = FleetDispatch.ConsultationIntent(prompt),
                       let lead = origin.agentID,

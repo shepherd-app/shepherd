@@ -1670,10 +1670,14 @@ public final class RemoteHostClient: @unchecked Sendable {
 
     // MARK: - Connection plumbing (client queue)
 
-    /// A request's id once sent, and whether its task was cancelled first. Client queue only.
+    /// Cancellation must win even when the client queue is busy. The last locked
+    /// check commits us to a possible send; never hold a lock across transport I/O.
     private final class RequestTicket: @unchecked Sendable {
-        var id: Int?
-        var cancelled = false
+        var id: Int? // Client queue only.
+        private let lock = NSLock()
+        private var cancelled = false
+        func cancel() { lock.withLock { cancelled = true } }
+        var canSend: Bool { lock.withLock { !cancelled } }
     }
 
     /// The one rule for a request that waits on slow work on the host (a harness listing or start, git, a helper): it
@@ -1700,12 +1704,13 @@ public final class RemoteHostClient: @unchecked Sendable {
 
     /// Issue an id-correlated request and await its reply. A `cancellable` request (a read: a
     /// snapshot, a page, an image) throws `CancellationError` as soon as its task is cancelled,
-    /// and its late reply is dropped without ending the connection. A mutation is never
-    /// cancellable: its outcome is known only from its reply or a timeout.
+    /// and its late reply is dropped without ending the connection. Worker answers
+    /// explicitly distinguish cancellation before send from loss of an acknowledgement.
     func request(
         timeout: TimeInterval = RemoteHostClient.requestTimeout,
         connectionGeneration: UUID? = nil,
         cancellable: Bool = false,
+        workerAnswer: Bool = false,
         keepConnectionOnTimeout: Bool = false,
         _ make: @escaping (Int) -> RemoteRequest
     ) async throws -> RemoteReply {
@@ -1713,7 +1718,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 queue.async {
-                    guard !ticket.cancelled else {
+                    guard ticket.canSend else {
                         continuation.resume(throwing: CancellationError())
                         return
                     }
@@ -1723,9 +1728,14 @@ public final class RemoteHostClient: @unchecked Sendable {
                     }
                     let id = self.nextRequestID
                     self.nextRequestID += 1
+                    let message = make(id)
+                    guard ticket.canSend else {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
                     ticket.id = id
                     self.pendingReplies[id] = continuation
-                    guard self.transmit(id: id, make(id)) else {
+                    guard self.transmit(id: id, message) else {
                         // A remote client was torn down, which already failed it; a local one fails just this.
                         self.pendingReplies.removeValue(forKey: id)?.resume(throwing: RemoteHostClientError.rejected(
                             code: "not_sent", message: "The host isn't reading requests right now. Try again."))
@@ -1749,12 +1759,16 @@ public final class RemoteHostClient: @unchecked Sendable {
                 }
             }
         } onCancel: {
-            guard cancellable else { return }
+            guard cancellable || workerAnswer else { return }
+            ticket.cancel()
             queue.async {
-                ticket.cancelled = true
                 guard let id = ticket.id, let pending = self.pendingReplies.removeValue(forKey: id) else { return }
                 self.cancelledReplies.insert(id)
-                pending.resume(throwing: CancellationError())
+                if workerAnswer {
+                    pending.resume(throwing: RemoteHostClientError.outcomeUnknown(message: "The answer may have arrived. Refresh the worker; never replay it."))
+                } else {
+                    pending.resume(throwing: CancellationError())
+                }
                 self.notifyIdle()
             }
         }

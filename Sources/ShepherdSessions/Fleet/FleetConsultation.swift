@@ -11,7 +11,7 @@ extension FleetDispatch {
         init?(_ prompt: WorkerConsultation.Prompt) {
             guard prompt.details == nil, prompt.options.isEmpty, prompt.pictures.isEmpty else { return nil }
             if let routine = WorkerConsultation.Routine(request: prompt) { self = .preference(routine) }
-            else if let intent = FleetFactRequest.Intent(rawValue: prompt.question) { self = .fact(intent) }
+            else if let intent = FleetFactRequest.Intent(rawValue: prompt.question), intent != .viewer { self = .fact(intent) }
             else { return nil }
         }
     }
@@ -27,7 +27,8 @@ extension FleetDispatch {
         let ticket: UUID
         let notice: WorkerConsultation?
         let finish: (String?) -> Void
-        let expires = ContinuousClock.now.advanced(by: .seconds(600))
+        var published = false
+        var expires = ContinuousClock.now.advanced(by: .seconds(5))
 
         init(caller: UUID, request: Int, lead: AgentID, worker: AgentID, peer: UUID, thread: RPCThreadState,
              address: WorkerConsultation.Address, intent: ConsultationIntent, finish: @escaping (String?) -> Void) {
@@ -55,7 +56,7 @@ extension FleetDispatch {
               origin.hostID != hostID, agent.movedTo == nil, agent.sideChatOf == nil, agent.orchestrator == nil,
               !isMoving(worker), consultations[origin.dispatchID] == nil,
               capabilities(of: origin.hostID)?.contains(RemoteProtocol.fleetWorkerCapability) == true,
-              var entry = inbound[origin.dispatchID], entry.expectsResult, !entry.cancelledBySender, entry.finishingRun == nil,
+              let entry = inbound[origin.dispatchID], entry.expectsResult, !entry.cancelledBySender, entry.finishingRun == nil,
               entry.record.matches(.init(lead: lead, work: work, dispatchID: origin.dispatchID, worker: worker),
                                    parent: origin.hostID, target: hostID),
               let thread = workerThread(worker), thread.isServable, thread.running, !thread.stopRequested,
@@ -69,35 +70,50 @@ extension FleetDispatch {
             guard let self, let pending, self.consultations[id] === pending else { return }
             self.endConsultation(id)
         }
-        if case .fact(let key) = intent {
-            let query = WorkerRequest(lead: lead, work: work, dispatchID: id, worker: worker)
-            guard let pin = FleetWorkerCall(query, record: entry.record),
-                  let link = factLink(pin, peer: origin.hostID) else { return endConsultation(id) }
-            let fact = FleetFactRequest(pin: pin, address: address, intent: key)
-            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-            Task {
-                let response = try? await link.fleetFact(fact)
-                queue.async { [self] in
-                    guard let pending = consultations[id], pending.ticket == address.questionID else { return }
-                    guard let response, response.matches(fact), deadline > .now,
-                          factLink(pin, peer: pending.peer) === link,
-                          let active = workerThread(worker), active === pending.thread,
-                          active.fleetAttempt == address.attempt, active.isServable, active.running,
-                          active.session.isAlive, !active.stopRequested, active.dialogs.isEmpty else {
-                        return endConsultation(id)
-                    }
-                    let text = ConsultationPolicy.guidance(response.answer, commit: inbound[id]?.record.commitSHA)
-                    endConsultation(id, guidance: text)
-                }
+        let query = WorkerRequest(lead: lead, work: work, dispatchID: id, worker: worker)
+        guard let pin = FleetWorkerCall(query, record: entry.record),
+              let link = factLink(pin, peer: origin.hostID) else { return endConsultation(id) }
+        let key: FleetFactRequest.Intent
+        switch intent {
+        case .fact(let fact): key = fact
+        case .preference:
+            guard capabilities(of: origin.hostID)?.contains(RemoteProtocol.workerViewerProbeCapability) == true else {
+                return endConsultation(id)
             }
-            return
+            key = .viewer
         }
+        let fact = FleetFactRequest(pin: pin, address: address, intent: key)
+        Task {
+            let response = try? await link.fleetFact(fact)
+            queue.async { [self] in
+                guard let pending = consultations[id], pending.ticket == address.questionID else { return }
+                guard let response, response.matches(fact), pending.expires > .now,
+                      factLink(pin, peer: pending.peer) === link,
+                      let active = workerThread(worker), active === pending.thread,
+                      active.fleetAttempt == address.attempt, active.isServable, active.running,
+                      active.session.isAlive, !active.stopRequested, active.dialogs.isEmpty else {
+                    return endConsultation(id)
+                }
+                if pending.notice != nil {
+                    guard response.answer == .viewerReady else { return endConsultation(id) }
+                    return publishPreference(id, pending)
+                }
+                let text = ConsultationPolicy.guidance(response.answer, commit: inbound[id]?.record.commitSHA)
+                endConsultation(id, guidance: text)
+            }
+        }
+    }
+
+    private func publishPreference(_ id: UUID, _ pending: PendingConsultation) {
+        guard var entry = inbound[id] else { return endConsultation(id) }
+        pending.published = true
+        pending.expires = .now.advanced(by: .seconds(60))
         entry.record.activity = "consulting"
         entry.unsent = true
         inbound[id] = entry
         guard commitLedger() else { return endConsultation(id) }
         pushPending()
-        queue.asyncAfter(deadline: .now() + 600) { [weak self, weak pending] in
+        queue.asyncAfter(deadline: .now() + 60) { [weak self, weak pending] in
             guard let self, let pending, self.consultations[id] === pending else { return }
             self.endConsultation(id)
         }
@@ -124,7 +140,7 @@ extension FleetDispatch {
     func endConsultation(_ id: UUID, choice: Int? = nil, guidance: String? = nil) {
         guard let pending = consultations.removeValue(forKey: id) else { return }
         pending.thread?.onFleetConsultationEnd = nil
-        if pending.notice != nil, !stopped, var entry = inbound[id], entry.record.state == .running, entry.record.activity == "consulting" {
+        if pending.published, !stopped, var entry = inbound[id], entry.record.state == .running, entry.record.activity == "consulting" {
             entry.record.activity = "working"
             entry.unsent = true
             inbound[id] = entry

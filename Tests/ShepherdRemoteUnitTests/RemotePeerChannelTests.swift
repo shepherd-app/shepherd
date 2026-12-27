@@ -35,6 +35,48 @@ struct RemotePeerChannelTests {
         FleetPressureSample(cpuUtilization: 0.2, cpuCount: 8, totalMemoryBytes: 1 << 34, availableMemoryBytes: 1 << 33, activeAgents: 1)
     }
 
+    @Test func viewerCancellationBeforeAndAfterTransmission() async throws {
+        let channel = Channel()
+        let query = WorkerRequest(lead: AgentID(), work: 1, dispatchID: UUID(), worker: AgentID(),
+                                  action: .answer(address: .init(work: 1, questionID: UUID(), attempt: UUID()), option: 0))
+        let client = RemoteHostClient(peerChannel: channel, hostID: Self.mini,
+                                      capabilities: [RemoteProtocol.orchestratorsCapability, RemoteProtocol.workerViewCapability])
+        // A transport attempt here would throw not_sent instead of CancellationError.
+        channel.accepts = false
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await client.workerView(query)
+        }
+        do { _ = try await cancelled.value; Issue.record("Sent pre-cancelled answer") }
+        catch is CancellationError {}
+
+        // Cancel on the client queue while the viewer frame is being constructed,
+        // before transmit, without sleeps or a timing race.
+        let (stream, start) = AsyncStream<@Sendable () -> Void>.makeStream()
+        let queued = Task {
+            var iterator = stream.makeAsyncIterator()
+            let cancel = try #require(await iterator.next())
+            return try await client.request(workerAnswer: true) { id in
+                cancel()
+                return .orchestrators(id: id, request: .worker(query))
+            }
+        }
+        start.yield { queued.cancel() }
+        do { _ = try await queued.value; Issue.record("Sent cancelled queued answer") }
+        catch is CancellationError {}
+
+        channel.accepts = true
+        let sent = Task { try await client.workerView(query) }
+        var calls = channel.calls.makeAsyncIterator()
+        let (id, _) = try #require(await calls.next())
+        sent.cancel()
+        do { _ = try await sent.value; Issue.record("Cancelled answer reported success") }
+        catch RemoteHostClientError.outcomeUnknown {}
+        client.receivePeerAnswer(id: id, reply: .workerView(id: id, view: .init(dispatchID: query.dispatchID, accepted: true)))
+        await client.waitUntilIdle()
+        #expect(channel.closed.isEmpty)
+    }
+
     @Test(arguments: ["refused", "lost", "malformed", "unknown"])
     func workerAnswerAcknowledgement(_ outcome: String) async throws {
         let channel = Channel()

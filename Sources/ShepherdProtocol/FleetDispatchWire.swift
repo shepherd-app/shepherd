@@ -104,6 +104,8 @@ public struct FleetDispatchCreate: Codable, Hashable, Sendable {
     public var loopStep: FleetLoopStep?
     /// Sender's W number. Its desk, not Fleet's ordinary parent message, owns the result.
     public var orchestratorWork: Int?
+    public var workerDependency: FleetWorkerDependency?
+
 
     public init(dispatchID: UUID, kind: FleetDispatchRecord.Kind = .agentDispatch, task: String, title: String, repoKey: String,
                 commitSHA: String? = nil, subdir: String? = nil, branch: String? = nil, model: String? = nil, thinking: String? = nil,
@@ -129,7 +131,7 @@ public struct FleetDispatchCreate: Codable, Hashable, Sendable {
         self.repo = repo
     }
 
-    private enum CodingKeys: String, CodingKey { case dispatchID, kind, task, title, repoKey, commitSHA, subdir, branch, model, thinking, from, snapshot, repo, start, move, comparisonBranch, designReferences, orchestratorWork, loopStep }
+    private enum CodingKeys: String, CodingKey { case dispatchID, kind, task, title, repoKey, commitSHA, subdir, branch, model, thinking, from, snapshot, repo, start, move, comparisonBranch, designReferences, orchestratorWork, workerDependency, loopStep }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -150,6 +152,7 @@ public struct FleetDispatchCreate: Codable, Hashable, Sendable {
         start = try c.decodeIfPresent(FleetThreadStart.self, forKey: .start)
         move = try c.decodeIfPresent(FleetMoveHandoff.self, forKey: .move)
         designReferences = try c.decodeIfPresent([String].self, forKey: .designReferences) ?? []
+        workerDependency = try c.decodeIfPresent(FleetWorkerDependency.self, forKey: .workerDependency)
         orchestratorWork = try c.decodeIfPresent(Int.self, forKey: .orchestratorWork)
         loopStep = try c.decodeIfPresent(FleetLoopStep.self, forKey: .loopStep)
     }
@@ -173,6 +176,7 @@ public struct FleetDispatchCreate: Codable, Hashable, Sendable {
         try c.encodeIfPresent(start, forKey: .start)
         try c.encodeIfPresent(move, forKey: .move)
         if !designReferences.isEmpty { try c.encode(designReferences, forKey: .designReferences) }
+        try c.encodeIfPresent(workerDependency, forKey: .workerDependency)
         try c.encodeIfPresent(orchestratorWork, forKey: .orchestratorWork)
         try c.encodeIfPresent(loopStep, forKey: .loopStep)
     }
@@ -279,6 +283,8 @@ public struct FleetWorkerCall: Codable, Hashable, Sendable {
 /// Reverse direction, worker host to original lead. No free text on either leg.
 public struct FleetFactRequest: Codable, Hashable, Sendable {
     public enum Intent: String, Codable, Sendable {
+        /// Host-only preflight. Never accepted as a worker tool intent.
+        case viewer = "viewer.ready"
         case base = "work.base"
         case review = "review.target"
         case scope = "tests.scope"
@@ -300,6 +306,7 @@ public struct FleetFactRequest: Codable, Hashable, Sendable {
     }
 
     public enum Answer: Codable, Hashable, Sendable {
+        case viewerReady
         case pinnedBase
         case review(Int)
         case scope(OrchestratorWork.Kind)
@@ -319,7 +326,7 @@ public struct FleetFactRequest: Codable, Hashable, Sendable {
         public func matches(_ request: FleetFactRequest) -> Bool {
             guard address == request.address else { return false }
             switch (request.intent, answer) {
-            case (_, .needsPerson), (.base, .pinnedBase), (.scope, .scope): return true
+            case (_, .needsPerson), (.viewer, .viewerReady), (.base, .pinnedBase), (.scope, .scope): return true
             case (.review, .review(let target)): return target > 0 && target < address.work
             case (.contention, .contention(let count)): return count >= 0
             default: return false

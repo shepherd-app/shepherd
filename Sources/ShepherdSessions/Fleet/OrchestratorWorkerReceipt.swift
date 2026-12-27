@@ -33,11 +33,13 @@ extension FleetDispatch {
     /// bare result frame has neither the attempt's identity nor a revision.
     func matchesWorker(_ theirs: FleetDispatchRecord, _ ours: FleetDispatchRecord) -> Bool {
         guard ours.orchestratorWork != nil else { return theirs.orchestratorWork == nil }
-        guard ours.id == theirs.id, ours.kind == theirs.kind, ours.orchestratorWork == theirs.orchestratorWork,
+        guard ours.workerDependency == theirs.workerDependency, ours.id == theirs.id, ours.kind == theirs.kind, ours.orchestratorWork == theirs.orchestratorWork,
               ours.targetHostID == theirs.targetHostID, ours.targetHostID != nil,
               ours.parentHostID == hostID, theirs.parentHostID == hostID,
               ours.parentAgentID == theirs.parentAgentID, ours.parentAgentID != nil,
               ours.repoKey == theirs.repoKey, ours.commitSHA == theirs.commitSHA,
+              ours.branch == nil || ours.branch == theirs.branch,
+              theirs.resultBranchFacts == nil || theirs.resultBranchFacts?.branch == theirs.branch,
               ours.model == theirs.model, ours.thinking == theirs.thinking, theirs.movedOn == nil,
               ours.remoteAgentID == nil || ours.remoteAgentID == theirs.remoteAgentID,
               let revision = theirs.workerRevision, revision >= (ours.workerRevision ?? 0) else { return false }
@@ -53,6 +55,11 @@ extension FleetDispatch {
 
     /// This is the last barrier before createThread, after the asynchronous Git work.
     func readyToLaunchWorker(_ id: UUID, space: Space) -> Bool {
+        if let record = inbound[id]?.record, let dependency = record.workerDependency,
+           !acceptsDependency(dependency, sender: record.parentHostID, owner: record.parentAgentID, key: record.repoKey) {
+            failInbound(id, FleetDispatchCode.invalid, "Worker dependency unavailable")
+            return false
+        }
         guard let entry = inbound[id], entry.record.state == .preparing, !entry.cancelledBySender,
               !stopped, host.state().spaces.contains(where: {
                   $0.id == space.id && $0.path == space.path && !$0.hidden && !$0.holdsThreads && $0.repoKey == entry.record.repoKey

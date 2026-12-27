@@ -37,9 +37,37 @@ extension FleetDispatch {
               let item = lead[query.work], item.placement?.remote?.revision == current.revision else {
             return .error(id: id, code: "worker_unavailable", message: "Assignment unavailable.")
         }
-        let answer = ConsultationPolicy.assignmentFact(request.intent, lead: lead, item: item)
+        let answer: FleetFactRequest.Answer
+        if request.intent == .viewer {
+            guard capabilities(of: peer)?.contains(RemoteProtocol.workerViewerProbeCapability) == true else {
+                return .error(id: id, code: "unsupported", message: "Viewer unavailable.")
+            }
+            answer = hasAnswerViewer() ? .viewerReady : .needsPerson
+        } else if request.intent == .review && !hasPinnedReview(item, in: lead, query: query, peer: peer) {
+            answer = .needsPerson
+        } else {
+            answer = ConsultationPolicy.assignmentFact(request.intent, lead: lead, item: item)
+        }
         return .workerView(id: id, view: .init(dispatchID: query.dispatchID,
             fact: .init(address: request.address, answer: answer)))
+    }
+
+    /// Reuse placement's verified source selection. Never infer a PR from the
+    /// worker's prose, a similarly named branch, or the current tip of a checkout.
+    private func hasPinnedReview(_ item: OrchestratorWork, in lead: OrchestratorLead,
+                                 query: WorkerRequest, peer: UUID) -> Bool {
+        guard let record = outbound[query.dispatchID], let head = record.commitSHA,
+              let source = try? OrchestratorRevision.required(for: item, in: lead),
+              item.kind == .review, item.reviews == source.source, item.reviewingHead == head,
+              source.review?.head == head, source.repository == item.repository,
+              let project = host.state().spaces.first(where: { $0.id == item.spaceID }),
+              !project.hidden, !project.holdsThreads, project.id == record.spaceID,
+              item.repository == OrchestratorRepository(key: record.repoKey, path: (project.path as NSString).expandingTildeInPath)
+        else { return false }
+        guard let remote = source.remote else { return record.workerDependency == nil }
+        guard remote.hostID == peer, let dependency = FleetWorkerDependency(work: source.source, remote: remote),
+              dependency == record.workerDependency else { return false }
+        return authorizedSource(dependency, owner: query.lead, target: peer, project: project)
     }
 
     /// Only the inspecting UI connection can exchange this local ticket. Never persist one or
@@ -157,7 +185,7 @@ extension FleetDispatch {
               thread.session.isAlive else { return reply(unavailable) }
         let pending = consultations[query.dispatchID]
         let live = pending.flatMap { item -> WorkerConsultation? in
-            guard let notice = item.notice, item.lead == query.lead, item.worker == query.worker, notice.address.work == query.work,
+            guard item.published, let notice = item.notice, item.lead == query.lead, item.worker == query.worker, notice.address.work == query.work,
                   notice.routine != nil, item.thread === thread, item.peer == peer, item.expires > .now,
                   thread.running, thread.dialogs.isEmpty, notice.address.attempt == thread.fleetAttempt,
                   entry.record.activity == "consulting" else { return nil }

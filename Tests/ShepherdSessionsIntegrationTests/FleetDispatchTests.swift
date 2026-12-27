@@ -71,7 +71,7 @@ struct FleetDispatchTests {
              sendWork: Bool = true, cap: Int = HostSettings.fleetThreadCapDefault, checkout: Bool = true,
              uncommitted: FleetUncommittedChanges = .sendThem, links: SessionServer.FleetLinkOptions? = nil, gate: FleetTestGate? = nil,
              mcp: [String: String] = [:], lacking: Set<String> = [], noXcode: Bool = false, isolatedPi: Bool = false,
-             loopbackOnly: Bool = false, models: [String]? = nil, orchestrators: Bool = false, prepare: (@Sendable (SessionServer) async -> Void)? = nil) async throws {
+             loopbackOnly: Bool = false, models: [String]? = nil, orchestrators: Bool = false, workerViewer: Bool = false, prepare: (@Sendable (SessionServer) async -> Void)? = nil) async throws {
             self.name = name
             meter = FleetPressureIntegrationTests.Meter(busy: busy)
             settings = Locked(HostSettings(fleetThreadsCanSend: sendWork, fleetThreadCap: cap, fleetUncommitted: uncommitted))
@@ -133,7 +133,8 @@ struct FleetDispatchTests {
             server.fleetHostSettingsChanged(settings.current)
             server.startFleetAndWait()
             let local = RemoteHostClient(localSocket: socket)
-            _ = try await local.connect(host: "", port: 0, token: token, clientName: "Shepherd")
+            let caps = RemoteProtocol.clientCapabilities + (workerViewer ? [RemoteProtocol.workerViewCapability] : [])
+            _ = try await local.connect(host: "", port: 0, token: token, clientName: "Shepherd", capabilities: caps)
             (self.host, self.port, self.local) = (host, bound, local)
         }
 
@@ -251,11 +252,11 @@ struct FleetDispatchTests {
                      originOfB: ((Origin) throws -> Origin)? = nil, checkoutB: Bool = true,
                      uncommittedA: FleetUncommittedChanges = .sendThem, mcp: [String: String] = [:], lackingB: Set<String> = [],
                      noXcodeB: Bool = false, isolatedPi: Bool = false, loopbackOnly: Bool = false,
-                     modelsA: [String]? = nil, modelsB: [String]? = nil) async throws -> (a: Mac, b: Mac, origin: Origin) {
+                     modelsA: [String]? = nil, modelsB: [String]? = nil, orchestrators: Bool = false) async throws -> (a: Mac, b: Mac, origin: Origin) {
         try StubPi.installAsEngine()
         let origin = try makeOrigin(extra: originExtra)
         let a = try await Mac("MacBook Pro", origin: origin, busy: busyA, sendWork: sendWork, cap: cap, uncommitted: uncommittedA, mcp: mcp,
-                              isolatedPi: isolatedPi, loopbackOnly: loopbackOnly, models: modelsA)
+                              isolatedPi: isolatedPi, loopbackOnly: loopbackOnly, models: modelsA, orchestrators: orchestrators)
         let b = try await Mac("Mac mini", origin: try originOfB?(origin) ?? origin, busy: busyB, repoKey: repoKeyB, sendWork: sendWork, checkout: checkoutB,
                               mcp: mcp, lacking: lackingB, noXcode: noXcodeB, isolatedPi: isolatedPi, loopbackOnly: loopbackOnly, models: modelsB)
         try await a.pair(with: b)

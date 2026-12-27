@@ -58,6 +58,7 @@ enum ConsultationPolicy {
     static func assignmentFact(_ intent: FleetFactRequest.Intent, lead: OrchestratorLead,
                                item: OrchestratorWork) -> FleetFactRequest.Answer {
         switch intent {
+        case .viewer: return .needsPerson
         case .base:
             guard let commit = item.placement?.remote?.commit, validCommit(commit) else { return .needsPerson }
             return .pinnedBase
@@ -77,7 +78,7 @@ enum ConsultationPolicy {
 
     static func guidance(_ answer: FleetFactRequest.Answer, commit: String?) -> String? {
         switch answer {
-        case .needsPerson: return nil
+        case .viewerReady, .needsPerson: return nil
         case .pinnedBase:
             guard let commit, validCommit(commit) else { return nil }
             return "Recorded Fleet starting commit: \(commit). This does not verify the current checkout or a review head."

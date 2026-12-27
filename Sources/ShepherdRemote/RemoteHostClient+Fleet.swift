@@ -252,6 +252,7 @@ extension RemoteHostClient {
 extension RemoteHostClient {
     /// For the app connected to the lead's host. Refresh after a timeout; never replay an answer.
     public func workerView(_ query: WorkerRequest) async throws -> WorkerView {
+        try Task.checkCancellation()
         guard supports(.orchestrators), supports(.workerView), query.fits else {
             throw RemoteHostClientError.rejected(code: "unsupported", message: "Worker view unavailable.")
         }
@@ -272,7 +273,7 @@ extension RemoteHostClient {
 
     public func fleetFact(_ fact: FleetFactRequest) async throws -> FleetFactRequest.Response {
         let unavailable = RemoteHostClientError.rejected(code: "unsupported", message: "Assignment fact unavailable.")
-        guard supports(.fleetWorker), supports(.workerFacts), fact.fits else { throw unavailable }
+        guard supports(.fleetWorker), supports(.workerFacts), fact.intent != .viewer || supports(.workerViewerProbe), fact.fits else { throw unavailable }
         let dispatch = fact.pin.query.dispatchID
         let reply = try await request(timeout: 4, keepConnectionOnTimeout: true) {
             .fleetDispatchControl(id: $0, dispatchID: dispatch, control: .workerFact(fact))
@@ -288,7 +289,10 @@ extension RemoteHostClient {
         let reply: RemoteReply
         let unknown = RemoteHostClientError.outcomeUnknown(message: "The answer may have arrived. Refresh the worker; never replay it.")
         do {
-            reply = try await request(timeout: timeout, keepConnectionOnTimeout: true, make)
+            let reading = query.action == .inspect
+            reply = try await request(timeout: timeout, cancellable: reading, workerAnswer: !reading, keepConnectionOnTimeout: true, make)
+        } catch is CancellationError {
+            throw CancellationError()
         } catch RemoteHostClientError.rejected("not_sent", _) {
             throw RemoteHostClientError.connectionClosedBeforeSend
         } catch {

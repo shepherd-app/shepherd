@@ -395,6 +395,7 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
     public var loopStep: FleetLoopStep?
     /// Sender's W number. Its desk, not Fleet's ordinary parent message, owns the result.
     public var orchestratorWork: Int?
+    public var workerDependency: FleetWorkerDependency?
     /// A create went out but its answer was lost. A substate of preparing so older hosts
     /// also follow the original Mac rather than treating the work as unsent.
     public var checkingDelivery: Bool?
@@ -473,7 +474,7 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
         case failure, failureDetail, title, titleGiven, titleRevision, task, repoKey, commitSHA, subdir, branch, model, thinking, reasonCodes, without, remoteAgentID
         case workerRevision, workerStarted, workerBundle, checkingDelivery, activity, lastThreadEventAt, resultText, resultBranchFacts, createdAt, updatedAt, hostRunningDispatches, closeReport, comparisonBranch
         case snapshotBytes, snapshotProgress, snapshotFiles, sendWarning, fileMillis
-        case spaceID, origin, clone, start, fixes, move, movedOn, limitProvider, parentDepth, designReferences, orchestratorWork, loopStep, loopReport, cancelPending
+        case spaceID, origin, clone, start, fixes, move, movedOn, limitProvider, parentDepth, designReferences, orchestratorWork, workerDependency, loopStep, loopReport, cancelPending
     }
 
     public init(from decoder: Decoder) throws {
@@ -530,6 +531,7 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
         designReferences = (try? c.decodeIfPresent([String].self, forKey: .designReferences)) ?? []
         limitProvider = try c.decodeIfPresent(String.self, forKey: .limitProvider)
         parentDepth = try? c.decodeIfPresent(Int.self, forKey: .parentDepth)
+        workerDependency = try c.decodeIfPresent(FleetWorkerDependency.self, forKey: .workerDependency)
         orchestratorWork = try c.decodeIfPresent(Int.self, forKey: .orchestratorWork)
         loopStep = try? c.decodeIfPresent(FleetLoopStep.self, forKey: .loopStep)
         loopReport = try? c.decodeIfPresent(LoopStepReport.self, forKey: .loopReport)
@@ -591,6 +593,7 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
         if !designReferences.isEmpty { try c.encode(designReferences, forKey: .designReferences) }
         try c.encodeIfPresent(limitProvider, forKey: .limitProvider)
         try c.encodeIfPresent(parentDepth, forKey: .parentDepth)
+        try c.encodeIfPresent(workerDependency, forKey: .workerDependency)
         try c.encodeIfPresent(orchestratorWork, forKey: .orchestratorWork)
         try c.encodeIfPresent(loopStep, forKey: .loopStep)
         try c.encodeIfPresent(loopReport, forKey: .loopReport)
