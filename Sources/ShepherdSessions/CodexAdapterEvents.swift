@@ -205,7 +205,7 @@ extension CodexBridge {
         try endCompaction(aborted: true, error: error)
         try withdrawQuestions(turnOnly: stop != "aborted")
         // The host dropped the message that opened the turn when Codex took it, so it is said here when Codex never said it.
-        if let turn, let opening = try unread(by: turn) { try sayUser(opening) }
+        if let turn { try unread(by: turn) }
         turn = nil
         compactionTurn = nil
         turnProblem = nil
@@ -246,7 +246,7 @@ extension CodexBridge {
     }
 
     func finish(_ message: CodexFrame) throws {
-        try conversation.transcript.append(message)
+        try conversation.appendTranscript(message)
         try host(["type": "message_end", "message": message])
     }
 
@@ -257,14 +257,23 @@ extension CodexBridge {
     }
 
     /// The person's message, saved and announced where Codex has it.
-    func sayUser(_ submission: Submission) throws {
+    func sayUser(_ submission: Submission, unread: Bool = false) throws {
         guard !submission.isReport else { return }
         var blocks: [CodexFrame] = [["type": "text", "text": submission.text]]
         blocks += submission.frame["images"] as? [CodexFrame] ?? []
-        let message: CodexFrame = ["role": "user", "content": blocks, "timestamp": timestamp]
         try closeStream(stop: "stop")
-        try host(["type": "message_start", "message": message])
-        try finish(message)
+        let time = timestamp
+        let message: CodexFrame = ["role": "user", "content": blocks, "timestamp": time]
+        if unread {
+            try conversation.archiveUnread(id: submission.id, text: submission.text, images: submission.images,
+                                           row: message) {
+                try host(["type": "message_start", "message": message])
+            }
+            try host(["type": "message_end", "message": message])
+        } else {
+            try host(["type": "message_start", "message": message])
+            try finish(message)
+        }
     }
 
     private static func block(_ text: String, reasoning: Bool) -> CodexFrame {
@@ -359,7 +368,9 @@ extension CodexBridge {
         let status = item["status"] as? String
         switch type {
         case "userMessage":
-            guard complete, let client = item["clientId"] as? String, let submission = try read(client) else { return }
+            guard complete, item["status"] == nil || item["status"] as? String == "completed",
+                  let client = item["clientId"] as? String, !client.isEmpty,
+                  let submission = try read(client) else { return }
             try sayUser(submission)
         case "agentMessage", "plan":
             guard complete else { return }
@@ -550,7 +561,7 @@ extension CodexBridge {
             // The summary may have dropped them.
             sentInstructions.removeAll()
             if !open.measured { stats.removeValue(forKey: "contextUsage") }
-            try conversation.transcript.append(result)
+            try conversation.appendTranscript(result)
         }
         try host(ending)
     }

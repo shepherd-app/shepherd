@@ -121,6 +121,7 @@ extension SessionServer {
                 StartTimeline.mark("thread.prepared", id.rawValue)
             }
             var spawn = AgentSpawn(agent: agent, cwd: AgentLaunch.resolvedCwd(pane.cwd), settings: launch)
+            spawn.requiresFast = config.startedBy != nil && config.serviceTier == .fast
             spawn.isAutomation = config.isAutomation
             spawn.mcp = mcp
             let opening = OpeningPrompt(config.initialPrompt, images: config.initialImages, agentID: id)

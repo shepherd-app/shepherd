@@ -56,7 +56,13 @@ public struct ClaudeHarness: AgentHarness {
     public var continuesInterruptedTurns: Bool { false }
     public var takesHistoryAsText: Bool { true }
     public func pendingHandover(sessionID: String) -> (bytes: Int, refused: Bool, startsOver: Bool) {
-        HarnessHistory.pending("context", in: directory(sessionID)?.appendingPathComponent("native.json"))
+        HarnessHistory.pending("context", nativeKey: "id", in: directory(sessionID)?.appendingPathComponent("native.json"))
+    }
+
+    func handoffWindow(model: String) -> Int? {
+        let alias = model.split(separator: "/").last.map(String.init) ?? model
+        let known = ClaudeOptions.window(of: alias, root: home)
+        return ClaudeOptions.read(root: home).compactWindow(modelWindow: known) ?? known
     }
 
     static func listing(_ models: [ClaudeAccount.Model]) -> ModelListing {

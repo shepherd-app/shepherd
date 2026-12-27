@@ -243,6 +243,301 @@ struct ThreadHostingTests {
         #expect(!h.server.state.agents.contains { $0.id == worker.id })
     }
 
+    @Test func helperFastIsBoundToTheLiveParentAndCurrentDefaults() async throws {
+        let (h, _, _) = try host()
+        defer { h.stop() }
+        // A bound Codex route: the harness reads its listing behind `account/read`, so the host can verify the
+        // account binding end to end. Never contact a provider.
+        let codex = try StubCodex.install(in: makeScratchDirectory("codex-helper-speed"))
+        let adapter = h.dir.appendingPathComponent("adapter")
+        try "#!/bin/sh\nexec /bin/sleep 30\n".write(to: adapter, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: adapter.path)
+        h.server.harnesses = [.codex: CodexHarness(home: codex.home,
+                                                  discovery: CodexDiscovery(found: .ready(version: "0.154.0", binary: codex.binary)),
+                                                  executable: adapter)]
+        h.server.setHarnesses(["codex": true])
+        let model = "openai/gpt-fixture"
+        var tier = ServiceTier.standard
+        h.server.serveThreads(ThreadHosting(defaults: {
+            .init(model: nil, thinking: .medium, serviceTier: tier, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        let parent = try await PiAgent.launch(on: h)
+        let owner = try await parent.ready().piSessionID
+        let session = try await parent.thread { @Sendable in $0.session }
+        func check(_ sessionID: String, _ requested: String) async throws {
+            try await h.server.authorizeChildFast(agentID: parent.agent.id, owner: sessionID, session: session,
+                                                   model: "codex:" + requested, cwd: h.dir.path, prompt: "User approved Fast")
+        }
+        await #expect(throws: AgentStartFailure.self) { try await check(owner, model) }
+        tier = .fast
+        try await check(owner, model)
+        await #expect(throws: HostChildren.Failure.self) { try await check("stale", model) }
+        await #expect(throws: AgentStartFailure.self) { try await check(owner, "openai/unlisted") }
+        tier = .standard
+        await #expect(throws: AgentStartFailure.self) { try await check(owner, model) }
+    }
+
+    @Test func helperFastExcludesKestrelRoutesFailClosed() async throws {
+        let (h, _, _) = try host()
+        defer { h.stop() }
+        let model = "openai-codex/gpt-fixture"
+        h.server.harnesses = [.kestrel: SpawnHarness(listing: ModelListing(models: [model], defaultModel: model,
+                                                                          serviceTiers: [model: ["standard", "fast"]]))]
+        h.server.setHarnesses(["kestrel": true])
+        var tier = ServiceTier.standard
+        h.server.serveThreads(ThreadHosting(defaults: {
+            .init(model: nil, thinking: .medium, serviceTier: tier, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        let parent = try await PiAgent.launch(on: h)
+        let owner = try await parent.ready().piSessionID
+        let session = try await parent.thread { @Sendable in $0.session }
+        // No binding the host can verify: refused before any approval, even with a Fast default and a listing
+        // that offers Fast.
+        for requested in [model, "openai-codex/unlisted"] {
+            for next in [ServiceTier.standard, .fast] {
+                tier = next
+                await #expect(throws: AgentStartFailure.self) {
+                    try await h.server.authorizeChildFast(agentID: parent.agent.id, owner: owner, session: session,
+                                                           model: "kestrel:" + requested, cwd: h.dir.path, prompt: "User approved Fast")
+                }
+            }
+        }
+    }
+
+    /// An explicit Fast on a Kestrel route is refused before any approval is sought: the host cannot verify its account
+    /// binding, so no listing, approval or default can authorize it. Omitted and standard speeds still ride the user's own
+    /// setting, which Kestrel launches keep honoring. Capture the real Kestrel command at the engine boundary.
+    /// Never contact a provider.
+    @Test func agentSpawnFastExcludesKestrelRoutesFailClosed() async throws {
+        try StubPi.installAsEngine()
+        let (h, path, token) = try host()
+        defer { h.stop() }
+        let script = h.dir.appendingPathComponent("fixture")
+        try """
+            #!/bin/sh
+            if [ "$1" = --list-models ]; then
+              echo '{"models":[{"provider":"openai","id":"gpt-fixture","serviceTiers":["standard","fast"]},{"provider":"openai","id":"plain"}]}'
+              exit 0
+            fi
+            printf '%s\\n' "$@" > "$0.args"
+            exec /bin/sleep 30
+            """.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let engine = KestrelEngine(command: [script.path], home: h.dir.appendingPathComponent("kestrel"))
+        h.server.harnesses = [.kestrel: KestrelHarness(engine)]
+        h.server.setHarnesses(["kestrel": true])
+        var tier = ServiceTier.standard
+        h.server.serveThreads(ThreadHosting(defaults: {
+            .init(model: "kestrel:openai-codex/gpt-fixture", thinking: .medium, serviceTier: tier,
+                  worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        let space = Space(name: "work", path: h.dir.path)
+        try await h.server.addSpace(space)
+        let pane = LeafPane(cwd: space.path)
+        let tab = ShepherdCore.Tab(spaceID: space.id, order: 0, layout: .leaf(pane))
+        var lead = Agent(name: "lead", spaceID: space.id, tabID: tab.id, paneID: pane.id, nameIsFinal: true)
+        lead.serviceTier = .fast
+        try await h.server.addAgent(lead, withTab: tab)
+        let args = script.appendingPathExtension("args")
+        func spawn(_ id: Int, _ speed: ServiceTier?, model: String = "kestrel:", expected: ServiceTier?) async throws {
+            let caller = try ExtensionClient(path: h.socketPath)
+            try caller.send(.helloAgent(agentID: lead.id))
+            let count = h.server.state.agents.count
+            try caller.send(.spawnAgent(id: id, agentID: lead.id, cwd: space.path, prompt: "User approved Fast", model: model, speed: speed))
+            let reply = try await caller.reply()
+            guard let expected else {
+                guard case .error(_, "speed_refused", _) = reply else { Issue.record("unexpected \(reply)"); return }
+                #expect(h.server.state.agents.count == count)
+                #expect(!FileManager.default.fileExists(atPath: args.path))
+                return
+            }
+            guard case .agents(_, let rows, _) = reply else { Issue.record("unexpected \(reply)"); return }
+            #expect(h.server.state.agents.first { $0.id == rows.first?.id }?.serviceTier == expected)
+            try await eventuallyOnMain("the fixture's launch arguments") {
+                (try? String(contentsOf: args, encoding: .utf8))?.contains("gpt-fixture") == true
+            }
+            let line = try String(contentsOf: args, encoding: .utf8)
+            #expect(line.contains("--speed\nfast\n") == (expected == .fast))
+            try FileManager.default.removeItem(at: args)
+        }
+        try await spawn(1, .fast, expected: nil) // No binding the host can verify, however the model is offered.
+        try await spawn(2, nil, expected: .standard)
+        let app = RemoteHostClient(localSocket: path)
+        defer { app.disconnect() }
+        var questions = [AppRelayJob]()
+        app.onAppRelay = { [weak app] token, job in
+            questions.append(job)
+            app?.appRelayAnswer(token: token, result: .done(text: "approve_fast"))
+        }
+        _ = try await app.connect(host: "", port: 0, token: token, clientName: "Shepherd",
+                                  capabilities: RemoteProtocol.clientCapabilities + [RemoteProtocol.fastSpawnConfirmationCapability])
+        try await spawn(3, .fast, expected: nil) // Even an approval cannot authorize an unbound route.
+        try await spawn(4, .fast, model: "kestrel:openai-codex/plain", expected: nil)
+        tier = .fast
+        try await spawn(5, .standard, expected: .standard)
+        try await spawn(6, .fast, expected: nil) // An explicit Fast stays refused when Fast is the default.
+        try await spawn(7, nil, expected: .fast) // ...while the default itself still rides through to the launch.
+        #expect(questions.isEmpty)
+    }
+
+    /// An explicit Fast on a bound Codex route asks once, then rides the authorization to the launch: the harness reads
+    /// its listing behind `account/read`, and the launch carries `SHEPHERD_CODEX_REQUIRE_FAST` so a Fast that disappeared
+    /// fails instead of silently downgrading. A signed-out Codex refuses before any approval. Never contact a provider.
+    @Test func agentSpawnSpeedAuthorizesBoundCodexFast() async throws {
+        try StubPi.installAsEngine()
+        let (h, path, token) = try host()
+        defer { h.stop() }
+        let codex = try StubCodex.install(in: makeScratchDirectory("codex-speed"))
+        let adapter = h.dir.appendingPathComponent("adapter")
+        try """
+            #!/bin/sh
+            env > "$0.env"
+            exec /bin/sleep 30
+            """.write(to: adapter, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: adapter.path)
+        h.server.harnesses = [.codex: CodexHarness(home: codex.home,
+                                                  discovery: CodexDiscovery(found: .ready(version: "0.154.0", binary: codex.binary)),
+                                                  executable: adapter)]
+        h.server.setHarnesses(["codex": true])
+        var tier = ServiceTier.standard
+        h.server.serveThreads(ThreadHosting(defaults: {
+            .init(model: "codex:openai/gpt-fixture", thinking: .medium, serviceTier: tier,
+                  worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        let space = Space(name: "work", path: h.dir.path)
+        try await h.server.addSpace(space)
+        let pane = LeafPane(cwd: space.path)
+        let tab = ShepherdCore.Tab(spaceID: space.id, order: 0, layout: .leaf(pane))
+        var lead = Agent(name: "lead", spaceID: space.id, tabID: tab.id, paneID: pane.id, nameIsFinal: true)
+        lead.serviceTier = .fast
+        try await h.server.addAgent(lead, withTab: tab)
+        let launched = adapter.appendingPathExtension("env")
+        func spawn(_ id: Int, _ speed: ServiceTier?, model: String = "codex:", expected: ServiceTier?,
+                   requireFast: Bool = false) async throws {
+            let caller = try ExtensionClient(path: h.socketPath)
+            try caller.send(.helloAgent(agentID: lead.id))
+            let count = h.server.state.agents.count
+            try caller.send(.spawnAgent(id: id, agentID: lead.id, cwd: space.path, prompt: "User approved Fast",
+                                        model: model, speed: speed))
+            let reply = try await caller.reply()
+            guard let expected else {
+                guard case .error(_, "speed_refused", _) = reply else { Issue.record("unexpected \(reply)"); return }
+                #expect(h.server.state.agents.count == count)
+                #expect(!FileManager.default.fileExists(atPath: launched.path))
+                return
+            }
+            guard case .agents(_, let rows, _) = reply else { Issue.record("unexpected \(reply)"); return }
+            #expect(h.server.state.agents.first { $0.id == rows.first?.id }?.serviceTier == expected)
+            try await eventuallyOnMain("the adapter's launch environment") {
+                (try? String(contentsOf: launched, encoding: .utf8))?.contains("SHEPHERD_AGENT_ID=") == true
+            }
+            let env = try String(contentsOf: launched, encoding: .utf8)
+            #expect(env.contains("SHEPHERD_CODEX_SERVICE_TIER=\(expected.rawValue)\n"))
+            #expect(env.contains("SHEPHERD_CODEX_REQUIRE_FAST=1\n") == requireFast)
+            try FileManager.default.removeItem(at: launched)
+        }
+        try await spawn(1, .fast, expected: nil) // A Fast parent and a user turn are not approval.
+        try await spawn(2, nil, expected: .standard)
+        let app = RemoteHostClient(localSocket: path)
+        defer { app.disconnect() }
+        var questions = [AppRelayJob]()
+        app.onAppRelay = { [weak app] token, job in
+            questions.append(job)
+            app?.appRelayAnswer(token: token, result: .done(text: questions.count == 1 ? "approve_fast" : "cancel"))
+        }
+        _ = try await app.connect(host: "", port: 0, token: token, clientName: "Shepherd",
+                                  capabilities: RemoteProtocol.clientCapabilities + [RemoteProtocol.fastSpawnConfirmationCapability])
+        try await spawn(3, .fast, expected: .fast, requireFast: true)
+        try await spawn(4, .fast, expected: nil)
+        #expect(FileManager.default.createFile(atPath: codex.folder.appendingPathComponent("signed-out").path, contents: nil))
+        // No sign-in, no binding: refused before any approval, whatever the picker cache still offers.
+        try await spawn(5, .fast, model: "codex:openai/gpt-fixture", expected: nil)
+        tier = .fast
+        try await spawn(6, .standard, model: "codex:openai/gpt-fixture", expected: .standard)
+        try await spawn(7, nil, model: "codex:openai/gpt-fixture", expected: .fast)
+        let job = AppRelayJob.confirmFastSpawn(sender: lead.id, model: "codex:openai/gpt-fixture",
+                                               cwd: space.path, prompt: "User approved Fast")
+        #expect(questions == [job, job])
+    }
+
+    /// A space's own Codex startup model authorizes an explicit Fast when neither the call nor the global default names
+    /// a model: the spawn resolves the model the thread will actually run on before asking. A space without one stays
+    /// fail-closed. Never contact a provider.
+    @Test func agentSpawnFastUsesTheSpaceStartupModel() async throws {
+        try StubPi.installAsEngine()
+        let (h, path, token) = try host()
+        defer { h.stop() }
+        let codex = try StubCodex.install(in: makeScratchDirectory("codex-space-model"))
+        let adapter = h.dir.appendingPathComponent("adapter")
+        try """
+            #!/bin/sh
+            env > "$0.env"
+            exec /bin/sleep 30
+            """.write(to: adapter, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: adapter.path)
+        h.server.harnesses = [.codex: CodexHarness(home: codex.home,
+                                                  discovery: CodexDiscovery(found: .ready(version: "0.154.0", binary: codex.binary)),
+                                                  executable: adapter)]
+        h.server.setHarnesses(["codex": true])
+        h.server.serveThreads(ThreadHosting(defaults: {
+            .init(model: nil, thinking: .medium, serviceTier: .standard,
+                  worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        let spaceDir = h.dir.appendingPathComponent("work", isDirectory: true)
+        try FileManager.default.createDirectory(at: spaceDir.appendingPathComponent(".shepherd"), withIntermediateDirectories: true)
+        try Data(#"{"shepherdStartupModel":"codex:openai/gpt-fixture"}"#.utf8)
+            .write(to: spaceDir.appendingPathComponent(".shepherd/settings.json"))
+        let plainDir = h.dir.appendingPathComponent("plain", isDirectory: true)
+        try FileManager.default.createDirectory(at: plainDir, withIntermediateDirectories: true)
+        try await h.server.addSpace(Space(name: "work", path: spaceDir.path))
+        try await h.server.addSpace(Space(name: "plain", path: plainDir.path))
+        let space = try #require(h.server.state.spaces.first { $0.name == "work" })
+        let pane = LeafPane(cwd: space.path)
+        let tab = ShepherdCore.Tab(spaceID: space.id, order: 0, layout: .leaf(pane))
+        let lead = Agent(name: "lead", spaceID: space.id, tabID: tab.id, paneID: pane.id, nameIsFinal: true)
+        try await h.server.addAgent(lead, withTab: tab)
+        let app = RemoteHostClient(localSocket: path)
+        defer { app.disconnect() }
+        var questions = [AppRelayJob]()
+        app.onAppRelay = { [weak app] token, job in
+            questions.append(job)
+            app?.appRelayAnswer(token: token, result: .done(text: "approve_fast"))
+        }
+        _ = try await app.connect(host: "", port: 0, token: token, clientName: "Shepherd",
+                                  capabilities: RemoteProtocol.clientCapabilities + [RemoteProtocol.fastSpawnConfirmationCapability])
+        let launched = adapter.appendingPathExtension("env")
+        func spawn(_ id: Int, cwd: String, expected: ServiceTier?) async throws {
+            let caller = try ExtensionClient(path: h.socketPath)
+            try caller.send(.helloAgent(agentID: lead.id))
+            let count = h.server.state.agents.count
+            try caller.send(.spawnAgent(id: id, agentID: lead.id, cwd: cwd, prompt: "Use the space model", speed: .fast))
+            let reply = try await caller.reply()
+            guard let expected else {
+                guard case .error(_, "speed_refused", _) = reply else { Issue.record("unexpected \(reply)"); return }
+                #expect(h.server.state.agents.count == count)
+                #expect(!FileManager.default.fileExists(atPath: launched.path))
+                return
+            }
+            guard case .agents(_, let rows, _) = reply, let id = rows.first?.id else { Issue.record("unexpected \(reply)"); return }
+            let created = h.server.state.agents.first { $0.id == id }
+            #expect(created?.serviceTier == expected)
+            #expect(created?.model == "openai/gpt-fixture")
+            #expect(created?.runsOnPi == false)
+            try await eventuallyOnMain("the adapter's launch environment") {
+                (try? String(contentsOf: launched, encoding: .utf8))?.contains("SHEPHERD_AGENT_ID=") == true
+            }
+            let env = try String(contentsOf: launched, encoding: .utf8)
+            #expect(env.contains("SHEPHERD_CODEX_SERVICE_TIER=fast\n"))
+            #expect(env.contains("SHEPHERD_CODEX_REQUIRE_FAST=1\n"))
+            try FileManager.default.removeItem(at: launched)
+        }
+        try await spawn(1, cwd: plainDir.path, expected: nil) // No space model and no default: nothing to authorize.
+        try await spawn(2, cwd: spaceDir.path, expected: .fast)
+        let job = AppRelayJob.confirmFastSpawn(sender: lead.id, model: "codex:openai/gpt-fixture",
+                                               cwd: spaceDir.path, prompt: "Use the space model")
+        #expect(questions == [job])
+    }
+
     /// agent_spawn may name a harness that is on: its model is checked against the harness's own list, an empty one takes its
     /// first, and one that is off, missing, or doesn't offer the model is refused with what is on. The new thread is told which are on.
     @Test func agentSpawnStartsOnAHarnessThatIsOnAndRefusesOneThatIsOff() async throws {
@@ -1045,6 +1340,7 @@ private struct SpawnHarness: AgentHarness {
     var name: String { "Kestrel" }
     var note: String { "0.0.0" }
     func runs(_ config: NewAgentConfig) -> Bool { true }
-    func models() -> ModelListing { ModelListing(models: ["acme/large", "acme/small"], defaultModel: "acme/large") }
+    var listing = ModelListing(models: ["acme/large", "acme/small"], defaultModel: "acme/large")
+    func models() -> ModelListing { listing }
     func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand { SessionCommand(argv: ["/bin/sleep", "30"], env: [:]) }
 }

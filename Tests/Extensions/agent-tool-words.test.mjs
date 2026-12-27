@@ -192,6 +192,12 @@ test("agent_spawn offers the harnesses that were on and names another harness's 
   h = await harness({ onFrame: spawned });
   try {
     const tool = h.tools.get("agent_spawn");
+    assert.deepEqual(tool.parameters.properties.speed.anyOf.map((option) => option.const), ["standard", "fast"]);
+    for (const speed of ["standard", "fast", undefined]) {
+      await tool.execute("spawn", { prompt: "Check", speed });
+      assert.equal(h.frames.filter((f) => f.type === "spawnAgent").at(-1).speed, speed);
+    }
+    await assert.rejects(tool.execute("spawn", { prompt: "Check", speed: "normal" }), /speed/);
     assert.deepEqual(tool.parameters.properties.harness.anyOf.map((option) => option.const), ["pi", "kestrel"]);
     for (const [args, model] of [[{ harness: "kestrel", model: "openai-codex/gpt-6" }, "kestrel:openai-codex/gpt-6"],
                                  [{ harness: "kestrel" }, "kestrel:"], [{ harness: "pi", model: "claude-fable-5-1" }, "claude-fable-5-1"],

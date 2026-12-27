@@ -7,6 +7,8 @@ import ShepherdCore
 public enum AppRelayJob: Codable, Hashable, Sendable {
     /// `review_diff`: the thread's Changes tab, marked for the user to open.
     case review(agentID: AgentID, cwd: String?, reference: String?)
+    /// One local billable spawn. Only an affirmative answer to this relay token authorizes it.
+    case confirmFastSpawn(sender: AgentID, model: String, cwd: String, prompt: String)
     /// `project_delete`: the Remove space confirmation.
     case confirmSpaceDelete(spaceID: SpaceID)
     /// A paired device's Update this Mac (`RemoteRequest.hostUpdate`): Sparkle runs in the app.

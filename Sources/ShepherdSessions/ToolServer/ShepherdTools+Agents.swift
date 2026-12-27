@@ -1,8 +1,7 @@
 import Foundation
 
 extension ShepherdTools {
-    // Every tool here that touches another thread is for what the user asked for in this conversation. Calls need no
-    // approval dialog or permission setting. The words say so first, because a model reads them before it acts.
+    // Peer messaging needs no approval dialog. A billable Fast spawn is authorized separately.
     // Authorization is the host's: nothing here decides whether a call is allowed. (`shepherd-panes.ts`.)
     private static let onlyWhenAsked =
         "Only when the user explicitly asks you to, in this conversation. Never on your own initiative: "
@@ -230,7 +229,7 @@ extension ShepherdTools {
                     + "in ~/src/api and have it fix the build\". ")
                 + "It runs on its own: stopping you doesn't stop it. place: checkout works in cwd "
                 + "as it is; worktree starts a new worktree from cwd's commit (your uncommitted edits don't go with it), on branch if given. "
-                + "Returns the new agent's id. No confirmation is required. " + guidelines,
+                + "Returns the new agent's id. Fast may require user confirmation. If refused, stop; do not retry. " + guidelines,
             parameters: Schema.object([
                 ("cwd", Schema.string("Absolute working directory for the new thread; omit for your own")),
                 ("place", Schema.words(["checkout", "worktree"], "Where it works; omit for the user's setting")),
@@ -242,6 +241,7 @@ extension ShepherdTools {
             ] : [
                 ("model", Schema.string("Pin the new thread's model (a pi model id such as claude-fable-5-1); omit for Shepherd's default")),
             ]) + [
+                ("speed", Schema.words(["standard", "fast"], "standard (normal) or fast (higher cost, supported Codex models only). Omit for the user's new-thread default. Request fast only if explicitly asked; never infer it from your own speed.")),
                 ("thinking", Schema.string("Pin its reasoning level: off, minimal, low, medium, high, xhigh or max; omit for the default")),
             ], required: ["prompt"])
         ) { arguments, host in
@@ -250,7 +250,9 @@ extension ShepherdTools {
             // Another harness's model is led by its id, as New thread names it ("kestrel:openai-codex/gpt-6"); the host checks it is on.
             let model = truthy(try optionalString(arguments, "model"))
             let harness = context.harnesses.count > 1 ? try optionalWord(arguments, "harness", in: context.harnesses) : nil
+            if arguments["speed"] is NSNull { throw ToolFailure("speed must be standard or fast.") }
             let reply = try host.request(payload("spawnAgent", [
+                "speed": try optionalWord(arguments, "speed", in: ["standard", "fast"]),
                 "cwd": cwd, "prompt": try text(arguments, "prompt"),
                 "model": harness.flatMap { $0 == "pi" ? nil : $0 + ":" + (model ?? "") } ?? model, "thinking": truthy(try optionalString(arguments, "thinking")),
                 "place": truthy(try optionalWord(arguments, "place", in: ["checkout", "worktree"])),

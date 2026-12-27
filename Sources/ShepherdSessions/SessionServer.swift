@@ -7711,6 +7711,23 @@ public final class SessionServer: @unchecked Sendable {
             applyAgentSession(agentID: agentID, piSessionID: piSessionID)
         case .setAgentChildren(let agentID, let children, let resultPending):
             applyAgentChildren(agentID: agentID, children: children, resultPending: resultPending)
+        case .childFast(let id, let agentID, let owner, let model, let cwd, let prompt):
+            guard client.childrenAgentID == agentID, let session = rpcThread(forAgent: agentID)?.session,
+                  session.processIdentifier == client.peerPID else {
+                reply(.error(id: id, code: "speed_refused", message: "No active parent controller."), to: client); return
+            }
+            Task { @MainActor in
+                let answer: ExtensionReply
+                do {
+                    try await self.authorizeChildFast(agentID: agentID, owner: owner, session: session,
+                                                      model: model, cwd: cwd, prompt: prompt)
+                    answer = .ok(id: id)
+                } catch { answer = .error(id: id, code: "speed_refused", message: String(describing: error)) }
+                self.queue.async {
+                    guard self.clients[client.fd] === client, client.childrenAgentID == agentID else { return }
+                    self.reply(answer, to: client)
+                }
+            }
         case .childScope(let id, let agentID, let sessionID, let userTimestamp):
             guard client.childrenAgentID == agentID, client.projectChildScopes else {
                 reply(.error(id: id, code: "child_scope", message: "Scoped child controller is not registered for this agent."), to: client); return
@@ -7888,7 +7905,7 @@ public final class SessionServer: @unchecked Sendable {
             routeAgentPeerRequest(.move(agentID: agentID, targetAgentID: targetAgentID, spaceID: spaceID), requestID: id, client: client)
         case .fleetListHosts, .fleetDispatch, .fleetDispatchStatus, .fleetDispatchMessage, .fleetDispatchCancel, .fleetDispatchClose, .fleetDispatchRename, .fleetListDispatches:
             break // Served ahead of the scope lists above (`serveFleetTool`).
-        case .spawnAgent(let id, let agentID, let cwd, let prompt, let model, let thinking, let place, let branch):
+        case .spawnAgent(let id, let agentID, let cwd, let prompt, let model, let thinking, let place, let branch, let speed):
             guard !cwd.isEmpty, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 reply(.error(id: id, code: "invalid", message: "cwd and prompt are required"), to: client)
                 return
@@ -7907,7 +7924,7 @@ public final class SessionServer: @unchecked Sendable {
                                      problem: spawnProblem(sender: agentID, cwd: cwd)) else { return }
             let pinnedBranch = branch.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
             routeAgentPeerRequest(.spawn(agentID: agentID, cwd: cwd, prompt: prompt, model: pinnedModel, thinking: level, place: place, branch: pinnedBranch,
-                                         byPerson: spawnByPerson(agentID)),
+                                         byPerson: spawnByPerson(agentID), speed: speed),
                                   requestID: id, client: client)
         case .createAutomation(let id, let name, let prompt, let cwd, let enabled, let start, let deleteAfterRun, let settings):
             let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -11659,12 +11676,21 @@ public final class SessionServer: @unchecked Sendable {
     /// first. Any thread; `answer` is called on the server queue.
     public func relayToApp(_ job: AppRelayJob, answer: @escaping (AppRelayResult?) -> Void) {
         queue.async { [self] in
+            let confirmation: Bool
+            if case .confirmFastSpawn = job { confirmation = true } else { confirmation = false }
             guard let app = clients.values.first(where: {
                 $0.isLocal && $0.authenticated && $0.clientCapabilities.contains(RemoteProtocol.appRelayCapability)
+                    && (!confirmation || $0.clientCapabilities.contains(RemoteProtocol.fastSpawnConfirmationCapability))
             }) else { return answer(nil) }
             nextAppRelayToken += 1
-            appRelays[nextAppRelayToken] = (app.fd, answer)
-            send(.appRelay(token: nextAppRelayToken, job: job), to: app)
+            let token = nextAppRelayToken
+            appRelays[token] = (app.fd, answer)
+            send(.appRelay(token: token, job: job), to: app)
+            if confirmation {
+                queue.asyncAfter(deadline: .now() + 60) { [weak self] in
+                    self?.appRelays.removeValue(forKey: token)?.answer(nil)
+                }
+            }
         }
     }
 

@@ -16,6 +16,9 @@ struct BranchUpdateSheet: View {
     let cwd: String
     /// Set by previews: the sheet opens there and runs no git.
     var staged: Stage?
+    /// True when the recorded/default base explicitly refers to origin (never substitute a local namesake).
+    var requireOrigin = false
+    @State private var confirmation: BranchGit.UpdateConfirmation?
     @State private var resolvedBase: String?
     private var base: String { resolvedBase ?? recordedBase ?? "main" }
 
@@ -116,29 +119,44 @@ struct BranchUpdateSheet: View {
     }
 
     private func read() async {
-        let (cwd, recorded) = (cwd, recordedBase)
-        let (conflict, base, behind, fetched) = await Task.detached { () -> (BranchGit.Conflict?, String?, Int, Bool?) in
+        let (cwd, recorded, requireOrigin) = (cwd, recordedBase, requireOrigin)
+        let (conflict, base, behind, fetched, snapshot, confirmError) = await Task.detached {
+            () -> (BranchGit.Conflict?, String?, Int, Bool?, BranchGit.UpdateConfirmation?, String?) in
             let base = recorded ?? BranchCardGitReader.read(cwd: cwd, base: nil).base
-            if let conflict = BranchGit.conflict(cwd: cwd) { return (conflict, base, 0, nil) }
+            if let conflict = BranchGit.conflict(cwd: cwd) { return (conflict, base, 0, nil, nil, nil) }
             var fetched: Bool? = true
-            if let base, !GitWorktree.fetch(repo: cwd, branch: base) {
+            if let base, (try? BranchGit.fetchBase(cwd: cwd, base: base)) == nil {
                 fetched = BranchGit.hasOriginRef(cwd: cwd, base: base) ? false : nil
             }
-            return (nil, base, BranchCardGitReader.read(cwd: cwd, base: base).behind, fetched)
+            var snapshot: BranchGit.UpdateConfirmation?
+            var confirmError: String?
+            if let base {
+                do { snapshot = try BranchGit.confirmUpdate(cwd: cwd, base: base, requireOrigin: requireOrigin) }
+                catch { confirmError = ActionError.describe(error) }
+            }
+            let readBase = base.map { requireOrigin ? "origin/\($0)" : $0 }
+            return (nil, base, BranchCardGitReader.read(cwd: cwd, base: readBase).behind, fetched, snapshot, confirmError)
         }.value
+        confirmation = snapshot
         resolvedBase = base
         if conflict == nil, base == nil { stage = .failed("This checkout has no base to update from: origin has no default branch."); return }
-        stage = conflict.map(Stage.conflict) ?? .ready(behind: behind, fetched: fetched)
+        if let conflict { stage = .conflict(conflict); return }
+        if snapshot == nil { stage = .failed(confirmError ?? "Can’t verify this branch and base. Refresh before updating."); return }
+        stage = .ready(behind: behind, fetched: fetched)
     }
 
     private func update() {
+        guard let confirmation else { stage = .failed("Can’t verify this branch and base. Refresh before updating."); return }
         stage = .running
-        let (cwd, base, rebase) = (cwd, base, rebase)
+        let (cwd, base, rebase, branch, requireOrigin) = (cwd, base, rebase, branch, requireOrigin)
         Task {
             let end = await vm.personWriteBegan(agentID)
             defer { end?() }
             do {
-                switch try await Task.detached(operation: { try BranchGit.update(cwd: cwd, base: base, rebase: rebase) }).value {
+                switch try await Task.detached(operation: {
+                    try BranchGit.update(cwd: cwd, base: base, rebase: rebase, expectedBranch: branch,
+                                         confirmation: confirmation, requireOrigin: requireOrigin)
+                }).value {
                 case .done: vm.branchSheet = nil
                 case .conflict(let conflict): stage = .conflict(conflict)
                 }
@@ -251,7 +269,9 @@ struct BranchSheetView: View {
             if let cwd = vm.checkoutDirectory(of: id) { BranchCommitSheet(vm: vm, agentID: id, cwd: cwd) }
         case .update(let id):
             if let agent = agent(id), let label = AgentBranchLabel(agent: agent), let cwd = vm.checkoutDirectory(of: id) {
-                BranchUpdateSheet(vm: vm, agentID: id, branch: label.branch, recordedBase: agent.worktreeBase.map(BranchCardGitReader.baseName), cwd: cwd)
+                BranchUpdateSheet(vm: vm, agentID: id, branch: label.branch,
+                                  recordedBase: agent.worktreeBase.map(BranchCardGitReader.baseName), cwd: cwd,
+                                  requireOrigin: agent.worktreeBase?.hasPrefix("origin/") ?? true)
             }
         case .newBranch(let id), .renameBranch(let id):
             if let agent = agent(id), let label = AgentBranchLabel(agent: agent), let cwd = vm.checkoutDirectory(of: id) {

@@ -5,6 +5,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import * as net from "node:net";
+import { createInterface } from "node:readline";
 import { children, fixtureParentEnv, harness, providerServer, put, scratchHome, tempDir, withEnv } from "./fixtures/children-harness.mjs";
 
 async function withParent(dir, home, fn) {
@@ -14,6 +16,125 @@ async function withParent(dir, home, fn) {
 }
 const run = (dir, extra = {}) => ({ id: "native-x", dir, sessionFile: path.join(dir, "session.jsonl"), model: "custom/m", thinking: "off",
   tools: ["read", "grep"], systemPromptMode: "append", inheritProjectContext: true, skills: [], extensions: [], ...extra });
+
+test("helper speed is authorized per assignment for Codex direct starts and workflows", { timeout: 15000 }, async () => {
+  const dir = tempDir("speed-codex"), env = fixtureParentEnv(dir, scratchHome(dir)), requests = [];
+  const file = path.join(dir, "codex-args.jsonl"), model = "codex:openai/gpt-fixture";
+  // An engine that lists Fast but silently starts Standard must never receive the Fast task.
+  const script = `
+    const fs = require("fs");
+    const path = require("path");
+    fs.appendFileSync("codex-args.jsonl", JSON.stringify({ argv: process.argv, tier: process.env.SHEPHERD_CODEX_SERVICE_TIER,
+      requireFast: process.env.SHEPHERD_CODEX_REQUIRE_FAST, model: process.env.SHEPHERD_CODEX_MODEL,
+      thinking: process.env.SHEPHERD_CODEX_THINKING })+"\\n");
+    const model = { provider: "openai", id: "gpt-fixture", serviceTiers: ["standard", "fast"] };
+    const sessionFile = path.join(process.env.SHEPHERD_CODEX_CHILD_DIR, "sessions/session.harness-transcript");
+    console.log(JSON.stringify({ type: "extension_ui_request", method: "notify", message: JSON.stringify({ shepherdChildTools: ["read", "grep"] }) }));
+    require("readline").createInterface({ input: process.stdin }).on("line", line => {
+      const { id, type, message } = JSON.parse(line);
+      if (type === "prompt") { fs.appendFileSync("prompts", message + "\\n"); process.exit(0); }
+      const data = type === "get_state" ? { model, serviceTier: "standard", sessionFile } : { models: [model] };
+      console.log(JSON.stringify({ type: "response", id, success: true, data }));
+    });`;
+  const fake = path.join(dir, "codex-fake.js");
+  fs.writeFileSync(fake, script);
+  const wrapper = path.join(dir, "codex-fake");
+  // Wrapper runs node with the fake script: codexChildLaunch only allows a single command path.
+  fs.writeFileSync(wrapper, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fake)} "$@"\n`, { mode: 0o755 });
+  env.SHEPHERD_CODEX_CHILD = JSON.stringify({ command: wrapper, binary: "/fixture/bin/codex", home: dir });
+  const sockets = new Set();
+  const host = net.createServer(socket => {
+    sockets.add(socket);
+    createInterface({ input: socket }).on("line", line => {
+      const frame = JSON.parse(line);
+      if (frame.type !== "childFast") return;
+      requests.push(frame);
+      const answer = requests.length === 1 ? { type: "ok" } : { type: "error", code: "speed_refused", message: "Denied by host" };
+      socket.write(JSON.stringify({ ...answer, id: frame.id }) + "\n");
+    });
+  });
+  await new Promise(resolve => host.listen(env.SHEPHERD_SOCKET, resolve));
+  try {
+    await withEnv(env, async () => {
+      const h = await harness(dir);
+      try {
+        for (const speed of [null, "priority", true]) await assert.rejects(h.call("start", { task: "x", speed }), /speed/);
+        await assert.rejects(h.call("start", { task: "x", speed: "fast" }), /Fast requires/);
+        await assert.rejects(h.call("start", { task: "one", model, thinking: "low", speed: "fast" }), /requested speed/);
+        const workflowScript = 'return runs.run("two", ' + JSON.stringify({ task: "approved by user", model, speed: "fast" }) + ')';
+        const workflow = await h.tools.get("shepherd_workflow").execute("call", { workflowScript, async: false }, undefined, undefined, h.ctx);
+        assert.match(workflow.details.error, /Denied by host/);
+        for (const params of [{ speed: "standard" }, {}]) await assert.rejects(h.call("start", { task: "ordinary", model, ...params }), /exited/i);
+        assert.deepEqual(requests.map(r => [r.sessionID, r.model, r.prompt]), [
+          ["parent-fixture", model, "one"], ["parent-fixture", model, "approved by user"]]);
+        assert.equal(fs.readFileSync(path.join(dir, "prompts"), "utf8"), "ordinary\nordinary\n");
+        const launches = fs.readFileSync(file, "utf8").trim().split("\n").map(line => JSON.parse(line));
+        assert.deepEqual(launches.map(entry => entry.tier), ["fast", "standard", undefined]);
+        assert.deepEqual(launches.map(entry => entry.requireFast), ["1", undefined, undefined]);
+        assert.equal(launches[0].model, "gpt-fixture");
+        assert.equal(launches[0].thinking, "low");
+      } finally { await h.shutdown(); }
+    });
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    await new Promise(resolve => host.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("helper speed excludes Kestrel Fast fail-closed without contacting the host", { timeout: 15000 }, async () => {
+  const dir = tempDir("speed-kestrel"), env = fixtureParentEnv(dir, scratchHome(dir)), requests = [];
+  const file = path.join(dir, "args.jsonl"), model = "kestrel:openai-codex/gpt-fixture";
+  const script = `
+    const fs = require("fs");
+    fs.appendFileSync("args.jsonl", JSON.stringify(process.argv)+"\\n");
+    const model = { provider: "openai-codex", id: "gpt-fixture", serviceTiers: ["standard", "fast"] };
+    const tools = process.argv[process.argv.indexOf("--tools") + 1].split(",");
+    console.log(JSON.stringify({ type: "extension_ui_request", method: "notify", message: JSON.stringify({ shepherdChildTools: tools }) }));
+    require("readline").createInterface({ input: process.stdin }).on("line", line => {
+      const { id, type, message } = JSON.parse(line);
+      if (type === "prompt") { fs.appendFileSync("prompts", message + "\\n"); process.exit(0); }
+      const data = type === "get_state" ? { model, serviceTier: "standard" } : { models: [model] };
+      console.log(JSON.stringify({ type: "response", id, success: true, data }));
+    });`;
+  env.SHEPHERD_KESTREL_CHILD = JSON.stringify({ providers: { "openai-codex": "openai" },
+    command: [process.execPath, "-e", script, "--"] });
+  const sockets = new Set();
+  const host = net.createServer(socket => {
+    sockets.add(socket);
+    createInterface({ input: socket }).on("line", line => {
+      const frame = JSON.parse(line);
+      if (frame.type !== "childFast") return;
+      requests.push(frame);
+      socket.write(JSON.stringify({ type: "ok", id: frame.id }) + "\n");
+    });
+  });
+  await new Promise(resolve => host.listen(env.SHEPHERD_SOCKET, resolve));
+  try {
+    await withEnv(env, async () => {
+      const h = await harness(dir);
+      try {
+        // No binding the host can verify: refused before any approval, however offered.
+        for (const fastModel of [model, "kestrel:openai-codex/plain"]) {
+          await assert.rejects(h.call("start", { task: "one", model: fastModel, speed: "fast" }), /Fast requires.*Codex/);
+        }
+        const workflowScript = 'return runs.run("two", ' + JSON.stringify({ task: "approved by user", model, speed: "fast" }) + ')';
+        const workflow = await h.tools.get("shepherd_workflow").execute("call", { workflowScript, async: false }, undefined, undefined, h.ctx);
+        assert.match(workflow.details.error, /Fast requires.*Codex/);
+        for (const params of [{ speed: "standard" }, {}]) await assert.rejects(h.call("start", { task: "ordinary", model, thinking: "low", ...params }), /exited/i);
+        assert.deepEqual(requests, []);
+        assert.equal(fs.readFileSync(path.join(dir, "prompts"), "utf8"), "ordinary\nordinary\n");
+        const launches = fs.readFileSync(file, "utf8").trim().split("\n").map(line => JSON.parse(line));
+        assert.deepEqual(launches.map(args => args.includes("--speed")), [false, false]);
+        assert.equal(launches[0][launches[0].indexOf("--thinking") + 1], "low");
+      } finally { await h.shutdown(); }
+    });
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    await new Promise(resolve => host.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 // ---- A: what a helper is launched with ----
 

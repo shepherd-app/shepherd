@@ -55,7 +55,15 @@ struct CodexHarness: AgentHarness {
     var continuesInterruptedTurns: Bool { false }
     var takesHistoryAsText: Bool { true }
     func pendingHandover(sessionID: String) -> (bytes: Int, refused: Bool, startsOver: Bool) {
-        HarnessHistory.pending("pending", in: home.appendingPathComponent("sessions/\(sessionID).codex.json"))
+        let file = home.appendingPathComponent("sessions/\(sessionID).codex.json")
+        do {
+            let binding = try CodexConversation.load(file)
+            let bytes = try binding.unreadQuote.utf8.count + binding.attachmentBytes + (binding.pending?.utf8.count ?? 0)
+            return (bytes, false, !binding.canResume)
+        } catch {
+            // The adapter rejects corrupt bindings before changing the transcript.
+            return (0, false, true)
+        }
     }
     var note: String {
         switch discovery.snapshot {
@@ -134,6 +142,7 @@ struct CodexHarness: AgentHarness {
         env["SHEPHERD_CODEX_MODEL"] = model.map { String($0.dropFirst("openai/".count)) }
         env["SHEPHERD_CODEX_THINKING"] = launch.thinking?.rawValue
         env["SHEPHERD_CODEX_SERVICE_TIER"] = agent.serviceTier.rawValue
+        env["SHEPHERD_CODEX_REQUIRE_FAST"] = launch.requiresFast ? "1" : nil
         env["SHEPHERD_CODEX_SEED"] = launch.seedHistory?.path
         if agent.sideChatOf == nil {
             env[KestrelLaunch.hostToolsKey] = "1"

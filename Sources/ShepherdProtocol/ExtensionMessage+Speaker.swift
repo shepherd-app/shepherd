@@ -15,13 +15,13 @@ extension ExtensionMessage {
         switch self {
         case .peerMessageReceived(let agentID, _), .setAgentStatus(let agentID, _), .setAgentName(let agentID, _, _, _), .setAgentSession(let agentID, _),
              .setAgentChildren(let agentID, _, _), .notify(let agentID, _, _), .helloAgent(let agentID), .responseTiming(let agentID, _, _, _),
-             .helloChildren(let agentID, _), .stopBashProcesses(let agentID, _), .childScope(_, let agentID, _, _), .nativeQueueBoundary(_, let agentID, _, _), .parkForUpdate(_, let agentID, _),
+             .helloChildren(let agentID, _), .stopBashProcesses(let agentID, _), .childScope(_, let agentID, _, _), .childFast(_, let agentID, _, _, _, _), .nativeQueueBoundary(_, let agentID, _, _), .parkForUpdate(_, let agentID, _),
              .prepareProjectConfiguration(_, let agentID, _),
              .listPanes(_, let agentID), .openPane(_, let agentID, _, _, _, _), .closePane(_, let agentID, _),
              .focusPane(_, let agentID, _), .sendPaneInput(_, let agentID, _, _, _), .readPane(_, let agentID, _),
              .requestReview(_, let agentID, _, _), .app(_, let agentID, _, _, _, _),
              .suggestInstruction(_, let agentID, _, _, _),
-             .generateTitle(_, let agentID, _), .listAgents(_, let agentID, _), .sendToAgent(_, let agentID, _, _, _), .spawnAgent(_, let agentID, _, _, _, _, _, _),
+             .generateTitle(_, let agentID, _), .listAgents(_, let agentID, _), .sendToAgent(_, let agentID, _, _, _), .spawnAgent(_, let agentID, _, _, _, _, _, _, _),
              .fleetListHosts(_, let agentID), .fleetDispatch(_, let agentID, _, _, _, _, _, _), .fleetDispatchStatus(_, let agentID, _),
              .fleetDispatchMessage(_, let agentID, _, _, _), .fleetDispatchCancel(_, let agentID, _), .fleetDispatchClose(_, let agentID, _), .fleetDispatchRename(_, let agentID, _, _), .fleetListDispatches(_, let agentID),
              .moveAgent(_, let agentID, _, _), .renameAgent(_, let agentID, _, _), .groupAgents(_, let agentID, _, _), .coordinateAgent(_, let agentID, _, _), .agentResponse(let agentID, _, _), .cancelAgentRequest(_, let agentID),
@@ -52,11 +52,11 @@ extension ExtensionMessage {
     /// children, notify, the hellos, an agent's answer to a relayed request, and a cancellation).
     public var replyID: Int? {
         switch self {
-        case .nativeQueueBoundary(let id, _, _, _), .parkForUpdate(let id, _, _), .childScope(let id, _, _, _), .listPanes(let id, _), .openPane(let id, _, _, _, _, _), .closePane(let id, _, _),
+        case .nativeQueueBoundary(let id, _, _, _), .parkForUpdate(let id, _, _), .childScope(let id, _, _, _), .childFast(let id, _, _, _, _, _), .listPanes(let id, _), .openPane(let id, _, _, _, _, _), .closePane(let id, _, _),
              .focusPane(let id, _, _), .sendPaneInput(let id, _, _, _, _), .readPane(let id, _, _),
              .requestReview(let id, _, _, _), .app(let id, _, _, _, _, _),
              .suggestInstruction(let id, _, _, _, _), .prepareProjectConfiguration(let id, _, _),
-             .generateTitle(let id, _, _), .listAgents(let id, _, _), .sendToAgent(let id, _, _, _, _), .spawnAgent(let id, _, _, _, _, _, _, _),
+             .generateTitle(let id, _, _), .listAgents(let id, _, _), .sendToAgent(let id, _, _, _, _), .spawnAgent(let id, _, _, _, _, _, _, _, _),
              .fleetListHosts(let id, _), .fleetDispatch(let id, _, _, _, _, _, _, _), .fleetDispatchStatus(let id, _, _),
              .fleetDispatchMessage(let id, _, _, _, _), .fleetDispatchCancel(let id, _, _), .fleetDispatchClose(let id, _, _), .fleetDispatchRename(let id, _, _, _), .fleetListDispatches(let id, _),
              .moveAgent(let id, _, _, _), .renameAgent(let id, _, _, _), .groupAgents(let id, _, _, _), .coordinateAgent(let id, _, _, _),
