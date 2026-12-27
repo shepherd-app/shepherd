@@ -106,6 +106,17 @@ struct CodexDiscoveryTests {
         }
     }
 
+    @Test func discoveryCanListWhenLaunchCannotVerifyCodexAuth() throws {
+        let folder = try install(server(account: "{}"))
+        let home = try makeScratchDirectory("codex-home")
+        func read(forLaunch: Bool) throws -> ModelListing {
+            try CodexHarness.catalog(binary: program(folder), home: home, environment: ["PATH": "/usr/bin:/bin", "CODEX_HOME": home.path],
+                                     forLaunch: forLaunch)
+        }
+        #expect(try read(forLaunch: false).models == ["openai/gpt-a", "openai/gpt-b"])
+        #expect(throws: CodexHarness.Problem.self) { try read(forLaunch: true) }
+    }
+
     @Test func launchResolutionUsesCurrentAccountNotPickerRows() async throws {
         func script(_ account: String) -> String {
             """
@@ -135,7 +146,10 @@ struct CodexDiscoveryTests {
         struct Reached: Error {}
         let host = try ScratchServer.fresh()
         defer { host.stop() }
-        let server = host.server, folder = try install(says("0.154.0"))
+        let server = host.server, folder = try install("""
+        if [ "$1" = --version ]; then \(says("0.154.0")); exit; fi
+        \(self.server(account: #"{"type":"apiKey"}"#))
+        """)
         let space = Space(name: "acme-web", path: host.dir.path)
         try await server.addSpace(space)
         let tabs = server.state.tabs.count
@@ -159,11 +173,13 @@ struct CodexDiscoveryTests {
         // Nothing has looked for codex yet, as when an automation fires with the host just up.
         _ = server.harnessOffer.set(["codex": true])
         server.harnessOffer.codex = discovery(folder)
+        server.harnesses[.codex] = CodexHarness(home: host.dir.appendingPathComponent("codex"), discovery: server.harnessOffer.codex)
         await #expect(throws: Reached.self) { try await start() }
         #expect(started.current == [.codex])
 
         try write(says("0.140.0"), in: folder)
         server.harnessOffer.codex = discovery(folder)
+        server.harnesses[.codex] = CodexHarness(home: host.dir.appendingPathComponent("codex"), discovery: server.harnessOffer.codex)
         let old = await #expect(throws: AgentStartFailure.self) { try await start() }
         #expect(old?.message == CodexInstallation.Status.tooOld(version: "0.140.0").reason)
         #expect(started.current.count == 1 && server.state.agents.isEmpty)
@@ -171,6 +187,7 @@ struct CodexDiscoveryTests {
 
     /// A run missed while the host was down fires as it comes up, before anything has looked for codex.
     @Test @MainActor func aRunPinnedToCodexWaitsForTheFirstLookForCodex() async throws {
+        try StubPi.installAsEngine()
         struct Reached: Error {}
         let host = try ScratchServer.fresh()
         defer { host.stop() }
@@ -287,7 +304,10 @@ struct CodexDiscoveryTests {
 
     /// Signed in with its list not read, a picker offers to ask again rather than to sign in, as for Antigravity.
     @Test func aListThatFailedIsNamedAndAskedForAgainWhenAClientSaysSo() async throws {
-        let remote = try RemoteHost()
+        // Only the scripted harness should contribute a failed list. Other
+        // suites can install runtimes beside the shared test process's Pi.
+        let support = try makeScratchDirectory("picker")
+        let remote = try RemoteHost(pi: PiSetup(engine: PiSetup.app.engine, home: support.appendingPathComponent("pi"), userHome: support.path))
         defer { remote.stop() }
         let server = remote.server, model = "codex:openai/gpt-a"
         func script(_ serves: String) -> String {
