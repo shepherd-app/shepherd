@@ -739,4 +739,206 @@ struct AutomationHostingTests {
         try await eventuallyOnMain("the run's pi to launch") { launch(of: run.id) != nil }
         #expect(launch(of: run.id)?.env["SHEPHERD_AUTOMATION"] == "1")
     }
+
+    /// A delayed extension ack arriving after Stop on the destination thread must never
+    /// bypass Stop or start an automation turn.
+    @Test func stopCancelsDelayedPeerDeliveryBeforeExtensionAck() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h)
+        _ = try await pi.ready()
+        serve(h)
+        let reporter = try ExtensionClient(path: h.socketPath)
+        defer { reporter.closeConnection() }
+        try reporter.send(.helloAgent(agentID: pi.agent.id))
+
+        var spec = sender(to: pi.agent.id, in: h.dir)
+        spec.prompt = "tools:0 delayed after stop"
+        try await h.server.addAutomation(spec)
+        try await h.server.startTriggeredRun(spec, events: [])
+        guard case .message(let deliveryID, _, _) = try reporter.readReply() else {
+            Issue.record("expected peer delivery message"); return
+        }
+
+        // User presses Stop on the destination thread BEFORE the extension ack arrives.
+        let snap = try await pi.snapshot()
+        #expect(try await pi.request(.abort(expectedSessionID: snap.piSessionID, generation: snap.generation, operationID: UUID())).wasAccepted)
+
+        // Extension ack now arrives late.
+        try reporter.send(.peerMessageReceived(agentID: pi.agent.id, deliveryID: deliveryID))
+        try await Task.sleep(for: .milliseconds(150))
+
+        let run = try #require(await h.server.automationRuns(spec.id).last)
+        #expect(run.result == .stopped && run.endedAt != nil && run.startup?.delivery == .notSent)
+        let prompts = pi.stdin("prompt").compactMap { $0["message"] as? String }
+            .filter { !$0.hasPrefix("/shepherd-goal ") }
+        #expect(prompts.isEmpty, "late extension ack must not dispatch after Stop")
+    }
+
+    /// A reviewed automation delivery whose consent evidence goes stale while delayed in
+    /// peerDeliveries or queued behind an active turn must fail closed without sending.
+    @Test(arguments: ["delayedAck", "queuedTurn"])
+    func reviewedExistingThreadDeliveryFailsClosedWhenHostChanges(stage: String) async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h)
+        let ready = try await pi.ready()
+        serve(h)
+        let reporter = try ExtensionClient(path: h.socketPath)
+        defer { reporter.closeConnection() }
+        try reporter.send(.helloAgent(agentID: pi.agent.id))
+
+        var draft = sender(to: pi.agent.id, in: h.dir)
+        draft.prompt = "tools:0 reviewed thread task"
+        let spec = draft
+        try await h.server.addAutomation(spec)
+        let scope = try #require(AutomationDeliveryScope(request: .run, automation: spec, runs: [], cycles: []))
+
+        if stage == "queuedTurn" {
+            #expect(try await pi.send("tools:1 hold turn", from: ready).wasAccepted)
+            _ = try await pi.snapshot { @Sendable in $0.running && $0.provisional.contains { $0.toolCallID != nil } }
+        }
+
+        try await h.server.startAutomation(spec.id, scope: scope)
+        guard case .message(let deliveryID, _, _) = try reporter.readReply() else {
+            Issue.record("expected peer delivery message"); return
+        }
+
+        if stage == "queuedTurn" {
+            try reporter.send(.peerMessageReceived(agentID: pi.agent.id, deliveryID: deliveryID))
+            let pending = try #require(await h.server.automationRuns(spec.id).last?.deliveryID)
+            _ = try await pi.snapshot { @Sendable in $0.queue?.items.contains { $0.id == pending } == true }
+        }
+
+        // Host history changes unseen by the client while delivery is delayed/queued.
+        try await h.server.enqueue { @Sendable in
+            h.server.runLog.recordFailure(spec.id, trigger: nil, triggerURL: nil, message: "Unseen failure",
+                                          startup: .init(phase: .failed, delivery: .uncertain))
+        }
+
+        if stage == "delayedAck" {
+            try reporter.send(.peerMessageReceived(agentID: pi.agent.id, deliveryID: deliveryID))
+        } else {
+            pi.finishTool(1)
+        }
+
+        try await eventually("stale reviewed delivery to fail closed") { @Sendable in
+            let runs = await h.server.automationRuns(spec.id)
+            return runs.first { $0.deliveryID != nil }?.endedAt != nil
+        }
+        let deliveryRun = try #require(await h.server.automationRuns(spec.id).first { $0.deliveryID != nil })
+        #expect(deliveryRun.result == .failed && deliveryRun.startup?.delivery == .notSent)
+        #expect(deliveryRun.failure == AutomationDeliveryReview.changed)
+        let snap = try await pi.snapshot()
+        #expect(snap.queue?.items.contains { $0.id == deliveryRun.deliveryID } != true, "refused delivery must not stay queued")
+        let automationPrompts = pi.stdin("prompt").compactMap { $0["message"] as? String }
+            .filter { $0.contains("reviewed thread task") }
+        #expect(automationPrompts.isEmpty)
+    }
+
+    /// Stop on a busy thread withdraws queued automation deliveries (never replayed on later human
+    /// sends or via recovery checkpoints), refuses interrupt/subagent/edit on automation items,
+    /// and preserves human queued notes paused.
+    @Test func stopWithdrawsQueuedAutomationAndRecoveryNeverReplaysIt() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h)
+        let ready = try await pi.ready()
+        serve(h)
+        let reporter = try ExtensionClient(path: h.socketPath)
+        defer { reporter.closeConnection() }
+        try reporter.send(.helloAgent(agentID: pi.agent.id))
+
+        #expect(try await pi.send("tools:1 hold turn", from: ready).wasAccepted)
+        let working = try await pi.snapshot { @Sendable in $0.running && $0.provisional.contains { $0.toolCallID != nil } }
+
+        let humanID = UUID()
+        #expect(try await pi.send("human note", operationID: humanID, from: working).wasAccepted)
+
+        var spec = sender(to: pi.agent.id, in: h.dir)
+        spec.prompt = "tools:0 queued automation"
+        try await h.server.addAutomation(spec)
+        try await h.server.startTriggeredRun(spec, events: [])
+        guard case .message(let deliveryID, _, _) = try reporter.readReply() else {
+            Issue.record("expected peer delivery message"); return
+        }
+        try reporter.send(.peerMessageReceived(agentID: pi.agent.id, deliveryID: deliveryID))
+        let pending = try #require(await h.server.automationRuns(spec.id).last?.deliveryID)
+        let queued = try await pi.snapshot { @Sendable in
+            let ids = $0.queue?.items.map(\.id) ?? []
+            return ids.contains(humanID) && ids.contains(pending)
+        }
+
+        // Queue operations that could bypass turn isolation or delivery identity are refused.
+        #expect(try await pi.queue(.interrupt(ids: [pending]), from: queued).failureCode == "automation_turn_busy")
+        #expect(try await pi.queue(.subagent(id: pending), from: queued).failureCode == "unsupported")
+        #expect(try await pi.queue(.edit(id: pending, text: "mutated"), from: queued).failureCode == "unsupported")
+
+        // Recovery checkpoint on disk must keep only human queued input, never automation deliveries.
+        let recoveryStore = AgentRecoveryStore(directory: h.dir.appendingPathComponent("agent-recovery"))
+        let saved = try #require(try recoveryStore.checkpoint(for: pi.agent.id))
+        #expect(saved.items.map(\.entry.id) == [humanID])
+
+        // Stop withdraws the queued automation while preserving the human note paused.
+        #expect(try await pi.request(.abort(expectedSessionID: queued.piSessionID, generation: queued.generation, operationID: UUID())).wasAccepted)
+        let stoppedRun = try #require(await h.server.automationRuns(spec.id).last)
+        #expect(stoppedRun.result == .stopped && stoppedRun.endedAt != nil && stoppedRun.startup?.delivery == .notSent)
+        let afterStop = try await pi.snapshot { @Sendable in !$0.running }
+        #expect(afterStop.queue?.items.map(\.id) == [humanID] && afterStop.queue?.paused == true)
+        #expect(try await pi.queue(.restore(ids: [pending], index: 0), from: afterStop).failureCode == "queue_item_unavailable")
+
+        // Legacy checkpoint restoration must also drop any closed automation delivery.
+        let targetAgentID = pi.agent.id
+        try await h.server.enqueue { @Sendable in
+            let thread = try #require(h.server.rpcThread(forAgent: targetAgentID))
+            let legacyItem = RPCThreadState.QueueItem(
+                entry: NativeQueuedMessage(id: pending, text: "stale automation", sentAt: 1),
+                images: [], goesAlone: true)
+            let legacy = AgentRecoveryStore.Checkpoint(
+                sessionID: thread.piSessionID ?? "", active: false, items: [legacyItem],
+                pending: [], paused: true, mode: .all)
+            thread.restoreRecovery(legacy)
+            #expect(!thread.items.contains { $0.entry.id == pending })
+        }
+
+        // Sending a new human message resumes the human queue, never the withdrawn automation.
+        let readyToResume = try await pi.snapshot { @Sendable in !$0.running && $0.queue?.items.map(\.id) == [humanID] }
+        #expect(try await pi.send("tools:0 follow up", from: readyToResume).wasAccepted)
+        try await eventually("follow up and human note to finish") { @Sendable in
+            let snap = try await pi.snapshot()
+            let prompts = pi.stdin("prompt").compactMap { $0["message"] as? String }
+            return !snap.running && (snap.queue?.items.isEmpty ?? true) && prompts.contains("human note")
+        }
+        let sentPrompts = pi.stdin("prompt").compactMap { $0["message"] as? String }
+        #expect(!sentPrompts.contains { $0.contains("queued automation") })
+        #expect(sentPrompts.contains("human note"))
+    }
+
+    /// Stopping an automation while its unscoped launch is gated in bootstrap prevents the
+    /// opening prompt from ever reaching Pi.
+    @Test func stopDuringUnscopedBootstrapPreventsOpeningDispatch() async throws {
+        try StubPi.installAsEngine()
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let server = h.server
+        let gate = h.dir.appendingPathComponent("release"), log = h.dir.appendingPathComponent("stdin.jsonl")
+        defer { try? Data().write(to: gate) }
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_GATE": gate.path, "STUB_PI_LOG": log.path]
+        server.serveAutomations(server.headlessAutomationHosting(launch: { [launch] in launch }, defaults: { .stub }))
+        let automation = Automation(name: "StopEarly", prompt: "tools:0 must not run", cwd: h.dir.path)
+        try await server.addAutomation(automation)
+
+        try await server.startAutomation(automation.id)
+        try await server.stopAutomation(automation.id)
+        try Data().write(to: gate)
+        try await eventuallyOnMain("the stopped agent to be removed") { server.state.agents.isEmpty }
+        try await Task.sleep(for: .milliseconds(150))
+        let records = ((try? Data(contentsOf: log)) ?? Data()).split(separator: UInt8(ascii: "\n"))
+        let prompts = records.compactMap { line -> String? in
+            let record = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any]
+            return record?["type"] as? String == "prompt" ? record?["message"] as? String : nil
+        }.filter { !$0.hasPrefix("/shepherd-goal ") }
+        #expect(prompts.isEmpty)
+    }
 }

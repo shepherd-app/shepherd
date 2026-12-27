@@ -5780,7 +5780,10 @@ public final class SessionServer: @unchecked Sendable {
                     guard let self, self.clients[client.fd] === client else { return }
                     switch result {
                     case .success(let value): self.send(.automationResult(id: id, result: value), to: client)
-                    case .failure(let error): self.send(.error(id: id, code: "failed", message: "\(error)"), to: client)
+                    case .failure(let error):
+                        let message = "\(error)"
+                        let code = message == AutomationDeliveryReview.changed ? RemoteAutomationRequest.staleRevisionCode : "failed"
+                        self.send(.error(id: id, code: code, message: message), to: client)
                     }
                 }
             }
@@ -5807,6 +5810,7 @@ public final class SessionServer: @unchecked Sendable {
             guard let automation else { return fail("no_such_automation", "The loop no longer exists on the host.") }
             return answer { .status(await triggers.status(of: automation)) }
         case .pause:
+            stopPendingAutomationWork(automationID)
             return answer { try await triggers.pause(automationID); return .ok }
         case .resume:
             return answer { try await triggers.resume(automationID); await triggers.tick(); return .ok }
@@ -5816,6 +5820,11 @@ public final class SessionServer: @unchecked Sendable {
             guard let automation else { return fail("no_such_automation", "The loop no longer exists on the host.") }
             return answer { try await triggers.runPending(automation, eventID: eventID, scope: scope); return .ok }
         case .setAllPaused(let paused):
+            if paused {
+                for item in store.state.automations where item.projectID == nil && item.isTriggered {
+                    stopPendingAutomationWork(item.id)
+                }
+            }
             return answer { try await triggers.setAllPaused(paused); return .ok }
         case .readNow:
             // A Goal loop's metric, read now (a fresh reading is reused) and recorded like any other.
@@ -5823,7 +5832,7 @@ public final class SessionServer: @unchecked Sendable {
             return answer { .readings((try await triggers.readNow(automation)).map { [$0] } ?? []) }
         case .cycles, .cycle, .pick, .explore, .dismiss, .retryStep, .stopCycle, .journal, .addNote, .pinEntry, .deleteEntry,
              .readings, .digest, .addSignal:
-            return remoteLoop(id: id, automationID: automationID, request: request, client: client)
+            return remoteLoop(id: id, automationID: automationID, request: request, scope: scope, client: client)
         case .setEnabled(let enabled):
             routed = .update(automationID: automationID, name: nil, prompt: nil, cwd: nil, enabled: enabled)
         case .run:
@@ -5875,7 +5884,8 @@ public final class SessionServer: @unchecked Sendable {
     /// A Goal loop's cycles, journal, readings and digest (`RemoteProtocol.loopsCapability`), served
     /// from `loopStore` on the queue. Cycle controls are fenced by the cycle's revision; the cycle
     /// runtime that acts on them isn't here yet, so a control that passes the fence is refused.
-    private func remoteLoop(id: Int, automationID: AutomationID, request: RemoteAutomationRequest, client: ExtensionConnection) {
+    private func remoteLoop(id: Int, automationID: AutomationID, request: RemoteAutomationRequest,
+                            scope: AutomationDeliveryScope? = nil, client: ExtensionConnection) {
         func fail(_ code: String, _ message: String) { send(.error(id: id, code: code, message: message), to: client) }
         func reply(_ result: RemoteAutomationResult) { send(.automationResult(id: id, result: result), to: client) }
         let loops = loopStore
@@ -5913,7 +5923,7 @@ public final class SessionServer: @unchecked Sendable {
                 case .retryStep(_, _, let step): .retry(step)
                 default: .stop
                 }
-                do { try loopControl(automationID, cycleID: cycleID, revision: revision, event) } catch {
+                do { try loopControl(automationID, cycleID: cycleID, revision: revision, event, scope: scope) } catch {
                     return fail(error.code, error.message)
                 }
                 return reply(.ok)
@@ -7327,6 +7337,16 @@ public final class SessionServer: @unchecked Sendable {
         }
         fleet?.connectionClosed(client.fd)
         clients.removeValue(forKey: client.fd)
+        // An extension connection that closed before handing a pending automation delivery
+        // to the host thread never sent a prompt to the engine.
+        for (deliveryID, pending) in peerDeliveries where pending.client === client && !pending.dispatched {
+            peerDeliveries.removeValue(forKey: deliveryID)
+            if let operation = pending.automationDelivery {
+                automationDeliveryScopes.removeValue(forKey: operation)
+                runLog.delivery(operation, agentID: pending.agentID,
+                                status: .refusedNotSent("The thread disconnected before receiving the message."))
+            }
+        }
         for span in client.personWrites { changes.endWrite(span) }
         client.personWrites.removeAll()
         for (token, request) in agentRequests where !request.deletionConfirmed && (request.caller === client || request.target === client) {
@@ -8559,6 +8579,18 @@ public final class SessionServer: @unchecked Sendable {
             peerDeliveries.removeValue(forKey: id)
             return
         }
+        if let operation = pending.automationDelivery {
+            if let scope = pending.scope, automationDeliveryScopes[operation] == nil {
+                automationDeliveryScopes[operation] = scope
+            }
+            guard permitsAutomationDelivery(operation, agentID: pending.agentID) else {
+                peerDeliveries.removeValue(forKey: id)
+                automationDeliveryScopes.removeValue(forKey: operation)
+                runLog.delivery(operation, agentID: pending.agentID,
+                                status: .refusedNotSent(AutomationDeliveryReview.changed))
+                return
+            }
+        }
         pending.dispatched = true
         peerDeliveries[id] = pending
         thread.lastInputFromPerson = false
@@ -8567,8 +8599,125 @@ public final class SessionServer: @unchecked Sendable {
                     fromPerson: false) { [weak self] result in
             // Refusal stays fenced until exit; successful dispatch or queueing is now tracked.
             if case .accepted = result { self?.peerDeliveries.removeValue(forKey: id) }
-            else if pending.automationDelivery != nil {
-                self?.runLog.delivery(operation, agentID: pending.agentID, status: .refused("The thread did not confirm delivery."))
+            else if pending.automationDelivery != nil, let self {
+                self.automationDeliveryScopes.removeValue(forKey: operation)
+                if case .failure(let code, let message) = result {
+                    switch code {
+                    case "send_cancelled":
+                        self.peerDeliveries.removeValue(forKey: id)
+                        self.runLog.delivery(operation, agentID: pending.agentID, status: .withdrawn)
+                    case "delivery_changed", "persist_failed", "queue_full", "host_updating", "native_starting":
+                        self.peerDeliveries.removeValue(forKey: id)
+                        self.runLog.delivery(operation, agentID: pending.agentID, status: .refusedNotSent(message))
+                    default:
+                        self.runLog.delivery(operation, agentID: pending.agentID,
+                                             status: .refused(message.isEmpty ? "The thread did not confirm delivery." : message))
+                    }
+                } else {
+                    self.runLog.delivery(operation, agentID: pending.agentID, status: .refused("The thread did not confirm delivery."))
+                }
+            }
+        }
+    }
+
+    /// Atomically verifies Stop/delivery consent, registers the thread run, and hands off
+    /// the delivery in one server-queue turn so no gap exists between consent and dispatch.
+    func deliverAutomationToThread(automationID: AutomationID, agentID: AgentID, text: String,
+                                   trigger: String?, triggerURL: String?,
+                                   scope: AutomationDeliveryScope?, stopFence: AutomationStopFence?) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            queue.async { [self] in
+                do {
+                    try requireStarted()
+                    if let stopFence { try checkStopFence(stopFence) }
+                    if let scope { try checkDelivery(scope) }
+                } catch {
+                    continuation.resume(throwing: error)
+                    return
+                }
+                guard store.state.agents.contains(where: { $0.id == agentID }),
+                      !movingThreads.contains(agentID), peerDeliveries.count < 4096,
+                      peerDeliveries.values.filter({ $0.agentID == agentID }).count < 64 else {
+                    continuation.resume(throwing: AgentStartFailure(message: "The loop's thread didn't accept its message"))
+                    return
+                }
+                let runID = UUID()
+                if let client = clients.values.first(where: { $0.agentID == agentID }) {
+                    guard peerDeliveries.values.reduce(0, { $0 + $1.text.utf8.count }) + text.utf8.count <= 2 * NDJSON.maxPayloadBytes,
+                          let payload = try? NDJSON.encode(ExtensionReply.message(id: nextPeerDeliveryID + 1, text: text, delivery: .task)),
+                          payload.count - 1 <= NDJSON.maxPayloadBytes else {
+                        continuation.resume(throwing: AgentStartFailure(message: "The loop's thread didn't accept its message"))
+                        return
+                    }
+                    nextPeerDeliveryID += 1
+                    let id = nextPeerDeliveryID
+                    let runtime = sessions.first { _, value in
+                        if case .rpc(let rpc, _) = value { return rpc.isAlive && rpc.processIdentifier == client.peerPID }
+                        return false
+                    }?.key ?? store.state.agents.first(where: { $0.id == agentID }).flatMap { agent in
+                        store.state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: agent.paneID ?? PaneID())?.sessionID
+                    }
+                    if let scope { automationDeliveryScopes[runID] = scope }
+                    runLog.openThreadRun(automationID, agentID: agentID, trigger: trigger, triggerURL: triggerURL, runID: runID)
+                    peerDeliveries[id] = PendingPeerDelivery(agentID: agentID, client: client, sessionID: runtime, text: text,
+                                                             delivery: .task, fleetResultID: nil, automationDelivery: runID, scope: scope)
+                    enqueuePayload(payload, to: client)
+                    if clients[client.fd] === client {
+                        continuation.resume()
+                    } else {
+                        peerDeliveries.removeValue(forKey: id)
+                        automationDeliveryScopes.removeValue(forKey: runID)
+                        let reason = "The loop's thread didn't accept its message"
+                        runLog.delivery(runID, agentID: agentID, status: .refusedNotSent(reason))
+                        continuation.resume(throwing: RecordedAutomationFailure(description: reason,
+                                                                                startup: AutomationStartup(phase: .failed, delivery: .notSent)))
+                    }
+                    return
+                }
+                guard let agent = store.state.agents.first(where: { $0.id == agentID }), (agent.engine ?? .pi) != .pi,
+                      let thread = rpcThread(forAgent: agentID), thread.isServable, thread.session.isAlive,
+                      text.utf8.count <= NDJSON.maxPayloadBytes else {
+                    continuation.resume(throwing: AgentStartFailure(message: "The loop's thread didn't accept its message"))
+                    return
+                }
+                if let scope { automationDeliveryScopes[runID] = scope }
+                runLog.openThreadRun(automationID, agentID: agentID, trigger: trigger, triggerURL: triggerURL, runID: runID)
+                thread.lastInputFromPerson = false
+                thread.send(id: runID, text: text, delivery: .followUp, images: [], alone: true,
+                            fleetResultID: nil, fromPerson: false) { [weak self] result in
+                    if case .accepted = result {
+                        continuation.resume()
+                        return
+                    }
+                    self?.automationDeliveryScopes.removeValue(forKey: runID)
+                    if case .failure(let code, let message) = result {
+                        switch code {
+                        case "delivery_changed":
+                            self?.runLog.delivery(runID, agentID: agentID, status: .refusedNotSent(AutomationDeliveryReview.changed))
+                            continuation.resume(throwing: AgentStartFailure(message: AutomationDeliveryReview.changed))
+                        case "send_cancelled":
+                            self?.runLog.delivery(runID, agentID: agentID, status: .withdrawn)
+                            let reason = "The loop's thread stopped before accepting its message"
+                            continuation.resume(throwing: RecordedAutomationFailure(description: reason,
+                                                                                    startup: AutomationStartup(phase: .cancelled, delivery: .notSent)))
+                        case "persist_failed", "queue_full", "host_updating", "native_starting":
+                            let reason = message.isEmpty ? "The loop's thread didn't accept its message" : message
+                            self?.runLog.delivery(runID, agentID: agentID, status: .refusedNotSent(reason))
+                            continuation.resume(throwing: RecordedAutomationFailure(description: reason,
+                                                                                    startup: AutomationStartup(phase: .failed, delivery: .notSent)))
+                        default:
+                            let reason = message.isEmpty ? "The loop's thread didn't accept its message" : message
+                            self?.runLog.delivery(runID, agentID: agentID, status: .refused(reason))
+                            continuation.resume(throwing: RecordedAutomationFailure(description: reason,
+                                                                                    startup: AutomationStartup(.failed(reason))))
+                        }
+                    } else {
+                        let reason = "The loop's thread didn't accept its message"
+                        self?.runLog.delivery(runID, agentID: agentID, status: .refused(reason))
+                        continuation.resume(throwing: RecordedAutomationFailure(description: reason,
+                                                                                startup: AutomationStartup(.failed(reason))))
+                    }
+                }
             }
         }
     }
@@ -10775,6 +10924,7 @@ public final class SessionServer: @unchecked Sendable {
             guard self.store.state.automations.contains(where: { $0.id == automationID }) else {
                 throw SessionServerError.noSuchAutomation(automationID)
             }
+            self.stopPendingAutomationWork(automationID)
             try self.mutateState { $0.automations.removeAll { $0.id == automationID } }
             // A Goal loop's cycles, journal, readings and inbox go with it.
             self.loopStore.remove(automationID)
@@ -12169,33 +12319,51 @@ public final class SessionServer: @unchecked Sendable {
     public func retryStartup(_ previous: AgentStartupReceipt, launch: AgentLaunchSettings,
                              mcp: @escaping AgentSpawn.MCP = { _, _, _, _, _ in nil }) async throws -> AgentStartupReceipt? {
         let sid = previous.sessionID
-        guard !previous.isRetry, let agent = await enqueueValue({ () -> Agent? in
+        guard !previous.isRetry, let claimed = await enqueueValue({ () -> (agent: Agent, unattended: Bool)? in
             guard self.agentID(forSession: sid) == previous.agentID,
                   let kept = self.keptStarts[sid], kept.problem != nil, !kept.retrying else { return nil }
             if let id = previous.openingID, !kept.openingPrompts.contains(where: { $0.entry.id == id }) { return nil }
-            return self.store.state.agents.first { $0.id == previous.agentID }
+            guard let agent = self.store.state.agents.first(where: { $0.id == previous.agentID }) else { return nil }
+            // Claim atomically on the server queue so concurrent retries cannot double-spawn.
+            self.keptStarts[sid]?.retrying = true
+            self.startProblemCleared(kept, sessionID: sid)
+            let unattended = Self.unattendedAgentIDs(in: self.store.state).contains(agent.id)
+            return (agent, unattended)
         }) else { return nil }
+        let agent = claimed.agent
 
         let (updates, events) = AsyncStream<AgentStartupReceipt.Status>.makeStream(bufferingPolicy: .bufferingNewest(16))
         var spawn = AgentSpawn(agent: agent, cwd: "", settings: launch)
         spawn.mcp = mcp
-        spawn.startup = AgentStartup(opening: nil, events: events, waitsForBinding: true, transferredOpeningID: previous.openingID)
+        spawn.startup = AgentStartup(opening: nil, events: events, waitsForBinding: true,
+                                     withdrawFailedOpening: claimed.unattended, transferredOpeningID: previous.openingID)
         spawn.stillWanted = { [weak self] in
             guard !Task.isCancelled, let pane = agent.paneID else { return false }
             return self?.state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: pane)?.sessionID == sid
         }
         do {
-            guard let info = try await respawnAgent(spawn) else { return nil }
+            guard let info = try await respawnAgent(spawn) else {
+                await enqueueValue { self.keptStarts[sid]?.retrying = false }
+                return nil
+            }
             return AgentStartupReceipt(agentID: agent.id, sessionID: info.id, openingID: previous.openingID,
                                        updates: updates, isRetry: true)
         } catch let error as PaneBindingFailed {
+            await enqueueValue { self.keptStarts[sid]?.retrying = false }
             killSession(error.sessionID)
+            throw error
+        } catch {
+            await enqueueValue { self.keptStarts[sid]?.retrying = false }
             throw error
         }
     }
 
     /// Held across process shutdown, conversation copy and the atomic workspace update.
     private var movingThreads: Set<AgentID> = []
+    /// Server queue: bumped on Stop, Pause or Delete so in-flight automation starts fail closed.
+    var automationStopGeneration: [AutomationID: UInt64] = [:]
+    /// Server queue: reviewed delivery evidence for pending existing-thread automation deliveries.
+    var automationDeliveryScopes: [UUID: AutomationDeliveryScope] = [:]
     private struct PendingPeerDelivery {
         let agentID: AgentID
         weak var client: ExtensionConnection?
@@ -12204,6 +12372,7 @@ public final class SessionServer: @unchecked Sendable {
         let delivery: AgentMessageDelivery
         let fleetResultID: UUID?
         var automationDelivery: UUID?
+        var scope: AutomationDeliveryScope? = nil
         var received = false
         var dispatched = false
     }
@@ -12577,6 +12746,7 @@ public final class SessionServer: @unchecked Sendable {
             // Stop on a thread cancels the work it sent to other Macs, and nothing wakes it back up.
             thread.onStopRequested = { [weak serverWeak] explicit in
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { return }
+                server.withdrawPendingAutomationPeerDeliveries(forAgent: agentID)
                 HostChildren.runtime(for: agentID.rawValue)?.parentStopped(explicit: explicit)
                 if let children = server.clients.values.first(where: { $0.childrenAgentID == agentID }) {
                     server.reply(.stopManagedBash(sweepChildren: explicit ? true : nil), to: children)
@@ -12924,6 +13094,7 @@ public final class SessionServer: @unchecked Sendable {
                 thread?.startup?.consumed(operation)
                 guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid) else { return }
                 if let operation, server.runLog.delivery(operation, agentID: agentID, status: .consumed) {
+                    server.automationDeliveryScopes.removeValue(forKey: operation)
                     thread.automationTurnIDs.insert(operation)
                 }
                 server.designMergeMessageConsumed(operation: operation)
@@ -12935,15 +13106,44 @@ public final class SessionServer: @unchecked Sendable {
                 guard let server = serverWeak, let agent = server.agentID(forSession: sid) else { return false }
                 return server.runLog.ownsDelivery(operation, agentID: agent)
             }
+            thread.permitsAutomationDelivery = { [weak serverWeak] operation in
+                guard let server = serverWeak, let agent = server.agentID(forSession: sid) else { return false }
+                return server.permitsAutomationDelivery(operation, agentID: agent)
+            }
             thread.onQueuedMessageRemoved = { [weak serverWeak] operation in
                 guard let server = serverWeak, let agent = server.agentID(forSession: sid) else { return }
+                server.automationDeliveryScopes.removeValue(forKey: operation)
                 server.runLog.delivery(operation, agentID: agent, status: .withdrawn)
+            }
+            thread.onAutomationDeliveryFailed = { [weak serverWeak] operation, code, message in
+                guard let server = serverWeak, let agent = server.agentID(forSession: sid) else { return }
+                server.automationDeliveryScopes.removeValue(forKey: operation)
+                let automation = server.runLog.automationOwningDelivery(operation).flatMap { id in
+                    server.store.state.automations.first { $0.id == id }
+                }
+                switch code {
+                case "send_cancelled":
+                    server.runLog.delivery(operation, agentID: agent, status: .withdrawn)
+                case "delivery_changed", "persist_failed", "queue_full", "host_updating", "native_starting":
+                    server.runLog.delivery(operation, agentID: agent, status: .refusedNotSent(message))
+                default:
+                    if server.runLog.delivery(operation, agentID: agent, status: .refused(message)),
+                       let automation, automation.isTriggered {
+                        Task { await server.automationTriggers.startupFailed(automation) }
+                    }
+                }
             }
             thread.onUnconsumedDispatchRetired = { [weak serverWeak, weak thread] deliveryID in
                 thread?.startup?.retired(deliveryID)
                 guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid),
                       server.rpcThread(forAgent: agentID) === thread else { return }
-                server.runLog.delivery(deliveryID, agentID: agentID, status: .refused("Opening delivery was not confirmed."))
+                server.automationDeliveryScopes.removeValue(forKey: deliveryID)
+                if server.runLog.delivery(deliveryID, agentID: agentID, status: .refused("Opening delivery was not confirmed.")),
+                   let automation = server.runLog.automationOwningDelivery(deliveryID).flatMap({ id in
+                       server.store.state.automations.first { $0.id == id }
+                   }), automation.isTriggered {
+                    Task { await server.automationTriggers.startupFailed(automation) }
+                }
                 server.projectPromptRetired(agentID: agentID, deliveryID: deliveryID, thread: thread)
             }
             thread.onActualTurnSettled = { [weak serverWeak, weak thread] in
@@ -13462,7 +13662,18 @@ public final class SessionServer: @unchecked Sendable {
         if let started = diagnosticStops.removeValue(forKey: sessionID) {
             diagnosticDuration("agent.stop", since: started)
         }
-        peerDeliveries = peerDeliveries.filter { $0.value.sessionID != sessionID }
+        for (deliveryID, pending) in peerDeliveries where pending.sessionID == sessionID {
+            peerDeliveries.removeValue(forKey: deliveryID)
+            if !pending.dispatched, let operation = pending.automationDelivery {
+                automationDeliveryScopes.removeValue(forKey: operation)
+                runLog.delivery(operation, agentID: pending.agentID,
+                                status: .refusedNotSent("The thread exited before receiving the message."))
+            }
+        }
+        // Any still-queued automation items in this exited thread were never sent to the engine.
+        sessions[sessionID]?.thread?.withdrawQueuedAutomationDeliveries(
+            asFailure: (code: "persist_failed", message: "The thread exited before sending the message.")
+        )
         let agent = agentID(forSession: sessionID)
         if let agent { fleetCommandAgents.set(agent, false) }
         defer { updateSleepAssertion() }
@@ -13747,6 +13958,59 @@ public final class SessionServer: @unchecked Sendable {
         guard let agent = store.state.agents.first(where: { $0.id == agentID }), let paneID = agent.paneID,
               let sessionID = store.state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: paneID)?.sessionID else { return }
         keptStarts[sessionID]?.openingPrompts.removeAll { $0.entry.id == id }
+    }
+
+    /// Server queue: withdraws an opening prompt from any unbound RPC session spawned for `agentID`.
+    func withdrawUnboundOpenings(forAgent agentID: AgentID, opening: UUID) {
+        for session in sessions.values {
+            if case .rpc(let rpc, let thread) = session, rpc.launchAgentID == agentID {
+                thread.withdrawOpeningPrompt(id: opening)
+            }
+        }
+    }
+
+    /// Server queue: bumps an automation's stop generation and withdraws all pending (not-yet-consumed)
+    /// deliveries and unbound openings for that automation.
+    func stopPendingAutomationWork(_ automationID: AutomationID) {
+        automationStopGeneration[automationID, default: 0] &+= 1
+        let pending = runLog.pendingDeliveries(forAutomation: automationID)
+        for entry in pending {
+            withdrawPendingAutomationDelivery(entry.operation, agentID: entry.agentID)
+        }
+        // Also withdraw any automation openings still held in live or unbound sessions.
+        for session in sessions.values {
+            guard case .rpc(let rpc, let thread) = session, let agentID = rpc.launchAgentID ?? agentID(forSession: rpc.id) else { continue }
+            let owns = store.state.agents.first(where: { $0.id == agentID })?.automationOrigin?.automationID == automationID
+                || store.state.automations.first(where: { $0.id == automationID })?.agentID == agentID
+            if owns, let opening = thread.startup?.openingID ?? UUID(uuidString: agentID.rawValue) {
+                thread.withdrawOpeningPrompt(id: opening)
+            }
+        }
+    }
+
+    /// Server queue: withdraws one pending automation delivery from peerDeliveries, thread queue,
+    /// staging lanes, and run log.
+    func withdrawPendingAutomationDelivery(_ operation: UUID, agentID: AgentID) {
+        automationDeliveryScopes.removeValue(forKey: operation)
+        for id in peerDeliveries.keys.sorted() where peerDeliveries[id]?.automationDelivery == operation && peerDeliveries[id]?.dispatched == false {
+            peerDeliveries.removeValue(forKey: id)
+        }
+        if let thread = rpcThread(forAgent: agentID) {
+            thread.withdrawAutomationDelivery(operation)
+        }
+        runLog.delivery(operation, agentID: agentID, status: .withdrawn)
+    }
+
+    /// Server queue: Stop on a destination thread cancels all not-yet-dispatched automation peer deliveries.
+    func withdrawPendingAutomationPeerDeliveries(forAgent agentID: AgentID) {
+        let doomed = peerDeliveries.filter { $0.value.agentID == agentID && $0.value.automationDelivery != nil && !$0.value.dispatched }
+        for (id, pending) in doomed {
+            peerDeliveries.removeValue(forKey: id)
+            if let operation = pending.automationDelivery {
+                automationDeliveryScopes.removeValue(forKey: operation)
+                runLog.delivery(operation, agentID: agentID, status: .withdrawn)
+            }
+        }
     }
 
     func agentID(forSession sessionID: SessionID) -> AgentID? {
@@ -14727,22 +14991,24 @@ extension SessionServer {
                 HostHandoff.Delivery(id: id, agentID: pending.agentID, fd: pending.client.flatMap { $0.hostTools == nil ? $0.fd : nil },
                                      sessionID: pending.sessionID, text: pending.text, delivery: pending.delivery,
                                      fleetResultID: pending.fleetResultID, automationDelivery: pending.automationDelivery,
-                                     received: pending.received, dispatched: pending.dispatched)
+                                     scope: pending.scope, received: pending.received, dispatched: pending.dispatched)
             },
             nextDeliveryID: nextPeerDeliveryID,
             kept: keptStarts.map { HostHandoff.Kept(session: $0.key, problem: $0.value.problem, openingPrompts: $0.value.openingPrompts) },
             retired: retiredRPCSessions, waitingForEngine: waitingForPi,
             moves: harnessSwitches.map { HostHandoff.Move(agentID: $0.key, operationID: $0.value.operationID, target: $0.value.target, model: $0.value.model) },
-            designMerges: designGitMerges, continueOnSwitchedAccount: continueOnSwitchedAccount)
+            designMerges: designGitMerges, continueOnSwitchedAccount: continueOnSwitchedAccount,
+            automationDeliveryScopes: automationDeliveryScopes.isEmpty ? nil : automationDeliveryScopes)
     }
 
     /// Server queue, once the agents and their connections are back.
     private func adopt(_ held: HostHandoff.Held) {
         nextPeerDeliveryID = held.nextDeliveryID
+        automationDeliveryScopes = held.automationDeliveryScopes ?? [:]
         for saved in held.deliveries {
             var pending = PendingPeerDelivery(agentID: saved.agentID, client: saved.fd.flatMap { clients[$0] }, sessionID: saved.sessionID,
                                               text: saved.text, delivery: saved.delivery, fleetResultID: saved.fleetResultID,
-                                              automationDelivery: saved.automationDelivery)
+                                              automationDelivery: saved.automationDelivery, scope: saved.scope)
             pending.received = saved.received
             pending.dispatched = saved.dispatched
             peerDeliveries[saved.id] = pending

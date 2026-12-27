@@ -23,6 +23,10 @@ public struct NewAgentConfig: Sendable {
     public var reservedAgentID: AgentID?
     /// Host-only comparison, never a provider or permission selection.
     var deliveryScope: AutomationDeliveryScope?
+    /// Post-commit Goal loop step delivery guard carried through delayed step startup.
+    var stepDeliveryGuard: StepDeliveryGuard?
+    /// Server-queue Stop/delete generation fence captured before async automation startup.
+    var automationStopFence: AutomationStopFence?
     public var coordinatorFor: ProjectID?
     public var model: String?
     /// A caller's fallback (also used for previews), not evidence of an explicit pick.

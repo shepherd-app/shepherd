@@ -937,4 +937,63 @@ struct LoopCycleServerTests {
         }
         #expect(code == "loop_scope")
     }
+
+    /// A reviewed Retry step carries its delivery guard across delayed bootstrap and fails
+    /// closed before dispatching the opening prompt if the host changed meanwhile.
+    @Test func reviewedRetryStepChecksDeliveryGuardAtDelayedOpening() async throws {
+        try StubPi.installAsEngine()
+        let remote = try RemoteHost()
+        defer { remote.stop() }
+        let server = remote.server
+        let repo = try makeScratchRepo()
+        try await server.addSpace(Space(name: "acme-checkout", path: repo.path))
+        let boot = remote.host.dir.appendingPathComponent("boot")
+        let log = remote.host.dir.appendingPathComponent("retry-step-stdin.jsonl")
+        defer { try? Data().write(to: boot) }
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_GATE": boot.path, "STUB_PI_LOG": log.path]
+        server.serveAutomations(server.headlessAutomationHosting(launch: { [launch] in launch }, defaults: { .stub }))
+
+        let automation = Automation(name: "Checkout latency", prompt: "Make checkout fast.", cwd: repo.path,
+                                    loop: LoopSpec(goal: "p95 under 300 ms"))
+        try await server.addAutomation(automation)
+        let failedAgent = AgentID()
+        let now = Date().timeIntervalSince1970
+        let initialCycle = LoopCycle(number: 1, revision: 2, startedAt: now, phase: .suggesting, steps: [
+            LoopStepRecord(step: .suggest, agentID: failedAgent, state: .failed, startedAt: now, endedAt: now,
+                           failure: "Timed out", startup: .init(phase: .failed, delivery: .uncertain))
+        ])
+        try await server.enqueue { @Sendable in try server.loopStore.saveCycle(automation.id, initialCycle) }
+
+        let client = try await remote.typed()
+        defer { client.disconnect() }
+        let runs = try await client.automationRuns(automation.id)
+        let review = try #require(AutomationDeliveryReview(
+            key: .init(host: UUID(), automation: automation.id),
+            request: .retryStep(cycleID: initialCycle.id, revision: initialCycle.revision, step: .suggest),
+            automation: automation, runs: runs, record: LoopRecord(cycles: [initialCycle])))
+        #expect(review.required)
+
+        try await client.automation(automation.id, request: review.guardedRequest)
+        try await eventuallyOnMain("retried step thread to bind its session") {
+            guard let agent = server.state.agents.first(where: {
+                $0.automationOrigin?.loopStep?.cycleID == initialCycle.id && $0.id != failedAgent
+            }), let paneID = agent.paneID else { return false }
+            return server.state.tabs.first { $0.id == agent.tabID }?.layout.leaf(withID: paneID)?.sessionID != nil
+        }
+        let retriedAgent = try #require(server.state.agents.first {
+            $0.automationOrigin?.loopStep?.cycleID == initialCycle.id && $0.id != failedAgent
+        })
+
+        // Host edits the loop unseen by the client while the retried step is still in bootstrap.
+        var edited = automation
+        edited.prompt = "Changed prompt on host."
+        try await server.updateAutomation(edited)
+        try Data().write(to: boot)
+        try await eventually("retried step opening to be refused by delivery guard") { @Sendable in
+            let run = await server.automationRuns(automation.id).first { $0.agentID == retriedAgent.id }
+            return run?.failure == AutomationDeliveryReview.changed
+        }
+        #expect(prompts(in: log).isEmpty, "stale reviewed step retry must not send its opening prompt")
+    }
 }

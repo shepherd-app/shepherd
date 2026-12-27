@@ -173,7 +173,11 @@ final class RPCThreadState {
     private var stagingOpenings: [QueueItem] = []
     private var sendingOpenings = Set<UUID>()
     var isAutomationDelivery: ((UUID) -> Bool)?
+    /// Server queue: checked at admission and immediately before stdin dispatch for automation deliveries.
+    var permitsAutomationDelivery: ((UUID) -> Bool)?
     var onQueuedMessageRemoved: ((UUID) -> Void)?
+    /// Server queue: an automation delivery failed before or during dispatch (`code`, `message`).
+    var onAutomationDeliveryFailed: ((UUID, String, String) -> Void)?
     /// The held messages while they wait for a recovery save slot: only memory would have them otherwise.
     var openingsAwaitingSave: [QueueItem] { awaitingSaveRetry ? stagingOpenings : [] }
     /// A message the host already took was refused its recovery save and is tried again shortly (`retryAfterSaveRefusal`).
@@ -2377,17 +2381,33 @@ final class RPCThreadState {
         guard isServable, !announcedServable else { return }
         announcedServable = true
         if let startup {
-            guard session.isAlive, piSessionID?.isEmpty == false, !historyUnread else {
-                startup.finish(.failed("Could not verify the harness session and history."))
-                session.kill()
-                return
+            if stopRequested {
+                startup.finish(.cancelled)
+            } else {
+                guard session.isAlive, piSessionID?.isEmpty == false, !historyUnread else {
+                    startup.finish(.failed("Could not verify the harness session and history."))
+                    session.kill()
+                    return
+                }
+                startup.ready()
             }
-            startup.ready()
         }
         bootstrapFailure = nil
         bootstrapTimeout = nil
         let held = openingPrompts
         openingPrompts = []
+        if stopRequested {
+            // Stop arrived before bootstrap finished: never dispatch or unpause held prompts.
+            // Unattended openings were already withdrawn; keep any human prompts paused.
+            let remaining = held.filter { !isAutomation($0) }
+            if !remaining.isEmpty {
+                NativeQueueRules.insert(remaining, atQueuedIndex: 0, into: &items)
+                paused = true
+                commit()
+            }
+            onServable?()
+            return
+        }
         stagingOpenings = held
         deliverOpeningPrompts(held[...])
         onServable?()
@@ -2413,7 +2433,9 @@ final class RPCThreadState {
             // the remaining, human-authored messages.
             if awaitingSaveRetry { queueStagedOpenings(notice: nil) }
         }
-        if recoveryPreparations.values.contains(where: { $0.operation == id }) {
+        if recoveryPreparations.values.contains(where: { $0.operation == id })
+            || preparingPrompts[id] != nil
+            || dispatches.contains(where: { $0.id == id || $0.items.contains { $0.entry.id == id } }) {
             _ = cancelExecutionPrompt(id)
         }
         items.removeAll { $0.entry.id == id && $0.entry.state == .queued }
@@ -2506,6 +2528,25 @@ final class RPCThreadState {
     /// Its sender was already told it was taken, so the thread says why it wasn't, with its words.
     private func deliverOpeningPrompt(_ item: QueueItem, attempt: Int = 0, then next: @escaping () -> Void = {}) {
         let sessionID = session.id, id = item.entry.id, generation = generation
+        guard !stopRequested else {
+            stagingOpenings.removeAll { $0.entry.id == id }
+            if startup?.openingID == id { startup?.finish(.cancelled) }
+            else if !isAutomation(item) {
+                NativeQueueRules.insert([item], atQueuedIndex: 0, into: &items)
+                paused = true
+            }
+            queueStagedOpenings(notice: nil)
+            commit()
+            return
+        }
+        guard startup?.permits(id) != false else {
+            stagingOpenings.removeAll { $0.entry.id == id }
+            startup?.refused(id, reason: AutomationDeliveryReview.changed)
+            if !item.designPayloads.isEmpty { onDesignPayloadsWithdrawn?(item.designPayloads) }
+            commit()
+            next()
+            return
+        }
         guard NativeImage.fitOneSend(item.images) else {
             startup?.refused(id, reason: "Opening images exceed the size limit.")
             ShepherdLog.warning("rpc session \(sessionID) refused its opening prompt: its images are over the limits")
@@ -2550,8 +2591,8 @@ final class RPCThreadState {
         let id = item.entry.id
         if !stagingOpenings.contains(where: { $0.entry.id == id }) { stagingOpenings.append(item) }
         let retry: (RPCThreadState) -> Void = { thread in
-            // Stop may have queued it meanwhile.
-            guard thread.stagingOpenings.contains(where: { $0.entry.id == id }) else { return }
+            // Stop or withdrawal may have removed or queued it meanwhile.
+            guard !thread.stopRequested, thread.stagingOpenings.contains(where: { $0.entry.id == id }) else { return }
             thread.deliverOpeningPrompt(item, attempt: attempt + 1, then: next)
         }
         if !stopRequested, retryAfterSaveRefusal(attempt: attempt, retry) {

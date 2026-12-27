@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdRemote
 @testable import ShepherdSessions
 
 /// How the server keeps each automation's runs: a run opens when its automation gains an agent,
@@ -734,5 +735,34 @@ struct AutomationFailedTurnRunLogTests {
         log.record(from: working, to: state())
         let run = log.runs[automation.id]?.last
         #expect(run?.result == .failed && run?.failure == "OAuth refresh failed" && run?.unread == true)
+    }
+
+    @Test func deliveryIdentityIsSingleShotAndSurvivesRestartClosure() throws {
+        let automation = Automation(id: AutomationID(rawValue: "t"), name: "loop", prompt: "p", cwd: "/tmp",
+                                    trigger: .schedule(AutomationSchedule(rrule: "FREQ=DAILY")))
+        let agent = AgentID(rawValue: "target")
+        let op1 = UUID(), op2 = UUID(), op3 = UUID()
+        let log = AutomationRunLog(url: FileManager.default.temporaryDirectory.appendingPathComponent("runs-\(UUID()).json"))
+
+        log.openThreadRun(automation.id, agentID: agent, trigger: "first", triggerURL: nil, runID: op1)
+        #expect(log.ownsDelivery(op1, agentID: agent))
+        #expect(log.isPendingDelivery(op1, agentID: agent))
+        #expect(log.delivery(op1, agentID: agent, status: .consumed))
+        #expect(!log.isPendingDelivery(op1, agentID: agent))
+        #expect(!log.delivery(op1, agentID: agent, status: .consumed), "a delivery cannot be consumed twice")
+        #expect(!log.delivery(op1, agentID: agent, status: .withdrawn))
+
+        log.openThreadRun(automation.id, agentID: agent, trigger: "second", triggerURL: nil, runID: op2)
+        #expect(log.delivery(op2, agentID: agent, status: .refusedNotSent("Changed")))
+        let refused = try #require(log.runs[automation.id]?.last)
+        #expect(refused.result == .failed && refused.startup?.delivery == .notSent && !refused.requiresDeliveryReview)
+        #expect(!log.isPendingDelivery(op2, agentID: agent))
+
+        log.openThreadRun(automation.id, agentID: agent, trigger: "third", triggerURL: nil, runID: op3)
+        log.closeOpenRuns(keeping: [])
+        let interrupted = try #require(log.runs[automation.id]?.last)
+        #expect(interrupted.result == .interrupted && interrupted.agentID == nil)
+        #expect(log.ownsDelivery(op3, agentID: agent), "restarted run still owns its delivery ID so legacy recovery cannot replay it")
+        #expect(!log.isPendingDelivery(op3, agentID: agent))
     }
 }

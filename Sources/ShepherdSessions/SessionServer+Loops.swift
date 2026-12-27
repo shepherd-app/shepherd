@@ -23,6 +23,8 @@ struct LoopRuntime: Codable {
         var events: [AutomationEvent]
         /// It found no room once, so its time budget restarts when it starts.
         var waited = false
+        /// Reviewed delivery guard carried across delayed step launch and opening dispatch.
+        var deliveryGuard: StepDeliveryGuard? = nil
     }
 }
 
@@ -81,13 +83,14 @@ extension SessionServer {
             else { AutomationRunText.summary(events) }
         try await enqueue {
             if let scope { try self.checkDelivery(scope) }
-            try self.beginCycle(automation.id, trigger: trigger, events: events)
+            try self.beginCycle(automation.id, trigger: trigger, events: events, scope: scope)
         }
         hosting.triggersChanged()
     }
 
     /// Server queue.
-    private func beginCycle(_ id: AutomationID, trigger: String?, events: [AutomationEvent]) throws {
+    private func beginCycle(_ id: AutomationID, trigger: String?, events: [AutomationEvent],
+                            scope: AutomationDeliveryScope? = nil) throws {
         guard let automation = store.state.automations.first(where: { $0.id == id }), automation.loop != nil else {
             throw AgentStartFailure(message: "The loop no longer exists")
         }
@@ -108,7 +111,7 @@ extension SessionServer {
                                                 now: Date().timeIntervalSince1970)
         do { try loopStore.saveCycle(id, cycle) } catch { throw AgentStartFailure(message: error.description) }
         loopRuntime.cycleEvents[cycle.id] = events
-        perform(effects, automation: automation, cycle: cycle)
+        perform(effects, automation: automation, cycle: cycle, scope: scope)
     }
 
     // MARK: Events
@@ -117,7 +120,7 @@ extension SessionServer {
     /// person's control: a cycle that changed since they looked refuses it.
     @discardableResult
     func applyLoopEvent(_ automationID: AutomationID, cycleID: UUID, _ event: LoopCycles.Event, revision: UInt64? = nil,
-                        now: Date = Date()) throws(LoopCycles.Refusal) -> LoopCycle {
+                        scope: AutomationDeliveryScope? = nil, now: Date = Date()) throws(LoopCycles.Refusal) -> LoopCycle {
         guard let automation = store.state.automations.first(where: { $0.id == automationID }), let spec = automation.loop else {
             throw LoopCycles.Refusal("not_a_loop", "Only a goal loop has cycles.")
         }
@@ -138,7 +141,7 @@ extension SessionServer {
                 throw LoopCycles.Refusal(RemoteAutomationRequest.loopDamagedCode, error.description)
             }
         }
-        perform(effects, automation: automation, cycle: next)
+        perform(effects, automation: automation, cycle: next, scope: scope)
         // A step that ended (a report, a failure, Stop) makes room for one waiting.
         if loopRuntime.waitingSteps.contains(where: { $0.automationID == automationID }) { startWaitingSteps(automationID, now: now) }
         return next
@@ -146,7 +149,8 @@ extension SessionServer {
 
     /// Server queue: runs a cycle's effects. A step's thread id is reserved and recorded before the
     /// thread exists, so its first report always finds its step.
-    private func perform(_ effects: [LoopCycles.Effect], automation: Automation, cycle: LoopCycle) {
+    private func perform(_ effects: [LoopCycles.Effect], automation: Automation, cycle: LoopCycle,
+                         scope: AutomationDeliveryScope? = nil) {
         let id = automation.id
         for effect in effects {
             switch effect {
@@ -174,9 +178,25 @@ extension SessionServer {
                     continue
                 }
                 let events = step == .suggest ? loopRuntime.cycleEvents.removeValue(forKey: cycle.id) ?? [] : []
+                let deliveryGuard: StepDeliveryGuard? = scope.map { scope in
+                    let isRetry: Bool = if case .retry = scope.action { true } else { false }
+                    return StepDeliveryGuard(
+                        automation: scope.automation,
+                        runs: scope.runs,
+                        uncertainRuns: scope.uncertainRuns,
+                        otherCycles: isRetry ? [] : scope.cycles,
+                        uncertainStepIndices: isRetry ? (scope.cycles.first?.uncertainSteps ?? []) : [],
+                        cycleID: cycle.id,
+                        step: step,
+                        suggestionID: suggestionID,
+                        agentID: agentID,
+                        isRetry: isRetry
+                    )
+                }
                 // Recorded now, started when the loop has room: its threads at once is the loop's own limit.
                 loopRuntime.waitingSteps.append(LoopRuntime.WaitingStep(automationID: id, cycleID: cycle.id, step: step,
-                                                                        suggestionID: suggestionID, agentID: agentID, events: events))
+                                                                        suggestionID: suggestionID, agentID: agentID, events: events,
+                                                                        deliveryGuard: deliveryGuard))
                 startWaitingSteps(id)
             }
         }
@@ -189,6 +209,8 @@ extension SessionServer {
         let opening = UUID(uuidString: agentID.rawValue)
         // A pi that exited before it served left that prompt for Retry to send.
         if let opening { withdrawKeptPrompt(agentID: agentID, id: opening) }
+        // Withdraw from any unbound RPC session spawned for this step before pane binding commits.
+        if let opening { withdrawUnboundOpenings(forAgent: agentID, opening: opening) }
         guard let thread = rpcThread(forAgent: agentID) else { return }
         // Until its pi serves, an abort is refused and the prompt it holds would still run.
         if let opening { thread.withdrawOpeningPrompt(id: opening) }
@@ -237,7 +259,7 @@ extension SessionServer {
             if next.waited { _ = try? applyLoopEvent(id, cycleID: next.cycleID, .launched(next.agentID), now: now) }
             Task { @MainActor [weak self] in
                 await self?.launchLoopStep(id, cycleID: next.cycleID, step: next.step, suggestionID: next.suggestionID,
-                                           agentID: next.agentID, events: next.events)
+                                           agentID: next.agentID, events: next.events, deliveryGuard: next.deliveryGuard)
             }
         }
     }
@@ -254,16 +276,20 @@ extension SessionServer {
     /// Starts a step's thread under its reserved id; a failure fails the step.
     @MainActor
     private func launchLoopStep(_ automationID: AutomationID, cycleID: UUID, step: LoopStep, suggestionID: String?,
-                                agentID: AgentID, events: [AutomationEvent]) async {
+                                agentID: AgentID, events: [AutomationEvent], deliveryGuard: StepDeliveryGuard? = nil) async {
         do {
             guard let automation = state.automations.first(where: { $0.id == automationID }), let spec = automation.loop else {
                 throw AgentStartFailure(message: "The loop no longer exists")
             }
+            if let deliveryGuard {
+                try await enqueue { try self.checkStepDelivery(deliveryGuard) }
+            }
             // Suggest and Reflect work from a fresh reading (a recent one is reused); one that fails leaves a gap.
             if step == .suggest || step == .reflect { _ = try? await automationTriggers.readNow(automation, before: step) }
-            // Stopped, or its loop deleted, while the reading ran.
+            // Stopped, changed, or its loop deleted while the reading ran.
             guard await enqueueValue({ self.loopStepStillWanted(automationID, cycleID: cycleID, agentID: agentID) }) else { return }
             let input = try await enqueue { () throws -> LoopPrompt.Input in
+                if let deliveryGuard { try self.checkStepDelivery(deliveryGuard) }
                 let cycles = try self.loopStore.cycles(automationID)
                 guard let cycle = cycles.first(where: { $0.id == cycleID }) else { throw AgentStartFailure(message: "The cycle no longer exists") }
                 return LoopPrompt.Input(
@@ -286,18 +312,22 @@ extension SessionServer {
             let ref = FleetLoopStep(automationID: automationID, cycleID: cycleID, step: step, suggestionID: suggestionID, agentID: agentID)
             if try await placeLoopStep(automation, spec: spec, ref, prompt: prompt,
                                        title: LoopPrompt.title(automation, step: step, cycle: input.cycle.number),
-                                       model: stepModel?.model ?? automation.model, thinking: (stepModel?.thinking ?? automation.thinking)?.rawValue) {
+                                       model: stepModel?.model ?? automation.model, thinking: (stepModel?.thinking ?? automation.thinking)?.rawValue,
+                                       deliveryGuard: deliveryGuard) {
                 return
             }
             _ = try await startLoopThread(automation, prompt: prompt,
                                           name: LoopPrompt.title(automation, step: step, cycle: input.cycle.number),
                                           branch: LoopPrompt.branch(automation, step: step, cycle: input.cycle.number),
-                                          origin: origin, reservedID: agentID, model: stepModel?.model, thinking: stepModel?.thinking)
+                                          origin: origin, reservedID: agentID, model: stepModel?.model, thinking: stepModel?.thinking,
+                                          stepDeliveryGuard: deliveryGuard)
         } catch {
             let reason = "its thread didn't start (\(error))"
             let event: LoopCycles.Event
             if let startup = (error as? AgentStartFailure)?.automationAdmission ?? (error as? RecordedAutomationFailure)?.startup {
                 event = .startup(agentID, startup, failure: reason)
+            } else if (error as? AgentStartFailure)?.message == AutomationDeliveryReview.changed {
+                event = .startup(agentID, AutomationStartup(phase: .admissionFailed, delivery: .notSent), failure: AutomationDeliveryReview.changed)
             } else {
                 event = .stepFailed(agentID, reason: reason)
             }
@@ -312,7 +342,8 @@ extension SessionServer {
     func startLoopThread(_ automation: Automation, prompt: String, name: String?, branch: String,
                          origin: AutomationOrigin, reservedID: AgentID? = nil,
                          model stepModel: String? = nil, thinking stepThinking: ThinkingLevel? = nil,
-                         scope: AutomationDeliveryScope? = nil) async throws -> AgentID {
+                         scope: AutomationDeliveryScope? = nil, stepDeliveryGuard: StepDeliveryGuard? = nil,
+                         stopFence: AutomationStopFence? = nil) async throws -> AgentID {
         guard let hosting = automationHosting else { throw AgentStartFailure(message: "loops aren't served") }
         let cwd = (automation.cwd as NSString).expandingTildeInPath
         guard Self.folderExists(cwd) else { throw AgentStartFailure.missingAutomationFolder("\(automation.cwd) is not a directory") }
@@ -322,6 +353,8 @@ extension SessionServer {
                                              stepModel: stepModel, stepThinking: stepThinking)
         config.initialName = name
         config.deliveryScope = scope
+        config.stepDeliveryGuard = stepDeliveryGuard
+        config.automationStopFence = stopFence
         let attempt = reservedID ?? AgentID()
         config.reservedAgentID = attempt
         config.automationOrigin = origin
@@ -336,6 +369,17 @@ extension SessionServer {
                 let base = GitWorktree.resolveBase(repo: cwd, mode: .fresh, fetchFirst: fetchFirst, projectBase: projectBase)
                 return (startPoint: base.startPoint, display: base.display)
             }.value
+            // Stop, deletion, or consent change during fetch must not create a worktree.
+            try await enqueue {
+                if let stopFence { try self.checkStopFence(stopFence) }
+                if let scope { try self.checkDelivery(scope) }
+                if let stepDeliveryGuard { try self.checkStepDelivery(stepDeliveryGuard) }
+                if let step = origin.loopStep, let reservedID {
+                    guard self.loopStepStillWanted(origin.automationID, cycleID: step.cycleID, agentID: reservedID) else {
+                        throw AgentStartFailure(message: "the step was stopped")
+                    }
+                }
+            }
             let created = try await worktreeStorage.addLoopCheckout(repo: cwd, branch: branch, from: base.startPoint)
             checkout = created
             config.workingDirectory = created.path
@@ -405,7 +449,7 @@ extension SessionServer {
     }
 
     /// Server queue: false once the step was stopped, failed or interrupted, or its cycle or loop is gone.
-    private func loopStepStillWanted(_ automationID: AutomationID, cycleID: UUID, agentID: AgentID) -> Bool {
+    func loopStepStillWanted(_ automationID: AutomationID, cycleID: UUID, agentID: AgentID) -> Bool {
         guard store.state.automations.contains(where: { $0.id == automationID && $0.loop != nil }),
               let cycle = try? loopStore.cycle(automationID, cycleID: cycleID) else { return false }
         return cycle.steps.contains { $0.agentID == agentID && [.running, .needsYou, .done].contains($0.state) }
@@ -418,7 +462,7 @@ extension SessionServer {
     /// A named Mac that can't take it (gone, or a Shepherd without `fleet.dispatch.loop.v1`) fails the step with why.
     @MainActor
     func placeLoopStep(_ automation: Automation, spec: LoopSpec, _ step: FleetLoopStep, prompt: String, title: String,
-                       model: String?, thinking: String?) async throws -> Bool {
+                       model: String?, thinking: String?, deliveryGuard: StepDeliveryGuard? = nil) async throws -> Bool {
         let host: String
         switch spec.placement {
         case .thisMac: return false
@@ -433,14 +477,21 @@ extension SessionServer {
         let cwd = (automation.cwd as NSString).expandingTildeInPath
         let spaceID = try await triggeredRunSpace(cwd)
         let dispatch = fleet.dispatch
-        let outcome: Result<FleetDispatchRecord?, FleetDispatchRefusal>? = await withCheckedContinuation { continuation in
+        let outcome: Result<FleetDispatchRecord?, Error>? = await withCheckedContinuation { continuation in
             queue.async {
-                // Stopped while its space was found: the Stop had no dispatch to cancel yet.
+                // Stopped or delivery evidence changed while its space was found.
+                if let deliveryGuard {
+                    do { try self.checkStepDelivery(deliveryGuard) } catch {
+                        return continuation.resume(returning: .failure(error))
+                    }
+                }
                 guard self.loopStepStillWanted(step.automationID, cycleID: step.cycleID, agentID: step.agentID) else {
                     return continuation.resume(returning: nil)
                 }
                 dispatch.dispatchLoopStep(step, loop: automation.name, spaceID: spaceID, task: prompt, title: title, host: host,
-                                          model: model, thinking: thinking) { continuation.resume(returning: $0) }
+                                          model: model, thinking: thinking) {
+                    continuation.resume(returning: $0.mapError { $0 as Error })
+                }
             }
         }
         switch outcome {
@@ -451,7 +502,9 @@ extension SessionServer {
                 await enqueueValue { _ = try? self.applyLoopEvent(step.automationID, cycleID: step.cycleID, .placed(step.agentID, host: name)) }
             }
             return true
-        case .failure(let refusal): throw AgentStartFailure(message: refusal.message)
+        case .failure(let error):
+            if let refusal = error as? FleetDispatchRefusal { throw AgentStartFailure(message: refusal.message) }
+            throw error
         }
     }
 
@@ -775,8 +828,9 @@ extension SessionServer {
     // MARK: Cycle controls (clients and `loop_pick`)
 
     /// Server queue: a person's control on a cycle, fenced by the revision they saw.
-    func loopControl(_ automationID: AutomationID, cycleID: UUID, revision: UInt64, _ event: LoopCycles.Event) throws(LoopCycles.Refusal) {
-        try applyLoopEvent(automationID, cycleID: cycleID, event, revision: revision)
+    func loopControl(_ automationID: AutomationID, cycleID: UUID, revision: UInt64, _ event: LoopCycles.Event,
+                     scope: AutomationDeliveryScope? = nil) throws(LoopCycles.Refusal) {
+        try applyLoopEvent(automationID, cycleID: cycleID, event, revision: revision, scope: scope)
     }
 
     /// Server queue: Stop cycle on every cycle still open, before a loop goes: nothing would end or limit its step threads after.

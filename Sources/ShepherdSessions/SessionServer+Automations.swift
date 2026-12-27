@@ -118,7 +118,13 @@ extension SessionServer {
         try Task.checkCancellation()
         var (agent, tab, pane) = config.thread(id: id, in: state, defaultServiceTier: defaultServiceTier)
         if engine != .pi { agent.engine = engine }
-        if let scope = config.deliveryScope { try await enqueue { try self.checkDelivery(scope) } }
+        if config.deliveryScope != nil || config.stepDeliveryGuard != nil || config.automationStopFence != nil {
+            try await enqueue {
+                if let fence = config.automationStopFence { try self.checkStopFence(fence) }
+                if let scope = config.deliveryScope { try self.checkDelivery(scope) }
+                if let stepGuard = config.stepDeliveryGuard { try self.checkStepDelivery(stepGuard) }
+            }
+        }
         try await addAgent(agent, withTab: tab)
         StartTimeline.mark("thread.added", id.rawValue)
         var started: SessionID?
@@ -142,13 +148,37 @@ extension SessionServer {
             spawn.stillWanted = { [weak self] in
                 !Task.isCancelled && self?.state.agents.contains(where: { $0.id == id && $0.tabID == tab.id }) == true
             }
-            // Provisioning can span another client's new attempt. Exclude
-            // only this launch's own newly registered thread.
-            if let scope = config.deliveryScope {
-                try await enqueue { try self.checkDelivery(scope, excluding: id) }
+            // Provisioning can span Stop, edits, or another client's new attempt.
+            // Re-check all delivery and stop fences on the server queue before spawn
+            // and immediately before opening dispatch.
+            let deliveryScope = config.deliveryScope
+            let stepDeliveryGuard = config.stepDeliveryGuard
+            let automationStopFence = config.automationStopFence
+            let automationOrigin = config.automationOrigin
+            if deliveryScope != nil || stepDeliveryGuard != nil || automationStopFence != nil || automationOrigin != nil {
+                let verifyPreSpawn: @Sendable (SessionServer) throws -> Void = { server in
+                    if let fence = automationStopFence { try server.checkStopFence(fence) }
+                    if let scope = deliveryScope { try server.checkDelivery(scope, excluding: id) }
+                    if let stepGuard = stepDeliveryGuard { try server.checkStepDelivery(stepGuard) }
+                }
+                let verifyAtOpening: @Sendable (SessionServer) throws -> Void = { server in
+                    try verifyPreSpawn(server)
+                    if let origin = automationOrigin {
+                        if let step = origin.loopStep {
+                            guard server.loopStepStillWanted(origin.automationID, cycleID: step.cycleID, agentID: id) else {
+                                throw AgentStartFailure(message: "the step was stopped")
+                            }
+                        } else {
+                            guard server.store.state.automations.contains(where: { $0.id == origin.automationID }) else {
+                                throw AgentStartFailure(message: "the loop was deleted")
+                            }
+                        }
+                    }
+                }
+                try await enqueue { try verifyPreSpawn(self) }
                 spawn.startup?.permitsOpening = { [weak self] in
                     guard let self else { return false }
-                    return (try? self.checkDelivery(scope, excluding: id)) != nil
+                    return (try? verifyAtOpening(self)) != nil
                 }
             }
             guard let info = try await spawnAgent(spawn) else {
@@ -157,6 +187,14 @@ extension SessionServer {
             }
             started = info.id
             try Task.checkCancellation()
+            // Re-check stop and delivery guards before binding so a Stop or change that
+            // arrived during spawnAgent aborts before startupBound() can flush the opening.
+            if automationStopFence != nil || stepDeliveryGuard != nil {
+                try await enqueue {
+                    if let fence = automationStopFence { try self.checkStopFence(fence) }
+                    if let stepGuard = stepDeliveryGuard { try self.checkStepDelivery(stepGuard) }
+                }
+            }
             try await updatePaneSession(tabID: tab.id, paneID: pane.id, sessionID: info.id)
             StartTimeline.mark("thread.bound", id.rawValue)
             return AgentStartupReceipt(agentID: id, sessionID: info.id, openingID: opening?.operationID, updates: updates, isRetry: false)
@@ -515,7 +553,17 @@ extension SessionServer {
 
         var config = automation.launchConfig(spaceID: spaceID, cwd: cwd, prompt: automation.prompt, defaults: hosting.defaults())
         config.deliveryScope = scope
-        let receipt = try await hosting.startAgent(config)
+        config.automationStopFence = await enqueueValue {
+            AutomationStopFence(automationID: id, generation: self.automationStopGeneration[id, default: 0])
+        }
+        guard !cancelledAutomationRuns.contains(id), state.automations.contains(where: { $0.id == id }) else { return }
+        let receipt: AgentStartupReceipt
+        do {
+            receipt = try await hosting.startAgent(config)
+        } catch {
+            if cancelledAutomationRuns.contains(id) { return }
+            throw error
+        }
         let agentID = receipt.agentID
         do {
             // Wear the automation's name; it was chosen deliberately.
@@ -568,12 +616,14 @@ extension SessionServer {
         guard automation?.projectID == nil else {
             throw LogicalProjectsError("project_scope", "Use the Project's revision-checked loop controls.")
         }
+        if startingAutomationRuns.contains(id) { cancelledAutomationRuns.insert(id) }
+        // Atomically fence any in-flight start and withdraw pending deliveries on the server queue.
+        await enqueueValue { self.stopPendingAutomationWork(id) }
         if automation?.isTriggered == true {
             try await automationTriggers.pause(id)
             automationHosting?.triggersChanged()
             return
         }
-        if startingAutomationRuns.contains(id) { cancelledAutomationRuns.insert(id) }
         guard let agentID = automation?.agentID else { return }
         automationHosting?.stopRun(agentID)
     }
@@ -658,35 +708,29 @@ extension SessionServer {
                 }
             }
             try requireThread()
+            let stopFence = await enqueueValue {
+                AutomationStopFence(automationID: automation.id, generation: self.automationStopGeneration[automation.id, default: 0])
+            }
             guard await startThreadForAutomation(agentID) else {
                 throw AgentStartFailure(message: "The loop's thread isn't running")
             }
             try requireThread()
-            // A fast turn can finish before pushMessage returns. Register first
-            // and close only this delivery if the destination refuses it.
-            let runID = UUID()
-            try await enqueue {
-                if let scope { try self.checkDelivery(scope) }
-                self.runLog.openThreadRun(automation.id, agentID: agentID, trigger: AutomationRunText.summary(events),
-                                          triggerURL: events.count == 1 ? events[0].url : nil, runID: runID)
-            }
-            guard await pushMessage(toAgent: agentID, text: prompt, delivery: .task, automationDelivery: runID, scope: scope) else {
-                let reason = "The loop's thread didn't accept its message"
-                await enqueueValue {
-                    self.runLog.startup(.failed(reason), automationID: automation.id, agentID: agentID,
-                                        current: .idle, runID: runID)
-                }
-                throw RecordedAutomationFailure(description: reason)
-            }
+            try await deliverAutomationToThread(automationID: automation.id, agentID: agentID, text: prompt,
+                                                trigger: AutomationRunText.summary(events),
+                                                triggerURL: events.count == 1 ? events[0].url : nil,
+                                                scope: scope, stopFence: stopFence)
             hosting.triggersChanged()
             return
         }
         let event = events.first
+        let stopFence = await enqueueValue {
+            AutomationStopFence(automationID: automation.id, generation: self.automationStopGeneration[automation.id, default: 0])
+        }
         try await startLoopThread(automation, prompt: prompt, name: event.flatMap { e in e.number.map { "#\($0) \(e.title)" } },
                                   branch: AutomationRunText.branch(automation, event: event, now: Date()),
                                   origin: AutomationOrigin(automationID: automation.id, eventID: event?.id,
                                                            trigger: event?.summary ?? AutomationRunText.summary(events),
-                                                           triggerURL: event?.url), scope: scope)
+                                                           triggerURL: event?.url), scope: scope, stopFence: stopFence)
     }
 
     /// The space a run's thread lives in: the one whose folder holds the automation's directory

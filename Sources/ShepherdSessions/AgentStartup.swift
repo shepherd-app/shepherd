@@ -130,10 +130,15 @@ extension RPCThreadState {
         func finish(_ status: AgentStartupReceipt.Status) {
             guard let thread, thread.startup === self else { return }
             thread.startup = nil
-            // Make the withdrawal atomic with failure. A queue resume can race the
-            // receipt observer; only the originating unattended message is ours.
-            if withdrawFailedOpening, let openingID, case .failed = status {
-                thread.withdrawOpeningPrompt(id: openingID)
+            // Make the withdrawal atomic with failure or cancellation. A queue
+            // resume or bootstrap completion can race the receipt observer; only
+            // the originating unattended message is ours.
+            if withdrawFailedOpening, let openingID {
+                switch status {
+                case .failed, .cancelled:
+                    thread.withdrawOpeningPrompt(id: openingID)
+                default: break
+                }
             }
             events.yield(status)
             events.finish()

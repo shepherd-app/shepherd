@@ -518,6 +518,21 @@ public actor AutomationTriggers {
                 try await host.start(automation, [pending.event])
             }
         } catch {
+            // A delivery-guard rejection prevented any launch: restore the pending event
+            // and do not record a spurious failed run.
+            if scope != nil, (error as? AgentStartFailure)?.message == AutomationDeliveryReview.changed {
+                if var current = file.records[automation.id.rawValue] {
+                    if !current.pending.contains(where: { $0.event.id == pending.event.id }) {
+                        current.pending.insert(pending, at: min(index, current.pending.count))
+                    }
+                    if let key = pending.event.itemKey { current.windows[key] = nil }
+                    if let startIndex = current.starts.lastIndex(of: now) { current.starts.remove(at: startIndex) }
+                    file.records[automation.id.rawValue] = current
+                    save()
+                    host.changed()
+                }
+                throw error
+            }
             if !(error is RecordedAutomationFailure) {
                 await host.recordFailure(automation.id, pending.event, "\(error)")
             }
@@ -924,7 +939,23 @@ public actor AutomationTriggers {
         }
         // Claim one group at a time, before crossing into the host. The rest
         // remain pending across a pause, admission refusal or host restart.
-        for candidates in batch {
+        for (offset, candidates) in batch.enumerated() {
+            // Subsequent groups re-check holdReason and concurrency/daily limits in case
+            // an earlier start or concurrent manual action changed host state.
+            if offset > 0 {
+                if let laterHeld = await host.holdReason(automation) {
+                    file.records[id]?.heldReason = laterHeld
+                    return
+                }
+                let currentLive = await host.liveRuns(automation.id)
+                guard let currentRecord = file.records[id] else { return }
+                let liveCount = currentLive.count
+                let todayCount = runsToday(currentRecord, now: now)
+                if (automation.limits.maxConcurrent > 0 && liveCount >= automation.limits.maxConcurrent)
+                    || (automation.limits.maxPerDay > 0 && todayCount >= automation.limits.maxPerDay) {
+                    return
+                }
+            }
             // Configuration can change while the preceding group starts. Equality
             // includes picks and prompt, unlike the polling cursor fingerprint.
             guard await host.automations().contains(automation), var claim = file.records[id],

@@ -300,11 +300,19 @@ final class AutomationRunLog: @unchecked Sendable {
             var run = list[i]
             switch status {
             case .consumed:
+                guard run.startup?.phase == .pending else { return false }
                 run.startup = AutomationStartup(.working)
             case .withdrawn:
                 guard run.startup?.phase == .pending else { return false }
                 run.startup = AutomationStartup(phase: .cancelled, delivery: .notSent)
                 run.result = .stopped
+                run.endedAt = now.timeIntervalSince1970
+            case .refusedNotSent(let message):
+                guard run.startup?.phase == .pending else { return false }
+                run.startup = AutomationStartup(phase: .failed, delivery: .notSent)
+                run.result = .failed
+                run.failure = String(message.prefix(500))
+                run.unread = true
                 run.endedAt = now.timeIntervalSince1970
             case .refused(let message):
                 guard run.startup?.phase == .pending else { return false }
@@ -329,13 +337,32 @@ final class AutomationRunLog: @unchecked Sendable {
 
     func ownsDelivery(_ operation: UUID, agentID: AgentID) -> Bool {
         runs.values.contains { list in
-            list.contains { $0.deliveryID == operation && $0.agentID == agentID }
+            list.contains { $0.deliveryID == operation && ($0.agentID == nil || $0.agentID == agentID) }
+        }
+    }
+
+    func isPendingDelivery(_ operation: UUID, agentID: AgentID) -> Bool {
+        runs.values.contains { list in
+            list.contains { $0.deliveryID == operation && $0.agentID == agentID && $0.endedAt == nil && $0.startup?.phase == .pending }
+        }
+    }
+
+    func automationOwningDelivery(_ operation: UUID) -> AutomationID? {
+        runs.first { $0.value.contains { $0.deliveryID == operation } }?.key
+    }
+
+    func pendingDeliveries(forAutomation automationID: AutomationID) -> [(operation: UUID, agentID: AgentID)] {
+        (runs[automationID] ?? []).compactMap { run in
+            guard let operation = run.deliveryID, let agentID = run.agentID,
+                  run.endedAt == nil, run.startup?.phase == .pending else { return nil }
+            return (operation, agentID)
         }
     }
 
     enum DeliveryEvent {
         case consumed
         case withdrawn
+        case refusedNotSent(String)
         case refused(String)
         case settled(TurnFailure?, stopped: Bool)
     }
