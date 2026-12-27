@@ -1738,6 +1738,31 @@ struct NativeThreadStoreTests {
         #expect(NativeQuestionPrompt(dialog: permission).leadDecision == nil)
     }
 
+    @Test(arguments: [true, false])
+    func invalidConsultationStaysEditableUntilCorrectedOrResolvedElsewhere(correct: Bool) async {
+        var card = NativeThreadDialog(id: "revision", kind: .input, title: "W14 · Which revision?")
+        card.consultation = .init(address: .init(work: 14, questionID: UUID(), attempt: UUID()),
+                                  leadID: .init(), workerID: .init(), workTitle: "Review", surface: .leadDecision)
+        let (store, host, task) = await started(F.snapshot(dialogs: [card]))
+        defer { task.cancel() }
+        store.draft = "Later"
+        host.action = { _ in .failure(code: "invalid_answer", message: "Check the answer format.") }
+        await store.answer(dialogID: card.id, sessionID: "s", generation: "g", answer: .input(value: "short"))
+        #expect(store.notice == "Check the answer format.")
+        #expect(store.dialogs == [card] && store.supports("answer"))
+        #expect(host.actions.count == 1)
+        host.snapshot = F.snapshot(revision: 2)
+        if correct {
+            host.acceptAll()
+            await store.answer(dialogID: card.id, sessionID: "s", generation: "g", answer: .input(value: String(repeating: "a", count: 40)))
+        } else {
+            await store.refresh()
+        }
+        #expect(store.dialogs.isEmpty && store.notice == nil)
+        #expect(store.draft == "Later")
+        #expect(host.actions.count == (correct ? 2 : 1))
+    }
+
     @Test func workerAnswerRacingTheLeadLeavesTheNextDecisionAndDraftAlone() async {
         func decision(_ work: Int) -> NativeThreadDialog {
             var dialog = NativeThreadDialog(id: "decision-\(work)", kind: .input, title: "Keep it?")
