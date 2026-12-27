@@ -45,7 +45,9 @@ struct KestrelFleetMoveTests {
     }
 
     @Test func aKestrelThreadMovesWithItsConversationAndGoesOnOnKestrelThere() async throws {
-        let kestrel = try await KestrelHost.launch()
+        // Kestrel on each Mac lists the thread's model and says it sets no reasoning level: a Mac whose Kestrel didn't list it would
+        // refuse the thread before it took it, and the thread, which named no level, takes none there.
+        let kestrel = try await KestrelHost.launch(listedModels: #"{"version":1,"models":[{"provider":"fixture","id":"fixture","images":true,"reasoning":false}]}"#)
         defer { kestrel.stop() }
         let (a, b, _) = try await FleetMoveTests.pair()
         defer { a.stop(); b.stop() }
@@ -54,7 +56,11 @@ struct KestrelFleetMoveTests {
             engine.home = mac.host.dir.appendingPathComponent("kestrel", isDirectory: true)
             return engine
         }
-        for mac in [a, b] { mac.server.harnesses[.kestrel] = KestrelHarness(engine(of: mac)) }
+        // Each Mac runs Kestrel and has it switched on: the Mac that takes the thread checks that before it builds anything.
+        for mac in [a, b] {
+            mac.server.harnesses[.kestrel] = KestrelHarness(engine(of: mac))
+            _ = mac.server.harnessOffer.set(["kestrel": true])
+        }
 
         let (thread, _) = try await thread(on: a, engine: engine(of: a))
         _ = try await thread.send("hello", from: try await thread.ready())

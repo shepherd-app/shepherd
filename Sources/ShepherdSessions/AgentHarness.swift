@@ -272,6 +272,8 @@ public struct KestrelHarness: AgentHarness {
 final class HarnessOffer: @unchecked Sendable {
     private let lock = NSLock()
     private var switched: [String: Bool] = [:]
+    let launchProbes = LaunchProbes()
+    private var switchRevision = 0
     private var generation = 0
     /// What the last listing sent to a picker called its models (`ModelListing.names`).
     private var names: [String: String] = [:]
@@ -379,19 +381,28 @@ final class HarnessOffer: @unchecked Sendable {
         if engine == .antigravity {
             guard case .ready? = antigravity.snapshot else { return false }
         }
-        return lock.withLock { switched[engine.rawValue] ?? (store != nil || engine == .pi) }
+        return enabled(engine)
+    }
+
+    /// Setting only. Launch discovery distinguishes switched off from missing or still checking.
+    func enabled(_ engine: AgentEngine) -> Bool {
+        let managed = runtimeStore(for: engine) != nil
+        return lock.withLock { switched[engine.rawValue] ?? (managed || engine == .pi) }
     }
 
     func set(_ switched: [String: Bool]) -> Bool {
         lock.withLock {
             guard self.switched != switched else { return false }
             self.switched = switched
+            switchRevision += 1
             return true
         }
     }
 
     /// Rises when a harness's models may have changed (`invalidate`).
     var invalidations: Int { lock.withLock { generation } }
+
+    func revision(of id: AgentEngine) -> Int { lock.withLock { switchRevision + (versions[id] ?? 0) } }
 
     func invalidate(_ id: AgentEngine) {
         lock.withLock {

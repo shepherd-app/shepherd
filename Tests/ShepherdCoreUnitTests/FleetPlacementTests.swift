@@ -218,6 +218,50 @@ struct FleetPlacementTests {
     @Test func autoIsNothingOrTheWord() {
         #expect(FleetPlacement.isAuto(nil) && FleetPlacement.isAuto("") && FleetPlacement.isAuto(" Auto ") && !FleetPlacement.isAuto("Mac mini"))
     }
+
+    // MARK: What a Mac says it can start
+
+    static func offering(_ models: [String]?, unverified: Set<String> = []) -> FleetPlacement.Mac {
+        var mac = Self.mac(Self.mini, "Mac mini")
+        mac.models = models
+        mac.unverified = unverified
+        return mac
+    }
+
+    /// The Mac that runs the thread resolves its model with no default harness: a bare model is any harness's that lists it, one led by
+    /// a harness is only that harness's, and pi's own is led by "pi:".
+    @Test func aModelIsMatchedAsTheMacThatRunsItWouldResolveIt() {
+        let mac = Self.offering(["anthropic/claude-x", "kestrel:openai/gpt-y", "openrouter/vendor/model:free"])
+        #expect(!mac.lacks(model: "anthropic/claude-x") && !mac.lacks(model: "pi:anthropic/claude-x"))
+        #expect(mac.lacks(model: "kestrel:anthropic/claude-x"), "pi's row is not Kestrel's")
+        #expect(!mac.lacks(model: "openai/gpt-y") && !mac.lacks(model: "kestrel:openai/gpt-y"))
+        #expect(mac.lacks(model: "pi:openai/gpt-y"), "a moved pi thread is not given to another harness that lists its model")
+        #expect(!mac.lacks(model: "openrouter/vendor/model:free"), "a model keeps its own colons")
+        #expect(mac.lacks(model: "anthropic/claude-z") && mac.lacks(model: "codex:"))
+        #expect(!mac.lacks(model: nil) && !Self.offering(nil).lacks(model: "anthropic/claude-z"), "an older Mac says nothing and refuses nothing")
+    }
+
+    @Test func aHarnessAMacCouldNotVerifyIsNeitherOfferedNorRefused() throws {
+        let mac = Self.offering(["anthropic/claude-x"], unverified: ["codex"])
+        #expect(!mac.lacks(model: "codex:openai/gpt-y"), "unknown is not missing: that Mac decides when the work arrives")
+        #expect(!mac.lacks(model: "openai/gpt-y"), "a bare model could be the unverified harness's")
+        #expect(mac.lacks(model: "kestrel:openai/gpt-y"), "a harness it did verify still refuses what it doesn't list")
+        // Verified everywhere else, Auto still passes by the Mac that is known not to have it.
+        var known = Self.mac(Self.studio, "Mac Studio")
+        known.models = ["anthropic/claude-x"]
+        let (id, _) = try #require(Self.placed(FleetPlacement.place(host: nil, macs: [known, mac], model: "codex:openai/gpt-y")))
+        #expect(id == Self.mini)
+    }
+
+    @Test func aMacThatCheckedAndCanStartNothingTakesNoWorkNamedOrAuto() {
+        let none = Self.offering([])
+        #expect(none.startsNothing && !Self.offering([], unverified: ["pi"]).startsNothing && !Self.offering(nil).startsNothing)
+        // A thread that names no model takes that Mac's default, and it has nothing to start one on.
+        #expect(FleetPlacement.place(host: "Mac mini", macs: [none]) == .refuse(code: FleetDispatchCode.hostNotReady, detail: FleetPlacement.noModels))
+        #expect(FleetPlacement.place(host: nil, macs: [none]) == .refuse(code: FleetDispatchCode.hostNotReady, detail: FleetPlacement.noModels))
+        let here = Self.mac(Self.here, "MacBook Pro", local: true)
+        #expect(Self.placed(FleetPlacement.place(host: nil, macs: [here, none]))?.0 == Self.here, "never the Mac that can't start it")
+    }
 }
 
 /// A repository with no origin is named by its first commit, the same on every Mac that has a copy.
@@ -230,4 +274,5 @@ struct LocalRepoKeyTests {
         #expect(!CanonicalRepoKey.isLocal("github.com/acme/web"))
         #expect(CanonicalRepoKey(remote: "/Users/dev/web") == nil, "a path is no origin another Mac can use")
     }
+
 }

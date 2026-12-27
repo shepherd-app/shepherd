@@ -141,12 +141,7 @@ public final class PiModelCatalog: @unchecked Sendable {
             lock.withLock { unread = true }
             return []
         }
-        let line = PiLaunch.listModels(home: files)
-        // Both commands are synchronous in the pinned engine and flush before EOF shuts pi down.
-        // The state identifies pi's automatic default when settings don't pin one. No prompt runs.
-        let input = Data("{\"id\":\"shepherd-models\",\"type\":\"get_available_models\"}\n{\"id\":\"shepherd-model-state\",\"type\":\"get_state\"}\n".utf8)
-        guard let result = try? BoundedCommand.run(line.argv, environment: environment, input: input, timeout: timeout, outputLimit: 8 << 20),
-              result.status == 0 else {
+        guard let output = ask() else {
             failure = (inputs, version, .now + .seconds(1))
             lock.withLock { unread = true }
             return []
@@ -154,7 +149,6 @@ public final class PiModelCatalog: @unchecked Sendable {
         failure = nil
         lock.withLock { unread = false }
 
-        let output = String(decoding: result.output, as: UTF8.self)
         let entries = Self.parseEntries(output)
         let defaultModel = Self.parseDefaultModel(output)
         if inputs == changeKey {
@@ -163,6 +157,29 @@ public final class PiModelCatalog: @unchecked Sendable {
             }
         }
         return entries
+    }
+
+    private func ask() -> String? {
+        let line = PiLaunch.listModels(home: files)
+        // Both commands are synchronous in the pinned engine and flush before EOF shuts pi down.
+        // The state identifies pi's automatic default when settings don't pin one. No prompt runs.
+        let input = Data("{\"id\":\"shepherd-models\",\"type\":\"get_available_models\"}\n{\"id\":\"shepherd-model-state\",\"type\":\"get_state\"}\n".utf8)
+        guard let result = try? BoundedCommand.run(line.argv, environment: environment, input: input, timeout: timeout, outputLimit: 8 << 20),
+              result.status == 0 else { return nil }
+        return String(decoding: result.output, as: UTF8.self)
+    }
+
+    /// Only a successful get_available_models for the current home. Neither configured rows
+    /// nor a debug table establish provider readiness. Never use the automatic default.
+    func launchListing() throws -> ModelListing {
+        loading.lock()
+        defer { loading.unlock() }
+        guard available, ready() else { throw LaunchInventory.Problem.checking }
+        let key = changeKey
+        guard let output = ask(), let current = Self.availableEntries(output), key == changeKey else {
+            throw LaunchInventory.Problem.checking
+        }
+        return ModelListing(entries: current, defaultModel: nil)
     }
 
     /// The kept answer for these files. Called under `lock`.
@@ -262,12 +279,16 @@ public final class PiModelCatalog: @unchecked Sendable {
         return nil
     }
 
-    /// Decode the matching RPC response, or an older aligned table from an alternate engine.
     static func parseEntries(_ output: String) -> [Entry] {
+        availableEntries(output, allowTable: true) ?? []
+    }
+
+    /// nil distinguishes an unreadable response from a successful empty catalog.
+    static func availableEntries(_ output: String, allowTable: Bool = false) -> [Entry]? {
         for line in output.split(separator: "\n") {
             guard let reply = try? JSONDecoder().decode(Response.self, from: Data(line.utf8)),
                   reply.type == "response", reply.id == "shepherd-models", reply.command == "get_available_models" else { continue }
-            guard reply.success, let models = reply.data?.models else { return [] }
+            guard reply.success, let models = reply.data?.models else { return nil }
             var seen = Set<String>()
             return models.compactMap { model in
                 let id = "\(model.provider)/\(model.id)"
@@ -285,6 +306,7 @@ public final class PiModelCatalog: @unchecked Sendable {
                              }, name: model.name)
             }
         }
+        guard allowTable else { return nil }
         // Keep accepting the older table format from alternate/debug engines.
         var entries: [Entry] = []
         var seen = Set<String>()

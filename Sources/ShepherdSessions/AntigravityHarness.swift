@@ -128,12 +128,15 @@ struct AntigravityHarness: AgentHarness {
     }
 
     /// Blocking: it may verify agy and start it.
-    func models() throws -> ModelListing {
+    func models() throws -> ModelListing { try models(fresh: false) }
+
+    /// Launches must bypass saved answers, but must still serialize access to probe/session.json.
+    func models(fresh: Bool) throws -> ModelListing {
         guard case .ready(_, let binary) = discovery.refresh() else {
             throw Problem(description: discovery.unavailableReason ?? "Antigravity isn't available.")
         }
         let environment = Self.environment(inherited: discovery.inherited(), loginPath: discovery.loginPath)
-        return try catalog.models(binary: binary) {
+        return try catalog.models(binary: binary, fresh: fresh) {
             do {
                 return try AntigravityModels.probe(binary: binary, home: home, environment: environment)
             } catch let error where listingFailed(error) && AntigravityModels.signedIn(binary: binary, environment: environment, timeout: 3) == false {

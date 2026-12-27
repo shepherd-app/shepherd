@@ -151,9 +151,22 @@ extension FleetDispatch {
         let carried = snapshot?.header.repoOnly == true ? nil : snapshot
         let bundleFile = snapshot?.header.repoOnly == true ? snapshot?.header.bundle.map { blobs.url($0.hash).path } : nil
         let exact = record.start?.branch != nil || record.kind == .move
+        // A move's thread already runs on a harness and a model: whether this Mac can start that one is asked before anything is built,
+        // so a Mac that can't refuses while the thread is still its sender's.
+        let moving = record.kind == .move ? entry.handoff : nil
+        let admit = host.admit
         beginWork(id)
         Task.detached { [weak self] in
             defer { self?.queue.async { [weak self] in self?.endWork(id) } }
+            if let moving, let model = moving.model?.fleetNonEmpty {
+                let asked = (moving.engine ?? .pi).rawValue + ":" + model
+                // Its level is what it was left at, which the taking Mac fits to the model: only the model is asked for.
+                if let problem = await admit(asked, nil) {
+                    let refusal = Self.launchRefusal(problem, model: asked)
+                    self?.queue.async { self?.failInbound(id, refusal.code, refusal.detail) }
+                    return
+                }
+            }
             // A thread started on `origin/<base>` starts at that ref as this Mac has it once it has asked origin for it (a thread started from a
             // local branch, or whose base this Mac can't see, starts at the commit the sender had).
             var startPoint = record.commitSHA
@@ -230,13 +243,13 @@ extension FleetDispatch {
             }
             var outcome = await self.host.createThread(request)
             // Design pieces go with the task as its first message, from this Mac's copy of the fleet's designs, once pi serves.
-            if case .success(let agent) = outcome, !record.designReferences.isEmpty {
+            if case .success(let agent) = outcome, agent.refused == nil, !record.designReferences.isEmpty {
                 do {
-                    try await self.host.sendDesignReferences(agent, Self.prompt(for: record, branch: branch), record.designReferences)
+                    try await self.host.sendDesignReferences(agent.agentID, Self.prompt(for: record, branch: branch), record.designReferences)
                 } catch {
-                    await self.queue.run { self.host.terminateThread(agent) }
+                    await self.queue.run { self.host.terminateThread(agent.agentID) }
                     let reason = (error as? LocalizedError)?.errorDescription ?? "\(error)"
-                    outcome = .failure(RemoteCreateAgentError("The thread started, but its design pieces didn't go: \(reason)"))
+                    outcome = .failure(FleetStartFailure(message: "The thread started, but its design pieces didn't go: \(reason)"))
                 }
             }
             if let built, case .failure = outcome {
@@ -294,40 +307,138 @@ extension FleetDispatch {
             + "You start on \(branch); commit and push (git push -u origin \(branch)) unless the task names another branch." + tail
     }
 
-    private func prepared(_ id: UUID, _ outcome: Result<AgentID, RemoteCreateAgentError>) {
+    /// The thread is made, or wasn't. Made, the dispatch goes on preparing until that start of its engine says it took the work
+    /// (`startupChanged`): a thread that exists is not yet one that runs.
+    private func prepared(_ id: UUID, _ outcome: Result<FleetStartedThread, FleetStartFailure>) {
         snapshotsIn[id] = nil
-        var settledAgent: AgentID?
         guard var entry = inbound[id], entry.record.state == .preparing else {
             // Cancelled while it was being made: the thread that came out of it is stopped.
-            if case .success(let agent) = outcome { host.terminateThread(agent) }
+            if case .success(let started) = outcome { host.terminateThread(started.agentID) }
             return
         }
         switch outcome {
-        case .success(let agent):
-            entry.record.remoteAgentID = agent
+        case .success(let started):
+            entry.record.remoteAgentID = started.agentID
             entry.record.clone = nil
-            entry.record.state = .running
-            if let facts = host.threadFacts(agent) {
-                entry.worktree = facts.worktree
-                // Creating a thread doesn't wait for pi to serve. Its exit can precede this callback.
-                if let problem = facts.stopProblem { return failStoppedRun(id, entry, problem: problem) }
-                entry.record.activity = Self.activity(facts)
-                // Opening pi can report a turn before createThread returns its agent ID.
-                entry.startedWorking = facts.status != .idle
-                if facts.status == .done { settledAgent = agent }
+            entry.worktree = host.threadFacts(started.agentID)?.worktree
+            entry.record.updatedAt = now
+            // The sender hears there is a thread now, still preparing: what it sends it from here on is that thread's to answer.
+            entry.unsent = true
+            inbound[id] = entry
+            save()
+            pushPending()
+            guard let updates = started.startup else {
+                // No engine started for it: the thread keeps its place here and says why.
+                if let refused = started.refused, host.threadFacts(started.agentID)?.stopProblem == nil {
+                    return failRun(id, entry, message: refused.split(whereSeparator: \.isNewline).joined(separator: " "))
+                }
+                return threadStarted(id)
             }
-            entry.acceptedAt = now
+            let (agent, session) = (started.agentID, started.sessionID)
+            Task { [weak self] in
+                for await status in updates {
+                    guard let self else { return }
+                    await self.queue.run { self.startupChanged(id, agent: agent, session: session, status) }
+                }
+            }
         case .failure(let error):
+            // No thread was made. A model this Mac can't start is said as that, never as a worktree that failed.
+            let refusal = error.problem.map { Self.launchRefusal($0, model: entry.record.model) }
             entry.record.state = .failed
-            entry.record.failure = FleetDispatchCode.snapshotFailed
-            entry.record.failureDetail = String(error.message.prefix(300))
+            entry.record.failure = refusal?.code ?? FleetDispatchCode.snapshotFailed
+            entry.record.failureDetail = refusal?.detail ?? String(error.message.prefix(300))
+            entry.record.updatedAt = now
+            entry.unsent = true
+            inbound[id] = entry
+            save()
+            pushPending()
         }
+    }
+
+    /// One start of a dispatched thread's engine said where it stands (`AgentStartupReceipt.Status`, in order). The dispatch runs once
+    /// the engine took its first message, or waits on a person; a start that failed, timed out or exited is a failed dispatch whose
+    /// thread stays for Retry; one a person stopped is a stopped dispatch. Nothing here starts the engine again.
+    func startupChanged(_ id: UUID, agent: AgentID, session: SessionID? = nil, _ status: AgentStartupReceipt.Status) {
+        guard let entry = inbound[id], entry.record.remoteAgentID == agent, entry.record.kind != .move else { return }
+        let preparing = entry.record.state == .preparing
+        switch status {
+        case .pending:
+            return
+        case .needsInput, .ready, .working:
+            if preparing { threadStarted(id) }
+        case .handled:
+            // The engine took the task as a command and no turn follows: the dispatch is over with what the thread has to show,
+            // not left running for a result nothing will produce.
+            if preparing { threadStarted(id) }
+            guard let started = inbound[id], started.record.state == .running, started.expectsResult,
+                  let facts = host.threadFacts(agent), facts.status != .working, facts.status != .blocked else { return }
+            finishRun(id, started, facts: facts)
+        case .failed(let reason):
+            guard preparing || (entry.record.state == .running && entry.expectsResult) else { return }
+            let facts = host.threadFacts(agent)
+            if let problem = facts?.stopProblem { return failStoppedRun(id, entry, problem: problem) }
+            // A start that couldn't confirm its opening isn't a dead engine: one seen working took the task, and its turn says the
+            // rest. Nothing here stops the engine or sends the task again.
+            if preparing, facts?.alive == true, facts?.status == .working || facts?.status == .blocked { return threadStarted(id) }
+            failRun(id, entry, message: reason)
+        case .cancelled:
+            guard preparing else { return }
+            let facts = host.threadFacts(agent)
+            if let problem = facts?.stopProblem { return failStoppedRun(id, entry, problem: problem) }
+            // Another start took this one's place (Retry on this Mac): the thread goes on, and its turns say the rest. This start
+            // stopped by a person, with or without its process, is a stopped dispatch: nothing will take the task.
+            if facts?.alive == true, let current = facts?.sessionID, current != session { return threadStarted(id) }
+            var stopped = entry
+            stopped.record.state = .cancelled
+            stopped.record.updatedAt = now
+            stopped.expectsResult = false
+            stopped.unsent = true
+            inbound[id] = stopped
+            save()
+            pushPending()
+        }
+    }
+
+    /// The dispatched thread's engine runs: the sender hears `running`, and what the thread has already done is taken up.
+    private func threadStarted(_ id: UUID) {
+        guard var entry = inbound[id], entry.record.state == .preparing, let agent = entry.record.remoteAgentID else { return }
+        var settledAgent: AgentID?
+        entry.record.state = .running
+        if let facts = host.threadFacts(agent) {
+            entry.worktree = facts.worktree
+            // Its exit can precede this callback.
+            if let problem = facts.stopProblem { return failStoppedRun(id, entry, problem: problem) }
+            entry.record.activity = Self.activity(facts)
+            // Opening pi can report a turn before its start is heard here.
+            entry.startedWorking = facts.status != .idle
+            if facts.status == .done { settledAgent = agent }
+        }
+        entry.acceptedAt = now
         entry.record.updatedAt = now
         entry.unsent = true
         inbound[id] = entry
         save()
         pushPending()
         if let settledAgent { agentStatusChanged(settledAgent, .done) }
+    }
+
+    /// What the sender is told when this Mac's own check refuses the model a thread was to start on (`LaunchInventory.Problem`): the
+    /// model isn't here, or the Mac isn't ready for it and why, in a few words. Never prose from a probe, which can hold account data.
+    static func launchRefusal(_ problem: LaunchInventory.Problem, model: String?) -> (code: String, detail: String) {
+        let harness = model.flatMap { AgentEngine.parseLaunch($0).engine?.rawValue } ?? "its harness"
+        switch problem {
+        case .unavailable, .noModels:
+            // pi's own model is named as every Mac lists it, bare.
+            let named = model.map { asked in AgentEngine.parseLaunch(asked).engine == .pi ? AgentEngine.parseLaunch(asked).model : asked }
+            return (FleetDispatchCode.modelMissing, named ?? "for it")
+        case .disabled: return (FleetDispatchCode.hostNotReady, "\(harness) is switched off there")
+        case .notInstalled, .unknownHarness: return (FleetDispatchCode.hostNotReady, "\(harness) isn't installed there")
+        case .incompatible: return (FleetDispatchCode.hostNotReady, "\(harness) can't run this kind of thread")
+        case .checking: return (FleetDispatchCode.hostNotReady, "its sign-in couldn't be verified")
+        case .ambiguous: return (FleetDispatchCode.hostNotReady, "several harnesses offer the model")
+        case .unknownThinking, .unsupportedThinking: return (FleetDispatchCode.hostNotReady, "the model's reasoning level")
+        case .invalidModel, .conflictingHarness: return (FleetDispatchCode.hostNotReady, "the model needs provider/model")
+        }
     }
 
     func failInbound(_ id: UUID, _ code: String, _ detail: String?) {
@@ -420,9 +531,12 @@ extension FleetDispatch {
             save()
             reply(.success(entry.record))
         case .message(let text, let delivery):
-            if entry.record.state == .preparing { return reply(.failure(.init(code: "starting", message: "The dispatch is still being prepared."))) }
+            // A thread that is made and whose engine hasn't taken its task answers for itself: starting, or stopped.
+            if entry.record.state == .preparing, entry.record.remoteAgentID == nil {
+                return reply(.failure(.init(code: "starting", message: "The dispatch is still being prepared.")))
+            }
             guard !closingThreads.contains(id), entry.record.closeReport == nil,
-                  let agent = entry.record.remoteAgentID, [.running, .delivering, .done].contains(entry.record.state),
+                  let agent = entry.record.remoteAgentID, [.preparing, .running, .delivering, .done].contains(entry.record.state),
                   let before = host.threadFacts(agent) else {
                 return reply(.failure(.init(code: "not_running", message: "That dispatch has no thread to message (it is \(entry.record.state.rawValue)).")))
             }

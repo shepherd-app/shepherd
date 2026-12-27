@@ -19,13 +19,15 @@ struct FleetMoveTests {
     // MARK: Fixtures
 
     /// A thread of `mac` working in a worktree on `branch`, with a conversation of `messages` entries in its pi session.
-    static func thread(on mac: Mac, branch: String = FleetMoveTests.branch, name: String = "Speed up checkout CI", messages: Int = 4) async throws -> (agent: Agent, worktree: URL) {
+    static func thread(on mac: Mac, branch: String = FleetMoveTests.branch, name: String = "Speed up checkout CI", messages: Int = 4,
+                       model: String? = nil) async throws -> (agent: Agent, worktree: URL) {
         let path = try GitWorktree.add(repo: mac.folder.path, branch: branch, from: "HEAD")
         let id = AgentID()
         let pane = LeafPane(cwd: path, agentID: id)
         let tab = ShepherdCore.Tab(spaceID: mac.space.id, order: 0, layout: .leaf(pane))
-        let agent = Agent(id: id, name: name, spaceID: mac.space.id, tabID: tab.id, paneID: pane.id, status: .idle, nameIsFinal: true,
+        var agent = Agent(id: id, name: name, spaceID: mac.space.id, tabID: tab.id, paneID: pane.id, status: .idle, nameIsFinal: true,
                           worktreeBranch: branch, worktreeBase: "origin/main", worktreePath: path)
+        agent.model = model
         try await mac.server.addAgent(agent, withTab: tab)
         try converse(id.rawValue, cwd: path, on: mac, messages: messages)
         return (agent, URL(fileURLWithPath: path))
@@ -116,6 +118,9 @@ struct FleetMoveTests {
         let moved = try #require(Self.copy(of: agent.id, on: b))
         #expect(moved.name == "Speed up checkout CI" && moved.worktreeBranch == Self.branch && moved.movedTo == nil)
         #expect(moved.movedFrom?.hostID == aID && moved.movedFrom?.hostName == "MacBook Pro" && moved.movedFrom?.uncommittedFiles == 2)
+        // Its conversation is kept under its own id, so no session id travels: it is still that conversation pi resumes, and a
+        // thread that named no model is not given the Mac mini's default in its place.
+        #expect(moved.piSessionID == nil && moved.model == nil && moved.engine == nil)
         let there = URL(fileURLWithPath: try #require(moved.worktreePath))
         // The worktree is the one it was, byte for byte: the commit, the edit, the new file and the ignored one.
         let built = try FleetSnapshotTransferTests.tree(of: there)
@@ -573,6 +578,11 @@ struct FleetMoveTests {
         let tab = try #require(Self.copy(of: agent.id, on: a)).tabID
         let out = try await Self.move(agent.id, from: a, to: "Mac mini")
         try await Self.finish(out.id, from: a)
+        // It had no reasoning level, and takes none from the Mac mini's default. The copy it left is given a stale one.
+        #expect(try #require(Self.copy(of: agent.id, on: b)).thinkingLevel == nil)
+        var stale = try #require(Self.copy(of: agent.id, on: a))
+        stale.thinkingLevel = .high
+        try await a.server.updateAgent(stale)
         // The Mac mini works on it: an edit and a commit there.
         let there = URL(fileURLWithPath: try #require(Self.copy(of: agent.id, on: b)?.worktreePath))
         try FleetSnapshotTransferTests.write("# worked on the Mac mini\n", to: "docs/mini.md", in: there)
@@ -586,6 +596,7 @@ struct FleetMoveTests {
         // Alive again on the Mac it first left: the same agent and tab, no tombstone; the other Mac holds the tombstone now.
         let home = try #require(Self.copy(of: agent.id, on: a))
         #expect(home.movedTo == nil && home.tabID == tab && home.movedFrom?.hostName == "Mac mini")
+        #expect(home.thinkingLevel == nil, "the level its old copy had is not revived")
         #expect(Self.copy(of: agent.id, on: b)?.movedTo?.hostName == "MacBook Pro")
         // The worktree it comes back in is what it was on the Mac mini, on a branch of the same name (the old worktree still holds the name,
         // which is left as it is, so the branch carries a short suffix).
@@ -693,6 +704,74 @@ struct FleetMoveTests {
         agent.engine = engine
         #expect(FleetDispatch.moveProblem(for: agent, in: ShepherdState(), unattended: [])
                 == "Switch this \(name) thread to Pi before moving it to another Mac.")
+    }
+
+    // MARK: A model the other Mac can't start
+
+    /// What the moved thread and both Macs hold once a move ended without the thread going: the thread whole where it was, with no
+    /// tombstone, and nothing of it on the other Mac.
+    static func expectStayed(_ agent: Agent, worktree: URL, a: Mac, b: Mac) async throws {
+        #expect(copy(of: agent.id, on: a)?.movedTo == nil, "this Mac's copy is the thread")
+        #expect(copy(of: agent.id, on: a)?.model == agent.model, "on the model it had")
+        #expect(copy(of: agent.id, on: b) == nil, "the other Mac started nothing, on any model")
+        #expect(try conversation(agent.id.rawValue, cwd: worktree.path, on: a).count == 5)
+        #expect(FileManager.default.fileExists(atPath: worktree.appendingPathComponent("NOTES.md").path), "its uncommitted work is where it was")
+        try await FleetDispatchTests.wait("the other Mac to drop what it built") {
+            try git(["branch", "--list", branch], in: b.folder).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    /// The other Mac says nothing of its models (as an older build), so this Mac can't know. That Mac checks before it builds anything
+    /// for the move: it refuses while the thread is still its sender's, which never writes a tombstone.
+    @Test func aMacThatCannotStartTheThreadsModelRefusesBeforeTheHandOverAndTheThreadStays() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let (agent, worktree) = try await Self.thread(on: a, model: "ghost/model-x")
+        try Self.work(in: worktree)
+        try await Self.move(agent.id, from: a, to: "Mac mini")
+        try await FleetDispatchTests.wait("the move to be refused") { Self.moves(a).first?.state == .failed }
+        let ended = try #require(Self.moves(a).first)
+        #expect(ended.failure == FleetDispatchCode.modelMissing && ended.failureDetail == "ghost/model-x")
+        #expect(ended.move?.committed != true && ended.move?.stage != .moved)
+        #expect(b.taken().first?.state == .failed && b.taken().first?.move?.stage != .staged, "nothing was staged for a hand over")
+        try await Self.expectStayed(agent, worktree: worktree, a: a, b: b)
+    }
+
+    /// The other Mac's check passed and the model went away before the hand over (a sign-out in between). This Mac has written its
+    /// tombstone by then: the other Mac answers the hand over with the refusal and no thread, and this Mac's copy is the thread again.
+    @Test func aMacThatLosesTheModelAfterTheHandOverBeganRefusesItAndTheThreadIsLiveAgainWhereItWas() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        await b.server.enqueueValue { @Sendable in b.server.fleet?.dispatch.host.admit = { _, _ in nil } }
+        let (agent, worktree) = try await Self.thread(on: a, model: "ghost/model-x")
+        try Self.work(in: worktree)
+        try await Self.move(agent.id, from: a, to: "Mac mini")
+        try await FleetDispatchTests.wait("the move to be refused") { Self.moves(a).first?.state == .failed }
+        let ended = try #require(Self.moves(a).first)
+        #expect(ended.failure == FleetDispatchCode.modelMissing && ended.failureDetail == "ghost/model-x")
+        #expect(b.taken().first?.state == .failed && b.taken().first?.remoteAgentID == nil)
+        try await Self.expectStayed(agent, worktree: worktree, a: a, b: b)
+    }
+
+    /// A moved pi thread keeps pi: the other Mac is asked for its model on pi, by name, and starts it on nothing else.
+    @Test func aMovedThreadStartsOnItsOwnHarnessAndModelOnTheOtherMac() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let asked = Locked<[String]>([])
+        await b.server.enqueueValue { @Sendable in
+            guard let dispatch = b.server.fleet?.dispatch else { return }
+            let admit = dispatch.host.admit
+            dispatch.host.admit = { model, thinking in
+                asked.withValue { $0.append(model) }
+                return await admit(model, thinking)
+            }
+        }
+        let (agent, _) = try await Self.thread(on: a, model: "stub/model-b")
+        try await Self.move(agent.id, from: a, to: "Mac mini")
+        try await Self.finish(from: a)
+        #expect(asked.current == ["pi:stub/model-b"], "checked once, before anything was built")
+        let moved = try #require(Self.copy(of: agent.id, on: b))
+        #expect(moved.engine == nil && moved.model == "stub/model-b")
     }
 
     @Test func aMoveIdIsOneMoveWhicheverWayItIsRepeated() async throws {

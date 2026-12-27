@@ -46,6 +46,25 @@ struct FleetProbeResult: Equatable, Sendable {
 /// here needs it, and always as `noXcode` for a dispatch that does), the projects this Mac has a folder for, and its hardware. Never sign-in, which
 /// syncs, and never an action: a Mac that lacks a program says so and that is all.
 enum FleetReadiness {
+    /// What this Mac can start a new thread on now, for its report: only what a check of each harness just confirmed, and the harnesses
+    /// that check couldn't read (unknown, never listed as usable).
+    struct Offer: Sendable, Equatable {
+        var models: [String]
+        var unverified: [String] = []
+
+        /// A launch inventory as the report says it: pi's models bare and another harness's led by its id, as every Mac matches them.
+        init(_ inventory: LaunchInventory) {
+            var seen = Set<String>()
+            models = inventory.choices.map { $0.engine.qualified($0.model) }.filter { seen.insert($0).inserted }
+            unverified = inventory.problems.filter { $0.value == .checking }.map(\.key.rawValue).sorted()
+        }
+
+        init(models: [String], unverified: [String] = []) {
+            self.models = models
+            self.unverified = unverified
+        }
+    }
+
     /// Asks the login shell which of `commands` don't resolve, and whether git and Xcode are there.
     typealias Probe = @Sendable (_ commands: [String]) async -> FleetProbeResult
 
@@ -94,7 +113,7 @@ enum FleetReadiness {
 
     /// The report for `facts`. `commands` are the ones to resolve (`mcpCommands`); `models` are the ones pi can start here (nil: not known).
     static func report(commands: [String], needsXcode: Bool, spaces: [(name: String, path: String)], repoKeys: [String] = [],
-                       models: [String]? = nil, probe: Probe, hardware: Hardware) async -> FleetReadinessReport {
+                       models: [String]? = nil, unverified: [String] = [], probe: Probe, hardware: Hardware) async -> FleetReadinessReport {
         // A command that is a path is checked on disk; a name goes to the shell.
         var missing: [FleetMissingTool] = []
         var names: [String] = []
@@ -115,7 +134,7 @@ enum FleetReadiness {
         let machine = hardware()
         return FleetReadinessReport(model: machine.model, chip: machine.chip, missing: missing,
                                     repos: Array(Set(spaces.map(\.name).filter { !$0.isEmpty })).sorted(), repoKeys: repoKeys, noXcode: found.noXcode,
-                                    models: models)
+                                    models: models, unverifiedHarnesses: unverified.isEmpty ? nil : unverified)
     }
 
     // MARK: The system's facts

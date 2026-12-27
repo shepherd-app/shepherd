@@ -431,6 +431,8 @@ public final class SessionServer: @unchecked Sendable {
     /// actor; the completion may be called from any thread. `nil` handler
     /// (headless server, tests) rejects the request.
     public var onRemoteCreateAgent: ((RemoteCreateAgentRequest, @escaping (Result<AgentID, RemoteCreateAgentError>) -> Void) -> Void)?
+    /// What this host starts threads with (`serveThreads`), for the threads Fleet starts here (`startFleetThread`). Main actor.
+    var fleetThreadHosting: ThreadHosting?
     /// A remote client's New design (`RemoteDesignRequest.create`): the app makes the design as
     /// its own New design does (the system installed, the agent started with the brief, nothing
     /// selected here) and answers the design and its agent (nil when the agent didn't start).
@@ -2192,18 +2194,24 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
-    /// Changes when `fleetModels` may have. Read with every sample, so no harness is asked for its models here.
+    /// Changes when `fleetLaunchOffer` may have. Read with every sample, so no harness is asked for its models here.
     private var fleetModelsKey: String {
         ([pi.catalog.changeKey, String(harnessOffer.invalidations)] + enabledHarnesses.map(\.rawValue)).joined(separator: "\u{5}")
     }
 
-    /// The models the other Macs may give a thread here: what this Mac's own New thread and `listModels` offer, another
-    /// harness's led by its id (`kestrel:anthropic/…`), so a thread on any harness that is on here can be sent or moved here.
-    /// Blocking, as `offeredModels` is.
-    func fleetModels() -> [String] {
-        let listing = offeredModels(refreshing: true)
-        var seen = Set<String>()
-        return (listing.models + (listing.newThreadModels ?? [])).filter { seen.insert($0).inserted }
+    /// What the other Macs may give a thread here: only what a look at each harness now confirms a new thread can start on
+    /// (`launchInventory`), never the picker's remembered rows, switched-off models or defaults. A harness that couldn't be read is
+    /// named as unverified, not offered and not refused.
+    func fleetLaunchOffer() async -> FleetReadiness.Offer {
+        // A managed harness that is on and whose first look hasn't ended is unknown, and the report never starts that look: it is
+        // made at once without it, and again when the look ends (`fleetModelsKey`).
+        let looking = Set([AgentEngine.codex, .antigravity].filter { engine in
+            guard harnesses[engine] != nil, harnessOffer.enabled(engine) else { return false }
+            return engine == .codex ? harnessOffer.codex.snapshot == nil : harnessOffer.antigravity.snapshot == nil
+        })
+        var offer = FleetReadiness.Offer(await launchInventory(skipping: looking))
+        offer.unverified = (offer.unverified + looking.map(\.rawValue)).sorted()
+        return offer
     }
 
     /// Tests: a token a test's client can present to this host's listener, which takes only a device's or a Mac's own, treated as a
@@ -2238,7 +2246,7 @@ public final class SessionServer: @unchecked Sendable {
                 let providers = FleetCheckProviders(pi: pi, support: supportDirectory)
                 let pressure = fleetPressureMaker?(queue, facts)
                     ?? FleetPressure(queue: queue, clock: clock, localFacts: facts, check: .system(providers: { await providers.answers() }),
-                                     models: { [weak self] in self?.fleetModels() ?? [] })
+                                     offer: { [weak self] in await self?.fleetLaunchOffer() })
                 // iCloud is where a Mac that Bonjour can't reach is found; a build without the entitlement gets a store that says
                 // unavailable, so everything else works as it does without it.
                 let advertises = fleetOptions.advertises && !loopbackNetworkingForTests
@@ -2491,13 +2499,18 @@ public final class SessionServer: @unchecked Sendable {
             },
             defaultModel: { [home = pi.home] in PiConfig.defaultModel(in: home) },
             createThread: { [weak self] request in
-                await withCheckedContinuation { continuation in
-                    self?.queue.async {
-                        guard let self, let handler = self.onRemoteCreateAgent else {
-                            return continuation.resume(returning: .failure(RemoteCreateAgentError("This Mac can't start threads right now.")))
-                        }
-                        self.hopToMain { handler(request) { continuation.resume(returning: $0) } }
-                    } ?? continuation.resume(returning: .failure(RemoteCreateAgentError("host is shutting down")))
+                await self?.startFleetThread(request) ?? .failure(FleetStartFailure(message: "host is shutting down"))
+            },
+            admit: { [weak self] model, thinking in
+                // Unknown is not ready: a host that can't be asked admits nothing.
+                guard let self else { return .checking }
+                do {
+                    _ = try await self.resolveLaunch(model, thinking: thinking.flatMap(ThinkingLevel.init(rawValue:)))
+                    return nil
+                } catch let problem as LaunchInventory.Problem {
+                    return problem
+                } catch {
+                    return .checking
                 }
             },
             sendDesignReferences: { [weak self] agentID, text, references in
@@ -2549,7 +2562,8 @@ public final class SessionServer: @unchecked Sendable {
                 }
                 return FleetThreadFacts(status: agent.status, waitingOn: agent.waitingOn, lastThreadEventAt: thread?.lastTurnEventAt,
                                         completedAt: agent.completedAt, worktree: agent.worktreePath, failure: thread?.turnFailure,
-                                        stopProblem: sessionID.flatMap { self.keptStarts[$0]?.problem } ?? self.unboundStarts[agentID], served: thread?.isServable == true,
+                                        stopProblem: sessionID.flatMap { self.keptStarts[$0]?.problem } ?? self.unboundStarts[agentID],
+                                        alive: thread?.session.isAlive == true, sessionID: sessionID, served: thread?.isServable == true,
                                         waitingOnHelpers: self.isWaitingOnHelpers(agentID))
             },
             threadResult: { [weak self] agentID in
@@ -3528,6 +3542,7 @@ public final class SessionServer: @unchecked Sendable {
         for terminal in terminals { terminal.signalProcessGroup(SIGKILL) }
         let reapDeadline = DispatchTime.now() + .seconds(2)
         for session in sessions.values {
+            session.thread?.startup?.finish(.cancelled)
             session.shutdown(reapDeadline: reapDeadline)
         }
         for output in outputStates.values {
@@ -9986,11 +10001,15 @@ public final class SessionServer: @unchecked Sendable {
                 self.sessions[sessionID]?.thread?.heldForHandOff = true
                 self.sessions[sessionID]?.thread?.handOffBegan = true
             }
+            if let previous, previous != sessionID { self.sessions[previous]?.thread?.startup?.finish(.cancelled) }
             // A pi started again in place of one that stopped takes over the
             // opening prompt that one never read.
             if let previous, previous != sessionID, let kept = self.keptStarts.removeValue(forKey: previous) {
                 self.startProblemCleared(kept, sessionID: sessionID ?? previous)
-                if let sessionID, let thread = self.sessions[sessionID]?.thread {
+                if let sessionID, self.keptStarts[sessionID] != nil {
+                    // The replacement also exited before its pane was bound.
+                    self.keptStarts[sessionID]?.openingPrompts.append(contentsOf: kept.openingPrompts)
+                } else if let sessionID, let thread = self.sessions[sessionID]?.thread {
                     for prompt in kept.openingPrompts { thread.hold(prompt) }
                 }
             }
@@ -10004,6 +10023,7 @@ public final class SessionServer: @unchecked Sendable {
                     for item in waiting { thread.hold(item) }
                 }
             }
+            if let sessionID { self.sessions[sessionID]?.thread?.startupBound() }
             // A pi that exited before its pane was bound (a refused launch) had no agent to tell this
             // Mac's app why (`sessionDidExit`): say so now.
             if let sessionID, let kept = self.keptStarts[sessionID], !kept.retrying, let problem = kept.problem,
@@ -12142,8 +12162,12 @@ public final class SessionServer: @unchecked Sendable {
     /// warning that it found no such session, and will start a new one under its id, then stops it
     /// before it writes anything, and its agent waits (`NativeStartProblem.Kind.resumedAsNew`).
     public func createSession(params: CreateSessionParams, resuming: String? = nil) async throws -> SessionInfo {
+        try await createSession(params: params, resuming: resuming, startup: nil)
+    }
+
+    func createSession(params: CreateSessionParams, resuming: String? = nil, startup: AgentStartup?) async throws -> SessionInfo {
         return try await enqueue {
-            try self.makeSessionOnQueue(params: params, resuming: resuming)
+            try self.makeSessionOnQueue(params: params, resuming: resuming, startup: startup)
         }
     }
 
@@ -12155,6 +12179,37 @@ public final class SessionServer: @unchecked Sendable {
             guard let kept = self.keptStarts[sessionID], !kept.retrying else { return }
             self.keptStarts[sessionID]?.retrying = true
             self.startProblemCleared(kept, sessionID: sessionID)
+        }
+    }
+
+    /// Opt-in, at most one retry of a stopped attempt. A missing held opening
+    /// means delivery could have happened: never reconstruct it from caller text.
+    @MainActor
+    public func retryStartup(_ previous: AgentStartupReceipt, launch: AgentLaunchSettings,
+                             mcp: @escaping AgentSpawn.MCP = { _, _, _, _, _ in nil }) async throws -> AgentStartupReceipt? {
+        let sid = previous.sessionID
+        guard !previous.isRetry, let agent = await enqueueValue({ () -> Agent? in
+            guard self.agentID(forSession: sid) == previous.agentID,
+                  let kept = self.keptStarts[sid], kept.problem != nil, !kept.retrying else { return nil }
+            if let id = previous.openingID, !kept.openingPrompts.contains(where: { $0.entry.id == id }) { return nil }
+            return self.store.state.agents.first { $0.id == previous.agentID }
+        }) else { return nil }
+
+        let (updates, events) = AsyncStream<AgentStartupReceipt.Status>.makeStream(bufferingPolicy: .bufferingNewest(16))
+        var spawn = AgentSpawn(agent: agent, cwd: "", settings: launch)
+        spawn.mcp = mcp
+        spawn.startup = AgentStartup(opening: nil, events: events, waitsForBinding: true, transferredOpeningID: previous.openingID)
+        spawn.stillWanted = { [weak self] in
+            guard !Task.isCancelled, let pane = agent.paneID else { return false }
+            return self?.state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: pane)?.sessionID == sid
+        }
+        do {
+            guard let info = try await respawnAgent(spawn) else { return nil }
+            return AgentStartupReceipt(agentID: agent.id, sessionID: info.id, openingID: previous.openingID,
+                                       updates: updates, isRetry: true)
+        } catch let error as PaneBindingFailed {
+            killSession(error.sessionID)
+            throw error
         }
     }
 
@@ -12404,6 +12459,7 @@ public final class SessionServer: @unchecked Sendable {
             guard case .rpc(let session, _)? = self.sessions[sessionID], session.isAlive else { return }
             self.clearAgentRecovery(sessionID: sessionID)
             self.startRecords[sessionID]?.requestStop()
+            self.sessions[sessionID]?.thread?.startup?.finish(.cancelled)
             ShepherdLog.info("rpc session \(sessionID) stop requested; its agent stays")
             self.sessions[sessionID]?.thread?.pushRunArmed = false
             session.kill()
@@ -12411,7 +12467,7 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     /// `adopting`: an agent the build before this one launched, whose process goes on; nothing is spawned, admitted or prompted.
-    private func makeSessionOnQueue(params: CreateSessionParams, resuming: String? = nil, adopting: HostHandoff.Agent? = nil) throws -> SessionInfo {
+    private func makeSessionOnQueue(params: CreateSessionParams, resuming: String? = nil, adopting: HostHandoff.Agent? = nil, startup: AgentStartup? = nil) throws -> SessionInfo {
         try requireStarted()
         guard pendingAdoption == nil else { throw SessionServerError.conflict("Shepherd is finishing an update. Try again in a moment.") }
         guard !hostUpdateReserved else { throw ProjectFileError("host_updating", "Host update in progress.") }
@@ -12819,6 +12875,12 @@ public final class SessionServer: @unchecked Sendable {
                 session?.kill()
             }
             session.onExit = { [weak serverWeak, weak thread] code in
+                if serverWeak?.startRecords[sid]?.stop == .requested {
+                    thread?.startup?.finish(.cancelled)
+                } else {
+                    let status = code.map { " (exit code \($0))" } ?? ""
+                    thread?.startup?.finish(.failed("The harness exited during startup" + status + "."))
+                }
                 // The turn ended with its pi: no later one continues in its place.
                 if let server = serverWeak, let agentID = server.agentID(forSession: sid) { server.continueOnSwitchedAccount.remove(agentID) }
                 thread?.cancelPreparingPrompts()
@@ -12877,6 +12939,7 @@ public final class SessionServer: @unchecked Sendable {
                 }
             }
             thread.onUserMessageConsumed = { [weak serverWeak, weak thread] operation, entry in
+                thread?.startup?.consumed(operation)
                 guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid) else { return }
                 server.designMergeMessageConsumed(operation: operation)
                 server.projectChildUserStarted(agentID: agentID, thread: thread, operation: operation)
@@ -12884,6 +12947,7 @@ public final class SessionServer: @unchecked Sendable {
                 server.executionUserStarted(agentID: agentID, session: thread.piSessionID, generation: thread.generation, operation: operation, entryID: entry)
             }
             thread.onUnconsumedDispatchRetired = { [weak serverWeak, weak thread] deliveryID in
+                thread?.startup?.retired(deliveryID)
                 guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid),
                       server.rpcThread(forAgent: agentID) === thread else { return }
                 server.projectPromptRetired(agentID: agentID, deliveryID: deliveryID, thread: thread)
@@ -12936,6 +13000,13 @@ public final class SessionServer: @unchecked Sendable {
                 adopt(adopting, folder: params.cwd, session: session, thread: thread, sessionQueue: sessionQueue)
                 ShepherdLog.info("rpc session \(sid) taken over: pid \(adopting.session.pid)")
                 return session.info
+            }
+            if let startup {
+                thread.awaitingStartupBinding = startup.waitsForBinding
+                thread.startup = RPCThreadState.Startup(startup, thread: thread)
+                if let opening = startup.opening {
+                    thread.sendOpeningPrompt(opening.text, images: opening.images, id: opening.operationID)
+                }
             }
             session.start()
             if let tools = thread.hostTools {
@@ -13219,6 +13290,7 @@ public final class SessionServer: @unchecked Sendable {
     func killSessionOnQueue(_ sessionID: SessionID) {
         clearAgentRecovery(sessionID: sessionID)
         guard let session = sessions[sessionID] else { return }
+        session.thread?.startup?.finish(.cancelled)
         if session.isAlive {
             session.thread?.pushRunArmed = false
             session.pty?.killRequested = true
@@ -13262,6 +13334,7 @@ public final class SessionServer: @unchecked Sendable {
             keptStarts.removeValue(forKey: sessionID)
         }
         unannouncedServable.remove(sessionID)
+        session.thread?.startup?.finish(.failed("The harness disconnected during startup."))
         sessions.removeValue(forKey: sessionID)
         attachedSessions.remove(sessionID)
         outputStates[sessionID]?.delivery?.cancel()

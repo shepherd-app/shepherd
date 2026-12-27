@@ -78,10 +78,14 @@ struct FleetDispatchHost: @unchecked Sendable {
     var wakeParent: @Sendable (AgentID, String, UUID) async -> Bool = { _, _, _ in false }
     /// The model a thread takes when it names none ("anthropic/claude-x"), for the provider whose limit holds it; nil when pi has none set.
     var defaultModel: @Sendable () -> String? = { nil }
-    /// Starts a thread the way a remote client's create does (`onRemoteCreateAgent`).
-    var createThread: @Sendable (RemoteCreateAgentRequest) async -> Result<AgentID, RemoteCreateAgentError> = { _ in
-        .failure(RemoteCreateAgentError("host cannot create threads"))
+    /// Starts a thread as a client's create does (`SessionServer.startFleetThread`): its model is resolved against what this Mac can
+    /// start now, with no default harness, and what its engine does next is the start's own to say (`FleetStartedThread.startup`).
+    var createThread: @Sendable (RemoteCreateAgentRequest) async -> Result<FleetStartedThread, FleetStartFailure> = { _ in
+        .failure(FleetStartFailure(message: "host cannot create threads"))
     }
+    /// Whether a thread on `model` (its harness named or not) at `thinking` could start here now, before anything is built for it: nil,
+    /// or why not (`SessionServer.resolveLaunch`). Nothing is started.
+    var admit: @Sendable (_ model: String, _ thinking: String?) async -> LaunchInventory.Problem? = { _, _ in nil }
     /// Sends a thread just started its first message with design pieces (`DesignReference.string`), resolved against this Mac's designs, once
     /// its pi serves, as a person's send with them is. Throws why they didn't go.
     var sendDesignReferences: @Sendable (AgentID, String, [String]) async throws -> Void = { _, _, _ in
@@ -122,6 +126,25 @@ struct FleetDispatchHost: @unchecked Sendable {
     var untombstone: @Sendable (AgentID, UUID) -> Bool = { _, _ in false }
 }
 
+/// A thread this Mac made for a dispatch or a move (`FleetDispatchHost.createThread`).
+struct FleetStartedThread: Sendable {
+    var agentID: AgentID
+    /// What this start of its engine does, in order, ending with how it ended (`AgentStartupReceipt.updates`). Nil for a thread that
+    /// keeps its place with no engine started (`refused`), and for a moved one, which is its new Mac's from the hand over.
+    var startup: AsyncStream<AgentStartupReceipt.Status>?
+    /// The engine process `startup` speaks for: a later start of the same thread (Retry) is another.
+    var sessionID: SessionID?
+    /// The thread was made and its engine couldn't be started: it waits on this Mac for Retry, and this is why.
+    var refused: String?
+}
+
+/// No thread was made (`FleetDispatchHost.createThread`).
+struct FleetStartFailure: Error, Sendable {
+    var message: String
+    /// This Mac can't start the model that was asked for, as its own check says: never answered by starting another.
+    var problem: LaunchInventory.Problem?
+}
+
 /// A checkout a dispatch is to work in, as a space (`FleetDispatchHost.bindSpace`).
 struct FleetSpaceBinding: Sendable {
     /// The fleet's space for the repository, when the sender named one: the checkout binds to it, so it is one space on every Mac.
@@ -142,6 +165,9 @@ struct FleetThreadFacts: Sendable {
     var failure: TurnFailure?
     /// The bound pi already exited; retained by the host even if Fleet had no run to notify yet.
     var stopProblem: NativeStartProblem? = nil
+    /// Its engine's process runs now, and which one it is.
+    var alive = true
+    var sessionID: SessionID? = nil
     /// The thread serves in this process (its conversation is read), so its last message can be read.
     var served = true
     /// Its turn ended to wait on background helpers (`SessionServer+Helpers.swift`).
@@ -431,6 +457,16 @@ final class FleetDispatch: @unchecked Sendable {
         for (id, entry) in inbound where entry.record.kind == .move && entry.record.state == .preparing && entry.record.move?.stage == .starting {
             // The thread's start was cut short: the sender's repeated hand over starts it (it is made once, by its id).
             inbound[id]?.record.move?.stage = .staged
+            changed = true
+        }
+        // A create whose thread was made, and whose engine hadn't yet said it started, has a thread to follow: it is read as a
+        // running one is (`takeUpEndedRuns`), never made again and never dropped.
+        let agents = Set(host.state().agents.map(\.id))
+        for (id, entry) in inbound where entry.record.state == .preparing && entry.record.kind != .move {
+            guard let agent = entry.record.remoteAgentID, agents.contains(agent) else { continue }
+            inbound[id]?.record.state = .running
+            inbound[id]?.expectsResult = true
+            inbound[id]?.unsent = true
             changed = true
         }
         // A create that was still being made when the host went down has no thread to follow.
@@ -946,7 +982,8 @@ final class FleetDispatch: @unchecked Sendable {
             hostID: hostID, name: hostName(), isLocal: true, connected: true, hasRepo: true,
             lacks: ((local?.readiness ?? pressure.localReadiness)?.lacks ?? []) + ((local?.check ?? pressure.localCheck?.report)?.lacks ?? []),
             sample: local?.sample, sampleAge: local?.sampleAge, weight: weight(hostID), inFlight: inFlight(hostID),
-            models: (local?.readiness ?? pressure.localReadiness)?.models))
+            models: (local?.readiness ?? pressure.localReadiness)?.models,
+            unverified: Set((local?.readiness ?? pressure.localReadiness)?.unverifiedHarnesses ?? [])))
         for peer in peers() {
             let state = states.first { $0.hostID == peer.hostID }
             let readiness = state?.readiness
@@ -961,7 +998,8 @@ final class FleetDispatch: @unchecked Sendable {
             macs.append(FleetPlacement.Mac(
                 hostID: peer.hostID, name: peer.name, isLocal: false, connected: peer.connected, hasRepo: hasRepo,
                 lacks: (readiness?.lacks ?? []) + (state?.check?.lacks ?? []) + designs + loops, sample: state?.sample, sampleAge: state?.sampleAge,
-                weight: weight(peer.hostID), inFlight: inFlight(peer.hostID), models: readiness?.models))
+                weight: weight(peer.hostID), inFlight: inFlight(peer.hostID), models: readiness?.models,
+                unverified: Set(readiness?.unverifiedHarnesses ?? [])))
         }
         return macs
     }
@@ -977,6 +1015,8 @@ final class FleetDispatch: @unchecked Sendable {
         case FleetDispatchCode.cloneFailed: "That Mac couldn't clone this repository\(detail.map { ": \($0)" } ?? "")."
         case FleetDispatchCode.repoAmbiguous: "More than one folder on that Mac is this repository: \(detail ?? "")."
         case FleetDispatchCode.diskLow: "That Mac has less than 20 GiB of free disk space for Fleet worktrees. Free disk space and try again."
+        case FleetDispatchCode.hostNotReady where detail == FleetPlacement.noModels:
+            "That Mac isn't ready: no harness there has a model it can start. Sign in or turn one on there."
         case FleetDispatchCode.hostNotReady: "That Mac isn't ready: \(detail.map { $0 == "unknown" ? "it hasn't reported yet" : "\($0) isn't installed" } ?? "it can't run this work")."
         case FleetDispatchCode.commitUnreachable: "That Mac can't reach this commit from its origin."
         case FleetDispatchCode.fleetOff: "Fleet is off on that Mac, which runs an older Shepherd. Update it."
@@ -1144,7 +1184,7 @@ final class FleetDispatch: @unchecked Sendable {
         case .failure(let error):
             if case RemoteHostClientError.rejected(let code, _) = error, !Self.transportCodes.contains(code) {
                 let known = [FleetDispatchCode.repoMissing, FleetDispatchCode.repoAmbiguous, FleetDispatchCode.commitUnreachable, FleetDispatchCode.cloneFailed,
-                             FleetDispatchCode.hostNotReady, FleetDispatchCode.snapshotTooLarge, FleetDispatchCode.snapshotMismatch,
+                             FleetDispatchCode.hostNotReady, FleetDispatchCode.modelMissing, FleetDispatchCode.snapshotTooLarge, FleetDispatchCode.snapshotMismatch,
                              FleetDispatchCode.snapshotFailed, FleetDispatchCode.invalid, FleetDispatchCode.alreadyHere, FleetDispatchCode.moveRefused, FleetDispatchCode.diskLow]
                 if record.kind == .move {
                     failMove(id, known.contains(code) ? code : FleetDispatchCode.refused, known.contains(code) ? nil : code)
@@ -1477,9 +1517,13 @@ final class FleetDispatch: @unchecked Sendable {
         case .commit:
             reply(.failure(.init(code: FleetDispatchCode.invalid, message: "A thread's tools don't hand a move over.")))
         case .message(let text, let delivery):
-            if record.state == .preparing { return reply(.failure(.init(code: "starting", message: "The dispatch is still being prepared."))) }
+            // Once the other Mac has made the thread, it answers for it (still starting, or stopped): only a dispatch with no thread yet
+            // is answered here.
+            if record.state == .preparing, record.remoteAgentID == nil {
+                return reply(.failure(.init(code: "starting", message: "The dispatch is still being prepared.")))
+            }
             guard record.closeReport == nil, let target = record.targetHostID,
-                  [.running, .delivering, .done].contains(record.state) else {
+                  [.preparing, .running, .delivering, .done].contains(record.state) else {
                 return reply(.failure(.init(code: "not_running", message: "That dispatch isn't running, so there is no thread to message (it is \(record.state.rawValue)).")))
             }
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
