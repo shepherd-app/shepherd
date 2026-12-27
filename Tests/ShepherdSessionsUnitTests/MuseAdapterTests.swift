@@ -598,6 +598,47 @@ struct MuseAdapterTests {
         #expect(fixture.host.last?["type"] as? String == "agent_settled")
     }
 
+    @Test func liveEffortFollowsMuseSelectionAndRejectsUnsupportedWrites() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        func levels() throws -> [String] {
+            try bridge.receiveHost(["type": "get_available_thinking_levels"])
+            #expect(fixture.server.last?["method"] as? String == "model/list")
+            let id = try #require(fixture.server.last?["id"] as? Int)
+            let models: [MuseFrame] = [
+                ["modelId": "spark", "variants": ["high", "ultra"]],
+                ["modelId": "other", "variants": ["none", "low"]],
+                ["modelId": "future", "variants": ["ultra"]],
+                ["modelId": "unknown"],
+            ]
+            try bridge.receiveServer(["id": id, "result": ["models": models]])
+            let data = try #require(fixture.host.last?["data"] as? MuseFrame)
+            return try #require(data["levels"] as? [String])
+        }
+        func refused(_ level: String) throws {
+            let count = fixture.server.count
+            try bridge.receiveHost(["type": "set_thinking_level", "level": level])
+            #expect(fixture.host.last?["success"] as? Bool == false && fixture.server.count == count)
+        }
+        #expect(try levels() == ["high"])
+        try refused("low")
+        try refused("off")
+        try refused("ultra")
+        try bridge.receiveHost(["type": "set_thinking_level", "level": "high"])
+        #expect(try fixture.params("session/setReasoningEffort")["reasoningEffort"] as? String == "high")
+        try bridge.changeContextModel("other")
+        #expect(try levels() == ["off", "low"])
+        try refused("high")
+        try bridge.receiveHost(["type": "set_thinking_level", "level": "off"])
+        #expect(try fixture.params("session/setReasoningEffort")["reasoningEffort"] as? String == "none")
+        for id in ["future", "unknown"] {
+            try bridge.changeContextModel(id)
+            #expect(try levels().isEmpty)
+            try refused("off")
+            try refused("high")
+        }
+    }
+
     @Test func cancelAndSwitchModel() throws {
         let fixture = Fixture()
         let bridge = try fixture.open()

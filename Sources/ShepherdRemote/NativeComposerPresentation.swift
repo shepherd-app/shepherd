@@ -454,6 +454,13 @@ public struct NativeThinkingLevel: Equatable, Identifiable, Sendable {
         return ids.map { id in all.first { $0.id == id } ?? NativeThinkingLevel(id: id, title: title(id)) }
     }
 
+    /// A live adapter can narrow its catalog, never expand it. In particular an
+    /// older adapter's global list cannot reinstate Off or an unfamiliar effort.
+    public static func live(_ reported: [NativeThinkingLevel], engine: AgentEngine, catalog: [String]?) -> [NativeThinkingLevel] {
+        guard engine == .claude || engine == .muse || engine == .codex else { return reported }
+        return reported.filter { ThinkingLevel(rawValue: $0.id) != nil && (catalog?.contains($0.id) ?? true) }
+    }
+
     /// "Medium" for "medium", "Extra high" for "xhigh"; an unknown level as pi spelled it,
     /// capitalized.
     public static func title(_ level: String) -> String {

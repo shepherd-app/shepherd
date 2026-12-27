@@ -69,7 +69,7 @@ struct LaunchReadinessTests {
         let listing = ClaudeHarness.listing(ClaudeAccount.models(from: rows))
         let choices = try LaunchSource(engine: .claude, read: { listing }).probe().get()
         #expect(choices.map(\.model) == ["anthropic/claude-opus-5-6", "anthropic/claude-sonnet-5-6", "anthropic/plain"])
-        #expect(choices.map(\.levels) == [[.off, .low], nil, [.off]])
+        #expect(choices.map(\.levels) == [[.low], nil, [.off]])
     }
 
     @Test func legacyPickerFallbackIsNotLaunchEvidence() throws {
@@ -123,7 +123,7 @@ struct LaunchReadinessTests {
             for id in ids {
                 let expected: [ThinkingLevel]? = switch id.split(separator: "/").last {
                 case "plain": [.off]
-                case "mixed": engine == .claude ? [.off, .high] : [.high]
+                case "mixed": [.high]
                 case "optional": [.off, .high]
                 default: nil
                 }

@@ -46,6 +46,7 @@ final class ClaudeAdapter: @unchecked Sendable {
     /// How much of `context` the running turn was given. A row that joins the thread mid-turn adds past it, for the next one.
     private var given = 0
     private var sections = [String: String]()
+    private let modelEfforts: [String]
     private var effort: String?
     /// The Fast switch: nil when Claude Code doesn't offer fast mode for this model.
     private var fast: Bool?
@@ -166,6 +167,7 @@ final class ClaudeAdapter: @unchecked Sendable {
         file = URL(fileURLWithPath: path)
         session = file.deletingLastPathComponent().lastPathComponent
         model = alias
+        modelEfforts = (args["--effort-levels"] ?? "").split(separator: ",").map(String.init).filter(Self.effortLevels.contains)
         effort = args["--thinking"]
         fast = args["--fast-mode"].map { $0 == "on" }
         if FileManager.default.fileExists(atPath: path) {
@@ -280,12 +282,11 @@ final class ClaudeAdapter: @unchecked Sendable {
         case "register_commands": commands = command["commands"] as? [Frame] ?? []; reply()
         case "get_commands": reply(["commands": commands + ClaudeSkills(skillRoots).commands])
         case "refresh_skills": reply(["changed": true])
-        case "get_available_thinking_levels": reply(["levels": ["off"] + Self.effortLevels])
+        case "get_available_thinking_levels": reply(["levels": modelEfforts])
         case "set_thinking_level":
-            guard let value = command["level"] as? String, value == "off" || Self.effortLevels.contains(value) else {
+            guard let value = command["level"] as? String, modelEfforts.contains(value) else {
                 return reply(error: "Choose a supported Claude Code effort level.")
             }
-            // Off leaves the effort to Claude Code's model default.
             effort = value; reply()
         case "set_instructions": sections[command["section"] as? String ?? "default"] = command["text"] as? String; reply()
         case "set_session_name": reply()

@@ -138,10 +138,7 @@ extension SessionServer {
         onNativeThreadDemand = { [weak self] agentID in
             Task { @MainActor in await self?.startThreadPi(agentID, hosting: hosting) }
         }
-        serveDesigns(DesignHosting(startAgent: { [weak self] design, brief, options in
-            guard let self else { throw RemoteCreateAgentError("host is shutting down") }
-            return try await self.startDesignAgent(design, brief: brief, options: options, hosting: hosting)
-        }))
+        serveHostedDesigns(hosting)
         // No web view here: the app's window draws boards.
         relayDesignDrawingToApp()
         // Nor a window: review_diff and Remove space's confirmation are the app's.
