@@ -28,6 +28,7 @@ struct LoopPageActions {
     var send: (RemoteAutomationRequest) -> Void = { _ in }
     /// Show older entries: the journal's next page.
     var olderEntries: () -> Void = {}
+    var harnessSettings: (AgentEngine) -> Void = { _ in }
 }
 
 /// A Goal loop's page (LoopCycle, LoopJournal): its name and the Cycle, Journal and Runs tabs,
@@ -189,6 +190,16 @@ struct LoopPage: View {
             .padding(.top, LoopPageMetrics.sectionGap)
             .padding(.bottom, SH.Space.l)
             LoopCycleSteps(model.steps.map { LoopStripStep($0) }) { index in act(model.steps[index], cycle: cycle) }
+            if model.canEdit {
+                ForEach(model.steps) { step in
+                    if let engine = step.startupIssue?.settingsEngine {
+                        Button("\(step.title): \(HarnessModelPicker.name(of: engine)) settings") {
+                            actions.harnessSettings(engine)
+                        }
+                        .buttonStyle(.shLink(color: Color.sh.textSecondary, font: .sh(.ui, weight: .regular)))
+                    }
+                }
+            }
             if !model.suggestions.isEmpty {
                 HStack(alignment: .firstTextBaseline, spacing: SH.Space.m) {
                     Text("Suggestions").font(.shSans(SHLoopMetrics.titleSize, .semibold)).foregroundStyle(Color.sh.textPrimary)

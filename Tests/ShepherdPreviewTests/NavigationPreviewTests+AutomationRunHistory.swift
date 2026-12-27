@@ -24,10 +24,13 @@ extension PreviewTests {
         let key = AutomationKey(host: host.id, automation: failed.id)
         let now = Date().timeIntervalSince1970
         let reason = "Kestrel isn't signed in to OpenAI."
-        let runs = [key: [AutomationRun(startedAt: now - 60, endedAt: now - 59, result: .failed, trigger: "Daily", failure: reason)],
-                    AutomationKey(host: host.id, automation: starting.id): [AutomationRun(startedAt: now, result: .running, agentID: agent.id)]]
+        let runs = [key: [AutomationRun(startedAt: now - 60, endedAt: now - 59, result: .failed, trigger: "Daily", failure: reason,
+                                       startup: .init(phase: .failed, recovery: .signIn, engine: .kestrel))],
+                    AutomationKey(host: host.id, automation: starting.id): [AutomationRun(startedAt: now, result: .running, agentID: agent.id,
+                                                                                             startup: .init(phase: .pending, engine: .codex))]]
         let model = AutomationsPageModel.make(hosts: [host], runs: runs, selection: key, filter: "")
-        #expect(model.detail?.startupFailure == reason)
+        #expect(model.detail?.startupIssue?.message.contains(reason) == true)
+        #expect(model.detail?.startupIssue?.settingsEngine == .kestrel)
         #expect(model.detail?.canRun == true && model.detail?.canEdit == true)
         try await Preview.render("automation-startup-recovery", size: CGSize(width: 1440 - AppLayout.sidebarDefaultWidth, height: 848)) {
             AutomationsPage(model: model, actions: Self.noAutomationActions)

@@ -4,6 +4,24 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 
+/// Only open a settings page that targets the Mac that owns the run.
+struct AutomationHarnessSettings: View {
+    let host: UUID
+    let engine: AgentEngine
+    @Environment(MobileHosts.self) private var hosts
+    @Environment(MobileNavigator.self) private var navigator
+
+    var body: some View {
+        if hosts.host(host)?.supports(RemoteProtocol.harnessesCapability) == true,
+           [.muse, .codex, .antigravity].contains(engine) || SettingsStore.of(hosts).settingsHost?.id == host {
+            Button("\(HarnessModelPicker.name(of: engine)) settings") {
+                navigator.open(.settings(SettingsPage.harness(engine).route(host: host)))
+            }
+            .buttonStyle(.shTouchPill)
+        }
+    }
+}
+
 /// One automation on its own (iPhone, pushed from the list).
 struct AutomationDetailScreen: View {
     let key: AutomationKey
@@ -74,8 +92,12 @@ struct AutomationDetailContent: View {
                         Button("OK") { store.failure = nil }.buttonStyle(.shTouchPill)
                     }
                 }
-                if let reason = detail.startupFailure {
-                    SHBanner(.failed, title: "Can't start", message: reason, stacked: true) { EmptyView() }
+                if let issue = detail.startupIssue {
+                    SHBanner(.failed, title: "Can't start", message: issue.message, stacked: true) {
+                        if row.abilities.edit, let engine = issue.settingsEngine {
+                            AutomationHarnessSettings(host: key.host, engine: engine)
+                        }
+                    }
                 }
                 if let trigger = detail.trigger {
                     // The inbox first: how the trigger stands, what waits, what ran; then its settings.
@@ -115,7 +137,7 @@ struct AutomationDetailContent: View {
             .refreshable { await store.refresh() }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { narrow = $0 < MobileLayout.automationDetailWideWidth }
-        .safeAreaInset(edge: .bottom) { actions(row, trigger: detail.trigger, busy: busy, store: store) }
+        .safeAreaInset(edge: .bottom) { actions(row, trigger: detail.trigger, editTitle: detail.startupIssue?.editTitle, busy: busy, store: store) }
         .toolbar(removing: headed ? .title : nil)
         .toolbar {
             if !pad {
@@ -323,9 +345,10 @@ struct AutomationDetailContent: View {
     /// Edit and Run now (with Open run while the last run's thread is there; running again
     /// replaces it), or Stop and Open run while a run is live (the boards' footer). A triggered
     /// automation's runs are each their own thread: Edit, Pause or Resume, and Run now.
-    private func actions(_ row: AutomationListRow, trigger: AutomationTriggerDetail?, busy: Bool, store: AutomationsStore) -> some View {
+    private func actions(_ row: AutomationListRow, trigger: AutomationTriggerDetail?, editTitle: String?,
+                         busy: Bool, store: AutomationsStore) -> some View {
         AutomationActionBar {
-            Button("Edit") { edit() }
+            Button(trigger == nil ? "Edit" : editTitle ?? "Edit") { edit() }
                 .disabled(!row.abilities.edit)
             if let trigger {
                 if row.enabled, !trigger.storageDamaged, let state = trigger.state, state.tone != .off {

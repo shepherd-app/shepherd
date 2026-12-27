@@ -220,7 +220,8 @@ enum AutomationsFixtureData {
             kept[bump, default: []].append(bumpFinished
                 ? AutomationRun(id: id, startedAt: now - 340, settledAt: now - 60, result: .finished, agentID: bumpRun)
                 : AutomationRun(id: id, startedAt: now - 340, endedAt: now - 60, result: bumpLatest,
-                                failure: bumpLatest == .failed ? "Kestrel isn't signed in to OpenAI on build-01." : nil))
+                                failure: bumpLatest == .failed ? "Codex isn't signed in on build-01." : nil,
+                                startup: bumpLatest == .failed ? .init(phase: .failed, recovery: .signIn, engine: .codex) : nil))
         }
         let runs = kept
         return HomeFixtureData.fleet().map { host in

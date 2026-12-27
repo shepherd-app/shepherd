@@ -33,6 +33,7 @@ struct AutomationsPageActions {
     /// A Goal loop's page (its cycle, journal and runs), and its Pick sheet.
     var openLoop: (AutomationKey) -> Void = { _ in }
     var pick: (AutomationKey) -> Void = { _ in }
+    var harnessSettings: (AutomationKey, AgentEngine) -> Void = { _, _ in }
 }
 
 /// The Loops page (LoopsList): the header with Pause all triggers, the filter and New loop, every
@@ -252,10 +253,15 @@ struct AutomationDetailPane: View, Equatable {
                 .foregroundStyle(Color.sh.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
-            Text(detail.startupFailure.map { "Can't start: \($0)" } ?? detail.summary)
+            Text(detail.startupIssue.map { "Can't start: \($0.message)" } ?? detail.summary)
                 .font(.sh(.ui, weight: .regular))
-                .foregroundStyle(detail.startupFailure == nil ? Color.sh.textSecondary : AgentState.failed.textColor)
+                .foregroundStyle(detail.startupIssue == nil ? Color.sh.textSecondary : AgentState.failed.textColor)
                 .fixedSize(horizontal: false, vertical: true)
+            if let engine = detail.startupIssue?.settingsEngine, detail.canEdit {
+                action("\(HarnessModelPicker.name(of: engine)) settings", nil, main: false) {
+                    actions.harnessSettings(detail.key, engine)
+                }
+            }
         }
         .padding(.top, M.headerTop)
         .padding(.bottom, M.headerBottom)
@@ -318,7 +324,7 @@ struct AutomationDetailPane: View, Equatable {
                 action("Run now", "play.fill", main: true) { actions.run(key) }
                     .disabled(!detail.canRun)
             }
-            action(detail.triggered && detail.startupFailure != nil ? "Edit model" : "Edit", nil, main: false) { actions.edit(key) }
+            action(detail.triggered ? detail.startupIssue?.editTitle ?? "Edit" : "Edit", nil, main: false) { actions.edit(key) }
                 .disabled(!detail.canEdit)
             if let reason = detail.readOnlyReason {
                 Text(reason)

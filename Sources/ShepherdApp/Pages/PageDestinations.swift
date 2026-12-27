@@ -71,7 +71,12 @@ struct AutomationsDestination: View {
             setAllPaused: { vm.setAllAutomationTriggersPaused(host: $0, $1) },
             openURL: { NSWorkspace.shared.open($0) },
             openLoop: { vm.openLoop($0) },
-            pick: { vm.loopPickRequest = $0 })
+            pick: { vm.loopPickRequest = $0 },
+            harnessSettings: openHarnessSettings)
+    }
+
+    private func openHarnessSettings(_ key: AutomationKey, _ engine: AgentEngine) {
+        vm.openHarnessSettings(engine, hostID: key.host == PageHost.localID ? nil : key.host)
     }
 
     // MARK: Loops
@@ -84,7 +89,7 @@ struct AutomationsDestination: View {
         return LoopPageModel.make(key: key, automation: automation, record: vm.loopRecords[key],
                                   runCount: vm.automationRunsByKey[key]?.count ?? 0, canEdit: row?.canEdit ?? false,
                                   canRun: row?.canRun ?? false, paused: status.map { $0.state == .paused }, hostName: hostName,
-                                  sources: status?.sources ?? [], startup: row?.startup ?? .init())
+                                  sources: status?.sources ?? [])
     }
 
     /// The loop's runs as the Automations detail lists them: each step thread, newest first.
@@ -105,7 +110,8 @@ struct AutomationsDestination: View {
             openURL: { NSWorkspace.shared.open($0) },
             pick: { vm.loopPickRequest = key },
             send: { vm.performLoopControl(key, $0) },
-            olderEntries: { Task { await vm.loadOlderJournal(key) } })
+            olderEntries: { Task { await vm.loadOlderJournal(key) } },
+            harnessSettings: { openHarnessSettings(key, $0) })
     }
 }
 

@@ -46,7 +46,7 @@ struct LoopDetailContent: View {
 
     private func content(_ row: AutomationListRow, spec: LoopSpec, record: LoopRecord?, store: AutomationsStore,
                          verticalBars: Bool) -> some View {
-        let line = LoopGoalLine.make(spec, record: record, startup: row.startup)
+        let line = LoopGoalLine.make(spec, record: record)
         let cycle = record?.latest
         return VStack(spacing: 0) {
             if pad {
@@ -70,9 +70,9 @@ struct LoopDetailContent: View {
                     if let metric = spec.metric { metricBlock(metric, spec: spec, record: record) } else { goalBlock(spec) }
                     if let cycle {
                         if wide {
-                            padCycle(cycle, row: row, store: store)
+                            padCycle(cycle, name: row.name, store: store)
                         } else {
-                            phoneCycle(cycle, startup: row.startup, store: store)
+                            phoneCycle(cycle, store: store)
                         }
                         if pad { padPick(cycle, name: row.name) }
                         suggestions(cycle, canEdit: row.abilities.edit, store: store)
@@ -185,13 +185,13 @@ struct LoopDetailContent: View {
     // MARK: The cycle
 
     /// LoopPhone: "Cycle 7" and when it started, over its five steps as rows.
-    private func phoneCycle(_ cycle: LoopCycle, startup: AutomationStartup, store: AutomationsStore) -> some View {
+    private func phoneCycle(_ cycle: LoopCycle, store: AutomationsStore) -> some View {
         VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
             SettingsCaption("Cycle \(cycle.number)", tone: .loud) {
                 Text(Self.startedClock(cycle)).font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(Color.sh.textSecondary)
             }
             SHListCard {
-                ForEach(LoopStepLine.make(cycle, startup: startup)) { line in
+                ForEach(LoopStepLine.make(cycle)) { line in
                     stepRow(line, cycle: cycle, store: store)
                 }
             }
@@ -208,7 +208,7 @@ struct LoopDetailContent: View {
         }
         let row = SettingsRow(cell.title, subtitle: line.detail, trailing: trailing, chevron: cell.action != nil,
                               dimmed: cell.state == .later, wrapsText: cell.state == .failed)
-        return Group {
+        return VStack(alignment: .leading, spacing: SH.Space.s) {
             if let action = cell.action {
                 Button { act(action, step: cell.step, cycle: cycle, store: store) } label: { row }
                     .buttonStyle(.shRow(radius: 0))
@@ -216,22 +216,23 @@ struct LoopDetailContent: View {
             } else {
                 row
             }
+            if let engine = cell.startupIssue?.settingsEngine, store.model.row(key)?.abilities.edit == true {
+                AutomationHarnessSettings(host: key.host, engine: engine)
+            }
         }
     }
 
     /// LoopsPad: "Cycle 7 · started 09:00" over the strip, then the steps that open something.
     @ViewBuilder
-    private func padCycle(_ cycle: LoopCycle, row: AutomationListRow, store: AutomationsStore) -> some View {
-        let name = row.name
-        let startup = row.startup
-        let cells = LoopWords.steps(cycle, startup: startup)
+    private func padCycle(_ cycle: LoopCycle, name: String, store: AutomationsStore) -> some View {
+        let cells = LoopWords.steps(cycle)
         VStack(alignment: .leading, spacing: SH.Space.l) {
             Text("Cycle \(cycle.number) · \(Self.startedClock(cycle).lowercased())")
                 .font(.sh(.ui)).foregroundStyle(Color.sh.textSecondary)
             LoopCycleSteps(cells.map { LoopStripStep($0, linked: false) }) { _ in }
             .accessibilityElement(children: .contain)
         }
-        let steps = LoopStepLine.make(cycle, startup: startup).filter { $0.cell.action != nil }
+        let steps = LoopStepLine.make(cycle).filter { $0.cell.action != nil }
         // A Pick whose options can't be read keeps its row: there is nothing inline to choose.
         if LoopPickModel.make(loop: name, cycle: cycle) == nil, !steps.isEmpty {
             SHListCard {
