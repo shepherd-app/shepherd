@@ -393,6 +393,9 @@ struct OrchestratorFleetTests {
             try #require(engine.matchesWorker(answer, pending))
             engine.workerCancelAnswered(sent.id, on: target, .success(answer))
             #expect(engine.record(sent.id) == pending, "v1 cannot confirm Stop")
+            let absent = RemoteHostClientError.rejected(code: FleetDispatchProtocol.Code.cancelAbsent, message: "Absent")
+            engine.workerCancelAnswered(sent.id, on: target, .failure(absent))
+            #expect(engine.record(sent.id) == pending, "v1 cannot confirm absence")
             engine.capabilityOverride = nil
             try #require(engine.supportsWorkerReceipts(target))
             var bare = answer
@@ -416,6 +419,8 @@ struct OrchestratorFleetTests {
             engine.workerCancelAnswered(sent.id, on: target, .success(swapped))
             #expect(engine.record(sent.id) == pending)
             engine.writeLedger = { _, _ in false }
+            engine.workerCancelAnswered(sent.id, on: target, .failure(absent))
+            #expect(engine.record(sent.id) == pending, "v2 absence must persist before clearing Stop")
             engine.workerCancelAnswered(sent.id, on: target, .success(answer))
             #expect(engine.record(sent.id) == pending)
             engine.writeLedger = FleetStore.write
