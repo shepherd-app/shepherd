@@ -48,6 +48,8 @@ final class OrchestratorDesk {
     private var saving: Task<Void, Never>?
     /// The last word from GitHub, until it is recorded and its thread closed.
     private var noting: Task<Void, Never>?
+    /// Test hook fired right after a fallback move is persisted pending, before continuation delivery.
+    var beforeFallbackContinuation: (@MainActor () async -> Void)?
 
     init(server: SessionServer, hosting: ThreadHosting, tookOver: Bool = false) {
         self.server = server
@@ -88,7 +90,7 @@ final class OrchestratorDesk {
                 guard let thread = item.threadID, let status = server.state.agents.first(where: { $0.id == thread })?.status else { continue }
                 switch status {
                 case .working, .blocked: working.insert(thread)
-                case .done: Task { await turnEnded(thread, nil, lead: agent.id) }
+                case .done: Task { await turnEnded(thread, lead: agent.id) }
                 case .idle: break
                 }
             }
@@ -103,18 +105,26 @@ final class OrchestratorDesk {
     /// says is never undone by an earlier one that was slower to save.
     @discardableResult
     private func change<T: Sendable>(_ id: AgentID, _ body: @escaping @Sendable (inout OrchestratorLead, Date) throws -> T) async throws -> T {
-        let before = saving, now = Date()
-        let save = Task { @MainActor [server] in
+        let now = Date()
+        return try await enqueueSave { [server] in
+            try await Self.save(id, on: server) { lead, _ in try body(&lead, now) }
+        }.value
+    }
+
+    /// Reserve the position synchronously, even for callbacks that cannot await persistence.
+    func enqueueSave<T: Sendable>(_ operation: @escaping @MainActor () async throws -> T) -> Task<T, Error> {
+        let before = saving
+        let save = Task { @MainActor in
             await before?.value
-            return try await Self.save(id, on: server) { try body(&$0, now) }
+            return try await operation()
         }
         saving = Task { _ = await save.result }
-        return try await save.value
+        return save
     }
 
     /// A save that lost to other writes is made again: what a thread did happens once, so dropping it would leave its work standing
     /// still. `body` runs more than once for one save and must decide the same each time, so it is given the time.
-    private static func save<T: Sendable>(_ id: AgentID, on server: SessionServer, _ body: @escaping @Sendable (inout OrchestratorLead) throws -> T) async throws -> T {
+    private static func save<T: Sendable>(_ id: AgentID, on server: SessionServer, _ body: @escaping @Sendable (inout OrchestratorLead, ShepherdState) throws -> T) async throws -> T {
         var attempt = 1
         while true {
             do {
@@ -122,7 +132,7 @@ final class OrchestratorDesk {
                     guard let index = state.agents.firstIndex(where: { $0.id == id }), var lead = state.agents[index].orchestrator else {
                         throw OrchestratorRefusal("This thread is not an Orchestrator.")
                     }
-                    let answer = try body(&lead)
+                    let answer = try body(&lead, state)
                     state.agents[index].orchestrator = lead
                     return answer
                 }
@@ -137,6 +147,18 @@ final class OrchestratorDesk {
     /// `change` for something that happened rather than something asked for: a lead deleted meanwhile is no failure.
     private func note(_ id: AgentID, _ body: @escaping @Sendable (inout OrchestratorLead, Date) -> Void) async {
         do { try await change(id) { body(&$0, $1) } } catch { ShepherdLog.warning("orchestrator \(id): \(error)") }
+    }
+
+    /// Order worker events by receipt, not by when a new unstructured task happens to run.
+    private func record(_ id: AgentID, notify: Bool = false,
+                        _ body: @escaping @Sendable (inout OrchestratorLead, Date, ShepherdState) -> Void) {
+        let now = Date()
+        _ = enqueueSave { [self] in
+            do {
+                try await Self.save(id, on: server) { lead, state in body(&lead, now, state) }
+                if notify { tell(id) }
+            } catch { ShepherdLog.warning("orchestrator \(id): \(error)") }
+        }
     }
 
     // MARK: The lead's tools
@@ -337,9 +359,10 @@ final class OrchestratorDesk {
                     self.working.insert(thread)
                     self.starting[thread] = nil
                     if let events = self.early.removeValue(forKey: thread),
-                       let (last, failure) = events.result(boundTo: self.boundSession(thread)) {
-                        if last == .idle { self.stoppedBeforeCompletion(thread, lead: id) }
-                        else { self.statusChanged(thread, last, failure) }
+                       let (last, failure) = events.result(boundTo: Self.boundSession(thread, in: self.server.state)) {
+                        if last == .idle, let session = events.exited {
+                            self.stoppedBeforeCompletion(thread, session: session, lead: id)
+                        } else { self.statusChanged(thread, last, failure) }
                     }
                 case .failed(let reason):
                     await self.startFailed(item.id, thread, id, reason)
@@ -364,8 +387,7 @@ final class OrchestratorDesk {
 
     // MARK: What threads do
 
-    private func boundSession(_ thread: AgentID) -> SessionID? {
-        let state = server.state
+    nonisolated private static func boundSession(_ thread: AgentID, in state: ShepherdState) -> SessionID? {
         guard let agent = state.agents.first(where: { $0.id == thread }), let pane = agent.paneID else { return nil }
         return state.tabs.first { $0.id == agent.tabID }?.layout.leaf(withID: pane)?.sessionID
     }
@@ -373,21 +395,29 @@ final class OrchestratorDesk {
     private func workerExited(_ session: SessionID) {
         // Only the pane that still owns this process may be failed. A stopped
         // first attempt must not poison its replacement on the same thread.
+        let state = server.state
         guard !starting.isEmpty || !working.isEmpty,
-              let thread = server.state.tabs.lazy.compactMap({ tab in
+              let thread = state.tabs.lazy.compactMap({ tab in
                   tab.layout.leaves.first(where: { $0.sessionID == session })?.agentID
-              }).first, boundSession(thread) == session else { return }
+              }).first, Self.boundSession(thread, in: state) == session else { return }
         if starting[thread] != nil {
             early[thread, default: OpeningEvents()].exited = session
         } else if let id = leadID(of: thread) {
-            stoppedBeforeCompletion(thread, lead: id)
+            stoppedBeforeCompletion(thread, session: session, lead: id)
         }
     }
 
-    private func stoppedBeforeCompletion(_ thread: AgentID, lead id: AgentID) {
-        guard working.remove(thread) != nil, let item = lead(id)?.work(of: thread),
-              item.state == .working || item.state == .needsYou else { return }
-        Task { await startFailed(item.id, thread, id, "Worker stopped before reporting completion.") }
+    private func stoppedBeforeCompletion(_ thread: AgentID, session: SessionID, lead id: AgentID) {
+        // A real done already consumed this turn. Otherwise wait behind workingAgain
+        // and recheck the pane in the snapshot replayed at commit, including retries.
+        guard working.remove(thread) != nil else { return }
+        record(id, notify: true) { lead, now, state in
+            guard Self.boundSession(thread, in: state) == session,
+                  let item = lead.work(of: thread), item.state == .working || item.state == .needsYou else { return }
+            lead.couldNotStart(item.id, thread: thread,
+                               "Worker stopped before reporting completion. Inspect the worker thread before retrying.",
+                               keepThread: true, at: now)
+        }
     }
 
     private func statusChanged(_ agent: AgentID, _ status: AgentStatus, _ failure: TurnFailure?) {
@@ -403,71 +433,164 @@ final class OrchestratorDesk {
             if status != .idle { early[agent, default: OpeningEvents()].status = (status, failure) }
             return
         }
+        let snapshot = server.state
+        guard let session = Self.boundSession(agent, in: snapshot) else { return }
         switch status {
         case .working:
             working.insert(agent)
             interrupted.remove(agent)
-            guard let state = lead(id)?.work(of: agent)?.state, state != .working else { return }
-            Task { await note(id) { lead, now in lead.workingAgain(agent, at: now) } }
+            // A preceding blocked report may still be saving. Only the serialized
+            // mutation knows whether this is a duplicate or a resume.
+            record(id) { lead, now, state in
+                guard Self.boundSession(agent, in: state) == session else { return }
+                lead.workingAgain(agent, at: now)
+            }
         case .blocked:
-            Task {
-                await note(id) { lead, now in lead.needsPerson(agent, "Answer the question in its thread", tellLead: true, at: now) }
-                tell(id)
+            record(id, notify: true) { lead, now, state in
+                guard Self.boundSession(agent, in: state) == session else { return }
+                lead.needsPerson(agent, "Answer the question in its thread", tellLead: true, at: now)
             }
         case .done:
             guard working.remove(agent) != nil else { return }
-            Task { await turnEnded(agent, failure, lead: id) }
+            guard let failure else {
+                Task { await turnEnded(agent, lead: id) }
+                return
+            }
+            let reason = failure.message ?? "Its turn failed."
+            let completion = snapshot.agents.first { $0.id == agent }?.completedAt
+            if ProviderLimit.isLimit(reason) {
+                let before = saving
+                Task {
+                    await before?.value
+                    await moveOffLimit(agent, lead: id, session: session, completion: completion)
+                }
+            } else {
+                record(id, notify: true) { lead, now, state in
+                    guard Self.boundSession(agent, in: state) == session,
+                          state.agents.first(where: { $0.id == agent })?.completedAt == completion else { return }
+                    lead.turnFailed(agent, reason, at: now)
+                }
+                pump(id)
+            }
         case .idle: break // Process exits are session-fenced by workerExited.
         }
     }
 
-    private func turnEnded(_ agent: AgentID, _ failure: TurnFailure?, lead id: AgentID) async {
-        if let failure {
-            let reason = failure.message ?? "Its turn failed."
-            if ProviderLimit.isLimit(reason), await moveOffLimit(agent, lead: id, reason: reason) { return }
-            await note(id) { lead, now in lead.turnFailed(agent, reason, at: now) }
-        } else {
-            let text = server.lastAssistantText(agent) ?? ""
-            let link = await server.pullRequestLinks?.refresh(agent)
-            let seen = link.map { OrchestratorPullRequest(number: $0.ref.number, url: $0.ref.url, merged: $0.state == .merged) }
-            await note(id) { lead, now in lead.turnEnded(agent, text: text, pullRequest: seen, at: now) }
-        }
+    private func turnEnded(_ agent: AgentID, lead id: AgentID) async {
+        let text = server.lastAssistantText(agent) ?? ""
+        let link = await server.pullRequestLinks?.refresh(agent)
+        let seen = link.map { OrchestratorPullRequest(number: $0.ref.number, url: $0.ref.url, merged: $0.state == .merged) }
+        await note(id) { lead, now in lead.turnEnded(agent, text: text, pullRequest: seen, at: now) }
         tell(id)
         pump(id)
     }
 
-    /// Goes on with the first model the person approved from another provider. With none, the work waits for them.
-    private func moveOffLimit(_ agent: AgentID, lead id: AgentID, reason: String) async -> Bool {
-        guard let current = lead(id), let item = current.work(of: agent) else { return false }
-        let now = item.model.map(ProviderLimit.provider)
-        guard let next = current.fallbackModels.first(where: { ProviderLimit.provider($0) != now }) else {
-            await note(id) { lead, now in lead.needsPerson(agent, "Its provider's limit was reached. Tell the Orchestrator which other model it may use, or continue it once the limit resets", tellLead: true, at: now) }
-            tell(id)
-            return true
+    /// Probe outside the save queue so Stop and changed approvals can win. Rejoin
+    /// it for the switch, its saved result and delivery, never for a fresh launch.
+    private func moveOffLimit(_ agent: AgentID, lead id: AgentID, session: SessionID, completion: Double?) async {
+        guard let current = lead(id), !current.stopped, let item = current.work(of: agent),
+              item.state == .working else { return }
+        let provider = item.model.map(ProviderLimit.provider)
+        let next = current.fallbackModels.first { ProviderLimit.provider($0) != provider }
+        let approvals = current.fallbackModels
+        let ownsWork: @Sendable (ShepherdState) -> Bool = { state in
+            guard let worker = state.agents.first(where: { $0.id == agent }),
+                  let lead = state.agents.first(where: { $0.id == id })?.orchestrator,
+                  let work = lead.work(of: agent) else { return false }
+            return !lead.stopped && work.id == item.id && work.state == .working
+                && work.updatedAt == item.updatedAt && work.model == item.model
+                && worker.completedAt == completion && (worker.status == .done || worker.status == .idle)
         }
-        do {
-            // Existing bare approvals were Pi picker rows, not permission to move harnesses.
+        let owns: @Sendable (ShepherdState, SessionID?) -> Bool = { state, bound in
+            ownsWork(state) && Self.boundSession(agent, in: state) == bound
+        }
+        guard owns(server.state, session) else { return }
+        let model: String?
+        if let next {
+            // Legacy bare approvals are Pi rows, even on a non-Pi worker.
             let parsed = AgentEngine.parse(next)
-            let choice = try await server.resolveLaunch(parsed.model, engine: parsed.engine, thinking: item.thinking).choice
-            guard lead(id)?.stopped == false, lead(id)?.fallbackModels.contains(next) == true,
-                  lead(id)?.work(of: agent)?.state == .working else { return true }
-            try await server.setThreadModel(agent, to: choice.engine.qualified(choice.model))
-            await note(id) { lead, date in
-                guard let index = lead.work.firstIndex(where: { $0.threadID == agent && $0.state == .working }) else { return }
-                lead.work[index].model = next
-                lead.pending(agent, "Moved to \(next); waiting for a turn", at: date)
+            model = try? await server.resolveLaunch(parsed.model, engine: parsed.engine, thinking: item.thinking).choice.qualified
+        } else { model = nil }
+        let unavailableReason = next == nil
+            ? "Its provider's limit was reached. Tell the Orchestrator which other model it may use, or continue it once the limit resets"
+            : "Provider limit reached. Could not confirm an approved fallback. Check its sign-in or choose another model."
+        _ = try? await enqueueSave { [self] in
+            guard owns(server.state, session) else { return }
+            let authorized: @Sendable (ShepherdState, SessionID?) -> Bool = { state, bound in
+                owns(state, bound) && state.agents.first(where: { $0.id == id })?.orchestrator?.fallbackModels == approvals
             }
-            guard lead(id)?.work(of: agent)?.isPending == true else { return true }
-            if !(await deliver(OrchestratorText.moved(to: next), to: agent)) {
-                await startFailed(item.id, agent, id, "Fallback delivery failed.")
+            @MainActor func recordNeedsPerson(expectedSession: SessionID?, allowAnySession: Bool = false) async {
+                let now = Date()
+                do {
+                    try await Self.save(id, on: server) { lead, state in
+                        guard allowAnySession ? ownsWork(state) : owns(state, expectedSession) else { return }
+                        lead.needsPerson(agent, unavailableReason, tellLead: true, at: now)
+                    }
+                    tell(id)
+                } catch { ShepherdLog.warning("orchestrator \(id): \(error)") }
             }
-        } catch {
-            await note(id) { lead, now in
-                lead.needsPerson(agent, "Approved fallback \(next) unavailable. Check its sign-in or choose another model.", tellLead: true, at: now)
+            guard let next, let model, authorized(server.state, session) else {
+                await recordNeedsPerson(expectedSession: session)
+                return
             }
-            tell(id)
-        }
-        return true
+            let confirmed: SessionServer.ConfirmedThreadModel
+            do {
+                confirmed = try await server.setThreadModel(agent, to: model) { authorized($0, session) }
+            } catch let failure as SessionServer.ThreadModelChangeFailure {
+                // A failed harness switch or relaunch rolls back onto a new session (or none);
+                // still report the limit failure while `ownsWork` holds rather than succeeding silently.
+                await recordNeedsPerson(expectedSession: failure.attemptedMove ? failure.sessionAfterMove : session,
+                                        allowAnySession: failure.attemptedMove)
+                return
+            } catch {
+                await recordNeedsPerson(expectedSession: session)
+                return
+            }
+            let now = Date()
+            let saved: Bool
+            do {
+                saved = try await Self.save(id, on: server) { lead, state in
+                    guard authorized(state, confirmed.sessionID),
+                          let index = lead.work.firstIndex(where: { $0.id == item.id }) else { return false }
+                    lead.work[index].model = next
+                    lead.pending(agent, "Moved to \(next); waiting for a turn", at: now)
+                    return true
+                }
+            } catch {
+                await recordNeedsPerson(expectedSession: confirmed.sessionID, allowAnySession: true)
+                return
+            }
+            guard saved else {
+                await recordNeedsPerson(expectedSession: confirmed.sessionID, allowAnySession: true)
+                return
+            }
+            if let hook = beforeFallbackContinuation { await hook() }
+            let pendingAuthorized: @Sendable (ShepherdState) -> Bool = { state in
+                guard let lead = state.agents.first(where: { $0.id == id })?.orchestrator,
+                      let work = lead.work(of: agent) else { return false }
+                return !lead.stopped && work.id == item.id && work.isPending && work.updatedAt == now
+            }
+            let delivery = await server.pushBoundContinuation(
+                toAgent: agent,
+                text: OrchestratorText.moved(to: next),
+                confirmed: confirmed,
+                authorized: pendingAuthorized
+            )
+            guard delivery != .delivered else { return }
+            let failureDetail = delivery == .mismatched
+                ? "Fallback continuation refused because the worker session or model changed."
+                : "Fallback delivery failed."
+            let failedAt = Date()
+            do {
+                try await Self.save(id, on: server) { lead, state in
+                    guard pendingAuthorized(state),
+                          let index = lead.work.firstIndex(where: { $0.id == item.id }) else { return }
+                    if delivery == .mismatched { lead.work[index].model = item.model }
+                    lead.couldNotStart(item.id, thread: agent, failureDetail, keepThread: true, at: failedAt)
+                }
+                tell(id)
+            } catch { ShepherdLog.warning("orchestrator \(id): \(error)") }
+        }.value
     }
 
     /// GitHub's word on a worker's pull request, from `PullRequestLinks`.

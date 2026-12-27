@@ -145,6 +145,21 @@ struct OrchestratorDeskTests {
         }
     }
 
+    private struct FallbackTestHarness: AgentHarness {
+        let id = AgentEngine.kestrel
+        let name = "Fallback test harness"
+        let note = "Scratch"
+        let offeredModel: String
+        let env: [String: String]
+        func runs(_ config: NewAgentConfig) -> Bool { true }
+        func models() -> ModelListing {
+            ModelListing(models: [offeredModel], defaultModel: nil)
+        }
+        func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
+            SessionCommand(argv: StubPi.command, env: env)
+        }
+    }
+
     @Test func bareReviewModelUsesOnlyOfferingHarnessAndFastCompletionWins() async throws {
         let s = try await Setup()
         defer { s.stop() }
@@ -244,6 +259,327 @@ struct OrchestratorDeskTests {
         try await s.settled(1, .failed)
         #expect(try await s.news("W1").contains("stopped before reporting completion"))
         #expect(s.record[1]?.threadID == agent.id && s.record[1]?.brief == nil)
+    }
+
+    enum FollowUpEnd: CaseIterable { case stopped, replaced, completed }
+
+    @Test(arguments: FollowUpEnd.allCases)
+    func followUpExitDuringSave(end: FollowUpEnd) async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Follow up", brief: "refuse"))
+        try await s.settled(1, .failed)
+        _ = try await s.news("W1")
+        let server = s.h.server
+        let agent = try #require(s.thread(1))
+        let session = try #require(server.state.tabs.first { $0.id == agent.tabID }?.layout.firstLeaf.sessionID)
+        let worker = try ExtensionClient(path: s.h.socketPath)
+        defer { worker.closeConnection() }
+        try worker.send(.helloAgent(agentID: agent.id))
+        _ = try await s.desk.perform(.send(work: 1, text: "Continue"), from: s.lead)
+
+        // Hold just the desk's writes. The host must be free to reap and rebind the pane.
+        let release = Gate(), running = Gate(), done = Gate(), exited = Gate()
+        defer { release.open() }
+        _ = s.desk.enqueueSave { await release.wait() }
+        let status = server.onAgentStatus
+        server.onAgentStatus = { id, value, failure in
+            status?(id, value, failure)
+            guard id == agent.id else { return }
+            if value == .working { running.open() }
+            if value == .done { done.open() }
+        }
+        let exit = server.onSessionExited
+        server.onSessionExited = { id, result in
+            exit?(id, result)
+            if id == session && result.keepsAgent && result.startProblem != nil { exited.open() }
+        }
+        try worker.send(.setAgentStatus(agentID: agent.id, status: .working))
+        try await bounded("follow-up working") { await running.wait() }
+        if end == .completed {
+            try worker.send(.setAgentStatus(agentID: agent.id, status: .done))
+            try await bounded("fast completion") { await done.wait() }
+        }
+        // The scratch stub exits 3; only the real host delivers the exit.
+        let sent = await server.enqueueValue { @Sendable in
+            server.rpcThread(forAgent: agent.id)?.session.send(.prompt(message: "die"))
+        }
+        try #require(sent == true)
+        try await bounded("stub process exit") { await exited.wait() }
+        #expect(s.record[1]?.isPending == true)
+        if end == .replaced {
+            await server.startThreadPi(agent.id, hosting: s.hosting, checksResume: false)
+            let replacement = try #require(server.state.tabs.first { $0.id == agent.tabID }?.layout.firstLeaf.sessionID)
+            try #require(replacement != session)
+            #expect(await server.sessionInfo(sessionID: replacement)?.isAlive == true)
+            try await s.runs(1)
+        }
+        release.open()
+        try await s.desk.enqueueSave {}.value
+        switch end {
+        case .stopped:
+            #expect(s.record[1]?.state == .failed)
+            #expect(try await s.news("W1").contains("stopped before reporting completion"))
+        case .replaced:
+            try await s.settled(1, .working)
+            #expect(s.record[1]?.state == .working)
+            #expect(s.record.updates.isEmpty)
+        case .completed:
+            try await s.settled(1, .inReview)
+            _ = try await s.news("W1")
+        }
+        #expect(s.record[1]?.threadID == agent.id)
+    }
+
+    enum FollowUpFailure: CaseIterable { case resumed, limited, revoked, refused, superseded }
+
+    @Test(arguments: FollowUpFailure.allCases)
+    func followUpFailureDuringSave(end: FollowUpFailure) async throws {
+        let fallback = end == .refused ? "openai/gpt-5" : "anthropic/claude-opus-4-5"
+        let s = try await Setup(environment: ["STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#]) { lead, _ in
+            lead.fallbackModels = [fallback]
+        }
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Failure", brief: "refuse"))
+        try await s.settled(1, .failed)
+        _ = try await s.news("W1")
+        let server = s.h.server
+        let id = try #require(s.thread(1)?.id)
+        let worker = try ExtensionClient(path: s.h.socketPath)
+        defer { worker.closeConnection() }
+        try worker.send(.helloAgent(agentID: id))
+        _ = try await s.desk.perform(.send(work: 1, text: "Continue"), from: s.lead)
+        let box = Unchecked(value: worker)
+        _ = try await blocking { try box.value.readReply(timeout: .seconds(10)) }
+
+        if end == .resumed {
+            try await s.runs(1)
+            try await s.settled(1, .working)
+        }
+        let release = Gate(), done = Gate(), blocked = Gate(), recovered = Gate()
+        defer { release.open() }
+        _ = s.desk.enqueueSave { await release.wait() }
+        let status = server.onAgentStatus
+        server.onAgentStatus = { agent, value, failure in
+            status?(agent, value, failure)
+            guard agent == id else { return }
+            if value == .blocked { blocked.open() }
+            if value == .done { (failure == nil ? recovered : done).open() }
+        }
+        if end == .resumed {
+            try worker.send(.setAgentStatus(agentID: id, status: .blocked))
+            try await bounded("blocked before immediate resume") { await blocked.wait() }
+        }
+        try worker.send(.setAgentStatus(agentID: id, status: .working))
+        let prompt = end == .resumed ? "flaky" : "limit"
+        let sent = await server.enqueueValue { @Sendable in
+            server.rpcThread(forAgent: id)?.session.send(.prompt(message: prompt))
+        }
+        try #require(sent == true)
+        try await eventuallyOnMain("stub provider failure") {
+            server.queue.sync { server.rpcThread(forAgent: id)?.turnFailure != nil }
+        }
+        try worker.send(.setAgentStatus(agentID: id, status: .done))
+        try await bounded("failed completion behind held writes") { await done.wait() }
+        #expect(s.record[1]?.state == (end == .resumed ? .working : .waiting))
+        if end == .superseded {
+            // A second turn on this same session succeeds before the first save.
+            try worker.send(.setAgentStatus(agentID: id, status: .working))
+            let retried = await server.enqueueValue { @Sendable in
+                server.rpcThread(forAgent: id)?.session.send(.prompt(message: "flaky"))
+            }
+            try #require(retried == true)
+            try await eventuallyOnMain("stub recovered") { server.lastAssistantText(id)?.contains("Recovered:") == true }
+            try worker.send(.setAgentStatus(agentID: id, status: .done))
+            try await bounded("newer completion") { await recovered.wait() }
+        }
+        if end == .revoked {
+            // Change permission before the delayed worker transition is visible.
+            let leadID = s.lead
+            try await server.commitStateOffQueue { state in
+                guard let index = state.agents.firstIndex(where: { $0.id == leadID }) else { return }
+                state.agents[index].orchestrator?.fallbackModels = []
+            }
+        }
+        release.open()
+        switch end {
+        case .resumed:
+            try await s.settled(1, .failed)
+            #expect(s.record[1]?.detail.contains("529") == true)
+        case .limited:
+            try await eventuallyOnMain("approved fallback recorded") { s.record[1]?.model == fallback }
+            #expect(s.record[1]?.isPending == true)
+            guard case .message(_, let text, _) = try await blocking({ try box.value.readReply(timeout: .seconds(10)) }) else {
+                Issue.record("missing fallback delivery"); return
+            }
+            #expect(text.contains("you now run on \(fallback)"))
+        case .revoked, .refused:
+            try await s.settled(1, .needsYou)
+            #expect(s.record[1]?.model != fallback)
+            _ = try await s.news("W1")
+        case .superseded:
+            try await s.settled(1, .inReview)
+            _ = try await s.news("W1")
+        }
+        let actual = await server.enqueueValue { @Sendable in server.rpcThread(forAgent: id)?.model }
+        #expect(actual == (end == .limited ? fallback : "stub/model-a"))
+    }
+
+    @Test func fallbackHarnessRollbackReportsFailureInsteadOfStayingWorking() async throws {
+        let s = try await Setup(environment: ["STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#]) { lead, _ in
+            lead.fallbackModels = ["kestrel:scratch/broken"]
+        }
+        defer { s.stop() }
+        s.h.server.harnesses = [
+            .kestrel: FallbackTestHarness(offeredModel: "scratch/broken", env: ["STUB_PI_STARTUP_EXIT": "1"]),
+        ]
+        s.h.server.setHarnesses(["kestrel": true])
+        try await s.dispatch(.init(title: "Rollback", brief: "limit"))
+        try await s.runs(1)
+        let agent = try #require(s.thread(1))
+        let beforeSession = try #require(s.h.server.state.tabs.first { $0.id == agent.tabID }?.layout.firstLeaf.sessionID)
+        try await s.finishes(1)
+        try await s.settled(1, .needsYou)
+        #expect(try await s.news("W1").contains("needs the person"))
+        let afterSession = try #require(s.h.server.state.tabs.first { $0.id == agent.tabID }?.layout.firstLeaf.sessionID)
+        #expect(afterSession != beforeSession, "failed harness switch must have rolled back onto a new session")
+        #expect(s.record[1]?.model == "pi:stub/model-a")
+        #expect(s.thread(1)?.engine == nil)
+        let server = s.h.server
+        let liveModel = await server.enqueueValue { @Sendable in server.rpcThread(forAgent: agent.id)?.model }
+        #expect(liveModel == "stub/model-a")
+    }
+
+    enum ContinuationDrift: CaseIterable { case modelChanged, sessionReplaced, noClient }
+
+    @Test(arguments: ContinuationDrift.allCases)
+    func fallbackContinuationBindsStrictlyToConfirmedSessionAndModel(drift: ContinuationDrift) async throws {
+        let s = try await Setup(environment: [
+            "STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#,
+            "STUB_PI_MODEL_APIS": #"{"stub/model-a":"stub-api"}"#,
+        ]) { lead, _ in
+            lead.fallbackModels = ["anthropic/claude-opus-4-5"]
+        }
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Drifted", brief: "limit"))
+        try await s.runs(1)
+        let server = s.h.server
+        let agent = try #require(s.thread(1))
+        let originalSession = try #require(server.state.tabs.first { $0.id == agent.tabID }?.layout.firstLeaf.sessionID)
+        let worker = drift == .noClient ? nil : try ExtensionClient(path: s.h.socketPath)
+        defer { worker?.closeConnection() }
+        if let worker { try worker.send(.helloAgent(agentID: agent.id)) }
+        s.desk.beforeFallbackContinuation = {
+            switch drift {
+            case .modelChanged:
+                guard case .snapshot(let snap) = try? await server.nativeThread(agentID: agent.id, request: .snapshot()) else { return }
+                _ = try? await server.nativeThread(agentID: agent.id, request: .setModel(
+                    expectedSessionID: snap.piSessionID, generation: snap.generation, operationID: UUID(), model: "stub/model-a"))
+            case .sessionReplaced:
+                server.killSession(originalSession)
+                try? await eventuallyOnMain("original session exited") {
+                    server.queue.sync { server.rpcThread(forAgent: agent.id)?.session.isAlive != true }
+                }
+                await server.startThreadPi(agent.id, hosting: s.hosting, checksResume: false)
+                try? await eventuallyOnMain("replacement session servable") {
+                    server.queue.sync {
+                        guard let thread = server.rpcThread(forAgent: agent.id) else { return false }
+                        return thread.session.id != originalSession && thread.isServable
+                    }
+                }
+                // Even if the replacement session runs the same fallback model, it is a different session.
+                if case .snapshot(let snap) = try? await server.nativeThread(agentID: agent.id, request: .snapshot()) {
+                    _ = try? await server.nativeThread(agentID: agent.id, request: .setModel(
+                        expectedSessionID: snap.piSessionID, generation: snap.generation, operationID: UUID(), model: "anthropic/claude-opus-4-5"))
+                }
+            case .noClient:
+                break
+            }
+        }
+        try await s.finishes(1)
+        try await s.settled(1, .failed)
+        _ = try await s.news("W1")
+        if let worker {
+            let box = Unchecked(value: worker)
+            #expect((try? await blocking({ try box.value.readReply(timeout: .milliseconds(300)) })) == nil,
+                    "continuation must not be delivered after session or model drift")
+        }
+        switch drift {
+        case .modelChanged, .sessionReplaced:
+            #expect(s.record[1]?.model == "pi:stub/model-a")
+            #expect(s.record[1]?.detail.contains("session or model changed") == true)
+        case .noClient:
+            #expect(s.record[1]?.detail.contains("Fallback delivery failed") == true)
+        }
+    }
+
+    @Test func fallbackPeerReceiptRefusesToDispatchAfterModelDrift() async throws {
+        let s = try await Setup(environment: [
+            "STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#,
+            "STUB_PI_MODEL_APIS": #"{"stub/model-a":"stub-api"}"#,
+        ]) { lead, _ in
+            lead.fallbackModels = ["anthropic/claude-opus-4-5"]
+        }
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Late receipt", brief: "limit"))
+        try await s.runs(1)
+        let server = s.h.server
+        let id = try #require(s.thread(1)?.id)
+        let worker = try ExtensionClient(path: s.h.socketPath)
+        defer { worker.closeConnection() }
+        try worker.send(.helloAgent(agentID: id))
+        try await s.finishes(1)
+        try await eventuallyOnMain("fallback recorded") { s.record[1]?.model == "anthropic/claude-opus-4-5" }
+        let box = Unchecked(value: worker)
+        guard case .message(let deliveryID, let text, _) = try await blocking({ try box.value.readReply(timeout: .seconds(10)) }) else {
+            Issue.record("missing fallback delivery"); return
+        }
+        #expect(text.contains("you now run on anthropic/claude-opus-4-5"))
+        guard case .snapshot(let snap) = try await server.nativeThread(agentID: id, request: .snapshot()) else {
+            Issue.record("missing snapshot"); return
+        }
+        let switched = try await server.nativeThread(agentID: id, request: .setModel(
+            expectedSessionID: snap.piSessionID, generation: snap.generation, operationID: UUID(), model: "stub/model-a"))
+        guard case .accepted = switched else { Issue.record("could not drift model: \(switched)"); return }
+        let countBefore = await server.enqueueValue { @Sendable in server.rpcThread(forAgent: id)?.history.count ?? 0 }
+        try worker.send(.peerMessageReceived(agentID: id, deliveryID: deliveryID))
+        try await Task.sleep(for: .milliseconds(250))
+        let after = await server.enqueueValue { @Sendable () -> (running: Bool, count: Int, model: String?) in
+            let thread = server.rpcThread(forAgent: id)
+            return (thread?.running ?? false, thread?.history.count ?? 0, thread?.model)
+        }
+        #expect(!after.running && after.count == countBefore && after.model == "stub/model-a")
+    }
+
+    @Test func crossHarnessFallbackDeliversToNewHarnessIgnoringStalePiClient() async throws {
+        let s = try await Setup(environment: ["STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#]) { lead, _ in
+            lead.fallbackModels = ["kestrel:scratch/fallback"]
+        }
+        defer { s.stop() }
+        s.h.server.harnesses = [
+            .kestrel: FallbackTestHarness(
+                offeredModel: "scratch/fallback",
+                env: ["STUB_PI_MODEL": #"{"provider":"scratch","id":"fallback"}"#]
+            ),
+        ]
+        s.h.server.setHarnesses(["kestrel": true])
+        try await s.dispatch(.init(title: "Cross harness", brief: "limit"))
+        try await s.runs(1)
+        let server = s.h.server
+        let agent = try #require(s.thread(1))
+        let piSession = try #require(server.state.tabs.first { $0.id == agent.tabID }?.layout.firstLeaf.sessionID)
+        let stalePiClient = try ExtensionClient(path: s.h.socketPath)
+        defer { stalePiClient.closeConnection() }
+        try stalePiClient.send(.helloAgent(agentID: agent.id))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        #expect(s.record[1]?.model == "kestrel:scratch/fallback")
+        #expect(s.thread(1)?.engine == .kestrel)
+        let newSession = try #require(server.state.tabs.first { $0.id == agent.tabID }?.layout.firstLeaf.sessionID)
+        #expect(newSession != piSession)
+        let box = Unchecked(value: stalePiClient)
+        #expect((try? await blocking({ try box.value.readReply(timeout: .milliseconds(300)) })) == nil,
+                "stale Pi extension socket must not receive a Kestrel fallback continuation")
     }
 
     @Test func confirmedFollowUpSurvivesTickAndColdRestart() async throws {
