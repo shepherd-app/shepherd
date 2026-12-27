@@ -94,10 +94,10 @@ extension SessionServer {
             },
             designRelay: { [weak hostTools] in drawsDesign ? hostTools?.designRelay() : nil },
             kestrelModels: { kestrelHarness.map { offer.models(of: $0) } ?? ModelListing(models: [], defaultModel: nil) },
-            resolveLaunch: { [weak self] model, engine, parent in
+            resolveLaunch: { [weak self] model, engine in
                 guard let self else { return .failure(.checking) }
-                // Only the named harness is asked when there is one. The level is the harness's to apply, as before.
-                do throws(LaunchInventory.Problem) { return .success(try await self.resolveLaunch(model, engine: engine, parent: parent)) }
+                // One named harness, so only it is asked. The helper's level is checked against what it reports.
+                do throws(LaunchInventory.Problem) { return .success(try await self.resolveLaunch(model, engine: engine)) }
                 catch { return .failure(error) }
             }))
         HostChildren.register(runtime)

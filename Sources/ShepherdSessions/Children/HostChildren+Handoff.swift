@@ -53,8 +53,8 @@ extension HostChildren {
         lock.withLock {
             if workflows.values.contains(where: { $0.state == "running" }) { return "running a workflow" }
             if sending || !queueStarts.isEmpty { return "delivering a helper's result" }
-            // A start still asking which harness has its model: the question ends by itself (`askInventory`).
-            if !resolving.isEmpty { return "checking a helper's model" }
+            // A start still asking which harness has its model: its wait is bounded (`askInventory`).
+            if lookupWaiters > 0 { return "checking a helper's model" }
             let busy = runs.values.contains { run in
                 run.preparing || run.stopping?.isOpen == false || run.starting?.isOpen == false || run.controlBusy
                     || !run.relays.isEmpty || run.waiting.values.contains { $0.result == nil }
