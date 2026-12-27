@@ -61,6 +61,10 @@ struct ConsultationPolicyTests {
             case .routine: Issue.record("Sent project data to a model"); return nil
             }
         }
+        #expect(ConsultationPolicy.assignmentFact(.review, lead: lead, item: item) == .review(first))
+        #expect(ConsultationPolicy.assignmentFact(.base, lead: lead, item: item) == .needsPerson)
+        #expect(ConsultationPolicy.guidance(.pinnedBase, commit: "accessToken=synthetic") == nil)
+        #expect(ConsultationPolicy.guidance(.pinnedBase, commit: String(repeating: "a", count: 40)) != nil)
         #expect(fact("work.base")?.contains("W1") == true)
         #expect(fact("review.target")?.contains("W1") == true)
         #expect(fact("tests.scope")?.contains("without editing") == true)

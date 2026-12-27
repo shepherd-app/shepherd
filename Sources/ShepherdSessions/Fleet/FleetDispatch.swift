@@ -107,6 +107,8 @@ struct FleetDispatchHost: @unchecked Sendable {
     var repoPlaces: @Sendable () -> [FleetRepoFinder.Place] = { [] }
     /// Puts a checkout in the workspace as a space (server queue): the one already at that path, else a new one. Nil when it couldn't.
     var bindSpace: @Sendable (FleetSpaceBinding) -> Space? = { _ in nil }
+    var asksBeforeDispatch: @Sendable (Agent, ShepherdState) -> Bool = { _, _ in true }
+    var workerModels: @Sendable () -> ModelListing? = { nil }
     /// Threads that run without a person (automation runs): they stay where they are (server queue).
     var unattended: @Sendable () -> Set<AgentID> = { [] }
     /// A move's source (server queue): the thread's pi session, its conversation file and the folder pi runs in. Nil when it isn't a thread here.
@@ -162,6 +164,10 @@ final class FleetDispatch: @unchecked Sendable {
         var record: FleetDispatchRecord
         /// The thread's next settled turn is a result to send back.
         var expectsResult = true
+        /// The lead saved this delivering receipt before our .done transition.
+        var acknowledgedWorkerRevision: UInt64?
+        /// Receiver-private binding: never send a checkout path back to the lead.
+        var workerProjectPath: String?
         /// Fences branch facts gathered off-queue against a new run taking their place.
         var finishingRun: UUID?
         /// The thread has worked since the dispatch started or was last messaged.
@@ -212,6 +218,19 @@ final class FleetDispatch: @unchecked Sendable {
     var onFixEnded: ((UUID) -> Void)?
     /// Fix dispatches whose end has been told of.
     var fixesEnded: Set<UUID> = []
+    var onWorker: ((AgentID, UUID) -> Void)?
+    var workerNotifications: [UUID: WorkerNotice] = [:]
+    var workerReceipts: [UUID: FleetDispatchRecord] = [:]
+    var hasAnswerViewer: () -> Bool = { false }
+    var servesWorkerFacts: () -> Bool = { false }
+    var verifyReviewOpen: @Sendable (OrchestratorRevision, Space) async -> Bool = { _, _ in false }
+    var workerThread: (AgentID) -> RPCThreadState? = { _ in nil }
+    var pendingViews: Set<UUID> = []
+    var pendingReviewFacts: Set<UUID> = []
+    var workerTickets: [UUID: ViewerTicket] = [:]
+    var consultations: [UUID: PendingConsultation] = [:]
+    var workerTransport: @Sendable (RemoteHostClient, FleetWorkerCall) async throws -> WorkerView = { try await $0.fleetWorker($1) }
+    var orchestratorReservations: [UUID: UUID] = [:]
     /// Server queue: a loop step this Mac placed changed (where it runs, how it ended, its report): its loop moves its cycle.
     var onLoopStep: ((FleetDispatchRecord) -> Void)?
     /// What each loop step's loop was last told (`loopStepSignature`), so each change is told once.
@@ -229,6 +248,7 @@ final class FleetDispatch: @unchecked Sendable {
     var sending: Set<UUID> = []
     /// Of those, the ones whose create is on another Mac's link: a cancel waits for its answer, or it could get there first.
     var creating: Set<UUID> = []
+    var deliveryProbes: Set<UUID> = []
     var delivering: Set<UUID> = []
     /// Results the sending thread's model has already read whole from `fleet_wait` or `fleet_read`: they are not sent to it
     /// again as a message. In memory only: when it is lost, a result still waiting goes as a message, as it would unread.
@@ -452,29 +472,38 @@ final class FleetDispatch: @unchecked Sendable {
         updateReserved()
     }
 
-    func save() {
+    /// Tests inject a failed atomic replacement at a particular ledger boundary.
+    var writeLedger: (Data, URL) -> Bool = FleetStore.write
+
+    func save() { _ = commitLedger() }
+
+    /// A worker cannot cross a network or launch boundary until its receipt is on disk.
+    /// Write the private pin before publishing the outbound record which references it.
+    func commitLedger() -> Bool {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
+        func write<T: Encodable>(_ value: T, _ name: String) -> Bool {
+            guard let data = try? encoder.encode(value) else { return false }
+            return writeLedger(data, directory.appendingPathComponent(name))
+        }
         prune()
+        stampWorkerReceipts()
+        pruneWorkerTickets()
+        let sent = outbound.values.sorted { ($0.createdAt, $0.id.uuidString) < ($1.createdAt, $1.id.uuidString) }
+        let taken = inbound.values.sorted { ($0.record.createdAt, $0.record.id.uuidString) < ($1.record.createdAt, $1.record.id.uuidString) }
+        guard write(Dictionary(uniqueKeysWithValues: pins.map { ($0.key.uuidString, $0.value) }), Self.pinsFile),
+              write(Dictionary(uniqueKeysWithValues: owedCancels.map { ($0.key.uuidString, $0.value) }), Self.cancelsFile),
+              write(Dictionary(uniqueKeysWithValues: leftBehind.map { ($0.key.uuidString, $0.value) }), Self.leftFile),
+              write(taken, Self.inboundFile), write(sent, Self.outboundFile) else {
+            ShepherdLog.warning("Fleet could not persist the dispatch ledger")
+            return false
+        }
         notifyFixesEnded()
-        if let data = try? encoder.encode(outbound.values.sorted { ($0.createdAt, $0.id.uuidString) < ($1.createdAt, $1.id.uuidString) }) {
-            FleetStore.write(data, to: directory.appendingPathComponent(Self.outboundFile))
-        }
-        if let data = try? encoder.encode(inbound.values.sorted { ($0.record.createdAt, $0.record.id.uuidString) < ($1.record.createdAt, $1.record.id.uuidString) }) {
-            FleetStore.write(data, to: directory.appendingPathComponent(Self.inboundFile))
-        }
-        if let data = try? encoder.encode(Dictionary(uniqueKeysWithValues: pins.map { ($0.key.uuidString, $0.value) })) {
-            FleetStore.write(data, to: directory.appendingPathComponent(Self.pinsFile))
-        }
-        if let data = try? encoder.encode(Dictionary(uniqueKeysWithValues: owedCancels.map { ($0.key.uuidString, $0.value) })) {
-            FleetStore.write(data, to: directory.appendingPathComponent(Self.cancelsFile))
-        }
-        if let data = try? encoder.encode(Dictionary(uniqueKeysWithValues: leftBehind.map { ($0.key.uuidString, $0.value) })) {
-            FleetStore.write(data, to: directory.appendingPathComponent(Self.leftFile))
-        }
         updateReserved()
         notifyLoopSteps()
+        notifyWorkers()
         onChange?()
+        return true
     }
 
     /// A thread that was there to fix something on a Mac (`FleetDispatchRecord.fixes`) has ended, however it did: the Mac is asked to look at
@@ -592,6 +621,8 @@ final class FleetDispatch: @unchecked Sendable {
 
     func stop() {
         stopped = true
+        workerTickets.removeAll()
+        for id in Array(consultations.keys) { endConsultation(id) }
         timer?.cancel()
         timer = nil
         // A clone that is running ends and takes its folder with it.
@@ -600,6 +631,7 @@ final class FleetDispatch: @unchecked Sendable {
 
     /// The links changed or a sample came in: look at everything that waits.
     func linkChanged() {
+        pruneWorkerTickets()
         guard !stopped else { return }
         evaluate()
         reconcile()
@@ -635,6 +667,8 @@ final class FleetDispatch: @unchecked Sendable {
         let waiting = outbound.values.sorted { $0.createdAt < $1.createdAt }
         for record in waiting {
             switch record.state {
+            case .preparing where record.checkingDelivery == true:
+                probeDelivery(record)
             case .waitingRoom:
                 if !placing.contains(record.id) { place(record.id, completion: nil) }
             case .waitingWake:
@@ -781,9 +815,15 @@ final class FleetDispatch: @unchecked Sendable {
         }
     }
 
+    /// Provider holds key on the model provider, not the harness prefix. Keep launch parsing
+    /// here so the shared launch resolver can replace it without changing placement or retries.
+    static func launchProvider(_ model: String?) -> String? {
+        FleetPlacement.provider(ofModel: model.map { AgentEngine.parse($0).model })
+    }
+
     /// The provider whose limit holds this dispatch: the one of its model (the default model's when it names none), while the fleet has it limited.
     func limitedProvider(of record: FleetDispatchRecord) -> String? {
-        guard let provider = FleetPlacement.provider(ofModel: record.model ?? host.defaultModel()) else { return nil }
+        guard let provider = Self.launchProvider(record.model ?? host.defaultModel()) else { return nil }
         return pressure.limitRemaining(provider) == nil ? nil : provider
     }
 
@@ -800,8 +840,10 @@ final class FleetDispatch: @unchecked Sendable {
         if record.state != .waitingRoom || record.limitProvider != provider {
             record.state = .waitingRoom
             record.limitProvider = provider
-            record.targetHostID = nil
-            record.targetHostName = nil
+            if record.orchestratorWork == nil {
+                record.targetHostID = nil
+                record.targetHostName = nil
+            }
             record.hostRunningDispatches = nil
             record.updatedAt = now
             outbound[id] = record
@@ -817,14 +859,20 @@ final class FleetDispatch: @unchecked Sendable {
     private func takePress(_ id: UUID) -> Bool {
         guard let press = roomPresses.removeValue(forKey: id) else { return false }
         if let record = outbound[id], record.state == .preparing || record.state == .running {
+            if record.checkingDelivery == true {
+                press.reply(.failure(Self.refusal(FleetDispatchCode.invalid, "Checking delivery on the original Mac.")))
+                return false
+            }
             if let waiting = roomWaits[id] {
                 outbound[id] = waiting
             } else if press.target == nil || press.target == record.targetHostID {
                 press.reply(.success(record.summary))
                 return false
             } else {
-                // The Mac took it just before: sent on, that one is told to drop it (`retry`).
-                outbound[id]?.state = .waitingWake
+                // The original Mac accepted while this press waited. Cancellation alone
+                // cannot prove that worker has stopped.
+                press.reply(.failure(Self.refusal(FleetDispatchCode.invalid, "The original Mac already accepted this dispatch.")))
+                return false
             }
         }
         retry(id, host: press.target, reply: press.reply)
@@ -836,10 +884,17 @@ final class FleetDispatch: @unchecked Sendable {
         if completion == nil, takePress(id) { return }
         guard var record = outbound[id] else { return }
         guard [.placing, .waitingRoom, .heldLimit].contains(record.state) else { return completion?(.success(record)) ?? () }
+        if record.orchestratorWork != nil {
+            // Receiver declined admission and kept nothing. Retry only on the pinned Mac.
+            guard acceptsWorker(record) else { return }
+            outbound[id]?.limitProvider = nil
+            send(id, completion: completion)
+            return
+        }
         let macs = placementMacs(for: record)
         let batteryHalf = host.settings()?.fleetBatteryCountsHalf ?? true
         let outcome = FleetPlacement.place(host: record.requestedHost, macs: macs, needsXcode: needsXcode(record),
-                                           provider: FleetPlacement.provider(ofModel: record.model), model: record.model, batteryCountsHalf: batteryHalf)
+                                           provider: Self.launchProvider(record.model), model: record.model, batteryCountsHalf: batteryHalf)
         // A move waits for nothing: the thread is stopped, and a Mac that can't take it now leaves it where it is.
         if record.kind == .move {
             switch outcome {
@@ -996,7 +1051,7 @@ final class FleetDispatch: @unchecked Sendable {
     /// on that Mac: a retry carries the same id, so it can't start twice.
     func send(_ id: UUID, completion: ((Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void)?) {
         guard let record = outbound[id] else { return }
-        guard let target = record.targetHostID, !sending.contains(id) else { return completion?(.success(record)) ?? () }
+        guard record.checkingDelivery != true, let target = record.targetHostID, !sending.contains(id) else { return completion?(.success(record)) ?? () }
         guard isConnected(target) else {
             outbound[id]?.state = .waitingWake
             outbound[id]?.updatedAt = now
@@ -1041,6 +1096,11 @@ final class FleetDispatch: @unchecked Sendable {
     /// The create itself, with the snapshot's header when there is one. `sending` holds `id`.
     func sendCreate(_ id: UUID, completion: ((Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void)?) {
         guard let record = outbound[id], let target = record.targetHostID else { sending.remove(id); return }
+        if record.orchestratorWork != nil, !acceptsWorker(record) || !commitLedger() {
+            sending.remove(id)
+            cancel(id, workerOwner: record.parentAgentID)
+            return completion?(.failure(Self.refusal(FleetDispatchCode.hostNotReady, "Worker admission changed"))) ?? ()
+        }
         // Where a Mac with no checkout gets the repository: this Mac's origin, and the space it is, so the checkout becomes that space there.
         if record.kind == .move, handoff(for: record) == nil {
             sending.remove(id)
@@ -1060,13 +1120,18 @@ final class FleetDispatch: @unchecked Sendable {
         }
         let space = record.spaceID.flatMap { wanted in host.state().spaces.first { $0.id == wanted } }
         let repo = FleetRepoSource(origin: record.origin, spaceID: record.spaceID, name: space?.name, worktreeBase: space?.worktreeBase)
-        let create = FleetDispatchCreate(
+        var create = FleetDispatchCreate(
             dispatchID: id, kind: record.kind, task: record.task, title: record.title, repoKey: record.repoKey, commitSHA: record.commitSHA,
             subdir: record.subdir, branch: record.branch ?? record.start?.branch.map { record.start?.place == .existingBranch ? Self.localName($0) : $0 },
             model: record.model, thinking: record.thinking,
             from: FleetDispatchSender(hostID: hostID, hostName: hostName(), agentID: record.parentAgentID, agentTitle: record.parentTitle, depth: record.parentDepth),
             snapshot: snapshots[id]?.header, repo: repo, start: record.start, move: record.kind == .move ? handoff(for: record) : nil,
             comparisonBranch: record.comparisonBranch, designReferences: record.designReferences, loopStep: record.loopStep)
+        create.orchestratorWork = record.orchestratorWork
+        create.workerDependency = record.workerDependency
+        // A legacy receiver must reject even after a link downgrade: an ordinary
+        // agent dispatch without a commit is invalid. Only affinity restores it.
+        if record.workerDependency != nil { create.commitSHA = nil }
         let finish: @Sendable (Result<FleetDispatchRecord, Error>) -> Void = { [weak self] result in
             self?.queue.async { self?.created(id, result, completion: completion) }
         }
@@ -1108,7 +1173,7 @@ final class FleetDispatch: @unchecked Sendable {
         return true
     }
 
-    private func created(_ id: UUID, _ result: Result<FleetDispatchRecord, Error>, completion: ((Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void)?) {
+    func created(_ id: UUID, _ result: Result<FleetDispatchRecord, Error>, completion: ((Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void)?) {
         sending.remove(id)
         creating.remove(id)
         awaitingRepository.remove(id)
@@ -1122,6 +1187,16 @@ final class FleetDispatch: @unchecked Sendable {
         }
         switch result {
         case .success(let theirs):
+            guard matchesWorker(theirs, record) else {
+                // A mismatched acknowledgement proves neither acceptance nor refusal.
+                roomWaits[id] = nil
+                record.checkingDelivery = true
+                outbound[id] = record
+                save()
+                scheduleEvaluation()
+                completion?(.success(record))
+                return
+            }
             roomWaits[id] = nil
             if theirs.state == .waitingRoom {
                 // The target is full and kept nothing. Auto can choose again; a named request
@@ -1162,8 +1237,14 @@ final class FleetDispatch: @unchecked Sendable {
                 save()
                 completion?(.failure(Self.refusal(record.failure ?? code, record.failureDetail)))
             } else {
-                // The answer was lost, not the dispatch: it waits on that Mac and is sent again (same id) when its link is back.
-                record.state = .waitingWake
+                if record.kind == .move {
+                    // Moves have their own commit handshake.
+                    record.state = .waitingWake
+                } else {
+                    record.state = .preparing
+                    record.checkingDelivery = true
+                    roomWaits[id] = nil
+                }
                 record.updatedAt = now
                 outbound[id] = record
                 save()
@@ -1186,19 +1267,44 @@ final class FleetDispatch: @unchecked Sendable {
         record.updatedAt = now
     }
 
+    /// Older peers included dialog text in activity. Neither archive it nor project it into a W.
+    static func receivedActivity(_ activity: String?, for record: FleetDispatchRecord) -> String? {
+        guard record.orchestratorWork != nil, let activity else { return activity }
+        if activity == "consulting" { return activity }
+        if activity.hasPrefix("waiting on you") { return "waiting on you" }
+        return activity == "working" || activity == "idle" ? activity : nil
+    }
+
     /// Takes what the target says into the sender's record. A finished sender record never moves back.
     func merge(_ theirs: FleetDispatchRecord, into record: inout FleetDispatchRecord) {
+        guard matchesWorker(theirs, record) else { return }
         mergeTitle(theirs, into: &record)
+        if record.checkingDelivery == true, [.running, .failed, .cancelled].contains(theirs.state) {
+            record.checkingDelivery = nil
+        }
         guard record.state.isLive else { return }
+        if record.orchestratorWork != nil, record.state == .delivering { return }
         if record.kind == .move { return mergeMove(theirs, into: &record) }
         // A failed clone told a second time (the push and the answer to a status question both bring it) is the same attempt, already
         // answered: the repository is on its way, and a clone from it never says this.
         // (`clone_failed` is only ever said while preparing: once the thread runs it is stale.)
         if theirs.state == .failed, [FleetDispatchCode.cloneFailed, FleetDispatchCode.commitUnreachable].contains(theirs.failure ?? ""),
            record.state != .preparing || awaitingRepository.contains(record.id) { return }
+        if record.orchestratorWork != nil {
+            record.workerRevision = theirs.workerRevision
+            record.workerStarted = theirs.workerStarted
+            record.checkingDelivery = nil
+            if [.done, .delivering].contains(theirs.state), let text = theirs.resultText {
+                record.resultText = String(text.prefix(FleetDispatchProtocol.maxResultBytes))
+                record.resultBranchFacts = theirs.resultBranchFacts
+                record.state = .delivering
+                record.activity = nil
+                releaseSnapshot(id: record.id)
+            }
+        }
         record.remoteAgentID = theirs.remoteAgentID ?? record.remoteAgentID
         record.branch = theirs.branch ?? record.branch
-        record.activity = theirs.activity ?? record.activity
+        record.activity = Self.receivedActivity(theirs.activity, for: record) ?? record.activity
         record.targetHostName = record.targetHostName ?? theirs.targetHostName
         // Where a clone on the target stands, while it is cloning.
         record.clone = theirs.state == .preparing ? theirs.clone : nil
@@ -1216,7 +1322,7 @@ final class FleetDispatch: @unchecked Sendable {
             return
         }
         // The target couldn't clone the repository from origin: send it the repository itself, when there is a snapshot to send it with.
-        if theirs.state == .failed, theirs.failure == FleetDispatchCode.cloneFailed, record.state == .preparing, canSendRepository(record) {
+        if record.orchestratorWork == nil, theirs.state == .failed, theirs.failure == FleetDispatchCode.cloneFailed, record.state == .preparing, canSendRepository(record) {
             record.failure = nil
             record.failureDetail = nil
             let named = record.spaceID.flatMap { wanted in host.state().spaces.first { $0.id == wanted }?.name }
@@ -1254,9 +1360,9 @@ final class FleetDispatch: @unchecked Sendable {
 
     /// The Mac running a dispatch told us where it stands (`fleetDispatchChanged`).
     func changed(_ theirs: FleetDispatchRecord, from peer: UUID) -> Bool {
-        guard var record = outbound[theirs.id], speaks(peer, for: record) else { return false }
+        guard var record = outbound[theirs.id], speaks(peer, for: record), matchesWorker(theirs, record) else { return false }
         // The thread this sent work to moved on to another Mac: the work is that Mac's now, and so is its result.
-        if let moved = theirs.movedOn, record.kind != .move {
+        if let moved = theirs.movedOn, record.kind != .move, record.orchestratorWork == nil, record.checkingDelivery != true {
             mergeTitle(theirs, into: &record)
             record.targetHostID = moved.hostID
             record.targetHostName = moved.hostName
@@ -1269,16 +1375,16 @@ final class FleetDispatch: @unchecked Sendable {
         }
         merge(theirs, into: &record)
         outbound[record.id] = record
-        save()
-        return true
+        return commitLedger()
     }
 
     /// The thread finished a run (`fleetDispatchResult`): keep the result, then wake the parent with it. A loop step's report goes to
     /// its loop (`onLoopStep`).
     func result(_ id: UUID, text: String, facts: FleetBranchFacts?, loopReport: LoopStepReport? = nil, from peer: UUID) -> Bool {
-        guard var record = outbound[id], speaks(peer, for: record) else { return false }
+        guard var record = outbound[id], record.orchestratorWork == nil, speaks(peer, for: record) else { return false }
         // A dispatch that was stopped, or already failed, takes no result; the target is told it arrived.
         guard record.state.isLive else { return true }
+        record.checkingDelivery = nil
         record.resultText = String(text.prefix(FleetDispatchProtocol.maxResultBytes))
         record.resultBranchFacts = facts
         if record.kind == .loopStep { record.loopReport = loopReport }
@@ -1294,7 +1400,7 @@ final class FleetDispatch: @unchecked Sendable {
     /// Wakes the parent with the result, once. A parent whose pi isn't connected keeps the record in
     /// `delivering`; it goes when that pi next serves (`parentConnected`) or the next evaluation.
     func deliverResult(_ id: UUID) {
-        guard let record = outbound[id], record.state == .delivering, !delivering.contains(id) else { return }
+        guard let record = outbound[id], record.state == .delivering, record.orchestratorWork == nil, !delivering.contains(id) else { return }
         guard let parent = record.parentAgentID else {
             // A thread the person started has no parent: its result is the thread.
             outbound[id]?.state = .done
@@ -1383,18 +1489,20 @@ final class FleetDispatch: @unchecked Sendable {
     func cancelDispatches(ownedBy agentID: AgentID) {
         var any = false
         for record in outbound.values where record.parentAgentID == agentID && record.state.isLive {
-            cancel(record.id, save: false)
+            cancel(record.id, save: false, workerOwner: agentID)
             any = true
         }
         if any { save() }
     }
 
     /// Cancels one dispatch the sender holds and stops its thread (best effort, now or when the Mac is reachable).
-    func cancel(_ id: UUID, save shouldSave: Bool = true) {
+    func cancel(_ id: UUID, save shouldSave: Bool = true, workerOwner: AgentID? = nil) {
         guard var record = outbound[id], record.state.isLive else { return }
+        if record.orchestratorWork != nil, workerOwner == nil || workerOwner != record.parentAgentID { return }
         if record.kind == .move { return cancelMove(id) }
         // A held one with a target may be running there: the answer to its create can have been lost before the restart.
         let sent = record.targetHostID != nil && [.preparing, .running, .delivering, .waitingWake, .heldRestart].contains(record.state)
+        record.checkingDelivery = nil
         record.state = .cancelled
         record.cancelPending = sent && record.targetHostID != hostID ? true : nil
         record.updatedAt = now
@@ -1467,6 +1575,9 @@ final class FleetDispatch: @unchecked Sendable {
         guard let record = dispatch(forKey: key, agent: agentID) else {
             return reply(.failure(.init(code: FleetDispatchProtocol.Code.unknownDispatch, message: "This thread has no dispatch \(key).")))
         }
+        if record.orchestratorWork != nil, control != .status {
+            return reply(.failure(Self.workerOwnershipRefusal))
+        }
         switch control {
         case .status:
             readStatus(record, reply: reply)
@@ -1478,8 +1589,8 @@ final class FleetDispatch: @unchecked Sendable {
             closeRemoteThread(record, reply: reply)
         case .rename:
             renameRemoteThread(record, control: control, reply: reply)
-        case .commit:
-            reply(.failure(.init(code: FleetDispatchCode.invalid, message: "A thread's tools don't hand a move over.")))
+        case .worker, .workerFact, .commit:
+            reply(.failure(.init(code: FleetDispatchCode.invalid, message: "Not available to thread tools.")))
         case .message(let text, let delivery):
             if record.state == .preparing { return reply(.failure(.init(code: "starting", message: "The dispatch is still being prepared."))) }
             guard record.closeReport == nil, let target = record.targetHostID,
@@ -1503,7 +1614,7 @@ final class FleetDispatch: @unchecked Sendable {
                             self.readResults.remove(record.id)
                             mine.resultText = nil
                             mine.resultBranchFacts = nil
-                            mine.activity = theirs.activity
+                            mine.activity = Self.receivedActivity(theirs.activity, for: mine)
                         }
                         mine.remoteAgentID = theirs.remoteAgentID ?? mine.remoteAgentID
                         mine.updatedAt = self.now
@@ -1635,10 +1746,10 @@ final class FleetDispatch: @unchecked Sendable {
             self?.queue.async {
                 guard let self else { return }
                 var latest = self.outbound[id] ?? record
-                if latest.state == .running, latest.targetHostID == target, let theirs, theirs.id == id {
+                if latest.state == .running, latest.targetHostID == target, let theirs, theirs.id == id, self.matchesWorker(theirs, latest) {
                     switch theirs.state {
                     case .running:
-                        latest.activity = theirs.activity ?? latest.activity
+                        latest.activity = Self.receivedActivity(theirs.activity, for: latest) ?? latest.activity
                         latest.lastThreadEventAt = theirs.lastThreadEventAt
                     case .delivering, .done, .failed, .cancelled:
                         // A missed terminal update still has the usual result/delivery semantics.
@@ -1669,6 +1780,7 @@ final class FleetDispatch: @unchecked Sendable {
         evaluateMoves()
         for record in outbound.values where record.state == .preparing || record.state == .running {
             guard let target = record.targetHostID, isConnected(target), !sending.contains(record.id) else { continue }
+            if record.checkingDelivery == true { probeDelivery(record); continue }
             // A move is followed by its own hand over (`evaluateMoves`); what it holds of the other Mac's progress is read when its link is back.
             if record.kind == .move {
                 if record.state == .preparing, record.move?.committed != true, [.conversation, .worktree, .staged].contains(record.move?.stage) { askTarget(record.id, target) }
@@ -1682,20 +1794,48 @@ final class FleetDispatch: @unchecked Sendable {
         }
     }
 
+    /// An uncertain create is never repeated on a timer. Ask only the original receiver,
+    /// and ignore a late answer after Stop or a newer authoritative push.
+    private func probeDelivery(_ record: FleetDispatchRecord) {
+        let id = record.id
+        guard let target = record.targetHostID, isConnected(target), !sending.contains(id),
+              deliveryProbes.insert(id).inserted else { return }
+        let sent = askThread(on: target, id, .status) { [weak self] result in
+            self?.queue.async {
+                guard let self else { return }
+                self.deliveryProbes.remove(id)
+                guard !self.stopped, self.outbound[id]?.checkingDelivery == true else { return }
+                self.reconciled(id, result, from: target)
+            }
+        }
+        if !sent { deliveryProbes.remove(id) }
+    }
+
     private func reconciled(_ id: UUID, _ result: Result<FleetDispatchRecord, Error>, from target: UUID) {
         guard var record = outbound[id], record.state == .preparing || record.state == .running, speaks(target, for: record) else { return }
         switch result {
         case .success(let theirs):
+            guard matchesWorker(theirs, record) else { return }
+            let checking = record.checkingDelivery == true
+            if checking {
+                guard theirs.id == id, theirs.parentHostID == hostID, theirs.parentAgentID == record.parentAgentID,
+                      theirs.targetHostID == target, theirs.commitSHA == record.commitSHA else { return }
+                record.checkingDelivery = nil
+            }
             merge(theirs, into: &record)
             outbound[id] = record
             save()
             // A result the Mac still holds for us comes now (it pushes it too).
-            if theirs.state == .delivering || theirs.state == .done, let text = theirs.resultText {
+            if record.orchestratorWork == nil, theirs.state == .delivering || theirs.state == .done, let text = theirs.resultText {
                 _ = self.result(id, text: text, facts: theirs.resultBranchFacts, loopReport: theirs.loopReport, from: target)
             }
-            if theirs.state == .preparing { resumeSending(id) }
+            if theirs.state == .preparing {
+                if checking, snapshots[id] != nil { transfer(id) }
+                else { resumeSending(id) }
+            }
         case .failure(let error):
             guard case RemoteHostClientError.rejected(let code, _) = error, code == FleetDispatchProtocol.Code.unknownDispatch else { return }
+            record.checkingDelivery = nil
             if record.state == .running {
                 record.state = .failed
                 record.failure = FleetDispatchCode.peerGone
@@ -1715,6 +1855,7 @@ extension FleetDispatch {
     private func resumeSending(_ id: UUID) {
         guard var record = outbound[id], record.state == .preparing, record.kind != .move, record.snapshotBytes != nil,
               snapshots[id] == nil, !sending.contains(id), !transferring.contains(id) else { return }
+        if record.orchestratorWork != nil { return resumeWorkerBundle(record) }
         if pins[id] != nil, wantsSnapshot(record) { return send(id, completion: nil) }
         endSending(&record, FleetDispatchCode.snapshotFailed, "interrupted while sending")
     }
@@ -1725,6 +1866,8 @@ extension FleetDispatch.Inbound {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         record = try c.decode(FleetDispatchRecord.self, forKey: .record)
         expectsResult = try c.decode(Bool.self, forKey: .expectsResult)
+        workerProjectPath = try c.decodeIfPresent(String.self, forKey: .workerProjectPath)
+        acknowledgedWorkerRevision = try c.decodeIfPresent(UInt64.self, forKey: .acknowledgedWorkerRevision)
         startedWorking = try c.decode(Bool.self, forKey: .startedWorking)
         unsent = try c.decode(Bool.self, forKey: .unsent)
         worktree = try c.decodeIfPresent(String.self, forKey: .worktree)

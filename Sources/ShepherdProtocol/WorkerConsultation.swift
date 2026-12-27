@@ -35,6 +35,34 @@ public struct WorkerConsultation: Codable, Hashable, Sendable {
         }
     }
 
+    // The caller selects a key, never the text, possible answers or authority.
+    // These preferences only affect the worker's own report, not actions on a project.
+    public enum Routine: String, CaseIterable, Sendable {
+        case format = "report.format"
+        case order = "report.order"
+
+        public init?(request: WorkerConsultation.Prompt) {
+            guard request.details == nil, request.options.isEmpty, request.pictures.isEmpty else { return nil }
+            self.init(rawValue: request.question)
+        }
+
+        public var prompt: WorkerConsultation.Prompt {
+            switch self {
+            case .format:
+                return .init(question: "Which format for the worker report?", details: nil,
+                             options: ["Bullets", "Table"], pictures: [])
+            case .order:
+                return .init(question: "Which section first in the worker report?", details: nil,
+                             options: ["Findings", "Checks"], pictures: [])
+            }
+        }
+
+        public func advice(_ choice: String) -> String? {
+            guard let index = prompt.options.indices.first(where: { String($0 + 1) == choice }) else { return nil }
+            return prompt.question + " " + prompt.options[index]
+        }
+    }
+
     public struct Prompt: Codable, Hashable, Sendable {
         public let question: String
         public let details: String?
@@ -58,6 +86,10 @@ public struct WorkerConsultation: Codable, Hashable, Sendable {
 
     public let address: Address
     public let untrusted: Prompt
+
+    public var routine: Routine? {
+        Routine.allCases.first { $0.prompt == untrusted }
+    }
 
     public init(address: Address, untrusted: Prompt) {
         self.address = address

@@ -1062,11 +1062,11 @@ struct RemoteReplyTests {
         case .nativeThreadChanged, .fleetDigest, .nativeThread, .uploadResult, .creationOptions, .helloOk, .agentResult, .ok, .paneOpened, .error,
              .state, .stateChanged, .attached, .output, .sessionExited, .dirListing, .models, .spaceAdded,
              .agentCreated, .automationResult, .forgeResult, .instructions, .suggestions, .dictation, .usage, .hostSettings, .hostInventory, .hostUpdate, .skills, .hooks, .projects, .logicalProjects, .projectExecution, .projectExecutionChanged, .design, .designChanged, .designSystemsChanged, .fleetViewChanged,
-             .logicalProjectRuntime, .capabilitiesChanged, .tunnel, .browserClaimed, .browserDrive, .designRelay, .agentNotify, .appRelay, .settingsChanged, .fleetIdentity, .fleetPaired, .fleetResult, .fleetSyncReply, .fleetRepoManifestAck, .fleetSnapshotAck, .fleetDevices, .fleetPressureSample, .fleetCheckReport, .fleetDispatchAccepted, .fleetDispatchState, .fleetPeerCall, .toolFinished, .threadNotice, .agentStartProblem, .automationsChanged, .automationNotify, .designNotesChanged, .designGitChanged, .designImportProgress, .hostConfig, .apps, .appsChanged, .pullRequestLinks, .agentChildrenChanged:
+             .logicalProjectRuntime, .capabilitiesChanged, .tunnel, .browserClaimed, .browserDrive, .designRelay, .agentNotify, .appRelay, .settingsChanged, .fleetIdentity, .fleetPaired, .fleetResult, .fleetSyncReply, .fleetRepoManifestAck, .fleetSnapshotAck, .fleetDevices, .fleetPressureSample, .fleetCheckReport, .fleetDispatchAccepted, .workerView, .fleetDispatchState, .fleetPeerCall, .toolFinished, .threadNotice, .agentStartProblem, .automationsChanged, .automationNotify, .designNotesChanged, .designGitChanged, .designImportProgress, .hostConfig, .apps, .appsChanged, .pullRequestLinks, .agentChildrenChanged:
             return Wire.caseName(reply)
         }
     }
-    static let caseCount = 72
+    static let caseCount = 73
 
     static let samples: [RemoteReply] = [
         .nativeThreadChanged(agentID: S.agent),
@@ -1098,6 +1098,7 @@ struct RemoteReplyTests {
         .fleetPeerCall(id: 151, request: .fleetRoutes(id: 151, report: S.routeReport)),
         .fleetPeerCall(id: 152, request: .fleetDispatchResult(id: 152, dispatchID: S.dispatchID, text: "Fixed.", branchFacts: nil)),
         .fleetDispatchAccepted(id: 16, record: S.dispatchRecord),
+        .workerView(id: 18, view: WorkerView(dispatchID: S.dispatchRecord.id, assistantMessages: 1)),
         .fleetDispatchState(id: 17, record: S.dispatchRecord),
         .fleetDispatchState(id: 25, record: S.dispatchRecordCloning),
         .fleetSyncReply(id: 11, reply: .state(vector: S.fleetVector)),
@@ -1752,7 +1753,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.checkpointRecoveryCapability,
             RemoteProtocol.nativeQueueSubagentCapability, RemoteProtocol.nativeInterruptCapability, RemoteProtocol.browserTunnelCapability, RemoteProtocol.browserDriveCapability,
             RemoteProtocol.browserTabsCapability,
-            RemoteProtocol.nativeServiceTierCapability, RemoteProtocol.nativeImagesCapability, RemoteProtocol.nativeReplyImagesCapability, RemoteProtocol.nativeBackgroundTasksCapability,
+            RemoteProtocol.nativeServiceTierCapability, RemoteProtocol.nativeImagesCapability, RemoteProtocol.nativeReplyImagesCapability, RemoteProtocol.nativeQuestionPreviewCapability, RemoteProtocol.nativeBackgroundTasksCapability,
             RemoteProtocol.createAgentServiceTierCapability, RemoteProtocol.createAgentIDCapability,
             RemoteProtocol.nativeGoalCapability, RemoteProtocol.goalExperimentCapability, RemoteProtocol.projectsExperimentCapability, RemoteProtocol.orchestratorsExperimentCapability,
             RemoteProtocol.designToolExperimentCapability,
@@ -1768,8 +1769,8 @@ struct RemoteProtocolConstantTests {
             // Offered whenever the host's fleet service runs, which is every host that started (SessionServer.startFleet).
             RemoteProtocol.fleetCapability, RemoteProtocol.fleetPressureCapability, RemoteProtocol.fleetCheckCapability, RemoteProtocol.fleetDispatchCapability, RemoteProtocol.fleetDispatchCloseCapability, RemoteProtocol.fleetDispatchRenameCapability,
             RemoteProtocol.fleetSyncCapability, RemoteProtocol.fleetSyncCompactCapability, RemoteProtocol.fleetSnapshotCapability, RemoteProtocol.fleetMoveCapability, RemoteProtocol.fleetMoveHarnessCapability, RemoteProtocol.fleetRendezvousCapability, RemoteProtocol.fleetLinkCapability, RemoteProtocol.fleetPairLinkCapability, RemoteProtocol.fleetUpdateCapability,
-            RemoteProtocol.fleetDesignsCapability, RemoteProtocol.fleetDispatchLoopCapability,
-            RemoteProtocol.orchestratorsCapability,
+            RemoteProtocol.fleetDesignsCapability, RemoteProtocol.fleetDispatchLoopCapability, RemoteProtocol.fleetDispatchOrchestratorCapability,
+            RemoteProtocol.fleetWorkerAffinityCapability, RemoteProtocol.fleetWorkerCapability, RemoteProtocol.workerFactsCapability, RemoteProtocol.workerViewerProbeCapability, RemoteProtocol.orchestratorsCapability, RemoteProtocol.workerViewCapability,
             // Offered to every client, a device included.
             RemoteProtocol.fleetViewCapability, RemoteProtocol.fleetFollowCapability, RemoteProtocol.fleetMoveViewCapability, RemoteProtocol.fleetUpdateViewCapability,
             // Offered whenever the host runs, and never to a client device (FleetAccess).

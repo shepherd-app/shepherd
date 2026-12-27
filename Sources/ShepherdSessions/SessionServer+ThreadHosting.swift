@@ -279,6 +279,7 @@ extension SessionServer {
             let trimmed = request.worktreeBase?.trimmingCharacters(in: .whitespacesAndNewlines)
             let chosen = trimmed?.isEmpty == false ? trimmed : nil
             let exists = request.worktreeBranchExists
+            let reviewHead = request.requiredReviewHead
             // An existing remote branch ("origin/x") is checked out as a local x tracking it (`addExisting`).
             let local = exists && branch.hasPrefix("origin/") ? String(branch.dropFirst("origin/".count)) : branch
             let path = GitWorktree.destination(repo: repo, branch: local)
@@ -309,6 +310,7 @@ extension SessionServer {
                     }
                     if exists { _ = try GitWorktree.addExisting(repo: repo, branch: branch) }
                     else { _ = try GitWorktree.add(repo: repo, branch: branch, from: start.point) }
+                    if let reviewHead { try GitWorktree.verifyReviewHead(worktree: path, expected: reviewHead) }
                     return start.display
                 }.value
             }
