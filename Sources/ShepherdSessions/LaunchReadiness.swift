@@ -3,6 +3,33 @@ import os
 import ShepherdCore
 import ShepherdProtocol
 
+/// In-flight only, owned by one host. Waiters never occupy worker threads. Invalidation
+/// starts a separate flight; a completed answer is never authorization for the next call.
+final class LaunchProbes: @unchecked Sendable {
+    struct Key: Hashable, Sendable {
+        let engine: AgentEngine
+        let revision: Int
+        let runtime: URL?
+    }
+
+    typealias Answer = Result<[LaunchInventory.Choice], LaunchInventory.Problem>
+    typealias Reply = @Sendable (Answer) -> Void
+    private let lock = NSLock()
+    private var pending: [Key: [Reply]] = [:]
+
+    func join(_ key: Key, reply: @escaping Reply) -> Bool {
+        lock.withLock {
+            pending[key, default: []].append(reply)
+            return pending[key]?.count == 1
+        }
+    }
+
+    func finish(_ key: Key, with answer: Answer) {
+        let waiters = lock.withLock { pending.removeValue(forKey: key) ?? [] }
+        for reply in waiters { reply(answer) }
+    }
+}
+
 /// A current, account-scoped listing, never the combined picker catalog (which can contain
 /// remembered rows, disabled Pi models and automatic defaults). Blocking work stays on GCD.
 struct LaunchSource: Sendable {
@@ -12,6 +39,30 @@ struct LaunchSource: Sendable {
     var accepts: @Sendable (String) -> Bool = { _ in true }
 
     var providers: Set<String>?
+    var host: HarnessOffer?
+    var compatible = true
+
+    private func start(_ reply: @escaping @Sendable (LaunchProbes.Answer, LaunchProbes.Key?) -> Void) {
+        guard compatible else { return reply(.failure(.incompatible), nil) }
+        guard let host else { return reply(probe(), nil) }
+        guard host.enabled(engine) else { return reply(.failure(.disabled), nil) }
+        let store = host.runtimeStore(for: engine)
+        let runtime = store?.active(engine.rawValue)
+        if store != nil, runtime == nil { return reply(.failure(.notInstalled), nil) }
+        // First discovery may itself invalidate a previously unknown Codex installation.
+        if engine == .codex, host.codex.snapshot == nil { host.codex.refresh() }
+        let key = LaunchProbes.Key(engine: engine, revision: host.revision(of: engine), runtime: runtime)
+        guard host.launchProbes.join(key, reply: { reply($0, key) }) else { return }
+        host.launchProbes.finish(key, with: probe())
+    }
+
+    /// Check at assembly, not when an individual probe finishes: another harness can
+    /// take seconds to answer, during which this account or installation can change.
+    private func current(_ key: LaunchProbes.Key?) -> Bool {
+        guard let key, let host else { return true }
+        return host.enabled(engine) && key.revision == host.revision(of: engine)
+            && key.runtime == host.runtimeStore(for: engine)?.active(engine.rawValue)
+    }
 
     func probe() -> Result<[LaunchInventory.Choice], Problem> {
         do {
@@ -43,27 +94,33 @@ struct LaunchSource: Sendable {
 
     static func inventory(_ sources: [Self]) async -> LaunchInventory {
         await withCheckedContinuation { continuation in
-            let answers = OSAllocatedUnfairLock(initialState: [AgentEngine: Result<[LaunchInventory.Choice], Problem>]())
+            let answers = OSAllocatedUnfairLock(initialState: [AgentEngine: (LaunchProbes.Answer, LaunchProbes.Key?)]())
             let group = DispatchGroup()
             for source in sources {
-                DispatchQueue.global(qos: .userInitiated).async(group: group) {
-                    let result = source.probe()
-                    answers.withLock { $0[source.engine] = result }
+                group.enter()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    source.start { result, key in
+                        answers.withLock { $0[source.engine] = (result, key) }
+                        group.leave()
+                    }
                 }
             }
             group.notify(queue: .global(qos: .userInitiated)) {
                 let results = answers.withLock { $0 }
                 var choices: [LaunchInventory.Choice] = []
                 var problems: [AgentEngine: Problem] = [:]
+                var providers: [AgentEngine: Set<String>] = [:]
                 for source in sources {
-                    switch results[source.engine] {
+                    providers[source.engine] = source.providers
+                    guard let (answer, key) = results[source.engine], source.current(key) else {
+                        problems[source.engine] = .checking
+                        continue
+                    }
+                    switch answer {
                     case .success(let rows): choices += rows
                     case .failure(let problem): problems[source.engine] = problem
-                    case nil: problems[source.engine] = .checking
                     }
                 }
-                var providers: [AgentEngine: Set<String>] = [:]
-                for source in sources { providers[source.engine] = source.providers }
                 continuation.resume(returning: LaunchInventory(choices: choices, problems: problems, providers: providers))
             }
         }
@@ -73,21 +130,7 @@ struct LaunchSource: Sendable {
 extension HarnessOffer {
     func launchSource(_ engine: AgentEngine, compatible: Bool, read: @escaping @Sendable () throws -> ModelListing,
                       accepts: @escaping @Sendable (String) -> Bool = { _ in true }) -> LaunchSource {
-        LaunchSource(engine: engine, read: { [self] in
-            guard compatible else { throw LaunchInventory.Problem.incompatible }
-            guard enabled(engine) else { throw LaunchInventory.Problem.disabled }
-            let store = runtimeStore(for: engine)
-            let runtime = store?.active(engine.rawValue)
-            if store != nil, runtime == nil { throw LaunchInventory.Problem.notInstalled }
-            // First discovery can itself invalidate a previously unknown Codex installation.
-            if engine == .codex { codex.refresh() }
-            let version = revision(of: engine)
-            let listing = try read()
-            guard enabled(engine), version == revision(of: engine), runtime == store?.active(engine.rawValue) else {
-                throw LaunchInventory.Problem.checking
-            }
-            return listing
-        }, accepts: accepts)
+        LaunchSource(engine: engine, read: read, accepts: accepts, host: self, compatible: compatible)
     }
 }
 
@@ -106,18 +149,22 @@ private extension AgentHarness {
 
     func currentLaunchModels() throws -> ModelListing {
         if let claude = self as? ClaudeHarness { return try claude.launchModels() }
-        if let muse = self as? MuseHarness, muse.binary == nil { throw LaunchInventory.Problem.notInstalled }
+        if let muse = self as? MuseHarness {
+            guard muse.binary != nil else { throw LaunchInventory.Problem.notInstalled }
+            return try muse.models(revised: nil, forLaunch: true)
+        }
         if let kestrel = self as? KestrelHarness {
             guard let path = kestrel.engine.command.first, FileManager.default.isExecutableFile(atPath: path) else {
                 throw LaunchInventory.Problem.notInstalled
             }
         }
-        if let codex = self as? CodexHarness, let status = codex.discovery.snapshot { try requireReady(status) }
-        if var agy = self as? AntigravityHarness {
+        if let codex = self as? CodexHarness {
+            try requireReady(codex.discovery.refresh())
+            return try codex.models(forLaunch: true)
+        }
+        if let agy = self as? AntigravityHarness {
             try requireReady(agy.discovery.refresh())
-            // Do not authorize against the hour-long picker cache.
-            agy.catalog = AntigravityModelCache()
-            do { return try agy.models() }
+            do { return try agy.models(fresh: true) }
             catch AntigravityModels.Failure.signedOut { throw LaunchInventory.Problem.noModels }
         }
         // Kestrel lists authenticated providers and configured endpoints. Codex and Muse
@@ -192,6 +239,7 @@ extension SessionServer {
                 return (config, .pi)
             }
         }
+        let required = engine ?? config.launchPreference
         let bare = parsed?.model ?? ""
         let legacy = !bare.isEmpty && !bare.contains("/") && !bare.contains(":")
             && bare.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil
@@ -200,22 +248,26 @@ extension SessionServer {
             if legacy {
                 // Old clients sent provider-less IDs. Match the whole ID, not a substring
                 // or a provider's default. An incomplete probe cannot prove uniqueness.
-                let inventory = await launchInventory(for: config, engine: engine, provider: nil)
-                if let engine, let problem = inventory.problems[engine] { throw problem }
+                let inventory = await launchInventory(for: config, engine: required, provider: nil)
+                if let required, let problem = inventory.problems[required] { throw problem }
                 if inventory.problems.values.contains(.checking) { throw LaunchInventory.Problem.checking }
-                let candidates = inventory.choices.filter { $0.model.split(separator: "/", maxSplits: 1).last.map(String.init) == bare }
+                let candidates = Set(inventory.choices.map(\.model).filter {
+                    $0.split(separator: "/", maxSplits: 1).last.map(String.init) == bare
+                })
                 guard candidates.count <= 1 else { throw LaunchInventory.Problem.ambiguous }
-                guard let match = candidates.first else { throw LaunchInventory.Problem.unavailable }
-                resolution = try inventory.resolve(match.qualified, thinking: config.requestedThinking)
+                guard let model = candidates.first else { throw LaunchInventory.Problem.unavailable }
+                resolution = try inventory.resolve(model, engine: engine, thinking: config.requestedThinking,
+                                                   preference: config.launchPreference, parent: config.launchParent)
             } else {
-                resolution = try await resolveLaunch(config.model, engine: engine, thinking: config.requestedThinking, for: config)
+                resolution = try await resolveLaunch(config.model, engine: engine, thinking: config.requestedThinking,
+                                                     preference: config.launchPreference, parent: config.launchParent, for: config)
             }
             let choice = resolution.choice
             config.model = legacy && choice.engine == .pi ? bare : choice.model
             config.thinking = resolution.thinking ?? config.thinking.clamped(to: choice.levels ?? [])
             return (config, choice.engine)
         } catch let problem as LaunchInventory.Problem {
-            guard let engine else { throw AgentStartFailure(message: problem.localizedDescription) }
+            guard let engine = required else { throw AgentStartFailure(message: problem.localizedDescription) }
             let name = harnessName(engine)
             switch problem {
             case .disabled:
@@ -239,7 +291,7 @@ extension SessionServer {
                               for config: NewAgentConfig? = nil) async throws(LaunchInventory.Problem) -> LaunchInventory.Resolution {
         let request = try LaunchInventory.request(model, engine: engine)
         let provider = String(request.model.prefix { $0 != "/" })
-        let inventory = await launchInventory(for: config, engine: request.engine, provider: provider)
+        let inventory = await launchInventory(for: config, engine: request.engine ?? preference, provider: provider)
         return try inventory.resolve(request.model, engine: request.engine, thinking: thinking, preference: preference, parent: parent)
     }
 }

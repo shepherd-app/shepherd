@@ -17,7 +17,7 @@ public struct LaunchInventory: Sendable {
             case .noModels: "No models are available. Check the provider sign-in or local model setup."
             case .unavailable: "Check the provider sign-in or local setup and choose an available provider/model."
             case .checking: "Couldn’t verify the available models. Retry or specify a ready harness."
-            case .unknownThinking: "Couldn’t verify reasoning support. Refresh the models or omit the level."
+            case .unknownThinking: "This harness hasn’t reported reasoning levels for this model. Omit the level or choose a model with known support."
             case .unsupportedThinking: "Choose a reasoning level supported by this model."
             case .ambiguous: "Several harnesses offer this model. Specify harness:provider/model."
             }
@@ -73,35 +73,35 @@ public struct LaunchInventory: Sendable {
     }
 
     /// Pass an explicit picker selection separately (including .pi for a bare legacy Pi row).
-    /// A user preference breaks ties before a parent, but neither changes the provider/model.
+    /// A user preference pins an otherwise unqualified request. Only the parent is a hint.
     public func resolve(_ model: String?, engine: AgentEngine? = nil, thinking: ThinkingLevel? = nil,
                         preference: AgentEngine? = nil, parent: AgentEngine? = nil) throws(Problem) -> Resolution {
         let parsed = try Self.request(model, engine: engine)
-        let required = parsed.engine
+        // Select the billing route before checking explicit effort. nil leaves effort to the harness.
+        let choice = try route(parsed.model, required: parsed.engine ?? preference, parent: parent)
+        if let thinking {
+            guard let levels = choice.levels else { throw .unknownThinking }
+            guard levels.contains(thinking) else { throw .unsupportedThinking }
+        }
+        return Resolution(choice: choice, thinking: thinking)
+    }
+
+    private func route(_ model: String, required: AgentEngine?, parent: AgentEngine?) throws(Problem) -> Choice {
         if let required {
             if let problem = problems[required] { throw problem }
             guard choices.contains(where: { $0.engine == required }) else { throw .unknownHarness }
+            guard let match = choices.first(where: { $0.engine == required && $0.model == model }) else { throw .unavailable }
+            return match
         }
-        let exact = choices.filter { $0.model == parsed.model && (required == nil || $0.engine == required) }
-        let matches = exact.filter { choice in
-            guard let thinking else { return true }
-            return choice.levels?.contains(thinking) == true
-        }
-        if required == nil {
-            for hint in [preference, parent].compactMap({ $0 }) {
-                if let match = matches.first(where: { $0.engine == hint }) {
-                    return Resolution(choice: match, thinking: thinking)
-                }
-            }
-        }
+        let matches = choices.filter { $0.model == model }
+        if let parent, let match = matches.first(where: { $0.engine == parent }) { return match }
         guard matches.count <= 1 else { throw .ambiguous }
         // A failed probe is not evidence that another harness is the unique match.
-        let provider = String(parsed.model.prefix { $0 != "/" })
-        if required == nil, problems.contains(where: { id, problem in
+        let provider = String(model.prefix { $0 != "/" })
+        if problems.contains(where: { id, problem in
             problem == .checking && providers[id]?.contains(provider) != false
         }) { throw .checking }
-        if thinking != nil, exact.contains(where: { $0.levels == nil }) { throw .unknownThinking }
-        guard let match = matches.first else { throw exact.isEmpty ? .unavailable : .unsupportedThinking }
-        return Resolution(choice: match, thinking: thinking)
+        guard let match = matches.first else { throw .unavailable }
+        return match
     }
 }
