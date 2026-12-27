@@ -64,7 +64,8 @@ struct HarnessPickerPreviewTests {
     /// the picker open on why.
     @Test(arguments: ["none", "signin"])
     func newThreadReadiness(_ state: String) async throws {
-        let workspace = try PreviewWorkspace(modelCatalog: { Self.listing(kestrel: false) })
+        let listing = Self.listing(kestrel: false)
+        let workspace = try PreviewWorkspace(modelCatalog: { listing })
         defer { workspace.stop() }
         let vm = workspace.vm
         let on = state == "none" ? ["pi": false] : ["pi": true, "kestrel": true]
