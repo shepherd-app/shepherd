@@ -78,9 +78,18 @@ final class KestrelFeatures {
     private var asked: [String: Handoff.Call] = [:]
     /// Gates Kestrel waits on the host's answer to.
     private var gates: Set<String> = []
+    /// Installed only for the exclusive RPC input lane of an interrupted worker.
+    /// Capture the operation at gate entry; a later hook answer cannot borrow a new send's permission.
+    struct InterruptedInput {
+        let operation: UUID
+        let cancellation: Progress
+        let authorized: () -> Bool
+    }
+    var interruptedInput: InterruptedInput?
     /// Prompts Kestrel holds while their hooks run, by gate id: what each says, and what the thread's start added to it.
     struct HeldPrompt {
         var text: String
+        var interrupted: InterruptedInput?
         var start: [KestrelRow] = []
     }
     private(set) var held: [String: HeldPrompt] = [:]
@@ -384,7 +393,7 @@ final class KestrelFeatures {
     /// Why they can't be handed over right now, nil when they can: a hook, a title or a sign-in this process is answering
     /// with. A question that waits on a person is carried, not waited for.
     var handoffBlocker: String? {
-        if hooks?.isRunning == true || !gates.isEmpty { return "running a hook" }
+        if hooks?.isRunning == true || !gates.isEmpty || interruptedInput != nil { return "running a hook" }
         if namer?.isNaming == true { return "naming itself" }
         // A call that opened no question yet is still doing something of its own.
         return calls.keys.contains { id in !dialogs.keys.contains { $0.hasSuffix(id) } } ? "running a tool" : nil
@@ -479,6 +488,21 @@ final class KestrelFeatures {
         case "input_gate":
             let text = fields["text"]?.stringValue ?? ""
             let streaming = fields["isStreaming"]?.boolValue ?? running
+            let interrupted = interruptedInput
+            let allowed = { [weak self] in
+                guard let self else { return false }
+                guard let interrupted else { return true }
+                guard self.interruptedInput?.operation == interrupted.operation,
+                      self.thread?.dispatches.contains(where: { $0.id == interrupted.operation && $0.text == text }) == true,
+                      interrupted.authorized() else {
+                    interrupted.cancellation.cancel()
+                    self.held[id] = nil
+                    self.respond("input_gate", id: id, ["action": .string("handled"), "messages": .array([])])
+                    return false
+                }
+                return true
+            }
+            guard allowed() else { return }
             let carryOn: ([KestrelRow]) -> Void = { [weak self] rows in
                 guard let self else { return }
                 self.goal?.userMessage(text, streaming: streaming)
@@ -495,14 +519,15 @@ final class KestrelFeatures {
                 }
             }
             guard let hooks else { carryOn([]); return }
-            held[id] = HeldPrompt(text: text)
+            held[id] = HeldPrompt(text: text, interrupted: interrupted)
             hooks.afterStart { [weak self] start in
-                guard let self, self.held[id] != nil else { return }
+                guard let self, self.held[id] != nil, allowed() else { return }
                 self.held[id]?.start = start
                 self.hooks?.prompt(text) { [weak self] rows, handled in
                     // Gone: Stop answered this prompt while its hooks still ran.
-                    guard let self, self.held.removeValue(forKey: id) != nil else { return }
+                    guard let self, self.held.removeValue(forKey: id) != nil, allowed() else { return }
                     guard handled else { carryOn(start + rows); return }
+                    interrupted?.cancellation.cancel()
                     // Kestrel only shows a handled prompt's rows; what the thread's start added stays the model's to read.
                     self.post(start, deliverAs: self.running ? "context" : nil)
                     self.respond("input_gate", id: id, ["action": .string("handled"), "messages": .array(rows.map(\.json))])
@@ -534,7 +559,9 @@ final class KestrelFeatures {
         for (id, prompt) in stopped {
             post(prompt.start, deliverAs: running ? "context" : nil)
             respond("input_gate", id: id, ["action": .string("handled"), "messages": .array([])])
-            thread?.reclaimHeld(prompt.text)
+            // A recovery prompt is never personal input to replay on a later explicit resume.
+            if let interrupted = prompt.interrupted { interrupted.cancellation.cancel() }
+            else { thread?.reclaimHeld(prompt.text) }
         }
     }
 

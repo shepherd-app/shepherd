@@ -71,7 +71,7 @@ extension RPCThreadState {
         var candidate = recoveryCheckpoint(sessionID: piSessionID ?? "")
             ?? .init(sessionID: piSessionID ?? "", active: false, items: items, pending: [], paused: paused, mode: effectiveMode)
         if pending { candidate.pending.append(item) } else { candidate.items.append(item) }
-        candidate.attempts = 0
+        candidate.attempts = item.continuation == nil ? 0 : recoveryAttempts
         candidate.operationID = nil
         candidate.token = nil
         candidate.fence = nil

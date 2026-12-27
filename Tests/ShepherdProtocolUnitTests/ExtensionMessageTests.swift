@@ -17,7 +17,7 @@ struct ExtensionMessageTests {
         switch message {
         case .setAgentStatus, .setAgentName, .setAgentSession, .setAgentChildren, .notify, .helloAgent, .responseTiming, .nativeQueueBoundary, .parkForUpdate,
              .helloChildren, .stopBashProcesses, .childScope, .childCommandResult, .prepareProjectConfiguration, .listPanes, .openPane, .closePane, .focusPane,
-             .sendPaneInput, .readPane, .requestReview, .app, .generateTitle, .listAgents, .sendToAgent, .spawnAgent, .moveAgent, .renameAgent, .groupAgents, .peerMessageReceived,
+             .sendPaneInput, .readPane, .requestReview, .app, .generateTitle, .listAgents, .sendToAgent, .spawnAgent, .moveAgent, .renameAgent, .groupAgents, .peerMessageReceived, .admitContinuation,
              .coordinateAgent, .agentResponse, .cancelAgentRequest, .createAutomation, .listAutomations,
              .updateAutomation, .deleteAutomation, .startAutomation, .stopAutomation, .suggestInstruction,
              .loopList, .loopRead, .loopSignal, .createLoop, .updateLoop, .loopPick, .loopSuggest, .loopOptions, .loopReflect, .loopMetric, .loopNote,
@@ -30,7 +30,7 @@ struct ExtensionMessageTests {
             return Wire.caseName(message)
         }
     }
-    static let caseCount = 92
+    static let caseCount = 93
     static let design = DesignID(rawValue: "d1")
 
     static let samples: [ExtensionMessage] = [
@@ -93,6 +93,8 @@ struct ExtensionMessageTests {
         .listAgents(id: 16, agentID: agent),
         .listAgents(id: 17, agentID: agent, details: true),
         .peerMessageReceived(agentID: agent, deliveryID: 42),
+        .peerMessageReceived(agentID: agent, deliveryID: 43, continuationGate: true),
+        .admitContinuation(id: 18, agentID: agent, deliveryID: 43),
         .prepareProjectConfiguration(id: 116, agentID: agent, cwd: "/project"),
         .sendToAgent(id: 17, agentID: agent, targetAgentID: AgentID(rawValue: "a2"), text: "CI is green"),
         .sendToAgent(id: 17, agentID: agent, targetAgentID: AgentID(rawValue: "a2"), text: "CI is green", delivery: .report),

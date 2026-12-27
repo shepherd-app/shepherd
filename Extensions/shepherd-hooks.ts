@@ -688,8 +688,9 @@ export default function shepherdHooks(pi) {
 
   pi.on("agent_start", safe(() => { ranThisRun = new Set(); }));
 
-  pi.on("input", safe(async (event, ctx) => {
-    if (event.source === "extension") return undefined;
+  pi.events?.on?.("shepherd:continuation-probe", probe => { probe.ready = true; });
+
+  const submit = async (event, ctx) => {
     stopStreak = 0;
     const r = await fire("UserPromptSubmit", ctx, { prompt: event.text });
     if (r.block) {
@@ -700,7 +701,24 @@ export default function shepherdHooks(pi) {
     }
     post(r.stop ? r.rows.filter((row) => row.details.kind !== "context") : r.rows);
     return r.stop ? { action: "handled" } : undefined;
-  }));
+  };
+
+  pi.on("input", async (event, ctx) => {
+    if (event.source === "extension") return undefined;
+    const mark = event.source === "rpc" && /^\u2063shepherd-continuation:(\d+)\n/.exec(event.text);
+    if (!mark) return safe(submit)(event, ctx);
+    // Only the plain prompt reaches hooks and history. A handled prompt is a successful
+    // Pi RPC too, so authorization must precede the transform, not follow its receipt.
+    try {
+      const text = event.text.slice(mark[0].length);
+      if (!(await submit({ ...event, text }, ctx))) {
+        const gate = { deliveryID: Number(mark[1]), allowed: false };
+        pi.events.emit("shepherd:continuation", gate);
+        if (await gate.allowed) return { action: "transform", text };
+      }
+    } catch {}
+    return { action: "handled" };
+  });
 
   pi.on("tool_call", safe(async (event, ctx) => {
     const name = event.toolName;

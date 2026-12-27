@@ -250,6 +250,8 @@ MARKED_INPUT = {}
 
 
 def take_input_mark(message):
+    # The real hooks extension strips this transport marker before the model reads it.
+    message = re.sub(r"^\u2063shepherd-continuation:\d+\n", "", message)
     if not INPUT_MARK or not message.startswith(INPUT_MARK) or "\n" not in message[len(INPUT_MARK):]:
         return message
     encoded, _, text = message[len(INPUT_MARK):].partition("\n")

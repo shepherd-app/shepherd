@@ -218,12 +218,27 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         let before = work[index].pullRequest
         guard before != seen || (seen.merged && work[index].state != .merged) else { return false }
         guard work[index].state != .merged else { return false }
-        if before?.head != seen.head || before?.url != seen.url {
+        let samePR = before?.url == seen.url && before?.number == seen.number
+        if !samePR || (before?.head != nil && before?.head != seen.head) {
             invalidateReview(of: work[index].id)
             let rounds = work[index].roundsByHead
             work[index].reviewRounds = seen.head.flatMap { rounds?[$0] } ?? 0
-        } else if seen.checks != before?.checks || seen.availability != before?.availability {
-            work[index].reminded = false
+            work[index].checksBeforeGap = nil
+        } else {
+            if before?.head == nil, seen.head != nil {
+                // Learning a legacy PR's first head fences unpinned reviews, not its delivery or budget.
+                invalidateReview(of: work[index].id, preserveDelivery: true)
+            }
+            let previous = before?.checks ?? work[index].checksBeforeGap
+            work[index].checksBeforeGap = seen.checks == nil ? previous : nil
+            // With no baseline (legacy state), a first failure is news, a first healthy poll isn't.
+            let checksChanged = seen.checks != nil && seen.checks != previous
+                && (previous != nil || seen.checks == .failed)
+            let availabilityChanged = seen.availability != before?.availability
+                && (before?.availability != nil || seen.availability != .open)
+            if checksChanged || availabilityChanged {
+                work[index].reminded = false
+            }
             if let mark = work[index].reviewMark, mark.action == .readyToMerge, !seen.allowsReadiness(mark.proof) {
                 work[index].reviewMark = nil
             }
@@ -415,7 +430,20 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     public internal(set) var reviewingHead: String?
     public internal(set) var obsoleteReview: Bool?
     var roundsByHead: [String: Int]?
+    /// One recovery offer per working attempt, including across host restarts.
+    public struct Continuation: Codable, Hashable, Sendable {
+        public let operation: UUID
+        public let conversation: String
+
+        public init(operation: UUID, conversation: String) {
+            self.operation = operation
+            self.conversation = conversation
+        }
+    }
+    public var continuation: Continuation?
     public var reminderID: UUID?
+    /// Comparison only, never readiness evidence. Survives a restart during an outage.
+    var checksBeforeGap: OrchestratorPullRequest.Checks?
     public var pullRequest: OrchestratorPullRequest?
     /// Kept only until its thread has it.
     public var brief: String?
@@ -436,6 +464,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     }
 
     mutating func set(_ state: State, _ detail: String, at now: Date) {
+        continuation = nil
         reviewMark = nil
         self.state = state
         self.detail = detail
@@ -457,7 +486,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, title, kind, spaceID, state, detail, threadID, branch, model, thinking, after, reviews, reviewRounds
-        case reviewMark, reviewingHead, obsoleteReview, roundsByHead, reminderID
+        case reviewMark, reviewingHead, obsoleteReview, roundsByHead, reminderID, continuation, checksBeforeGap
         case pullRequest, brief, reminded, createdAt, updatedAt
     }
 
@@ -479,6 +508,8 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         reviewMark = try? c.decodeIfPresent(OrchestratorReviewMark.self, forKey: .reviewMark)
         obsoleteReview = try c.decodeIfPresent(Bool.self, forKey: .obsoleteReview)
         roundsByHead = try c.decodeIfPresent([String: Int].self, forKey: .roundsByHead)
+        continuation = try c.decodeIfPresent(Continuation.self, forKey: .continuation)
+        checksBeforeGap = try? c.decodeIfPresent(OrchestratorPullRequest.Checks.self, forKey: .checksBeforeGap)
         reminderID = try c.decodeIfPresent(UUID.self, forKey: .reminderID)
         reviewingHead = try? c.decodeIfPresent(String.self, forKey: .reviewingHead)
         reviewRounds = try c.decodeIfPresent(Int.self, forKey: .reviewRounds) ?? 0

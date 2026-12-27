@@ -1174,7 +1174,9 @@ public final class SessionServer: @unchecked Sendable {
     private var ownershipFD: Int32 = -1
     private var isStarted = false
     /// Main actor: what runs every Orchestrator's dispatched work (`serveOrchestrators`); nil until served.
-    @MainActor var orchestratorDesk: OrchestratorDesk?
+    @MainActor var orchestratorDesk: OrchestratorDesk? {
+        didSet { if oldValue !== orchestratorDesk { oldValue?.cancelContinuations() } }
+    }
     /// Server queue: Settings ▸ Experiments ▸ Orchestrators; nil before `configureOrchestrators`.
     var orchestratorsEnabled: Bool?
     var orchestratorsAvailable: Bool { isStarted && orchestratorsEnabled == true }
@@ -7696,9 +7698,25 @@ public final class SessionServer: @unchecked Sendable {
                                      problem: sendProblem(sender: agentID, target: targetAgentID)) else { return }
             routeAgentPeerRequest(.send(agentID: agentID, targetAgentID: targetAgentID, text: text, delivery: delivery),
                                   requestID: id, client: client)
-        case .peerMessageReceived(let agentID, let deliveryID):
+        case .admitContinuation(let id, let agentID, let deliveryID):
+            guard let pending = peerDeliveries[deliveryID], pending.agentID == agentID,
+                  pending.client === client, pending.dispatched, !pending.admitted,
+                  let attempt = pending.receipt?.wake.interrupted, attempt.authorized(on: self, for: agentID),
+                  let thread = rpcThread(forAgent: agentID), thread.inputPreparationVersion == pending.inputVersion,
+                  thread.dispatches.contains(where: { $0.continuation == attempt.item.continuation && $0.text == pending.text })
+            else {
+                reply(.error(id: id, code: "stale_continuation", message: "The worker assignment changed."), to: client)
+                return
+            }
+            peerDeliveries[deliveryID]?.admitted = true
+            reply(.ok(id: id), to: client)
+        case .peerMessageReceived(let agentID, let deliveryID, let gate):
             guard var pending = peerDeliveries[deliveryID], pending.agentID == agentID,
                   pending.client === client, !pending.dispatched else { return }
+            if pending.receipt?.wake.interrupted != nil, gate != true {
+                peerDeliveries.removeValue(forKey: deliveryID)
+                return
+            }
             if pending.delivery == .task {
                 pending.received = true
                 peerDeliveries[deliveryID] = pending
@@ -8536,17 +8554,48 @@ public final class SessionServer: @unchecked Sendable {
             return
         }
         pending.dispatched = true
+        pending.inputVersion = thread.inputPreparationVersion
         peerDeliveries[id] = pending
-        thread.lastInputFromPerson = false
-        let operation = pending.receipt?.wake.operation ?? UUID()
-        thread.send(id: operation, text: pending.text, delivery: .followUp, images: [], alone: true, fleetResultID: pending.fleetResultID,
-                    fromPerson: false) { [weak self] result in
-            if case .accepted(let accepted) = result, accepted == operation {
+        sendPeerTask(pending.text, to: thread, fleetResultID: pending.fleetResultID, wake: pending.receipt?.wake,
+                     deliveryID: id) { [weak self] accepted in
+            if accepted {
                 self?.peerDeliveries.removeValue(forKey: id)?.receipt?.accepted()
             } else if self?.peerDeliveries[id]?.receipt != nil {
                 // The Orchestrator's durable outbox still owns this work.
                 self?.peerDeliveries.removeValue(forKey: id)
             }
+        }
+    }
+
+    /// Both transports use the same receipt and the same authority through the engine's input gate.
+    private func sendPeerTask(_ text: String, to thread: RPCThreadState, fleetResultID: UUID?, wake: OrchestratorWake?,
+                              deliveryID: Int? = nil, done: @escaping (Bool) -> Void) {
+        let operation = wake?.operation ?? UUID(), attempt = wake?.interrupted
+        let authorized = { [weak self] (accepting: Bool) -> Bool in
+            guard let attempt else { return true }
+            guard let self else { return false }
+            if let deliveryID {
+                guard let delivery = self.peerDeliveries[deliveryID], delivery.receipt?.wake.operation == operation,
+                      !accepting || delivery.admitted else { return false }
+            }
+            return attempt.authorized(on: self, for: attempt.worker, accepting: accepting)
+        }
+        // canRecoverCheckpoint admitted this as the only input. Do not let a busy thread
+        // queue it: queued messages cannot carry this runtime authorization.
+        if let attempt {
+            guard !thread.piBusy, thread.kestrelFeatures?.interruptedInput == nil else { done(false); return }
+            thread.kestrelFeatures?.interruptedInput = .init(operation: operation, cancellation: attempt.cancellation,
+                                                             authorized: { authorized(false) })
+        }
+        thread.lastInputFromPerson = false
+        thread.send(id: operation, text: text, delivery: .followUp, images: [], alone: true, fleetResultID: fleetResultID,
+                    fromPerson: false, authorization: { authorized(false) }, continuation: attempt?.item.continuation,
+                    piDelivery: attempt == nil ? nil : deliveryID) { [weak thread] result in
+            if thread?.kestrelFeatures?.interruptedInput?.operation == operation {
+                thread?.kestrelFeatures?.interruptedInput = nil
+            }
+            if case .accepted(let accepted) = result, accepted == operation { done(authorized(true)) }
+            else { done(false) }
         }
     }
 
@@ -8561,7 +8610,11 @@ public final class SessionServer: @unchecked Sendable {
                      fleetResultID: UUID? = nil, wake: OrchestratorWake?) async -> Bool {
         await withCheckedContinuation { continuation in
             queue.async { [self] in
-                if let wake, let thread = rpcThread(forAgent: agentID), thread.isServable, wake.survived(in: thread) {
+                if let attempt = wake?.interrupted, !attempt.authorized(on: self, for: agentID) {
+                    continuation.resume(returning: false)
+                    return
+                }
+                if let wake, wake.interrupted == nil, let thread = rpcThread(forAgent: agentID), thread.isServable, wake.survived(in: thread) {
                     continuation.resume(returning: true)
                     return
                 }
@@ -8571,7 +8624,14 @@ public final class SessionServer: @unchecked Sendable {
                     continuation.resume(returning: false)
                     return
                 }
-                if let client = clients.values.first(where: { $0.agentID == agentID }) {
+                let agent = store.state.agents.first(where: { $0.id == agentID })
+                let isPi = (agent?.engine ?? .pi) == .pi
+                // Non-Pi harnesses (Kestrel, Muse, Claude, Codex, Antigravity) never load Pi's
+                // continuation-gate extensions; route interrupted desk continuations directly so
+                // their in-host fence governs input without waiting on a Pi-only extension gate.
+                let directContinuation = wake?.interrupted != nil && delivery == .task && !isPi
+                if !directContinuation,
+                   let client = clients.values.first(where: { $0.agentID == agentID && (wake?.interrupted == nil || $0.hostTools == nil) }) {
                     nextPeerDeliveryID += 1
                     let id = nextPeerDeliveryID
                     guard peerDeliveries.values.reduce(0, { $0 + $1.text.utf8.count }) + text.utf8.count <= 2 * NDJSON.maxPayloadBytes else {
@@ -8586,7 +8646,7 @@ public final class SessionServer: @unchecked Sendable {
                     let runtime = sessions.first { _, value in
                         if case .rpc(let rpc, _) = value { return rpc.isAlive && rpc.processIdentifier == client.peerPID }
                         return false
-                    }?.key ?? store.state.agents.first(where: { $0.id == agentID }).flatMap { agent in
+                    }?.key ?? agent.flatMap { agent in
                         store.state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: agent.paneID ?? PaneID())?.sessionID
                     }
                     peerDeliveries[id] = PendingPeerDelivery(agentID: agentID, client: client, sessionID: runtime, text: text, delivery: delivery, fleetResultID: fleetResultID)
@@ -8604,19 +8664,13 @@ public final class SessionServer: @unchecked Sendable {
                 // Non-Pi harnesses (Kestrel, Muse, Claude, Codex, Antigravity) have no persistent extension socket;
                 // deliver tasks directly to their live RPC thread.
                 guard delivery == .task,
-                      let agent = store.state.agents.first(where: { $0.id == agentID }), (agent.engine ?? .pi) != .pi,
+                      agent != nil, !isPi,
                       let thread = rpcThread(forAgent: agentID), thread.isServable, thread.session.isAlive,
                       text.utf8.count <= NDJSON.maxPayloadBytes else {
                     continuation.resume(returning: false)
                     return
                 }
-                thread.lastInputFromPerson = false
-                let operation = wake?.operation ?? UUID()
-                thread.send(id: operation, text: text, delivery: .followUp, images: [], alone: true,
-                            fleetResultID: fleetResultID, fromPerson: false) { result in
-                    if case .accepted(let accepted) = result, accepted == operation { continuation.resume(returning: true) }
-                    else { continuation.resume(returning: false) }
-                }
+                sendPeerTask(text, to: thread, fleetResultID: fleetResultID, wake: wake) { continuation.resume(returning: $0) }
             }
         }
     }
@@ -9967,6 +10021,10 @@ public final class SessionServer: @unchecked Sendable {
         paneID: PaneID,
         sessionID: SessionID?
     ) async throws {
+        try await updatePaneSession(tabID: tabID, paneID: paneID, sessionID: sessionID, interrupted: nil)
+    }
+
+    func updatePaneSession(tabID: TabID, paneID: PaneID, sessionID: SessionID?, interrupted: InterruptedWork?) async throws {
         // Refuse a process started for a moving thread before staging; retry validation below
         // has no effects, and is rerun after every conflicting workspace commit.
         let expected = try await enqueue {
@@ -9984,6 +10042,7 @@ public final class SessionServer: @unchecked Sendable {
         try await mutateStateOffQueue({ state in
             guard let index = state.tabs.firstIndex(where: { $0.id == tabID }) else { throw SessionServerError.noSuchTab(tabID) }
             guard let leaf = state.tabs[index].layout.leaf(withID: paneID) else { throw SessionServerError.noSuchPane(paneID) }
+            if let interrupted, !interrupted.matches(state) { throw CancellationError() }
             guard state.tabs[index].spaceID == expected.0, leaf.cwd == expected.1,
                   leaf.agentID == expected.2, leaf.sessionID == expected.3 else {
                 throw SessionServerError.conflict("Pane ownership changed while binding its process.")
@@ -12103,8 +12162,13 @@ public final class SessionServer: @unchecked Sendable {
     /// warning that it found no such session, and will start a new one under its id, then stops it
     /// before it writes anything, and its agent waits (`NativeStartProblem.Kind.resumedAsNew`).
     public func createSession(params: CreateSessionParams, resuming: String? = nil) async throws -> SessionInfo {
-        return try await enqueue {
-            try self.makeSessionOnQueue(params: params, resuming: resuming)
+        try await createSession(params: params, resuming: resuming, interrupted: nil)
+    }
+
+    func createSession(params: CreateSessionParams, resuming: String? = nil, interrupted: InterruptedWork?) async throws -> SessionInfo {
+        try await enqueue {
+            if let interrupted, self.drainingForUpdate || !interrupted.matches(self.store.state) { throw CancellationError() }
+            return try self.makeSessionOnQueue(params: params, resuming: resuming)
         }
     }
 
@@ -12131,6 +12195,8 @@ public final class SessionServer: @unchecked Sendable {
         var receipt: OrchestratorReceipt?
         var received = false
         var dispatched = false
+        var admitted = false
+        var inputVersion: UInt64?
     }
     private var peerDeliveries: [Int: PendingPeerDelivery] = [:]
     private var nextPeerDeliveryID = 0
@@ -13653,6 +13719,7 @@ public final class SessionServer: @unchecked Sendable {
             Set(self.store.state.agents.compactMap { agent -> AgentID? in
                 guard self.allowsAgentRecovery(agent.id),
                       let saved = try? self.agentRecovery.checkpoint(for: agent.id),
+                      !self.orchestratorOwnsRecovery(agent.id) || self.canRestoreWorkerQueue(agent.id, saved),
                       saved.sessionID == agent.effectivePiSessionID,
                       saved.attempts < AgentRecoveryStore.attemptLimit,
                       saved.active || saved.operationID != nil
@@ -13808,6 +13875,24 @@ public final class SessionServer: @unchecked Sendable {
             recoveryAgentIndexBuildCount += 1
         }
         return recoveryAgentIndices?.indices[id]
+    }
+
+    /// The desk alone may continue assigned work. Membership outlives Stop and review
+    /// supersession, including when the host restores checkpoints before it installs the desk.
+    private func orchestratorOwnsRecovery(_ id: AgentID) -> Bool {
+        store.state.agents.contains { agent in
+            guard let lead = agent.orchestrator else { return false }
+            return (agent.id == id && lead.stopped) || lead.work(of: id) != nil
+        }
+    }
+
+    private func canRestoreWorkerQueue(_ id: AgentID, _ checkpoint: AgentRecoveryStore.Checkpoint) -> Bool {
+        guard checkpoint.hasReadyQueue else { return false }
+        return store.state.agents.contains { owner in
+            guard let item = owner.orchestrator?.work(of: id),
+                  let attempt = InterruptedWork(leadID: owner.id, item: item, state: store.state) else { return false }
+            return attempt.conversation == checkpoint.sessionID
+        }
     }
 
     private func allowsAgentRecovery(_ id: AgentID) -> Bool {
@@ -13997,6 +14082,19 @@ public final class SessionServer: @unchecked Sendable {
                 try agentRecovery.save(nil, for: id)
                 restored = true
                 return
+            }
+            // Even if the assignment was removed, a desk dispatch never becomes personal
+            // input. Only the desk can authorize a new attempt.
+            checkpoint.discardContinuations()
+            // The queue can belong to the person even when the interrupted turn belongs to the desk.
+            if !handingOff.contains(id), orchestratorOwnsRecovery(id) {
+                checkpoint.active = false
+                checkpoint.operationID = nil
+                checkpoint.token = nil
+                checkpoint.fence = nil
+                if !canRestoreWorkerQueue(id, checkpoint), !checkpoint.items.isEmpty || !checkpoint.pending.isEmpty {
+                    checkpoint.paused = true
+                }
             }
             if checkpoint.active || (!checkpoint.paused && (!checkpoint.items.isEmpty || !checkpoint.pending.isEmpty)) {
                 // Commit the attempt before any model call, including a crash during recovery.

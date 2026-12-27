@@ -252,7 +252,7 @@ struct CodexDiscoveryTests {
 
     /// Signed in with its list not read, a picker offers to ask again rather than to sign in, as for Antigravity.
     @Test func aListThatFailedIsNamedAndAskedForAgainWhenAClientSaysSo() async throws {
-        let remote = try RemoteHost()
+        let remote = try RemoteHost(pi: Fixture.isolatedHarnessHome())
         defer { remote.stop() }
         let server = remote.server, model = "codex:openai/gpt-a"
         func script(_ serves: String) -> String {

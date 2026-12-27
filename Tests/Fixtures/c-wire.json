@@ -176,6 +176,9 @@
       "addChildProject": [
         "{\"agentID\":\"a1\",\"create\":true,\"id\":72,\"name\":\"Child\",\"parentPath\":\"/tmp/project\",\"path\":\"/tmp/project/child\",\"type\":\"addChildProject\"}\n"
       ],
+      "admitContinuation": [
+        "{\"agentID\":\"a1\",\"deliveryID\":43,\"id\":18,\"type\":\"admitContinuation\"}\n"
+      ],
       "agentResponse": [
         "{\"agentID\":\"a2\",\"requestID\":\"server-token\",\"result\":{\"connectionID\":\"c1\",\"idle\":true,\"sessionID\":\"s1\",\"text\":\"live activity snapshot\"},\"type\":\"agentResponse\"}\n"
       ],
@@ -419,13 +422,15 @@
         "{\"agentID\":\"a1\",\"id\":87,\"request\":{\"dispatch\":{\"work\":[{\"brief\":\"Do it\",\"title\":\"Fix the badge\"},{\"after\":[\"Fix the badge\"],\"brief\":\"And this\",\"kind\":\"research\",\"model\":\"p/m\",\"project\":\"Shop\",\"thinking\":\"high\",\"title\":\"Then this\"},{\"brief\":\"Try it\",\"reviews\":1,\"title\":\"Check it\"}]}},\"type\":\"orchestrator\"}\n",
         "{\"agentID\":\"a1\",\"id\":88,\"request\":{\"send\":{\"text\":\"Fix line 4\",\"work\":1}},\"type\":\"orchestrator\"}\n",
         "{\"agentID\":\"a1\",\"id\":89,\"request\":{\"finish\":{\"note\":\"Which address?\",\"outcome\":\"needs_you\",\"work\":1}},\"type\":\"orchestrator\"}\n",
+        "{\"agentID\":\"a1\",\"id\":91,\"request\":{\"review\":{\"action\":\"readyToMerge\",\"evidence\":\"Smoke suite passed\",\"head\":\"abc\",\"proof\":\"local\",\"work\":1}},\"type\":\"orchestrator\"}\n",
         "{\"agentID\":\"a1\",\"id\":90,\"request\":{\"setFallbacks\":{\"models\":[\"p/m\"]}},\"type\":\"orchestrator\"}\n"
       ],
       "parkForUpdate": [
         "{\"agentID\":\"a1\",\"id\":79,\"piSessionID\":\"session\",\"type\":\"parkForUpdate\"}\n"
       ],
       "peerMessageReceived": [
-        "{\"agentID\":\"a1\",\"deliveryID\":42,\"type\":\"peerMessageReceived\"}\n"
+        "{\"agentID\":\"a1\",\"deliveryID\":42,\"type\":\"peerMessageReceived\"}\n",
+        "{\"agentID\":\"a1\",\"continuationGate\":true,\"deliveryID\":43,\"type\":\"peerMessageReceived\"}\n"
       ],
       "prepareProjectConfiguration": [
         "{\"agentID\":\"a1\",\"cwd\":\"/project\",\"id\":116,\"type\":\"prepareProjectConfiguration\"}\n"

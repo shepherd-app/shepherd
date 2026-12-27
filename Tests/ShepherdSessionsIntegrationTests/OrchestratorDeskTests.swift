@@ -237,21 +237,74 @@ struct OrchestratorDeskTests {
     }
 
     /// As after a host that crashed: the thread is there, idle, and this host never saw it work.
-    @Test func workARestartInterruptedIsToldToGoOnOnce() async throws {
+    @Test(arguments: ["receipt", "preparation", "accepted"])
+    func workARestartInterruptedIsToldToGoOnOnce(_ boundary: String) async throws {
         let s = try await Setup()
         defer { s.stop() }
-        try await s.dispatch(.init(title: "Cut short", brief: "stall"))
-        try await eventuallyOnMain("its thread", timeout: .seconds(30)) { s.thread(1) != nil && s.record[1]?.brief == nil }
+        let server = s.h.server, lead = s.lead
+        try await s.dispatch(.init(title: "Cut short", brief: "Say hello"))
+        try await eventuallyOnMain("idle worker without a final status", timeout: .seconds(30)) {
+            guard let agent = s.thread(1), s.record[1]?.brief == nil,
+                  server.lastAssistantText(agent.id).map({ $0 != "Hello! How can I help?" }) == true else { return false }
+            return server.queue.sync {
+                guard let thread = server.rpcThread(forAgent: agent.id) else { return false }
+                return thread.canRecoverCheckpoint() && thread.piSessionID == agent.effectivePiSessionID
+            }
+        }
+        let id = try #require(s.thread(1)?.id)
         let worker = try ExtensionClient(path: s.h.socketPath)
         defer { worker.closeConnection() }
-        try worker.send(.helloAgent(agentID: try #require(s.thread(1)?.id)))
+        try worker.send(.helloAgent(agentID: id))
         let box = Unchecked(value: worker)
-        var told: String?
-        for _ in 0..<60 where told == nil {
-            await s.desk.continueInterrupted(after: 0)
-            if case .message(_, let text, _)? = try? await blocking({ try box.value.readReply(timeout: .milliseconds(500)) }) { told = text }
+        try worker.send(.listPanes(id: 1, agentID: id))
+        _ = try await blocking { try box.value.readReply(timeout: .seconds(5)) }
+        try await s.updateHost {}
+        let gate = Locked<(() -> Void)?>(nil)
+        if boundary == "preparation" {
+            try await server.enqueue { @Sendable in
+                server.rpcThread(forAgent: id)?.beforePrompt = { send in gate.withValue { $0 = send } }
+            }
         }
-        #expect(told?.contains("restarted while you were working") == true)
+        let recovery = Task { await s.desk.continueInterrupted(after: 0) }
+        guard case .message(let delivery, let text, _) = try await blocking({ try box.value.readReply(timeout: .seconds(10)) }) else {
+            Issue.record("no continuation"); return
+        }
+        #expect(text.contains("restarted while you were working"))
+        let row = try #require(s.record[1])
+        let operation = try #require(row.continuation?.operation)
+        let offered = try #require(InterruptedWork(leadID: lead, item: row, state: server.state))
+        await s.desk.continueInterrupted(after: 0) // overlapping tick
+        if boundary == "preparation" {
+            try worker.send(.peerMessageReceived(agentID: id, deliveryID: delivery, continuationGate: true))
+            try await eventuallyOnMain("held before RPC") { gate.current != nil }
+        }
+        if boundary != "accepted" {
+            // Commit the stop without aborting the RPC: the delivery fence itself must refuse it.
+            let now = Date()
+            try await server.commitStateOffQueue { state in
+                if let i = state.agents.firstIndex(where: { $0.id == lead }) {
+                    _ = state.agents[i].orchestrator?.stop(at: now)
+                }
+            }
+        }
+        if boundary == "preparation" { try await server.enqueue { @Sendable in gate.current?() } }
+        else { try worker.send(.peerMessageReceived(agentID: id, deliveryID: delivery, continuationGate: true)) }
+        await recovery.value
+        func consumed() -> Bool {
+            server.queue.sync { server.rpcThread(forAgent: id)?.operationsByEntry.values.contains(operation) == true }
+        }
+        if boundary == "accepted" {
+            try await eventuallyOnMain("continuation accepted") { consumed() }
+            try await s.updateHost {} // same durable operation after another restart
+            #expect(server.queue.sync { server.rpcThread(forAgent: id)?.lastInputFromPerson } == false)
+        } else {
+            #expect(!consumed())
+            // A launch that won its process before Stop must still lose the later pane bind.
+            let tab = try #require(s.thread(1)?.tabID)
+            await #expect(throws: CancellationError.self) {
+                try await server.updatePaneSession(tabID: tab, paneID: offered.pane, sessionID: SessionID(), interrupted: offered)
+            }
+        }
         await s.desk.continueInterrupted(after: 0)
         #expect((try? await blocking({ try box.value.readReply(timeout: .milliseconds(300)) })) == nil, "once")
     }

@@ -1,5 +1,6 @@
 import Dispatch
 import Foundation
+import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 
@@ -61,6 +62,9 @@ extension RPCThreadState {
         var direct = false
         var fleetResultID: UUID?
 
+        /// A desk attempt, never an editable/replayable user message (absent in legacy files).
+        var continuation: OrchestratorWork.Continuation?
+
         /// What pi is handed for it: the fenced record, then the message.
         var promptText: String { RPCThreadState.prompt(entry.text, context: context) }
     }
@@ -90,6 +94,8 @@ extension RPCThreadState {
         /// The page elements a direct send carries, for its row if it goes back to the queue.
         var elements: [BrowserElement] = []
 
+        var continuation: OrchestratorWork.Continuation?
+
         /// The dispatch as the one queued message it goes back to: its id stays the operation pi's history names.
         var queueItem: QueueItem {
             if items.count == 1 { return items[0] }
@@ -100,7 +106,7 @@ extension RPCThreadState {
                                             sentAt: sentAt, elements: elements)
             // It was a prompt of its own, so it stays one.
             return QueueItem(entry: entry, images: images, goesAlone: true, context: context,
-                             designPayloads: designPayloads, fleetResultID: fleetResultID)
+                             designPayloads: designPayloads, fleetResultID: fleetResultID, continuation: continuation)
         }
     }
 
@@ -202,6 +208,7 @@ extension RPCThreadState {
     func send(id: UUID, text: String, delivery: NativeThreadDelivery, images: [NativeImage], alone: Bool = false,
               context: String? = nil, designPayloads: [UUID] = [], elements: [BrowserElement] = [],
               fleetResultID: UUID? = nil, fromPerson: Bool = true, authorization: @escaping () -> Bool = { true },
+              continuation: OrchestratorWork.Continuation? = nil, piDelivery: Int? = nil,
               preparedItem: QueueItem? = nil, completion: @escaping (NativeThreadResult) -> Void) {
         guard workAdmission(), authorization() else {
             completion(.failure(code: "host_updating", message: "Host update in progress."))
@@ -239,8 +246,12 @@ extension RPCThreadState {
         }
         // A thread changing harness takes its next message along, to run there as it would have here.
         let resumesMoved = handOffBegan && !running && (fromPerson || items.isEmpty)
+        if continuation != nil && (piBusy || handOffBegan || paused || stopRequested || !items.isEmpty) {
+            completion(.failure(code: "recovery_busy", message: "The worker is no longer idle."))
+            return
+        }
         guard piBusy || handOffBegan else {
-            recoveryAttempts = 0
+            if continuation == nil { recoveryAttempts = 0 }
             restartRequestID = nil
             recoveryDispatchID = nil
             recoveryToken = nil
@@ -255,7 +266,8 @@ extension RPCThreadState {
                 queueNotice = nil
             }
             dispatch(id: id, text: text, context: context, images: images, parts: nil, items: [], designPayloads: designPayloads,
-                     elements: elements, fleetResultID: fleetResultID, authorization: authorization, completion: completion)
+                     elements: elements, fleetResultID: fleetResultID, authorization: authorization,
+                     continuation: continuation, piDelivery: piDelivery, completion: completion)
             return
         }
         var item = preparedItem ?? QueueItem(
@@ -774,7 +786,8 @@ extension RPCThreadState {
     /// treats it as a plain prompt. A fenced design record (`context`) goes ahead of the text.
     func dispatch(id: UUID, text: String, context: String? = nil, images: [NativeImage], parts: [NativeQueuePart]?, items batch: [QueueItem],
                   designPayloads: [UUID] = [], elements: [BrowserElement] = [], delivery: RPCStreamingBehavior = .followUp, expiresAt: Double? = nil,
-                  fleetResultID: UUID? = nil, authorization: @escaping () -> Bool = { true }, preparedAt: Double? = nil,
+                  fleetResultID: UUID? = nil, authorization: @escaping () -> Bool = { true },
+                  continuation: OrchestratorWork.Continuation? = nil, piDelivery: Int? = nil, preparedAt: Double? = nil,
                   completion: @escaping (NativeThreadResult) -> Void) {
         let boundaryExpired = NativeThreadResult.failure(code: "boundary_expired", message: "Queue delivery timed out before the next turn. Resume the queue to try again.")
         guard expiresAt.map({ $0.isFinite && $0 > Date().timeIntervalSince1970 * 1000 }) ?? true else {
@@ -797,7 +810,7 @@ extension RPCThreadState {
         let dispatched = Dispatch(id: id, text: prompt, images: images, sentAt: sentAt,
                                   parts: parts, items: batch, expectsMessage: expectsMessage,
                                   designPayloads: designPayloads + batch.flatMap(\.designPayloads), delivery: delivery, fleetResultID: fleetResultID,
-                                  context: context, elements: elements)
+                                  context: context, elements: elements, continuation: continuation)
         if expectsMessage, preparedAt == nil {
             var candidate = checkpointForInput(dispatched.queueItem, pending: true)
             candidate.items.removeAll { item in batch.contains { $0.entry.id == item.entry.id } }
@@ -809,7 +822,8 @@ extension RPCThreadState {
                 }
                 self.dispatch(id: id, text: text, context: context, images: images, parts: parts, items: batch,
                               designPayloads: designPayloads, elements: elements, delivery: delivery, expiresAt: expiresAt,
-                              fleetResultID: fleetResultID, authorization: authorization, preparedAt: sentAt, completion: completion)
+                              fleetResultID: fleetResultID, authorization: authorization, continuation: continuation, piDelivery: piDelivery,
+                              preparedAt: sentAt, completion: completion)
             }
             return
         }
@@ -862,7 +876,8 @@ extension RPCThreadState {
                 return
             }
             let commandDone = self.beginCommandWindow(for: prompt)
-            self.requestInput(prompt: self.markedPrompt(prompt, id: id), images: images, delivery: delivery,
+            let input = piDelivery.map { "\u{2063}shepherd-continuation:\($0)\n" + prompt } ?? self.markedPrompt(prompt, id: id)
+            self.requestInput(prompt: input, images: images, delivery: delivery,
                               timeout: remaining.map { min(5, $0) } ?? Self.promptTimeout, expiresAt: expiresAt,
                               canSend: { !answered && authorization() && (expiresAt.map { $0 > Date().timeIntervalSince1970 * 1000 } ?? true) },
                               admitted: { [weak self] in
@@ -1226,7 +1241,11 @@ extension RPCThreadState {
             items.removeAll { item in item.entry.state == .steering && back.contains { $0.entry.id == item.entry.id } }
         }
         let now = Date().timeIntervalSince1970 * 1000
-        let adopted = (remaining + followUp).map {
+        var returned = followUp
+        for dispatch in origin.dispatches where dispatch.continuation != nil {
+            if let index = returned.firstIndex(of: dispatch.text) { returned.remove(at: index) }
+        }
+        let adopted = (remaining + returned).map {
             QueueItem(entry: NativeQueuedMessage(id: UUID(), text: $0, sentAt: now), images: [])
         }
         let ownedByDispatch = Set(dispatches.flatMap { [$0.id] + $0.items.map(\.entry.id) })
@@ -1248,7 +1267,7 @@ extension RPCThreadState {
     func reclaimHeld(_ prompt: String) {
         var back: [QueueItem] = []
         if let dispatch = dispatches.first(where: { $0.expectsMessage && markedPrompt($0.text, id: $0.id) == prompt }) {
-            back = dispatch.items.isEmpty ? [dispatch.queueItem] : dispatch.items
+            if dispatch.continuation == nil { back = dispatch.items.isEmpty ? [dispatch.queueItem] : dispatch.items }
             dropDispatch(dispatch.id)
             discardPreparedTurn?()
         } else if let index = items.firstIndex(where: { $0.entry.state == .steering && ($0.piText ?? $0.promptText) == prompt }) {
@@ -1600,5 +1619,6 @@ extension RPCThreadState.QueueItem {
         context = try c.decodeIfPresent(String.self, forKey: .context)
         designPayloads = try c.decodeIfPresent([UUID].self, forKey: .designPayloads) ?? []
         direct = try c.decodeIfPresent(Bool.self, forKey: .direct) ?? false
+        continuation = try c.decodeIfPresent(OrchestratorWork.Continuation.self, forKey: .continuation)
     }
 }
