@@ -10003,7 +10003,7 @@ public final class SessionServer: @unchecked Sendable {
                     // The replacement also exited before its pane was bound.
                     self.keptStarts[sessionID]?.openingPrompts.append(contentsOf: kept.openingPrompts)
                 } else if let sessionID, let thread = self.sessions[sessionID]?.thread {
-                    for prompt in kept.openingPrompts { thread.hold(prompt) }
+                    for prompt in kept.openingPrompts { thread.takeOver(prompt) }
                 }
             }
             if let sessionID, let agent = self.agentID(forSession: sessionID) { self.clearUnboundStart(agent) }
@@ -12108,6 +12108,11 @@ public final class SessionServer: @unchecked Sendable {
         await enqueueValue { self.sessions[sessionID]?.thread?.isServable == true }
     }
 
+    /// Whether an RPC session's thread has booted and waits only for its pane (for tests).
+    func threadWaitsOnlyForBinding(sessionID: SessionID) async -> Bool {
+        await enqueueValue { self.sessions[sessionID]?.thread?.waitsOnlyForBinding == true }
+    }
+
     /// `resuming`: the pi session an agent's pi (an RPC session) is launched to resume. pi's
     /// warning that it found no such session, and will start a new one under its id, then stops it
     /// before it writes anything, and its agent waits (`NativeStartProblem.Kind.resumedAsNew`).
@@ -12804,9 +12809,10 @@ public final class SessionServer: @unchecked Sendable {
             }
             let launchAgent = session.launchAgentID?.rawValue ?? ""
             thread.onServable = { [weak serverWeak] in
+                // Its reads can finish after its pi exited, which took the record: a dead pi serves nothing.
+                guard let server = serverWeak, server.sessions[sid] != nil, server.startRecords[sid] != nil else { return }
                 StartTimeline.mark("pi.ready", launchAgent)
-                serverWeak?.startRecords[sid]?.served()
-                guard let server = serverWeak, server.sessions[sid] != nil else { return }
+                server.startRecords[sid]?.served()
                 if let agent = server.agentID(forSession: sid) {
                     if server.sessions[sid]?.thread?.startup == nil { server.announceStartPhase(nil, agentID: agent) }
                     server.recordAgentFailure(agentID: agent, nil)

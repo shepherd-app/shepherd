@@ -281,6 +281,47 @@ struct AgentStartupTests {
         #expect(prompts == ["tools:0 first"])
     }
 
+    /// The failed start also saved the message for a crash. Retry sends the one it holds, and that copy is not a second
+    /// message, whether the new harness is ready before its pane is bound to it or after.
+    @Test(arguments: [true, false]) @MainActor
+    func aRetriedMessageGoesOnceAndLeavesNoQueuedCopy(readyBeforeBinding: Bool) async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await host.server.addSpace(space)
+        let log = host.dir.appendingPathComponent("input.log")
+        let gate = host.dir.appendingPathComponent("release-pi")
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_EXIT": "1", "STUB_PI_LOG": log.path]
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: host.dir.path,
+                                    model: "pi:anthropic/claude-opus-4-5", thinking: .low, initialPrompt: "tools:0 first")
+        let receipt = try await host.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
+        _ = try await problem(host, receipt.agentID)
+        launch.childEnvironment["STUB_PI_STARTUP_EXIT"] = nil
+        launch.childEnvironment["STUB_PI_STARTUP_GATE"] = gate.lastPathComponent
+        if readyBeforeBinding { try Data().write(to: gate) }
+
+        // Retry's own two steps, with a hold between them.
+        let agent = try #require(host.server.state.agents.first), pane = try #require(agent.paneID)
+        let (updates, events) = AsyncStream<Status>.makeStream()
+        var spawn = AgentSpawn(agent: agent, cwd: host.dir.path, settings: launch)
+        spawn.startup = AgentStartup(opening: nil, events: events, waitsForBinding: true, transferredOpeningID: receipt.openingID)
+        let info = try #require(try await host.server.spawnAgent(spawn))
+        if readyBeforeBinding {
+            try await eventually("pi to be ready") { @Sendable [server = host.server] in await server.threadWaitsOnlyForBinding(sessionID: info.id) }
+        }
+        try await host.server.updatePaneSession(tabID: agent.tabID, paneID: pane, sessionID: info.id)
+        if !readyBeforeBinding { try Data().write(to: gate) }
+
+        #expect(await statuses(updates) == [.pending, .working])
+        let pi = PiAgent(host: host, agent: agent, sessionID: info.id, log: log)
+        let prompts = pi.stdin("prompt").compactMap { $0["message"] as? String }.filter { !$0.hasPrefix("/shepherd-goal ") }
+        #expect(prompts == ["tools:0 first"])
+        let left = try await pi.thread { @Sendable in ($0.items.map(\.entry.text), $0.paused) }
+        #expect(left.0 == [], "a queued copy would go again on Resume")
+        #expect(!left.1)
+    }
+
     @Test @MainActor func retryChecksTheHarnessBeforeItStarts() async throws {
         let host = try isolatedHost()
         defer { host.stop() }

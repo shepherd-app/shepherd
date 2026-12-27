@@ -182,14 +182,19 @@ final class RPCThreadState {
     /// How often in a row the queue's own delivery was refused its recovery save.
     var drainSaveRefusals = 0
     /// Requests get a snapshot rather than `native_starting`.
-    var isServable: Bool { !awaitingStartupBinding && piSessionID != nil && !historyPending && !originsPending }
+    var isServable: Bool { !awaitingStartupBinding && hasBooted }
+    private var hasBooted: Bool { piSessionID != nil && !historyPending && !originsPending }
     var awaitingStartupBinding = false
+    /// Everything but its pane's binding is there (for tests).
+    var waitsOnlyForBinding: Bool { awaitingStartupBinding && hasBooted }
 
     /// Binding is the commit point for a new launch. Before it, neither a
     /// failed save nor cancellation may leave an already-sent opening.
     func startupBound() {
         guard awaitingStartupBinding, session.isAlive, startup != nil else { return }
         awaitingStartupBinding = false
+        // As after every other step that makes it servable: saved work is taken up before the opening goes.
+        commit()
         announceIfServable()
     }
     private(set) var generation = UUID().uuidString
@@ -2347,6 +2352,18 @@ final class RPCThreadState {
         if startup?.openingID == id { startup?.finish(.cancelled) }
         openingPrompts.removeAll { $0.entry.id == id }
         commit()
+    }
+
+    /// Takes over a message the thread's stopped harness never read. Its crash copy, saved while that one started, is the
+    /// same message: left there, it would keep this one from going until it was restored, and be restored beside it.
+    func takeOver(_ item: QueueItem) {
+        if var saved = recoveryAtLaunch {
+            saved.pending.removeAll { $0.entry.id == item.entry.id }
+            saved.items.removeAll { $0.entry.id == item.entry.id }
+            let holdsWork = saved.active || !saved.pending.isEmpty || !saved.items.isEmpty || saved.operationID != nil || saved.question != nil
+            recoveryAtLaunch = holdsWork ? saved : nil
+        }
+        hold(item)
     }
 
     /// Holds `item` until the thread serves (once per id), or sends it now when it does.

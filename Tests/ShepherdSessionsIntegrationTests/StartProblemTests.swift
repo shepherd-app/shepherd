@@ -90,6 +90,24 @@ struct StartProblemTests {
         #expect(pi.stdin("prompt").isEmpty)
     }
 
+    /// A thread's own reads can finish just after its pi exits: ready news that late is about a dead pi, and must not
+    /// take the reason off the lists.
+    @Test func aThreadReadyOnlyAfterItsPiExitedStillCantStart() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let callbacks = Callbacks(h.server)
+        let pi = try await PiAgent.launch(on: h, env: ["STUB_PI_STARTUP_GATE": Self.gate, "STUB_PI_STARTUP_NEW_SESSION": "1"], resuming: "abc-123")
+        let thread = try #require(try await h.server.enqueue { h.server.rpcThread(forAgent: pi.agent.id) })
+        // It exits only once its agent is there to hear why.
+        try Data().write(to: h.dir.appendingPathComponent(Self.gate))
+        try await eventually("Shepherd to stop pi") { callbacks.exited(pi.sessionID) }
+        let phase = { h.server.state.agents.first { $0.id == pi.agent.id }?.startPhase }
+        #expect(phase() == .cantStart)
+
+        try await h.server.enqueue { thread.onServable?() }
+        #expect(phase() == .cantStart)
+    }
+
     /// A fresh agent's pi (nothing to resume) that warns the same goes on as today.
     @Test func aFreshPiThatWarnsGoesOn() async throws {
         let h = try ScratchServer.fresh()
