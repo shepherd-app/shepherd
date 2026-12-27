@@ -78,16 +78,22 @@ struct OrchestratorPlacementTests {
         #expect(fresh == 4)
     }
 
-    @Test func fullDispatchHistoryRefusesNewCallsWithoutEvictingOldOnes() throws {
+    @Test func invalidReceiptRangesAreRejectedBeforeExpansion() throws {
+        let key = FleetHash(of: Data("call".utf8)).hex
+        for bounds in [[0, 2], [-1, 2], [1, 1], [1, Int.max], [1, 65538], [3, 5]] {
+            let data = try JSONSerialization.data(withJSONObject: ["nextNumber": 4, "dispatchReceipts": [key: bounds]])
+            #expect(throws: DecodingError.self) { try JSONDecoder().decode(OrchestratorLead.self, from: data) }
+        }
+    }
+
+    @Test func oldDispatchBoundaryAllowsFreshCallsWithoutEvictingOldOnes() throws {
         let calls = Dictionary(uniqueKeysWithValues: (1...4096).map { ("call-\($0)", [$0]) })
         let legacy = try JSONEncoder().encode(["dispatchCalls": calls])
         var lead = try JSONDecoder().decode(OrchestratorLead.self, from: legacy)
         let draft = OrchestratorWork.Draft(title: "Ship", brief: "Run", spaceID: SpaceID())
-        #expect(throws: OrchestratorRefusal.self) {
-            try lead.dispatch([(draft, [])], callID: "new", at: now)
-        }
+        let fresh = try lead.dispatch([(draft, [])], callID: "new", at: now)
         let replay = try lead.dispatch([(draft, [])], callID: "call-1", at: now)
-        #expect(replay == [1] && lead.work.isEmpty)
+        #expect(fresh == [4097] && replay == [1] && lead.work.count == 1)
     }
 
     @Test func replayingAHarnessCallKeepsTheBatchNumbers() throws {

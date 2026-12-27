@@ -233,6 +233,40 @@ struct OrchestratorFleetTests {
         #expect(FleetDispatch.launchProvider(nil) == nil)
     }
 
+    @Test func leadHistorySpillsOnlyCommittedCallsAndFencesMissingStorage() throws {
+        let root = try makeScratchDirectory("receipts")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let owner = AgentID()
+        let calls = Dictionary(uniqueKeysWithValues: (1...4096).map { ("call-\($0)", [$0]) })
+        let legacy = try JSONEncoder().encode(["dispatchCalls": calls])
+        let lead = try JSONDecoder().decode(OrchestratorLead.self, from: legacy)
+        let draft = OrchestratorWork.Draft(title: "Ship", brief: "Work", spaceID: SpaceID())
+        typealias Lookup = DispatchHistory.LeadLookup
+        let db = root.appendingPathComponent(DispatchHistory.file)
+        try Data("not a database".utf8).write(to: db)
+        #expect(throws: OrchestratorRefusal.self) { try Lookup(lead, owner: owner, call: "new", directory: root) }
+        try FileManager.default.removeItem(at: db)
+        // Simulate losing the workspace rename after a successful archive.
+        _ = try Lookup(lead, owner: owner, call: "new", directory: root)
+        var next = lead
+        try Lookup(lead, owner: owner, call: "new", directory: root).apply(to: &next)
+        let fresh = try next.dispatchAfterLookup([(draft, [])], callID: "new", at: Date())
+        #expect(fresh == [4097])
+        let snapshot = try JSONEncoder().encode(next)
+        #expect(snapshot.count < 4096)
+        var restarted = try JSONDecoder().decode(OrchestratorLead.self, from: snapshot)
+        #expect(throws: OrchestratorRefusal.self) { try restarted.dispatch([(draft, [])], callID: "call-1", at: Date()) }
+        try Lookup(restarted, owner: owner, call: "call-1", directory: root).apply(to: &restarted)
+        let replay = try restarted.dispatch([(draft, [])], callID: "call-1", at: Date())
+        #expect(replay == [1] && restarted.work.count == 1)
+        var other = OrchestratorLead()
+        try Lookup(other, owner: AgentID(), call: "call-1", directory: root).apply(to: &other)
+        _ = try other.dispatch([(draft, [])], callID: "call-1", at: Date())
+        #expect(other.work.count == 1)
+        try FileManager.default.removeItem(at: db)
+        #expect(throws: OrchestratorRefusal.self) { try Lookup(next, owner: owner, call: "call-1", directory: root) }
+    }
+
     @Test func retiredWorkerRejectsCreateAcrossRestart() throws {
         let root = try makeScratchDirectory("retired")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -264,7 +298,8 @@ struct OrchestratorFleetTests {
         let write = engine.writeLedger
         engine.writeLedger = { data, url in url.lastPathComponent != FleetDispatch.retiredFile && write(data, url) }
         #expect(!engine.commitLedger())
-        #expect(receiver().inbound[first.id]?.cancelledBySender == true)
+        #expect(engine.inbound[first.id]?.cancelledBySender == true)
+        #expect(receiver().inbound[first.id] == nil, "The SQLite transaction committed before the failed marker write")
         // Crash after publishing the fence but before retiring the display row.
         engine.writeLedger = { data, url in url.lastPathComponent != FleetDispatch.inboundFile && write(data, url) }
         #expect(!engine.commitLedger())
@@ -273,7 +308,7 @@ struct OrchestratorFleetTests {
         engine.writeLedger = write
         try #require(engine.commitLedger())
         let retired = try Data(contentsOf: root.appendingPathComponent(FleetDispatch.retiredFile))
-        #expect(try JSONDecoder().decode(Set<UUID>.self, from: retired) == [first.id])
+        #expect(try JSONDecoder().decode(UUID.self, from: retired) == first.id)
         #expect(try !String(contentsOf: file, encoding: .utf8).contains(first.task))
 
         var create = FleetDispatchCreate(dispatchID: first.id, task: first.task, title: first.title, repoKey: first.repoKey,
@@ -299,7 +334,28 @@ struct OrchestratorFleetTests {
             fresh.dispatchID = UUID()
             #expect(host.createFence(fresh) == nil)
         }
-        try Data("invalid".utf8).write(to: root.appendingPathComponent(FleetDispatch.retiredFile))
+        // Migrate the old full JSON file, then admit and retire one more worker.
+        let legacy = [first.id] + (1..<65_536).map { _ in UUID() }
+        let marker = root.appendingPathComponent(FleetDispatch.retiredFile)
+        try JSONEncoder().encode(legacy).write(to: marker)
+        let full = receiver()
+        var fresh = create
+        fresh.dispatchID = UUID()
+        #expect(full.createFence(fresh) == nil)
+        var completed = first
+        completed.id = fresh.dispatchID
+        completed.state = .done
+        full.inbound[fresh.dispatchID] = .init(record: completed)
+        try #require(full.commitLedger())
+        let beyond = receiver()
+        #expect(beyond.createFence(create) == FleetDispatch.workerOwnershipRefusal)
+        #expect(beyond.createFence(fresh) == FleetDispatch.workerOwnershipRefusal)
+        fresh.dispatchID = UUID()
+        #expect(beyond.createFence(fresh) == nil)
+        #expect(try Data(contentsOf: marker).count < 100)
+        try FileManager.default.removeItem(at: root.appendingPathComponent(DispatchHistory.file))
+        #expect(receiver().createFence(create) == FleetDispatch.workerWriteRefusal)
+        try Data("invalid".utf8).write(to: marker)
         let unreadable = receiver()
         #expect(unreadable.createFence(create) == FleetDispatch.workerWriteRefusal)
         #expect(!unreadable.commitLedger())
@@ -317,6 +373,18 @@ struct OrchestratorFleetTests {
         let thread = try await b.runningThread()
         let sent = try #require(a.sent().first)
         #expect(a.sent().count == 1 && sent.orchestratorWork == 1)
+        let space = SpaceID()
+        try await desk.change(id) { lead, now in
+            for i in 1...64 {
+                let draft = OrchestratorWork.Draft(title: "Later", brief: "Settled", spaceID: space)
+                let batch = try lead.dispatch([(draft, [])], callID: "settled-\(i)", at: now)
+                try lead.settle(batch[0], .done, note: "", at: now)
+            }
+        }
+        _ = try await desk.perform(call, from: id)
+        let old = OrchestratorCall.dispatch(work: [.init(title: "Old", brief: "stall", host: b.name)], callID: "settled-1")
+        let answerForOld = try await desk.perform(old, from: id)
+        #expect(answerForOld.contains("Already dispatched W2.") && a.sent().count == 1)
         try await desk.stop(id)
         try await Fleet.wait("receiver to honor Stop") { b.taken().first?.state == .cancelled }
         var create = FleetDispatchCreate(dispatchID: sent.id, task: sent.task, title: sent.title, repoKey: sent.repoKey,

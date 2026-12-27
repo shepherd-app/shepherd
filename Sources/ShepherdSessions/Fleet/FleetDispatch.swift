@@ -228,22 +228,35 @@ final class FleetDispatch: @unchecked Sendable {
     var inbound: [UUID: Inbound] = [:]
     // A retired worker UUID is deny-only for every caller, even a create stripped of
     // worker fields. No task, result, or authority to read/control a thread survives.
-    private var retiredWorkers: Set<UUID> = []
-    private var retiredChanged = false
+    private var retiredWitness: UUID?
     private var receiverReadable = true
     static let retiredFile = "dispatches-retired-workers.json"
-    static let workerIdentityLimit = 65_536
+
+    private func retiredIndex() throws -> DispatchHistory? {
+        guard let retiredWitness else { return nil }
+        let index = try DispatchHistory(in: directory, create: false)
+        guard try index.lookup(retiredWitness.uuidString) != nil else { throw DispatchHistory.unavailable }
+        return index
+    }
 
     func createFence(_ create: FleetDispatchCreate) -> FleetDispatchRefusal? {
         guard receiverReadable else { return Self.workerWriteRefusal }
-        if retiredWorkers.contains(create.dispatchID) { return Self.workerOwnershipRefusal }
-        // Reserve a permanent slot before admitting a worker. Never age IDs out.
-        if create.orchestratorWork != nil, inbound[create.dispatchID] == nil,
-           retiredWorkers.count + inbound.values.count(where: { $0.record.orchestratorWork != nil }) >= Self.workerIdentityLimit {
-            return Self.refusal(FleetDispatchCode.hostNotReady, "Worker receipt storage is full.")
-        }
-        return nil
+        do {
+            if try retiredIndex()?.lookup(create.dispatchID.uuidString) != nil { return Self.workerOwnershipRefusal }
+            return nil
+        } catch { return Self.workerWriteRefusal }
     }
+
+    private func retireWorkers(_ ids: [UUID]) throws {
+        guard let witness = ids.last else { return }
+        let index = try retiredIndex() ?? DispatchHistory(in: directory, create: true)
+        try index.archive(ids.lazy.map { ($0.uuidString, 0..<0) })
+        guard writeLedger(try JSONEncoder().encode(witness), directory.appendingPathComponent(Self.retiredFile)) else {
+            throw DispatchHistory.unavailable
+        }
+        retiredWitness = witness
+    }
+
     /// For tests: turns work away once this many run, as a Mac on an older build does. This build has no limit.
     var olderAdmissionLimit: Int?
     /// Branches chosen for dispatches whose worktree isn't made yet. `prepare` runs off the queue, so two dispatches
@@ -423,10 +436,23 @@ final class FleetDispatch: @unchecked Sendable {
                     return try JSONDecoder().decode(type, from: Data(contentsOf: directory.appendingPathComponent(name)))
                 } catch CocoaError.fileReadNoSuchFile { return nil }
             }
-            retiredWorkers = try read(Set<UUID>.self, Self.retiredFile) ?? []
+            do {
+                retiredWitness = try read(UUID.self, Self.retiredFile)
+            } catch is DecodingError {
+                // Previous builds kept a bounded JSON array. Replace it only after indexing.
+                try retireWorkers(read([UUID].self, Self.retiredFile) ?? [])
+            }
+            if retiredWitness == nil, FileManager.default.fileExists(atPath: directory.appendingPathComponent(DispatchHistory.file).path) {
+                retiredWitness = try DispatchHistory(in: directory, create: false).workerWitness()
+                if let retiredWitness, !writeLedger(try JSONEncoder().encode(retiredWitness), directory.appendingPathComponent(Self.retiredFile)) {
+                    throw DispatchHistory.unavailable
+                }
+            }
+            let index = try retiredIndex()
             let saved = try read([Inbound].self, Self.inboundFile) ?? []
             // A crash between the two replacements can leave both copies on disk.
-            inbound = Dictionary(saved.filter { !retiredWorkers.contains($0.record.id) }.map { ($0.record.id, $0) }) { first, _ in first }
+            let current = try saved.filter { try index?.lookup($0.record.id.uuidString) == nil }
+            inbound = Dictionary(current.map { ($0.record.id, $0) }) { first, _ in first }
         } catch {
             receiverReadable = false
             ShepherdLog.warning("Fleet could not read the receiver ledger")
@@ -504,13 +530,7 @@ final class FleetDispatch: @unchecked Sendable {
             return writeLedger(data, directory.appendingPathComponent(name))
         }
         guard receiverReadable else { return false }
-        prune()
-        // Publish the deny fence before removing the full receipt on disk. Retry
-        // a failed write even though prune has already removed the in-memory row.
-        if retiredChanged {
-            guard write(retiredWorkers, Self.retiredFile) else { return false }
-            retiredChanged = false
-        }
+        do { try prune() } catch { return false }
         stampWorkerReceipts()
         let sent = outbound.values.sorted { ($0.createdAt, $0.id.uuidString) < ($1.createdAt, $1.id.uuidString) }
         let taken = inbound.values.sorted { ($0.record.createdAt, $0.record.id.uuidString) < ($1.record.createdAt, $1.record.id.uuidString) }
@@ -540,22 +560,19 @@ final class FleetDispatch: @unchecked Sendable {
 
     private static let fixEnded: Set<FleetDispatchState> = [.delivering, .done, .failed, .cancelled]
 
-    private func prune() {
+    private func prune() throws {
         // A clone is something a dispatch that is still preparing is doing.
         for (id, record) in outbound where record.clone != nil && record.state != .preparing { outbound[id]?.clone = nil }
-        func trim<T>(_ items: inout [UUID: T], finished: (T) -> Bool, order: (T) -> Double, retiring: (UUID, T) -> Void = { _, _ in }) {
+        func expired<T>(_ items: [UUID: T], finished: (T) -> Bool, order: (T) -> Double) -> [UUID] {
             let done = items.filter { finished($0.value) }.sorted { order($0.value) > order($1.value) }
-            for (id, value) in done.dropFirst(Self.keptFinished) {
-                retiring(id, value)
-                items[id] = nil
-            }
+            return done.dropFirst(Self.keptFinished).map(\.key)
         }
-        trim(&outbound, finished: { !$0.state.isLive && $0.cancelPending != true }, order: \.updatedAt)
-        trim(&inbound, finished: { !$0.record.state.isLive && !$0.unsent }, order: { $0.record.updatedAt }) { id, entry in
-            if entry.record.orchestratorWork != nil {
-                retiredWorkers.insert(id)
-                retiredChanged = true
-            }
+        let retiring = expired(inbound, finished: { !$0.record.state.isLive && !$0.unsent }, order: { $0.record.updatedAt })
+        // Neither in-memory nor on-disk receipts can disappear before the index commits.
+        try retireWorkers(retiring.filter { inbound[$0]?.record.orchestratorWork != nil })
+        for id in retiring { inbound[id] = nil }
+        for id in expired(outbound, finished: { !$0.state.isLive && $0.cancelPending != true }, order: \.updatedAt) {
+            outbound[id] = nil
         }
         leftBehind = leftBehind.filter { outbound[$0.key] != nil }
         roomWaits = roomWaits.filter { id, _ in outbound[id].map { $0.state == .waitingRoom || $0.state == .preparing } ?? false }

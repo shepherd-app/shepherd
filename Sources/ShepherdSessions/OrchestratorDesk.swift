@@ -76,11 +76,27 @@ final class OrchestratorDesk {
     /// Changes one lead's record and saves it before anything acts on it. One at a time and in the order asked, so what a later change
     /// says is never undone by an earlier one that was slower to save.
     @discardableResult
-    func change<T: Sendable>(_ id: AgentID, _ body: @escaping @Sendable (inout OrchestratorLead, Date) throws -> T) async throws -> T {
+    func change<T: Sendable>(_ id: AgentID, dispatchCall: String? = nil, _ body: @escaping @Sendable (inout OrchestratorLead, Date) throws -> T) async throws -> T {
         let before = saving, now = Date()
         let save = Task { @MainActor [server] in
             await before?.value
-            return try await Self.save(id, on: server) { try body(&$0, now) }
+            let lookup: DispatchHistory.LeadLookup?
+            if let dispatchCall, let lead = server.state.agents.first(where: { $0.id == id })?.orchestrator,
+               lead.dispatchWitness != nil || (lead.dispatchReceipts?.count ?? 0) >= DispatchHistory.LeadLookup.inlineLimit {
+                let directory = server.supportDirectory
+                lookup = try await Task.detached {
+                    try DispatchHistory.LeadLookup(lead, owner: id, call: dispatchCall, directory: directory)
+                }.value
+            } else {
+                lookup = nil
+            }
+            return try await Self.save(id, on: server) { lead in
+                if dispatchCall != nil, lookup == nil, lead.dispatchWitness != nil {
+                    throw OrchestratorRefusal("Dispatch history changed. Retry this call.")
+                }
+                try lookup?.apply(to: &lead)
+                return try body(&lead, now)
+            }
         }
         saving = Task { _ = await save.result }
         return try await save.value
@@ -145,9 +161,9 @@ final class OrchestratorDesk {
             guard !ready.isEmpty else { throw OrchestratorRefusal("Name at least one piece of work.") }
             let asked = ready
             // All or none: a refused item leaves nothing half dispatched.
-            let (numbers, made) = try await change(id) { lead, now in
+            let (numbers, made) = try await change(id, dispatchCall: callID) { lead, now in
                 guard !lead.stopped else { throw OrchestratorRefusal("The person stopped this work.") }
-                let numbers = try lead.dispatch(asked, callID: callID, at: now)
+                let numbers = try lead.dispatchAfterLookup(asked, callID: callID, at: now)
                 return (numbers, numbers.compactMap { lead[$0] })
             }
             if numbers.count != made.count {
