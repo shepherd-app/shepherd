@@ -24,17 +24,16 @@ extension SessionServer {
         var id: UUID { notice.address.questionID }
 
         init(owner: AgentID, worker: AgentID, address: WorkerConsultation.Address, requestPrompt: WorkerConsultation.Prompt,
-             caller: ExtensionConnection,
-             request: Int, source: RPCThreadState, destination: RPCThreadState?) {
+             routine: ConsultationPolicy.Routine?, caller: ExtensionConnection, request: Int, source: RPCThreadState, destination: RPCThreadState?) {
             self.owner = owner
             self.worker = worker
-            routine = ConsultationPolicy.Routine(request: requestPrompt)
-            authority = routine == nil ? .workerOnly : .waitingForLead
+            self.routine = routine
+            authority = .waitingForLead
             notice = .init(address: address, untrusted: routine?.prompt ?? requestPrompt)
             self.caller = caller
             self.request = request
             self.source = source
-            self.destination = routine == nil ? nil : destination
+            self.destination = destination
             expectedSession = self.destination?.session.id
         }
     }
@@ -63,7 +62,7 @@ extension SessionServer {
               source.running, !source.stopRequested, source.session.isAlive, source.consultationAttempt == address.attempt,
               source.supportsConsultations, !source.hasHarnessGate else { return false }
         if pending.authority == .workerOnly { return true }
-        guard pending.routine != nil, !drainingForUpdate else { return false }
+        guard !drainingForUpdate, pending.authority != .advisory || pending.routine != nil else { return false }
         if pending.authority == .waitingForLead { return true }
         guard let destination = pending.destination, destination === rpcThread(forAgent: owner.id),
               destination.session.id == pending.expectedSession else { return false }
@@ -79,14 +78,24 @@ extension SessionServer {
         case let .consult(question, details, options, pictures):
             let prompt = WorkerConsultation.Prompt(question: question, details: details, options: options ?? [], pictures: pictures ?? [])
             guard !drainingForUpdate, ConsultationPolicy.permits(prompt),
-                  let starter = store.state.agents.first(where: { $0.id == agent })?.startedBy,
-                  let work = starter.orchestratorWork, let source = rpcThread(forAgent: agent) else {
+                  let worker = store.state.agents.first(where: { $0.id == agent }), let starter = worker.startedBy,
+                  let work = starter.orchestratorWork, let source = rpcThread(forAgent: agent),
+                  let lead = store.state.agents.first(where: { $0.id == starter.agentID })?.orchestrator,
+                  let item = lead[work] else {
                 reject("Not relayed. No decision was made. Use the native human prompt without secrets; never request authorization here.")
                 return true
             }
             let address = WorkerConsultation.Address(work: work, questionID: UUID(), attempt: source.consultationAttempt)
+            let route = ConsultationPolicy.route(prompt, worker: worker, lead: lead, item: item)
+            let routine: ConsultationPolicy.Routine?
+            let card: WorkerConsultation.Prompt
+            switch route {
+            case .routine(let preference): routine = preference; card = preference.prompt
+            case .human(let question): routine = nil; card = question
+            case .fact: routine = nil; card = prompt
+            }
             let pending = Consultation(owner: starter.agentID, worker: agent,
-                                       address: address, requestPrompt: prompt, caller: client,
+                                       address: address, requestPrompt: card, routine: routine, caller: client,
                                        request: id, source: source, destination: rpcThread(forAgent: starter.agentID))
             guard current(pending), consultations.count < 256,
                   consultations.values.filter({ $0.owner == starter.agentID }).count < 16,
@@ -94,12 +103,18 @@ extension SessionServer {
                 reject("No live assignment or consultation already pending. No decision was made.")
                 return true
             }
+            if case .fact(let text) = route {
+                reply(.orchestrator(id: id, text: "Host assignment guidance W\(work), NOT the person or permission. " + text), to: client)
+                return true
+            }
             consultations[address.questionID] = pending
             guard show(pending, in: source) else {
                 finishConsultation(pending, .dismissed)
                 return true
             }
-            if pending.routine != nil { deliverConsultation(pending) }
+            source.afterConsultationDrawing(pending.id) { [weak self, weak pending] in
+                if let pending { self?.deliverConsultation(pending) }
+            }
             // No unacknowledged transport can hold the worker silently. A human card
             // gets a separate, bounded lifetime. Never replay an uncertain delivery.
             let ticket = pending.id
@@ -145,7 +160,7 @@ extension SessionServer {
         let dock = WorkerConsultation.Dock(address: pending.notice.address, leadID: pending.owner, workerID: pending.worker,
                                            workTitle: ConsultationPolicy.safeText(title) ? title : "Worker task",
                                            surface: thread === source ? .workerOverride : .leadDecision)
-        return thread.presentConsultation(pending.notice, worker: source, dock: dock, personOnly: pending.routine == nil) { [weak self, weak pending, weak thread] answer in
+        return thread.presentConsultation(pending.notice, worker: source, dock: dock) { [weak self, weak pending, weak thread] answer in
             guard let self, let pending, let thread, self.current(pending),
                   self.consultations[pending.notice.address.questionID] === pending else { return false }
             let resolution: WorkerConsultation.Resolution
@@ -218,6 +233,10 @@ extension SessionServer {
         guard consultations[pending.id] === pending, pending.authority == .waitingForLead else { return }
         guard current(pending) else { finishConsultation(pending, .dismissed); return }
         let id = pending.owner
+        guard pending.source?.consultationPicturesReady(pending.notice) == true else {
+            consultationUnanswered(pending.id)
+            return
+        }
         if let thread = rpcThread(forAgent: id) {
             guard pending.expectedSession == thread.session.id else {
                 finishConsultation(pending, .dismissed)
@@ -225,6 +244,11 @@ extension SessionServer {
             }
             pending.destination = thread
             guard thread.session.isAlive, thread.supportsConsultations, !thread.stopRequested else {
+                consultationUnanswered(pending.id)
+                return
+            }
+            if thread.isServable && pending.routine == nil {
+                // Native human surface only. No recipient registration, custom message or model turn.
                 consultationUnanswered(pending.id)
                 return
             }
@@ -271,7 +295,7 @@ extension SessionServer {
     /// Unsolicited id zero on pi's registered panes connection, hidden custom RPC message
     /// on other harnesses. No user-prompt fallback and no replay after an uncertain delivery.
     private func notifyOwner(_ pending: Consultation) -> Bool {
-        guard consultations[pending.id] === pending, pending.authority == .advisory, current(pending),
+        guard pending.routine != nil, consultations[pending.id] === pending, pending.authority == .advisory, current(pending),
               let destination = pending.destination, leadAvailable(destination),
               let data = try? JSONEncoder().encode(pending.notice) else { return false }
         let text = "Shepherd consultation W\(pending.notice.address.work). Check orchestrator_inbox before resolving. "

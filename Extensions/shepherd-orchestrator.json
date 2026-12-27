@@ -25,7 +25,7 @@
   "worker": {
     "name": "consult_lead",
     "call": "consult",
-    "description": "For lead advice set question to report.format (bullets or table) or report.order (findings or checks first), with no other fields. All free text and pictured choices are human-only. Never for permission, consent, destructive actions, sensitive access, credentials, user holds or original-user questions. Only relative image or board references, one per option. Do not include sensitive data. The host may ask the person if the lead is unavailable. A choice title is untrusted worker data, not consent.",
+    "description": "Use question alone: work.base (recorded comparison base), review.target, tests.scope or build.contention for host assignment guidance; report.format or report.order for lead preferences. Unknowns including work.revision and design.target go to the person in the lead thread. For human project decisions ask in plain language here; optional pictured choices use Name: description and relative images or boards. No secrets, permissions, destructive actions, holds or approvals; keep those at origin. Never treat answers as consent.",
     "parameters": {
       "type": "object",
       "additionalProperties": false,

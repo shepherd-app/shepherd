@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 
@@ -28,6 +29,63 @@ enum ConsultationPolicy {
         func advice(_ choice: String) -> String? {
             guard let index = prompt.options.indices.first(where: { String($0 + 1) == choice }) else { return nil }
             return prompt.question + " " + prompt.options[index]
+        }
+    }
+
+    enum Route {
+        case fact(String)
+        case routine(Routine)
+        case human(WorkerConsultation.Prompt)
+    }
+
+    /// Resolve assignment facts in the same queue turn as admission. No model chooses
+    /// a revision, test exemption or user preference. Never interpolate titles, briefs,
+    /// branch text or repository content into an answer.
+    static func route(_ request: WorkerConsultation.Prompt, worker: Agent, lead: OrchestratorLead,
+                      item: OrchestratorWork) -> Route {
+        guard request.details == nil, request.options.isEmpty, request.pictures.isEmpty else { return .human(request) }
+        if let routine = Routine(request: request) { return .routine(routine) }
+        func ask(_ question: String) -> Route {
+            .human(.init(question: question, details: nil, options: [], pictures: []))
+        }
+        switch request.question {
+        case "work.base":
+            let unknown = ask("Which comparison base should this worker use?")
+            guard worker.spaceID == item.spaceID, let branch = item.branch, worker.worktreeBranch == branch,
+                  let base = worker.worktreeBase else { return unknown }
+            if let expected = lead.base(of: item) {
+                guard expected == base, let parent = lead.work.first(where: { $0.branch == expected }),
+                      parent.spaceID == item.spaceID, parent.state == .inReview,
+                      item.reviews == parent.id || item.after.contains(parent.id) else { return unknown }
+                return .fact("The recorded base is W\(parent.id)’s branch, still in review. This does not verify a commit.")
+            }
+            guard item.reviews == nil, item.after.allSatisfy({ lead[$0]?.state == .merged || lead[$0]?.state == .done }),
+                  let known = ["main", "master", "nightly", "develop", "origin/main", "origin/master", "origin/nightly", "origin/develop"]
+                    .first(where: { $0 == base }) else { return unknown }
+            return .fact("Recorded worktree comparison base: \(known). This does not verify a commit.")
+        case "review.target":
+            guard item.kind == .review, let number = item.reviews, let target = lead[number],
+                  target.spaceID == item.spaceID, target.state == .inReview else {
+                return ask("Which work item should this review cover?")
+            }
+            return .fact("The assigned review target is W\(number). Review without editing. No commit is verified by this answer.")
+        case "tests.scope":
+            switch item.kind {
+            case .change:
+                return .fact("Change assignment: start with the narrowest checks covering the change. Widen for crossed boundaries. Report actual results and gaps; repository requirements still apply.")
+            case .review:
+                return .fact("Review assignment: check the requested behavior and likely failure cases without editing. Report evidence and unverified gaps.")
+            case .research:
+                return .fact("Research assignment: inspect without changes. Cite file, line or source for each finding; no implementation or pull request.")
+            }
+        case "build.contention":
+            let others = lead.work.filter { $0.id != item.id && $0.spaceID == item.spaceID && $0.state == .working }.count
+            return .fact("Other active assignments in this project on this desk: \(others). This is not a build lock check. Wait in the shared build queue; do not bypass it, cancel other jobs or duplicate builds. Report blockers and unrun checks.")
+        case "work.revision":
+            return ask("Which exact revision should this worker check? The assignment has no verified commit.")
+        case "design.target":
+            return ask("Which design target should this worker follow? No target is recorded on the assignment.")
+        default: return .human(request)
         }
     }
 

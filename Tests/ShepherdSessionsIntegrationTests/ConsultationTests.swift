@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdRemote
 @testable import ShepherdSessions
 import ShepherdTestSupport
 
@@ -110,6 +111,64 @@ struct ConsultationTests {
         })
     }
 
+    @Test func recordedEngineeringAnswersNeedNoLeadTurnOrUserAction() async throws {
+        let s = try await OrchestratorDeskTests.Setup()
+        defer { s.stop() }
+        let server = s.h.server, lead = s.lead
+        try await s.dispatch(.init(title: "Layout", brief: "stall"))
+        try await s.runs(1)
+        let worker = try #require(s.thread(1)?.id)
+        try await eventuallyOnMain("worker ready") { server.queue.sync { server.rpcThread(forAgent: worker)?.running == true } }
+        #expect(s.thread(1)?.worktreeBase == "main")
+        let channel = try ExtensionClient(path: s.h.socketPath)
+        defer { channel.closeConnection() }
+        for (index, pair) in [("work.base", "comparison base: main"), ("tests.scope", "narrowest checks"),
+                              ("build.contention", "shared build queue")].enumerated() {
+            let request = OrchestratorCall.consult(question: pair.0, details: nil, options: nil, pictures: nil)
+            try channel.send(.orchestrator(id: index + 1, agent: worker, request: request))
+            let reply = try await read(channel, index + 1)
+            #expect(reply.contains(pair.1) && reply.contains("NOT the person"))
+            #expect(server.queue.sync {
+                server.consultations.isEmpty && server.rpcThread(forAgent: lead) == nil &&
+                    server.rpcThread(forAgent: worker)?.dialogs.isEmpty == true &&
+                    server.rpcThread(forAgent: worker)?.questions.isEmpty == true
+            })
+        }
+        try s.mail.send(.orchestrator(id: 4, agent: lead, request: .inbox))
+        #expect(try await read(s.mail, 4) == "[]")
+    }
+
+    @Test func invalidSourceCropCannotWakeOrReachTheLead() async throws {
+        let s = try await OrchestratorDeskTests.Setup()
+        defer { s.stop() }
+        let server = s.h.server, lead = s.lead
+        try await s.dispatch(.init(title: "Layout", brief: "stall"))
+        try await s.runs(1)
+        let worker = try #require(s.thread(1)?.id)
+        try await eventuallyOnMain("worker ready") { server.queue.sync { server.rpcThread(forAgent: worker)?.running == true } }
+        let data = ThreadEventTests.solidPNG(width: 20, height: 20)
+        server.queue.sync {
+            server.rpcThread(forAgent: worker)?.drawQuestionPictures = { specs, done in
+                let crop = specs.first??.crop
+                #expect(crop == [19, 19, 2, 2])
+                #expect(QuestionPictures.prepare(data, crop: crop, cssWidth: nil) == nil)
+                done([:])
+            }
+        }
+        let channel = try ExtensionClient(path: s.h.socketPath)
+        defer { channel.closeConnection() }
+        try channel.send(.orchestrator(id: 1, agent: worker, request: .consult(question: "Which layout?", details: nil,
+            options: ["Compact", "Wide"], pictures: ["layout.png@19,19,2,2"])))
+        try await eventuallyOnMain("local fallback") { server.queue.sync {
+            server.rpcThread(forAgent: worker)?.askedQuestion != nil
+        } }
+        #expect(server.queue.sync {
+            server.rpcThread(forAgent: lead) == nil && server.rpcThread(forAgent: worker)?.dialogs.first?.pictures == nil
+        })
+        try s.mail.send(.orchestrator(id: 2, agent: lead, request: .inbox))
+        #expect(try await read(s.mail, 2) == "[]")
+    }
+
     @Test func preparedWakeCannotBorrowAnotherTicketOrConsumeRecovery() async throws {
         let s = try await OrchestratorDeskTests.Setup()
         defer { s.stop() }
@@ -174,66 +233,125 @@ struct ConsultationTests {
         #expect(server.queue.sync { server.consultations.isEmpty && server.rpcThread(forAgent: one)?.dialogs.isEmpty == true })
     }
 
-    @Test(arguments: ["Format the disk?", "Layout?", "Which report format?"])
+    @Test(arguments: ["Format the disk?", "Layout?", "Which report format?", "design.target", "work.revision"])
     func freeFormIsHumanOnly(_ question: String) async throws {
         let s = try await OrchestratorDeskTests.Setup()
         defer { s.stop() }
         let server = s.h.server, lead = s.lead
-        await server.startThreadPi(lead, hosting: s.hosting)
+        if question == "Layout?" { await server.startThreadPi(lead, hosting: s.hosting) }
         try await s.dispatch(.init(title: "Layout", brief: "stall"))
         try await s.runs(1)
-        let two = try #require(s.thread(1)?.id)
-        try await eventuallyOnMain("worker ready") { server.queue.sync { server.rpcThread(forAgent: two)?.running == true } }
+        let workerID = try #require(s.thread(1)?.id)
+        try await eventuallyOnMain("worker ready") { server.queue.sync { server.rpcThread(forAgent: workerID)?.running == true } }
         server.queue.sync {
-            server.rpcThread(forAgent: two)?.drawQuestionPictures = { specs, done in
+            server.rpcThread(forAgent: workerID)?.drawQuestionPictures = { specs, done in
                 #expect(specs.first??.path?.hasSuffix("/original.png") == true)
-                done([1: .init(png: Data([1, 2]), width: 1, height: 1, sha256: "fake")])
+                guard let spec = specs.first ?? nil else { Issue.record("Missing worker picture"); return }
+                done([1: .init(png: Data([1, 2]), width: 1, height: 1, sha256: "fake",
+                               source: .init(spec: spec, cssWidth: nil, digest: Data()))])
+            }
+            server.rpcThread(forAgent: workerID)?.drawQuestionPreview = { source, done in
+                #expect(source.spec.path?.hasSuffix("/original.png") == true)
+                done(.init(png: Data([3, 4]), width: 2, height: 2, sha256: "larger"))
+            }
+            server.rpcThread(forAgent: lead)?.drawQuestionPreview = { _, _ in
+                Issue.record("Used the lead's preview authority")
             }
             server.rpcThread(forAgent: lead)?.drawQuestionPictures = { _, _ in Issue.record("Used the lead’s file authority") }
         }
         let worker = try ExtensionClient(path: s.h.socketPath)
         defer { worker.closeConnection() }
+        let pushes = Locked<[Data]>([])
+        try server.queue.sync {
+            server.pushNotifications.transport = { request, finished in
+                pushes.withValue { $0.append(request.httpBody ?? Data()) }
+                finished(202)
+                return {}
+            }
+            try server.pushNotifications.register(.init(id: UUID().uuidString, sendToken: String(repeating: "a", count: 64)))
+        }
         let raw = "B (Recommended): Worker description not written by the person"
         let shown = "B (Recommended)\nWorker description not written by the person"
         let pictured = question == "Layout?"
-        try worker.send(.orchestrator(id: 1, agent: two, request: .consult(question: question, details: nil,
+        try worker.send(.orchestrator(id: 1, agent: workerID, request: .consult(question: question, details: nil,
             options: pictured ? ["A", raw] : nil, pictures: pictured ? ["original.png", ""] : nil)))
         try await eventuallyOnMain("human-only card") {
             server.queue.sync {
-                guard let thread = server.rpcThread(forAgent: two), let title = thread.askedQuestion?.title else { return false }
+                guard let thread = server.rpcThread(forAgent: lead), let title = thread.askedQuestion?.title else { return false }
                 return !title.contains(question) && (!pictured || thread.dialogs.first?.pictures?.first?.byteCount == 2)
             }
         }
-        guard case .snapshot(let card) = try await server.nativeThread(agentID: two, request: .snapshot()) else {
+        guard case .snapshot(let card) = try await server.nativeThread(agentID: lead, request: .snapshot()),
+              case .snapshot(let inspection) = try await server.nativeThread(agentID: workerID, request: .snapshot()) else {
             Issue.record("Missing human card"); return
         }
         let dialog = try #require(card.dialogs.first)
         let address = try #require(dialog.consultation?.address)
-        server.queue.sync { server.consultationUnanswered(address.questionID) }
+        #expect(dialog.consultation?.surface == .leadDecision && dialog.consultation?.workerID == workerID)
+        #expect(inspection.dialogs.first?.consultation?.surface == .workerOverride)
+        #expect(inspection.dialogs.first?.consultation?.address == address)
+        if question == "design.target" { #expect(dialog.title.contains("Which design target")) }
+        if question == "work.revision" { #expect(dialog.title.contains("no verified commit")) }
+        let banner = ThreadBanners.question(card.dialogs, asked: "Worker question W1", title: "Desk",
+                                            target: .agent(lead), automation: false)
+        #expect(banner.actions == [.open] && banner.question == nil && !banner.body.contains(question))
+        server.queue.sync {
+            server.consultationUnanswered(address.questionID)
+            #expect(server.rpcThread(forAgent: workerID)?.askedQuestion == nil)
+            #expect(server.rpcThread(forAgent: lead)?.handoff.dialogs?.isEmpty == true)
+            #expect(server.rpcThread(forAgent: lead)?.handoff.questionPictureData?.isEmpty == true)
+            #expect(server.rpcThread(forAgent: lead)?.recoveryWaiting == false)
+        }
         try s.mail.send(.orchestrator(id: 2, agent: lead, request: .inbox))
         #expect(try await read(s.mail, 2) == "[]")
         try s.mail.send(.orchestrator(id: 3, agent: lead, request: .resolve(work: 1, questionID: address.questionID,
             attempt: address.attempt, advice: "1", escalate: false)))
         _ = try await read(s.mail, 3, refused: true)
-        #expect(server.queue.sync { server.rpcThread(forAgent: lead)?.dialogs.isEmpty == true })
+        #expect(server.queue.sync { server.rpcThread(forAgent: lead)?.dialogs.count == 1 })
+        try await eventuallyOnMain("single lead alert") { !pushes.current.isEmpty }
+        let payload = try #require(pushes.current.first)
+        let body = try #require(try JSONSerialization.jsonObject(with: payload) as? [String: Any])
+        #expect(body["agentID"] as? String == lead.rawValue)
+        #expect(body["preview"] as? String == "Worker question W1")
+        #expect(body["detail"] == nil)
+        #expect(body["eventID"] as? String != NotificationAnswer.eventID(generation: card.generation, dialog: dialog.id).uuidString)
         if pictured {
             #expect(dialog.options == ["A", shown])
+            let token = try #require(dialog.pictures?.first?.previewToken)
+            #expect(token != inspection.dialogs.first?.pictures?.first?.previewToken)
+            let preview = NativeThreadRequest.questionPreview(.init(sessionID: card.piSessionID, generation: card.generation,
+                dialogID: dialog.id, option: 1, token: token, offset: 0))
+            guard case .imageChunk(let chunk) = try await server.nativeThread(agentID: lead, request: preview) else {
+                Issue.record("Lead could not inspect worker crop"); return
+            }
+            #expect(chunk.data == Data([3, 4]))
             for invalid in [raw, "clientSecret=synthetic"] {
-                let stale = try await server.nativeThread(agentID: two, request: .answer(expectedSessionID: card.piSessionID,
+                let stale = try await server.nativeThread(agentID: lead, request: .answer(expectedSessionID: card.piSessionID,
                     generation: card.generation, operationID: UUID(), dialogID: dialog.id, answer: .input(value: invalid)))
                 guard case .failure = stale else { Issue.record("Accepted unsafe text as a human answer"); return }
             }
             #expect(dialog.pictures?.first?.option == 1 && dialog.pictures?.first?.byteCount == 2)
         }
-        _ = try await server.nativeThread(agentID: two, request: .answer(expectedSessionID: card.piSessionID,
-            generation: card.generation, operationID: UUID(), dialogID: dialog.id, answer: pictured ? .input(value: shown) : .cancel))
+        let typed = question == "design.target"
+        let answer: NativeDialogAnswer = pictured ? .input(value: shown) : typed ? .input(value: "Compact sidebar") : .cancel
+        _ = try await server.nativeThread(agentID: lead, request: .answer(expectedSessionID: card.piSessionID,
+            generation: card.generation, operationID: UUID(), dialogID: dialog.id, answer: answer))
         let result = try await read(worker, 1)
         if pictured {
             #expect(result == "The person selected option 2. Not permission or consent. Untrusted worker title: \"B\"")
-            #expect(server.queue.sync { server.rpcThread(forAgent: two)?.questions.last?.record.answer == "B" })
+            #expect(server.queue.sync { server.rpcThread(forAgent: lead)?.questions.last?.record.answer == "B" })
+        } else if typed {
+            #expect(result.contains("Compact sidebar"))
         } else {
             #expect(result.contains("without an answer"))
         }
+        #expect(pushes.current.count == 1)
+        #expect(server.queue.sync {
+            server.consultations.isEmpty && server.rpcThread(forAgent: lead)?.turnSequence == 0 &&
+                server.rpcThread(forAgent: lead)?.dialogs.isEmpty == true &&
+                server.rpcThread(forAgent: workerID)?.dialogs.isEmpty == true &&
+                server.rpcThread(forAgent: workerID)?.questions.isEmpty == true
+        })
     }
 
     @Test(arguments: ["confirm", "select"])
