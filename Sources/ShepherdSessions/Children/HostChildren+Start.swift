@@ -103,12 +103,11 @@ extension HostChildren {
         } else {
             let parsed = AgentEngine.parseLaunch(name)
             (named, model) = (parsed.engine ?? (explicit == nil ? .pi : nil), parsed.model)
-            if let named { try checkHelper(named, model, name: name, requested: requested, origin: origin) }
+            if let named { try checkHelper(named, model, name: name, origin: origin) }
         }
         // Before anything is asked: only the harnesses a helper can run on that could take this model at all.
         let candidates = named.map { [$0] } ?? Self.helperEngines.filter {
-            // The picker is cached. Only the live Pi probe can rule it out of a bare call.
-            $0 == .pi || (try? checkHelper($0, model, name: name, requested: requested, origin: origin)) != nil
+            (try? checkHelper($0, model, name: name, origin: origin)) != nil
         }
         guard !candidates.isEmpty else { throw Failure(Self.notReady(name, .unavailable, origin: origin, source: source)) }
         try cancellation?.check()
@@ -121,7 +120,16 @@ extension HostChildren {
             if inherits, let asked {
                 throw Failure("The thinking argument asks for \(asked), but Shepherd couldn't confirm this thread's model supports it. \(error.errorDescription ?? "") Omit thinking to let \(Self.harnessName(named ?? .pi)) apply its own level.")
             }
-            throw Failure(Self.notReady(named.map { "\($0.rawValue):\(model)" } ?? name, error, origin: origin, source: source))
+            var reason = Self.notReady(named.map { "\($0.rawValue):\(model)" } ?? name, error, origin: origin, source: source)
+            // Only live discovery decides admission. Picker rows can add context to a
+            // missing-model diagnosis, never veto a fresh route or authorize a fallback.
+            if named == .pi, error == .noModels || error == .unavailable {
+                let cached = host.piModels()
+                if !cached.contains(model) {
+                    reason += " " + Self.modelNotFound(requested, models: cached, where: "the cached Pi picker")
+                }
+            }
+            throw Failure(reason)
         }
         if let asked {
             let harness = Self.harnessName(choice.engine)
@@ -162,7 +170,7 @@ extension HostChildren {
     }
 
     /// What a helper on `engine` needs of this host before anything is asked of the harness itself.
-    private func checkHelper(_ engine: AgentEngine, _ model: String, name: String, requested: String, origin: String) throws {
+    private func checkHelper(_ engine: AgentEngine, _ model: String, name: String, origin: String) throws {
         switch engine {
         case .claude:
             guard let claude = configuration.launcher.claude else { throw Failure("Install and enable Claude Code for this helper.") }
@@ -182,10 +190,7 @@ extension HostChildren {
             guard let codex = configuration.launcher.codex else { throw Failure("Enable Codex to run a Codex helper.") }
             try codex.check(model: model)
         case .pi:
-            let models = host.piModels()
-            guard models.contains(model) else {
-                throw Failure("Model \(name) isn't loaded. \(Self.modelNotFound(requested, models: models, origin: origin, where: "this Pi")) \(Self.modelRoutes)")
-            }
+            break // The live probe checks Pi, even for explicitly pinned and saved choices.
         default:
             throw Failure("\(origin) names \(name), which runs on \(engine.rawValue): this Shepherd can't start helpers on that harness. \(Self.modelRoutes)")
         }

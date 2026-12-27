@@ -53,7 +53,7 @@ final class HostChildren: @unchecked Sendable {
     struct Host {
         /// The parent's model, qualified by harness (`kestrel:provider/id`), and thinking level.
         var parentModel: () -> (model: String?, thinking: String?)
-        /// The models pi has, for a `provider/id` a helper on pi would run.
+        /// Possibly stale picker rows, for diagnostics only after live Pi discovery refuses a model.
         var piModels: () -> [String]
         /// The parent's conversation as wire messages, for a fork.
         var parentMessages: () -> [[String: Any]]

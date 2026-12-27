@@ -296,6 +296,7 @@ test("a Pi parent checks the host route and explicit effort before starting a he
     const script = path.join(dir, "fake-kestrel.mjs");
     put(script, `
       import { createInterface } from "node:readline";
+      import { appendFileSync } from "node:fs";
       const arg = key => process.argv[process.argv.indexOf(key) + 1];
       const model = { provider: arg("--provider-label"), id: arg("--model") };
       const send = frame => console.log(JSON.stringify(frame));
@@ -303,7 +304,12 @@ test("a Pi parent checks the host route and explicit effort before starting a he
       for await (const line of createInterface({ input: process.stdin })) {
         const { id, type, message } = JSON.parse(line);
         if (type === "prompt" && message === "mute") { send({ type: "agent_start", operationID: "stale" }); continue; }
-        if (type === "prompt" && message === "working") { send({ type: "turn_start", operationID: id }); continue; }
+        if (type === "prompt" && ["working", "late-negative", "unrelated"].includes(message)) {
+          appendFileSync(arg("--session-dir") + "/prompts", message);
+          send({ type: message === "working" ? "turn_start" : "agent_start", operationID: message === "unrelated" ? "other" : id });
+          if (message !== "working") send({ type: "response", id, success: false, error: "negative acknowledgement" });
+          continue;
+        }
         if (type === "prompt" && message === "noack") {
           send({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{type: "text", text: "done"}] } });
           send({ type: "agent_settled" });
@@ -314,7 +320,8 @@ test("a Pi parent checks the host route and explicit effort before starting a he
     const setup = { command: [process.execPath, script], endpointProviders: ["fixture"] };
     await withEnv({ ...env, SHEPHERD_CHILD_MODEL_ROUTE: "1", SHEPHERD_KESTREL_CHILD: JSON.stringify(setup),
       SHEPHERD_CHILD_THINKING: "medium", SHEPHERD_CHILD_MODEL: "fixture/fixture:low" }, async () => {
-      const h = await harness(dir, { models: [], timers: { setInterval, clearInterval, promptBound: 300 } });
+      const timers = { setInterval, clearInterval, promptBound: 300 };
+      const h = await harness(dir, { models: [], timers });
       try {
         await assert.rejects(h.call("start", { task: "x", model: "fixture/ambiguous" }), /Several harnesses.*No helper started/);
         await assert.rejects(h.call("start", { task: "x", model: "pi:fixture/fixture" }), /did not verify/);
@@ -325,9 +332,18 @@ test("a Pi parent checks the host route and explicit effort before starting a he
         assert.deepEqual(requests, [["fixture", "fixture/ambiguous", undefined], ["fixture", "pi:fixture/fixture", undefined], ["fixture", "fixture/fixture", "high"]]);
         assert.equal((await h.call("cancel", { id: child.id })).state, "stopped");
         await assert.rejects(h.call("start", { task: "unsupported", model: "fixture/fixture:low" }), /did not confirm support.*task was not sent/);
-        const working = await h.call("start", { task: "working", model: "fixture/fixture:high" });
-        assert.equal(working.state, "running");
-        assert.equal((await h.call("cancel", { id: working.id })).state, "stopped");
+        // A matching start must settle independently of the command timer. The safety
+        // deadline aborts the fixture long before the missing-ack timeout could rescue it.
+        timers.promptBound = 60_000;
+        for (const task of ["working", "late-negative"]) {
+          const working = await h.call("start", { task, model: "fixture/fixture:high" }, AbortSignal.timeout(5000));
+          assert.equal(working.state, "running");
+          assert.equal((await h.call("result", { id: working.id })).state, "running");
+          assert.equal((await h.call("cancel", { id: working.id })).state, "stopped");
+          assert.equal(fs.readFileSync(path.join(path.dirname(working.sessionFile), "prompts"), "utf8"), task, "no replay");
+        }
+        timers.promptBound = 300;
+        await assert.rejects(h.call("start", { task: "unrelated", model: "fixture/fixture:high" }), /negative acknowledgement/);
         // A completed turn proves receipt even without a prompt acknowledgement.
         const done = await h.call("start", { task: "noack", model: "fixture/fixture:high" });
         assert.deepEqual(requests.at(-1), ["fixture", "fixture/fixture", "high"], "the call's suffix is explicit");

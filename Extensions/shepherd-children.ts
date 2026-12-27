@@ -1639,10 +1639,24 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     }
     save(run); run.resolveClosed();
   }
+  function takeCommand(run, id) {
+    const pending = run.pending.get(id);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    run.pending.delete(id);
+    if (run.launchPromptID === id) run.launchPromptID = undefined;
+    return pending;
+  }
   function receive(run, event) {
     if (run.exited) return;
-    if (TURN_FRAMES.has(event.type) && run.pending.has(run.launchPromptID)
-      && (event.operationID == null || event.operationID === run.launchPromptID)) run.promptConsumed = true;
+    const launch = run.launchPromptID;
+    if (!run.cancelled && launch && run.pending.has(launch) && TURN_FRAMES.has(event.type)
+      && (event.operationID == null || event.operationID === launch)) {
+      // Only this process's initial prompt owns a turn start. Consume the waiter
+      // before another frame (even a negative response in this chunk) can race it.
+      if (event.type === "agent_start" || event.type === "turn_start") takeCommand(run, launch)?.resolve(undefined);
+      else run.promptConsumed = true;
+    }
     const cli = cliRuns.get(run.id);
     if (cli) {
       try {
@@ -1655,9 +1669,8 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       } catch (error) { void stop(run, String(error.message)); }
     }
     if (event.type === "response") {
-      const pending = run.pending.get(event.id);
+      const pending = takeCommand(run, event.id);
       if (pending) {
-        clearTimeout(pending.timer); run.pending.delete(event.id);
         event.success ? pending.resolve(event.data) : pending.reject(new Error(clip(event.error)));
       }
     } else if (event.type === "tool_execution_start") {
@@ -1806,9 +1819,13 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     // Preparation can still refuse a lease. Only supersede the prior question once we own a new process.
     forgetNotice(run.id); clearQuestion(run);
     proc.stdin.on("error", () => {});
-    proc.stdout.on("data", () => { run.lastOutputAt = Date.now(); });
-    proc.stdout.on("data", jsonLines((event) => receive(run, event), (error) => { void stop(run, `Invalid child protocol: ${clip(error.message)}`, { failed: true }); },
-      { skip: (type) => !RECEIVED_FRAMES.has(type) }));
+    const receiveChunk = jsonLines((event) => receive(run, event), (error) => { void stop(run, `Invalid child protocol: ${clip(error.message)}`, { failed: true }); },
+      { skip: (type) => !RECEIVED_FRAMES.has(type) });
+    proc.stdout.on("data", chunk => {
+      if (run.proc !== proc) return;
+      run.lastOutputAt = Date.now();
+      receiveChunk(chunk);
+    });
     proc.stderr.on("data", (chunk) => { run.stderr = (run.stderr + chunk.toString("utf8")).slice(-MAX_TEXT); });
     proc.once("error", (error) => { if (run.proc === proc) { run.error = clip(error.message); finish(run, 1, null); } });
     proc.once("exit", () => {

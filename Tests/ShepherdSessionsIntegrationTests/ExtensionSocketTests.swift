@@ -326,29 +326,36 @@ struct ExtensionSocketTests {
     }
 
     @Test func cancelledPiLookupCannotReplyOverAFreshRequest() async throws {
-        let entered = ChildGate(), release = ChildGate()
-        let h = try ScratchServer(modelCatalog: {
-            entered.open()
-            release.wait(timeout: 10)
-            return ModelListing(models: [], defaultModel: nil)
-        })
-        defer { release.open(); h.stop() }
+        // Gate a live probe, not the picker: picker absence no longer participates in admission.
+        let h = try ScratchServer.fresh()
+        let entered = h.dir.appendingPathComponent("entered"), release = h.dir.appendingPathComponent("release")
+        defer { try? Data().write(to: release); h.stop() }
+        let script = #"""
+            : > "$1"
+            while [ -f "$1" ] && [ ! -f "$2" ]; do /bin/sleep 0.02; done
+            printf '%s' '{"models":[]}'
+            printf 'returned' > "$1"
+            """#
+        let engine = KestrelEngine(command: ["/bin/sh", "-c", script, "probe", entered.path, release.path], home: h.dir)
+        h.server.harnesses = [.kestrel: KestrelHarness(engine)]
+        _ = h.server.harnessOffer.set(["pi": false, "kestrel": true])
         let space = Fixture.space()
         let worker = Fixture.agent(in: space)
         try await h.seed(Fixture.workspace([worker], space: space))
         let client = try ExtensionClient(path: h.socketPath)
         try client.send(.helloChildren(agentID: worker.agent.id))
-        try client.send(.resolveChildModel(id: 1, agentID: worker.agent.id, model: "pi:fixture/old", thinking: nil))
-        try await eventually("lookup entered") { entered.isOpen }
+        try client.send(.resolveChildModel(id: 1, agentID: worker.agent.id, model: "kestrel:anthropic/old", thinking: nil))
+        try await eventually("lookup entered") { FileManager.default.fileExists(atPath: entered.path) }
         try client.send(.cancelChildModel(id: 1, agentID: worker.agent.id))
         // A barrier on the same socket: cancellation was handled before the old read returns.
         try client.send(.resolveChildModel(id: 2, agentID: worker.agent.id, model: "unsupported:fixture/new", thinking: nil))
         guard case .error(2, "child_model", let reason) = try await client.reply() else { throw WireError("Lookup channel was lost") }
         #expect(reason.contains("unsupported:fixture/new"))
-        release.open()
+        try Data().write(to: release)
+        try await eventually("cancelled probe returned") { (try? String(contentsOf: entered, encoding: .utf8)) == "returned" }
         try client.send(.resolveChildModel(id: 1, agentID: worker.agent.id, model: "pi:fixture/fresh", thinking: nil))
         guard case .error(1, "child_model", let message) = try await client.reply() else { throw WireError("Fresh lookup did not reply") }
-        #expect(message.contains("pi:fixture/fresh") && !message.contains("fixture/old"))
+        #expect(message.contains("pi:fixture/fresh") && !message.contains("anthropic/old"))
     }
 
     /// One children control channel per agent: a newer helloChildren replaces the old connection.

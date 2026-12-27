@@ -139,11 +139,11 @@ struct HostChildLaunchTests {
     }
 
     /// Where a call's model and thinking would start a helper, without starting one.
-    private func resolve(_ runtime: HostChildren, _ model: String?, thinking: String? = nil) async -> Result<String, HostChildren.Failure> {
+    private func resolve(_ runtime: HostChildren, _ model: String?, thinking: String? = nil, profile: ChildProfiles.Profile? = nil) async -> Result<String, HostChildren.Failure> {
         await withCheckedContinuation { continuation in
             Thread.detachNewThread {
                 do {
-                    let route = try runtime.resolveModel(profile: nil, explicit: model, effort: thinking)
+                    let route = try runtime.resolveModel(profile: profile, explicit: model, effort: thinking)
                     continuation.resume(returning: .success(route.engine.rawValue + ":" + route.model))
                 } catch let failure as HostChildren.Failure {
                     continuation.resume(returning: .failure(failure))
@@ -178,9 +178,9 @@ struct HostChildLaunchTests {
 
     @Test func emptyPiCatalogDoesNotDescribeOtherHarnesses() async throws {
         let asked = Asked()
-        let runtime = try runtime(parent: "", inventory: .init(choices: [Self.choice(.kestrel)]), asked: asked, piModels: [])
+        let runtime = try runtime(parent: "", inventory: .init(choices: [Self.choice(.kestrel)], problems: [.pi: .noModels]), asked: asked, piModels: [])
         defer { runtime.shutdown() }
-        for (model, reason) in [("inherit", "none to inherit"), ("pi:fixture/fixture:high", "provider \"fixture\" isn't loaded in this Pi"),
+        for (model, reason) in [("inherit", "none to inherit"), ("pi:fixture/fixture:high", "Provider \"fixture\" isn't loaded in the cached Pi picker"),
                                 ("antigravity:google/fixture", "thread-only"), ("unknown:fixture/fixture", "can't start helpers")] {
             guard case .failure(let failure) = await start(runtime, ["model": model]) else {
                 Issue.record("Unexpected helper for \(model)")
@@ -190,7 +190,7 @@ struct HostChildLaunchTests {
             #expect(failure.description.contains(HostChildren.modelRoutes))
             if model.hasPrefix("pi:") { #expect(failure.description.contains("Other harnesses have separate catalogs")) }
         }
-        #expect(asked.all.isEmpty)
+        #expect(asked.all == ["pi fixture/fixture"], "only the pinned Pi request can probe")
         #expect(runtime.lock.withLock { runtime.runs.isEmpty })
         _ = try await start(runtime, ["model": "kestrel:fixture/fixture"]).get()
         let run = try only(runtime)
@@ -210,6 +210,26 @@ struct HostChildLaunchTests {
         #expect(run.id == id && run.engine == .kestrel && run.model == "kestrel:fixture/fixture")
         #expect(run.state == "complete" && run.output == "fixture done")
         #expect(asked.all.sorted() == ["kestrel fixture/fixture", "pi fixture/fixture"], "only the harnesses a helper can run on here")
+    }
+
+    @Test(arguments: ["call", "profile", "default"])
+    func pinnedPiUsesLiveDiscoveryEvenWhenThePickerIsEmpty(_ source: String) async throws {
+        let asked = Asked()
+        let explicit = source == "call" ? "pi:fixture/fixture" : nil
+        let profile = source == "profile" ? ChildProfiles.Profile(name: "pinned", source: "shepherd", model: "fixture/fixture") : nil
+        let defaults = ChildProfiles.Defaults(model: source == "default" ? "fixture/fixture" : nil)
+        let live = try runtime(defaults: defaults, inventory: .init(choices: [Self.choice(.pi), Self.choice(.kestrel)]),
+                               asked: asked, piModels: [])
+        defer { live.shutdown() }
+        #expect(try await resolve(live, explicit, profile: profile).get() == "pi:fixture/fixture")
+        #expect(asked.all == ["pi fixture/fixture"])
+        let unavailable = try runtime(defaults: defaults,
+            inventory: .init(choices: [Self.choice(.kestrel)], problems: [.pi: .unavailable]), asked: asked, piModels: [])
+        defer { unavailable.shutdown() }
+        let reason = refusal(await resolve(unavailable, explicit, profile: profile))
+        let unavailableReason = try #require(LaunchInventory.Problem.unavailable.errorDescription)
+        #expect(reason.contains("pi:fixture/fixture") && reason.contains(unavailableReason))
+        #expect(asked.all == ["pi fixture/fixture", "pi fixture/fixture"], "no alternative route was probed")
     }
 
     @Test func stalePickerCannotDropThePiParentOrAuthorizeAChargeElsewhere() async throws {
