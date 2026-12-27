@@ -1294,6 +1294,8 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
     case logicalProjects(id: Int, request: LogicalProjectsRequest)
     /// Starts an Orchestrator (answered `agentCreated`), or stops or resumes one (`ok`) (`RemoteProtocol.orchestratorsCapability`).
     case orchestrators(id: Int, request: OrchestratorRequest)
+    case assignmentGrant(id: Int, request: AssignmentGrant)
+    case assignmentAccess(id: Int, lead: AgentID)
     case assignmentControl(id: Int, request: AssignmentControl)
     case projectExecution(id: Int, request: ProjectExecutionRequest)
     /// Read or change the host's designs (`RemoteProtocol.designsCapability`).
@@ -1349,7 +1351,7 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
         case listDir, listModels, drain, hostUpdateGate, addSpace, spaceAction, spaceLifecycle, spaceIcon, projectRequest, startThread, focusThread, projectExecutors, createAgent, agentAction, agentQuery, upload, creationOptions, creationBranches
         case automation, forge
         case logicalProjectRuntime
-        case instructions, suggestions, dictation, usage, hostSettings, hostInventory, hostUpdate, skills, projects, logicalProjects, orchestrators, assignmentControl
+        case instructions, suggestions, dictation, usage, hostSettings, hostInventory, hostUpdate, skills, projects, logicalProjects, orchestrators, assignmentControl, assignmentAccess, assignmentGrant
         case hostConfig, hooks, apps
         case design
         case tunnel
@@ -1431,6 +1433,8 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
         case .skills: .skills
         case .projects: .projects
         case .logicalProjects: .logicalProjects
+        case .assignmentAccess: .assignmentAccess
+        case .assignmentGrant: .assignmentGrant
         case .assignmentControl: .assignmentControl
         case .orchestrators: .orchestrators
         case .hostConfig: .hostConfig
@@ -1569,6 +1573,10 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
             return .projectExecution(id: try c.decode(Int.self, forKey: .id), request: try c.decode(ProjectExecutionRequest.self, forKey: .request))
         case .logicalProjects:
             return .logicalProjects(id: try c.decode(Int.self, forKey: .id), request: try c.decode(LogicalProjectsRequest.self, forKey: .request))
+        case .assignmentGrant:
+            return .assignmentGrant(id: try c.decode(Int.self, forKey: .id), request: try c.decode(AssignmentGrant.self, forKey: .request))
+        case .assignmentAccess:
+            return .assignmentAccess(id: try c.decode(Int.self, forKey: .id), lead: try c.decode(AgentID.self, forKey: .agentID))
         case .assignmentControl:
             return .assignmentControl(id: try c.decode(Int.self, forKey: .id), request: try c.decode(AssignmentControl.self, forKey: .request))
         case .orchestrators:
@@ -1930,6 +1938,14 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
             try c.encode(Kind.logicalProjects, forKey: .type)
             try c.encode(id, forKey: .id)
             try c.encode(request, forKey: .request)
+        case .assignmentGrant(let id, let request):
+            try c.encode(Kind.assignmentGrant, forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(request, forKey: .request)
+        case .assignmentAccess(let id, let lead):
+            try c.encode(Kind.assignmentAccess, forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(lead, forKey: .agentID)
         case .assignmentControl(let id, let request):
             try c.encode(Kind.assignmentControl, forKey: .type)
             try c.encode(id, forKey: .id)

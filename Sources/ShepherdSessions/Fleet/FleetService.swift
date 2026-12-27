@@ -452,7 +452,7 @@ final class FleetService: @unchecked Sendable {
 
     func activeMobile(_ id: UUID) -> Bool {
         guard let device = devices.record(id), !device.isRevoked, device.tokenHash != nil else { return false }
-        return device.kind == .iphone || device.kind == .ipad
+        return device.unverifiedKind != true && (device.kind == .iphone || device.kind == .ipad)
     }
 
     func isDeviceActive(_ id: UUID) -> Bool { devices.record(id)?.isRevoked == false }

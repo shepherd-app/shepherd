@@ -1562,8 +1562,9 @@ public final class SessionServer: @unchecked Sendable {
         offeredCapabilities.filter { $0 != RemoteProtocol.filesCapability || client.clientCapabilities.contains($0) }
             .filter { capability in
                 guard capability == RemoteProtocol.assignmentControlCapability else { return true }
-                guard orchestratorsAvailable, client.clientCapabilities.contains(capability),
-                      let device = client.fleetDeviceID else { return false }
+                guard client.clientCapabilities.contains(capability) else { return false }
+                if client.isLocal { return true } // Grant/revoke, including revoke with the experiment off.
+                guard orchestratorsAvailable, let device = client.fleetDeviceID else { return false }
                 return fleet?.activeMobile(device) == true
             }
             .filter { client.fleetDeviceID == nil || FleetAccess.device.isOffered($0) }
@@ -2380,7 +2381,10 @@ public final class SessionServer: @unchecked Sendable {
                         return FleetExclusions.Overrides(excluded: excludes.excluded, included: excludes.included)
                     },
                     worktrees: { [weak self] in self?.store.state.agents.compactMap { agent in agent.worktreePath.map { (agent.spaceID, $0) } } ?? [] })
-                service.onActive = { [weak self] in self?.fleetSpacesChanged() }
+                service.onActive = { [weak self] in
+                    self?.recoverAssignmentPlacements()
+                    self?.fleetSpacesChanged()
+                }
                 service.tookOver = tookOver
                 service.onListenerNeed = { [weak self] need in self?.fleetListenerNeed?(need) }
                 let begin = { [self] in
@@ -4603,7 +4607,40 @@ public final class SessionServer: @unchecked Sendable {
                 return refuse("unsupported", need.message)
             }
         }
+        // The older thread and space surfaces can also cancel a lead's Fleet work.
+        // A grant is checked on the host for every such request, never inferred from hello.
+        if !client.isLocal {
+            let affected: [AgentID]
+            switch request {
+            case .orchestrators(_, .stop(let lead)), .nativeThread(_, let lead, .abort),
+                 .agentAction(_, let lead, .deleteKeepingWorktree),
+                 .agentQuery(_, let lead, .deleteKeepingWorktree), .agentQuery(_, let lead, .deleteWorktree):
+                affected = [lead]
+            case .spaceLifecycle(_, let space, .remove):
+                affected = store.state.agents.filter { $0.spaceID == space }.map(\.id)
+            default: affected = []
+            }
+            for id in affected {
+                guard let agent = store.state.agents.first(where: { $0.id == id }) else { continue }
+                if let source = agent.dispatchedFrom,
+                   fleet?.dispatch.inbound[source.dispatchID]?.record.orchestratorWork != nil {
+                    return refuse("forbidden", "Stop this assignment on the lead's Mac.")
+                }
+                if agent.orchestrator?.work.contains(where: { $0.followsRemote || $0.awaitsRemoteStop }) == true,
+                   !hasAssignmentGrant(client, id) {
+                    return refuse("forbidden", "Assignment control not granted.")
+                }
+            }
+        }
         return .route(request)
+    }
+
+    private func hasAssignmentGrant(_ client: ExtensionConnection, _ lead: AgentID) -> Bool {
+        guard clients[client.fd] === client, client.authenticated, !client.isLocal, client.fleetPeerID == nil,
+              let device = client.fleetDeviceID, fleet?.activeMobile(device) == true,
+              assignmentGrants[device]?.contains(lead) == true, orchestratorsAvailable,
+              offeredCapabilities(to: client).contains(RemoteProtocol.assignmentControlCapability) else { return false }
+        return store.state.agents.contains { $0.id == lead && $0.orchestrator != nil }
     }
 
     /// Checks a `hello`'s token and opens the connection to its requests.
@@ -5211,9 +5248,19 @@ public final class SessionServer: @unchecked Sendable {
                                      message: String(describing: error)), to: client)
                 }
             }
+        case .assignmentGrant(let id, let grant):
+            guard client.isLocal, clients[client.fd] === client else { return }
+            do {
+                try applyAssignmentGrant(grant)
+                send(.ok(id: id), to: client)
+            } catch {
+                send(.error(id: id, code: "forbidden", message: "Cannot grant assignment control."), to: client)
+            }
+        case .assignmentAccess(let id, let lead):
+            send(hasAssignmentGrant(client, lead) ? .ok(id: id)
+                : .error(id: id, code: "forbidden", message: "Read only."), to: client)
         case .assignmentControl(let id, let request):
-            guard clients[client.fd] === client, let device = client.fleetDeviceID,
-                  fleet?.activeMobile(device) == true, assignmentGrants[device]?.contains(request.lead) == true else {
+            guard hasAssignmentGrant(client, request.lead) else {
                 return send(.error(id: id, code: "forbidden", message: "Assignment control not granted."), to: client)
             }
             do {
@@ -5239,6 +5286,25 @@ public final class SessionServer: @unchecked Sendable {
                 made.agentID = start.agentID
                 made.orchestrator = true
                 remoteCreateAgent(id: id, request: made, client: client)
+            case .stop(let agentID) where !client.isLocal:
+                guard let index = store.state.agents.firstIndex(where: { $0.id == agentID }),
+                      var lead = store.state.agents[index].orchestrator else {
+                    return send(.error(id: id, code: "orchestrator_failed", message: "No such Orchestrator."), to: client)
+                }
+                let threads = lead.stop(at: Date())
+                do {
+                    try mutateState { $0.agents[index].orchestrator = lead }
+                } catch {
+                    return send(.error(id: id, code: "orchestrator_failed", message: "Could not persist Stop."), to: client)
+                }
+                let connection = ChangesUnchecked(value: client)
+                Task { @MainActor in
+                    await self.orchestratorDesk?.finishStop(agentID, threads: threads)
+                    self.queue.async {
+                        guard self.clients[connection.value.fd] === connection.value else { return }
+                        self.send(.ok(id: id), to: connection.value)
+                    }
+                }
             case .stop(let agentID), .resume(let agentID):
                 let stopping = if case .stop = request { true } else { false }
                 let connection = ChangesUnchecked(value: client)

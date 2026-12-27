@@ -208,6 +208,11 @@ final class OrchestratorDesk {
 
     func stop(_ id: AgentID) async throws {
         let threads = try await change(id) { lead, now in lead.stop(at: now) }
+        await finishStop(id, threads: threads)
+    }
+
+    /// Remote Stop persists the decision in the same server-queue turn as authorization.
+    func finishStop(_ id: AgentID, threads: [AgentID]) async {
         for thread in threads { working.remove(thread); server.stopThread(thread) }
         server.stopThread(id)
         for item in lead(id)?.work ?? [] where item.awaitsRemoteStop {

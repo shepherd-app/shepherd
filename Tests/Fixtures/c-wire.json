@@ -1083,10 +1083,16 @@
         "{\"id\":42,\"request\":{\"restart\":{\"name\":\"Web app\",\"spaceID\":\"space\"}},\"type\":\"apps\"}\n",
         "{\"id\":43,\"request\":{\"output\":{\"name\":\"Postgres\",\"tail\":5000}},\"type\":\"apps\"}\n"
       ],
+      "assignmentAccess": [
+        "{\"agentID\":\"a9\",\"id\":88,\"type\":\"assignmentAccess\"}\n"
+      ],
       "assignmentControl": [
         "{\"id\":86,\"request\":{\"action\":{\"cancel\":{}},\"attempt\":\"00000000-0000-0000-0000-00000000000A\",\"dispatch\":\"5D4F1F6E-2B0C-4C86-9E43-7F5B7E0A9C11\",\"lead\":\"a9\",\"work\":1},\"type\":\"assignmentControl\"}\n",
         "{\"id\":86,\"request\":{\"action\":{\"send\":{}},\"attempt\":\"00000000-0000-0000-0000-00000000000A\",\"dispatch\":\"5D4F1F6E-2B0C-4C86-9E43-7F5B7E0A9C11\",\"lead\":\"a9\",\"work\":1},\"type\":\"assignmentControl\"}\n",
         "{\"id\":86,\"request\":{\"action\":{\"retarget\":{\"_0\":\"00000000-0000-0000-0000-0000000000F1\"}},\"attempt\":\"00000000-0000-0000-0000-00000000000A\",\"dispatch\":\"5D4F1F6E-2B0C-4C86-9E43-7F5B7E0A9C11\",\"lead\":\"a9\",\"work\":1},\"type\":\"assignmentControl\"}\n"
+      ],
+      "assignmentGrant": [
+        "{\"id\":87,\"request\":{\"allowed\":true,\"device\":\"00000000-0000-0000-0000-00000000000A\",\"lead\":\"a9\"},\"type\":\"assignmentGrant\"}\n"
       ],
       "attach": [
         "{\"cols\":120,\"id\":4,\"rows\":40,\"sessionID\":\"session\",\"type\":\"attach\",\"viewportGeneration\":2}\n"

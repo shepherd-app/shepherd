@@ -35,10 +35,12 @@ struct MessageSpecTests {
         // A paired device or this Mac's own app may change its host's spaces, a Mac in the fleet may not.
         if case .notFleetPeer = access(.spaceLifecycle) {} else { Issue.record("spaceLifecycle is for a device, never a fleet peer") }
         if case .notFleetPeer = access(.spaceIcon) {} else { Issue.record("spaceIcon is for a device, never a fleet peer") }
+        #expect(access(.assignmentGrant) == .localOnly(refusal: "Only this Mac can change assignment grants."))
+        #expect(access(.assignmentAccess) == .notFleetPeer(refusal: "Device access only."))
         #expect(access(.assignmentControl) == .notFleetPeer(refusal: "Device control only."))
         // Everything else is served to any authenticated connection.
         let special: Set<RemoteRequest.Kind> = [.fleetIdentify, .fleetPair, .fleetPairDevice, .hello, .fleetPeerAnswer,
-                                                .drain, .terminalFlow, .hostUpdateGate, .focusThread, .projectExecutors, .startThread, .spaceAction, .spaceLifecycle, .spaceIcon, .assignmentControl, .projectRequest]
+                                                .drain, .terminalFlow, .hostUpdateGate, .focusThread, .projectExecutors, .startThread, .spaceAction, .spaceLifecycle, .spaceIcon, .assignmentControl, .assignmentGrant, .assignmentAccess, .projectRequest]
         for kind in Set(RemoteRequest.Kind.allCases).subtracting(special) { #expect(access(kind) == .authenticated) }
     }
 

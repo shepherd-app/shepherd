@@ -1130,9 +1130,7 @@ final class FleetDispatch: @unchecked Sendable {
     /// The create itself, with the snapshot's header when there is one. `sending` holds `id`.
     func sendCreate(_ id: UUID, completion: ((Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void)?) {
         guard let record = outbound[id], let target = record.targetHostID else { sending.remove(id); return }
-        // Burn the proof before the first possible network write, including an unanswered create.
-        if record.orchestratorWork != nil { outbound[id]?.workerUnsent = nil }
-        if record.orchestratorWork != nil, !acceptsWorker(record) || !commitLedger() {
+        if record.orchestratorWork != nil, record.pendingAssignment != nil || !acceptsWorker(record) {
             sending.remove(id)
             cancel(id, workerOwner: record.parentAgentID)
             return completion?(.failure(Self.refusal(FleetDispatchCode.hostNotReady, "Worker admission changed"))) ?? ()
@@ -1178,6 +1176,17 @@ final class FleetDispatch: @unchecked Sendable {
             // A cancel still owed to this Mac, from when the work was sent elsewhere, goes first on the same link: it would stop this try
             // if it came after, and the old record would answer for this one.
             let owed = owedCancels[id]?.contains(target) == true
+            if record.orchestratorWork != nil {
+                // Burn the proof only with a link and immediately before handing off to transport.
+                // A failed local commit cannot have transmitted anything; never invent proof for retries.
+                outbound[id]?.workerUnsent = nil
+                guard !owed, commitLedger() else {
+                    outbound[id]?.workerUnsent = record.workerUnsent
+                    sending.remove(id)
+                    cancel(id, workerOwner: record.parentAgentID)
+                    return completion?(.failure(Self.workerWriteRefusal)) ?? ()
+                }
+            }
             if !owed { creating.insert(id) }
             Task { [weak self] in
                 do {

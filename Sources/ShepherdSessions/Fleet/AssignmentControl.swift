@@ -1,22 +1,21 @@
 import Foundation
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdRemote
 
 extension SessionServer {
     /// Host process only. Neither pairing, sync nor a client's hello can grant access.
     /// Grants expire with this server, or earlier on revocation.
-    public func setAssignmentControl(device: UUID, lead: AgentID, allowed: Bool) async throws {
-        try await queue.runThrowing {
-            if !allowed {
-                self.assignmentGrants[device]?.remove(lead)
-                return
-            }
-            guard self.orchestratorsAvailable, self.fleet?.activeMobile(device) == true,
-                  self.store.state.agents.contains(where: { $0.id == lead && $0.orchestrator != nil }) else {
-                throw OrchestratorRefusal("Expected a paired mobile device and an Orchestrator.")
-            }
-            self.assignmentGrants[device, default: []].insert(lead)
+    func applyAssignmentGrant(_ grant: AssignmentGrant) throws {
+        if !grant.allowed {
+            assignmentGrants[grant.device]?.remove(grant.lead)
+            return
         }
+        guard orchestratorsAvailable, fleet?.activeMobile(grant.device) == true,
+              store.state.agents.contains(where: { $0.id == grant.lead && $0.orchestrator != nil }) else {
+            throw OrchestratorRefusal("Expected a paired mobile device and an Orchestrator.")
+        }
+        assignmentGrants[grant.device, default: []].insert(grant.lead)
     }
 
     /// Same queue turn as authorization. Compare both durable owners, never a client snapshot.
@@ -80,6 +79,7 @@ extension SessionServer {
               selected == target else { throw invalid }
 
         var next = record
+        next.pendingAssignment = .init(attempt: attempt, host: remote.hostID, send: request.action == .send)
         next.assignmentAttempt = UUID()
         next.targetHostID = target
         next.targetHostName = mac.name
@@ -97,7 +97,7 @@ extension SessionServer {
             receipt.uncertain = true
         }
         lead.replaceHeldAssignment(item.id, remote: receipt, at: Date())
-        // Stage held first. A crash between stores leaves a non-runnable mismatch, never two creates.
+        // The prepared operation is durable and not runnable until both receipts agree.
         engine.outbound[id] = next
         do {
             guard engine.commitLedger() else { throw invalid }
@@ -107,6 +107,55 @@ extension SessionServer {
             engine.save()
             throw error
         }
-        if request.action == .send { engine.send(id, completion: nil) }
+        engine.outbound[id]?.pendingAssignment = nil
+        if request.action == .send {
+            engine.send(id, completion: nil)
+            if engine.outbound[id]?.state == .cancelled { throw invalid }
+        }
+    }
+
+    /// Complete only the bookkeeping of an interrupted placement. Even a staged Send is
+    /// consumed as a held attempt: neither startup nor a retransmission dispatches it.
+    func recoverAssignmentPlacements() {
+        guard let engine = fleet?.dispatch else { return }
+        for record in engine.outbound.values {
+            guard let pending = record.pendingAssignment, let attempt = record.assignmentAttempt,
+                  attempt != pending.attempt, let target = record.targetHostID, let name = record.targetHostName,
+                  pending.send == (target == pending.host), target != engine.hostID,
+                  record.state == .heldRestart, record.workerUnsent == true, record.checkingDelivery != true,
+                  record.workerRevision == nil, record.workerReceiptHash == nil, record.remoteAgentID == nil,
+                  record.cancelPending != true, record.kind == .agentDispatch, record.parentHostID == engine.hostID,
+                  let parent = record.parentAgentID, let work = record.orchestratorWork,
+                  let index = store.state.agents.firstIndex(where: { $0.id == parent }),
+                  var lead = store.state.agents[index].orchestrator, let item = lead[work],
+                  let old = item.placement?.remote, old.dispatchID == record.id, old.agentID == nil,
+                  item.spaceID == record.spaceID, old.repoKey == record.repoKey, old.commit == record.commitSHA,
+                  (old.assignmentAttempt == pending.attempt && old.hostID == pending.host) ||
+                  (old.assignmentAttempt == attempt && old.hostID == target)
+            else { continue }
+            if item.awaitsRemoteStop {
+                // No network write was possible. Keep the stopped lead's identity for confirmation.
+                engine.outbound[record.id]?.targetHostID = old.hostID
+                engine.outbound[record.id]?.assignmentAttempt = old.assignmentAttempt
+                engine.outbound[record.id]?.pendingAssignment = nil
+                engine.cancel(record.id, workerOwner: parent)
+                continue
+            }
+            guard item.followsRemote else { continue }
+            var held = OrchestratorRemote(dispatchID: record.id, hostID: target, name: name, repoKey: old.repoKey, commit: old.commit)
+            held.assignmentAttempt = attempt
+            held.previousAttempt = pending.attempt
+            held.previousWasSend = pending.send
+            held.heldUnsent = true
+            held.uncertain = true
+            lead.replaceHeldAssignment(work, remote: held, at: Date())
+            do {
+                try mutateState { $0.agents[index].orchestrator = lead }
+                engine.outbound[record.id]?.pendingAssignment = nil
+                engine.save()
+            } catch {
+                ShepherdLog.warning("Fleet held an interrupted assignment for recovery.")
+            }
+        }
     }
 }

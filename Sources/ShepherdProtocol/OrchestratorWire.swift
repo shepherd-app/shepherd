@@ -9,6 +9,19 @@ public enum OrchestratorRequest: Codable, Hashable, Sendable {
     case resume(AgentID)
 }
 
+/// Sent only over this Mac's authenticated local socket. Never inferred from a mobile hello.
+public struct AssignmentGrant: Codable, Hashable, Sendable {
+    public let device: UUID
+    public let lead: AgentID
+    public let allowed: Bool
+
+    public init(device: UUID, lead: AgentID, allowed: Bool) {
+        self.device = device
+        self.lead = lead
+        self.allowed = allowed
+    }
+}
+
 /// A compare-and-set against the current sender receipt. Never accepts a task, path or caller identity.
 public struct AssignmentControl: Codable, Hashable, Sendable {
     public enum Action: Codable, Hashable, Sendable {
