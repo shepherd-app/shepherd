@@ -28,12 +28,7 @@ struct HostedSettingsTests {
         try await eventuallyOnMain("Serve this Mac to listen in the host") { opened != nil }
         let port = try #require(opened)
 
-        let socket = host.dir.appendingPathComponent("h.sock").path
-        let tokenURL = host.dir.appendingPathComponent("remote-token")
-        try host.server.startLocalListener(path: socket, tokenURL: tokenURL)
-        let token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-        let client = RemoteHostClient(localSocket: socket)
-        _ = try await client.connect(host: "", port: 0, token: token, clientName: "Shepherd")
+        let client = try await connectedClient(of: host)
         defer { client.disconnect() }
 
         #expect(try await client.hostSettings().designToolEnabled == false)

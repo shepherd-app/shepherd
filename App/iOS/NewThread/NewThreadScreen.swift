@@ -26,7 +26,7 @@ struct NewThreadScreen: View {
         }
         .background(Color.sh.bgWindow)
         .navigationTitle(orchestrator ? "New Orchestrator" : "New thread")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarTitleDisplayMode(navigator.layout == .phone ? .large : .inline)
         .toolbar {
             if navigator.layout == .phone {
                 ToolbarItem(placement: .cancellationAction) {
@@ -186,7 +186,7 @@ private struct NewThreadForm: View {
             // The width on offer, not the stack's own: a sheet that opens narrow would otherwise stay stacked once it has grown.
             .frame(maxWidth: .infinity, alignment: .leading)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { rowWidth = $0 }
-            .background(alignment: .leading) { if pad, !stacked { leveledRow } }
+            .background(alignment: .leading) { if !stacked { leveledRow } }
             .padding(.horizontal, -SH.Space.m)
             .frame(minHeight: SH.Height.touch)
             .disabled(model.starting)
@@ -194,14 +194,15 @@ private struct NewThreadForm: View {
     }
 
     @ViewBuilder private func rowParts(stacked: Bool) -> some View {
-        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: SH.Space.s))
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: SH.Space.xs))
         layout {
             NewThreadAttachButton(model: model)
             workplace(stacked: stacked)
             if !stacked { Spacer(minLength: 0) }
             // On one line the thinking word gives way before the host's name; the picker still shows it.
-            modelChip(level: pad && model.offersThinking && (stacked || leveledRowWidth <= rowWidth))
-            if MobileDictation.shared.enabled {
+            modelChip(level: model.offersThinking && (stacked || leveledRowWidth <= rowWidth))
+            // On phone/Duo the keyboard already carries dictation; keeping it off the narrow row gives repo + model room (DuoRedesignClosedNewThread).
+            if pad, MobileDictation.shared.enabled {
                 SHDictationButton(listening: false) { MobileDictation.shared.toggle(dictationComposer) }
             }
         }
@@ -210,17 +211,17 @@ private struct NewThreadForm: View {
     /// `rowParts` on one line as it would be with everything whole, for its width alone. A measure rather than
     /// `ViewThatFits`, which would swap the chip out from under its own popover as the level changes.
     private var leveledRow: some View {
-        HStack(spacing: SH.Space.s) {
+        HStack(spacing: SH.Space.xs) {
             Color.clear.frame(width: SH.Height.touch, height: 0)
             HStack(spacing: SH.Space.xs) {
                 repoLabel(model.repoName ?? "Choose repo")
                 hostLabel(model.host?.name ?? "Choose host")
             }
-            .font(.sh(.ui, weight: .regular))
-            .padding(.horizontal, SH.Space.m)
+            .font(.sh(.caption, weight: .regular))
+            .padding(.horizontal, pad ? SH.Space.m : SH.Space.xs)
             Color.clear.frame(width: 0, height: 0)
             modelChipLabel(level: model.offersThinking)
-            if MobileDictation.shared.enabled { SHDictationButton(listening: false) {} }
+            if pad, MobileDictation.shared.enabled { SHDictationButton(listening: false) {} }
         }
         .fixedSize()
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { leveledRowWidth = $0 }
@@ -230,8 +231,8 @@ private struct NewThreadForm: View {
     }
 
     private func repoLabel(_ repo: String) -> some View {
-        HStack(spacing: SH.Space.s) {
-            Image(systemName: SHGlyph.repository.symbolName).font(.sh(.ui, weight: .regular)).accessibilityHidden(true)
+        HStack(spacing: SH.Space.xs) {
+            Image(systemName: SHGlyph.repository.symbolName).font(.sh(.caption, weight: .regular)).accessibilityHidden(true)
             Text(repo).fontWeight(.medium).foregroundStyle(Color.sh.textPrimary).lineLimit(1).truncationMode(.middle)
         }
     }
@@ -280,9 +281,9 @@ private struct NewThreadForm: View {
             .accessibilityLabel("Host, \(host)")
             .popover(isPresented: pad ? panel(.host) : .constant(false), arrowEdge: .top) { hostPopover }
         }
-        .font(.sh(.ui, weight: .regular))
+        .font(.sh(.caption, weight: .regular))
         .foregroundStyle(Color.sh.textSecondary)
-        .padding(.horizontal, SH.Space.m)
+        .padding(.horizontal, pad ? SH.Space.m : SH.Space.xs)
     }
 
     /// "claude-opus ⌄", with the thinking level after it on iPad where the row has room: opens the sheet (popover on iPad)
@@ -308,10 +309,11 @@ private struct NewThreadForm: View {
             ?? NativeModelChoices.composerName(NewThreadRules.shortModel(AgentEngine.parse(model.defaults.model).model))
     }
 
-    /// The harness's mark before the model. The row's 44pt and wider inset, where a thread's pill uses 42 and 4.
+    /// The harness's mark before the model on iPad; on phone/Duo closed, text + thinking alone so repo and model fit on one line
+    /// without truncating (DuoRedesignClosedNewThread).
     private func modelChipLabel(level: Bool) -> some View {
-        SHTouchModelChipLabel(model: modelTitle, harness: model.selectedHarness?.rawValue, thinking: level ? model.thinking.title : nil,
-                              padding: SH.Space.m, minHeight: SH.Height.touch)
+        SHTouchModelChipLabel(model: modelTitle, harness: pad ? model.selectedHarness?.rawValue : nil, thinking: level ? model.thinking.title : nil,
+                              padding: pad ? SH.Space.m : SH.Space.xs, minHeight: SH.Height.touch)
     }
 
     private func open(_ panel: NewThreadModel.Panel) {
@@ -361,20 +363,24 @@ private struct NewThreadForm: View {
             .accessibilityLabel(title)
     }
 
-    /// "New worktree on shepherd · Where it runs… changes the repo, host and branch." (the boards' `.gt-foot`): opens the worktree's settings.
+    /// "New worktree from nightly ⌄" (DuoRedesignClosedNewThread's `.nt-under`): compact single-line picker that stays clear of the keyboard.
     private var footnote: some View {
-        let text = NewThreadRules.worktreeSummary(repo: model.space?.name, worktree: model.usesWorktree, noSpace: model.noSpace)
+        let text = NewThreadRules.worktreePickerLabel(repo: model.space?.name, worktree: model.usesWorktree, base: model.base.base, noSpace: model.noSpace)
         return Button {
             model.workspaceAnchor = .worktree
             model.panel = pad ? .worktree : .workspace
         } label: {
-            Text("\(text) \u{00B7} Where it runs\u{2026} changes the repo, host and branch.")
-                .font(.sh(.ui, weight: .regular))
-                .foregroundStyle(Color.sh.textTertiary)
-                .multilineTextAlignment(.leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, SH.Space.xs)
-                .contentShape(Rectangle())
+            HStack(spacing: SH.Space.xs) {
+                Text(text)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                SHChipChevron()
+            }
+            .font(.sh(.caption, weight: .regular))
+            .foregroundStyle(Color.sh.textSecondary)
+            .frame(minHeight: SH.Height.touch, alignment: .center)
+            .padding(.horizontal, SH.Space.xs)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(text)

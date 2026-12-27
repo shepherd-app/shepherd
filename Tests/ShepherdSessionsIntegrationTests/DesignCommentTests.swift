@@ -25,6 +25,7 @@ struct DesignCommentIntegrationTests {
     /// A design drawn by `agentID`, with board A placed on its canvas.
     static func design(_ h: ScratchServer, agentID: AgentID?) async throws -> DesignID {
         let id = DesignID()
+        if agentID == nil { try await h.seed(Fixture.workspace([], space: Fixture.space())) }
         _ = try await h.server.createDesign(Design(id: id, name: "Checkout funnel", agentID: agentID, createdAt: 1_000))
         // As `startDesignAgent` leaves it: the agent names its design too, so its sends keep no recovery checkpoint.
         if let agentID { try await h.server.setAgentDesignForTests(agentID, design: id) }
@@ -111,8 +112,6 @@ struct DesignCommentIntegrationTests {
     @Test func aCommentWithoutAnAgentToTakeItIsKeptAndSaysWhy() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        let space = Fixture.space()
-        try await h.seed(Fixture.workspace([], space: space))
         let designID = try await Self.design(h, agentID: nil)
         let outcome = try await h.server.addDesignComment(designID, draft: Self.draft())
         #expect(outcome.undelivered == "The design has no agent.")
@@ -165,8 +164,6 @@ struct DesignCommentIntegrationTests {
     @Test func commentsKeepTheirOwnRevisionAndOnlyTheViewerResolves() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        let space = Fixture.space()
-        try await h.seed(Fixture.workspace([], space: space))
         let designID = try await Self.design(h, agentID: nil)
         let before = try await h.server.designSnapshot(designID).revision
 
@@ -200,8 +197,6 @@ struct DesignCommentIntegrationTests {
     func aCommentOnNothingTheBoardDrawsIsRefused(_ name: String, _ draft: DesignCommentDraft, _ code: String) async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        let space = Fixture.space()
-        try await h.seed(Fixture.workspace([], space: space))
         let designID = try await Self.design(h, agentID: nil)
         do {
             _ = try await h.server.addDesignComment(designID, draft: draft)
@@ -215,8 +210,6 @@ struct DesignCommentIntegrationTests {
     @Test func aRewriteReanchorsItsCommentsAndARemovedBoardDetachesThem() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        let space = Fixture.space()
-        try await h.seed(Fixture.workspace([], space: space))
         let designID = try await Self.design(h, agentID: nil)
         let comment = try await h.server.addDesignComment(designID, draft: Self.draft()).comment
 
@@ -241,8 +234,6 @@ struct DesignCommentIntegrationTests {
     @Test func commentsOutliveTheStoreThatWroteThem() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        let space = Fixture.space()
-        try await h.seed(Fixture.workspace([], space: space))
         let designID = try await Self.design(h, agentID: nil)
         let comment = try await h.server.addDesignComment(designID, draft: Self.draft()).comment
         let reread = DesignStore(directory: h.server.designs.directory)

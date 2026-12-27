@@ -260,6 +260,8 @@ public enum FleetDispatchControl: Codable, Hashable, Sendable {
     case close
     /// Send the thread a message. A finished dispatch starts a new run on the same thread.
     case message(text: String, delivery: FleetMessageDelivery)
+    /// Distinct kind so even a stale capability cannot downgrade to a non-idempotent send.
+    case messageOnce(sequence: UInt64, text: String, delivery: FleetMessageDelivery)
     /// A move: the sender has written its tombstone, and the thread starts here now. Repeating it answers the same record
     /// (`fleet.move.v1`; only ever sent to a Mac that offers it).
     case commit
@@ -267,8 +269,8 @@ public enum FleetDispatchControl: Codable, Hashable, Sendable {
     /// Rename the existing thread, even after its run finishes (`fleet.dispatch.rename.v1`).
     case rename(name: String)
 
-    private enum Kind: String, Codable { case status, cancel, close, message, commit, rename }
-    private enum CodingKeys: String, CodingKey { case type, text, delivery, name }
+    private enum Kind: String, Codable { case status, cancel, close, message, messageOnce, commit, rename }
+    private enum CodingKeys: String, CodingKey { case type, text, delivery, name, sequence }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -278,6 +280,10 @@ public enum FleetDispatchControl: Codable, Hashable, Sendable {
         case .close: self = .close
         case .commit: self = .commit
         case .rename: self = .rename(name: try c.decode(String.self, forKey: .name))
+        case .messageOnce:
+            self = .messageOnce(sequence: try c.decode(UInt64.self, forKey: .sequence),
+                                text: try c.decode(String.self, forKey: .text),
+                                delivery: try c.decode(FleetMessageDelivery.self, forKey: .delivery))
         case .message:
             self = .message(text: try c.decode(String.self, forKey: .text),
                             delivery: (try? c.decodeIfPresent(FleetMessageDelivery.self, forKey: .delivery)) ?? .followUp)
@@ -294,6 +300,11 @@ public enum FleetDispatchControl: Codable, Hashable, Sendable {
         case .rename(let name):
             try c.encode(Kind.rename, forKey: .type)
             try c.encode(name, forKey: .name)
+        case .messageOnce(let sequence, let text, let delivery):
+            try c.encode(Kind.messageOnce, forKey: .type)
+            try c.encode(sequence, forKey: .sequence)
+            try c.encode(text, forKey: .text)
+            try c.encode(delivery, forKey: .delivery)
         case .message(let text, let delivery):
             try c.encode(Kind.message, forKey: .type)
             try c.encode(text, forKey: .text)

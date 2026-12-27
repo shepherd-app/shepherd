@@ -214,7 +214,6 @@ struct DiffDrawingTests {
             return scroll.contentView.bounds.minY < 1 && scroll.contentView.bounds.height <= 400
                 && scroll.contentView.bounds.maxY < scroll.documentView!.bounds.height - 1000
         }
-        #expect(scroll.contentView.bounds.maxY < scroll.documentView!.bounds.height - 1000)
         model.scrollSplitCode(at: CGPoint(x: 450, y: 150), delta: -100, viewportWidth: 600)
         #expect(position.newOffset == 100 && position.oldOffset == 0)
     }
