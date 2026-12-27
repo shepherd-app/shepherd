@@ -48,6 +48,8 @@ final class OrchestratorDesk {
     private var saving: Task<Void, Never>?
     /// The last word from GitHub, until it is recorded and its thread closed.
     private var noting: Task<Void, Never>?
+    /// Test hook fired right after a fallback move is persisted pending, before continuation delivery.
+    var beforeFallbackContinuation: (@MainActor () async -> Void)?
 
     init(server: SessionServer, hosting: ThreadHosting, tookOver: Bool = false) {
         self.server = server
@@ -491,14 +493,16 @@ final class OrchestratorDesk {
         let provider = item.model.map(ProviderLimit.provider)
         let next = current.fallbackModels.first { ProviderLimit.provider($0) != provider }
         let approvals = current.fallbackModels
-        let owns: @Sendable (ShepherdState, SessionID) -> Bool = { state, bound in
+        let ownsWork: @Sendable (ShepherdState) -> Bool = { state in
             guard let worker = state.agents.first(where: { $0.id == agent }),
                   let lead = state.agents.first(where: { $0.id == id })?.orchestrator,
                   let work = lead.work(of: agent) else { return false }
             return !lead.stopped && work.id == item.id && work.state == .working
                 && work.updatedAt == item.updatedAt && work.model == item.model
                 && worker.completedAt == completion && (worker.status == .done || worker.status == .idle)
-                && Self.boundSession(agent, in: state) == bound
+        }
+        let owns: @Sendable (ShepherdState, SessionID?) -> Bool = { state, bound in
+            ownsWork(state) && Self.boundSession(agent, in: state) == bound
         }
         guard owns(server.state, session) else { return }
         let model: String?
@@ -507,43 +511,86 @@ final class OrchestratorDesk {
             let parsed = AgentEngine.parse(next)
             model = try? await server.resolveLaunch(parsed.model, engine: parsed.engine, thinking: item.thinking).choice.qualified
         } else { model = nil }
-        do {
-            try await enqueueSave { [self] in
-                guard owns(server.state, session) else { return }
-                let authorized: @Sendable (ShepherdState, SessionID) -> Bool = { state, bound in
-                    owns(state, bound) && state.agents.first(where: { $0.id == id })?.orchestrator?.fallbackModels == approvals
-                }
-                guard let next, let model, authorized(server.state, session) else {
-                    throw OrchestratorRefusal("No current approved fallback.")
-                }
-                let destination = try await server.setThreadModel(agent, to: model) { authorized($0, session) }
+        let unavailableReason = next == nil
+            ? "Its provider's limit was reached. Tell the Orchestrator which other model it may use, or continue it once the limit resets"
+            : "Provider limit reached. Could not confirm an approved fallback. Check its sign-in or choose another model."
+        _ = try? await enqueueSave { [self] in
+            guard owns(server.state, session) else { return }
+            let authorized: @Sendable (ShepherdState, SessionID?) -> Bool = { state, bound in
+                owns(state, bound) && state.agents.first(where: { $0.id == id })?.orchestrator?.fallbackModels == approvals
+            }
+            @MainActor func recordNeedsPerson(expectedSession: SessionID?, allowAnySession: Bool = false) async {
                 let now = Date()
-                let moved = try await Self.save(id, on: server) { lead, state in
-                    guard authorized(state, destination), let index = lead.work.firstIndex(where: { $0.id == item.id }) else { return false }
+                do {
+                    try await Self.save(id, on: server) { lead, state in
+                        guard allowAnySession ? ownsWork(state) : owns(state, expectedSession) else { return }
+                        lead.needsPerson(agent, unavailableReason, tellLead: true, at: now)
+                    }
+                    tell(id)
+                } catch { ShepherdLog.warning("orchestrator \(id): \(error)") }
+            }
+            guard let next, let model, authorized(server.state, session) else {
+                await recordNeedsPerson(expectedSession: session)
+                return
+            }
+            let confirmed: SessionServer.ConfirmedThreadModel
+            do {
+                confirmed = try await server.setThreadModel(agent, to: model) { authorized($0, session) }
+            } catch let failure as SessionServer.ThreadModelChangeFailure {
+                // A failed harness switch or relaunch rolls back onto a new session (or none);
+                // still report the limit failure while `ownsWork` holds rather than succeeding silently.
+                await recordNeedsPerson(expectedSession: failure.attemptedMove ? failure.sessionAfterMove : session,
+                                        allowAnySession: failure.attemptedMove)
+                return
+            } catch {
+                await recordNeedsPerson(expectedSession: session)
+                return
+            }
+            let now = Date()
+            let saved: Bool
+            do {
+                saved = try await Self.save(id, on: server) { lead, state in
+                    guard authorized(state, confirmed.sessionID),
+                          let index = lead.work.firstIndex(where: { $0.id == item.id }) else { return false }
                     lead.work[index].model = next
                     lead.pending(agent, "Moved to \(next); waiting for a turn", at: now)
                     return true
                 }
-                guard moved, Self.boundSession(agent, in: server.state) == destination else {
-                    throw OrchestratorRefusal("Fallback ownership changed.")
-                }
-                if !(await server.pushMessage(toAgent: agent, text: OrchestratorText.moved(to: next))) {
-                    try await Self.save(id, on: server) { lead, state in
-                        guard Self.boundSession(agent, in: state) == destination, lead.work(of: agent)?.isPending == true else { return }
-                        lead.couldNotStart(item.id, thread: agent, "Fallback delivery failed.", keepThread: true, at: now)
-                    }
-                    tell(id)
-                }
-            }.value
-        } catch {
-            let reason = next == nil
-                ? "Its provider's limit was reached. Tell the Orchestrator which other model it may use, or continue it once the limit resets"
-                : "Provider limit reached. Could not confirm an approved fallback. Check its sign-in or choose another model."
-            record(id, notify: true) { lead, now, state in
-                guard owns(state, session) else { return }
-                lead.needsPerson(agent, reason, tellLead: true, at: now)
+            } catch {
+                await recordNeedsPerson(expectedSession: confirmed.sessionID, allowAnySession: true)
+                return
             }
-        }
+            guard saved else {
+                await recordNeedsPerson(expectedSession: confirmed.sessionID, allowAnySession: true)
+                return
+            }
+            if let hook = beforeFallbackContinuation { await hook() }
+            let pendingAuthorized: @Sendable (ShepherdState) -> Bool = { state in
+                guard let lead = state.agents.first(where: { $0.id == id })?.orchestrator,
+                      let work = lead.work(of: agent) else { return false }
+                return !lead.stopped && work.id == item.id && work.isPending && work.updatedAt == now
+            }
+            let delivery = await server.pushBoundContinuation(
+                toAgent: agent,
+                text: OrchestratorText.moved(to: next),
+                confirmed: confirmed,
+                authorized: pendingAuthorized
+            )
+            guard delivery != .delivered else { return }
+            let failureDetail = delivery == .mismatched
+                ? "Fallback continuation refused because the worker session or model changed."
+                : "Fallback delivery failed."
+            let failedAt = Date()
+            do {
+                try await Self.save(id, on: server) { lead, state in
+                    guard pendingAuthorized(state),
+                          let index = lead.work.firstIndex(where: { $0.id == item.id }) else { return }
+                    if delivery == .mismatched { lead.work[index].model = item.model }
+                    lead.couldNotStart(item.id, thread: agent, failureDetail, keepThread: true, at: failedAt)
+                }
+                tell(id)
+            } catch { ShepherdLog.warning("orchestrator \(id): \(error)") }
+        }.value
     }
 
     /// GitHub's word on a worker's pull request, from `PullRequestLinks`.

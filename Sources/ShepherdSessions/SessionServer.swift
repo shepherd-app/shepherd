@@ -8514,9 +8514,27 @@ public final class SessionServer: @unchecked Sendable {
 
     /// Receipt-to-queue transfer happens on the state-owning queue, with no untracked gap.
     private func dispatchPeerTask(_ id: Int) {
-        guard var pending = peerDeliveries[id], pending.received, !pending.dispatched,
-              let thread = rpcThread(forAgent: pending.agentID), thread.isServable,
-              thread.session.isAlive, thread.session.id == pending.sessionID else { return }
+        guard var pending = peerDeliveries[id], pending.received, !pending.dispatched else { return }
+        guard let thread = rpcThread(forAgent: pending.agentID), thread.isServable,
+              thread.session.isAlive, thread.session.id == pending.sessionID else {
+            if pending.hasStrictBinding,
+               let bound = boundSession(of: pending.agentID), bound != pending.sessionID {
+                peerDeliveries.removeValue(forKey: id)
+            }
+            return
+        }
+        if pending.hasStrictBinding {
+            let engine = store.state.agents.first(where: { $0.id == pending.agentID })?.engine ?? .pi
+            guard !movingThreads.contains(pending.agentID), harnessSwitches[pending.agentID] == nil,
+                  boundSession(of: pending.agentID) == pending.sessionID,
+                  (pending.expectedPiSessionID == nil || thread.piSessionID == pending.expectedPiSessionID),
+                  (pending.expectedGeneration == nil || thread.generation == pending.expectedGeneration),
+                  (pending.expectedEngine == nil || engine == pending.expectedEngine),
+                  (pending.expectedModel == nil || thread.model == pending.expectedModel) else {
+                peerDeliveries.removeValue(forKey: id)
+                return
+            }
+        }
         // The model read it from `fleet_wait` or `fleet_read` while it was on its way.
         if let result = pending.fleetResultID, fleet?.dispatch.readResults.contains(result) == true {
             peerDeliveries.removeValue(forKey: id)
@@ -8525,10 +8543,126 @@ public final class SessionServer: @unchecked Sendable {
         pending.dispatched = true
         peerDeliveries[id] = pending
         thread.lastInputFromPerson = false
+        let authorization: () -> Bool = !pending.hasStrictBinding ? { true } : { [weak self, weak thread] in
+            guard let self, let thread,
+                  !self.movingThreads.contains(pending.agentID), self.harnessSwitches[pending.agentID] == nil,
+                  self.boundSession(of: pending.agentID) == pending.sessionID,
+                  self.rpcThread(forAgent: pending.agentID) === thread,
+                  thread.session.id == pending.sessionID, thread.session.isAlive,
+                  (pending.expectedPiSessionID == nil || thread.piSessionID == pending.expectedPiSessionID),
+                  (pending.expectedGeneration == nil || thread.generation == pending.expectedGeneration),
+                  (pending.expectedEngine == nil || (self.store.state.agents.first(where: { $0.id == pending.agentID })?.engine ?? .pi) == pending.expectedEngine),
+                  (pending.expectedModel == nil || thread.model == pending.expectedModel) else { return false }
+            return true
+        }
         thread.send(id: UUID(), text: pending.text, delivery: .followUp, images: [], alone: true, fleetResultID: pending.fleetResultID,
-                    fromPerson: false) { [weak self] result in
+                    fromPerson: false, authorization: authorization) { [weak self] result in
             // Refusal stays fenced until exit; successful dispatch or queueing is now tracked.
             if case .accepted = result { self?.peerDeliveries.removeValue(forKey: id) }
+            else if pending.hasStrictBinding { self?.peerDeliveries.removeValue(forKey: id) }
+        }
+    }
+
+    /// Push a fallback continuation strictly bound to a confirmed live session, generation, engine, and model.
+    /// Never delivers if the thread's session, generation, engine, or model has drifted or a harness switch is active.
+    func pushBoundContinuation(
+        toAgent agentID: AgentID,
+        text: String,
+        confirmed: ConfirmedThreadModel,
+        authorized: @escaping @Sendable (ShepherdState) -> Bool
+    ) async -> BoundContinuationResult {
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                guard !movingThreads.contains(agentID), harnessSwitches[agentID] == nil,
+                      boundSession(of: agentID) == confirmed.sessionID,
+                      let agent = store.state.agents.first(where: { $0.id == agentID }),
+                      (agent.engine ?? .pi) == confirmed.engine,
+                      let thread = rpcThread(forAgent: agentID),
+                      thread.session.id == confirmed.sessionID,
+                      thread.session.isAlive, thread.isServable, !thread.running,
+                      thread.piSessionID == confirmed.piSessionID,
+                      thread.generation == confirmed.generation,
+                      thread.model == confirmed.model,
+                      authorized(store.state) else {
+                    continuation.resume(returning: .mismatched)
+                    return
+                }
+                guard peerDeliveries.count < 4096,
+                      peerDeliveries.values.filter({ $0.agentID == agentID }).count < 64 else {
+                    continuation.resume(returning: .failed)
+                    return
+                }
+                let matchingClients = clients.values.filter { client in
+                    guard client.agentID == agentID, connection(client, speaksFor: agentID) else { return false }
+                    if confirmed.engine == .pi {
+                        guard client.hostTools == nil else { return false }
+                        if let peerPID = client.peerPID,
+                           let matchedSession = sessions.first(where: { _, value in
+                               if case .rpc(let rpc, _) = value { return rpc.isAlive && rpc.processIdentifier == peerPID }
+                               return false
+                           })?.key {
+                            return matchedSession == confirmed.sessionID
+                        }
+                        return true
+                    } else {
+                        return client.hostTools?.sessionID == confirmed.sessionID
+                    }
+                }
+                let client = matchingClients.first { $0.hostTools?.sessionID == confirmed.sessionID || $0.peerPID == thread.session.processIdentifier }
+                    ?? matchingClients.first
+                if let client {
+                    nextPeerDeliveryID += 1
+                    let id = nextPeerDeliveryID
+                    guard peerDeliveries.values.reduce(0, { $0 + $1.text.utf8.count }) + text.utf8.count <= 2 * NDJSON.maxPayloadBytes else {
+                        continuation.resume(returning: .failed)
+                        return
+                    }
+                    guard let payload = try? NDJSON.encode(ExtensionReply.message(id: id, text: text, delivery: .task)),
+                          payload.count - 1 <= NDJSON.maxPayloadBytes else {
+                        continuation.resume(returning: .failed)
+                        return
+                    }
+                    peerDeliveries[id] = PendingPeerDelivery(
+                        agentID: agentID,
+                        client: client,
+                        sessionID: confirmed.sessionID,
+                        text: text,
+                        delivery: .task,
+                        fleetResultID: nil,
+                        expectedPiSessionID: confirmed.piSessionID,
+                        expectedGeneration: confirmed.generation,
+                        expectedEngine: confirmed.engine,
+                        expectedModel: confirmed.model
+                    )
+                    enqueuePayload(payload, to: client)
+                    let ok = clients[client.fd] === client
+                    if !ok { peerDeliveries.removeValue(forKey: id) }
+                    continuation.resume(returning: ok ? .delivered : .failed)
+                    return
+                }
+                guard confirmed.engine != .pi, text.utf8.count <= NDJSON.maxPayloadBytes else {
+                    continuation.resume(returning: .failed)
+                    return
+                }
+                thread.lastInputFromPerson = false
+                thread.send(id: UUID(), text: text, delivery: .followUp, images: [], alone: true,
+                            fleetResultID: nil, fromPerson: false, authorization: { [weak self, weak thread] in
+                                guard let self, let thread,
+                                      !self.movingThreads.contains(agentID), self.harnessSwitches[agentID] == nil,
+                                      self.boundSession(of: agentID) == confirmed.sessionID,
+                                      self.rpcThread(forAgent: agentID) === thread,
+                                      thread.session.id == confirmed.sessionID, thread.session.isAlive,
+                                      thread.piSessionID == confirmed.piSessionID,
+                                      thread.generation == confirmed.generation,
+                                      thread.model == confirmed.model,
+                                      (self.store.state.agents.first(where: { $0.id == agentID })?.engine ?? .pi) == confirmed.engine,
+                                      authorized(self.store.state) else { return false }
+                                return true
+                            }) { result in
+                    if case .accepted = result { continuation.resume(returning: .delivered) }
+                    else { continuation.resume(returning: .failed) }
+                }
+            }
         }
     }
 
@@ -12152,7 +12286,7 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     /// Held across process shutdown, conversation copy and the atomic workspace update.
-    private var movingThreads: Set<AgentID> = []
+    var movingThreads: Set<AgentID> = []
     private struct PendingPeerDelivery {
         let agentID: AgentID
         weak var client: ExtensionConnection?
@@ -12160,8 +12294,16 @@ public final class SessionServer: @unchecked Sendable {
         let text: String
         let delivery: AgentMessageDelivery
         let fleetResultID: UUID?
+        var expectedPiSessionID: String? = nil
+        var expectedGeneration: String? = nil
+        var expectedEngine: AgentEngine? = nil
+        var expectedModel: String? = nil
         var received = false
         var dispatched = false
+
+        var hasStrictBinding: Bool {
+            expectedPiSessionID != nil || expectedGeneration != nil || expectedEngine != nil || expectedModel != nil
+        }
     }
     private var peerDeliveries: [Int: PendingPeerDelivery] = [:]
     private var nextPeerDeliveryID = 0
@@ -14651,7 +14793,9 @@ extension SessionServer {
             deliveries: peerDeliveries.map { id, pending in
                 HostHandoff.Delivery(id: id, agentID: pending.agentID, fd: pending.client.flatMap { $0.hostTools == nil ? $0.fd : nil },
                                      sessionID: pending.sessionID, text: pending.text, delivery: pending.delivery,
-                                     fleetResultID: pending.fleetResultID, received: pending.received, dispatched: pending.dispatched)
+                                     fleetResultID: pending.fleetResultID, received: pending.received, dispatched: pending.dispatched,
+                                     expectedPiSessionID: pending.expectedPiSessionID, expectedGeneration: pending.expectedGeneration,
+                                     expectedEngine: pending.expectedEngine, expectedModel: pending.expectedModel)
             },
             nextDeliveryID: nextPeerDeliveryID,
             kept: keptStarts.map { HostHandoff.Kept(session: $0.key, problem: $0.value.problem, openingPrompts: $0.value.openingPrompts) },
@@ -14665,7 +14809,9 @@ extension SessionServer {
         nextPeerDeliveryID = held.nextDeliveryID
         for saved in held.deliveries {
             var pending = PendingPeerDelivery(agentID: saved.agentID, client: saved.fd.flatMap { clients[$0] }, sessionID: saved.sessionID,
-                                              text: saved.text, delivery: saved.delivery, fleetResultID: saved.fleetResultID)
+                                              text: saved.text, delivery: saved.delivery, fleetResultID: saved.fleetResultID,
+                                              expectedPiSessionID: saved.expectedPiSessionID, expectedGeneration: saved.expectedGeneration,
+                                              expectedEngine: saved.expectedEngine, expectedModel: saved.expectedModel)
             pending.received = saved.received
             pending.dispatched = saved.dispatched
             peerDeliveries[saved.id] = pending
