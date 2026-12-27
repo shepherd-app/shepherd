@@ -347,7 +347,7 @@ extension SessionServer {
 
 extension HarnessOffer {
     /// `listed`: it has models to offer; `failed`: its list couldn't be read.
-    func problem(of engine: AgentEngine, listed: Bool, failed: Bool) -> HarnessProblem? {
+    func problem(of engine: AgentEngine, listed: Bool, failed: Bool) -> ShepherdProtocol.HarnessProblem? {
         if let store = runtimeStore(for: engine), store.active(engine.rawValue) == nil { return .notInstalled }
         guard enabled(engine) else { return .off }
         // On in Settings, but not a build Shepherd can run.
