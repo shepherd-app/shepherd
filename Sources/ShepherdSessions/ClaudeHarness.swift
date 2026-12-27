@@ -63,8 +63,10 @@ public struct ClaudeHarness: AgentHarness {
         let ids = models.map { "anthropic/" + $0.id }
         return ModelListing(models: ids, defaultModel: ids.first,
                             withoutThinking: models.filter { $0.effortKnown && $0.effortLevels.isEmpty }.map { "anthropic/" + $0.id },
-                            thinkingLevels: Dictionary(models.filter { !$0.effortLevels.isEmpty }.map { ("anthropic/" + $0.id, ["off"] + $0.effortLevels) },
-                                                       uniquingKeysWith: { first, _ in first }),
+                            // The adapter supports Off (reset to CLI default) on known effort models only.
+                            thinkingLevels: Dictionary(models.map {
+                                ("anthropic/" + $0.id, $0.effortLevels.isEmpty ? [] : ["off"] + $0.effortLevels)
+                            }, uniquingKeysWith: { first, _ in first }),
                             serviceTiers: tiers(models), withoutImages: [], names: ModelListing.names(models.map { ("anthropic/" + $0.id, $0.name) }))
     }
 
@@ -236,7 +238,7 @@ public struct ClaudeHarness: AgentHarness {
                     "--workspace", cwd, "--tools", tools]
         // The person's and the project's AGENTS.md, which the adapter reads for each turn.
         if !coordinator { args += ["--agents-directory", launch.instructionsDirectory.path, "--user-home", launch.userHome] }
-        if let level = launch.thinking, level != .off {
+        if let level = launch.thinking {
             args += ["--thinking", level == .minimal ? "low" : level.rawValue]
         }
         if let seed = launch.seedHistory { args += ["--seed-history", seed.path] }

@@ -253,8 +253,10 @@ extension SessionServer {
         if startupModel == nil, request.piSessionID == nil, !request.standalone {
             startupModel = await projects.startupModel(for: space.path)
         }
+        let model = startupModel ?? defaults.model
+        let engine = AgentEngine.parse(model ?? "").engine
         var config = NewAgentConfig(spaceID: spaceID, workingDirectory: cwd ?? space.path,
-                                    model: startupModel ?? defaults.model, thinking: request.thinking ?? defaults.thinking,
+                                    model: model, thinking: engine.launchThinking(request.thinking, inherited: defaults.thinking),
                                     initialPrompt: request.initialPrompt, initialImages: request.initialImages,
                                     serviceTier: request.serviceTier)
         config.initialName = request.name

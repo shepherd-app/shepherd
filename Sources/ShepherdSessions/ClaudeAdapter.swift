@@ -261,10 +261,11 @@ final class ClaudeAdapter: @unchecked Sendable {
         case "set_hidden_tools": relay.hide(command["names"] as? [String] ?? []); reply()
         case "tool_response": relay.answer(command); reply()
         case "get_state":
-            reply(["sessionId": session, "sessionFile": file.path, "isStreaming": busy,
-                   "isCompacting": false, "pendingMessageCount": pending.count + steers.count,
-                   "model": ["provider": "anthropic", "id": model, "serviceTiers": fast == nil ? [] : ["standard", "fast"]] as Frame,
-                   "thinkingLevel": effort ?? "off"])
+            var state: Frame = ["sessionId": session, "sessionFile": file.path, "isStreaming": busy,
+                                "isCompacting": false, "pendingMessageCount": pending.count + steers.count,
+                                "model": ["provider": "anthropic", "id": model, "serviceTiers": fast == nil ? [] : ["standard", "fast"]] as Frame]
+            state["thinkingLevel"] = effort
+            reply(state)
         case "set_service_tier":
             guard let tier = command["tier"] as? String, tier == "standard" || tier == "fast" else {
                 return reply(error: "Choose Standard or Fast.")
@@ -285,7 +286,7 @@ final class ClaudeAdapter: @unchecked Sendable {
                 return reply(error: "Choose a supported Claude Code effort level.")
             }
             // Off leaves the effort to Claude Code's model default.
-            effort = value == "off" ? nil : value; reply()
+            effort = value; reply()
         case "set_instructions": sections[command["section"] as? String ?? "default"] = command["text"] as? String; reply()
         case "set_session_name": reply()
         case "stop_background_task":
@@ -630,7 +631,7 @@ final class ClaudeAdapter: @unchecked Sendable {
             args += ["--disallowedTools", denied.joined(separator: ",")]
         }
         if !tools.isEmpty { args += ["--add-dir", workspace] }
-        if let effort { args += ["--effort", effort] }
+        if let effort, effort != "off" { args += ["--effort", effort] }
         // Only for a model that lists effort levels: another refuses adaptive thinking.
         if !helper, chosen.thinkingSummaries, let account, ClaudeOptions.effortModels(root: account.root).contains(model) {
             args += ["--thinking", "adaptive", "--thinking-display", "summarized"]
