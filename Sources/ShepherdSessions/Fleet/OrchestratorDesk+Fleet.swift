@@ -112,8 +112,12 @@ extension OrchestratorDesk {
             // Missing transport state cannot substantiate a success. Keep it
             // quarantined until the sender ledger is available.
             guard let record else { return }
+            let before = lead(parent)?[item.id]
             do { try await change(parent) { lead, now in lead.validateOutcome(item, record: record, at: now) } }
             catch { return }
+            // Validation just unblocked dependents or failed the row: report and
+            // start now instead of waiting for the next tick.
+            if lead(parent)?[item.id] != before { tell(parent); pump(parent) }
         } else if item.followsRemote {
             // Status reads and periodic checks are read-only until the projection changes.
             guard var preview = lead(parent), preview.observeRemote(item.id, dispatch: dispatch, record: record, at: item.updatedAt),

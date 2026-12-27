@@ -306,7 +306,11 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     /// The lead settles work that has no merge to wait for.
     public mutating func settle(_ id: Int, _ state: OrchestratorWork.State, note: String, at now: Date) throws(OrchestratorRefusal) {
         guard let index = index(id) else { throw OrchestratorRefusal("There is no W\(id).") }
-        guard work[index].state != .merged else { throw OrchestratorRefusal("W\(id) is already merged.") }
+        // A quarantined merge is not a real merge: the lead can still abandon it.
+        // Every other settle of a merge stays refused, verified or not.
+        guard work[index].state != .merged || (state == .stopped && work[index].needsOutcomeValidation) else {
+            throw OrchestratorRefusal("W\(id) is already merged.")
+        }
         if case .fleet(var remote) = work[index].placement {
             guard state != .merged, state != .done || work[index].kind != .change else {
                 throw OrchestratorRefusal("W\(id) needs a GitHub-confirmed merge. Use stopped to abandon it or needs_you to wait for the person.")

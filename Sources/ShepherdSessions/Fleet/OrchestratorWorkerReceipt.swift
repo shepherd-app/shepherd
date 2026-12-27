@@ -40,7 +40,8 @@ extension FleetDispatch {
               ours.repoKey == theirs.repoKey, ours.commitSHA == theirs.commitSHA,
               ours.branch == nil || ours.branch == theirs.branch,
               theirs.resultBranchFacts == nil || theirs.resultBranchFacts?.branch == theirs.branch,
-              ours.model == theirs.model, ours.thinking == theirs.thinking, theirs.movedOn == nil,
+              let ourModel = ours.model, !ourModel.isEmpty, ourModel == theirs.model,
+              let ourThinking = ours.thinking, ourThinking == theirs.thinking, theirs.movedOn == nil,
               ours.remoteAgentID == nil || ours.remoteAgentID == theirs.remoteAgentID,
               let revision = theirs.workerRevision, revision >= (ours.workerRevision ?? 0) else { return false }
         if [.running, .delivering, .done].contains(theirs.state), theirs.remoteAgentID == nil { return false }

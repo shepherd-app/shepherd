@@ -271,6 +271,53 @@ struct OrchestratorFleetTests {
         #expect(repeated == nil && b.dispatched.isEmpty)
     }
 
+    @Test func validatingAQuarantinedMergeTellsAndStartsDependents() async throws {
+        let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
+        defer { a.stop(); b.stop() }
+        for mac in [a, b] { try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/web.git"], in: mac.folder) }
+        let (parent, desk) = try await lead(on: a)
+        let owner = parent.agent.id, space = a.space.id
+        let remote = OrchestratorRemote(dispatchID: UUID(), hostID: try await b.hostID(), name: b.name,
+            repoKey: Fleet.repoKey, commit: try Fleet.head(a.folder))
+        var success = FleetDispatchRecord(id: remote.dispatchID, parentAgentID: owner, parentHostID: try await a.hostID(),
+            parentHostName: a.name, targetHostID: remote.hostID, state: .delivering, title: "Verify", task: "Check",
+            repoKey: remote.repoKey, commitSHA: remote.commit, branch: "fleet/verify", model: Self.model, thinking: "off",
+            remoteAgentID: AgentID(), resultText: "v5 verified", createdAt: 0)
+        success.orchestratorWork = 1
+        success.workerStarted = true
+        success.workerRevision = 5
+        success.resultBranchFacts = .init(branch: "fleet/verify", head: remote.commit)
+        let receipt = try JSONDecoder().decode(FleetDispatchRecord.self, from: JSONEncoder().encode(success))
+        let mergedPR = OrchestratorPullRequest(number: 8, url: "https://github.com/acme/web/pull/8", merged: true, head: remote.commit)
+        let model = Self.model
+        try await desk.change(owner) { lead, now in
+            var old = OrchestratorLead()
+            let id = try old.add(.init(title: "Verify", brief: "Check", kind: .change, spaceID: space, host: remote.name), at: now)
+            _ = old.claimRemote(id, remote: remote, model: model, thinking: .off, at: now)
+            old.observeRemote(id, dispatch: remote.dispatchID, record: receipt, at: now)
+            let projected = try #require(old[id])
+            _ = old.observeRemotePull(projected, mergedPR, at: now)
+            var prior = try #require(old[1]?.placement?.remote)
+            prior.verifiedLaunch = nil
+            old.work[0].placement = .fleet(prior)
+            lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(old))
+        }
+        #expect(desk.lead(owner)?[1]?.state == .merged)
+        #expect(desk.lead(owner)?[1]?.needsOutcomeValidation == true)
+        _ = try await desk.perform(.dispatch(work: [.init(title: "Followup", brief: "Check", kind: .research, after: ["W1"], host: b.name)]), from: owner)
+        #expect(desk.lead(owner)?[2]?.state == .waiting)
+        await a.server.queue.run { a.server.fleet?.dispatch.outbound[remote.dispatchID] = receipt }
+        await desk.workerChanged(owner, remote.dispatchID)
+        #expect(desk.lead(owner)?[1]?.needsOutcomeValidation == false)
+        // No manual tell: workerChanged itself reports the validated outcome...
+        let message = try #require(await parent.nextMessage(timeout: .seconds(10)))
+        #expect(message.text.contains("v5 verified"))
+        // ...and starts the dependent it unblocked.
+        try? await Fleet.wait("dependent placed", timeout: .seconds(15)) { desk.lead(owner)?[2]?.placement?.remote != nil }
+        let followup = try #require(desk.lead(owner)?[2])
+        #expect(followup.placement?.remote != nil, "W2 stuck: \(followup)")
+    }
+
     @Test func workerRejectsGenericControlsAndForgedPushes() async throws {
         let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
         defer { a.stop(); b.stop() }

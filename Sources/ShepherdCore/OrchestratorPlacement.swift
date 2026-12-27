@@ -37,13 +37,29 @@ public struct OrchestratorRemote: Codable, Hashable, Sendable {
     public var result: String?
     /// A legacy verification flag didn't check launch identity. Only a receipt
     /// validated against the claimed model and effort can supply this proof.
+    /// Absent or empty identity is never proof: agreement on nothing proves nothing.
     public struct Launch: Codable, Hashable, Sendable {
-        let model: String?
-        let thinking: String?
+        enum CodingKeys: String, CodingKey { case model, thinking }
 
-        init(_ work: OrchestratorWork) {
-            model = work.model
-            thinking = work.thinking?.rawValue
+        let model: String
+        let thinking: String
+
+        init?(_ work: OrchestratorWork) {
+            guard let model = work.model, !model.isEmpty,
+                  let thinking = work.thinking?.rawValue, !thinking.isEmpty else { return nil }
+            self.model = model
+            self.thinking = thinking
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            let model = try c.decode(String.self, forKey: .model)
+            let thinking = try c.decode(String.self, forKey: .thinking)
+            guard !model.isEmpty, !thinking.isEmpty else {
+                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Empty launch identity."))
+            }
+            self.model = model
+            self.thinking = thinking
         }
     }
     public var verifiedLaunch: Launch?
@@ -61,6 +77,24 @@ public struct OrchestratorRemote: Codable, Hashable, Sendable {
 }
 
 extension OrchestratorRemote {
+    /// A launch proof that is missing, null, or empty fails closed into quarantine.
+    /// Legacy rows predate the proof; corrupt ones must never crash the decode.
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        dispatchID = try c.decode(UUID.self, forKey: .dispatchID)
+        hostID = try c.decode(UUID.self, forKey: .hostID)
+        name = try c.decode(String.self, forKey: .name)
+        repoKey = try c.decode(String.self, forKey: .repoKey)
+        commit = try c.decode(String.self, forKey: .commit)
+        agentID = try c.decodeIfPresent(AgentID.self, forKey: .agentID)
+        branch = try c.decodeIfPresent(String.self, forKey: .branch)
+        head = try c.decodeIfPresent(String.self, forKey: .head)
+        result = try c.decodeIfPresent(String.self, forKey: .result)
+        verifiedLaunch = (try? c.decodeIfPresent(Launch.self, forKey: .verifiedLaunch)).flatMap { $0 }
+        revision = try c.decodeIfPresent(UInt64.self, forKey: .revision)
+        uncertain = try c.decodeIfPresent(Bool.self, forKey: .uncertain)
+    }
+
     /// Restart reads the sender ledger directly, without the live wire validator.
     /// Only downgrade a terminal result for this exact assignment. Keep earlier
     /// verified identity, never the purported result or a replacement branch.
@@ -73,7 +107,8 @@ extension OrchestratorRemote {
     }
 
     private func complete(_ record: FleetDispatchRecord, work: OrchestratorWork) -> Bool {
-        if record.model == work.model, record.thinking == work.thinking?.rawValue,
+        guard let launch = OrchestratorRemote.Launch(work) else { return false }
+        if record.model == launch.model, record.thinking == launch.thinking,
            record.kind == .agentDispatch, record.movedOn == nil,
            record.failure == nil, record.failureDetail == nil,
            record.workerStarted == true, (record.workerRevision ?? 0) > 0,
@@ -111,7 +146,8 @@ extension OrchestratorRemote {
 
 extension OrchestratorWork {
     public var needsOutcomeValidation: Bool {
-        guard let remote = placement?.remote, remote.verifiedLaunch != OrchestratorRemote.Launch(self) else { return false }
+        guard let remote = placement?.remote else { return false }
+        if let launch = OrchestratorRemote.Launch(self), remote.verifiedLaunch == launch { return false }
         // A merge settled before launch validation, or after the launch changed, is still
         // an unverified outcome: it authorizes neither dependents nor PR reporting.
         return state == .inReview || ((state == .done || state == .merged) && remote.result != nil)

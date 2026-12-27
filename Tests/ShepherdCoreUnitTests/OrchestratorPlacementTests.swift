@@ -200,6 +200,97 @@ struct OrchestratorPlacementTests {
         #expect(lead[ids[0]] != nil)
     }
 
+    @Test func absentOrEmptyLaunchIdentityNeverCompletesAnOutcome() throws {
+        var record = FleetDispatchRecord(id: remote.dispatchID, parentHostID: UUID(), parentHostName: "sender",
+            targetHostID: remote.hostID, state: .delivering, title: "Ship", task: "Run", repoKey: remote.repoKey,
+            commitSHA: remote.commit, branch: "fleet/ship", model: "codex:openai/gpt", thinking: "high", remoteAgentID: AgentID(), resultText: "report", createdAt: 0)
+        record.orchestratorWork = 1
+        record.workerRevision = 5
+        record.workerStarted = true
+        record.resultBranchFacts = .init(branch: "fleet/ship", head: String(repeating: "d", count: 40))
+        // (work model, work thinking, record model, record thinking): agreement on an
+        // absent or empty identity is not proof of the launch.
+        let identities: [(String?, String?, String?, String?)] = [
+            (nil, nil, nil, nil),
+            ("", "high", "", "high"),
+            ("codex:openai/gpt", nil, "codex:openai/gpt", nil),
+            ("codex:openai/gpt", "high", "", "high"),
+            ("", "high", "codex:openai/gpt", "high"),
+            ("codex:openai/gpt", "high", "codex:openai/gpt", ""),
+        ]
+        for (workModel, workThinking, recordModel, recordThinking) in identities {
+            var lead = try claimed()
+            lead.work[0].model = workModel
+            lead.work[0].thinking = workThinking.flatMap(ThinkingLevel.init(rawValue:))
+            var attempt = record
+            attempt.model = recordModel
+            attempt.thinking = recordThinking
+            lead.observeRemote(1, dispatch: remote.dispatchID, record: attempt, at: now)
+            #expect(lead[1]?.state == .failed, "identity \(String(describing: workModel))/\(String(describing: workThinking))")
+            #expect(lead[1]?.placement?.remote?.verifiedLaunch == nil)
+        }
+    }
+
+    @Test func corruptLaunchProofFailsClosedIntoQuarantine() throws {
+        var proof = remote
+        proof.result = "report"
+        let valid = try JSONEncoder().encode(proof)
+        var object = try #require(JSONSerialization.jsonObject(with: valid) as? [String: Any])
+        let corrupt: [Any] = [
+            NSNull(),
+            ["model": NSNull(), "thinking": "off"],
+            ["model": "m", "thinking": NSNull()],
+            ["model": "", "thinking": "off"],
+            ["model": "m", "thinking": ""],
+            ["model": "m"],
+        ]
+        for evil in corrupt {
+            object["verifiedLaunch"] = evil
+            let decoded = try JSONDecoder().decode(OrchestratorRemote.self, from: JSONSerialization.data(withJSONObject: object))
+            #expect(decoded.verifiedLaunch == nil, "evil \(evil)")
+        }
+        object["verifiedLaunch"] = ["model": "m", "thinking": "off"]
+        let decoded = try JSONDecoder().decode(OrchestratorRemote.self, from: JSONSerialization.data(withJSONObject: object))
+        #expect(decoded.verifiedLaunch != nil)
+    }
+
+    @Test func quarantinedMergedWorkCanBeAbandonedButNeverFinished() throws {
+        var record = FleetDispatchRecord(id: remote.dispatchID, parentHostID: UUID(), parentHostName: "sender",
+            targetHostID: remote.hostID, state: .delivering, title: "Ship", task: "Run", repoKey: remote.repoKey,
+            commitSHA: remote.commit, branch: "fleet/ship", model: "codex:openai/gpt", thinking: "high", remoteAgentID: AgentID(), resultText: "report", createdAt: 0)
+        record.orchestratorWork = 1
+        record.workerRevision = 5
+        record.workerStarted = true
+        let head = String(repeating: "d", count: 40)
+        record.resultBranchFacts = .init(branch: "fleet/ship", head: head)
+        var lead = try claimed()
+        lead.observeRemote(1, dispatch: remote.dispatchID, record: record, at: now)
+        let verified = try #require(lead[1])
+        let mergedPR = OrchestratorPullRequest(number: 8, url: "https://github.com/team/web/pull/8", merged: true, head: head)
+        let applied = lead.observeRemotePull(verified, mergedPR, at: now)
+        #expect(applied)
+        var legacy = try #require(lead[1]?.placement?.remote)
+        legacy.verifiedLaunch = nil
+        lead.work[0].placement = .fleet(legacy)
+        lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        let item = try #require(lead[1])
+        #expect(item.needsOutcomeValidation)
+        #expect(lead.updates.map(\.kind) == [.finished])
+        #expect(throws: OrchestratorRefusal.self) { try lead.settle(1, .needsYou, note: "wait", at: now) }
+        #expect(throws: OrchestratorRefusal.self) { try lead.settle(1, .done, note: "done", at: now) }
+        let next = try lead.add(.init(title: "Next", brief: "Run", spaceID: SpaceID(), after: [1]), at: now)
+        try lead.settle(1, .stopped, note: "abandoned", at: now)
+        #expect(lead[1]?.state == .stopped && lead.updates.isEmpty)
+        #expect(lead.blocker(of: try #require(lead[next])) == "W1 didn’t finish")
+        // A verified merge still refuses every settle: there is nothing to abandon.
+        var settled = try claimed()
+        settled.observeRemote(1, dispatch: remote.dispatchID, record: record, at: now)
+        let current = try #require(settled[1])
+        let confirmed = settled.observeRemotePull(current, mergedPR, at: now)
+        #expect(confirmed)
+        #expect(throws: OrchestratorRefusal.self) { try settled.settle(1, .stopped, note: "abandoned", at: now) }
+    }
+
     @Test func stopThenResumeDoesNotRedispatch() throws {
         var lead = try claimed()
         _ = lead.stop(at: now)
