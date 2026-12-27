@@ -100,14 +100,16 @@ extension SessionServer {
 
     @MainActor
     private func prepareDesign(_ options: RemoteDesignCreate.Options, hosting: ThreadHosting) async throws -> RemoteDesignCreate.Options {
-        guard let thinking = options.thinking else { return options }
-        // Keep the existing default and admission rules for Pi, Kestrel and custom harnesses.
         guard let model = options.model ?? hosting.defaults().model else { return options }
-        let engine = AgentEngine.parse(model).engine
-        guard engine == .claude || engine == .muse || engine == .codex else { return options }
-        _ = try await resolveLaunch(model, engine: engine, thinking: thinking)
+        if let engine = AgentEngine.parseLaunch(model).engine {
+            // Keep existing admission for explicitly named Pi, Kestrel and custom harnesses.
+            guard options.thinking != nil, engine == .claude || engine == .muse || engine == .codex else { return options }
+        }
+        // An unqualified ID is not a Pi selection. Resolve even without effort and
+        // carry the exact route through creation so startup cannot reinterpret it.
+        let resolution = try await resolveLaunch(model, thinking: options.thinking)
         var pinned = options
-        pinned.model = model
+        pinned.model = resolution.choice.qualified
         return pinned
     }
 

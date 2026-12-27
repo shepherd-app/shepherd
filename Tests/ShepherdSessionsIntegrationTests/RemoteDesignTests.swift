@@ -461,17 +461,17 @@ struct RemoteDesignTests {
 
     // MARK: New design
 
-    @MainActor @Test func designEffortIsVerifiedBeforeCreationAndOmissionSurvives() async throws {
+    @MainActor @Test(arguments: ["claude:fixture/fixture", "fixture/fixture"])
+    func designEffortIsVerifiedBeforeCreationAndOmissionSurvives(model: String) async throws {
         let dir = try makeScratchDirectory("design-effort")
         try RefusedStartTests.install(.claude, in: dir)
         let pi = PiSetup(engine: PiSetup.app.engine, home: dir.appendingPathComponent("pi"), userHome: dir.path)
         let host = try ScratchServer(dir: dir, pi: pi)
         defer { host.stop() }
         let server = host.server
-        server.harnesses[.claude] = StubbedHarness(id: .claude)
-        server.setHarnesses(["claude": true])
-        let model = "claude:fixture/fixture"
-        server.serveHostedDesigns(ThreadHosting(defaults: {
+        server.harnesses = [.claude: StubbedHarness(id: .claude)]
+        server.setHarnesses(["pi": false, "claude": true])
+        server.serveThreads(ThreadHosting(defaults: {
             .init(model: model, thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
         }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
         let create = try #require(server.onRemoteCreateDesign)
@@ -482,6 +482,19 @@ struct RemoteDesignTests {
             }
         }
         let before = server.state.designs
+        if model == "fixture/fixture" {
+            try RefusedStartTests.install(.muse, in: dir)
+            server.harnesses[.muse] = StubbedHarness(id: .muse)
+            server.setHarnesses(["pi": false, "claude": true, "muse": true])
+            do {
+                _ = try await send(nil)
+                Issue.record("Started an ambiguous design without an explicit harness")
+            } catch let error as RemoteCreateAgentError {
+                #expect(error.message == LaunchInventory.Problem.ambiguous.localizedDescription)
+            }
+            #expect(server.state.designs == before)
+            server.setHarnesses(["pi": false, "claude": true, "muse": false])
+        }
         do {
             _ = try await send(.off)
             Issue.record("Accepted Off without effort metadata")
