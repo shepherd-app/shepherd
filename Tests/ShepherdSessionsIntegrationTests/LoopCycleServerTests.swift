@@ -499,6 +499,39 @@ struct LoopCycleServerTests {
         #expect(h.server.state.agents.isEmpty)
     }
 
+    @Test func retainedCheckoutAnnotatesOnlyTheAlreadyFailedAttempt() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let (automation, repo) = try await goalLoop(on: h)
+        let branch = "automation/retained"
+        let path = GitWorktree.destination(repo: repo.path, branch: branch)
+        let server = h.server, previous = AgentID(), attempt = AgentID()
+        let cycle = LoopCycle(number: 1, startedAt: 10, phase: .suggesting,
+                              steps: [.init(step: .suggest, agentID: previous, state: .failed, startedAt: 10, failure: "Earlier"),
+                                      .init(step: .suggest, agentID: attempt, startedAt: 20)])
+        try await server.enqueue { @Sendable in try server.loopStore.saveCycle(automation.id, cycle) }
+        var hosting = try #require(server.automationHosting)
+        hosting.startAgent = { config in
+            try await server.startNewAgentWithReceipt(config, launch: .init(), defaultServiceTier: .standard, prepare: { _ in
+                try Data("keep".utf8).write(to: URL(fileURLWithPath: path + "/keep"))
+                throw AgentStartFailure(message: "Provisioning failed")
+            })
+        }
+        server.automationHosting = hosting
+        let origin = AutomationOrigin(automationID: automation.id, loopStep: LoopStepRef(cycleID: cycle.id, step: .suggest))
+        await #expect(throws: RecordedAutomationFailure.self) {
+            try await server.startLoopThread(automation, prompt: "Suggest", name: nil, branch: branch,
+                                             origin: origin, reservedID: attempt)
+        }
+        let saved = try await self.cycle(automation, on: h)
+        #expect(saved.steps[0] == cycle.steps[0])
+        #expect(saved.steps[1].state == .failed && saved.steps[1].startup?.delivery == .notSent)
+        #expect(saved.steps[1].failure == "Provisioning failed\nCleanup required: inspect branch \(branch) and checkout \(path).")
+        #expect(FileManager.default.fileExists(atPath: path + "/keep"))
+        #expect(try !git(["branch", "--list", branch], in: repo).isEmpty)
+        #expect(await server.automationRuns(automation.id).count == 1)
+    }
+
     @Test func provisioningThrowAfterCheckoutClosesOneRunAndRollsBack() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }

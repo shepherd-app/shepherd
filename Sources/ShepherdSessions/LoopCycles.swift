@@ -33,6 +33,7 @@ enum LoopCycles {
         case launched(AgentID)
         /// The step's thread couldn't start, or the host gave up on it.
         case stepFailed(AgentID, reason: String)
+        case cleanupRequired(AgentID, instructions: String)
         /// Session-fenced by the caller. A retry uses a new step agent.
         case startup(AgentID, AutomationStartup, failure: String? = nil, blocked: Bool = false)
         /// The step's thread runs on another Mac of the Fleet (`fleet.dispatch.loop.v1`), named for the cycle.
@@ -225,6 +226,13 @@ enum LoopCycles {
                 } else if !blocked {
                     try apply(.works(agent))
                 }
+
+            case .cleanupRequired(let agent, let instructions):
+                // Provisioning already recorded the failure. Rollback learned
+                // about the retained checkout later, possibly after a retry.
+                guard let i = index(of: agent), cycle.steps[i].state == .failed,
+                      cycle.steps[i].failure?.contains(instructions) != true else { return }
+                cycle.steps[i].failure = [cycle.steps[i].failure, instructions].compactMap { $0 }.joined(separator: "\n")
 
             case .stepFailed(let agent, let reason):
                 guard let i = index(of: agent), Self.isLive(cycle.steps[i]) else { return }
