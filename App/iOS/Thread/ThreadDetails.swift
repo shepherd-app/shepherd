@@ -4,6 +4,7 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSidebar
+import ShepherdViews
 
 // The thread details card on iPhone, iPad and iPhone Duo (TDPhoneB, TDPhoneBOpen, TDPad, TDDuo boards): the Mac's card
 // (ThreadDetailsCard) at touch sizes, drawn from the same ShepherdUI parts. Where it runs, the branch with its pull request,
@@ -117,7 +118,7 @@ struct ThreadDetailsCard: View {
         if let pull = store.status?.pull {
             Button { go { navigator.open(.forge(.pullRequest(host: source.ref.host, ref: pull.ref))) } } label: {
                 SHDetailsRow(symbol: ForgeGlyph.pullRequest, label: "Pull request #\(pull.ref.number)", chevron: .right) {
-                    let word = BranchStatusRows.pullWord(pull)
+                    let word = pullRequestWord(pull)
                     let open = pull.state != .merged && pull.state != .closed
                     let running = open && pull.checks == .running
                     // Passing and running checks are quiet words (running ones shimmer); a failure or an end says itself in its color.

@@ -19,36 +19,32 @@ public final class DesignSurface {
 
     public nonisolated static let scheme = DesignRoute.scheme
 
-    public init(designID: DesignID, folder: URL, network: DesignSandbox.Network = .googleFonts) {
-        self.designID = designID
-        self.folder = folder
-        self.network = network
-        dataStore = .nonPersistent()
-        schemeHandler = DesignSchemeHandler(host: designID.rawValue, files: .folder(folder), network: network)
+    public convenience init(designID: DesignID, folder: URL, network: DesignSandbox.Network = .googleFonts) {
+        self.init(designID: designID, folder: folder, files: .folder(folder), network: network)
     }
 
     /// A surface over files held in memory, by their project path (`tokens.css`,
     /// `components/Button.html`, a board written for them): a design system's files drawn as
     /// specimens. The same rules hold: each path by the file grammar, the runtime at any
     /// `support.js`, and nothing else (no uploads).
-    public init(designID: DesignID, files: [String: Data], network: DesignSandbox.Network = .googleFonts) {
-        self.designID = designID
-        folder = nil
-        self.network = network
-        dataStore = .nonPersistent()
-        schemeHandler = DesignSchemeHandler(host: designID.rawValue, files: .memory(files), network: network)
+    public convenience init(designID: DesignID, files: [String: Data], network: DesignSandbox.Network = .googleFonts) {
+        self.init(designID: designID, folder: nil, files: .memory(files), network: network)
     }
 
     /// A surface over a file source: a remote host's design, its files fetched by hash and
     /// cached on this device (`RemoteDesignSource`). Rendering happens here, never on the host.
     /// The same rules hold: each path by the file grammar, the runtime at any `support.js`, and
     /// uploads only as the source answers them for their id.
-    public init(designID: DesignID, source: any DesignFileSource, network: DesignSandbox.Network = .googleFonts) {
+    public convenience init(designID: DesignID, source: any DesignFileSource, network: DesignSandbox.Network = .googleFonts) {
+        self.init(designID: designID, folder: nil, files: .source(source), network: network)
+    }
+
+    private init(designID: DesignID, folder: URL?, files: DesignSchemeHandler.Files, network: DesignSandbox.Network) {
         self.designID = designID
-        folder = nil
+        self.folder = folder
         self.network = network
         dataStore = .nonPersistent()
-        schemeHandler = DesignSchemeHandler(host: designID.rawValue, files: .source(source), network: network)
+        schemeHandler = DesignSchemeHandler(host: designID.rawValue, files: files, network: network)
     }
 
     /// Where a board loads from: `shepherd-design://<design>/project/<path>`.

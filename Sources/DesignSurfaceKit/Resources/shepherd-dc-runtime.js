@@ -185,11 +185,7 @@
   /** A whole-value attribute (`x="{{ path }}"`) is the raw value; anything else is a string. */
   function evaluate(parts, scope) {
     if (parts.length === 1 && typeof parts[0] !== 'string') return lookup(parts[0], scope);
-    var text = '';
-    for (var i = 0; i < parts.length; i++) {
-      text += typeof parts[i] === 'string' ? parts[i] : asText(lookup(parts[i], scope));
-    }
-    return text;
+    return interpolate(parts, scope);
   }
 
   function interpolate(parts, scope) {

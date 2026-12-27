@@ -34,7 +34,7 @@ struct AutomationsScreen: View {
                       let selection = store.selection(chosen: navigator.loopWindow.chosen) {
                 AutomationsSplit(store: store, model: model, current: selection)
             } else {
-                AutomationsPhoneList(store: store, model: model)
+                AutomationsPhoneList(store: store, model: model) { AutomationsHooks.open($0, navigator: navigator) }
             }
         }
         .background(Color.sh.bgWindow)
@@ -49,13 +49,13 @@ struct AutomationsScreen: View {
 private struct AutomationsPhoneList: View {
     let store: AutomationsStore
     let model: AutomationsModel
-    @Environment(MobileNavigator.self) private var navigator
+    let open: (AutomationKey) -> Void
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: MobileLayout.settingsSectionSpacing) {
                 SettingsHeading("Loops")
-                LoopsList(store: store, model: model, chosen: nil) { key in AutomationsHooks.open(key, navigator: navigator) }
+                LoopsList(store: store, model: model, chosen: nil, open: open)
             }
             .padding(.horizontal, MobileLayout.gutter)
             .padding(.bottom, MobileLayout.sectionSpacing)
@@ -154,18 +154,9 @@ private struct AutomationsSplit: View {
             }
         } single: {
             // Too narrow for both (iPhone Duo): the phone's list, each row pushing its detail.
-            ScrollView {
-                VStack(alignment: .leading, spacing: MobileLayout.settingsSectionSpacing) {
-                    SettingsHeading("Loops")
-                    LoopsList(store: store, model: model, chosen: nil) { key in
-                        navigator.open(.automations(.detail(host: key.host, automation: key.automation)))
-                    }
-                }
-                .padding(.horizontal, MobileLayout.gutter)
-                .padding(.bottom, MobileLayout.sectionSpacing)
+            AutomationsPhoneList(store: store, model: model) { key in
+                navigator.open(.automations(.detail(host: key.host, automation: key.automation)))
             }
-            .refreshable { await store.refresh() }
-            .modifier(AutomationsPhoneBar(store: store))
         } drawn: {
             navigator.listDrawn(.home(.automations), beside: $0)
         }

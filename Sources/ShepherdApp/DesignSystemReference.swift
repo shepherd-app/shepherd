@@ -182,13 +182,13 @@ struct DesignSystemReference: Equatable {
     /// The card heads' sub lines, from the data.
     var colorsSub: String {
         let both = colors.contains { $0.rows.contains { $0.dark != $0.light } }
-        return "\(Self.plural(colorCount, "token"))" + (both ? " · light and dark" : "")
+        return "\(nativeCount(colorCount, "token"))" + (both ? " · light and dark" : "")
     }
 
-    var typographySub: String { [faces, Self.plural(typeCount, "style")].compactMap { $0 }.joined(separator: " · ") }
+    var typographySub: String { [faces, nativeCount(typeCount, "style")].compactMap { $0 }.joined(separator: " · ") }
     var spacingSub: String { Self.range(spacing) }
     var radiusSub: String { Self.range(radii) }
-    var sizeSub: String { Self.plural(sizes.count, "size") }
+    var sizeSub: String { nativeCount(sizes.count, "size") }
     var componentsSub: String { "\(componentTotal) in \(title), drawn live" }
 
     /// Under the components when some have no specimen: "Showing 5 of 193, the ones with a specimen."
@@ -328,8 +328,6 @@ struct DesignSystemReference: Equatable {
     static func number(_ value: Double) -> String {
         value == value.rounded() ? String(Int(value)) : String(value)
     }
-
-    private static func plural(_ count: Int, _ noun: String) -> String { "\(count) \(noun)\(count == 1 ? "" : "s")" }
 
     /// "2 to 32px", "8px".
     private static func range(_ steps: [Step]) -> String {

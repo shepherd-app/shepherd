@@ -92,19 +92,19 @@ public final class BoardPictureCache: @unchecked Sendable {
     }
 
     /// The bytes and the number of pictures kept.
-    public var bytes: Int { locked { load(); return total } }
-    public var count: Int { locked { load(); return entries?.count ?? 0 } }
+    public var bytes: Int { lock.withLock { load(); return total } }
+    public var count: Int { lock.withLock { load(); return entries?.count ?? 0 } }
 
     /// Whether a picture is kept for `key`; never reads it.
     public func contains(_ key: BoardPictureKey) -> Bool {
-        locked { load(); return entries?[key.name] != nil }
+        lock.withLock { load(); return entries?[key.name] != nil }
     }
 
     /// The kept picture's bytes, counted as used now; nil when none is kept.
     public func data(for key: BoardPictureKey) -> Data? {
         let name = key.name
         let url = file(name)
-        let found: Data? = locked {
+        let found: Data? = lock.withLock {
             load()
             guard entries?[name] != nil else { return nil }
             guard let data = try? Data(contentsOf: url) else {
@@ -122,7 +122,7 @@ public final class BoardPictureCache: @unchecked Sendable {
     /// Keeps `data` for `key`, then gives up the least recently used pictures while the folder is over its limit.
     public func store(_ data: Data, for key: BoardPictureKey) {
         let name = key.name
-        locked {
+        lock.withLock {
             load()
             let url = file(name)
             do {
@@ -141,7 +141,7 @@ public final class BoardPictureCache: @unchecked Sendable {
 
     /// Forgets one picture (it did not decode).
     public func remove(_ key: BoardPictureKey) {
-        locked {
+        lock.withLock {
             load()
             drop(key.name)
         }
@@ -149,7 +149,7 @@ public final class BoardPictureCache: @unchecked Sendable {
 
     /// Forgets every picture.
     public func removeAll() {
-        locked {
+        lock.withLock {
             try? FileManager.default.removeItem(at: directory)
             entries = [:]
             total = 0
@@ -159,12 +159,6 @@ public final class BoardPictureCache: @unchecked Sendable {
     // MARK: Folder
 
     private func file(_ name: String) -> URL { directory.appendingPathComponent(name + ".png") }
-
-    private func locked<T>(_ body: () -> T) -> T {
-        lock.lock()
-        defer { lock.unlock() }
-        return body()
-    }
 
     /// Reads the folder once: each picture's size and when it was last used.
     private func load() {

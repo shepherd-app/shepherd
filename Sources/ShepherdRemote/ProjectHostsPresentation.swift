@@ -1,3 +1,4 @@
+import Foundation
 import ShepherdCore
 
 /// Which other Macs can run a Project's threads, in words for its Spaces settings on the Mac and on iPhone and iPad. A Mac qualifies
@@ -9,6 +10,14 @@ public enum ProjectHostsPresentation {
         guard let space, let options else { return [] }
         return ProjectSpaceMatch.runners(of: space, options: options, settings: settings)
             .filter { $0.reference != link.destination }.map(\.name)
+    }
+
+    /// "Added by you", or "Added by the project · Oct 9": the link's own provenance and day.
+    public static func provenance(_ link: ProjectSpaceLink) -> String {
+        switch link.provenance {
+        case .user: "Added by you"
+        case .project: "Added by the project · " + Date(timeIntervalSince1970: link.linkedAt / 1000).formatted(.dateTime.month(.abbreviated).day())
+        }
     }
 
     /// The Hosts row's note. `linked` pairs each link with its Space as its own host lists it (nil when unknown).
@@ -24,7 +33,6 @@ public enum ProjectHostsPresentation {
         }.map(\.name)
         // A Settings description is one line on the Mac: the news goes first and stays short.
         guard !names.isEmpty else { return "Only \(ownerName) has these spaces right now." }
-        let list = names.count == 1 ? names[0] : names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
-        return "\(list) can run these spaces too."
+        return "\(nativeJoinedList(names)) can run these spaces too."
     }
 }

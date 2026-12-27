@@ -33,8 +33,8 @@ struct FleetMacDetail: Identifiable, Equatable {
     var hardware: String
     var room: String
     var roomFraction: Double
-    var cpu: FleetMacMeter?
-    var memory: FleetMacMeter?
+    var cpu: FleetMetric?
+    var memory: FleetMetric?
     var power: String
     var ready: String
     /// Ready names what the fleet needs of this Mac: it draws in the attention color.
@@ -48,11 +48,6 @@ struct FleetMacDetail: Identifiable, Equatable {
     var canRetry: Bool
     var behind: Bool
     var checkable: Bool
-}
-
-struct FleetMacMeter: Equatable {
-    var fraction: Double
-    var text: String
 }
 
 /// The provider limit strip: the first sentence in ink, the rest in the quiet color, and how many wait.
@@ -127,8 +122,8 @@ struct FleetMacsLayout: Equatable {
         if needs, let range = ready.range(of: " · ") { ready.replaceSubrange(range, with: ": ") }
         return FleetMacDetail(
             id: card.id, name: card.name, hardware: words(card.hardware), room: card.room.text, roomFraction: card.room.fraction,
-            cpu: card.cpu.map { FleetMacMeter(fraction: $0.fraction, text: $0.text) },
-            memory: card.memory.map { FleetMacMeter(fraction: $0.fraction, text: $0.text) },
+            cpu: card.cpu,
+            memory: card.memory,
             power: words(card.power.text), ready: words(ready), needsAttention: needs || card.ready.tone == .warn && !asleep,
             agents: words(card.agents), link: card.reach.map(words), note: card.note, weight: card.weight, weightLabel: card.weightLabel,
             repos: (card.repos + card.cloning.map { "\($0) (cloning)" }).joined(separator: ", "), canRetry: card.canRetry,

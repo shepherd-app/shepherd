@@ -143,25 +143,4 @@ struct OrchestratorRetirementTests {
         #expect(host.server.state.agents.contains { $0.id == agent.id })
         #expect(try Data(contentsOf: file) == prior)
     }
-
-    @Test(arguments: ["edit", "commit"])
-    func scratchCheckoutChangesInvalidateRetirement(kind: String) throws {
-        let repo = try makeScratchRepo()
-        defer { try? FileManager.default.removeItem(at: repo) }
-        let root = try makeScratchDirectory("review-checkout")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let path = root.appendingPathComponent("linked")
-        try git(["worktree", "add", "-b", "review", path.path], in: repo)
-        let proof = try GitWorktree.AutomaticClose(repo: repo.path, path: path.path, branch: "review", pushedHead: "")
-        let file = path.appendingPathComponent("README.md")
-        try "new work".write(to: file, atomically: true, encoding: .utf8)
-        if kind == "commit" { try git(["commit", "-am", "unpushed"], in: path) }
-        #expect(throws: GitWorktree.Failure.self) { try proof.validate() }
-        // Even when a new branch makes the new commit safe in isolation, the proof is stale.
-        if kind == "commit" {
-            try git(["branch", "other"], in: path)
-            #expect(throws: GitWorktree.Failure.self) { try proof.validate() }
-        }
-        #expect(try String(contentsOf: file, encoding: .utf8) == "new work")
-    }
 }

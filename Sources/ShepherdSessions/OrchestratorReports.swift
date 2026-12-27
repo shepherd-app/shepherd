@@ -207,23 +207,6 @@ extension OrchestratorReports {
     }
 }
 
-/// Snapshot the exact settled attempt before starting either asynchronous checkout check.
-struct OrchestratorRetirement: Sendable {
-    let owner: AgentID
-    let work: OrchestratorWork
-    let agent: Agent
-    var checkout: GitWorktree.AutomaticClose?
-
-    func matches(_ current: Agent, lead: OrchestratorLead?) -> Bool {
-        current.id == agent.id && current.spaceID == agent.spaceID && current.tabID == agent.tabID && current.paneID == agent.paneID
-            && current.worktreePath == checkout?.path && current.worktreePath == agent.worktreePath && current.worktreeBranch == agent.worktreeBranch
-            && current.worktreeOriginalBranch == agent.worktreeOriginalBranch
-            && current.status != .working && current.status != .blocked && current.waitingOn == nil
-            && current.keptQuestion == nil && lead?.work(of: current.id) == work
-            && lead?.finishedThreads.contains(current.id) == true
-    }
-}
-
 extension SessionServer {
     // Server queue. Order the sweep with captures, not with main-actor observations of past snapshots.
     func pruneReviewReports() {

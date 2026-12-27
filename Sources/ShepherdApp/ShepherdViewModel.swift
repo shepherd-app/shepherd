@@ -7,6 +7,7 @@ import ShepherdProtocol
 import ShepherdSessions
 import ShepherdRemote
 import ShepherdSidebar
+import ShepherdViews
 
 /// Disambiguates from SwiftUI.Tab for every file in this module.
 typealias Tab = ShepherdCore.Tab
@@ -145,10 +146,7 @@ final class ShepherdViewModel {
     /// chip's standing again.
     @ObservationIgnored var referenceDesignSignature: [DesignID: [Double]] = [:]
     /// Where Copy reference puts a reference's string: the general pasteboard (tests their own).
-    @ObservationIgnored var copyToPasteboard: (String) -> Void = { text in
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-    }
+    @ObservationIgnored var copyToPasteboard: @MainActor (String) -> Void = { copyToClipboard($0) }
     /// Rename… of a design or a design system, while its sheet is up.
     var designRename: DesignRenameRequest?
     /// An import running (its card first on Designs), and what it asks (ImportFailed,
@@ -833,7 +831,7 @@ final class ShepherdViewModel {
         self.hooks = hooks ?? HooksModel(home: hookHome, support: pi.home.deletingLastPathComponent())
         self.apps = apps ?? AppsModel(home: hookHome)
         self.mcp = mcp ?? MCPStore(dependencies: .app(pi: pi, openURL: { NSWorkspace.shared.open($0) },
-                                                      copy: ShepherdViewModel.copyToPasteboard))
+                                                      copy: copyToClipboard))
         self.installThemeMarker = themeInstaller
         self.yourPi = yourPi ?? YourPiModel(pi: pi)
         self.piAuth = piAuth ?? PiAuthStore(pi: pi)

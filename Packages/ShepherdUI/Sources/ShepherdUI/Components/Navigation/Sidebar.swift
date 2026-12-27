@@ -292,8 +292,6 @@ public struct SHSidebarDestination: View, Equatable {
     public enum Icon: Equatable, Sendable {
         /// A 15pt (13) stroke in `textSecondary`.
         case symbol(String)
-        /// New thread's compose glyph.
-        case newThread
         /// More's chevron in `textTertiary`: right while closed, down while open.
         case disclosure(open: Bool)
     }
@@ -401,11 +399,6 @@ public struct SHSidebarDestination: View, Equatable {
         switch icon {
         case .symbol(let name):
             Image(systemName: name)
-                .font(.system(size: symbolSize, weight: .regular))
-                .foregroundStyle(Color.sh.textSecondary)
-                .accessibilityHidden(true)
-        case .newThread:
-            Image(systemName: "square.and.pencil")
                 .font(.system(size: symbolSize, weight: .regular))
                 .foregroundStyle(Color.sh.textSecondary)
                 .accessibilityHidden(true)
@@ -976,15 +969,10 @@ private struct SHSidebarAccessoryView: View {
             #else
             word(text == "ASK" ? "asks you" : text, color: .sh.textSecondary)
             #endif
-        case .elapsed(let since):
+        case .elapsed(let since), .age(let since):
             TimelineView(SHElapsedSchedule(start: since, aligned: true, paused: motionPaused)) { context in
                 let _ = SHRenderProbe.tick("sidebar.clock")
                 word(SHDuration.text(context.date.timeIntervalSince(since))).monospacedDigit()
-            }
-        case .age(let since):
-            TimelineView(SHElapsedSchedule(start: since, aligned: true, paused: motionPaused)) { context in
-                let _ = SHRenderProbe.tick("sidebar.clock")
-                word(SHDuration.text(max(0, context.date.timeIntervalSince(since)))).monospacedDigit()
             }
         case .text(let text, .failed):
             word(text, color: .sh.failed)

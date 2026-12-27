@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import ShepherdCore
 import ShepherdUI
+import ShepherdSidebar
 
 /// What quitting asks while agents are busy. With a supervised host, quitting stops it and every
 /// agent process (the background service's client never asks), so an agent mid-turn or waiting on an answer is listed; idle and done agents

@@ -54,7 +54,7 @@ private final class TweakedRemoteTransport: RemoteDesignTransport, @unchecked Se
         """.utf8)
 
     func design(_ request: RemoteDesignRequest) async throws -> RemoteDesignResult {
-        let sha = RemoteDesignCache.sha256(board)
+        let sha = FleetSyncProtocol.hash(board)
         switch request {
         case .index:
             var index = DesignIndex(title: "Tweaked", boards: [path: .init(x: 0, y: 0, w: 400, h: 300)], order: [path])

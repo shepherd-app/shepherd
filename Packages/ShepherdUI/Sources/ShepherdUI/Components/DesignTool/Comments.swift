@@ -412,7 +412,11 @@ struct SHOpenCardOutline: Shape {
 
 /// "now", "2m", "3h", "4d": how long ago a comment or an answer was written, as the boards say it.
 public func shCommentAge(since milliseconds: Double, now: Date = Date()) -> String {
-    let seconds = max(0, now.timeIntervalSince1970 - milliseconds / 1000)
+    shAge(seconds: now.timeIntervalSince1970 - milliseconds / 1000)
+}
+
+/// `seconds` ago in one unit; a time still ahead reads "now".
+func shAge(seconds: TimeInterval) -> String {
     if seconds < 60 { return "now" }
     if seconds < 3600 { return "\(Int(seconds / 60))m" }
     if seconds < 86_400 { return "\(Int(seconds / 3600))h" }

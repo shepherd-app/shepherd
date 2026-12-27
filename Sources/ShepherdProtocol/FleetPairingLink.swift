@@ -92,7 +92,7 @@ public struct FleetPairingLink: Hashable, Sendable {
         return parts.url!
     }
 
-    private static func truncated(_ text: String, bytes: Int) -> String {
+    public static func truncated(_ text: String, bytes: Int) -> String {
         var result = ""
         for character in text {
             guard result.utf8.count + String(character).utf8.count <= bytes else { break }

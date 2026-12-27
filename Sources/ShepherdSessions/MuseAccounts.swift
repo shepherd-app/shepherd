@@ -55,7 +55,14 @@ public struct MuseAccounts: Sendable {
     }
 
     package func inventory() -> [HostProviderStatus] {
-        var subscription = HostProviderStatus(id: "meta", name: "Meta", badge: "Subscription", auth: .notSignedIn)
+        inventory {
+            let answer = try exchange(.read)
+            return (answer.state, answer.label)
+        }
+    }
+
+    func inventory(read: () throws -> (state: String?, label: String?)) -> [HostProviderStatus] {
+        var subscription = HostProviderStatus(id: "meta", name: "Meta", badge: "Subscription", auth: .checkFailed)
         var key = HostProviderStatus(id: "meta-api", name: "Meta", badge: "API key", auth: .notSignedIn)
         do {
             if try readKey() != nil {
@@ -63,14 +70,18 @@ public struct MuseAccounts: Sendable {
                 key.detail = "Saved in Shepherd · overrides subscription"
             }
         } catch {
+            key.auth = .checkFailed
             key.problem = MuseKey.unavailable.message
         }
         do {
-            let state = try exchange(.read)
-            if state.state == "accountLogin" {
+            let state = try read()
+            switch state.state {
+            case "loggedOut": subscription.auth = .notSignedIn
+            case "accountLogin":
                 subscription.auth = .signedIn
                 subscription.detail = state.label
                 if key.auth != .apiKey, key.problem == nil { MuseUsage.apply(to: &subscription, home: home) }
+            default: throw Self.unsupported
             }
         } catch let error as RemoteCreateAgentError {
             subscription.problem = error.message
@@ -128,6 +139,10 @@ public struct MuseAccounts: Sendable {
         let id: Int?
         let method: String?
         let result, params: Payload?
+        // Never decode or surface provider error text. A response with both an
+        // error and a result cannot confirm a login or logout.
+        struct RPCError: Decodable {}
+        let error: RPCError?
     }
 
     private func exchange(_ operation: Operation, challenge: (@Sendable (String, String) -> Void)? = nil) throws -> Frame.Payload {
@@ -156,7 +171,7 @@ public struct MuseAccounts: Sendable {
                         answer = frame.params
                         return nil
                     }
-                    guard frame.id == expected, let result = frame.result else { throw Self.unsupported }
+                    guard frame.id == expected, frame.method == nil, frame.error == nil, let result = frame.result else { throw Self.unsupported }
                     expected += 1
                     switch frame.id {
                     case 1:

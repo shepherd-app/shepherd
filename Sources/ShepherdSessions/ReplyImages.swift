@@ -110,22 +110,13 @@ enum ReplyImages {
         if path.hasPrefix("~/") { path = home + path.dropFirst() }
         if !path.hasPrefix("/") { path = directory + "/" + path }
         guard path.hasPrefix("/"), !path.utf8.contains(0), path.utf8.count < Int(PATH_MAX) else { return nil }
-        return lexical(path)
-    }
-
-    /// `path` without ".", ".." and doubled slashes, by its text alone.
-    private static func lexical(_ path: String) -> String {
-        var parts: [Substring] = []
-        for part in path.split(separator: "/") where part != "." {
-            if part == ".." { _ = parts.popLast() } else { parts.append(part) }
-        }
-        return "/" + parts.joined(separator: "/")
+        return TurnAttribution.normalized(path)
     }
 
     /// The working directory with its links followed (the person chose it, and may keep it behind one). Each step is on a local volume, by
     /// the mount table, before it is touched. Nil when it is not, or the links go round.
     static func resolved(_ directory: String) -> String? {
-        var rest = lexical(directory).split(separator: "/").map(String.init)[...]
+        var rest = TurnAttribution.normalized(directory).split(separator: "/").map(String.init)[...]
         var path = ""
         var links = 0
         while let part = rest.popFirst() {
@@ -137,7 +128,7 @@ enum ReplyImages {
             links += 1
             guard links <= 16 else { return nil }
             let target = String(decoding: buffer[..<count].map { UInt8(bitPattern: $0) }, as: UTF8.self)
-            let whole = lexical(target.hasPrefix("/") ? target : path + "/" + target)
+            let whole = TurnAttribution.normalized(target.hasPrefix("/") ? target : path + "/" + target)
             rest = (whole.split(separator: "/").map(String.init) + rest)[...]
             path = ""
         }
@@ -177,7 +168,7 @@ enum ReplyImages {
     /// is not fetched.
     private static func load(_ path: String, directory: String, resolvedDirectory: String?) -> (meta: ThreadImages.Meta, data: Data)? {
         var path = path
-        let folder = lexical(directory)
+        let folder = TurnAttribution.normalized(directory)
         if let resolvedDirectory, path.hasPrefix(folder + "/") { path = resolvedDirectory + path.dropFirst(folder.count) }
         for alias in ["/tmp/", "/var/", "/etc/"] where path.hasPrefix(alias) { path = "/private" + path }
         guard isLocal(path) else { return nil }

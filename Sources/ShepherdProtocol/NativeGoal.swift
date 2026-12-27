@@ -135,7 +135,7 @@ public struct NativeGoal: Codable, Hashable, Sendable, Identifiable {
     }
 
     /// "812", "71k", "1.6M", "47M": thousands then millions, never "47049k".
-    static func compactTokens(_ tokens: Int) -> String {
+    public static func compactTokens(_ tokens: Int) -> String {
         if tokens >= 1_000_000 {
             let text = String(format: "%.1f", Double(tokens) / 1_000_000)
             return (text.hasSuffix(".0") ? String(text.dropLast(2)) : text) + "M"
