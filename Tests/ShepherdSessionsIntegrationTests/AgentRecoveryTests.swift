@@ -11,7 +11,9 @@ extension Fixture {
     static func interruptedReviewer(_ reader: Agent, on server: SessionServer) async throws -> (owner: AgentID, target: AgentID) {
         let space = try #require(server.state.spaces.first { $0.id == reader.spaceID })
         var owner = Fixture.agent(in: space, name: "Lead")
-        let target = AgentID(), now = Date()
+        let author = Fixture.agent(in: space, name: "Author")
+        try await server.addAgent(author.agent, withTab: author.tab)
+        let target = author.agent.id, now = Date()
         var lead = OrchestratorLead()
         try lead.add(.init(title: "Change", brief: "Make", spaceID: space.id), at: now)
         _ = lead.claim(1, thread: target, branch: "feature", at: now)
@@ -117,6 +119,157 @@ struct AgentRecoveryTests {
         #expect(restored.stdin("prompt").isEmpty)
         #expect(try await restored.send("explicit input", from: ready).failureCode == nil)
         #expect(try await restored.waitForStdin("prompt")["message"] as? String == "explicit input")
+    }
+
+    private func assignedWorker(_ host: ScratchServer) async throws -> PiAgent {
+        let pi = try await PiAgent.launch(on: host)
+        _ = try await pi.ready()
+        try await pi.bindPane()
+        let id = pi.agent.id
+        try await host.server.commitStateOffQueue { state in
+            guard let index = state.agents.firstIndex(where: { $0.id == id }) else { throw SessionServerError.noSuchAgent(id) }
+            state.agents[index].piSessionID = "stub-session"
+        }
+        return pi
+    }
+
+    @Test(arguments: ["checks", "stop", "head", "paused"])
+    func workerQueueKeepsItsIntentAcrossEngineRestart(_ change: String) async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await assignedWorker(h)
+        let reader = try #require(h.server.state.agents.first { $0.id == pi.agent.id })
+        let (owner, target) = try await Fixture.interruptedReviewer(reader, on: h.server)
+        _ = try await pi.send("slow", from: try await pi.ready())
+        let running = try await pi.snapshot { $0.running && !$0.provisional.isEmpty }
+        let image = NativeImage(mimeType: "image/png", data: Data([137, 80, 78, 71]))
+        _ = try await pi.send("my follow-up", images: [image], from: running)
+        if change == "paused" {
+            _ = try await pi.request(.abort(expectedSessionID: running.piSessionID, generation: running.generation, operationID: UUID()))
+            _ = try await pi.snapshot { !$0.running && $0.queue?.paused == true }
+        } else {
+            try await Fixture.changeReview(change, owner: owner, target: target, on: h.server)
+        }
+        let directory = try crashCopy(of: h)
+        h.stop(keepFiles: true)
+        let next = try ScratchServer(dir: directory)
+        defer { next.stop() }
+        let current = change == "checks"
+        #expect(await next.server.agentsNeedingStartupRecovery().contains(reader.id) == current)
+        let restored = try await resume(pi, on: next)
+        let snapshot = try await restored.ready()
+        if current {
+            let prompt = try await restored.waitForStdin("prompt")
+            #expect(prompt["message"] as? String == "my follow-up")
+            #expect((prompt["images"] as? [[String: Any]])?.first?["data"] as? String == image.data.base64EncodedString())
+            #expect(restored.stdin("prompt").count == 1)
+        } else {
+            #expect(snapshot.queue?.paused == true && snapshot.queue?.items.first?.text == "my follow-up")
+            #expect(restored.stdin("prompt").isEmpty)
+        }
+        #expect(restored.stdin("resume_session").isEmpty)
+    }
+
+    @Test(arguments: ["stop", "head", "checks"])
+    func workerAdmissionAndSecondCrash(_ change: String) async throws {
+        let first = try ScratchServer.fresh()
+        defer { first.stop() }
+        let original = try await assignedWorker(first)
+        let id = original.agent.id
+        let reader = try #require(first.server.state.agents.first { $0.id == id })
+        let (owner, target) = try await Fixture.interruptedReviewer(reader, on: first.server)
+        try await first.server.commitStateOffQueue { state in
+            guard let i = state.agents.firstIndex(where: { $0.id == owner }) else { throw SessionServerError.noSuchAgent(owner) }
+            state.agents[i].orchestrator?.work[1].continuation = nil
+        }
+        _ = try await original.send("slow", from: try await original.ready())
+        _ = try await original.snapshot { $0.running && !$0.provisional.isEmpty }
+        let h = try ScratchServer(dir: crashCopy(of: first))
+        defer { h.stop() }
+        first.stop(keepFiles: true)
+        let server = h.server
+        let pi = try await resume(original, on: h, env: ["STUB_PI_PROMPT_GATE": h.dir.appendingPathComponent("release").path])
+        _ = try await pi.ready()
+        #expect(pi.stdin("resume_session").isEmpty && pi.stdin("prompt").isEmpty)
+        let operation = UUID()
+        try await server.commitStateOffQueue { state in
+            guard let i = state.agents.firstIndex(where: { $0.id == owner }) else { throw SessionServerError.noSuchAgent(owner) }
+            state.agents[i].orchestrator?.work[1].continuation = .init(operation: operation, conversation: "stub-session")
+        }
+        let item = try #require(server.state.agents.first { $0.id == owner }?.orchestrator?[2])
+        var attempt = try #require(InterruptedWork(leadID: owner, item: item, state: server.state))
+        attempt.generation = try await pi.thread { $0.generation }
+        let wake = try #require(OrchestratorWake.continuation(attempt))
+        let client = try ExtensionClient(path: h.socketPath)
+        defer { client.closeConnection() }
+        try client.send(.helloAgent(agentID: id))
+        try client.send(.listPanes(id: 1, agentID: id))
+        _ = try client.readReply()
+        let push = Task { await server.pushMessage(toAgent: id, text: "slow", wake: wake) }
+        guard case .message(let delivery, _, _) = try client.readReply() else {
+            Issue.record("Missing worker offer"); return
+        }
+        try client.send(.peerMessageReceived(agentID: id, deliveryID: delivery, continuationGate: true))
+        let prompt = try await pi.waitForStdin("prompt")
+        #expect(prompt["message"] as? String == "\u{2063}shepherd-continuation:\(delivery)\nslow")
+        let pending = try #require(try store(h).checkpoint(for: id)?.pending.first)
+        #expect(pending.continuation == item.continuation && pending.entry.id == wake.operation)
+        try await Fixture.changeReview(change, owner: owner, target: target, on: server)
+        try client.send(.admitContinuation(id: 2, agentID: id, deliveryID: delivery))
+        let answer = try client.readReply()
+        if change == "checks" {
+            #expect(answer == .ok(id: 2))
+            try client.send(.admitContinuation(id: 3, agentID: id, deliveryID: delivery))
+            guard case .error = try client.readReply() else { Issue.record("Gate reused"); return }
+            try Data().write(to: h.dir.appendingPathComponent("release"))
+            #expect(await push.value)
+            _ = try await pi.snapshot { $0.running && !$0.provisional.isEmpty }
+            try await eventually("accepted worker turn checkpointed") {
+                let saved = try store(h).checkpoint(for: id)
+                return saved?.active == true && saved?.pending.isEmpty == true
+            }
+            try await eventually("durable receipt for interrupted second turn") {
+                server.originStore.loadSession(sessionID: "stub-session").entries.contains { $0.record.operationID == operation }
+            }
+        } else {
+            guard case .error = answer else { Issue.record("Stale worker admitted"); return }
+        }
+        let directory = try crashCopy(of: h)
+        if change == "checks" {
+            try FileManager.default.copyItem(at: h.dir.appendingPathComponent("thread-origins"),
+                                             to: directory.appendingPathComponent("thread-origins"))
+        }
+        h.stop(keepFiles: true)
+        _ = await push.value
+        let next = try ScratchServer(dir: directory)
+        defer { next.stop() }
+        #expect(await next.server.agentsNeedingStartupRecovery().isEmpty)
+        let restored = try await resume(pi, on: next)
+        let ready = try await restored.ready()
+        #expect(ready.queue?.items.isEmpty != false && !ready.running)
+        if change == "checks" {
+            #expect(try await restored.thread { wake.survived(in: $0) })
+            // Keep the lead offline: this fixture only launches the scratch worker.
+            try await next.server.commitStateOffQueue { state in
+                guard let i = state.agents.firstIndex(where: { $0.id == owner }) else { throw SessionServerError.noSuchAgent(owner) }
+                state.agents[i].status = .blocked
+            }
+            await checkUncertainWorker(on: next.server)
+            #expect(next.server.state.agents.first { $0.id == owner }?.orchestrator?[2]?.state == .needsYou)
+        }
+        #expect(restored.stdin("resume_session").isEmpty && restored.stdin("prompt").isEmpty)
+        _ = try await restored.send("personal", from: ready)
+        _ = try await restored.snapshot { !$0.running && $0.messages.contains { $0.role == "user" && $0.blocks.contains { $0.text == "personal" } } }
+        #expect(restored.stdin("prompt").compactMap { $0["message"] as? String } == ["personal"])
+    }
+
+    @MainActor private func checkUncertainWorker(on server: SessionServer) async {
+        let hosting = ThreadHosting(defaults: {
+            .init(model: "stub/model-a", thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
+        server.serveOrchestrators(hosting)
+        await server.orchestratorDesk?.continueInterrupted(after: 0)
+        server.orchestratorDesk = nil
     }
 
     @Test func recoveryBootstrapFinishesWhenOwnershipIsBoundAfterPiAlreadyServes() async throws {

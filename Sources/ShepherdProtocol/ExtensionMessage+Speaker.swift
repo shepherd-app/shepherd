@@ -13,7 +13,7 @@ extension ExtensionMessage {
     /// Exhaustive on purpose: a new message has to say whose voice it is.
     public var speaksFor: AgentID? {
         switch self {
-        case .peerMessageReceived(let agentID, _), .setAgentStatus(let agentID, _), .setAgentName(let agentID, _, _, _), .setAgentSession(let agentID, _),
+        case .peerMessageReceived(let agentID, _, _), .admitContinuation(_, let agentID, _), .setAgentStatus(let agentID, _), .setAgentName(let agentID, _, _, _), .setAgentSession(let agentID, _),
              .setAgentChildren(let agentID, _, _), .notify(let agentID, _, _), .helloAgent(let agentID), .responseTiming(let agentID, _, _, _),
              .helloChildren(let agentID, _), .stopBashProcesses(let agentID, _), .childScope(_, let agentID, _, _), .nativeQueueBoundary(_, let agentID, _, _), .parkForUpdate(_, let agentID, _),
              .prepareProjectConfiguration(_, let agentID, _),
@@ -59,7 +59,7 @@ extension ExtensionMessage {
              .generateTitle(let id, _, _), .listAgents(let id, _, _), .sendToAgent(let id, _, _, _, _), .spawnAgent(let id, _, _, _, _, _, _, _),
              .fleetListHosts(let id, _), .fleetDispatch(let id, _, _, _, _, _, _, _), .fleetDispatchStatus(let id, _, _),
              .fleetDispatchMessage(let id, _, _, _, _), .fleetDispatchCancel(let id, _, _), .fleetDispatchClose(let id, _, _), .fleetDispatchRename(let id, _, _, _), .fleetListDispatches(let id, _),
-             .moveAgent(let id, _, _, _), .renameAgent(let id, _, _, _), .groupAgents(let id, _, _, _), .coordinateAgent(let id, _, _, _),
+             .admitContinuation(let id, _, _), .moveAgent(let id, _, _, _), .renameAgent(let id, _, _, _), .groupAgents(let id, _, _, _), .coordinateAgent(let id, _, _, _),
              .createAutomation(let id, _, _, _, _, _, _, _), .listAutomations(let id), .updateAutomation(let id, _, _, _, _, _, _),
              .deleteAutomation(let id, _), .startAutomation(let id, _), .stopAutomation(let id, _),
              .designList(let id, _), .designCreate(let id, _, _, _), .designSystemList(let id, _),

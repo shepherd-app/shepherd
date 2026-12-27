@@ -9,6 +9,7 @@ struct InterruptedWork: Sendable {
     let worker: AgentID
     let pane: PaneID
     let conversation: String
+    let reservedAtStartup: Bool
     let cancellation = Progress(totalUnitCount: 1)
     var item: OrchestratorWork
     var session: SessionID?
@@ -20,6 +21,7 @@ struct InterruptedWork: Sendable {
         self.leadID = leadID
         self.worker = worker
         self.item = item
+        reservedAtStartup = item.continuation != nil
         self.pane = pane
         conversation = item.continuation?.conversation ?? agent.effectivePiSessionID
         session = state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: pane)?.sessionID
@@ -124,7 +126,8 @@ struct OrchestratorWake: Sendable {
 
     func allowed(on server: SessionServer, for id: AgentID) -> Bool {
         if let interrupted {
-            return interrupted.authorized(on: server, for: id) && server.rpcThread(forAgent: id)?.canRecoverCheckpoint() == true
+            guard interrupted.authorized(on: server, for: id), let thread = server.rpcThread(forAgent: id) else { return false }
+            return thread.canRecoverCheckpoint() && !thread.historyUnread && !survived(in: thread)
         }
         guard !server.drainingForUpdate, let agent = server.store.state.agents.first(where: { $0.id == id }),
               agent.canHearWork, let lead = agent.orchestrator, matches(lead) else { return false }

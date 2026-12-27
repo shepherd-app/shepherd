@@ -81,6 +81,22 @@ import ShepherdCore
         #expect(lead[id]?.continuation == nil)
     }
 
+    @Test func onlyPersonalQueueEntriesSurviveWorkerRecovery() throws {
+        let operation = UUID(), text = OrchestratorText.interrupted
+        let automatic = RPCThreadState.QueueItem(entry: .init(id: operation, text: text, sentAt: 0), images: [],
+                                                continuation: .init(operation: operation, conversation: "session"))
+        let personal = RPCThreadState.QueueItem(entry: .init(id: UUID(), text: text, sentAt: 1), images: [])
+        let saved = AgentRecoveryStore.Checkpoint(sessionID: "session", active: true, items: [automatic, personal],
+                                                  pending: [automatic], paused: false, mode: .oneAtATime)
+        var restored = try JSONDecoder().decode(AgentRecoveryStore.Checkpoint.self, from: JSONEncoder().encode(saved))
+        #expect(restored == saved)
+        restored.discardContinuations()
+        #expect(restored.items == [personal] && restored.pending.isEmpty)
+        #expect(restored.hasReadyQueue)
+        restored.attempts = AgentRecoveryStore.attemptLimit
+        #expect(!restored.hasReadyQueue)
+    }
+
     @Test func delayedVerdictIdentifiesTheSupersededCommit() throws {
         var lead = try fixture()
         let id = try lead.add(.init(title: "Reader", brief: "Read", spaceID: space, reviews: 1), at: now)

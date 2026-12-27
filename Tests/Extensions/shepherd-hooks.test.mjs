@@ -3,6 +3,7 @@
 // updatedInput, the Stop send-back cap, additionalContext, and a proposal's write.
 // Run: PI_PACKAGE_DIR=/path/to/pi-coding-agent node --test Tests/Extensions/shepherd-hooks.test.mjs
 import "./hermetic-env.mjs";
+import { fakeShepherd } from "./fixtures/fake-shepherd.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -509,6 +510,66 @@ test("additionalContext and plain SessionStart output reach the agent; long cont
   const messages = [{ role: "user", content: "hi" }, ...rows.map((r) => ({ role: "custom", ...r }))];
   const { messages: kept } = await pi.emit("context", { type: "context", messages }, ctx);
   assert.deepEqual(kept.map((m) => m.details?.kind ?? m.role), ["user", "context", "context"]);
+});
+
+test("worker continuation rechecks the receiving socket after UserPromptSubmit and before the provider", async () => {
+  const { project, hooksDir, macFile } = fixture();
+  const { default: panes } = await jiti.import(path.join(root, "Extensions/shepherd-panes.ts"));
+  const entered = path.join(project, "entered"), release = path.join(project, "release");
+  writeJSON(macFile, { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command",
+    command: 'cat > entered; while [ ! -f release ]; do sleep .02; done; grep -q blocked entered && exit 2; exit 0',
+    timeout: 5 }] }] } });
+  const until = async predicate => {
+    const deadline = Date.now() + 4000;
+    while (!predicate()) {
+      assert.ok(Date.now() < deadline, "gate timeout");
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  };
+  let allowed = true;
+  const host = await fakeShepherd("sh-hook-", frame => {
+    if (frame.type === "admitContinuation") {
+      for (const socket of host.sockets) socket.write(JSON.stringify({ type: allowed ? "ok" : "error", id: frame.id }) + "\n");
+    }
+  });
+  const pi = load(hooksDir), handlers = {}, saved = { ...process.env };
+  try {
+    process.env.SHEPHERD_SOCKET = host.socketPath;
+    process.env.SHEPHERD_AGENT_ID = "worker";
+    panes({ registerTool() {}, on(name, fn) { handlers[name] = fn; }, events: {
+      on(name, fn) { (pi.events[name] ??= []).push(fn); },
+      emit(name, data) { for (const fn of pi.events[name] ?? []) fn(data); },
+    } });
+    await handlers.session_start({}, {});
+    await until(() => host.frames.some(f => f.type === "helloAgent"));
+    for (const socket of host.sockets) socket.write(JSON.stringify({ type: "message", id: 42, delivery: "task", text: "resume" }) + "\n");
+    await until(() => host.frames.some(f => f.type === "peerMessageReceived" && f.continuationGate));
+    const provider = [];
+    async function send(id, text) {
+      const input = "\u2063shepherd-continuation:" + id + "\n" + text;
+      const result = await pi.emit("input", { type: "input", source: "rpc", text: input }, context(project));
+      if (result?.action !== "handled") provider.push(result?.text ?? input);
+    }
+    const pending = send(42, "resume");
+    await until(() => fs.existsSync(entered));
+    assert.equal(host.frames.some(f => f.type === "admitContinuation"), false);
+    allowed = false;
+    fs.writeFileSync(release, "");
+    await pending;
+    assert.deepEqual(provider, []);
+    assert.equal(JSON.parse(fs.readFileSync(entered)).prompt, "resume");
+    allowed = true;
+    await send(43, "blocked");
+    await send(44, "fresh");
+    assert.deepEqual(provider, ["fresh"]);
+    assert.deepEqual(host.frames.filter(f => f.type === "admitContinuation").map(f => f.deliveryID), [42, 44]);
+  } finally {
+    fs.writeFileSync(release, "");
+    handlers.session_shutdown?.();
+    await host.close();
+    for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+    Object.assign(process.env, saved);
+  }
 });
 
 test("UserPromptSubmit exit 2 blocks the message; silent runs collapse to one ran row per event and run", async () => {

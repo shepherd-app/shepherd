@@ -275,7 +275,7 @@ struct OrchestratorDeskTests {
         let offered = try #require(InterruptedWork(leadID: lead, item: row, state: server.state))
         await s.desk.continueInterrupted(after: 0) // overlapping tick
         if boundary == "preparation" {
-            try worker.send(.peerMessageReceived(agentID: id, deliveryID: delivery))
+            try worker.send(.peerMessageReceived(agentID: id, deliveryID: delivery, continuationGate: true))
             try await eventuallyOnMain("held before RPC") { gate.current != nil }
         }
         if boundary != "accepted" {
@@ -288,7 +288,7 @@ struct OrchestratorDeskTests {
             }
         }
         if boundary == "preparation" { try await server.enqueue { @Sendable in gate.current?() } }
-        else { try worker.send(.peerMessageReceived(agentID: id, deliveryID: delivery)) }
+        else { try worker.send(.peerMessageReceived(agentID: id, deliveryID: delivery, continuationGate: true)) }
         await recovery.value
         func consumed() -> Bool {
             server.queue.sync { server.rpcThread(forAgent: id)?.operationsByEntry.values.contains(operation) == true }
