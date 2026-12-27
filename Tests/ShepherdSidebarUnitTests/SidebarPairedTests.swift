@@ -3,6 +3,7 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdUI
+import SwiftUI
 import Testing
 @testable import ShepherdSidebar
 
@@ -207,7 +208,7 @@ struct SidebarPairedTests {
         #expect(headers.first == .header(.working, count: 1, collapsed: false), "a nested thread is counted with its sender")
     }
 
-    /// The row shows "In review" where its own thread is only done, so VoiceOver must say it too.
+    /// The row shows "Awaiting review" where its own thread is only done, so VoiceOver must say it too.
     @Test func anOrchestratorsThreadsNestUnderItAndSayHowTheirWorkStands() throws {
         var lead = agent("lead", .done, at: 5), sent = agent("sent", .done, at: 6)
         let now = Date(timeIntervalSince1970: 1)
@@ -220,7 +221,7 @@ struct SidebarPairedTests {
         sent.startedBy = StartedBy(agentID: lead.id, agentTitle: "lead", at: 10, depth: 1)
         let result = lists([SidebarSource.Host(id: studio, name: "Studio", state: ShepherdState(agents: [lead, sent]))])
         #expect(result.orchestrators.map(\.title) == ["lead", "sent"])
-        #expect(result.orchestrators.map { $0.subtitle?.text } == ["1 in review", "In review · #4"])
+        #expect(result.orchestrators.map { $0.subtitle?.text } == ["1 awaiting review", "Awaiting review · #4"])
         #expect(result.orchestrators.allSatisfy { $0.accessibilityLabel.contains($0.subtitle?.text ?? "nothing") })
         #expect(result.done.isEmpty && result.recents.isEmpty, "listed once")
         #expect(result.dispatchedByOrchestrators == [result.orchestrators[1].id])
@@ -237,13 +238,97 @@ struct SidebarPairedTests {
         }
         record.needsPerson(threads[0], "Which address?", tellLead: false, at: now)
         record.turnEnded(threads[1], text: "Nothing to commit", pullRequest: nil, at: now)
-        #expect(SidebarDerivation.summary(record) == ["1 needs you", "1 working", "1 in review"])
-        #expect(SidebarDerivation.outcome(try #require(record[1]))?.text == "Needs you")
-        #expect(SidebarDerivation.outcome(try #require(record[1]))?.tone == .attention)
-        #expect(SidebarDerivation.outcome(try #require(record[2]))?.text == "No PR")
-        #expect(SidebarDerivation.outcome(try #require(record[3])) == nil)
+        #expect(SidebarDerivation.summary(record, agents: []) == ["1 needs you", "1 no PR", "1 working"])
+        func outcome(_ id: Int) throws -> (text: String, tone: SHSidebarRow.Subtitle.Tone)? {
+            SidebarDerivation.outcome(try #require(record[id]), stage: record.reviewStage(for: id, agents: []))
+        }
+        #expect(try outcome(1)?.text == "Needs you")
+        #expect(try outcome(1)?.tone == .attention)
+        #expect(try outcome(2)?.text == "No PR")
+        #expect(try outcome(3) == nil)
         _ = record.stop(at: now)
-        #expect(SidebarDerivation.summary(record) == ["Stopped", "1 needs you"], "a stop hides nothing that is yours")
+        #expect(SidebarDerivation.summary(record, agents: []) == ["Stopped", "1 needs you"], "a stop hides nothing that is yours")
+    }
+
+    @Test func reviewRequiresALiveReviewerOnThisHostAndHead() throws {
+        let now = Date(timeIntervalSince1970: 1)
+        var lead = agent("Lead"), a = agent("A", .done), b = agent("B", .done), reader = agent("Reader", .working)
+        let origin = StartedBy(agentID: lead.id, agentTitle: lead.name, at: 10, depth: 1)
+        a.startedBy = origin
+        b.startedBy = origin
+        reader.startedBy = origin
+        var record = OrchestratorLead()
+        for child in [a, b, reader] {
+            let id = try record.add(.init(title: child.name, brief: "Work", spaceID: lead.spaceID,
+                                          reviews: child.id == reader.id ? 1 : nil), at: now)
+            _ = record.claim(id, thread: child.id, branch: child.name, at: now)
+            _ = record.started(id, thread: child.id, model: nil)
+            if child.id != reader.id {
+                record.turnEnded(child.id, text: "Ready", pullRequest: .init(number: id, url: child.name, merged: false, head: "abc"), at: now)
+            }
+        }
+        func paired(_ record: OrchestratorLead, offline: Bool = false) -> [SidebarListRow] {
+            lead.orchestrator = record
+            let state = ShepherdState(agents: [lead, a, b, reader])
+            return lists([.init(id: studio, name: "Studio", state: state, offline: offline)]).all
+        }
+        let rows = paired(record)
+        let parent = try #require(rows.first { $0.title == "Lead" })
+        #expect(parent.displayedSubtitle?.text == "1 awaiting review")
+        #expect(parent.help.contains("1 awaiting review, 1 reviewing, 1 working"))
+        #expect(parent.accessibilityLabel.contains("1 awaiting review, 1 reviewing, 1 working"))
+        #expect(rows.first { $0.title == "A" }?.displayedSubtitle?.text == "Reviewing · #1")
+        #expect(rows.first { $0.title == "B" }?.displayedSubtitle?.text == "Awaiting review · #2")
+        let local = SidebarDerivation.lists(SidebarSource(local: ShepherdState(agents: [lead, a, b, reader])))
+        #expect(local.orchestrators.first { $0.title == "A" }?.displayedSubtitle?.text == "Reviewing · #1")
+        var quiet = record
+        quiet.quiet(reader.id, minutes: 20, at: now)
+        var changed = record
+        changed.pullRequestSeen(a.id, .init(number: 1, url: "A", merged: false, head: "def"), at: now)
+        for stale in [paired(quiet), paired(changed), paired(record, offline: true)] {
+            #expect(stale.first { $0.title == "A" }?.displayedSubtitle?.text == "Awaiting review · #1")
+            #expect(stale.first { $0.title == "Lead" }?.displayedSubtitle?.text == "2 awaiting review")
+        }
+    }
+
+    @Test func reviewDecisionsAndChecksReachTheRowWithoutRepeatingItsBadge() throws {
+        let now = Date(timeIntervalSince1970: 1)
+        var lead = agent("Lead"), child = agent("Change", .done)
+        child.startedBy = StartedBy(agentID: lead.id, agentTitle: "Lead", at: 1, depth: 1)
+        var record = OrchestratorLead()
+        let id = try record.add(.init(title: "Change", brief: "Work", spaceID: lead.spaceID), at: now)
+        _ = record.claim(id, thread: child.id, branch: "change", at: now)
+        var pull = OrchestratorPullRequest(number: 1234, url: "u", merged: false, head: "abc", checks: .passed, availability: .open)
+        record.turnEnded(child.id, text: "Opened", pullRequest: pull, at: now)
+        func check(_ title: String) throws {
+            lead.orchestrator = record
+            let link = SidebarPullRequest(badge: .init("#1234", color: .sh.running), line: "Pull request #1234")
+            let source = SidebarSource(local: ShepherdState(agents: [lead, child]), pullRequests: [child.id: link])
+            let rows = SidebarDerivation.lists(source).orchestrators
+            let row = try #require(rows.first { $0.title == "Change" })
+            #expect(row.displayedSubtitle?.text == title)
+            #expect(row.pullRequest == link.badge)
+            #expect(row.displayedSubtitle?.ownLine == true)
+            for words in [row.help, row.accessibilityLabel] {
+                #expect(words.contains(title))
+                #expect(words.components(separatedBy: "#1234").count == 2)
+            }
+            #expect(rows.first?.subtitle?.text == "1 " + title.lowercased())
+        }
+        for (action, title) in [(OrchestratorReviewMark.Action.changesRequested, "Changes requested"),
+                                (.verifying, "Verifying"), (.readyToMerge, "Ready to merge")] {
+            try record.markReview(id, head: "abc", action: action, evidence: "Reviewed", proof: .github, at: now)
+            try check(title)
+        }
+        pull.head = "def"
+        record.pullRequestSeen(child.id, pull, at: now)
+        try check("Awaiting review")
+        pull.checks = .failed
+        record.pullRequestSeen(child.id, pull, at: now)
+        try check("Checks failed")
+        pull.merged = true
+        record.pullRequestSeen(child.id, pull, at: now)
+        try check("Merged")
     }
 
     @Test func completionsAreTheOnesFleetStateObserved() {
