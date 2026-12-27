@@ -106,6 +106,17 @@ struct CodexDiscoveryTests {
         }
     }
 
+    @Test func discoveryCanListWhenLaunchCannotVerifyCodexAuth() throws {
+        let folder = try install(server(account: "{}"))
+        let home = try makeScratchDirectory("codex-home")
+        func read(forLaunch: Bool) throws -> ModelListing {
+            try CodexHarness.catalog(binary: program(folder), home: home, environment: ["PATH": "/usr/bin:/bin", "CODEX_HOME": home.path],
+                                     forLaunch: forLaunch)
+        }
+        #expect(try read(forLaunch: false).models == ["openai/gpt-a", "openai/gpt-b"])
+        #expect(throws: CodexHarness.Problem.self) { try read(forLaunch: true) }
+    }
+
     @Test func launchResolutionUsesCurrentAccountNotPickerRows() async throws {
         func script(_ account: String) -> String {
             """
