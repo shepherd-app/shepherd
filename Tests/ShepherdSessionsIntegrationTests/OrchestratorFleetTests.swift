@@ -233,7 +233,8 @@ struct OrchestratorFleetTests {
         #expect(FleetDispatch.launchProvider(nil) == nil)
     }
 
-    @Test func stopFencesAReplayedNamedDispatch() async throws {
+    @Test(arguments: [false, true])
+    func stopFencesAReplayedNamedDispatch(offline: Bool) async throws {
         let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
         defer { a.stop(); b.stop() }
         for mac in [a, b] { try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/web.git"], in: mac.folder) }
@@ -245,7 +246,46 @@ struct OrchestratorFleetTests {
         let thread = try await b.runningThread()
         let sent = try #require(a.sent().first)
         #expect(a.sent().count == 1 && sent.orchestratorWork == 1)
+        let disconnected = Locked(offline)
+        let target = try await b.hostID()
+        if offline {
+            try await Fleet.wait("sender sees running worker") { a.sent().first?.state == .running }
+            // B accepted the create, but A restarted without confirmation and cannot reach B.
+            try await a.server.queue.runThrowing {
+                let engine = try #require(a.server.fleet?.dispatch)
+                let connected = engine.client
+                engine.client = { disconnected.current ? nil : connected($0) }
+                engine.outbound[sent.id]?.state = .heldRestart
+                engine.save()
+            }
+            try await Fleet.wait("only worker is uncertain") {
+                a.server.state.agents.first { $0.id == id }?.orchestrator?[1]?.state == .needsYou
+            }
+            #expect(desk.lead(id)?.isBusy == true)
+        }
         try await desk.stop(id)
+        if offline {
+            try await desk.resume(id)
+            try await a.server.queue.runThrowing {
+                let engine = try #require(a.server.fleet?.dispatch)
+                var late = try #require(engine.record(sent.id))
+                late.state = .delivering
+                late.workerRevision = (late.workerRevision ?? 0) + 1
+                late.remoteAgentID = thread.id
+                late.resultText = "Late result"
+                let accepted = engine.changed(late, from: target)
+                #expect(accepted)
+                let saved = try Data(contentsOf: engine.directory.appendingPathComponent(FleetDispatch.outboundFile))
+                let records = try JSONDecoder().decode([FleetDispatchRecord].self, from: saved)
+                let pending = try #require(records.first { $0.id == sent.id })
+                #expect(pending.state == .cancelled && pending.cancelPending == true)
+                #expect(pending.targetHostID == target && pending.parentAgentID == id && pending.resultText == nil)
+                disconnected.withValue { $0 = false }
+                engine.evaluate()
+            }
+            try await Fleet.wait("cancel acknowledged") { a.sent().first?.cancelPending == nil }
+            #expect(desk.lead(id)?.updates.isEmpty == true && a.sent().count == 1)
+        }
         try await Fleet.wait("receiver to honor Stop") { b.taken().first?.state == .cancelled }
         var create = FleetDispatchCreate(dispatchID: sent.id, task: sent.task, title: sent.title, repoKey: sent.repoKey,
             commitSHA: sent.commitSHA, model: sent.model, thinking: sent.thinking,
