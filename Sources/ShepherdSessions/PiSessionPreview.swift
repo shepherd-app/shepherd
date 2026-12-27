@@ -239,8 +239,8 @@ public enum PiSessionPreview {
 
     /// Follows the path from the newest entry back through `lines` (oldest first, read from
     /// `offset` in the file), as pi does from its leaf, and stops once it holds a page or reaches
-    /// the start of pi's context.
-    static func walk(_ lines: [Data.SubSequence], at offset: Int = 0) -> Walk {
+    /// the start of pi's context. A move checks the entire context, not just the preview page.
+    static func walk(_ lines: [Data.SubSequence], at offset: Int = 0, visibleLimit: Int = RPCThreadState.pageSize + contextMargin) -> Walk {
         var result = Walk()
         var wanted: String?
         var started = false
@@ -270,9 +270,9 @@ public enum PiSessionPreview {
                 result.reachedStart = true
                 break
             }
-            if visible >= RPCThreadState.pageSize + contextMargin { break }
+            if visible >= visibleLimit { break }
         }
-        result.complete = result.reachedStart || visible >= RPCThreadState.pageSize + contextMargin
+        result.complete = result.reachedStart || visible >= visibleLimit
         result.path = reversed.reversed()
         return result
     }

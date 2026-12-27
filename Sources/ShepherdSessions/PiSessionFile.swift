@@ -348,16 +348,12 @@ public enum PiSessionFile {
               header["type"] as? String == "session", header["id"] as? String == sessionID,
               let directory = writableProjectDirectory(forCwd: cwd, sessionsRoot: sessionsRoot) else { return nil }
         if let last = data.lastIndex(of: UInt8(ascii: "\n")) { data = data[...last] }
-        let resumes = !transcriptMessages(data).isEmpty
         header["cwd"] = realPath(cwd)
-        guard let headerData = try? JSONSerialization.data(withJSONObject: header, options: [.sortedKeys]) else { return nil }
-        var body = Data(data[newline...])
+        guard let headerData = try? JSONSerialization.data(withJSONObject: header, options: [.sortedKeys]),
+              var body = linkedMoveBody(data[newline...]) else { return nil }
+        let history = moveHistory(body)
         if let note {
-            // The note continues the branch pi is on: its parent is the last entry that has an id.
-            var parent: String?
-            for line in data[data.index(after: newline)...].split(separator: UInt8(ascii: "\n")).reversed() {
-                if let entry = try? JSONSerialization.jsonObject(with: line) as? [String: Any], let id = entry["id"] as? String { parent = id; break }
-            }
+            let parent = history.leaf
             var entry: [String: Any] = [
                 "type": "custom_message", "id": String(UUID().uuidString.lowercased().prefix(8)), "timestamp": isoTimestamp.string(from: now),
                 "customType": "shepherd.move", "content": [["type": "text", "text": note]], "display": true,
@@ -375,7 +371,7 @@ public enum PiSessionFile {
                 try? fm.removeItem(at: directory.appendingPathComponent(stale))
             }
             try (headerData + body).write(to: directory.appendingPathComponent(name), options: .atomic)
-            return resumes
+            return history.resumes
         } catch {
             ShepherdLog.info("couldn't install session \(sessionID) in \(directory.path): \(error)")
             return nil
@@ -387,7 +383,66 @@ public enum PiSessionFile {
         guard let data = try? Data(contentsOf: file), let first = data.firstIndex(of: 10), let last = data.lastIndex(of: 10),
               let header = try? JSONSerialization.jsonObject(with: data[..<first]) as? [String: Any],
               header["type"] as? String == "session", header["id"] as? String == sessionID else { return false }
-        return !transcriptMessages(data[...last]).isEmpty
+        return moveHistory(data[first...last]).resumes
+    }
+
+    /// An older linear file has no parent fields. Make its implicit path explicit before
+    /// the divider adds a link, so Pi itself can still reach the earlier messages. Never
+    /// join separate roots (an explicit null parent), or rewrite a tree's branches.
+    private static func linkedMoveBody(_ body: Data) -> Data? {
+        let lines = body.split(separator: 10, omittingEmptySubsequences: false).dropFirst().dropLast()
+        var rows: [Data.Index: [String: Any]] = [:]
+        for line in lines {
+            guard let row = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
+            if let parent = row["parentId"], !rows.isEmpty || !(parent is NSNull) { return body }
+            rows[line.startIndex] = row
+        }
+        guard !rows.isEmpty else { return body }
+        if rows.count == 1, rows.values.first?["id"] is String { return body }
+        var result = Data("\n".utf8)
+        var parent: String?
+        for line in lines {
+            if var row = rows[line.startIndex] {
+                let id = row["id"] as? String ?? String(UUID().uuidString.lowercased().prefix(8))
+                row["id"] = id
+                row["parentId"] = parent ?? NSNull()
+                guard let encoded = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys, .withoutEscapingSlashes]) else { return nil }
+                result += encoded
+                parent = id
+            } else {
+                result += line
+            }
+            result.append(10)
+        }
+        return result
+    }
+
+    /// Use Pi's active context, including compaction and edits. Plain text export omits
+    /// images, reasoning and tool traffic, and a display-only move note is not a turn.
+    private static func moveHistory(_ body: Data) -> (leaf: String?, resumes: Bool) {
+        let path = PiSessionPreview.walk(body.split(separator: 10), visibleLimit: .max).path
+        let resumes = PiSessionPreview.messages(path).contains { message in
+            func present(_ value: String?) -> Bool { value?.contains(where: { !$0.isWhitespace }) == true }
+            switch message.role {
+            case "compactionSummary", "branchSummary": return present(message.summary)
+            case "toolResult": guard present(message.toolName), present(message.toolCallId) else { return false }
+            case "user", "assistant": break
+            default: return false
+            }
+            return message.content.contains { block in
+                switch block {
+                case .text(let text): return present(text)
+                case .thinking(let text): return message.role == "assistant" && present(text)
+                case .toolCall(let id, let name, let arguments):
+                    guard message.role == "assistant", present(id), present(name), case .object? = arguments else { return false }
+                    return true
+                case .image(let type, let data, _):
+                    return NativeImage.threadMimeTypes.contains(type) && Data(base64Encoded: data)?.isEmpty == false
+                case .unknown: return false
+                }
+            }
+        }
+        return (path.last?.id, resumes)
     }
 
     /// What was said in a session, oldest first, as "user: …" and "assistant: …" paragraphs: the

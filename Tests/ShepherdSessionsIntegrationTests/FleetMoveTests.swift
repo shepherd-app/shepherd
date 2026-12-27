@@ -709,7 +709,78 @@ struct FleetMoveTests {
                 == "Switch this \(name) thread to Pi before moving it to another Mac.")
     }
 
-    @Test(arguments: ["missing", "", "  ", "{bad", #"{"type":"future","id":"x"}"#, #"{"type":"message","id":"x","message":{"role":"user","content":"  "}}"#])
+    @Test(arguments: ["image", "legacy", "tool", "thinking"])
+    func movedRuntimeHistorySurvivesTheDividerAndReopen(_ shape: String) async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let named = shape == "legacy" ? "stub/model-b" : nil
+        let (agent, folder) = try await Self.thread(on: a, messages: 0, model: named)
+        var saved = agent
+        saved.thinkingLevel = .high
+        try await a.server.updateAgent(saved)
+        let source = try #require(PiSessionFile.file(sessionID: agent.id.rawValue, cwd: folder.path, sessionsRoot: a.server.pi.sessionsRoot))
+        let history: String
+        switch shape {
+        case "image":
+            history = #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":[{"type":"image","mimeType":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}]}}"#
+        case "legacy":
+            history = #"{"type":"message","id":"m","message":{"role":"user","content":"the original request"}}"# + "\n"
+                + #"{"type":"thinking_level_change","id":"level","thinkingLevel":"high"}"#
+        case "tool":
+            history = #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"toolCall","id":"a","name":"read","arguments":{}}]}}"#
+        default:
+            history = #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"consider alternatives"}]}}"#
+        }
+        try (Data(contentsOf: source) + Data((history + "\n").utf8)).write(to: source)
+        let out = try await Self.move(agent.id, from: a, to: "Mac mini")
+        try await Self.finish(out.id, from: a)
+        let moved = try #require(Self.copy(of: agent.id, on: b))
+        #expect(moved.model == named && moved.thinkingLevel == .high)
+        let cwd = try #require(moved.worktreePath)
+        let file = try #require(PiSessionFile.file(sessionID: moved.effectivePiSessionID, cwd: cwd, sessionsRoot: b.server.pi.sessionsRoot))
+        let path = PiSessionPreview.walk(try Data(contentsOf: file).split(separator: 10)).path
+        #expect(path.first?.id == "m" && path.last?.customType == "shepherd.move")
+        if shape == "legacy" {
+            #expect(path.map(\.id).prefix(2) == ["m", "level"])
+            #expect(PiSessionFile.transcript(file: file) == "user: the original request")
+        }
+        for launch in try await Self.moveLaunchesAndReopen(moved, on: b) {
+            #expect(!launch.argv.contains("--model") && !launch.argv.contains("--thinking"))
+        }
+    }
+
+    private static func moveLaunchesAndReopen(_ moved: Agent, on b: Mac) async throws -> [StubPi.Launch] {
+        let cwd = try #require(moved.worktreePath)
+        try await FleetDispatchTests.wait("the moved thread to serve") {
+            await b.server.enqueueValue { @Sendable in b.server.rpcThread(forAgent: moved.id)?.isServable == true }
+        }
+        await b.server.stopPiForMove(moved.id)
+        #expect(try await b.server.respawnAgent(AgentSpawn(agent: moved, cwd: cwd, settings: AgentLaunchSettings())) != nil)
+        try await eventuallyOnMain("the moved thread to reopen") { Self.launches(of: moved.id, in: cwd).count == 2 }
+        let launches = Self.launches(of: moved.id, in: cwd)
+        #expect(launches.count == 2)
+        for launch in launches { #expect(launch.argv.contains(moved.effectivePiSessionID)) }
+        return launches
+    }
+
+    nonisolated private static let nonHistory: [String] = [
+        "missing", "", "  ", "{bad", #"{"type":"future","id":"x"}"#,
+        #"{"type":"message","id":"x","message":{"role":"user","content":"  "}}"#,
+        #"{"type":"message","id":"x","message":{"role":"user","content":[{"type":"image","mimeType":"image/png"}]}}"#,
+        #"{"type":"message","id":"x","message":{"role":"user","content":[{"type":"image","data":"YQ=="}]}}"#,
+        #"{"type":"message","id":"x","message":{"role":"user","content":[{"type":"image","mimeType":"image/png","data":"invalid!"}]}}"#,
+        #"{"type":"message","id":"x","message":{"role":"assistant","content":[{"type":"thinking","thinking":"  "}]}}"#,
+        #"{"type":"message","id":"x","message":{"role":"assistant","content":[{"type":"toolCall","id":"a","name":"read"}]}}"#,
+        #"{"type":"message","id":"x","message":{"role":"assistant","content":[{"type":"unknown","text":"not text"}]}}"#,
+        #"{"type":"custom_message","id":"x","customType":"shepherd.move","content":"moved"}"#,
+        #"{"type":"model_change","id":"root","parentId":null}"# + "\n"
+            + #"{"type":"message","id":"hidden","parentId":"root","message":{"role":"user","content":"not on this branch"}}"# + "\n"
+            + #"{"type":"thinking_level_change","id":"leaf","parentId":"root","thinkingLevel":"high"}"#,
+        #"{"type":"message","id":"hidden","parentId":null,"message":{"role":"user","content":"another root"}}"# + "\n"
+            + #"{"type":"thinking_level_change","id":"leaf","parentId":null,"thinkingLevel":"high"}"#
+    ]
+
+    @Test(arguments: nonHistory)
     func aDividerCannotTurnAnEmptySessionIntoAResume(_ body: String) async throws {
         let (a, b, _) = try await Self.pair()
         defer { a.stop(); b.stop() }
@@ -725,6 +796,9 @@ struct FleetMoveTests {
         try await Self.finish(out.id, from: a)
         let moved = try #require(Self.copy(of: agent.id, on: b))
         #expect(moved.model == "stub/model-a" && moved.engine == nil)
+        for launch in try await Self.moveLaunchesAndReopen(moved, on: b) {
+            #expect(launch.argv.contains("--model") && launch.argv.contains("stub/model-a"))
+        }
     }
 
     @Test func aReturningThreadMustPassAdmissionBeforeItsTombstoneIsRevived() async throws {
