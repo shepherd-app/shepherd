@@ -373,13 +373,14 @@ struct AgentStartupTests {
         #expect(agent.engine == nil && agent.model == nil)
     }
 
-    @Test @MainActor func explicitResumeCannotBecomeFreshWithDefaults() async throws {
+    @Test(arguments: [true, false]) @MainActor
+    func explicitResumeCannotBecomeFreshWithDefaults(withDefaultModel: Bool) async throws {
         let host = try isolatedHost()
         defer { host.stop() }
         let server = host.server
         let space = Space(name: "scratch", path: host.dir.path)
         try await server.addSpace(space)
-        let model = "pi:anthropic/claude-opus-4-5"
+        let model: String? = withDefaultModel ? "pi:anthropic/claude-opus-4-5" : nil
         let hosting = ThreadHosting(defaults: {
             .init(model: model, thinking: .low, serviceTier: .standard, worktreeBaseMode: .fresh, worktreeFetchBeforeCreate: false)
         }, launch: { .init() }, shell: { fatalError() })
@@ -405,27 +406,66 @@ struct AgentStartupTests {
         let header = try Data(contentsOf: file)
         await refused()
         #expect(try Data(contentsOf: file) == header)
+        let invalidBlocks = [
+            "\"\"",
+            #"" \t\n""#,
+            #"[{"type":"text","text":""},{"type":"text","text":"  "}]"#,
+            #"[{"type":"unknown_block"}]"#,
+            #"[{}]"#,
+            #"[{"type":"text","text":" "},{"type":"bogus","value":1}]"#,
+            #"[{"type":"image"}]"#,
+            #"[{"type":"image","mimeType":"image/png"}]"#,
+            #"[{"type":"image","mimeType":"image/png","data":""}]"#,
+            #"[{"type":"image","mimeType":"image/png","data":"not-base64!"}]"#,
+            #"[{"type":"image","mimeType":"","data":"AQ=="}]"#,
+            #"[{"type":"image","mimeType":"text/plain","data":"AQ=="}]"#,
+            #"[{"type":"image","mimeType":"image/png","sha256":""}]"#,
+            #"[{"type":"thinking","thinking":"  "}]"#,
+            #"[{"type":"toolCall","id":"c1","name":" "}]"#,
+        ]
+        let validNontextBlocks = [
+            #"[{"type":"text","text":" "},{"type":"image","mimeType":"image/png","data":"AQ=="}]"#,
+            #"[{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"ls"}}]"#,
+            #"[{"type":"thinking","thinking":"checking state"}]"#,
+        ]
         for type in ["message", "custom_message"] {
-            func transcript(_ content: String) -> Data {
-                let event = type == "message"
+            func event(_ content: String) -> String {
+                type == "message"
                     ? #"{"type":"message","message":{"role":"user","content":\#(content)}}"#
                     : #"{"type":"custom_message","content":\#(content)}"#
-                return header + Data((event + "\n").utf8)
             }
-            for blank in ["\"\"", #"" \t\n""#, #"[{"type":"text","text":""},{"type":"text","text":"  "}]"#] {
-                let bytes = transcript(blank)
+            func transcript(_ events: [String]) -> Data {
+                header + Data((events.joined(separator: "\n") + "\n").utf8)
+            }
+            for invalid in invalidBlocks {
+                let bytes = transcript([event(invalid)])
                 try bytes.write(to: file)
                 await refused()
                 #expect(try Data(contentsOf: file) == bytes)
             }
-            try transcript(#"[{"type":"text","text":" "},{"type":"image","mimeType":"image/png","data":"AQ=="}]"#).write(to: file)
-            let admission = try await server.launchAdmission(config, id: id)
-            #expect(admission.resume?.file == file)
+            for valid in validNontextBlocks {
+                try transcript([event(valid)]).write(to: file)
+                let admission = try await server.launchAdmission(config, id: id)
+                #expect(admission.resume?.file == file && admission.engine == .pi)
+            }
+            // A blank or unknown-only first row must not hide later genuine history.
+            try transcript([event("\"\""), event(#"[{"type":"unknown_block"}]"#), event(#""later genuine content""#)]).write(to: file)
+            let laterText = try await server.launchAdmission(config, id: id)
+            #expect(laterText.resume?.file == file && laterText.engine == .pi)
+
+            try transcript([event(#"[{"type":"image","mimeType":"image/png"}]"#), event(validNontextBlocks[1])]).write(to: file)
+            let laterNontext = try await server.launchAdmission(config, id: id)
+            #expect(laterNontext.resume?.file == file && laterNontext.engine == .pi)
         }
         // A new thread may reserve its own identifier without requesting a resume.
         request.piSessionID = nil
-        let created = try await server.startRequestedAgent(request, hosting: hosting)
-        #expect(created == id && server.state.agents.first?.model == "anthropic/claude-opus-4-5")
+        if withDefaultModel {
+            let created = try await server.startRequestedAgent(request, hosting: hosting)
+            #expect(created == id && server.state.agents.first?.model == "anthropic/claude-opus-4-5")
+        } else {
+            await #expect(throws: AgentStartFailure.self) { try await server.startRequestedAgent(request, hosting: hosting) }
+            #expect(server.state.agents.isEmpty && server.state.tabs.isEmpty)
+        }
     }
 
     @Test @MainActor func resumeRequiresValidHistoryAndOriginalFile() async throws {
