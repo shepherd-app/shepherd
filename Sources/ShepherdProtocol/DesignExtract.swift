@@ -307,8 +307,8 @@ public enum DesignExtraction {
             }
             guard found.count == 1, let one = found.first else {
                 throw Failure(found.isEmpty
-                    ? "the prop \(name)'s text \"\(cut(prop.text))\" is not in the element: copy it exactly, entities as written"
-                    : "the prop \(name)'s text \"\(cut(prop.text))\" is in the element \(found.count) times: use more of the text around the one you mean")
+                    ? "the prop \(name)'s text \"\(DesignBoardSearch.cut(prop.text, 40))\" is not in the element: copy it exactly, entities as written"
+                    : "the prop \(name)'s text \"\(DesignBoardSearch.cut(prop.text, 40))\" is in the element \(found.count) times: use more of the text around the one you mean")
             }
             replacements.append((one, name, prop.text))
         }
@@ -419,11 +419,6 @@ public enum DesignExtraction {
     private static func tagFor(name: String, original: String, board: DesignPath, piece: DesignPath) -> String {
         guard let own = importName(of: piece, in: board) else { return original }
         return original.replacingOccurrences(of: "name=\"\(own)\"", with: "name=\"\(name)\"")
-    }
-
-    private static func cut(_ text: String) -> String {
-        let flat = text.replacingOccurrences(of: "\n", with: " ")
-        return flat.count > 40 ? String(flat.prefix(39)) + "…" : flat
     }
 
     /// The piece's `.dc.html`: the source board's head (so a design system's links still resolve),

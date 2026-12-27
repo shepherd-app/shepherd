@@ -53,14 +53,7 @@ struct HarnessAccountSettings: View {
     /// Another Mac's Ask before acting, once it has said.
     @State private var remoteAsks: Bool?
 
-    private var host: SettingsHost? {
-        if let id = vm.harnessSettingsHostID {
-            guard let remote = vm.remoteHosts.connections.first(where: { $0.id == id }) else { return nil }
-            return SettingsHost(id: id, name: remote.config.name, client: remote.settingsClient, capabilities: remote.capabilities)
-        }
-        guard let local = vm.localHost else { return nil }
-        return SettingsHost(id: local.id, name: "This Mac", client: local.settingsClient, capabilities: local.capabilities)
-    }
+    private var host: SettingsHost? { vm.harnessSettingsHost }
 
     var body: some View {
         let target = host
@@ -456,5 +449,17 @@ struct HarnessLoginSheet: View {
                 paste = false
             }
         }
+    }
+}
+
+extension ShepherdViewModel {
+    /// The host Settings shows a harness's accounts on: This Mac, or the other Mac chosen there.
+    var harnessSettingsHost: SettingsHost? {
+        if let id = harnessSettingsHostID {
+            guard let remote = remoteHosts.connections.first(where: { $0.id == id }) else { return nil }
+            return SettingsHost(id: id, name: remote.config.name, client: remote.settingsClient, capabilities: remote.capabilities)
+        }
+        guard let local = localHost else { return nil }
+        return SettingsHost(id: local.id, name: "This Mac", client: local.settingsClient, capabilities: local.capabilities)
     }
 }

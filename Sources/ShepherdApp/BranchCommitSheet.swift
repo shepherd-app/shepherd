@@ -4,6 +4,7 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdUI
 import ShepherdRemote
+import ShepherdViews
 
 /// The branch card's Commit… (BranchCommit board): the checkout's changed files, all ticked; the
 /// message written from the file list, or generated from the diff on Generate from diff (the

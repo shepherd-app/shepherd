@@ -1906,6 +1906,7 @@
             "native.serviceTier.v1",
             "native.images.v1",
             "native.replyImages.v1",
+            "native.questionPreview.v1",
             "native.backgroundTasks.v1",
             "agent.create.serviceTier.v1",
             "agent.create.id.v1",

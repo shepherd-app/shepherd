@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import ShepherdCore
 import ShepherdProtocol
@@ -20,15 +19,7 @@ extension RemoteHostClient: RemoteDesignTransport {}
 /// `directory`, files are also written there (`<host>/<design>/<sha>`) and read back when memory
 /// no longer holds them. Thread-safe.
 public final class RemoteDesignCache: @unchecked Sendable {
-    public struct Key: Hashable, Sendable {
-        public var host: UUID
-        public var design: DesignID
-
-        public init(host: UUID, design: DesignID) {
-            self.host = host
-            self.design = design
-        }
-    }
+    public typealias Key = HostDesignRef
 
     /// An upload as kept: its file name (`<id>.<ext>`) and bytes.
     public struct Asset: Sendable, Equatable {
@@ -72,10 +63,10 @@ public final class RemoteDesignCache: @unchecked Sendable {
 
     /// The bytes kept for `sha256` in the design, from memory or disk.
     public func object(_ key: Key, sha256: String) -> Data? {
-        let result: Data? = locked {
+        let result: Data? = lock.withLock {
             guard !forgottenHosts.contains(key.host) else { return nil }
             if let data = touch(key)?.objects[sha256] { return data }
-            guard let url = fileURL(key, sha256), let data = try? Data(contentsOf: url), Self.sha256(data) == sha256 else { return nil }
+            guard let url = fileURL(key, sha256), let data = try? Data(contentsOf: url), FleetSyncProtocol.hash(data) == sha256 else { return nil }
             entries[key, default: Entry()].objects[sha256] = data
             return data
         }
@@ -86,8 +77,8 @@ public final class RemoteDesignCache: @unchecked Sendable {
     /// Keeps `data` under its hash; false (and nothing kept) when it doesn't hash to `sha256`.
     @discardableResult
     public func store(_ data: Data, sha256: String, in key: Key) -> Bool {
-        guard Self.sha256(data) == sha256 else { return false }
-        let stored = locked {
+        guard FleetSyncProtocol.hash(data) == sha256 else { return false }
+        let stored = lock.withLock {
             guard !forgottenHosts.contains(key.host) else { return false }
             touch(key, create: true)
             entries[key]?.objects[sha256] = data
@@ -104,13 +95,13 @@ public final class RemoteDesignCache: @unchecked Sendable {
 
     /// Which hash each path of the design names, as last synced.
     public func paths(_ key: Key) -> [String: String] {
-        locked { entries[key]?.paths ?? [:] }
+        lock.withLock { entries[key]?.paths ?? [:] }
     }
 
     /// Records which hash each path names now, and gives up kept files no path names any more.
     public func setPaths(_ paths: [String: String], for key: Key) {
         let referenced = Set(paths.values)
-        let dropped: [String] = locked {
+        let dropped: [String] = lock.withLock {
             touch(key, create: true)
             entries[key]?.paths = paths
             let gone = entries[key]?.objects.keys.filter { !referenced.contains($0) } ?? []
@@ -129,11 +120,11 @@ public final class RemoteDesignCache: @unchecked Sendable {
     // MARK: Uploads
 
     public func asset(_ key: Key, id: String) -> Asset? {
-        locked { touch(key)?.assets[id] }
+        lock.withLock { touch(key)?.assets[id] }
     }
 
     public func storeAsset(_ asset: Asset, id: String, in key: Key) {
-        locked {
+        lock.withLock {
             touch(key, create: true)
             entries[key]?.assets[id] = asset
             entries[key]?.partials.removeValue(forKey: "asset:" + id)
@@ -146,11 +137,11 @@ public final class RemoteDesignCache: @unchecked Sendable {
     /// The download named `name` in the design (`asset:<id>`, `file:<path>`), if one stopped
     /// part way.
     public func partial(_ key: Key, _ name: String) -> Partial? {
-        locked { entries[key]?.partials[name] }
+        lock.withLock { entries[key]?.partials[name] }
     }
 
     public func setPartial(_ partial: Partial?, _ name: String, in key: Key) {
-        locked {
+        lock.withLock {
             touch(key, create: true)
             entries[key]?.partials[name] = partial
         }
@@ -160,28 +151,28 @@ public final class RemoteDesignCache: @unchecked Sendable {
 
     /// Forgets a design (it is gone from its host).
     public func remove(_ key: Key) {
-        locked { _ = entries.removeValue(forKey: key) }
+        lock.withLock { _ = entries.removeValue(forKey: key) }
         if let directory { try? FileManager.default.removeItem(at: Self.folder(directory, key)) }
     }
 
     /// Explicit host Forget invalidates late writers and removes objects, assets and partials.
     public func forget(host: UUID) {
-        locked {
+        lock.withLock {
             forgottenHosts.insert(host)
             entries = entries.filter { $0.key.host != host }
             if let directory { try? FileManager.default.removeItem(at: directory.appendingPathComponent(host.uuidString, isDirectory: true)) }
         }
     }
 
-    public func isForgotten(host: UUID) -> Bool { locked { forgottenHosts.contains(host) } }
+    public func isForgotten(host: UUID) -> Bool { lock.withLock { forgottenHosts.contains(host) } }
 
     /// Bytes held in memory now.
-    public var memoryBytes: Int { locked { entries.values.reduce(0) { $0 + $1.bytes } } }
+    public var memoryBytes: Int { lock.withLock { entries.values.reduce(0) { $0 + $1.bytes } } }
 
     /// Gives up the designs used least recently until memory fits the budget, never `key`. Their
     /// files stay on disk where there is a directory.
     private func trim(keeping key: Key) {
-        locked {
+        lock.withLock {
             var total = entries.values.reduce(0) { $0 + $1.bytes }
             guard total > memoryBudget else { return }
             for (other, entry) in entries.sorted(by: { $0.value.lastUsed < $1.value.lastUsed }) where other != key {
@@ -205,12 +196,6 @@ public final class RemoteDesignCache: @unchecked Sendable {
         return entries[key]
     }
 
-    private func locked<T>(_ body: () -> T) -> T {
-        lock.lock()
-        defer { lock.unlock() }
-        return body()
-    }
-
     private func fileURL(_ key: Key, _ sha256: String) -> URL? {
         guard let directory, sha256.count == 64, sha256.utf8.allSatisfy({ (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }) else {
             return nil
@@ -225,11 +210,7 @@ public final class RemoteDesignCache: @unchecked Sendable {
             (0x30...0x39).contains($0) || (0x41...0x5A).contains($0) || (0x61...0x7A).contains($0) || $0 == UInt8(ascii: "-") || $0 == UInt8(ascii: "_")
         }
         return directory.appendingPathComponent(key.host.uuidString, isDirectory: true)
-            .appendingPathComponent(safe ? raw : sha256(Data(raw.utf8)), isDirectory: true)
-    }
-
-    public static func sha256(_ data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            .appendingPathComponent(safe ? raw : FleetSyncProtocol.hash(Data(raw.utf8)), isDirectory: true)
     }
 }
 
@@ -472,7 +453,7 @@ public final class RemoteDesignSource: DesignFileSource, @unchecked Sendable {
             cache.setPartial(next, name, in: key)
             if chunk.isLast || chunk.data.isEmpty { break }
         }
-        guard let done = partial, done.data.count == done.total, RemoteDesignCache.sha256(done.data) == done.sha256 else {
+        guard let done = partial, done.data.count == done.total, FleetSyncProtocol.hash(done.data) == done.sha256 else {
             cache.setPartial(nil, name, in: key)
             throw RemoteHostClientError.rejected(code: "corrupt", message: "The upload \(id) didn't arrive whole.")
         }

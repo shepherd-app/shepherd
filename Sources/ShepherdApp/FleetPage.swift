@@ -459,7 +459,7 @@ private struct FleetFactRow<Value: View>: View {
 
 /// CPU or memory: a meter and its words, or a dash while the Mac isn't answering.
 private struct FleetMeterValue: View {
-    let meter: FleetMacMeter?
+    let meter: FleetMetric?
 
     var body: some View {
         HStack(spacing: SH.Space.l) {

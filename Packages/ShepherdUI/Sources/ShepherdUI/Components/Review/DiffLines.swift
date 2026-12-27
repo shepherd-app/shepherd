@@ -383,13 +383,7 @@ public struct SHDiffHatch: View {
     public var body: some View {
         let color = Color.sh.bgHover
         Canvas { context, size in
-            var path = Path()
-            var x = -size.height
-            while x < size.width {
-                path.move(to: CGPoint(x: x, y: size.height))
-                path.addLine(to: CGPoint(x: x + size.height, y: 0))
-                x += SHDiffMetrics.hatchSpacing
-            }
+            let path = SHHatchStripes(spacing: SHDiffMetrics.hatchSpacing).path(in: CGRect(origin: .zero, size: size))
             context.stroke(path, with: .color(color), lineWidth: 1)
         }
     }

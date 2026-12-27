@@ -364,19 +364,7 @@ public struct DictationKeyGesture: Equatable, Sendable {
     /// ⌘-click or ⌘-scroll, never talking, so it spoils the press as a key does and cancels a hold. Hands-free with the
     /// key up, a click (in the composer, say) leaves listening alone.
     public mutating func pointer() -> Action {
-        switch phase {
-        case .pressed:
-            phase = .spoiled
-            return .none
-        case .tapped:
-            phase = .idle
-            return .none
-        case .holding, .handsFree(.starting), .handsFree(.stopping):
-            phase = .spoiled
-            return .cancel
-        case .handsFree(.up), .idle, .spoiled:
-            return .none
-        }
+        phase == .handsFree(.up) ? .none : key()
     }
 
     /// Esc: cancels while listening.

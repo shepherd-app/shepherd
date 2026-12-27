@@ -2,6 +2,7 @@ import AppKit
 import ImageIO
 import ShepherdCore
 import UniformTypeIdentifiers
+import ShepherdProtocol
 
 /// Used exclusively by the host's serial icon queue. Only small, flattened PNGs leave the owner.
 final class SidebarIconResolver: @unchecked Sendable {
@@ -120,11 +121,7 @@ final class SidebarIconResolver: @unchecked Sendable {
     /// The home folder and those above it hold folders macOS asks about, and no project.
     static func searches(_ root: String) -> Bool { !(home + "/").hasPrefix(root == "/" ? root : root + "/") }
 
-    private static let home = NSHomeDirectory().withCString { path in
-        guard let real = realpath(path, nil) else { return NSHomeDirectory() }
-        defer { free(real) }
-        return String(cString: real)
-    }
+    private static let home = ThreadFileSystem.canonicalRealpath(NSHomeDirectory()) ?? NSHomeDirectory()
 
     private static func bitmap(_ pixels: Int) -> CGContext? {
         CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: 0,

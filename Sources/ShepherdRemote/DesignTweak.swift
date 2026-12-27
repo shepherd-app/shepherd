@@ -299,21 +299,12 @@ public enum DesignTweakControls {
     /// What "Every <name>" reaches, under the scope ("Every funnel card: A and A · phone.
     /// Values snap to acme-web tokens.").
     public static func scopeNote(name: String, boards: [String], system: String, fromTokens: Bool) -> String {
-        let reach = boards.isEmpty ? "" : "Every \(name): \(list(boards)). "
+        let reach = boards.isEmpty ? "" : "Every \(name): \(DesignReferencePresentation.list(boards)). "
         let snap = fromTokens ? "Values snap to \(system) tokens." : "Values snap to \(system) tokens, or to Shepherd's scale where it declares none."
         return reach + snap
     }
-
-    /// "A", "A and B", "A, B and C".
-    public static func list(_ items: [String]) -> String {
-        switch items.count {
-        case 0: return ""
-        case 1: return items[0]
-        default: return items.dropLast().joined(separator: ", ") + " and " + items[items.count - 1]
-        }
-    }
 }
 
-private extension String {
+extension String {
     var nonEmpty: String? { isEmpty ? nil : self }
 }

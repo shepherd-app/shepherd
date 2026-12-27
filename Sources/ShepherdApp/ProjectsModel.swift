@@ -4,6 +4,7 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdSessions
 import ShepherdRemote
+import ShepherdViews
 
 struct ProjectsHost: Equatable, Identifiable {
     var id: String
@@ -73,9 +74,7 @@ final class ProjectsModel {
     typealias Request = @MainActor (ProjectsHost, RemoteProjectsRequest) async throws -> RemoteProjectsResult
     @ObservationIgnored let request: Request
     @ObservationIgnored var openMCPURL: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
-    @ObservationIgnored var copyMCPLink: @MainActor (String) -> Void = {
-        NSPasteboard.general.clearContents(); NSPasteboard.general.setString($0, forType: .string)
-    }
+    @ObservationIgnored var copyMCPLink: @MainActor (String) -> Void = { copyToClipboard($0) }
     var mcpSignIn: MCPSignInFlow?
     @ObservationIgnored var mcpSignOut: Task<Void, Never>?
     var mcpSignedIn: Set<String> = []

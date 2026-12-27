@@ -397,7 +397,7 @@ enum ClientStateChecks {
         weak var canvas = pad.canvas(PadDesignRef(host: ref.host, design: ref.design))
         check(canvas != nil && phone.indexes[ref] != nil, "design data seeded before full host Forget")
         let kept = RemoteDesignCache.Key(host: FixtureData.buildBox, design: DesignID(rawValue: "kept"))
-        let bytes = Data("other host".utf8), sha = RemoteDesignCache.sha256(bytes)
+        let bytes = Data("other host".utf8), sha = FleetSyncProtocol.hash(bytes)
         libraries.cache.store(bytes, sha256: sha, in: kept)
         libraries.cache.setPaths(["kept": sha], for: kept)
         do { try await app.forget(host: ref.host) } catch { check(false, "fixture full host Forget succeeded"); return }
