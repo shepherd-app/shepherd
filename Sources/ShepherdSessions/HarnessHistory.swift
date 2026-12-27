@@ -158,14 +158,90 @@ enum HarnessHistory {
         return Handover(messages: fresh, context: context.map(withoutImages), whole: whole)
     }
 
+    /// An archive cutoff proves only what to append, not what the native model knows.
+    /// Check again when the adapter opens: the binding can disappear after measurement.
+    static func adopting(_ seed: [String: Any], lines: [Data], canResume: Bool) throws -> Handover? {
+        let last = try lines.last.map { try JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let cutoff = last.map { $0?["timestamp"] as? Double ?? -1 }
+        if canResume, cutoff != nil { return handover(seed, after: cutoff) }
+        var whole = seed
+        whole[wholeKey] = true
+        guard let moved = handover(whole, after: cutoff) else { return nil }
+        let context: [[String: Any]]
+        if lines.isEmpty || seed["context"] != nil {
+            // Pi seeds and prepared digests already supply effective context.
+            context = moved.context
+        } else {
+            let held = try lines.map { line -> [String: Any] in
+                guard let row = try JSONSerialization.jsonObject(with: line) as? [String: Any] else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                return row
+            }.filter { !isNote($0) && !isPrivateSummary($0) }
+            context = sinceCompaction(held + moved.messages).map(withoutImages)
+        }
+        return Handover(messages: moved.messages, context: try bounded(context, budget: seed[fallbackKey] as? Int), whole: true)
+    }
+
+    static func nativeID(_ value: Any?) -> String? {
+        guard let id = value as? String, !id.isEmpty,
+              id.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return nil }
+        return id
+    }
+
+    /// A fresh native session must never mistake excerpts for a delta. Only its model
+    /// input changes; messages (including media, tool IDs and timestamps) remain intact.
+    enum Transfer: Equatable {
+        case unmeasured, delta(Int), whole(Int), digest(Int)
+
+        static func choose(sizes: (new: Int, whole: Int), waiting: (bytes: Int, refused: Bool, startsOver: Bool),
+                           limit: Int) -> Self {
+            // Allow for the adapters' quotation and a smaller window than advertised after refusal.
+            let budget = max(0, (waiting.refused ? limit / 2 : limit) - 256)
+            if !waiting.refused, !waiting.startsOver, sizes.new <= budget - waiting.bytes { return .delta(budget) }
+            return sizes.whole <= budget ? .whole(budget) : .digest(budget)
+        }
+
+        func prepare(_ seed: Data) throws -> Data {
+            let budget: Int
+            switch self {
+            case .unmeasured: return seed
+            case .delta(let bytes), .whole(let bytes), .digest(let bytes): budget = bytes
+            }
+            guard var document = try JSONSerialization.jsonObject(with: seed) as? [String: Any] else {
+                throw Failure(description: "Could not read the conversation. Retry the switch.")
+            }
+            // Native history can disappear on any later launch, even after successful delivery.
+            document[fallbackKey] = budget
+            if case .whole = self { document[wholeKey] = true }
+            if case .digest = self {
+                guard let history = handover(document, after: nil) else {
+                    throw Failure(description: "Could not read the conversation. Retry the switch.")
+                }
+                document[wholeKey] = true
+                document["context"] = try digestContext(history.context, budget: budget)
+            }
+            return try JSONSerialization.data(withJSONObject: document, options: .withoutEscapingSlashes)
+        }
+    }
+
+    static let fallbackKey = "fallbackContextBytes"
+
+    /// On missing native state the delta no longer represents the thread. Rebuild
+    /// from effective history, still reserving the adapter's quotation overhead.
+    static func fallbackContext(_ messages: [[String: Any]], budget: Int?) throws -> [[String: Any]] {
+        let context = handover(["messages": messages], after: nil)?.context ?? []
+        return try bounded(context, budget: budget)
+    }
+
+    private static func bounded(_ context: [[String: Any]], budget: Int?) throws -> [[String: Any]] {
+        let limit = budget ?? (handoverLimit(window: nil) - 256)
+        if try JSONSerialization.data(withJSONObject: context, options: .withoutEscapingSlashes).count <= limit { return context }
+        return try digestContext(context, budget: limit)
+    }
+
     /// The host's word in a seed that the harness starts over with all of it.
     static let wholeKey = "whole"
-
-    static func whole(_ seed: Data) -> Data {
-        guard var object = (try? JSONSerialization.jsonObject(with: seed)) as? [String: Any] else { return seed }
-        object[wholeKey] = true
-        return (try? JSONSerialization.data(withJSONObject: object)) ?? seed
-    }
 
     /// The most conversation, in bytes of JSON, handed to a model whose window is `window` tokens: about half of it, which
     /// leaves room for the harness's own prompt, its tools and the turn. A longer one is compacted before it moves.
@@ -182,10 +258,10 @@ enum HarnessHistory {
     }
 
     /// `AgentHarness.pendingHandover`, as an adapter saved it in its binding, `file`, under `key`.
-    static func pending(_ key: String, in file: URL?) -> (bytes: Int, refused: Bool, startsOver: Bool) {
+    static func pending(_ key: String, nativeKey: String = "sessionId", in file: URL?) -> (bytes: Int, refused: Bool, startsOver: Bool) {
         guard let file, let data = try? Data(contentsOf: file),
-              let saved = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return (0, false, false) }
-        return ((saved[key] as? String)?.utf8.count ?? 0, saved["refused"] != nil, saved["injecting"] as? Bool == true)
+              let saved = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return (0, false, true) }
+        return ((saved[key] as? String)?.utf8.count ?? 0, saved["refused"] != nil, nativeID(saved[nativeKey]) == nil)
     }
 
     /// A transcript seed names no context: its newest compaction summary, the messages that kept, and what followed.
@@ -206,7 +282,7 @@ enum HarnessHistory {
     }
 
     /// Whether a compaction counts a message among those it kept: its model was given it, and it is no summary.
-    private static func canBeKept(_ message: [String: Any]) -> Bool {
+    static func canBeKept(_ message: [String: Any]) -> Bool {
         let role = message["role"] as? String, details = message["details"] as? [String: Any]
         return role != "compactionSummary" && role != "branchSummary"
             && reachesModel(role: role, customType: message["customType"] as? String, kind: details?["kind"] as? String, event: details?["event"] as? String)
