@@ -278,10 +278,6 @@ extension NativeStartProblem {
         case .signedOut:
             return say("Couldn’t start: \(name) isn’t signed in" + (cause.provider.map { " to \($0)" } ?? ""),
                        "Nothing has run.", saved, "Sign in, then retry, or choose another model.")
-        case .timedOut where holdsMessage != true:
-            // It may have been read: sending it again is the person's call.
-            return say("Couldn’t start: \(name) took too long", "Shepherd stopped it before your message got an answer. It may have been read, "
-                + "so check the conversation before you send it again.")
         case .timedOut:
             return say("Couldn’t start: \(name) took too long", "It wasn’t ready after 60 seconds, so Shepherd stopped it.", saved)
         case .exited:

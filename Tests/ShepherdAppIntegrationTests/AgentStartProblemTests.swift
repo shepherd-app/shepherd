@@ -91,8 +91,9 @@ struct AgentStartProblemTests {
             let row = try #require(vm.sidebarLists.needsYou.first { $0.id == .local(id) })
             #expect(row.leading == .dot(.attention) && row.accessory == .reason("sign in"))
         } else {
-            let row = try #require(vm.sidebarLists.recents.first { $0.id == .local(id) })
-            #expect(row.leading == .dot(.failed) && row.accessory == .text("can't start", tone: .failed))
+            // It waits on the person too: its thread says why and offers Retry.
+            let row = try #require(vm.sidebarLists.needsYou.first { $0.id == .local(id) })
+            #expect(row.leading == .dot(.attention) && row.accessory == .reason("can't start"))
         }
         // A stopped agent's pane never starts pi again on its own.
         #expect(launches() == 1)

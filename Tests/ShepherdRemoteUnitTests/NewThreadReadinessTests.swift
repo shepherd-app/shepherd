@@ -133,9 +133,9 @@ struct NativeStartCauseTests {
         #expect(problem(reason).actions(canRestart: false, canLocateFolder: false).isEmpty)
     }
 
-    @Test func aMessageThatMayHaveBeenReadIsNotCalledSaved() throws {
-        let late = try #require(problem(.timedOut, holds: false).explained(host: "Studio"))
-        #expect(late.message.contains("may have been read") && !late.message.contains("saved"))
+    @Test func aMessageTheHostDoesNotHoldIsNotCalledSaved() throws {
+        #expect(try #require(problem(.timedOut).explained(host: "Studio")).message.contains("Your message is saved here."))
+        #expect(!(try #require(problem(.timedOut, holds: nil).explained(host: "Studio")).message.contains("saved")))
     }
 
     @Test func aBannerOffTheNetworkOffersNothing() throws {

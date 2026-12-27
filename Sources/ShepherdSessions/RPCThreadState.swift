@@ -182,7 +182,16 @@ final class RPCThreadState {
     /// How often in a row the queue's own delivery was refused its recovery save.
     var drainSaveRefusals = 0
     /// Requests get a snapshot rather than `native_starting`.
-    var isServable: Bool { piSessionID != nil && !historyPending && !originsPending }
+    var isServable: Bool { !awaitingStartupBinding && piSessionID != nil && !historyPending && !originsPending }
+    var awaitingStartupBinding = false
+
+    /// Binding is the commit point for a new launch. Before it, neither a
+    /// failed save nor cancellation may leave an already-sent opening.
+    func startupBound() {
+        guard awaitingStartupBinding, session.isAlive, startup != nil else { return }
+        awaitingStartupBinding = false
+        announceIfServable()
+    }
     private(set) var generation = UUID().uuidString
     private(set) var revision: UInt64 = 0
     /// Called on the session queue each time `revision` moves.
@@ -2328,12 +2337,8 @@ final class RPCThreadState {
     /// same queue turn, before any request is answered, so the first snapshot a client gets shows
     /// it (pending until pi starts it) and none shows the thread without it.
     func sendOpeningPrompt(_ text: String, images: [NativeImage] = [], id: UUID) {
-        hold(Self.openingItem(text, images: images, id: id))
-    }
-
-    static func openingItem(_ text: String, images: [NativeImage], id: UUID) -> QueueItem {
-        QueueItem(entry: NativeQueuedMessage(id: id, text: text, images: images.map { NativeQueuedImage(mimeType: $0.mimeType, name: $0.name) },
-                                             sentAt: Date().timeIntervalSince1970 * 1000), images: images)
+        hold(QueueItem(entry: NativeQueuedMessage(id: id, text: text, images: images.map { NativeQueuedImage(mimeType: $0.mimeType, name: $0.name) },
+                                                  sentAt: Date().timeIntervalSince1970 * 1000), images: images))
     }
 
     /// A Goal loop's step stopped before its thread serves: there is no turn to abort, and its opening prompt (`id`) must

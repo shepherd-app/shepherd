@@ -100,44 +100,7 @@ extension SessionServer {
         let id = config.reservedAgentID ?? AgentID()
         guard creatingAgents.insert(id).inserted else { throw AgentStartFailure(message: "Thread is already starting.") }
         defer { creatingAgents.remove(id) }
-        var config = config
-        let engine: AgentEngine
-        // An unqualified existing conversation belongs to Pi, including old transcripts
-        // with no model. Never infer a different harness from today's inventory.
-        let piConversation = config.piSessionID?.isEmpty == false && (config.model.map { AgentEngine.parse($0).engine == .pi } ?? true)
-        let resumesPi: Bool
-        if piConversation, let session = config.piSessionID {
-            let cwd = (config.workingDirectory as NSString).expandingTildeInPath
-            resumesPi = await Task.detached { [pi] in
-                PiSessionFile.hasRuntimeState(sessionID: session, cwd: cwd, sessionsRoot: pi.sessionsRoot)
-            }.value
-        } else {
-            resumesPi = false
-        }
-        if resumesPi {
-            engine = .pi
-            if let model = config.model {
-                let bare = AgentEngine.parse(model).model
-                config.model = bare.isEmpty ? nil : bare
-            }
-            if harnessOffer.runtimeStore(for: .pi) != nil, !harnessOffer.isOn(.pi) {
-                throw AgentStartFailure(message: "Install Pi to resume this thread.", kind: .harnessMissing)
-            }
-        } else {
-            let resolved: LaunchInventory.Resolution
-            do {
-                let engine: AgentEngine? = piConversation ? .pi : nil
-                do {
-                    resolved = try await resolveLaunch(config.model, engine: engine, thinking: config.thinking, for: config)
-                } catch LaunchInventory.Problem.unknownThinking where config.takesUnverifiedThinking {
-                    resolved = try await resolveLaunch(config.model, engine: engine, for: config)
-                }
-            } catch {
-                throw refusal(of: error as? LaunchInventory.Problem ?? .checking, model: config.model)
-            }
-            config.model = resolved.choice.model
-            engine = resolved.choice.engine
-        }
+        let (config, engine) = try await admittedLaunch(config)
         try Task.checkCancellation()
         var (agent, tab, pane) = config.thread(id: id, in: state, defaultServiceTier: defaultServiceTier)
         if engine != .pi { agent.engine = engine }
@@ -145,46 +108,45 @@ extension SessionServer {
         agent.startPhase = .starting
         try await addAgent(agent, withTab: tab)
         StartTimeline.mark("thread.added", id.rawValue)
-        if let prepare {
-            do {
-                try await prepare(id)
-            } catch {
-                try? await deleteAgent(id)
-                throw error
-            }
-            // Closed while its folder was made, or recorded since (its base).
-            guard let current = state.agents.first(where: { $0.id == id }) else {
-                throw AgentStartFailure(message: "the thread was closed while it started")
-            }
-            agent = current
-            StartTimeline.mark("thread.prepared", id.rawValue)
-        }
-        var spawn = AgentSpawn(agent: agent, cwd: AgentLaunch.resolvedCwd(pane.cwd), settings: launch)
-        spawn.isAutomation = config.isAutomation
-        spawn.mcp = mcp
-        let opening = OpeningPrompt(config.initialPrompt, images: config.initialImages, agentID: id)
-        let (updates, events) = AsyncStream<AgentStartupReceipt.Status>.makeStream(bufferingPolicy: .bufferingNewest(16))
-        spawn.startup = AgentStartup(opening: opening, events: events)
-        spawn.stillWanted = { [weak self] in
-            !Task.isCancelled && self?.state.agents.contains(where: { $0.id == id && $0.tabID == tab.id }) == true
-        }
-        let info: SessionInfo
+        var started: SessionID?
         do {
-            guard let started = try await spawnAgent(spawn) else { throw AgentStartFailure(message: "session failed: pane unavailable") }
-            info = started
+            try Task.checkCancellation()
+            if let prepare {
+                try await prepare(id)
+                try Task.checkCancellation()
+                guard let current = state.agents.first(where: { $0.id == id && $0.tabID == tab.id }) else {
+                    throw AgentStartFailure(message: "the thread was closed while it started")
+                }
+                agent = current
+                StartTimeline.mark("thread.prepared", id.rawValue)
+            }
+            var spawn = AgentSpawn(agent: agent, cwd: AgentLaunch.resolvedCwd(pane.cwd), settings: launch)
+            spawn.isAutomation = config.isAutomation
+            spawn.mcp = mcp
+            let opening = OpeningPrompt(config.initialPrompt, images: config.initialImages, agentID: id)
+            let (updates, events) = AsyncStream<AgentStartupReceipt.Status>.makeStream(bufferingPolicy: .bufferingNewest(16))
+            spawn.startup = AgentStartup(opening: opening, events: events, waitsForBinding: true)
+            spawn.stillWanted = { [weak self] in
+                !Task.isCancelled && self?.state.agents.contains(where: { $0.id == id && $0.tabID == tab.id }) == true
+            }
+            guard let info = try await spawnAgent(spawn) else {
+                try Task.checkCancellation()
+                throw AgentStartFailure(message: "session failed: pane unavailable")
+            }
+            started = info.id
+            try Task.checkCancellation()
+            try await updatePaneSession(tabID: tab.id, paneID: pane.id, sessionID: info.id)
+            StartTimeline.mark("thread.bound", id.rawValue)
+            return AgentStartupReceipt(agentID: id, sessionID: info.id, openingID: opening?.operationID, updates: updates, isRetry: false)
         } catch {
-            await keepRefusedStart(id, error: error, opening: opening)
+            // A throw means the caller still owns the unsent opening. Never
+            // leave a second, empty Retry target beside its next creation.
+            if let started { killSession(started) }
+            if state.agents.contains(where: { $0.id == id && $0.tabID == tab.id }) {
+                try await deleteAgent(id)
+            }
             throw error
         }
-        do {
-            try await updatePaneSession(tabID: tab.id, paneID: pane.id, sessionID: info.id)
-        } catch {
-            killSession(info.id)
-            await keepRefusedStart(id, error: error, opening: opening)
-            throw AgentStartFailure(message: "session failed: \(error)")
-        }
-        StartTimeline.mark("thread.bound", id.rawValue)
-        return AgentStartupReceipt(agentID: id, sessionID: info.id, openingID: opening?.operationID, updates: updates, isRetry: false)
     }
 
     // MARK: Serving

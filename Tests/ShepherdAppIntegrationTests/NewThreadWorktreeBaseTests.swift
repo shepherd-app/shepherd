@@ -316,6 +316,7 @@ extension NewThreadWorktreeBaseTests {
         defer { try? FileManager.default.removeItem(at: repo) }
         let app = try AppHarness()
         defer { app.stop() }
+        app.settings.defaultModel = "pi:anthropic/claude-opus-4-5"
         let space = Fixture.space("proj", path: repo.path)
         let vm = try await app.start(with: ShepherdState(spaces: [space]))
         let window = OffscreenWindow(size: CGSize(width: 700, height: 520), dark: true, NewWorktreeSheet(vm: vm, space: space))

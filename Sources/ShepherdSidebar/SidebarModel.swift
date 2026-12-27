@@ -956,7 +956,12 @@ public enum SidebarDerivation {
         let leading: SHSidebarRow.Leading
         let accessory: SHSidebarRow.Accessory
         let word: String
-        if blockedStart {
+        if notSignedIn, !starting {
+            // PiAuthStates' `.notSignedIn`: it waits for a sign-in, in Needs you.
+            leading = automation == nil ? .dot(.attention) : .glyph("bolt", attention: true)
+            accessory = .reason("sign in")
+            word = "not signed in"
+        } else if blockedStart {
             leading = .dot(.attention)
             accessory = .reason("can't start")
             word = "can't start"
@@ -964,11 +969,6 @@ public enum SidebarDerivation {
             leading = .dot(.queued)
             accessory = .text("starting")
             word = "starting"
-        } else if notSignedIn {
-            // PiAuthStates' `.notSignedIn`: it waits for a sign-in, in Needs you.
-            leading = automation == nil ? .dot(.attention) : .glyph("bolt", attention: true)
-            accessory = .reason("sign in")
-            word = "not signed in"
         } else if needsYou {
             leading = automation == nil ? .dot(.attention) : .glyph("bolt", attention: true)
             accessory = .reason(reason(question: agent.waitingOn, short: agent.waitingReason))

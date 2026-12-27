@@ -262,9 +262,7 @@ extension SessionServer {
                                     serviceTier: request.serviceTier)
         config.initialName = request.name
         config.piSessionID = request.piSessionID
-        config.reservedAgentID = request.agentID ?? AgentID()
-        let personal = request.automationOrigin == nil && request.dispatchedFrom == nil && request.startedBy == nil
-        config.takesUnverifiedThinking = personal || request.thinking == nil
+        config.reservedAgentID = request.agentID
         if let path = request.worktreePath, let branch = request.worktreeBranch {
             // An existing checkout (an imported worktree): it must be the space's repository's, on `branch`.
             let identity = try await Task.detached { try GitWorktree.identity(at: path) }.value
@@ -345,16 +343,8 @@ extension SessionServer {
                 if picked == nil { try await self.setAgentWorktree(id, base: base) }
             }
         }
-        do {
-            return try await startNewAgent(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp,
-                                           prepare: prepare)
-        } catch {
-            // The thread stayed, says why, and holds the message for Retry. An error would give the message back to the client's
-            // draft too, and it could go twice.
-            guard personal, let id = config.reservedAgentID, let pane = try? threadPane(of: id).1.sessionID,
-                  await heldOpening(sessionID: pane) != nil else { throw error }
-            return id
-        }
+        return try await startNewAgent(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp,
+                                       prepare: prepare)
     }
 
     /// A client's action on one of its threads.
