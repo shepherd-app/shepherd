@@ -7,6 +7,15 @@ extension OrchestratorDesk {
     func startOnFleet(_ item: OrchestratorWork, parent: Agent, lead: OrchestratorLead, space: Space?,
                       model: String?, defaults: ThreadHosting.Defaults) async throws -> Bool {
         let revision = try OrchestratorRevision.required(for: item, in: lead)
+        let dependency: FleetWorkerDependency?
+        if let revision, let remote = revision.remote {
+            guard item.requestedHost == remote.hostID.uuidString, item.placement == nil,
+                  remote.repoKey == space?.repoKey,
+                  let verified = FleetWorkerDependency(work: revision.source, remote: remote) else {
+                throw OrchestratorRefusal("Remote dependencies must run on their original Mac.")
+            }
+            dependency = verified
+        } else { dependency = nil }
         guard let requested = item.requestedHost, requested != "local", item.placement != .local else { return false }
         let auto = FleetPlacement.isAuto(requested)
         guard let space, !space.hidden, !space.holdsThreads, let key = space.repoKey, let model,
@@ -16,14 +25,18 @@ extension OrchestratorDesk {
         }
         let pin = try await Task.detached { () throws -> FleetDispatchGit.Pin? in
             let path = (space.path as NSString).expandingTildeInPath
-            if let revision { return try revision.pin(in: path, repoKey: key) }
-            guard FleetRepoKeys.key(folder: path) == key else { return nil }
+            if let revision, dependency == nil { return try revision.pin(in: path, repoKey: key) }
+            guard FleetRepoKeys.key(folder: path) == key else {
+                if dependency != nil { throw OrchestratorRefusal("Project repository changed.") }
+                return nil
+            }
+            if dependency != nil { return nil }
             let base = GitWorktree.resolveBase(repo: path, mode: defaults.worktreeBaseMode,
                 fetchFirst: defaults.worktreeFetchBeforeCreate, projectBase: space.worktreeBase).startPoint ?? "HEAD"
             guard !base.hasPrefix("-"), case .success(let pin) = FleetDispatchGit.pin(cwd: path, rev: base), pin.subdir == nil else { return nil }
             return pin
         }.value
-        guard let pin else {
+        guard pin != nil || dependency != nil else {
             if auto { return false }
             throw OrchestratorRefusal("Cannot verify this project's repository and starting commit.")
         }
@@ -32,10 +45,13 @@ extension OrchestratorDesk {
         let flight = try await server.queue.runThrowing { [server] () -> OrchestratorFlight? in
             guard let engine = server.fleet?.dispatch else { throw OrchestratorRefusal("Fleet unavailable.") }
             if auto, (try? engine.checkOrchestrator(parent.id)) == nil { return nil }
-            return try engine.planWorker(item, parent: parent, project: space, pin: pin, model: model,
+            return try engine.planWorker(item, parent: parent, project: space, pin: pin, dependency: dependency, model: model,
                                          thinking: thinking, task: task, named: UUID(uuidString: requested))
         }
-        guard let flight else { return false }
+        guard let flight else {
+            if dependency != nil { throw OrchestratorRefusal("The original Mac is unavailable.") }
+            return false
+        }
         let claimed = try? await change(parent.id) { lead, now in
             guard try OrchestratorRevision.required(for: item, in: lead) == revision else { return false }
             return lead.claimRemote(item.id, remote: flight.remote, model: model, thinking: thinking, at: now)

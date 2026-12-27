@@ -104,6 +104,8 @@ public struct FleetDispatchCreate: Codable, Hashable, Sendable {
     public var loopStep: FleetLoopStep?
     /// Sender's W number. Its desk, not Fleet's ordinary parent message, owns the result.
     public var orchestratorWork: Int?
+    public var workerDependency: FleetWorkerDependency?
+
 
     public init(dispatchID: UUID, kind: FleetDispatchRecord.Kind = .agentDispatch, task: String, title: String, repoKey: String,
                 commitSHA: String? = nil, subdir: String? = nil, branch: String? = nil, model: String? = nil, thinking: String? = nil,
@@ -129,7 +131,7 @@ public struct FleetDispatchCreate: Codable, Hashable, Sendable {
         self.repo = repo
     }
 
-    private enum CodingKeys: String, CodingKey { case dispatchID, kind, task, title, repoKey, commitSHA, subdir, branch, model, thinking, from, snapshot, repo, start, move, comparisonBranch, designReferences, orchestratorWork, loopStep }
+    private enum CodingKeys: String, CodingKey { case dispatchID, kind, task, title, repoKey, commitSHA, subdir, branch, model, thinking, from, snapshot, repo, start, move, comparisonBranch, designReferences, orchestratorWork, workerDependency, loopStep }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -150,6 +152,7 @@ public struct FleetDispatchCreate: Codable, Hashable, Sendable {
         start = try c.decodeIfPresent(FleetThreadStart.self, forKey: .start)
         move = try c.decodeIfPresent(FleetMoveHandoff.self, forKey: .move)
         designReferences = try c.decodeIfPresent([String].self, forKey: .designReferences) ?? []
+        workerDependency = try c.decodeIfPresent(FleetWorkerDependency.self, forKey: .workerDependency)
         orchestratorWork = try c.decodeIfPresent(Int.self, forKey: .orchestratorWork)
         loopStep = try c.decodeIfPresent(FleetLoopStep.self, forKey: .loopStep)
     }
@@ -173,6 +176,7 @@ public struct FleetDispatchCreate: Codable, Hashable, Sendable {
         try c.encodeIfPresent(start, forKey: .start)
         try c.encodeIfPresent(move, forKey: .move)
         if !designReferences.isEmpty { try c.encode(designReferences, forKey: .designReferences) }
+        try c.encodeIfPresent(workerDependency, forKey: .workerDependency)
         try c.encodeIfPresent(orchestratorWork, forKey: .orchestratorWork)
         try c.encodeIfPresent(loopStep, forKey: .loopStep)
     }

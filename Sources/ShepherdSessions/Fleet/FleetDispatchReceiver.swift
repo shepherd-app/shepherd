@@ -19,13 +19,23 @@ extension FleetDispatch {
         guard create.from.hostID == sender else {
             return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "A dispatch can only come from the Mac that sends it.")))
         }
+        var create = create
+        if let dependency = create.workerDependency {
+            guard create.orchestratorWork != nil, create.kind == .agentDispatch, create.commitSHA == nil,
+                  create.snapshot == nil, create.loopStep == nil, create.dispatchID != dependency.dispatchID,
+                  acceptsDependency(dependency, sender: sender, owner: create.from.agentID, key: create.repoKey) else {
+                return reply(.failure(Self.refusal(FleetDispatchCode.invalid, "Worker dependency unavailable.")))
+            }
+            create.commitSHA = dependency.head
+        }
         let previous = inbound[create.dispatchID]
         if let known = previous {
             guard known.record.parentHostID == sender else {
                 return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "That dispatch belongs to another Mac.")))
             }
             if known.record.orchestratorWork != nil || create.orchestratorWork != nil {
-                guard known.record.orchestratorWork == create.orchestratorWork, known.record.parentAgentID == create.from.agentID,
+                guard known.record.workerDependency == create.workerDependency,
+                      known.record.orchestratorWork == create.orchestratorWork, known.record.parentAgentID == create.from.agentID,
                       known.record.repoKey == create.repoKey, known.record.commitSHA == create.commitSHA,
                       known.record.model == create.model, known.record.thinking == create.thinking,
                       known.record.task == create.task else {
@@ -112,6 +122,7 @@ extension FleetDispatch {
         record.designReferences = create.designReferences
         record.loopStep = create.loopStep
         record.orchestratorWork = create.orchestratorWork
+        record.workerDependency = create.workerDependency
         record.workerRevision = previous?.record.workerRevision
         // A name the person gave the branch, or the branch they chose, is the name here; a thread's own dispatch gets `fleet/<title>`.
         let exact = create.start?.branch != nil || create.kind == .move
@@ -158,6 +169,7 @@ extension FleetDispatch {
                                        state: .waitingRoom, title: create.title, task: "", repoKey: create.repoKey, createdAt: now)
         if let work = create.orchestratorWork {
             full.orchestratorWork = work
+            full.workerDependency = create.workerDependency
             full.workerRevision = 0
             full.commitSHA = create.commitSHA
             full.model = create.model
@@ -207,7 +219,7 @@ extension FleetDispatch {
             // present, from its bundle too.)
             var madeRefs = false
             if carried == nil, !baseResolved, let sha = record.commitSHA {
-                var has = FleetDispatchGit.hasCommit(sha, in: repo)
+                var has = FleetDispatchGit.hasCommit(sha, in: repo, fetching: record.workerDependency == nil)
                 if !has, let bundleFile {
                     madeRefs = true
                     FleetRepoClone.fetchBundle(bundleFile, into: repo, id: id)
@@ -267,6 +279,10 @@ extension FleetDispatch {
             // Stopped while the worktree was being built: no thread starts, and the worktree goes.
             if let built, await self.queue.run({ self.inbound[id]?.record.state != .preparing }) {
                 FleetSnapshotApply.discard(repo: repo, worktree: built.path, branch: branch, ref: built.madeRef ? id : nil)
+                return
+            }
+            if let dependency = record.workerDependency, !dependency.verified(in: repo) {
+                self.queue.async { self.failInbound(id, FleetDispatchCode.invalid, "Worker branch changed or result unavailable") }
                 return
             }
             if record.orchestratorWork != nil, await self.queue.run({ !self.readyToLaunchWorker(id, space: space) }) { return }
@@ -645,6 +661,7 @@ extension FleetDispatch {
                 guard let self, var entry = self.inbound[id], entry.record.state == .running, entry.finishingRun == token else { return }
                 entry.finishingRun = nil
                 entry.record.resultText = String(text.prefix(FleetDispatchProtocol.maxResultBytes))
+                entry.acknowledgedWorkerRevision = nil
                 entry.record.resultBranchFacts = summary
                 entry.record.state = .delivering
                 entry.record.activity = nil
@@ -722,7 +739,10 @@ extension FleetDispatch {
                     if current.record == record {
                         // The result frame carries no title. Follow it with the renamed record.
                         current.unsent = record.state == .delivering && record.titleRevision != nil
-                        if record.state == .delivering { current.record.state = .done }
+                        if record.state == .delivering {
+                            if record.orchestratorWork != nil { current.acknowledgedWorkerRevision = record.workerRevision }
+                            current.record.state = .done
+                        }
                     }
                     // A thread that moved on is reported to its sender once, and this Mac has nothing more to follow.
                     if record.movedOn != nil, current.record.movedOn != nil { current.record.state = .done }

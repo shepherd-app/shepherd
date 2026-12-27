@@ -69,8 +69,8 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
             }
             made.append((work.title, try next.add(draft, at: now)))
         }
-        // Only the producer must be local. Keep Auto chains together while
-        // waiting, but allow a named consumer or Auto on an existing branch.
+        // Keep pending chains local. An already settled remote change can
+        // instead supply its receipt to another worker on that same Mac.
         for (_, id) in made {
             guard let consumer = next.index(id) else { continue }
             let item = next.work[consumer]
@@ -78,17 +78,25 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
             for number in Set(item.after + [item.reviews].compactMap({ $0 })) {
                 guard let i = next.index(number), next.work[i].state.isOpen else { continue }
                 let row = next.work[i]
-                guard row.placement?.remote == nil, row.requestedHost == nil || row.requestedHost == "local" || FleetPlacement.isAuto(row.requestedHost) else {
-                    throw OrchestratorRefusal("W\(number) needs a local branch for this dependency. Dispatch the chain locally.")
-                }
                 if row.kind == .change || item.reviews == number {
                     changes += 1
                     guard changes == 1, row.spaceID == item.spaceID else {
                         throw OrchestratorRefusal("Choose one unmerged starting branch in the same project.")
                     }
                 }
+                if let remote = row.placement?.remote {
+                    guard row.state == .inReview, FleetWorkerDependency(work: number, remote: remote) != nil,
+                          FleetPlacement.isAuto(item.requestedHost) || item.requestedHost == remote.hostID.uuidString else {
+                        throw OrchestratorRefusal("W\(number) needs a settled result and a worker on its original Mac.")
+                    }
+                    next.work[consumer].requestedHost = remote.hostID.uuidString
+                    continue
+                }
+                guard row.requestedHost == nil || row.requestedHost == "local" || FleetPlacement.isAuto(row.requestedHost) else {
+                    throw OrchestratorRefusal("W\(number) needs a local branch for this dependency. Dispatch the chain locally.")
+                }
                 next.work[i].requestedHost = "local"
-                if row.state != .inReview, FleetPlacement.isAuto(item.requestedHost) {
+                if row.state != .inReview, FleetPlacement.isAuto(next.work[consumer].requestedHost) {
                     next.work[consumer].requestedHost = "local"
                 }
             }
@@ -112,7 +120,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         if let target = draft.reviews {
             guard let index = work.firstIndex(where: { $0.id == target }) else { throw OrchestratorRefusal("There is no W\(target) to review.") }
             guard work[index].state.isOpen else { throw OrchestratorRefusal("W\(target) is already settled, so there is nothing to review. A review can only follow work that finished a turn.") }
-            guard work[index].branch != nil else { throw OrchestratorRefusal("W\(target) has no branch to review yet.") }
+            guard work[index].branch != nil || work[index].placement?.remote?.head != nil else { throw OrchestratorRefusal("W\(target) has no branch to review yet.") }
             guard !work.contains(where: { $0.reviews == target && $0.state.isOpen }) else {
                 throw OrchestratorRefusal("W\(target) is already being reviewed. Wait for that result.")
             }
