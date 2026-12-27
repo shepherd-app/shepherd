@@ -45,6 +45,7 @@ public struct LoopPickRowID: Hashable { let key: AutomationKey }
 public enum SidebarActivityItem: Identifiable, Equatable {
     case header(SidebarActivitySection, count: Int, collapsed: Bool)
     case row(SidebarListRow)
+    case pastWork(SidebarFold, count: Int)
     /// An active automation in Automations; `expanded` is nil while it has no runs to fold.
     case automation(SidebarAutomation, expanded: Bool?)
     case project(SidebarLogicalProject)
@@ -60,6 +61,7 @@ public enum SidebarActivityItem: Identifiable, Equatable {
     public var id: AnyHashable {
         switch self {
         case .header(let section, _, _): AnyHashable("header.\(section.rawValue)")
+        case .pastWork(let fold, _): AnyHashable(fold.key)
         case .row(let row):
             row.groupMember ? AnyHashable(GroupRowID(row: row.id)) : row.fleetNested ? AnyHashable(SentRowID(row: row.id)) : AnyHashable(row.id)
         // A loop's waiting Pick in Needs you is a second row for the same automation.
@@ -125,11 +127,22 @@ extension SidebarLists {
                showsProjects: Bool = true, showsOrchestrators: Bool = false, archivedProjectsShown: Bool? = nil,
                selectedAutomation: AutomationKey? = nil, forgePins: [SidebarForgePin] = [], forgePinsProblem: String? = nil,
                threadsFirst: Bool = false) -> [SidebarActivityItem] {
+        func threadItems(_ rows: [SidebarListRow]) -> [SidebarActivityItem] {
+            var result: [SidebarActivityItem] = []
+            for row in rows {
+                result.append(.row(row))
+                if let past = row.pastDisclosure {
+                    let fold = SidebarFold(key: past.key, open: openRunGroups.contains(past.key))
+                    result.append(.pastWork(fold, count: past.count))
+                }
+            }
+            return result
+        }
         func block(_ section: SidebarActivitySection, _ rows: [SidebarListRow]) -> [SidebarActivityItem] {
             guard !rows.isEmpty else { return [] }
             let folded = collapsed.contains(section)
             // A thread under its sender is counted with the sender.
-            return [.header(section, count: rows.count { !$0.fleetNested }, collapsed: folded)] + (folded ? [] : rows.map(SidebarActivityItem.row))
+            return [.header(section, count: rows.count { !$0.fleetNested }, collapsed: folded)] + (folded ? [] : threadItems(rows))
         }
         var items: [SidebarActivityItem] = []
         for (section, rows) in threadsFirst ? threadsFirstSections : sections {
@@ -153,16 +166,16 @@ extension SidebarLists {
             // Pinned threads and groups, then pinned pull requests and issues (or why they can't show), under one header.
             if section == .pinned, !forgePins.isEmpty || forgePinsProblem != nil || !pinnedGroups.isEmpty {
                 let folded = collapsed.contains(.pinned)
-                items.append(.header(.pinned, count: pinned.count + pinnedGroups.count + forgePins.count, collapsed: folded))
+                items.append(.header(.pinned, count: pinned.count { !$0.fleetNested } + pinnedGroups.count + forgePins.count, collapsed: folded))
                 if !folded {
-                    items += pinned.map(SidebarActivityItem.row) + groupItems(pinnedGroups, openRunGroups: openRunGroups)
+                    items += threadItems(pinned) + groupItems(pinnedGroups, openRunGroups: openRunGroups)
                     items += forgePins.map(SidebarActivityItem.forgePin)
                     items += forgePinsProblem.map { [SidebarActivityItem.forgePinsProblem($0)] } ?? []
                 }
                 continue
             }
             if section == .needsYou {
-                items += needsYouBlock(rows, collapsed: collapsed)
+                items += needsYouBlock(rows, collapsed: collapsed, threads: threadItems)
                 continue
             }
             items += block(section, rows)
@@ -199,7 +212,8 @@ extension SidebarLists {
     }
 
     /// Needs you: each loop's waiting Pick (as a row for its loop), then the threads waiting on you.
-    private func needsYouBlock(_ rows: [SidebarListRow], collapsed: Set<SidebarActivitySection>) -> [SidebarActivityItem] {
+    private func needsYouBlock(_ rows: [SidebarListRow], collapsed: Set<SidebarActivitySection>,
+                               threads: ([SidebarListRow]) -> [SidebarActivityItem]) -> [SidebarActivityItem] {
         let picks = automationRows.filter(\.waitsOnPick).map { automation in
             var pick = automation
             pick.pick = true
@@ -208,7 +222,7 @@ extension SidebarLists {
         guard !rows.isEmpty || !picks.isEmpty else { return [] }
         let folded = collapsed.contains(.needsYou)
         let header = SidebarActivityItem.header(.needsYou, count: picks.count + rows.count { !$0.fleetNested }, collapsed: folded)
-        return [header] + (folded ? [] : picks.map { .automation($0, expanded: nil) } + rows.map(SidebarActivityItem.row))
+        return [header] + (folded ? [] : picks.map { .automation($0, expanded: nil) } + threads(rows))
     }
 
     private func projectBlock(_ projects: [SidebarLogicalProject], collapsed: Set<SidebarActivitySection>, archivedShown: Bool?) -> [SidebarActivityItem] {

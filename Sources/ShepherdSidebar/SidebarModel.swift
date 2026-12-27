@@ -124,6 +124,17 @@ public struct SidebarListRow: Identifiable, Equatable {
     public var continuesBranch = false
     public var hasBranch = false
     public var showsBranch: Bool { hasBranch && fold?.open != false }
+    struct PastDisclosure: Equatable {
+        let key: String
+        let count: Int
+    }
+    var pastDisclosure: PastDisclosure?
+    var pastKey: String?
+
+    public var selectionFoldKeys: [String] {
+        [fold?.key, sentRoot.map(SidebarSent.foldKey), pastKey].compactMap { $0 }
+    }
+
     var sentSummary: String?
     /// Presentation only: retain the full sent summary for help and assistive technology.
     public var childHost: String?
@@ -201,7 +212,7 @@ public struct SidebarFold: Equatable {
 extension [SidebarListRow] {
     /// The rows with each sender's fold set from `open` (the remembered keys), and the threads under a closed sender left out.
     public func foldingSent(open: Set<String>) -> [SidebarListRow] {
-        guard contains(where: { $0.fold != nil }) else { return self }
+        guard contains(where: { $0.fold != nil || $0.pastKey != nil }) else { return self }
         var closed: Set<SidebarRowID> = []
         var rows: [SidebarListRow] = []
         for var row in self {
@@ -211,6 +222,7 @@ extension [SidebarListRow] {
                 if !fold.open { closed.insert(row.id) }
             }
             if let root = row.sentRoot, closed.contains(root) { continue }
+            if let key = row.pastKey, !open.contains(key) { continue }
             rows.append(row)
         }
         return rows

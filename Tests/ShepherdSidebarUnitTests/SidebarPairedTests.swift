@@ -246,6 +246,92 @@ struct SidebarPairedTests {
         #expect(SidebarDerivation.summary(record) == ["Stopped", "1 needs you"], "a stop hides nothing that is yours")
     }
 
+    private func branch(_ states: [OrchestratorWork.State]) throws -> [Agent] {
+        var lead = agent("lead", .working)
+        var record = OrchestratorLead()
+        var children: [Agent] = []
+        let now = Date(timeIntervalSince1970: 1)
+        for state in states {
+            var child = agent(state.rawValue, state == .working ? .working : .done)
+            let id = try record.add(.init(title: child.name, brief: "Fix", spaceID: child.spaceID), at: now)
+            guard record.claim(id, thread: child.id, branch: "fix", at: now),
+                  record.started(id, thread: child.id, model: nil) else { throw OrchestratorRefusal("Fixture failed") }
+            child.startedBy = StartedBy(agentID: lead.id, agentTitle: "lead", at: Double(id), depth: 1)
+            child.worktreePath = "/fixture/\(id)"
+            child.worktreeBranch = "fix"
+            child.checkout = .init(branch: "fix", changedFiles: 2)
+            if state == .merged {
+                record.pullRequestSeen(child.id, .init(number: 1, url: "u", merged: true), at: now)
+            } else if state != .working {
+                try record.settle(id, state, note: "", at: now)
+            }
+            children.append(child)
+        }
+        lead.orchestrator = record
+        return [lead] + children
+    }
+
+    @Test(arguments: [false, true])
+    func pastWorkKeepsDirtyThreadsReachableWithoutCountingThem(paired: Bool) throws {
+        let agents = try branch([.stopped, .working, .done, .merged])
+        let state = ShepherdState(agents: agents)
+        let raw = paired ? lists([.init(id: studio, name: "Studio", state: state)]) : SidebarDerivation.lists(.init(local: state))
+        let closed = raw.presented(selected: nil, shortcuts: true)
+        #expect(closed.orchestrators.map(\.title) == ["lead", "working"])
+        #expect(closed.orchestrators.first?.fold == nil)
+        #expect(raw.shortcutRows.map(\.title) == ["lead", "working"])
+        #expect(raw.visibleRows(collapsed: []).map(\.title) == ["lead", "working"])
+        let past = try #require(raw.orchestrators.first { $0.title == "stopped" })
+        let key = try #require(past.pastKey)
+        #expect(closed.items(collapsed: []).contains(.pastWork(.init(key: key), count: 3)))
+        #expect(!closed.orchestrators[0].selectionFoldKeys.contains(key))
+        #expect(!closed.orchestrators[1].selectionFoldKeys.contains(key))
+        let keys = Set(past.selectionFoldKeys)
+        let opened = raw.presented(selected: past.id, shortcuts: true, openFolds: keys)
+        #expect(opened.orchestrators.map(\.title) == ["lead", "working", "stopped", "done", "merged"])
+        #expect(opened.orchestrators[2].selected && opened.orchestrators[2].worktree)
+        #expect(raw.shortcutRows(collapsed: [], openFolds: keys)[2].id == past.id)
+        let items = opened.items(collapsed: [], openRunGroups: keys)
+        #expect(items.contains(.pastWork(.init(key: key, open: true), count: 3)))
+        #expect(items.scrollID(of: past.id) == AnyHashable(SentRowID(row: past.id)))
+        #expect(raw.presented(selected: past.id, shortcuts: false).orchestrators.count == 2)
+        #expect(state.agents[1].checkout?.changedFiles == 2)
+    }
+
+    @Test func pastWorkProtectsAttentionPinsDescendantsAndUserStops() throws {
+        var agents = try branch([.working, .done, .done, .done, .failed, .inReview, .needsYou, .done, .done])
+        let now = Date(timeIntervalSince1970: 2)
+        _ = agents[0].orchestrator?.stop(at: now)
+        agents[1].status = .idle
+        agents[2].status = .blocked
+        agents[3].lastFailure = "Retry"
+        var live = agent("live", .working)
+        live.startedBy = StartedBy(agentID: agents[4].id, agentTitle: "done", at: 10, depth: 2)
+        var pins = FleetSidebarState()
+        pins.pin(FleetRef(host: studio, agent: agents[8].id))
+        let raw = lists([.init(id: studio, name: "Studio", state: .init(agents: agents + [live]))], state: pins)
+        #expect(raw.pinned.map(\.id) == [.remote(.init(hostID: studio, agentID: agents[8].id))])
+        #expect(raw.needsYou.map(\.id) == [.remote(.init(hostID: studio, agentID: agents[2].id))])
+        let root = try #require(raw.orchestrators.first?.fold)
+        let visible = raw.presented(selected: nil, shortcuts: false, openFolds: [root.key])
+        let expected = (Array(agents.prefix(8)) + [live]).map { SidebarRowID.remote(.init(hostID: studio, agentID: $0.id)) }
+        #expect(visible.orchestrators.map(\.id) == expected)
+        #expect(raw.orchestrators.last?.pastKey != nil)
+    }
+
+    @Test func pastWorkIsScopedToOneLeadAndResumedWorkReturns() throws {
+        var first = try branch([.done])
+        let second = try branch([.done])
+        let raw = SidebarDerivation.lists(.init(local: .init(agents: first + second)))
+        let row = try #require(raw.orchestrators.first { $0.id == .local(first[1].id) })
+        let shown = raw.visibleRows(collapsed: [], openRunGroups: Set(row.selectionFoldKeys))
+        #expect(shown.contains { $0.id == row.id })
+        #expect(!shown.contains { $0.id == .local(second[1].id) })
+        try first[0].orchestrator?.resumed(1, at: Date(timeIntervalSince1970: 2))
+        let resumed = SidebarDerivation.lists(.init(local: .init(agents: first)))
+        #expect(resumed.shortcutRows.map(\.id) == first.map { .local($0.id) })
+    }
+
     @Test func completionsAreTheOnesFleetStateObserved() {
         let ref = FleetRef(host: studio, agent: AgentID(rawValue: "done"))
         var done = agent("done", .done, at: 9)

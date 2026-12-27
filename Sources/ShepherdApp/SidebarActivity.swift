@@ -84,7 +84,7 @@ extension ShepherdViewModel {
     func openSentFoldsHoldingSelection() {
         guard let selected = selectedSidebarRow else { return }
         for row in sidebarLists.all where row.id == selected {
-            let keys = [row.fold?.key, row.sentRoot.map(SidebarSent.foldKey)].compactMap { $0 }
+            let keys = row.selectionFoldKeys
             for key in keys where !collapsedProjects.contains(key) { collapsedProjects.insert(key) }
         }
     }

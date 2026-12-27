@@ -80,7 +80,7 @@ extension SidebarThreads {
             let id = SidebarRowID.remote(RemoteAgentRef(hostID: ref.host, agentID: ref.agent))
             var keys: [String] = []
             for row in lists.all where row.id == id {
-                keys += [row.fold?.key, row.sentRoot.map(SidebarSent.foldKey)].compactMap { $0 }
+                keys += row.selectionFoldKeys
             }
             if let automation = lists.automations.first(where: { $0.id == id })?.foldedUnder {
                 keys.append(SidebarLists.runGroupKey(automation))

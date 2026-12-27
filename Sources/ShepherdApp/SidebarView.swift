@@ -186,6 +186,8 @@ private struct SidebarItemView: View, Equatable {
                 SidebarAutomationRow(vm: vm, automation: automation, expanded: expanded)
             case .group(let group, let open):
                 SidebarGroupRow(vm: vm, group: group, open: open)
+            case .pastWork(let fold, let count):
+                SidebarPastWork(fold, count: count) { vm.toggleRunGroup(fold.key) }
             case .row(let row):
                 // A run under its automation's row sits a level in (`nested`), as in the space tree.
                 SHSidebarRow(row.title, leading: row.leading, selected: row.selected, dimmed: row.offline,

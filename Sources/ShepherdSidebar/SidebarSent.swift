@@ -21,6 +21,7 @@ public struct SidebarSentInfo: Equatable {
     public var alone: String? = nil
     public var tone: FleetSentStage.Mark? = nil
     /// `line` says more than the thread's own state, which is all a row's label has: work "in review" is on a thread that is done.
+    var settled = false
     var spoken = false
     /// The work's tone, in place of `tone`'s.
     var workTone: SHSidebarRow.Subtitle.Tone?
@@ -60,7 +61,15 @@ extension SidebarDerivation {
             var info = SidebarSentInfo(sender: startedByRow(started.agentID, near: host, source), at: started.at)
             let threads = host.flatMap { id in source.hosts.first { $0.id == id }?.state.agents } ?? source.local.agents
             // An Orchestrator's work says how far it is, not only whether its thread runs.
-            if let work = threads.first(where: { $0.id == started.agentID })?.orchestrator?.work(of: agent.id) {
+            if let lead = threads.first(where: { $0.id == started.agentID })?.orchestrator,
+               let work = lead.work(of: agent.id) {
+                // Use the lead's own settlement rules, including pending updates and the person's Stop.
+                info.settled = !work.state.isOpen && lead.finishedThreads.contains(agent.id)
+                    && (agent.status == .idle || agent.status == .done)
+                    && agent.waitingOn == nil && agent.waitingReason == nil && agent.keptQuestion == nil
+                    && agent.goalWaitingOn == nil && agent.lastFailure == nil && agent.harnessStopped != true
+                    && (host != nil || (!source.failedTurns.contains(agent.id) && !source.cannotStart.contains(agent.id)
+                        && !source.openingTurns.contains(agent.id)))
                 // Dispatched, and its turn hasn't begun: without a word it reads as idle.
                 let starting = work.state == .working && agent.status == .idle
                 if let words = starting ? ("Starting", .quiet) : outcome(work) {
@@ -213,9 +222,18 @@ public enum SidebarSent {
             children[top, default: []].append((row, info.at))
         }
         // What a sender says of the threads it sent: "3 sent, 1 back" (every one that is a thread this Mac can see; back is the finished ones).
+        // The tree is drawn flat. Keep the path to every live or unclassified descendant with it.
+        var past = Set(lists.joined().compactMap { row in
+            infos[row.id]?.settled == true && !row.pinned && row.section != .needsYou && row.section != .working
+                && !row.orchestrator && nests(row) ? row.id : nil
+        })
+        for id in infos.keys where !past.contains(id) {
+            var cursor = id
+            while let parent = infos[cursor]?.sender, past.remove(parent) != nil { cursor = parent }
+        }
         var sentCount: [SidebarRowID: (sent: Int, back: Int)] = [:]
         for row in lists.joined() {
-            guard let sender = infos[row.id]?.sender, present.contains(sender) else { continue }
+            guard !past.contains(row.id), let sender = infos[row.id]?.sender, present.contains(sender) else { continue }
             var count = sentCount[sender] ?? (0, 0)
             count.sent += 1
             if ![.working, .needsYou].contains(row.section), row.id.dispatchID == nil { count.back += 1 }
@@ -256,18 +274,26 @@ public enum SidebarSent {
                 }
                 // Still in its own group only where it waits on you.
                 if infos[id] != nil, nests(row), row.section != .needsYou { continue }
-                if let kids = children[id]?.sorted(by: { $0.at < $1.at }) {
-                    row.hasBranch = true
-                    if kids.count > foldsAbove { row.fold = SidebarFold(key: foldKey(id)) }
+                if let ordered = children[id]?.sorted(by: { $0.at < $1.at }) {
+                    let active = ordered.filter { !past.contains($0.row.id) }
+                    let kids = active + ordered.filter { past.contains($0.row.id) }
+                    let pastKey = "past." + foldKey(id)
+                    row.hasBranch = !active.isEmpty
+                    if active.count > foldsAbove { row.fold = SidebarFold(key: foldKey(id)) }
                     out.append(row)
                     for (index, child) in kids.enumerated() {
+                        if index == active.count {
+                            // The disclosure follows the last active row (or the lead if all are past).
+                            out[out.count - 1].pastDisclosure = .init(key: pastKey, count: kids.count - active.count)
+                        }
                         var nested = lined(child.row, nested: true)
+                        if index >= active.count { nested.pastKey = pastKey }
                         // Chains draw flat, but a child inherits its immediate starter's space, not the root's.
                         if let sender = infos[nested.id]?.sender, let space = spaces[sender],
                            nested.threadSpace?.isSameProject(as: space) == true, let context = nested.context {
                             nested.context = .init(space: nil, engine: context.engine)
                         }
-                        nested.continuesBranch = index + 1 < kids.count
+                        nested.continuesBranch = index + 1 < kids.count && index + 1 != active.count
                         if let info = infos[nested.id], let host = info.hostName, let status = info.status {
                             nested.childHost = host
                             nested.childStatus = .init(nested.section == .needsYou ? "asks you" : status,
