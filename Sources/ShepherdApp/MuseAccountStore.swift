@@ -69,15 +69,20 @@ final class MuseAccountStore {
         guard signIn else { return }
         if rows == nil { rows = await read() }
         beforeSignIn = rows
+        wake() // Readers get the answer from before the sign-in now, not once the person has approved it.
+    }
+
+    private func wake() {
+        let resumed = waiting
+        waiting = []
+        for continuation in resumed { continuation.resume() }
     }
 
     private func end() {
         epoch += 1
         beforeSignIn = nil
         pending = false
-        let resumed = waiting
-        waiting = []
-        for continuation in resumed { continuation.resume() }
+        wake()
     }
 
     func perform(_ action: HarnessAccountAction, provider: String, runs: RemoteSignIns) async throws -> RemoteHostConfigResult {
