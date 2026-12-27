@@ -387,5 +387,21 @@ struct FleetSidebarTests {
         worktree.worktreeBranch = "agent/x"
         let tree = FleetThreadAbilities(agent: worktree, state: state, connected: true, capabilities: all)
         #expect(tree.delete && tree.moveSpaces.isEmpty, "worktree threads delete and never move")
+
+        var remoteLead = agent
+        var lead = OrchestratorLead()
+        let workID = try! lead.add(.init(title: "Remote", brief: "go", spaceID: F.space.id), at: Date())
+        let claimed = lead.claimRemote(workID, remote: OrchestratorRemote(dispatchID: UUID(), hostID: UUID(),
+                                       name: "Mac mini", repoKey: "acme/web", commit: "abc"),
+                                       model: "stub/model-a", thinking: .off, at: Date())
+        #expect(claimed)
+        remoteLead.orchestrator = lead
+        let leadState = ShepherdState(spaces: [F.space, F.hidden, space2], agents: [remoteLead])
+        let unverified = FleetThreadAbilities(agent: remoteLead, state: leadState, connected: true, capabilities: all)
+        #expect(!unverified.delete && unverified.moveSpaces.isEmpty && !unverified.moveToMac,
+                "remote-bearing lead controls stay disabled until assignment access is verified")
+        let verified = FleetThreadAbilities(agent: remoteLead, state: leadState, connected: true, capabilities: all,
+                                            assignmentControlAllowed: true)
+        #expect(verified.delete && !verified.moveSpaces.isEmpty && verified.moveToMac)
     }
 }

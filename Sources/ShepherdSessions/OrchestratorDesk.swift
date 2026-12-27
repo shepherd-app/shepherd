@@ -222,6 +222,11 @@ final class OrchestratorDesk {
 
     func resume(_ id: AgentID) async throws {
         let interrupted = try await change(id) { lead, now in lead.resume(at: now) }
+        await finishResume(id, interrupted: interrupted)
+    }
+
+    /// Remote Resume persists the decision in the same server-queue turn as authorization.
+    func finishResume(_ id: AgentID, interrupted: [OrchestratorWork]) async {
         pump(id)
         if !interrupted.isEmpty { _ = await deliver(OrchestratorText.resumed(interrupted), to: id) }
     }

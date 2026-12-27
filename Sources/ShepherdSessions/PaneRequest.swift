@@ -90,8 +90,12 @@ public struct RemoteCreateAgentRequest: Sendable {
 /// String-backed failure for remote agent creation — the message crosses the
 /// wire verbatim.
 public struct RemoteCreateAgentError: Error, Sendable {
+    public let code: String?
     public let message: String
-    public init(_ message: String) { self.message = message }
+    public init(_ message: String, code: String? = nil) {
+        self.code = code
+        self.message = message
+    }
 }
 import ShepherdCore
 import ShepherdProtocol

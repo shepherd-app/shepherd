@@ -54,6 +54,19 @@ extension OrchestratorWork {
 }
 
 extension OrchestratorLead {
+    /// True while any work item has a live or stop-pending remote assignment on another Mac.
+    public var hasActiveRemoteAssignments: Bool {
+        work.contains { $0.followsRemote || $0.awaitsRemoteStop }
+    }
+
+    /// True when whole-lead Stop or Resume would affect remote Fleet work.
+    public var hasRemoteAssignments: Bool {
+        hasActiveRemoteAssignments || work.contains {
+            ($0.state == .waiting || $0.state == .stopped)
+                && ($0.placement?.remote != nil || ($0.requestedHost != nil && $0.requestedHost != "local"))
+        }
+    }
+
     /// Called only after the matching terminal Fleet record has been persisted.
     public mutating func confirmRemoteStop(_ id: Int, dispatch: UUID) {
         guard let i = work.firstIndex(where: { $0.id == id }), work[i].awaitsRemoteStop,

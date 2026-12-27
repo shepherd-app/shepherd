@@ -343,6 +343,8 @@ final class FixtureHost: @unchecked Sendable {
             mutation("orchestrators")
             if ProcessInfo.processInfo.environment["FIXTURE_FLOWS"] == "1" { return [orchestrate(id, command)] }
             return [.error(id: id, code: "unsupported", message: "This fixture does not serve Orchestrators.")]
+        case .assignmentGrant(let id, _), .assignmentAccess(let id, _), .assignmentControl(let id, _):
+            return [.error(id: id, code: "unsupported", message: refused)]
         case .automation(let id, _, let command):
             // Reading an automation's runs or its trigger's status changes nothing; nor does reading a loop.
             switch command {

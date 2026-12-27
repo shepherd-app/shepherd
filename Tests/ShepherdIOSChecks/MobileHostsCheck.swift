@@ -134,7 +134,8 @@ struct MobileHostsCheck {
         routedHosts.setForeground(false)
         await largeTask.value
         try await savedState(tokens: tokens, defaults: scratchDefaults("saved"), directory: scratch.appendingPathComponent("state"))
-        print("PASS: MobileHosts migration, records without tokens, several hosts over real TCP, pushes, background and foreground, retry and stop, rename, forget, a refused token waits, a retired shared token says to pair again, too large ends the route round, the saved state written at most once per wait")
+        try await checkAssignmentAccessLifecycle(defaults: scratchDefaults("assignment-access"))
+        print("PASS: MobileHosts migration, records without tokens, several hosts over real TCP, pushes, background and foreground, retry and stop, rename, forget, a refused token waits, a retired shared token says to pair again, too large ends the route round, the saved state written at most once per wait, assignment controls disabled until verified")
     }
 
     /// How often the copy for the next launch is written, with the waits held until the check lets them go.
@@ -212,6 +213,71 @@ struct MobileHostsCheck {
         try await Task.sleep(for: .milliseconds(100))
         check(cache.load(id) == nil, "no file is left or remade")
         server.close()
+    }
+
+    @MainActor
+    static func checkAssignmentAccessLifecycle(defaults: UserDefaults) async throws {
+        let leadID = AgentID()
+        let space = Space(name: "acme", path: "/tmp/acme")
+        var lead = OrchestratorLead()
+        let work = try lead.add(.init(title: "Held", brief: "go", spaceID: space.id), at: Date())
+        _ = lead.claimRemote(work, remote: OrchestratorRemote(dispatchID: UUID(), hostID: UUID(),
+                             name: "Mac mini", repoKey: "acme/web", commit: "abc"),
+                             model: "stub/model-a", thinking: .off, at: Date())
+        var agent = Agent(id: leadID, name: "Lead", spaceID: space.id, tabID: TabID(), status: .working)
+        agent.orchestrator = lead
+        let state = ShepherdState(spaces: [space], agents: [agent])
+
+        let gate = AssignmentAccessListener(state: state)
+        defer { gate.close() }
+        let tokens = HostTokens.memory()
+        let hosts = MobileHosts(defaults: defaults, tokens: tokens, pause: { _ in try await Task.sleep(for: .milliseconds(20)) })
+        let id = try hosts.add(RemoteHostEntry(name: "Lead Mac", address: "127.0.0.1", port: String(gate.port), token: "test-token"))
+        let host = hosts.host(id)!
+        check(!host.canControlAssignments(lead: leadID), "disabled before connect")
+
+        // Denied by default even when host advertises assignmentControlCapability.
+        hosts.setForeground(true)
+        try await waitUntil("connected with assignmentControl capability") {
+            host.phase == RemoteHostPhase.connected && host.supports(RemoteProtocol.assignmentControlCapability)
+        }
+        try await waitUntil("initial verification queried") { gate.accessQueries >= 1 }
+        check(!host.canControlAssignments(lead: leadID), "remains disabled when host refuses assignmentAccess")
+
+        // Explicit grant verified on live session enables control.
+        gate.allowAccess = true
+        let granted = await host.refreshAssignmentAccess(lead: leadID)
+        check(granted, "verified grant returns true")
+        check(host.canControlAssignments(lead: leadID), "enabled only after verification")
+
+        // Local refusal immediately disables controls.
+        host.clearAssignmentAccess(lead: leadID)
+        check(!host.canControlAssignments(lead: leadID), "disabled immediately on refusal")
+
+        // Capability drop clears verified access and keeps it disabled.
+        let beforeDrop = await host.refreshAssignmentAccess(lead: leadID)
+        check(beforeDrop, "re-verified before capability drop")
+        check(host.canControlAssignments(lead: leadID), "enabled before capability drop")
+        gate.pushCapabilities([RemoteProtocol.nativeThreadCapability])
+        try await waitUntil("capability dropped") { !host.supports(RemoteProtocol.assignmentControlCapability) }
+        check(!host.canControlAssignments(lead: leadID), "disabled when assignmentControl capability drops")
+
+        // Disconnect and reconnect starts disabled again until re-verified.
+        gate.allowAccess = false
+        gate.pushCapabilities([RemoteProtocol.nativeThreadCapability, RemoteProtocol.orchestratorsCapability, RemoteProtocol.assignmentControlCapability])
+        try await waitUntil("capability restored") { host.supports(RemoteProtocol.assignmentControlCapability) }
+        gate.allowAccess = true
+        let restored = await host.refreshAssignmentAccess(lead: leadID)
+        check(restored, "re-verified after capability restored")
+        check(host.canControlAssignments(lead: leadID), "enabled before disconnect")
+        gate.allowAccess = false
+        hosts.setForeground(false)
+        check(!host.canControlAssignments(lead: leadID), "disabled on disconnect")
+        let beforeQueries = gate.accessQueries
+        hosts.setForeground(true)
+        try await waitUntil("reconnected and re-verified") { host.phase == RemoteHostPhase.connected && gate.accessQueries > beforeQueries }
+        check(!host.canControlAssignments(lead: leadID), "disabled after reconnect when host revokes grant")
+        hosts.setForeground(false)
     }
 
     static func check(_ condition: @autoclosure () throws -> Bool, _ what: String) rethrows {
@@ -390,5 +456,70 @@ final class Listener: @unchecked Sendable {
         let data = try NDJSON.encode(reply)
         let written = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress!, data.count) }
         guard written == data.count else { throw CocoaError(.fileWriteUnknown) }
+    }
+}
+
+final class AssignmentAccessListener: @unchecked Sendable {
+    let port: UInt16
+    private let fd: Int32
+    private let state: ShepherdState
+    private let lock = NSLock()
+    private var client: Int32 = -1
+    private var storedAllow = false
+    private var storedQueries = 0
+
+    var allowAccess: Bool {
+        get { lock.withLock { storedAllow } }
+        set { lock.withLock { storedAllow = newValue } }
+    }
+    var accessQueries: Int { lock.withLock { storedQueries } }
+
+    init(state: ShepherdState) {
+        self.state = state
+        let (fd, port) = loopbackListen(backlog: 4)
+        self.fd = fd
+        self.port = port
+        Thread.detachNewThread { [self] in serve() }
+    }
+
+    private func serve() {
+        while true {
+            let next = accept(fd, nil, nil)
+            guard next >= 0 else { return }
+            var one: Int32 = 1
+            _ = setsockopt(next, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+            do {
+                guard case .hello(let id, _, _, _, _) = try NDJSON.decode(RemoteRequest.self, from: loopbackReadLine(next)) else { continue }
+                try loopbackWrite(next, .helloOk(id: id, protocolVersion: RemoteProtocol.version,
+                                                 capabilities: [RemoteProtocol.nativeThreadCapability,
+                                                                RemoteProtocol.orchestratorsCapability,
+                                                                RemoteProtocol.assignmentControlCapability]), lock: lock)
+                guard case .stateFetch(let fetch) = try NDJSON.decode(RemoteRequest.self, from: loopbackReadLine(next)) else { continue }
+                lock.withLock { client = next }
+                try loopbackWrite(next, .state(id: fetch, state: state), lock: lock)
+                while true {
+                    let req = try NDJSON.decode(RemoteRequest.self, from: loopbackReadLine(next))
+                    if case .assignmentAccess(let reqID, _) = req {
+                        let ok = lock.withLock { storedQueries += 1; return storedAllow }
+                        let reply: RemoteReply = ok ? .ok(id: reqID) : .error(id: reqID, code: "forbidden", message: "Read only.")
+                        try loopbackWrite(next, reply, lock: lock)
+                    }
+                }
+            } catch {}
+            lock.withLock { if client == next { client = -1 } }
+            Darwin.close(next)
+        }
+    }
+
+    func pushCapabilities(_ capabilities: [String]) {
+        let fd = lock.withLock { client }
+        precondition(fd >= 0, "no connection")
+        try? loopbackWrite(fd, .capabilitiesChanged(capabilities: capabilities), lock: lock)
+    }
+
+    func close() {
+        let fd = lock.withLock { client }
+        if fd >= 0 { _ = shutdown(fd, SHUT_RDWR) }
+        _ = Darwin.close(self.fd)
     }
 }

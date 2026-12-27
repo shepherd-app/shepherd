@@ -1718,6 +1718,7 @@ public final class SessionServer: @unchecked Sendable {
                             // Turning it off keeps the threads and their work list; only starting new ones goes.
                             if self.orchestratorsEnabled != nil, self.orchestratorsEnabled != settings.orchestratorsEnabled {
                                 self.orchestratorsEnabled = settings.orchestratorsEnabled
+                                if !settings.orchestratorsEnabled { self.assignmentGrants.removeAll() }
                                 self.announceExperimentCapabilities()
                             }
                             if self.retiresLogicalProjects { settings.projectsEnabled = false }
@@ -2846,7 +2847,9 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     private func announceExperimentCapabilities() {
-        announceCapabilities(to: clients.values.filter { $0.isRemote && $0.authenticated && $0.knowsDesigns })
+        announceCapabilities(to: clients.values.filter {
+            $0.isRemote && $0.authenticated && ($0.knowsDesigns || $0.clientCapabilities.contains(RemoteProtocol.assignmentControlCapability))
+        })
     }
 
     /// A harness page changed. What a running thread rereads is written here (Claude Code from the next message, Pi's answer
@@ -3655,8 +3658,19 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     private func dispatchNativeThread(agentID: AgentID, request: NativeThreadRequest) async throws -> NativeThreadResult {
-        try await withCheckedThrowingContinuation { continuation in
+        let assignmentCheck = Self.remoteAssignmentCheck
+        return try await withCheckedThrowingContinuation { continuation in
             queue.async {
+                if let assignmentCheck {
+                    do { try assignmentCheck() }
+                    catch let error as ProjectFileError {
+                        self.hopToMain { continuation.resume(throwing: RemoteHostClientError.rejected(code: error.code, message: error.description)) }
+                        return
+                    } catch {
+                        self.hopToMain { continuation.resume(throwing: RemoteHostClientError.rejected(code: "forbidden", message: "Assignment control not granted.")) }
+                        return
+                    }
+                }
                 // Include the same envelope budget as TCP, excluding NDJSON's newline. A snapshot
                 // request carries no user payload, and streaming clients poll it often.
                 let bytes: Int
@@ -3665,7 +3679,9 @@ public final class SessionServer: @unchecked Sendable {
                 } else {
                     bytes = (try? NDJSON.encode(RemoteRequest.nativeThread(id: 0, agentID: agentID, request: request)).count - 1) ?? Int.max
                 }
-                self.dispatchNativeThread(agentID: agentID, request: request, requestBytes: bytes) { outcome in
+                let transportAuth: () -> Bool = assignmentCheck.map { check in { (try? check()) != nil } } ?? { true }
+                self.dispatchNativeThread(agentID: agentID, request: request, requestBytes: bytes,
+                                          transportAuthorization: transportAuth) { outcome in
                     self.hopToMain {
                         switch outcome {
                         case .result(let result): continuation.resume(returning: result)
@@ -3729,13 +3745,20 @@ public final class SessionServer: @unchecked Sendable {
         previewLevel: Bool = true,
         stalls: Bool = false,
         readsGoalReady: Bool = true,
+        readOnlyAssignment: Bool = false,
         transportAuthorization: @escaping () -> Bool = { true },
         completion reply: @escaping (NativeOutcome) -> Void
     ) {
         // A client that can't decode a Ready goal gets none in its snapshots.
-        let answer: (NativeOutcome) -> Void = readsGoalReady ? reply : { outcome in
-            guard case .result(.snapshot(var snapshot)) = outcome, snapshot.goal?.state == .ready else { return reply(outcome) }
-            snapshot.goal = nil
+        // A read-only device viewing an inbound worker or an ungranted remote-bearing lead
+        // receives no mutating actions, keeping mobile controls disabled until verified.
+        let answer: (NativeOutcome) -> Void = (readsGoalReady && !readOnlyAssignment) ? reply : { outcome in
+            guard case .result(.snapshot(var snapshot)) = outcome else { return reply(outcome) }
+            if !readsGoalReady, snapshot.goal?.state == .ready { snapshot.goal = nil }
+            if readOnlyAssignment {
+                snapshot.supportedActions = snapshot.supportedActions.filter { $0 == "images" || $0 == "replyImages" }
+                snapshot.dialogsSupported = false
+            }
             reply(.result(.snapshot(value: snapshot)))
         }
         // A client that reads `native_stalled` hears it in place of `native_starting` for a pi that is stuck.
@@ -4607,35 +4630,34 @@ public final class SessionServer: @unchecked Sendable {
                 return refuse("unsupported", need.message)
             }
         }
-        // The older thread and space surfaces can also cancel a lead's Fleet work.
-        // A grant is checked on the host for every such request, never inferred from hello.
+        // Inbound orchestrator workers are read-only for paired devices, and any non-local mutation
+        // affecting a lead's remote Fleet work requires a live assignment grant checked on the host.
         if !client.isLocal {
-            let affected: [AgentID]
             switch request {
-            case .orchestrators(_, .stop(let lead)), .nativeThread(_, let lead, .abort),
-                 .agentAction(_, let lead, .deleteKeepingWorktree),
-                 .agentQuery(_, let lead, .deleteKeepingWorktree), .agentQuery(_, let lead, .deleteWorktree):
-                affected = [lead]
-            case .spaceLifecycle(_, let space, .remove):
-                affected = store.state.agents.filter { $0.spaceID == space }.map(\.id)
-            default: affected = []
-            }
-            for id in affected {
-                guard let agent = store.state.agents.first(where: { $0.id == id }) else { continue }
-                if let source = agent.dispatchedFrom,
-                   fleet?.dispatch.inbound[source.dispatchID]?.record.orchestratorWork != nil {
-                    return refuse("forbidden", "Stop this assignment on the lead's Mac.")
-                }
-                if agent.orchestrator?.work.contains(where: { $0.followsRemote || $0.awaitsRemoteStop }) == true,
-                   !hasAssignmentGrant(client, id) {
-                    return refuse("forbidden", "Assignment control not granted.")
+            case .input: break // Fire-and-forget (no request ID); dropped in route.
+            default:
+                if let reason = assignmentRefusal(for: request, client: client) {
+                    return refuse("forbidden", reason)
                 }
             }
         }
         return .route(request)
     }
 
-    private func hasAssignmentGrant(_ client: ExtensionConnection, _ lead: AgentID) -> Bool {
+    func isCurrentClient(_ client: ExtensionConnection) -> Bool {
+        clients[client.fd] === client
+    }
+
+    /// Server queue: tells open thread watchers on `device` to refresh `lead`'s snapshot so
+    /// `supportedActions` reflects a grant or revocation immediately.
+    func notifyAssignmentGrantChanged(device: UUID, lead: AgentID) {
+        for client in clients.values
+        where client.isRemote && !client.isLocal && client.authenticated && client.fleetDeviceID == device && client.watchedThreads.contains(lead) {
+            send(.nativeThreadChanged(agentID: lead), to: client)
+        }
+    }
+
+    func hasAssignmentGrant(_ client: ExtensionConnection, _ lead: AgentID) -> Bool {
         guard clients[client.fd] === client, client.authenticated, !client.isLocal, client.fleetPeerID == nil,
               let device = client.fleetDeviceID, fleet?.activeMobile(device) == true,
               assignmentGrants[device]?.contains(lead) == true, orchestratorsAvailable,
@@ -4860,8 +4882,23 @@ public final class SessionServer: @unchecked Sendable {
                 }
             }
         case .nativeThread(let id, let agentID, let request):
+            let fullRequest = RemoteRequest.nativeThread(id: id, agentID: agentID, request: request)
+            let transportAuthorization: () -> Bool = { [weak self, weak client] in
+                guard let self, let client else { return false }
+                guard client.authenticated && self.clients[client.fd] === client else { return false }
+                if self.assignmentRefusal(for: fullRequest, client: client) != nil { return false }
+                if case .retry = request { return client.clientCapabilities.contains(RemoteProtocol.checkpointRecoveryCapability) }
+                return true
+            }
             if case .send = request, store.state.agents.first(where: { $0.id == agentID })?.orchestrator?.stopped == true {
-                Task { @MainActor in self.orchestratorDesk?.personWrote(to: agentID) }
+                if client.isLocal {
+                    Task { @MainActor in self.orchestratorDesk?.personWrote(to: agentID) }
+                } else {
+                    Task { @MainActor [weak self] in
+                        guard let self, await self.enqueueValue({ transportAuthorization() }) else { return }
+                        self.orchestratorDesk?.personWrote(to: agentID)
+                    }
+                }
             }
             if store.state.isProjectCoordinator(agentID), !client.clientCapabilities.contains(RemoteProtocol.logicalProjectRuntimeCapability) {
                 send(.error(id: id, code: "project_scope", message: "Use a Project-capable client."), to: client); return
@@ -4890,17 +4927,14 @@ public final class SessionServer: @unchecked Sendable {
                 return
             }
             let olderClient = !client.clientCapabilities.contains(RemoteProtocol.nativeQueueCapability)
+            let readOnlyAssignment = isReadOnlyAssignmentThread(agentID, for: client)
             dispatchNativeThread(agentID: agentID, request: request, requestBytes: line.count, olderClient: olderClient,
                                  startupDialogs: client.clientCapabilities.contains(RemoteProtocol.nativeStartupDialogsCapability),
                                  previews: client.clientCapabilities.contains(RemoteProtocol.nativeThreadPreviewCapability),
                                  stalls: client.clientCapabilities.contains(RemoteProtocol.nativeThreadStalledCapability),
                                  readsGoalReady: client.clientCapabilities.contains(RemoteProtocol.nativeGoalReadyCapability),
-                                 transportAuthorization: { [weak self, weak client] in
-                                     guard let self, let client else { return false }
-                                     guard client.authenticated && self.clients[client.fd] === client else { return false }
-                                     if case .retry = request { return client.clientCapabilities.contains(RemoteProtocol.checkpointRecoveryCapability) }
-                                     return true
-                                 }) { [weak self, weak client] outcome in
+                                 readOnlyAssignment: readOnlyAssignment,
+                                 transportAuthorization: transportAuthorization) { [weak self, weak client] outcome in
                 guard let self, let client else { return }
                 switch outcome {
                 case .result(let result): self.send(.nativeThread(id: id, result: result), to: client)
@@ -5053,9 +5087,17 @@ public final class SessionServer: @unchecked Sendable {
             if case .changesWriteBegan(let span, _) = query { client.personWrites.insert(span) }
             // The connection is only touched back on the server queue.
             let connection = ChangesUnchecked(value: client)
+            let assignmentCheck = Self.isReadOnlyAgentQuery(query) ? nil : makeRemoteAssignmentCheck(for: request, client: client)
             Task.detached { [weak self] in
                 let result: Result<RemoteAgentResult, ChangesError>
-                do { result = .success(try await changes.answer(query, agentID: agentID)) } catch let error as ChangesError {
+                do {
+                    if let self, let assignmentCheck {
+                        try await self.enqueue { try assignmentCheck() }
+                    }
+                    result = .success(try await changes.answer(query, agentID: agentID))
+                } catch let error as ProjectFileError {
+                    result = .failure(ChangesError(error.code, error.description))
+                } catch let error as ChangesError {
                     result = .failure(error)
                 } catch { result = .failure(ChangesError(ChangesError.gitFailed, String(describing: error))) }
                 self?.queue.async {
@@ -5086,20 +5128,24 @@ public final class SessionServer: @unchecked Sendable {
                 return
             }
             let local = client.isLocal
+            let assignmentCheck = Self.isReadOnlyAgentQuery(query) ? nil : makeRemoteAssignmentCheck(for: request, client: client)
             hopToMain { [weak self] in
-                handler(agentID, query, local) { result in
-                    guard let self else { return }
-                    self.queue.async {
-                        guard self.clients[client.fd] === client else { return }
-                        switch result {
-                        case .success(let value):
-                            let reply = RemoteReply.agentResult(id: id, result: value)
-                            guard let encoded = try? NDJSON.encode(reply), encoded.count < 1024 * 1024 else {
-                                self.send(.error(id: id, code: "too_large", message: "Agent result exceeds the remote payload limit."), to: client)
-                                return
+                Self.$remoteAssignmentCheck.withValue(assignmentCheck) {
+                    handler(agentID, query, local) { result in
+                        guard let self else { return }
+                        self.queue.async {
+                            guard self.clients[client.fd] === client else { return }
+                            switch result {
+                            case .success(let value):
+                                let reply = RemoteReply.agentResult(id: id, result: value)
+                                guard let encoded = try? NDJSON.encode(reply), encoded.count < 1024 * 1024 else {
+                                    self.send(.error(id: id, code: "too_large", message: "Agent result exceeds the remote payload limit."), to: client)
+                                    return
+                                }
+                                self.send(reply, to: client)
+                            case .failure(let error):
+                                self.send(.error(id: id, code: error.code ?? "query_failed", message: error.message), to: client)
                             }
-                            self.send(reply, to: client)
-                        case .failure(let error): self.send(.error(id: id, code: "query_failed", message: error.message), to: client)
                         }
                     }
                 }
@@ -5119,15 +5165,18 @@ public final class SessionServer: @unchecked Sendable {
                 send(.error(id: id, code: "unsupported", message: "Host cannot perform agent actions without a GUI."), to: client)
                 return
             }
+            let assignmentCheck = Self.isReadOnlyAgentAction(action) ? nil : makeRemoteAssignmentCheck(for: request, client: client)
             hopToMain { [weak self] in
-                handler(agentID, action) { result in
-                    guard let self else { return }
-                    self.queue.async {
-                        guard self.clients[client.fd] === client else { return }
-                        switch result {
-                        case .success: self.send(.ok(id: id), to: client)
-                        case .failure(let error):
-                            self.send(.error(id: id, code: "action_failed", message: error.message), to: client)
+                Self.$remoteAssignmentCheck.withValue(assignmentCheck) {
+                    handler(agentID, action) { result in
+                        guard let self else { return }
+                        self.queue.async {
+                            guard self.clients[client.fd] === client else { return }
+                            switch result {
+                            case .success: self.send(.ok(id: id), to: client)
+                            case .failure(let error):
+                                self.send(.error(id: id, code: error.code ?? "action_failed", message: error.message), to: client)
+                            }
                         }
                     }
                 }
@@ -5305,6 +5354,25 @@ public final class SessionServer: @unchecked Sendable {
                         self.send(.ok(id: id), to: connection.value)
                     }
                 }
+            case .resume(let agentID) where !client.isLocal:
+                guard let index = store.state.agents.firstIndex(where: { $0.id == agentID }),
+                      var lead = store.state.agents[index].orchestrator else {
+                    return send(.error(id: id, code: "orchestrator_failed", message: "No such Orchestrator."), to: client)
+                }
+                let interrupted = lead.resume(at: Date())
+                do {
+                    try mutateState { $0.agents[index].orchestrator = lead }
+                } catch {
+                    return send(.error(id: id, code: "orchestrator_failed", message: "Could not persist Resume."), to: client)
+                }
+                let connection = ChangesUnchecked(value: client)
+                Task { @MainActor in
+                    await self.orchestratorDesk?.finishResume(agentID, interrupted: interrupted)
+                    self.queue.async {
+                        guard self.clients[connection.value.fd] === connection.value else { return }
+                        self.send(.ok(id: id), to: connection.value)
+                    }
+                }
             case .stop(let agentID), .resume(let agentID):
                 let stopping = if case .stop = request { true } else { false }
                 let connection = ChangesUnchecked(value: client)
@@ -5432,6 +5500,7 @@ public final class SessionServer: @unchecked Sendable {
                 resumeTerminalIfUnheld(sessionID)
             }
         case .input(let sessionID, let data):
+            guard assignmentRefusal(for: request, client: client) == nil else { return }
             if let session = sessions[sessionID]?.pty, session.isAlive {
                 session.writeInput(data)
             }
@@ -5521,16 +5590,18 @@ public final class SessionServer: @unchecked Sendable {
             }
         case .spaceLifecycle(let id, let spaceID, let action):
             let connection = ChangesUnchecked(value: client)
+            let assignmentCheck = action == .remove ? makeRemoteAssignmentCheck(for: request, client: client) : nil
             Task { [weak self] in
                 guard let self else { return }
-                let reply: RemoteReply
-                do {
-                    try await self.performSpaceLifecycle(action, on: spaceID)
-                    reply = .ok(id: id)
-                } catch let error as ProjectFileError {
-                    reply = .error(id: id, code: error.code, message: error.description)
-                } catch {
-                    reply = .error(id: id, code: "space_action", message: String(describing: error))
+                let reply: RemoteReply = await Self.$remoteAssignmentCheck.withValue(assignmentCheck) {
+                    do {
+                        try await self.performSpaceLifecycle(action, on: spaceID)
+                        return .ok(id: id)
+                    } catch let error as ProjectFileError {
+                        return .error(id: id, code: error.code, message: error.description)
+                    } catch {
+                        return .error(id: id, code: "space_action", message: String(describing: error))
+                    }
                 }
                 self.queue.async { self.send(reply, to: connection.value) }
             }
@@ -5683,7 +5754,21 @@ public final class SessionServer: @unchecked Sendable {
         }
         let root = (folder as NSString).expandingTildeInPath
         let changes = changes
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        let assignmentCheck = Self.isReadOnlyAgentQuery(query) ? nil : makeRemoteAssignmentCheck(for: .agentQuery(id: id, agentID: agentID, query: query), client: client)
+        let connection = ChangesUnchecked(value: client)
+        Task.detached(priority: .userInitiated) { [weak self] in
+            guard let self else { return }
+            if let assignmentCheck {
+                do {
+                    try await self.enqueue { try assignmentCheck() }
+                } catch let error as ProjectFileError {
+                    self.queue.async { self.send(.error(id: id, code: error.code, message: error.description), to: connection.value) }
+                    return
+                } catch {
+                    self.queue.async { self.send(.error(id: id, code: "forbidden", message: "Assignment control not granted."), to: connection.value) }
+                    return
+                }
+            }
             let reply: RemoteReply
             switch query {
             case .files(let path, let showHidden):
@@ -5708,7 +5793,7 @@ public final class SessionServer: @unchecked Sendable {
                 reply = .agentResult(id: id, result: .fileWrite(ThreadFileSystem.create(path, in: root, text: text)))
             default: return
             }
-            self?.queue.async { self?.send(reply, to: client) }
+            self.queue.async { self.send(reply, to: connection.value) }
         }
     }
 
@@ -5717,20 +5802,28 @@ public final class SessionServer: @unchecked Sendable {
             send(.error(id: id, code: "unsupported", message: "host cannot mutate terminals"), to: client)
             return
         }
+        let remoteRequest: RemoteRequest? = switch request {
+        case .open(let agentID, let axis, _, let relativeTo, _): .openPane(id: id, agentID: agentID, axis: axis, relativeTo: relativeTo ?? PaneID())
+        case .close(let agentID, let paneID): .closePane(id: id, agentID: agentID, paneID: paneID)
+        default: nil
+        }
+        let assignmentCheck = remoteRequest.flatMap { makeRemoteAssignmentCheck(for: $0, client: client) }
         hopToMain { [weak self] in
-            handler(request) { outcome in
-                guard let self else { return }
-                self.queue.async {
-                    guard self.clients[client.fd] === client else { return }
-                    switch outcome {
-                    case .ok:
-                        self.send(.ok(id: id), to: client)
-                    case .opened(let pane):
-                        self.send(.paneOpened(id: id, paneID: pane.id), to: client)
-                    case .failed(let code, let message):
-                        self.send(.error(id: id, code: code, message: message), to: client)
-                    case .panes, .content:
-                        self.send(.error(id: id, code: "protocol", message: "unexpected terminal reply"), to: client)
+            Self.$remoteAssignmentCheck.withValue(assignmentCheck) {
+                handler(request) { outcome in
+                    guard let self else { return }
+                    self.queue.async {
+                        guard self.clients[client.fd] === client else { return }
+                        switch outcome {
+                        case .ok:
+                            self.send(.ok(id: id), to: client)
+                        case .opened(let pane):
+                            self.send(.paneOpened(id: id, paneID: pane.id), to: client)
+                        case .failed(let code, let message):
+                            self.send(.error(id: id, code: code, message: message), to: client)
+                        case .panes, .content:
+                            self.send(.error(id: id, code: "protocol", message: "unexpected terminal reply"), to: client)
+                        }
                     }
                 }
             }
@@ -6553,15 +6646,20 @@ public final class SessionServer: @unchecked Sendable {
     /// path as the host's own (`nativeThread(agentID:request:)`: resolved, kept and fenced here).
     private func remoteReferenceSend(id: Int, agentID: AgentID, request: NativeThreadRequest, client: ExtensionConnection) {
         let connection = ChangesUnchecked(value: client)
+        let assignmentCheck = makeRemoteAssignmentCheck(for: .nativeThread(id: id, agentID: agentID, request: request), client: client)
         Task.detached { [weak self] in
             guard let self else { return }
-            let reply: RemoteReply
-            do {
-                reply = .nativeThread(id: id, result: try await self.nativeThread(agentID: agentID, request: request))
-            } catch RemoteHostClientError.rejected(let code, let message) {
-                reply = .error(id: id, code: code, message: message)
-            } catch {
-                reply = .error(id: id, code: "design_references_failed", message: String(describing: error))
+            let reply: RemoteReply = await Self.$remoteAssignmentCheck.withValue(assignmentCheck) {
+                do {
+                    if let assignmentCheck { try await self.enqueue { try assignmentCheck() } }
+                    return .nativeThread(id: id, result: try await self.nativeThread(agentID: agentID, request: request))
+                } catch let error as ProjectFileError {
+                    return .error(id: id, code: error.code, message: error.description)
+                } catch RemoteHostClientError.rejected(let code, let message) {
+                    return .error(id: id, code: code, message: message)
+                } catch {
+                    return .error(id: id, code: "design_references_failed", message: String(describing: error))
+                }
             }
             self.queue.async { self.send(reply, to: connection.value) }
         }
@@ -9816,7 +9914,10 @@ public final class SessionServer: @unchecked Sendable {
         let state = store.state
         if !assignmentGrants.isEmpty {
             let leads = Set(state.agents.compactMap { $0.orchestrator == nil ? nil : $0.id })
-            for device in assignmentGrants.keys { assignmentGrants[device]?.formIntersection(leads) }
+            for device in Array(assignmentGrants.keys) {
+                assignmentGrants[device]?.formIntersection(leads)
+                if assignmentGrants[device]?.isEmpty == true { assignmentGrants[device] = nil }
+            }
         }
         if before.spaces != state.spaces {
             _ = setSidebarIcons(Self.icons(sidebarIcons ?? [:], from: before.spaces, stillIn: Self.iconFolders(state.spaces)))
@@ -10374,7 +10475,9 @@ public final class SessionServer: @unchecked Sendable {
     /// running in any of them. Spaces nested by path are separate entities
     /// and are untouched — they simply stop rendering as children.
     public func deleteSpace(_ spaceID: SpaceID) async throws {
+        let assignmentCheck = Self.remoteAssignmentCheck
         try await enqueue {
+            try assignmentCheck?()
             guard self.store.state.spaces.contains(where: { $0.id == spaceID }) else {
                 throw SessionServerError.noSuchSpace(spaceID)
             }
@@ -10823,7 +10926,9 @@ public final class SessionServer: @unchecked Sendable {
 
     private func deleteAgent(_ agentID: AgentID, closingDispatch: UUID?) async throws
         -> (Set<SessionID>, Task<ThreadProcessSweep.Report, Never>?) {
-        try await enqueue {
+        let assignmentCheck = Self.remoteAssignmentCheck
+        return try await enqueue {
+            try assignmentCheck?()
             guard let agent = self.store.state.agents.first(where: { $0.id == agentID }) else {
                 throw SessionServerError.noSuchAgent(agentID)
             }
@@ -12267,7 +12372,9 @@ public final class SessionServer: @unchecked Sendable {
     private func relocateThread(_ agentID: AgentID, missing: String,
                                 plan: @escaping (ShepherdState, Agent, LeafPane) throws -> String?,
                                 apply: @escaping (inout ShepherdState, Int, Int) -> Void) async throws -> Bool {
+        let assignmentCheck = Self.remoteAssignmentCheck
         let planned = try await enqueue { () -> (Agent, LeafPane, String)? in
+            try assignmentCheck?()
             guard let agent = self.store.state.agents.first(where: { $0.id == agentID }),
                   let tab = self.store.state.tabs.first(where: { $0.id == agent.tabID }),
                   let paneID = agent.paneID, let pane = tab.layout.leaf(withID: paneID) else {

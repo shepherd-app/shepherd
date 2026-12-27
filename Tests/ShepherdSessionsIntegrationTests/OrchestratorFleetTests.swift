@@ -356,6 +356,217 @@ struct OrchestratorFleetTests {
         await #expect(throws: (any Error).self) { try await a.local.setAssignmentControl(device: device, lead: owner, allowed: true) }
     }
 
+    @Test func readOnlyPairedDeviceCannotInterruptWorkerOrLead() async throws {
+        let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model],
+                                             modelsB: [Self.model], orchestrators: true)
+        defer { a.stop(); b.stop() }
+        try #require(a.space.id == b.space.id && b.space.repoKey == Fleet.repoKey)
+        // Add a second space on Mac A so we can verify removing the space holding remote work is
+        // refused even when the lead itself lives in a different space.
+        let homeFolder = a.host.dir.appendingPathComponent("lead-home")
+        try FileManager.default.createDirectory(at: homeFolder, withIntermediateDirectories: true)
+        let homeSpace = Space(name: "lead-home", path: homeFolder.path)
+        try await a.server.addSpace(homeSpace)
+        let (parent, desk) = try await lead(on: a)
+        let owner = parent.agent.id
+        try await a.server.mutateStateOffQueue { state in
+            if let i = state.agents.firstIndex(where: { $0.id == owner }) { state.agents[i].spaceID = homeSpace.id }
+            if let t = state.tabs.firstIndex(where: { $0.id == parent.agent.tabID }) { state.tabs[t].spaceID = homeSpace.id }
+        }
+        _ = try await desk.perform(.dispatch(work: [.init(title: "Protected", brief: "stall", project: a.space.name, host: b.name)]), from: owner)
+        try await Fleet.wait("running remote worker") { a.sent().first?.state == .running }
+        let workerRecord = try #require(a.sent().first)
+        let worker = try await b.runningThread(dispatch: workerRecord.id)
+
+        // Pair one mobile device; device sync replicates it to receiver Mac B as well.
+        let (phone, clientA) = try await FleetDeviceViewTests.phone(port: a.port, local: a.local)
+        defer { phone.stop() }
+        try await Fleet.wait("device synced to receiver") { b.server.queue.sync { b.server.fleet?.isDeviceActive(phone.intro.deviceID) == true } }
+        let clientB = RemoteHostClient()
+        defer { clientB.disconnect() }
+        _ = try await clientB.connect(host: "127.0.0.1", port: b.port, token: phone.token, clientName: "Phone on B")
+
+        @MainActor func expectForbidden(_ label: String, _ operation: @MainActor () async throws -> Void) async {
+            do {
+                try await operation()
+                Issue.record("Read-only device was allowed to \(label)")
+            } catch RemoteHostClientError.rejected(let code, _) {
+                #expect(code == FleetProtocol.Code.forbidden, "\(label): expected forbidden, got \(code)")
+            } catch {
+                Issue.record("\(label): unexpected error \(error)")
+            }
+        }
+
+        @MainActor func waitSnapshot(_ client: RemoteHostClient, agentID: AgentID) async throws -> NativeThreadSnapshot {
+            var found: NativeThreadSnapshot?
+            try await Fleet.wait("servable snapshot for \(agentID)") {
+                do {
+                    if case .snapshot(let snap) = try await client.nativeThread(agentID: agentID, request: .snapshot()) {
+                        found = snap
+                        return true
+                    }
+                } catch RemoteHostClientError.rejected(let code, _) where code == NativeThreadCode.starting {
+                    return false
+                }
+                return false
+            }
+            return try #require(found)
+        }
+
+        // Receiver Mac B: local app sees full actions, while the paired device's snapshot strips
+        // all mutating actions, keeping mobile controls disabled.
+        let localWorkerSnap = try await waitSnapshot(b.local, agentID: worker.id)
+        #expect(localWorkerSnap.supportedActions.contains("abort") && localWorkerSnap.supportedActions.contains("send"))
+        let wSnap = try await waitSnapshot(clientB, agentID: worker.id)
+        #expect(!wSnap.supportedActions.contains("abort"))
+        #expect(!wSnap.supportedActions.contains("send"))
+        #expect(!wSnap.supportedActions.contains("setModel"))
+        #expect(!wSnap.supportedActions.contains("queue"))
+        #expect(!wSnap.dialogsSupported)
+
+        // Every mutating surface targeting the inbound worker on Mac B must be refused forbidden.
+        await expectForbidden("worker abort") { _ = try await clientB.nativeThread(agentID: worker.id, request: .abort(expectedSessionID: wSnap.piSessionID, generation: wSnap.generation, operationID: UUID())) }
+        await expectForbidden("worker interrupt send") { _ = try await clientB.nativeThread(agentID: worker.id, request: .send(expectedSessionID: wSnap.piSessionID, generation: wSnap.generation, operationID: UUID(), text: "stop now", delivery: .interrupt)) }
+        await expectForbidden("worker steer send") { _ = try await clientB.nativeThread(agentID: worker.id, request: .send(expectedSessionID: wSnap.piSessionID, generation: wSnap.generation, operationID: UUID(), text: "steer", delivery: .steer)) }
+        await expectForbidden("worker followUp send") { _ = try await clientB.nativeThread(agentID: worker.id, request: .send(expectedSessionID: wSnap.piSessionID, generation: wSnap.generation, operationID: UUID(), text: "hi", delivery: .followUp)) }
+        await expectForbidden("worker setModel") { _ = try await clientB.nativeThread(agentID: worker.id, request: .setModel(expectedSessionID: wSnap.piSessionID, generation: wSnap.generation, operationID: UUID(), model: Self.model)) }
+        await expectForbidden("worker setThinking") { _ = try await clientB.nativeThread(agentID: worker.id, request: .setThinking(expectedSessionID: wSnap.piSessionID, generation: wSnap.generation, operationID: UUID(), level: "low")) }
+        await expectForbidden("worker queue interrupt") { _ = try await clientB.nativeThread(agentID: worker.id, request: .queue(expectedSessionID: wSnap.piSessionID, generation: wSnap.generation, operationID: UUID(), action: .interrupt(ids: [UUID()]))) }
+        await expectForbidden("worker compact") { _ = try await clientB.nativeThread(agentID: worker.id, request: .compact(expectedSessionID: wSnap.piSessionID, generation: wSnap.generation, operationID: UUID())) }
+        await expectForbidden("worker delete action") { try await clientB.agentAction(agentID: worker.id, action: .deleteKeepingWorktree) }
+        await expectForbidden("worker move action") { try await clientB.agentAction(agentID: worker.id, action: .move(spaceID: b.space.id)) }
+        await expectForbidden("worker restartPi") { try await clientB.agentAction(agentID: worker.id, action: .restartPi(newConversation: false)) }
+        await expectForbidden("worker rename") { try await clientB.agentAction(agentID: worker.id, action: .rename(name: "Hijacked")) }
+        await expectForbidden("worker moveToCheckout") { _ = try await clientB.agentQuery(agentID: worker.id, query: .moveToCheckout(path: b.folder.path, branch: "main")) }
+        await expectForbidden("worker fileWrite") { _ = try await clientB.agentQuery(agentID: worker.id, query: .fileWrite(path: "README.md", text: "x", expected: "")) }
+        await expectForbidden("worker fileCreate") { _ = try await clientB.agentQuery(agentID: worker.id, query: .fileCreate(path: "x.txt", text: "x")) }
+        await expectForbidden("worker branchUpdate") { _ = try await clientB.agentQuery(agentID: worker.id, query: .branchUpdate(base: "main", rebase: false)) }
+        await expectForbidden("worker openPane") { _ = try await clientB.openPane(agentID: worker.id, relativeTo: worker.paneID ?? PaneID(), axis: .horizontal) }
+        await expectForbidden("worker space remove") { try await clientB.spaceLifecycle(.remove, spaceID: b.space.id) }
+        #expect(b.taken().first?.state == .running)
+
+        // Sender Mac A: read-only device snapshot of lead also strips mutating actions until granted.
+        let lSnap = try await waitSnapshot(clientA, agentID: owner)
+        #expect(!lSnap.supportedActions.contains("abort"))
+        #expect(!lSnap.supportedActions.contains("send"))
+        #expect(!lSnap.dialogsSupported)
+
+        await expectForbidden("lead stop") { _ = try await clientA.orchestrators(.stop(owner)) }
+        await expectForbidden("lead resume") { _ = try await clientA.orchestrators(.resume(owner)) }
+        await expectForbidden("lead interrupt send") { _ = try await clientA.nativeThread(agentID: owner, request: .send(expectedSessionID: lSnap.piSessionID, generation: lSnap.generation, operationID: UUID(), text: "cancel W1", delivery: .interrupt)) }
+        await expectForbidden("lead followUp send") { _ = try await clientA.nativeThread(agentID: owner, request: .send(expectedSessionID: lSnap.piSessionID, generation: lSnap.generation, operationID: UUID(), text: "cancel W1", delivery: .followUp)) }
+        await expectForbidden("lead setModel") { _ = try await clientA.nativeThread(agentID: owner, request: .setModel(expectedSessionID: lSnap.piSessionID, generation: lSnap.generation, operationID: UUID(), model: Self.model)) }
+        await expectForbidden("lead move") { try await clientA.agentAction(agentID: owner, action: .move(spaceID: a.space.id)) }
+        await expectForbidden("lead restartPi") { try await clientA.agentAction(agentID: owner, action: .restartPi(newConversation: false)) }
+        await expectForbidden("lead openPane") { _ = try await clientA.openPane(agentID: owner, relativeTo: parent.agent.paneID ?? PaneID(), axis: .horizontal) }
+        // Removing a.space (where W1's work lives) must be refused even though the lead lives in homeSpace.
+        await expectForbidden("work space remove") { try await clientA.spaceLifecycle(.remove, spaceID: a.space.id) }
+        #expect(a.server.state.spaces.contains { $0.id == a.space.id })
+        #expect(b.taken().first?.state == .running)
+
+        // Granting restores lead supportedActions; revoking removes them again.
+        try await a.local.setAssignmentControl(device: phone.intro.deviceID, lead: owner, allowed: true)
+        let grantedSnap = try await waitSnapshot(clientA, agentID: owner)
+        #expect(grantedSnap.supportedActions.contains("abort") && grantedSnap.supportedActions.contains("send"))
+        try await a.local.setAssignmentControl(device: phone.intro.deviceID, lead: owner, allowed: false)
+        let revokedSnap = try await waitSnapshot(clientA, agentID: owner)
+        #expect(!revokedSnap.supportedActions.contains("abort") && !revokedSnap.supportedActions.contains("send"))
+    }
+
+    @Test func revokedControlsCannotBypassAsyncCommitOrExperimentToggle() async throws {
+        let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model],
+                                             modelsB: [Self.model], orchestrators: true)
+        defer { a.stop(); b.stop() }
+        try #require(a.space.id == b.space.id && b.space.repoKey == Fleet.repoKey)
+        let (parent, desk) = try await lead(on: a)
+        let owner = parent.agent.id
+        _ = try await desk.perform(.dispatch(work: [.init(title: "RevokeCheck", brief: "stall", host: b.name)]), from: owner)
+        try await Fleet.wait("running worker") { a.sent().first?.state == .running }
+
+        let (phone, client) = try await FleetDeviceViewTests.phone(port: a.port, local: a.local)
+        defer { phone.stop() }
+        let device = phone.intro.deviceID
+
+        // Wire hostSettings so we can toggle orchestratorsEnabled off and back on.
+        let experimentState = Locked(true)
+        a.server.onRemoteHostSettings = { request, completion in
+            if case .change(.orchestratorsEnabled(let on)) = request { experimentState.withValue { $0 = on } }
+            completion(.success(HostSettings(orchestratorsEnabled: experimentState.current)))
+        }
+
+        // 1. Turning Orchestrators off clears grants; turning it back on does not revive them.
+        try await a.local.setAssignmentControl(device: device, lead: owner, allowed: true)
+        #expect(await client.canControlAssignments(lead: owner))
+        _ = try await a.local.hostSettings(.change(.orchestratorsEnabled(false)))
+        #expect(await client.canControlAssignments(lead: owner) == false)
+        _ = try await a.local.hostSettings(.change(.orchestratorsEnabled(true)))
+        #expect(await client.canControlAssignments(lead: owner) == false)
+        do {
+            _ = try await client.orchestrators(.stop(owner))
+            Issue.record("Grant survived Orchestrators toggle off/on")
+        } catch RemoteHostClientError.rejected(let code, _) {
+            #expect(code == FleetProtocol.Code.forbidden)
+        }
+
+        // 2. Async TOCTOU: grant is live when agentAction(.deleteKeepingWorktree) passes authorize,
+        // then revoked before the MainActor handler commits deleteAgent on the server queue.
+        try await a.local.setAssignmentControl(device: device, lead: owner, allowed: true)
+        let originalActionHandler = a.server.onRemoteAgentAction
+        let entered = Locked<CheckedContinuation<Void, Never>?>(nil)
+        let release = Locked<CheckedContinuation<Void, Never>?>(nil)
+        let sawAction = Locked(false)
+        a.server.onRemoteAgentAction = { agentID, action, completion in
+            if agentID == owner, case .deleteKeepingWorktree = action {
+                Task { @MainActor in
+                    sawAction.withValue { $0 = true }
+                    entered.withValue { let c = $0; $0 = nil; return c }?.resume()
+                    await withCheckedContinuation { cont in release.withValue { $0 = cont } }
+                    originalActionHandler?(agentID, action, completion)
+                }
+            } else {
+                originalActionHandler?(agentID, action, completion)
+            }
+        }
+        let deleteTask = Task { try await client.agentAction(agentID: owner, action: .deleteKeepingWorktree) }
+        if !sawAction.current {
+            await withCheckedContinuation { cont in
+                if sawAction.current { cont.resume() } else { entered.withValue { $0 = cont } }
+            }
+        }
+        // Revoke the grant while the async delete is paused before server-queue commit.
+        try await a.local.setAssignmentControl(device: device, lead: owner, allowed: false)
+        release.withValue { let c = $0; $0 = nil; return c }?.resume()
+        do {
+            try await deleteTask.value
+            Issue.record("Revoked async deleteKeepingWorktree succeeded")
+        } catch RemoteHostClientError.rejected(let code, _) {
+            #expect(code == FleetProtocol.Code.forbidden)
+        }
+        a.server.onRemoteAgentAction = originalActionHandler
+        #expect(a.server.state.agents.contains { $0.id == owner })
+        #expect(b.taken().first?.state == .running)
+
+        // 3. Stopped lead: revoking the grant blocks both orchestrators(.resume) and nativeThread(.send)
+        // so a revoked device cannot un-stop the lead or re-dispatch work.
+        try await a.local.setAssignmentControl(device: device, lead: owner, allowed: true)
+        try await client.orchestrators(.stop(owner))
+        try await Fleet.wait("confirmed stop") { b.taken().first?.state == .cancelled }
+        try await a.local.setAssignmentControl(device: device, lead: owner, allowed: false)
+        do {
+            _ = try await client.orchestrators(.resume(owner))
+            Issue.record("Revoked device resumed stopped lead")
+        } catch RemoteHostClientError.rejected(let code, _) {
+            #expect(code == FleetProtocol.Code.forbidden)
+        }
+        do {
+            _ = try await client.nativeThread(agentID: owner, request: .send(expectedSessionID: "s", generation: "g", operationID: UUID(), text: "resume anyway", delivery: .followUp))
+            Issue.record("Revoked device sent message to stopped lead")
+        } catch RemoteHostClientError.rejected(let code, _) {
+            #expect(code == FleetProtocol.Code.forbidden)
+        }
+        #expect(a.server.state.agents.first { $0.id == owner }?.orchestrator?.stopped == true)
+    }
+
     @Test func workerRejectsGenericControlsAndForgedPushes() async throws {
         let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
         defer { a.stop(); b.stop() }

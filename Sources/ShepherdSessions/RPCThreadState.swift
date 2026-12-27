@@ -1738,7 +1738,7 @@ final class RPCThreadState {
         case .abort:
             // Stopping refuses what pi is waiting on: a question has no Dismiss, and a turn
             // waiting on an answer would not stop.
-            stop(explicit: true) { settle($0) }
+            stop(explicit: true, ifCurrent: inputAuthorization) { settle($0) }
         case .queue(_, _, _, let action):
             perform(action, operationID: operationID, authorization: inputAuthorization, completion: completion)
         case .setModel(_, _, _, let model):

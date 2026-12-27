@@ -3,12 +3,181 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 
+private struct AssignmentClientBox: @unchecked Sendable {
+    let value: SessionServer.ExtensionConnection
+}
+
 extension SessionServer {
+    /// Server-queue check carried through async remote handlers so a grant or device revocation
+    /// between `authorize` and the final server-queue commit aborts the mutation atomically.
+    @TaskLocal static var remoteAssignmentCheck: (@Sendable () throws -> Void)?
+
+    /// Server queue: true when `agent` is an inbound orchestrator worker owned by another Mac's lead.
+    func isInboundOrchestratorWorker(_ agent: Agent) -> Bool {
+        if let source = agent.dispatchedFrom,
+           fleet?.dispatch.inbound[source.dispatchID]?.record.orchestratorWork != nil {
+            return true
+        }
+        return fleet?.dispatch.inbound.values.contains {
+            $0.record.remoteAgentID == agent.id && $0.record.orchestratorWork != nil
+        } == true
+    }
+
+    /// Server queue: true when `leadID` owns live/stop-pending (or, when `includeScheduled`,
+    /// waiting/stopped) remote Fleet assignments.
+    func hasProtectedRemoteWork(_ leadID: AgentID, includeScheduled: Bool = false) -> Bool {
+        if let lead = store.state.agents.first(where: { $0.id == leadID })?.orchestrator {
+            if includeScheduled ? lead.hasRemoteAssignments : lead.hasActiveRemoteAssignments {
+                return true
+            }
+        }
+        return fleet?.dispatch.outbound.values.contains {
+            $0.parentAgentID == leadID && $0.orchestratorWork != nil && ($0.state.isLive || $0.cancelPending == true)
+        } == true
+    }
+
+    /// Server queue: true when a non-local client may only read this thread (never interrupt/mutate).
+    func isReadOnlyAssignmentThread(_ agentID: AgentID, for client: ExtensionConnection) -> Bool {
+        guard !client.isLocal, let agent = store.state.agents.first(where: { $0.id == agentID }) else { return false }
+        if isInboundOrchestratorWorker(agent) { return true }
+        let stoppedRemote = agent.orchestrator?.stopped == true
+        return hasProtectedRemoteWork(agentID, includeScheduled: stoppedRemote) && !hasAssignmentGrant(client, agentID)
+    }
+
+    /// Server queue: owning agent of any thread, terminal, or inspector session.
+    func ownerAgentID(forSession sessionID: SessionID) -> AgentID? {
+        if let direct = agentID(forSession: sessionID) { return direct }
+        for tab in store.state.tabs where tab.layout.leaves.contains(where: { $0.sessionID == sessionID }) {
+            if let inspected = tab.inspectorFor { return inspected }
+            if let agent = store.state.agents.first(where: { $0.tabID == tab.id }) { return agent.id }
+        }
+        return nil
+    }
+
+    static func isReadOnlyNativeRequest(_ request: NativeThreadRequest) -> Bool {
+        switch request {
+        case .snapshot, .transcriptSnapshot, .image, .subagentTranscript, .backgroundOutput:
+            return true
+        case .send, .abort, .answer, .setModel, .setThinking, .subagentCommand,
+             .queue, .compact, .retry, .setServiceTier, .goal, .stopBackgroundTask:
+            return false
+        }
+    }
+
+    static func isReadOnlyAgentAction(_ action: RemoteAgentAction) -> Bool {
+        switch action {
+        case .markSeen, .mutePushes, .readCheckout:
+            return true
+        case .rename, .move, .deleteKeepingWorktree, .reorder,
+             .renameTerminal, .killTerminalProcess, .startTerminal, .openTerminal,
+             .restartPi, .moveToMac, .startSideChat, .setGroup, .autoRename:
+            return false
+        }
+    }
+
+    static func isReadOnlyAgentQuery(_ query: RemoteAgentQuery) -> Bool {
+        switch query {
+        case .worktreeInfo, .worktreeStatus, .review, .reviewPane, .children, .search,
+             .terminals, .commitInfo, .commitMessage, .changesOverview, .changesList,
+             .changesFile, .changesBranches, .changesPatch, .devServers, .files,
+             .fileRead, .pullRequest, .branchStatus:
+            return true
+        case .deleteKeepingWorktree, .deleteWorktree, .setWorktree, .moveToCheckout,
+             .finishReview, .inspectorPane, .commit, .changesUndoTurn, .changesRedoTurn,
+             .changesRevertFile, .changesWriteBegan, .changesWriteEnded,
+             .fileWrite, .fileCreate, .branchUpdate, .branchAbort:
+            return false
+        }
+    }
+
+    /// Server queue: returns a refusal reason when a non-local client is not authorized to affect
+    /// an inbound orchestrator worker or a lead's remote Fleet assignments; nil when permitted.
+    func assignmentRefusal(for request: RemoteRequest, client: ExtensionConnection) -> String? {
+        guard !client.isLocal else { return nil }
+        guard isCurrentClient(client), client.authenticated else {
+            return "Assignment control not granted."
+        }
+        let affected: [AgentID]
+        let includeScheduled: Bool
+        switch request {
+        case .orchestrators(_, .stop(let lead)), .orchestrators(_, .resume(let lead)):
+            affected = [lead]
+            includeScheduled = true
+        case .nativeThread(_, let agentID, let inner) where !Self.isReadOnlyNativeRequest(inner):
+            affected = [agentID]
+            if case .send = inner {
+                includeScheduled = store.state.agents.first(where: { $0.id == agentID })?.orchestrator?.stopped == true
+            } else {
+                includeScheduled = false
+            }
+        case .agentAction(_, let agentID, let action) where !Self.isReadOnlyAgentAction(action):
+            affected = [agentID]
+            includeScheduled = false
+        case .agentQuery(_, let agentID, let query) where !Self.isReadOnlyAgentQuery(query):
+            affected = [agentID]
+            includeScheduled = false
+        case .openPane(_, let agentID, _, _), .closePane(_, let agentID, _), .browserClaim(_, let agentID):
+            affected = [agentID]
+            includeScheduled = false
+        case .paste(_, let sessionID, _, _), .input(let sessionID, _), .upload(_, .begin(let sessionID, _, _)):
+            affected = ownerAgentID(forSession: sessionID).map { [$0] } ?? []
+            includeScheduled = false
+        case .spaceLifecycle(_, let space, .remove):
+            var ids = Set(store.state.agents.filter { $0.spaceID == space }.map(\.id))
+            for agent in store.state.agents where agent.orchestrator != nil {
+                if agent.orchestrator?.work.contains(where: {
+                    $0.spaceID == space && ($0.followsRemote || $0.awaitsRemoteStop)
+                }) == true {
+                    ids.insert(agent.id)
+                }
+            }
+            if let outbound = fleet?.dispatch.outbound.values {
+                for record in outbound
+                where record.spaceID == space && record.orchestratorWork != nil && (record.state.isLive || record.cancelPending == true) {
+                    if let parent = record.parentAgentID { ids.insert(parent) }
+                }
+            }
+            affected = Array(ids)
+            includeScheduled = false
+        default:
+            return nil
+        }
+        for id in affected {
+            if let agent = store.state.agents.first(where: { $0.id == id }), isInboundOrchestratorWorker(agent) {
+                return "Stop this assignment on the lead's Mac."
+            }
+            if hasProtectedRemoteWork(id, includeScheduled: includeScheduled), !hasAssignmentGrant(client, id) {
+                return "Assignment control not granted."
+            }
+        }
+        return nil
+    }
+
+    /// Server queue: builds a re-check closure for async handlers; must be called on `self.queue`.
+    func makeRemoteAssignmentCheck(for request: RemoteRequest, client: ExtensionConnection) -> (@Sendable () throws -> Void)? {
+        guard !client.isLocal else { return nil }
+        let connection = AssignmentClientBox(value: client)
+        return { [weak self] in
+            guard let self else { throw ProjectFileError("forbidden", "Host is shutting down.") }
+            if let reason = self.assignmentRefusal(for: request, client: connection.value) {
+                throw ProjectFileError("forbidden", reason)
+            }
+        }
+    }
+
+    /// Re-verifies any active remote assignment check on the server queue before an async mutation.
+    func verifyRemoteAssignmentCheck() async throws {
+        guard let check = Self.remoteAssignmentCheck else { return }
+        try await enqueue { try check() }
+    }
+
     /// Host process only. Neither pairing, sync nor a client's hello can grant access.
     /// Grants expire with this server, or earlier on revocation.
     func applyAssignmentGrant(_ grant: AssignmentGrant) throws {
         if !grant.allowed {
             assignmentGrants[grant.device]?.remove(grant.lead)
+            if assignmentGrants[grant.device]?.isEmpty == true { assignmentGrants[grant.device] = nil }
+            notifyAssignmentGrantChanged(device: grant.device, lead: grant.lead)
             return
         }
         guard orchestratorsAvailable, fleet?.activeMobile(grant.device) == true,
@@ -16,6 +185,7 @@ extension SessionServer {
             throw OrchestratorRefusal("Expected a paired mobile device and an Orchestrator.")
         }
         assignmentGrants[grant.device, default: []].insert(grant.lead)
+        notifyAssignmentGrantChanged(device: grant.device, lead: grant.lead)
     }
 
     /// Same queue turn as authorization. Compare both durable owners, never a client snapshot.
@@ -44,6 +214,10 @@ extension SessionServer {
         if request.action == .cancel {
             // W33 clears stopRequested once the receiver confirms. Both phases are replay-safe.
             if item.state == .stopped && record.state == .cancelled { return }
+            if item.awaitsRemoteStop && record.state.isLive {
+                engine.cancel(id, workerOwner: request.lead)
+                return
+            }
             guard item.followsRemote, record.state.isLive else { throw invalid }
             try lead.settle(request.work, .stopped, note: "Stopped by you", at: Date())
             try mutateState { $0.agents[index].orchestrator = lead }
@@ -111,6 +285,8 @@ extension SessionServer {
         if request.action == .send {
             engine.send(id, completion: nil)
             if engine.outbound[id]?.state == .cancelled { throw invalid }
+        } else {
+            engine.save()
         }
     }
 

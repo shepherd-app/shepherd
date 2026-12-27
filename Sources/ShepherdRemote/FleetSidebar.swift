@@ -393,22 +393,24 @@ public struct FleetThreadAbilities: Equatable, Sendable {
     /// thread that has moved, an automation's run, a design's agent or a project's thread, which the host refuses.
     public var moveToMac: Bool
 
-    public init(agent: Agent, state: ShepherdState, connected: Bool, capabilities: Set<String>) {
+    public init(agent: Agent, state: ShepherdState, connected: Bool, capabilities: Set<String>,
+                assignmentControlAllowed: Bool = false) {
         let ordinary = state.isSidebarThread(agent)
         let actions = ordinary && connected && capabilities.contains(RemoteProtocol.agentActionsCapability)
         let run = state.automations.contains { $0.agentID == agent.id }
+        let readOnlyRemoteLead = agent.orchestrator?.hasActiveRemoteAssignments == true && !assignmentControlAllowed
         self.connected = connected
         worktree = agent.worktreeBranch != nil
         rename = actions
         autoRename = actions && capabilities.contains(RemoteProtocol.agentAutoRenameCapability)
-        delete = ordinary && (worktree ? connected && capabilities.contains(RemoteProtocol.worktreeActionsCapability) : actions)
+        delete = ordinary && !readOnlyRemoteLead && (worktree ? connected && capabilities.contains(RemoteProtocol.worktreeActionsCapability) : actions)
         pin = ordinary && !run
-        let moves = actions && capabilities.contains(RemoteProtocol.moveThreadCapability) && !worktree && !run
+        let moves = actions && !readOnlyRemoteLead && capabilities.contains(RemoteProtocol.moveThreadCapability) && !worktree && !run
         moveSpaces = moves ? state.spaces.filter { !$0.hidden } : []
         review = connected && (capabilities.contains(RemoteProtocol.changesCapability)
             || capabilities.contains(RemoteProtocol.agentInspectionCapability))
         muted = connected && capabilities.contains(RemoteProtocol.pushMuteCapability) ? agent.pushMuted : nil
-        moveToMac = actions && capabilities.contains(RemoteProtocol.fleetMoveViewCapability) && !run && agent.movedTo == nil
+        moveToMac = actions && !readOnlyRemoteLead && capabilities.contains(RemoteProtocol.fleetMoveViewCapability) && !run && agent.movedTo == nil
             && !state.isProjectWorker(agent.id) && !state.isProjectCoordinator(agent) && !state.isDesignAgent(agent)
     }
 }

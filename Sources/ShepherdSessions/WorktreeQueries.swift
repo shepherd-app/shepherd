@@ -150,6 +150,7 @@ public final class WorktreeQueries {
                 fingerprint: try await Task.detached { try GitWorktree.deletionFingerprint(worktree: identity.path) }.value
             ))
         case .deleteWorktree(let id, let confirmedWarning, let fingerprint):
+            try await server.verifyRemoteAssignmentCheck()
             guard let fingerprint, warning == confirmedWarning,
                   try await Task.detached(operation: { try GitWorktree.deletionFingerprint(worktree: identity.path) }).value == fingerprint else {
                 throw RemoteCreateAgentError("Worktree contents changed. Reopen the confirmation before deleting.")
@@ -331,6 +332,10 @@ extension SessionServer {
                 do {
                     guard let self else { throw RemoteCreateAgentError("host is shutting down") }
                     completion(.success(try await self.answer(query, agentID: agentID, local: local, queries: queries)))
+                } catch let error as RemoteCreateAgentError {
+                    completion(.failure(error))
+                } catch let error as ProjectFileError {
+                    completion(.failure(RemoteCreateAgentError(error.description, code: error.code)))
                 } catch { completion(.failure(RemoteCreateAgentError(String(describing: error)))) }
             }
         }
@@ -344,6 +349,7 @@ extension SessionServer {
         case .deleteKeepingWorktree, .worktreeInfo, .deleteWorktree, .worktreeStatus:
             return try await queries.worktree(agentID, query: query, local: local)
         case .commitInfo, .commitMessage, .commit:
+            if case .commit = query { try await verifyRemoteAssignmentCheck() }
             return try await queries.commit(agentID, query: query)
         case .pullRequest:
             return .pullRequest(await pullRequestLinks?.refresh(agentID))
@@ -403,6 +409,7 @@ extension SessionServer {
             return .branchStatus(RemoteBranchStatus(base: git.base, behind: git.behind, additions: git.additions, deletions: git.deletions,
                                                     pull: git.base == branch ? nil : await pull, conflict: conflict(stopped)))
         case .branchUpdate(let base, let rebase):
+            try await verifyRemoteAssignmentCheck()
             // Update rewrites the tree for the person: no turn running meanwhile takes it for the agent's.
             let span = UUID()
             try? changes.personWriteBegan(span, agentID: agentID, paths: nil)
@@ -417,6 +424,7 @@ extension SessionServer {
             if case .conflict(let stopped) = outcome { return .branchUpdate(conflict(stopped)) }
             return .branchUpdate(nil)
         case .branchAbort:
+            try await verifyRemoteAssignmentCheck()
             guard let stopped = await Task.detached(operation: { BranchGit.conflict(cwd: cwd) }).value else { return .ok }
             let span = UUID()
             try? changes.personWriteBegan(span, agentID: agentID, paths: nil)
