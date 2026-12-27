@@ -137,6 +137,7 @@ public final class SessionServer: @unchecked Sendable {
         var agentID: AgentID?
         /// Set by helloChildren: the children extension's control channel for that agent.
         var childrenAgentID: AgentID?
+        let childLookupCancellation = ToolCallCancellation()
         /// Set by the first setAgentStatus: the status extension's connection for that agent, which hears `drainingForUpdate`.
         var statusAgentID: AgentID?
         var projectChildScopes = false
@@ -7289,6 +7290,7 @@ public final class SessionServer: @unchecked Sendable {
         }
         fleet?.connectionClosed(client.fd)
         clients.removeValue(forKey: client.fd)
+        client.childLookupCancellation.cancel()
         for span in client.personWrites { changes.endWrite(span) }
         client.personWrites.removeAll()
         for (token, request) in agentRequests where !request.deletionConfirmed && (request.caller === client || request.target === client) {
@@ -7588,12 +7590,16 @@ public final class SessionServer: @unchecked Sendable {
                 reply(.error(id: id, code: "child_controller", message: "Requires this Pi thread's registered helper controller."), to: client)
                 return
             }
-            Task { [weak client] in
+            // resolveModel waits on the selected inventory probes. Never block a server queue.
+            let cancellation = client.childLookupCancellation
+            Thread.detachNewThread { [weak client] in
                 let response: ExtensionReply
                 do {
-                    response = .childModel(id: id, model: try await self.resolvePiChildModel(model, thinking: thinking))
+                    let route = try self.resolvePiChildModel(model, agentID: agentID, effort: thinking, cancellation: cancellation)
+                    response = .childModel(id: id, model: route)
                 } catch {
-                    response = .error(id: id, code: "child_model", message: error.localizedDescription)
+                    let reason = (error as? HostChildren.Failure)?.description ?? error.localizedDescription
+                    response = .error(id: id, code: "child_model", message: reason)
                 }
                 self.queue.async { [weak client] in
                     guard let client, self.clients[client.fd] === client, client.childrenAgentID == agentID,

@@ -294,7 +294,11 @@ struct ExtensionSocketTests {
     @Test func piHelperRouteRequiresItsControllerAndOnlyConsidersReadyHelperHarnesses() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        h.server.harnesses = [.kestrel: StubbedHarness(id: .kestrel), .antigravity: StubbedHarness(id: .antigravity)]
+        // The thread-only harness advertises the very same model. Only Kestrel can run the helper.
+        let listing = #"{"models":[{"provider":"fixture","id":"fixture"},{"provider":"fixture","id":"limited","thinkingLevels":["high"]}]}"#
+        var engine = KestrelEngine(command: ["/bin/sh", "-c", "printf '%s' '\(listing)'"], home: h.dir)
+        engine.endpointProviders = ["fixture"]
+        h.server.harnesses = [.kestrel: KestrelHarness(engine), .antigravity: StubbedHarness(id: .antigravity)]
         _ = h.server.harnessOffer.set(["pi": false, "kestrel": true, "antigravity": true])
         let space = Fixture.space()
         let worker = Fixture.agent(in: space)
@@ -308,9 +312,17 @@ struct ExtensionSocketTests {
         #expect(try await client.reply() == .childModel(id: 12, model: "kestrel:fixture/fixture"))
         try client.send(.resolveChildModel(id: 13, agentID: worker.agent.id, model: "fixture/fixture", thinking: "high"))
         guard case .error(13, "child_model", let reason) = try await client.reply() else { throw WireError("Unverified effort accepted") }
-        #expect(reason == LaunchInventory.Problem.unknownThinking.errorDescription)
+        #expect(reason.contains("Kestrel hasn't reported which levels fixture/fixture supports"))
         try client.send(.resolveChildModel(id: 14, agentID: worker.agent.id, model: "pi:fixture/fixture", thinking: nil))
         guard case .error(14, "child_model", _) = try await client.reply() else { throw WireError("Explicit Pi was rerouted") }
+        try client.send(.resolveChildModel(id: 15, agentID: worker.agent.id, model: "fixture/limited:low", thinking: nil))
+        guard case .error(15, "child_model", let unsupported) = try await client.reply() else { throw WireError("Unsupported suffix accepted") }
+        #expect(unsupported.contains("thinking low") && unsupported.contains("fixture/limited on Kestrel"))
+        try client.send(.resolveChildModel(id: 16, agentID: worker.agent.id, model: "fixture/limited:low", thinking: "high"))
+        #expect(try await client.reply() == .childModel(id: 16, model: "kestrel:fixture/limited"))
+        try client.send(.resolveChildModel(id: 17, agentID: worker.agent.id, model: "antigravity:google/fixture", thinking: nil))
+        guard case .error(17, "child_model", let refused) = try await client.reply() else { throw WireError("Thread-only helper accepted") }
+        #expect(refused == HostChildren.noAntigravityHelpers)
     }
 
     /// One children control channel per agent: a newer helloChildren replaces the old connection.

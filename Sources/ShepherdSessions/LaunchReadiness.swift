@@ -188,7 +188,7 @@ extension SessionServer {
         await launchInventory(for: config, engine: nil, provider: nil)
     }
 
-    private func launchInventory(for config: NewAgentConfig?, engine: AgentEngine?, provider: String?, helpersOnly: Bool = false) async -> LaunchInventory {
+    private func launchInventory(for config: NewAgentConfig?, engine: AgentEngine?, provider: String?) async -> LaunchInventory {
         var sources: [LaunchSource] = []
         if engine == nil || engine == .pi {
             sources.append(harnessOffer.launchSource(.pi, compatible: true, read: { [pi] in
@@ -199,7 +199,6 @@ extension SessionServer {
             }))
         }
         for harness in harnesses.values where engine == nil || engine == harness.id {
-            if helpersOnly, !HostChildren.helperEngines.contains(harness.id) { continue }
             if engine == nil, let provider, harness.launchProviders?.contains(provider) == false { continue }
             let compatible = config.map(harness.runs) ?? true
             var source = harnessOffer.launchSource(harness.id, compatible: compatible, read: {
@@ -209,32 +208,6 @@ extension SessionServer {
             sources.append(source)
         }
         return await LaunchSource.inventory(sources.sorted { $0.engine.rawValue < $1.engine.rawValue })
-    }
-
-    /// Pi's extension owns its helpers. Give it only the route, not the account inventory.
-    /// As in HostChildren, a thread-only harness cannot win or make a helper request ambiguous.
-    func resolvePiChildModel(_ model: String, thinking: String?) async throws(LaunchInventory.Problem) -> String {
-        guard model.utf8.count <= 1024 else { throw .invalidModel }
-        let request = try LaunchInventory.request(model, engine: nil)
-        if let engine = request.engine, !HostChildren.helperEngines.contains(engine) { throw .incompatible }
-        let effort = thinking.flatMap(ThinkingLevel.init(rawValue:))
-        if thinking != nil, effort == nil { throw .unsupportedThinking }
-        let provider = String(request.model.prefix { $0 != "/" })
-        for attempt in 0...1 {
-            let inventory = await launchInventory(for: nil, engine: request.engine, provider: provider, helpersOnly: true)
-            do throws(LaunchInventory.Problem) {
-                return try inventory.resolve(request.model, engine: request.engine, thinking: effort, parent: .pi).choice.qualified
-            } catch {
-                if error == .checking && attempt == 0 { continue }
-                // Configured local Kestrel endpoints may not be listed. Never infer effort support.
-                if request.engine == .kestrel, effort == nil, error == .noModels || error == .unavailable,
-                   (harnesses[.kestrel] as? KestrelHarness)?.engine.endpointProviders.contains(provider) == true {
-                    return model
-                }
-                throw error
-            }
-        }
-        throw .checking
     }
 
     /// An explicit choice probes only its own harness. Pass the user's requested thinking

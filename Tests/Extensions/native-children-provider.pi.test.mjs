@@ -261,12 +261,19 @@ test("a Pi parent checks the host route and explicit effort before starting a he
       const send = frame => console.log(JSON.stringify(frame));
       send({ type: "extension_ui_request", method: "notify", message: JSON.stringify({ shepherdChildTools: arg("--tools").split(",") }) });
       for await (const line of createInterface({ input: process.stdin })) {
-        const { id, type } = JSON.parse(line);
+        const { id, type, message } = JSON.parse(line);
+        if (type === "prompt" && message === "mute") continue;
+        if (type === "prompt" && message === "noack") {
+          send({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{type: "text", text: "done"}] } });
+          send({ type: "agent_settled" });
+          continue;
+        }
         send({ id, type: "response", success: arg("--thinking") === "high", data: { model, models: [model] } });
       }`);
     const setup = { command: [process.execPath, script], endpointProviders: ["fixture"] };
-    await withEnv({ ...env, SHEPHERD_CHILD_MODEL_ROUTE: "1", SHEPHERD_KESTREL_CHILD: JSON.stringify(setup) }, async () => {
-      const h = await harness(dir, { models: [] });
+    await withEnv({ ...env, SHEPHERD_CHILD_MODEL_ROUTE: "1", SHEPHERD_KESTREL_CHILD: JSON.stringify(setup),
+      SHEPHERD_CHILD_THINKING: "medium", SHEPHERD_CHILD_MODEL: "fixture/fixture:low" }, async () => {
+      const h = await harness(dir, { models: [], timers: { setInterval, clearInterval, promptBound: 300 } });
       try {
         await assert.rejects(h.call("start", { task: "x", model: "fixture/ambiguous" }), /Several harnesses.*No helper started/);
         await assert.rejects(h.call("start", { task: "x", model: "pi:fixture/fixture" }), /did not verify/);
@@ -276,6 +283,20 @@ test("a Pi parent checks the host route and explicit effort before starting a he
         assert.equal(child.thinking, "high");
         assert.deepEqual(requests, [["fixture", "fixture/ambiguous", undefined], ["fixture", "pi:fixture/fixture", undefined], ["fixture", "fixture/fixture", "high"]]);
         assert.equal((await h.call("cancel", { id: child.id })).state, "stopped");
+        // A completed turn proves receipt even without a prompt acknowledgement.
+        const done = await h.call("start", { task: "noack", model: "fixture/fixture:high" });
+        assert.deepEqual(requests.at(-1), ["fixture", "fixture/fixture", "high"], "the call's suffix is explicit");
+        assert.equal(done.output, "done");
+        assert.equal(done.state, "complete");
+        await assert.rejects(h.call("start", { task: "mute", model: "fixture/fixture:high" }),
+          /acknowledgement timed out.*Whether the helper began the task is unknown.*working folder before retrying/);
+        const { id } = (await h.call("result", {})).find(run => run.task === "mute");
+        const mute = await h.call("result", { id });
+        assert.equal(mute.state, "failed");
+        assert.ok(mute.error.includes(mute.sessionFile));
+        // Settings pin Pi but neither the default suffix nor default thinking is a request from this call.
+        await assert.rejects(h.call("start", { task: "x" }), /did not verify/);
+        assert.deepEqual(requests.at(-1), ["fixture", "pi:fixture/fixture", undefined]);
         // A saved Pi row and an inherited parent with explicit effort are both pinned, even when the host suggests another harness.
         await assert.rejects(h.call("start", { task: "x", agent: "pinned" }), /did not verify/);
         h.ctx.model = { provider: "fixture", id: "fixture" };

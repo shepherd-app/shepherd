@@ -37,7 +37,8 @@ export function trackChildTool(run, event) {
   return args;
 }
 // The child frames receive() acts on; an oversized frame of any other type (agent_end, turn_end) is dropped.
-const RECEIVED_FRAMES = new Set(["response", "tool_execution_start", "tool_execution_end", "message_end", "extension_ui_request", "agent_settled"]);
+const TURN_FRAMES = new Set(["tool_execution_start", "tool_execution_end", "message_start", "message_end", "agent_settled"]);
+const RECEIVED_FRAMES = new Set(["response", "extension_ui_request", ...TURN_FRAMES]);
 // User-started queued helpers use the existing tick and Stop path, without a new scheduler.
 export function queuedChildLimit(run, now = Date.now()) {
   if (!run.queueRequestID || !["running", "queued"].includes(run.state)) return;
@@ -1187,7 +1188,8 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       };
       const fail = error => { clean(); reject(error); };
       const abort = () => fail(signal.reason);
-      const timer = setTimeout(() => fail(Error("Helper model check timed out. No helper started.")), 15000);
+      // Allow the host’s 40-second inventory bound to report the actual refusal first.
+      const timer = setTimeout(() => fail(Error("Helper model check timed out. No helper started.")), 45_000);
       timer.unref();
       scopeRequests.set(id, { timer, model, resolve: value => { clean(); resolve(value); }, reject: fail });
       signal?.addEventListener("abort", abort, { once: true });
@@ -1517,9 +1519,19 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     if (run.pending.size >= 20) return Promise.reject(new Error("Child command queue is full"));
     const id = randomUUID();
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { run.pending.delete(id); reject(new Error(`Child ${type} acknowledgement timed out`)); }, timeout);
+      // Only the first prompt owns this turn. A steer can't take credit for a turn already in flight.
+      const first = type === "prompt" && !fields.streamingBehavior;
+      if (first) run.promptConsumed = false;
+      const unanswered = reason => {
+        if (first && !run.cancelled) {
+          if (run.promptConsumed) { resolve(undefined); return; }
+          reason += `. Whether the helper began the task is unknown. Check ${run.sessionFile} and the working folder before retrying.`;
+        }
+        reject(Error(reason));
+      };
+      const timer = setTimeout(() => { run.pending.delete(id); unanswered(`Child ${type} acknowledgement timed out`); }, timeout);
       timer.unref();
-      run.pending.set(id, { resolve, reject, timer });
+      run.pending.set(id, { resolve, reject, unanswered, timer });
       run.proc.stdin.write(JSON.stringify({ id, type, ...fields }) + "\n", (error) => {
         if (error) { clearTimeout(timer); run.pending.delete(id); reject(error); }
       });
@@ -1599,7 +1611,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       run.state = "failed";
       run.error ||= `Child exited before clean settlement (${signal ?? code})${run.stderr.trim() ? `: ${run.stderr}` : ""}`;
     } else run.state = "complete";
-    for (const pending of run.pending.values()) { clearTimeout(pending.timer); pending.reject(new Error(run.error || "Child exited")); }
+    for (const pending of run.pending.values()) { clearTimeout(pending.timer); pending.unanswered(run.error || "Child exited"); }
     run.pending.clear();
     run.endedAt = Date.now(); run.currentTool = undefined; run.paused = false;
     if (run.lastActivity?.kind === "running") run.lastActivity = { ...run.lastActivity, kind: "tool" };
@@ -1618,6 +1630,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
   }
   function receive(run, event) {
     if (run.exited) return;
+    if (TURN_FRAMES.has(event.type)) run.promptConsumed = true;
     const cli = cliRuns.get(run.id);
     if (cli) {
       try {
@@ -1818,7 +1831,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       if (!current(run) || signal?.aborted) throw new Error("Parent session ended or dispatch cancelled");
       run.lastOutputAt = Date.now();
       run.openingSession = false;
-      await command(run, "prompt", { message, ...(images?.length ? { images } : {}) });
+      await command(run, "prompt", { message, ...(images?.length ? { images } : {}) }, timers.promptBound);
     } catch (error) {
       const hint = run.engine === "pi" ? missingProviderHint(run.model, error.message) : "";
       if (hint) error = new Error(error.message.trimEnd() + hint);
@@ -1975,7 +1988,8 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
         if (control === s && ["childModel", "childScope", "error"].includes(frame?.type) && scopeRequests.has(frame.id)) {
           const request = scopeRequests.get(frame.id); scopeRequests.delete(frame.id); clearTimeout(request.timer);
           if (frame.type === "error") {
-            request.reject(Error(request.model == null ? frame.message : `Helper model ${request.model}: ${frame.message} No helper started. ${modelRoutes}`));
+            const hint = String(frame.message).includes("harness:provider/id") ? "" : " " + modelRoutes;
+            request.reject(Error(request.model == null ? frame.message : `Helper model ${request.model}: ${frame.message} No helper started.${hint}`));
             return;
           }
           if (request.model != null || frame.type === "childModel") {
