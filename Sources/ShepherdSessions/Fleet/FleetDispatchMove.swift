@@ -88,6 +88,9 @@ extension FleetDispatch {
         guard let agent = state.agents.first(where: { $0.id == request.agentID }) else {
             return refuse(FleetDispatchCode.moveRefused, "That thread isn't on this Mac.")
         }
+        if let from = agent.dispatchedFrom, inbound[from.dispatchID]?.record.orchestratorWork != nil {
+            return reply(.failure(Self.workerOwnershipRefusal))
+        }
         if let problem = Self.moveProblem(for: agent, in: state, unattended: host.unattended()) { return refuse(FleetDispatchCode.moveRefused, problem) }
         guard liveMove(of: agent.id) == nil else { return refuse(FleetDispatchCode.moveRefused, "This thread is already moving.") }
         guard !hasLiveDispatch(from: agent.id) else { return refuse(FleetDispatchCode.hasDispatches, Self.hasDispatchesWords) }

@@ -6,6 +6,56 @@ import Testing
 /// A Goal loop's step placed on another Mac (`fleet.dispatch.loop.v1`): the step rides the create and both Macs' records, its report
 /// rides the result back, and each decodes as none from a build that sends neither.
 struct FleetDispatchWireTests {
+    @Test func onlyCatalogRepliesAndOpaqueLaunchPinsCrossTheLink() throws {
+        let query = WorkerRequest(lead: AgentID(), work: 1, dispatchID: UUID(), worker: AgentID())
+        let address = WorkerConsultation.Address(work: 1, questionID: UUID(), attempt: UUID())
+        func matches(_ prompt: WorkerConsultation.Prompt) -> Bool {
+            WorkerView(dispatchID: query.dispatchID, question: .init(address: address, untrusted: prompt)).matches(query)
+        }
+        let valid = WorkerConsultation.Routine.order.prompt
+        #expect(matches(valid))
+        let secret = "accessToken=synthetic"
+        #expect(!matches(.init(question: secret, details: nil, options: valid.options, pictures: [])))
+        #expect(!matches(.init(question: valid.question, details: secret, options: valid.options, pictures: [])))
+        #expect(!matches(.init(question: valid.question, details: nil, options: [secret], pictures: [])))
+        #expect(!matches(.init(question: valid.question, details: nil, options: valid.options, pictures: [secret])))
+        #expect(!WorkerRequest(lead: .init(rawValue: secret), work: 1, dispatchID: UUID(), worker: AgentID()).fits)
+        var pin = FleetDispatchRecord(parentHostID: UUID(), parentHostName: secret, title: secret, task: secret,
+                                      repoKey: secret, commitSHA: secret, model: secret, thinking: secret, createdAt: 0)
+        pin.workerRevision = 1
+        let call = try #require(FleetWorkerCall(query, record: pin))
+        let encoded = String(decoding: try JSONEncoder().encode(call), as: UTF8.self)
+        #expect(!encoded.contains("synthetic"))
+    }
+
+    @Test func workerViewsRoundTrip() throws {
+        let query = WorkerRequest(lead: AgentID(rawValue: "lead"), work: 1, dispatchID: UUID(), worker: AgentID(rawValue: "w"),
+                                  action: .answer(address: .init(work: 1, questionID: UUID(), attempt: UUID()), option: 0))
+        var pin = FleetDispatchRecord(parentHostID: UUID(), parentHostName: "lead", title: "W1", task: "", repoKey: "repo",
+                                      commitSHA: "abc", model: "stub/model-a", thinking: "off", createdAt: 0)
+        pin.workerRevision = 7
+        let call = try #require(FleetWorkerCall(query, record: pin))
+        let calls: [RemoteRequest] = [.orchestrators(id: 1, request: .worker(query)),
+                                      .fleetDispatchControl(id: 2, dispatchID: query.dispatchID, control: .worker(call))]
+        for call in calls {
+            #expect(try JSONDecoder().decode(RemoteRequest.self, from: JSONEncoder().encode(call)) == call)
+        }
+        #expect(RemoteProtocol.fleetMemberCapabilities.contains(RemoteProtocol.fleetWorkerCapability))
+        #expect(!RemoteProtocol.fleetMemberCapabilities.contains(RemoteProtocol.workerViewCapability))
+    }
+
+    @Test func workerHostAndIdentityRoundTrip() throws {
+        let request = OrchestratorCall.dispatch(work: [.init(title: "Ship", brief: "Check", host: "Studio")])
+        #expect(try JSONDecoder().decode(OrchestratorCall.self, from: JSONEncoder().encode(request)) == request)
+        let old = Data(#"{"dispatch":{"work":[{"title":"Ship","brief":"Check"}]}}"#.utf8)
+        #expect(try JSONDecoder().decode(OrchestratorCall.self, from: old) == .dispatch(work: [.init(title: "Ship", brief: "Check")]))
+        var create = FleetDispatchCreate(dispatchID: UUID(), task: "Check", title: "Ship", repoKey: "repo",
+                                         from: .init(hostID: Self.mac, hostName: "Mac", agentTitle: "Lead"))
+        create.orchestratorWork = 7
+        #expect(try JSONDecoder().decode(FleetDispatchCreate.self, from: JSONEncoder().encode(create)) == create)
+        #expect(RemoteProtocol.fleetMemberCapabilities.contains(RemoteProtocol.fleetDispatchOrchestratorCapability))
+    }
+
     static let mac = UUID(uuidString: "9b2f6c1e-4a7d-4e0b-8c3a-2d5f7a9b1c0e")!
     static let step = FleetLoopStep(automationID: AutomationID(rawValue: "loop-1"), cycleID: UUID(uuidString: "1f0c9a52-6b3e-4d1a-9e8f-2c7b5a4d3e10")!,
                                     step: .solutions, suggestionID: "s1", agentID: AgentID(rawValue: "step-agent"))

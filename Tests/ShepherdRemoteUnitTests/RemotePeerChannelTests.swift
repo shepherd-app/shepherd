@@ -35,6 +35,43 @@ struct RemotePeerChannelTests {
         FleetPressureSample(cpuUtilization: 0.2, cpuCount: 8, totalMemoryBytes: 1 << 34, availableMemoryBytes: 1 << 33, activeAgents: 1)
     }
 
+    @Test(arguments: ["refused", "lost", "malformed", "unknown"])
+    func workerAnswerAcknowledgement(_ outcome: String) async throws {
+        let channel = Channel()
+        let query = WorkerRequest(lead: AgentID(), work: 1, dispatchID: UUID(), worker: AgentID(),
+                                  action: .answer(address: .init(work: 1, questionID: UUID(), attempt: UUID()), option: 1))
+        let client = RemoteHostClient(peerChannel: channel, hostID: Self.mini,
+                                      capabilities: [RemoteProtocol.orchestratorsCapability, RemoteProtocol.workerViewCapability])
+        channel.accepts = false
+        do {
+            _ = try await client.orchestrators(.worker(query))
+            Issue.record("Generic endpoint allowed a worker call")
+        } catch RemoteHostClientError.rejected(let code, _) { #expect(code == "unsupported") }
+        do {
+            _ = try await client.workerView(query)
+            Issue.record("Unsent request succeeded")
+        } catch RemoteHostClientError.rejected(let code, _) { #expect(code == "not_sent") }
+        channel.accepts = true
+        let pending = Task { try await client.workerView(query) }
+        var calls = channel.calls.makeAsyncIterator()
+        let (id, _) = try #require(await calls.next())
+        switch outcome {
+        case "lost": client.peerChannelClosed(reason: "disconnect")
+        case "malformed": client.receivePeerAnswer(id: id, reply: .ok(id: id))
+        default:
+            let code = outcome == "unknown" ? "outcome_unknown" : "forbidden"
+            client.receivePeerAnswer(id: id, reply: .error(id: id, code: code, message: "clientSecret=synthetic"))
+        }
+        do {
+            _ = try await pending.value
+            Issue.record("Expected no acknowledgement")
+        } catch RemoteHostClientError.outcomeUnknown(let message) {
+            #expect(outcome != "refused" && !message.contains("synthetic"))
+        } catch RemoteHostClientError.rejected(_, let message) {
+            #expect(outcome == "refused" && !message.contains("synthetic"))
+        }
+    }
+
     @Test func aClientKnowsWhatTheMacItIsForOffers() {
         let client = RemoteHostClient(peerChannel: Channel(), hostID: Self.mini, capabilities: Self.capabilities)
         #expect(client.hostID == Self.mini && client.capabilities == Self.capabilities)

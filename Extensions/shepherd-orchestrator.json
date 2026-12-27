@@ -98,6 +98,11 @@
                   ],
                   "description": "change (default) ends in a pull request. research changes nothing."
                 },
+                "host": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "auto (default), local, or a paired Mac name or ID. Named placement never reroutes. Remote work needs Fleet sending enabled and a matching checkout. Keep branch-dependent work local."
+                },
                 "project": {
                   "type": "string",
                   "minLength": 1,

@@ -3,33 +3,7 @@ import ShepherdProtocol
 import ShepherdRemote
 
 enum ConsultationPolicy {
-    // The caller selects a key, never the text, possible answers or authority.
-    // These preferences only affect the worker's own report, not actions on a project.
-    enum Routine: String {
-        case format = "report.format"
-        case order = "report.order"
-
-        init?(request: WorkerConsultation.Prompt) {
-            guard request.details == nil, request.options.isEmpty, request.pictures.isEmpty else { return nil }
-            self.init(rawValue: request.question)
-        }
-
-        var prompt: WorkerConsultation.Prompt {
-            switch self {
-            case .format:
-                return .init(question: "Which format for the worker report?", details: nil,
-                             options: ["Bullets", "Table"], pictures: [])
-            case .order:
-                return .init(question: "Which section first in the worker report?", details: nil,
-                             options: ["Findings", "Checks"], pictures: [])
-            }
-        }
-
-        func advice(_ choice: String) -> String? {
-            guard let index = prompt.options.indices.first(where: { String($0 + 1) == choice }) else { return nil }
-            return prompt.question + " " + prompt.options[index]
-        }
-    }
+    typealias Routine = WorkerConsultation.Routine
 
     // Screening a human card is NOT authority to send anything to a lead.
     static func permits(_ prompt: WorkerConsultation.Prompt) -> Bool {

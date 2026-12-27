@@ -7,7 +7,7 @@ public enum OrchestratorCall: Codable, Hashable, Sendable {
     /// Everything in brief, or one piece of work with its thread's last message.
     case status(work: Int?)
     /// All of it or none.
-    case dispatch(work: [Dispatch])
+    case dispatch(work: [Dispatch], callID: String? = nil)
     case send(work: Int, text: String)
     case finish(work: Int, outcome: Outcome, note: String)
     case setFallbacks(models: [String])
@@ -32,10 +32,11 @@ public enum OrchestratorCall: Codable, Hashable, Sendable {
         public var thinking: ThinkingLevel?
         /// Another piece's title in the same call, or earlier work as "W3" (`OrchestratorLead.dispatch`).
         public var after: [String]?
+        public var host: String?
         public var reviews: Int?
 
         public init(title: String, brief: String, kind: OrchestratorWork.Kind? = nil, project: String? = nil, model: String? = nil,
-                    thinking: ThinkingLevel? = nil, after: [String]? = nil, reviews: Int? = nil) {
+                    thinking: ThinkingLevel? = nil, after: [String]? = nil, reviews: Int? = nil, host: String? = nil) {
             self.title = title
             self.brief = brief
             self.kind = kind
@@ -43,6 +44,7 @@ public enum OrchestratorCall: Codable, Hashable, Sendable {
             self.model = model
             self.thinking = thinking
             self.after = after
+            self.host = host
             self.reviews = reviews
         }
     }

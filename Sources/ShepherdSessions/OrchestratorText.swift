@@ -19,6 +19,8 @@ enum OrchestratorText {
 
     static func line(_ item: OrchestratorWork, in lead: OrchestratorLead) -> String {
         var parts = ["W\(item.id) \(item.title)", word(item.state)]
+        if let remote = item.placement?.remote { parts.append(remote.name) }
+        else if item.placement == .local { parts.append("local") }
         if let blocker = item.state == .waiting ? lead.blocker(of: item) : nil { parts.append(blocker) } else if !item.detail.isEmpty { parts.append(item.detail) }
         if let pull = item.pullRequest { parts.append("PR #\(pull.number)") }
         if let target = item.reviews { parts.append("reviews W\(target)") }
@@ -39,6 +41,12 @@ enum OrchestratorText {
 
     static func detail(_ item: OrchestratorWork, in lead: OrchestratorLead, lastMessage: String?) -> String {
         var lines = [line(item, in: lead)]
+        let lastMessage = lastMessage ?? item.placement?.remote?.result
+        if let remote = item.placement?.remote {
+            lines.append("Fleet: \(remote.dispatchID) on \(remote.hostID), base \(remote.commit)")
+            if let branch = remote.branch { lines.append("Remote branch: \(branch)") }
+            if let agent = remote.agentID { lines.append("Remote thread: \(agent.rawValue)") }
+        }
         if let branch = item.branch { lines.append("Branch: \(branch)") }
         if let url = item.pullRequest?.url { lines.append("Pull request: \(url)") }
         if let thread = item.threadID { lines.append("Thread: \(thread.rawValue)") }

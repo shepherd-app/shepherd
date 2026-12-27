@@ -102,6 +102,8 @@ public struct FleetDispatchCreate: Codable, Hashable, Sendable {
     /// A Goal loop's step (`kind == .loopStep`): which loop, cycle and step its thread works on. Only a Mac that offers
     /// `fleet.dispatch.loop.v1` is sent one.
     public var loopStep: FleetLoopStep?
+    /// Sender's W number. Its desk, not Fleet's ordinary parent message, owns the result.
+    public var orchestratorWork: Int?
 
     public init(dispatchID: UUID, kind: FleetDispatchRecord.Kind = .agentDispatch, task: String, title: String, repoKey: String,
                 commitSHA: String? = nil, subdir: String? = nil, branch: String? = nil, model: String? = nil, thinking: String? = nil,
@@ -127,7 +129,7 @@ public struct FleetDispatchCreate: Codable, Hashable, Sendable {
         self.repo = repo
     }
 
-    private enum CodingKeys: String, CodingKey { case dispatchID, kind, task, title, repoKey, commitSHA, subdir, branch, model, thinking, from, snapshot, repo, start, move, comparisonBranch, designReferences, loopStep }
+    private enum CodingKeys: String, CodingKey { case dispatchID, kind, task, title, repoKey, commitSHA, subdir, branch, model, thinking, from, snapshot, repo, start, move, comparisonBranch, designReferences, orchestratorWork, loopStep }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -148,6 +150,7 @@ public struct FleetDispatchCreate: Codable, Hashable, Sendable {
         start = try c.decodeIfPresent(FleetThreadStart.self, forKey: .start)
         move = try c.decodeIfPresent(FleetMoveHandoff.self, forKey: .move)
         designReferences = try c.decodeIfPresent([String].self, forKey: .designReferences) ?? []
+        orchestratorWork = try c.decodeIfPresent(Int.self, forKey: .orchestratorWork)
         loopStep = try c.decodeIfPresent(FleetLoopStep.self, forKey: .loopStep)
     }
 
@@ -170,6 +173,7 @@ public struct FleetDispatchCreate: Codable, Hashable, Sendable {
         try c.encodeIfPresent(start, forKey: .start)
         try c.encodeIfPresent(move, forKey: .move)
         if !designReferences.isEmpty { try c.encode(designReferences, forKey: .designReferences) }
+        try c.encodeIfPresent(orchestratorWork, forKey: .orchestratorWork)
         try c.encodeIfPresent(loopStep, forKey: .loopStep)
     }
 }
@@ -247,9 +251,35 @@ public enum FleetMessageDelivery: String, Codable, Hashable, Sendable {
     case followUp, steer
 }
 
+/// The lead host adds the immutable launch pin and revision from its own ledger. The
+/// receiver independently reconstructs this envelope; a UI client never supplies the pin.
+public struct FleetWorkerCall: Codable, Hashable, Sendable {
+    public let query: WorkerRequest
+    // Match the launch metadata without copying arbitrary ledger strings onto this channel.
+    private let launchDigest: Data
+    public let revision: UInt64
+
+    public init?(_ query: WorkerRequest, record: FleetDispatchRecord) {
+        guard let commit = record.commitSHA, let model = record.model, let thinking = record.thinking,
+              let revision = record.workerRevision, revision > 0 else { return nil }
+        self.query = query
+        let fields = [record.repoKey, commit, model, thinking]
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        guard let pin = try? encoder.encode(fields) else { return nil }
+        self.launchDigest = Data(SHA256.hash(data: pin))
+        self.revision = revision
+    }
+
+    public var fits: Bool {
+        query.fits && revision > 0 && launchDigest.count == 32 && ((try? JSONEncoder().encode(self).count) ?? .max) <= 16 * 1024
+    }
+}
+
 /// `RemoteRequest.fleetDispatchControl`: ask the Mac running a dispatch about it or act on it.
 public enum FleetDispatchControl: Codable, Hashable, Sendable {
     case status
+    case worker(FleetWorkerCall)
     /// Stop the thread there.
     case cancel
     /// Close a settled dispatch, keeping its source and saved conversation.
@@ -263,12 +293,13 @@ public enum FleetDispatchControl: Codable, Hashable, Sendable {
     /// Rename the existing thread, even after its run finishes (`fleet.dispatch.rename.v1`).
     case rename(name: String)
 
-    private enum Kind: String, Codable { case status, cancel, close, message, commit, rename }
-    private enum CodingKeys: String, CodingKey { case type, text, delivery, name }
+    private enum Kind: String, Codable { case status, cancel, close, message, commit, rename, worker }
+    private enum CodingKeys: String, CodingKey { case type, text, delivery, name, worker }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         switch try c.decode(Kind.self, forKey: .type) {
+        case .worker: self = .worker(try c.decode(FleetWorkerCall.self, forKey: .worker))
         case .status: self = .status
         case .cancel: self = .cancel
         case .close: self = .close
@@ -283,6 +314,9 @@ public enum FleetDispatchControl: Codable, Hashable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         switch self {
+        case .worker(let request):
+            try c.encode(Kind.worker, forKey: .type)
+            try c.encode(request, forKey: .worker)
         case .status: try c.encode(Kind.status, forKey: .type)
         case .cancel: try c.encode(Kind.cancel, forKey: .type)
         case .close: try c.encode(Kind.close, forKey: .type)
@@ -414,7 +448,7 @@ public struct FleetDispatchInfo: Codable, Hashable, Sendable {
 
     public init(_ record: FleetDispatchRecord) {
         self.init(dispatchID: record.id.uuidString.lowercased(), state: record.state.rawValue, host: record.targetHostName, title: record.title,
-                  branch: record.branch, activity: record.state == .running ? record.activity : nil, resultText: record.resultText, branchFacts: record.resultBranchFacts,
+                  branch: record.branch, activity: record.state == .running || record.checkingDelivery == true ? record.deliveryActivity : nil, resultText: record.resultText, branchFacts: record.resultBranchFacts,
                   failure: record.failure, detail: record.failureDetail, without: record.without.isEmpty ? nil : record.without)
         lastThreadEventAt = record.state == .running ? record.lastThreadEventAt : nil
         hostRunningDispatches = record.state == .waitingRoom ? record.hostRunningDispatches : nil
