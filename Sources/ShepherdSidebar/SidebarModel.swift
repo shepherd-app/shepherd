@@ -124,6 +124,13 @@ public struct SidebarListRow: Identifiable, Equatable {
     public var continuesBranch = false
     public var hasBranch = false
     public var showsBranch: Bool { hasBranch && fold?.open != false }
+    struct PastDisclosure: Equatable {
+        let key: String
+        let count: Int
+    }
+    var pastDisclosure: PastDisclosure?
+    var pastKey: String?
+
     var sentSummary: String?
     /// Presentation only: retain the full sent summary for help and assistive technology.
     public var childHost: String?
@@ -187,7 +194,7 @@ public struct SidebarListRow: Identifiable, Equatable {
 }
 
 /// A sender's chevron, on a sender of more than two sent threads: where its open state is remembered (`ShepherdViewModel.collapsedProjects`, with
-/// the other chevrons'), and whether it is open now (`[SidebarListRow].foldingSent`). Selecting a sender or one of its threads opens it.
+/// the other chevrons'), and whether it is open now (`[SidebarListRow].foldingSent`). Only selecting a nested thread reveals its sender.
 public struct SidebarFold: Equatable {
     public let key: String
     public var open = false
@@ -198,10 +205,18 @@ public struct SidebarFold: Equatable {
     }
 }
 
+extension SidebarListRow {
+    /// Compare the thread on screen, not the keyboard cursor painted as selected.
+    public func activate(isCurrent: Bool, select: () -> Void, toggle: (String) -> Void) {
+        if isCurrent, let fold { toggle(fold.key) }
+        else { select() }
+    }
+}
+
 extension [SidebarListRow] {
     /// The rows with each sender's fold set from `open` (the remembered keys), and the threads under a closed sender left out.
     public func foldingSent(open: Set<String>) -> [SidebarListRow] {
-        guard contains(where: { $0.fold != nil }) else { return self }
+        guard contains(where: { $0.fold != nil || $0.pastKey != nil }) else { return self }
         var closed: Set<SidebarRowID> = []
         var rows: [SidebarListRow] = []
         for var row in self {
@@ -211,6 +226,7 @@ extension [SidebarListRow] {
                 if !fold.open { closed.insert(row.id) }
             }
             if let root = row.sentRoot, closed.contains(root) { continue }
+            if let key = row.pastKey, !open.contains(key) { continue }
             rows.append(row)
         }
         return rows
@@ -300,6 +316,8 @@ extension Automation {
 public struct SidebarLists: Equatable {
     public init() {}
 
+    /// This device's order of the sections; everything that walks them (`sections`) follows it.
+    public var order = SidebarSectionOrder()
     /// Unpinned threads waiting on the user, most recently active first.
     public var needsYou: [SidebarListRow] = []
     /// The threads the user pinned, in the order they pinned them (oldest first).
@@ -329,6 +347,17 @@ public struct SidebarLists: Equatable {
     public var supervisionQueues = SupervisionQueues<SidebarRowID>(blocked: [], unseenDone: [])
 
     public var all: [SidebarListRow] { sections.flatMap(\.rows) }
+
+    /// Look through the unfolded lists, including a child's second appearance outside Needs you.
+    /// Only explicit child navigation opens folds. Don't seed an open key for a small branch
+    /// without a chevron, or it would expand by itself when another worker starts.
+    public func sentFoldsToReveal(for id: SidebarRowID) -> [String] {
+        let rows = all
+        guard let child = rows.first(where: { $0.id == id && $0.sentRoot != nil }),
+              let root = child.sentRoot else { return [] }
+        let parentKey = rows.first { $0.id == root }?.fold?.key
+        return [parentKey, child.pastKey].compactMap { $0 }
+    }
 
     /// The threads an Orchestrator runs. Read from the drawn rows: `activity` is from before they nest, so its rows don't say.
     public var dispatchedByOrchestrators: Set<SidebarRowID> {

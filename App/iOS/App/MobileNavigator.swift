@@ -28,15 +28,9 @@ final class MobileNavigator {
     /// Single-key list navigation (hardware keyboard): whether the sidebar list or a Project's
     /// task list has keyboard focus, and the row the plain keys draw. Engaged by a row tap;
     /// Return (open) and Esc hand the keys back (`SidebarContent`, `ProjectTaskList`).
-    var padListEngaged = false
-    var padListCursor: SidebarRowID?
+    let padList = PadSidebarCursor()
     var taskListEngaged = false
     var taskListCursor: ProjectTaskID?
-
-    func engagePadList(_ row: SidebarRowID) {
-        padListCursor = row
-        padListEngaged = true
-    }
 
     func engageTaskList(_ task: ProjectTaskID) {
         taskListCursor = task

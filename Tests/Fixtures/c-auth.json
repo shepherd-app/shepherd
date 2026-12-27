@@ -281,6 +281,7 @@
           "loops.v1",
           "logicalProjects.summaries.v1",
           "native.goal.ready.v1",
+          "native.thread.delta.v1",
           "state.delta.v1"
         ],
         "request.clientName": "acme-phone",
@@ -332,6 +333,7 @@
           "loops.v1",
           "logicalProjects.summaries.v1",
           "native.goal.ready.v1",
+          "native.thread.delta.v1",
           "state.delta.v1"
         ],
         "request.clientName": "acme-phone",
@@ -383,6 +385,7 @@
           "loops.v1",
           "logicalProjects.summaries.v1",
           "native.goal.ready.v1",
+          "native.thread.delta.v1",
           "state.delta.v1"
         ],
         "request.clientName": "acme-phone",
@@ -434,6 +437,7 @@
           "loops.v1",
           "logicalProjects.summaries.v1",
           "native.goal.ready.v1",
+          "native.thread.delta.v1",
           "state.delta.v1"
         ],
         "request.clientName": "acme-phone",
@@ -485,6 +489,7 @@
           "loops.v1",
           "logicalProjects.summaries.v1",
           "native.goal.ready.v1",
+          "native.thread.delta.v1",
           "state.delta.v1"
         ],
         "request.clientName": "acme-phone",

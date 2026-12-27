@@ -332,7 +332,13 @@ struct PointerDrag {
     private let clock = Clock()
     private final class Clock { var time = ProcessInfo.processInfo.systemUptime }
 
-    init(window: NSWindow) { self.window = window }
+    /// Through the application, as the system sends them, so the app's event monitors see them too.
+    private let throughApp: Bool
+
+    init(window: NSWindow, throughApp: Bool = false) {
+        self.window = window
+        self.throughApp = throughApp
+    }
 
     func press(at point: CGPoint) throws { try send(.leftMouseDown, point) }
     func move(to point: CGPoint) throws { try send(.leftMouseDragged, point) }
@@ -343,7 +349,7 @@ struct PointerDrag {
         guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: clock.time,
                                              windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
                                              pressure: 1) else { throw NoEvent() }
-        window.sendEvent(event)
+        if throughApp { NSApplication.shared.sendEvent(event) } else { window.sendEvent(event) }
     }
 
     private struct NoEvent: Error {}

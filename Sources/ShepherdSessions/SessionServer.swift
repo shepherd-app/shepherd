@@ -199,6 +199,9 @@ public final class SessionServer: @unchecked Sendable {
         var watchedThreads: Set<AgentID> = []
         var revisedThreads: Set<AgentID> = []
         var threadHintScheduled = false
+        /// The last page sent for each thread this client pulls (`RemoteRequest.nativeThreadPull`): its next answer is what
+        /// changed since. An update's handoff doesn't carry them: a connection without one is sent a whole page.
+        var threadPages = NativeThreadPages()
         var digestReads = 0
         var digestWindow = ContinuousClock.now
         var digestRequests = 0
@@ -4795,6 +4798,7 @@ public final class SessionServer: @unchecked Sendable {
             }
             client.watchedThreads = Set(agentIDs)
             client.revisedThreads.formIntersection(client.watchedThreads)
+            client.threadPages.release { !client.watchedThreads.contains($0) }
             send(.ok(id: id), to: client)
         case .fleetDigest(let id, let agentID, let session, let revision):
             guard remoteState(store.state, for: client).agents.contains(where: { $0.id == agentID }), !store.state.isProjectCoordinator(agentID) else {
@@ -4872,31 +4876,20 @@ public final class SessionServer: @unchecked Sendable {
                 send(.error(id: id, code: "unsupported", message: "Update Shepherd on the host to copy the transcript."), to: client)
                 return
             }
-            let olderClient = !client.clientCapabilities.contains(RemoteProtocol.nativeQueueCapability)
-            dispatchNativeThread(agentID: agentID, request: request, requestBytes: line.count, olderClient: olderClient,
-                                 startupDialogs: client.clientCapabilities.contains(RemoteProtocol.nativeStartupDialogsCapability),
-                                 previews: client.clientCapabilities.contains(RemoteProtocol.nativeThreadPreviewCapability),
-                                 stalls: client.clientCapabilities.contains(RemoteProtocol.nativeThreadStalledCapability),
-                                 readsGoalReady: client.clientCapabilities.contains(RemoteProtocol.nativeGoalReadyCapability),
-                                 transportAuthorization: { [weak self, weak client] in
-                                     guard let self, let client else { return false }
-                                     guard client.authenticated && self.clients[client.fd] === client else { return false }
-                                     if case .questionPreview(let query) = request {
-                                         let offered = self.offeredCapabilities(to: client)
-                                         guard offered.contains(RemoteProtocol.nativeQuestionPreviewCapability) else { return false }
-                                         let pictures = self.rpcThread(forAgent: agentID)?.dialogs.first?.pictures
-                                         if pictures?.first(where: { $0.previewToken == query.token })?.design != nil {
-                                             return client.knowsDesigns && offered.contains(RemoteProtocol.designsCapability)
-                                         }
-                                     }
-                                     if case .retry = request { return client.clientCapabilities.contains(RemoteProtocol.checkpointRecoveryCapability) }
-                                     return true
-                                 }) { [weak self, weak client] outcome in
-                guard let self, let client else { return }
+            answerNativeThread(agentID: agentID, request: request, requestBytes: line.count, client: client) { [weak self] outcome, client in
                 switch outcome {
-                case .result(let result): self.send(.nativeThread(id: id, result: result), to: client)
-                case .failure(let code, let message): self.send(.error(id: id, code: code, message: message), to: client)
+                case .result(let result): self?.send(.nativeThread(id: id, result: result), to: client)
+                case .failure(let code, let message): self?.send(.error(id: id, code: code, message: message), to: client)
                 }
+            }
+        case .nativeThreadPull(let id, let agentID, let pull):
+            if store.state.isProjectCoordinator(agentID), !client.clientCapabilities.contains(RemoteProtocol.logicalProjectRuntimeCapability) {
+                send(.error(id: id, code: "project_scope", message: "Use a Project-capable client."), to: client); return
+            }
+            guard !line.contains(13) else { disconnect(client, reason: "CR in a native thread request"); return }
+            answerNativeThread(agentID: agentID, request: .snapshot(expectedSessionID: pull.piSessionID, afterRevision: pull.revision),
+                               requestBytes: line.count, client: client) { [weak self] outcome, client in
+                self?.answerPull(pull, id: id, agentID: agentID, outcome: outcome, client: client)
             }
         case .hello(let id, _, _, _, _):
             send(.error(id: id, code: "protocol", message: "already authenticated"), to: client)
@@ -6925,10 +6918,12 @@ public final class SessionServer: @unchecked Sendable {
                 send(.state(id: id, state: state), to: client)
                 return
             }
-            if case .nativeThread(let id, _) = reply {
+            switch reply {
+            case .nativeThread(let id, _), .nativeThreadDelta(let id, _):
                 send(.nativeThread(id: id, result: .failure(code: "too_large",
                     message: "The thread exceeds the remote transport capacity. View it on the host Mac.")), to: client)
                 return
+            default: break
             }
             if case .state(let id, _) = reply {
                 send(.error(id: id, code: RemoteProtocol.stateTooLargeCode,
@@ -6946,6 +6941,56 @@ public final class SessionServer: @unchecked Sendable {
         enqueuePayload(payload, to: client, holds: holds)
         // It named no icon revision: the next push does, with the thumbnails, which that delta leaves out when they are the same.
         if holds != nil { client.sentIconRevision = nil }
+    }
+
+    /// Server queue: answers a remote client's request of a thread as what that client reads. `answer` hears nothing once the
+    /// client is gone.
+    private func answerNativeThread(agentID: AgentID, request: NativeThreadRequest, requestBytes: Int, client: ExtensionConnection,
+                                    answer: @escaping (NativeOutcome, ExtensionConnection) -> Void) {
+        let olderClient = !client.clientCapabilities.contains(RemoteProtocol.nativeQueueCapability)
+        dispatchNativeThread(agentID: agentID, request: request, requestBytes: requestBytes, olderClient: olderClient,
+                             startupDialogs: client.clientCapabilities.contains(RemoteProtocol.nativeStartupDialogsCapability),
+                             previews: client.clientCapabilities.contains(RemoteProtocol.nativeThreadPreviewCapability),
+                             stalls: client.clientCapabilities.contains(RemoteProtocol.nativeThreadStalledCapability),
+                             readsGoalReady: client.clientCapabilities.contains(RemoteProtocol.nativeGoalReadyCapability),
+                             transportAuthorization: { [weak self, weak client] in
+                                 guard let self, let client else { return false }
+                                 guard client.authenticated && self.clients[client.fd] === client else { return false }
+                                 if case .questionPreview(let query) = request {
+                                     let offered = self.offeredCapabilities(to: client)
+                                     guard offered.contains(RemoteProtocol.nativeQuestionPreviewCapability) else { return false }
+                                     let pictures = self.rpcThread(forAgent: agentID)?.dialogs.first?.pictures
+                                     if pictures?.first(where: { $0.previewToken == query.token })?.design != nil {
+                                         return client.knowsDesigns && offered.contains(RemoteProtocol.designsCapability)
+                                     }
+                                 }
+                                 if case .retry = request { return client.clientCapabilities.contains(RemoteProtocol.checkpointRecoveryCapability) }
+                                 return true
+                             }) { [weak self, weak client] outcome in
+            guard let self, let client, self.clients[client.fd] === client else { return }
+            answer(outcome, client)
+        }
+    }
+
+    /// Server queue: answers a pull with what changed since the page the client holds, or with the whole page. The page is taken
+    /// after this client's own edits (`dispatchNativeThread`), so what is kept is what was sent.
+    private func answerPull(_ pull: NativeThreadPull, id: Int, agentID: AgentID, outcome: NativeOutcome, client: ExtensionConnection) {
+        switch outcome {
+        case .result(.snapshot(let snapshot)):
+            let page = client.threadPages[agentID].flatMap { $0.id == pull.held && $0.snapshot.revision == pull.revision ? $0 : nil }
+            client.threadPages.keep(snapshot, of: agentID, answering: id)
+            if let page, let delta = NativeThreadDelta(from: page.snapshot, to: snapshot) {
+                send(.nativeThreadDelta(id: id, delta: delta), to: client)
+            } else {
+                send(.nativeThread(id: id, result: .snapshot(value: snapshot)), to: client)
+            }
+        case .result(let result):
+            if case .unchanged = result {} else { client.threadPages.release(agentID) }
+            send(.nativeThread(id: id, result: result), to: client)
+        case .failure(let code, let message):
+            client.threadPages.release(agentID)
+            send(.error(id: id, code: code, message: message), to: client)
+        }
     }
 
     /// Send a terminal reply (an auth failure) and close once it flushes.
@@ -7000,11 +7045,20 @@ public final class SessionServer: @unchecked Sendable {
     private func flushRemoteState() {
         if remoteStateOwed {
             remoteStateOwed = false
+            releasePagesOfRemovedThreads()
             broadcastRemoteState(store.state)
         } else if localCheckoutOwed {
             localCheckoutOwed = false
             broadcastRemoteState(store.state, to: stateReaders.filter(\.isLocal))
         }
+    }
+
+    /// Server queue, after a commit: no client pulls a thread that is gone.
+    private func releasePagesOfRemovedThreads() {
+        let holding = clients.values.filter { !$0.threadPages.pages.isEmpty }
+        guard !holding.isEmpty else { return }
+        let agents = Set(store.state.agents.map(\.id))
+        for client in holding { client.threadPages.release { !agents.contains($0) } }
     }
 
     /// The clients that are pushed the workspace.
@@ -10764,8 +10818,43 @@ public final class SessionServer: @unchecked Sendable {
     /// layout. The GUI never observes the invalid intermediate state where
     /// only one side of that relationship exists.
     public func deleteAgent(_ agentID: AgentID) async throws {
+        try await deleteAgent(agentID, retirement: nil)
+    }
+
+    /// A checkpoint exists only while the host has something to recover. Inspect
+    /// the directory off-queue, then fence the answer at the state mutation.
+    func checkAutomaticRetirement(_ retirement: AutomaticRetirement) async throws -> UInt64 {
+        let id = retirement.agent.id
+        let (file, revision) = await enqueueValue { (self.agentRecovery.file(for: id), self.agentRecovery.revision(for: id)) }
+        do {
+            try await Task.detached {
+                try AgentRecoveryStore.verifyAbsent(file)
+                try retirement.checkout?.validate()
+            }.value
+        } catch { throw OrchestratorRefusal("Cannot verify an empty queue and unchanged checkout. Thread kept.") }
+        return revision
+    }
+
+    private func checkoutHasOtherSession(_ path: String, except own: SessionID?) -> Bool {
+        let root = PiHome.canonical(path)
+        return sessions.contains { id, session in
+            guard id != own, session.isAlive else { return false }
+            let cwd = PiHome.canonical(session.info.cwd)
+            return cwd == root || cwd.hasPrefix(root + "/")
+        }
+    }
+
+    func verifyNoCheckoutSessions(_ path: String) async throws {
+        if await enqueueValue({ self.checkoutHasOtherSession(path, except: nil) }) {
+            throw OrchestratorRefusal("Another session uses the checkout.")
+        }
+    }
+
+    func deleteAgent(_ agentID: AgentID, retirement: AutomaticRetirement?, revision: UInt64? = nil,
+                     checkedTabs: [Tab]? = nil) async throws {
         let deleted = state.agents.first { $0.id == agentID }
-        let (_, sweep) = try await deleteAgent(agentID, closingDispatch: nil)
+        let (_, sweep) = try await deleteAgent(agentID, closingDispatch: nil, retirement: retirement,
+                                                revision: revision, checkedTabs: checkedTabs)
         // A Kestrel thread's launch wrote its instructions beside its conversation (`KestrelLaunch.command`): they go with it. Its
         // conversation stays where Kestrel keeps it, as a pi thread's session file does.
         if let deleted, let home = adapterHome(of: deleted.engine) ?? (deleted.engine == .kestrel ? kestrelEngine?.home : nil) {
@@ -10775,17 +10864,34 @@ public final class SessionServer: @unchecked Sendable {
             await Task.detached { claude.removeLaunchFiles(sessionID: deleted.effectivePiSessionID) }.value
         }
         // Its side chats (`/btw`) go with it: no list holds them to reach otherwise.
-        for sideChat in state.agents where sideChat.sideChatOf == agentID {
+        for sideChat in state.agents where retirement == nil && sideChat.sideChatOf == agentID {
             do { try await deleteAgent(sideChat.id) } catch SessionServerError.noSuchAgent {}
         }
         _ = await sweep?.value
     }
 
-    private func deleteAgent(_ agentID: AgentID, closingDispatch: UUID?) async throws
+    private func deleteAgent(_ agentID: AgentID, closingDispatch: UUID?, retirement: AutomaticRetirement? = nil,
+                             revision: UInt64? = nil, checkedTabs: [Tab]? = nil) async throws
         -> (Set<SessionID>, Task<ThreadProcessSweep.Report, Never>?) {
         try await enqueue {
             guard let agent = self.store.state.agents.first(where: { $0.id == agentID }) else {
                 throw SessionServerError.noSuchAgent(agentID)
+            }
+            if let retirement {
+                let thread = self.rpcThread(forAgent: agentID)
+                guard let revision, self.agentRecovery.stillAbsent(agentID, at: revision),
+                      self.store.state.tabs == checkedTabs, retirement.matches(agent, state: self.store.state),
+                      thread?.canRetireAutomatically != false, self.unboundStarts[agentID] == nil,
+                      !self.movingThreads.contains(agentID), !self.handingOff.contains(agentID),
+                      self.harnessSwitches[agentID] == nil, self.askedWithoutPi[agentID] == nil,
+                      self.waitingForPi[agentID]?.isEmpty != false,
+                      !self.peerDeliveries.values.contains(where: { $0.agentID == agentID }),
+                      !self.keptStarts.contains(where: { !$0.value.openingPrompts.isEmpty && self.agentID(forSession: $0.key) == agentID })
+                else { throw OrchestratorRefusal("The work changed or is active. Its thread was kept.") }
+                if let checkout = retirement.checkout,
+                   self.checkoutHasOtherSession(checkout.path, except: thread?.session.id) {
+                    throw OrchestratorRefusal("Another session uses the checkout.")
+                }
             }
             if let closingDispatch {
                 let thread = self.rpcThread(forAgent: agentID)
