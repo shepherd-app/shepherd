@@ -1519,7 +1519,7 @@ struct ThreadEventTests {
         let pending = try #require(try await t.feedThenSnapshot(String(decoding: data, as: UTF8.self)).dialogs.first)
         #expect(pending.title == "How should the composer show dictation?")
         #expect(pending.options == ["Words in the box\nThey appear as you talk", "Floating pill"])
-        #expect(pending.pictures == [NativeQuestionPicture(option: 1, design: "d-1", board: "A.dc.html"), NativeQuestionPicture(option: 2)])
+        #expect(pending.pictures == [NativeQuestionPicture(option: 1), NativeQuestionPicture(option: 2)])
         #expect(asked.current == [[QuestionPictureSpec(design: "d-1", board: "A.dc.html", crop: [0, 0, 40, 20]),
                                             QuestionPictureSpec(path: "/tmp/acme-web/missing.png")]])
 
@@ -1531,6 +1531,7 @@ struct ThreadEventTests {
             return pictures?.count == 1 && drawn?.imageID != nil
         }
         let picture = try #require(drawn)
+        #expect(picture.design == "d-1" && picture.board == "A.dc.html")
         #expect(picture.option == 1 && picture.width == 40 && picture.height == 20 && picture.byteCount == png.png.count)
         let id = try #require(picture.imageID)
         guard case .imageChunk(let chunk) = await t.request(.image(expectedSessionID: s.piSessionID, imageID: id, offset: 0)) else {

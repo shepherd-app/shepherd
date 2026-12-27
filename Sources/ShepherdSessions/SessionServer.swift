@@ -1178,6 +1178,14 @@ public final class SessionServer: @unchecked Sendable {
     var consultations: [UUID: Consultation] = [:]
     var consultationReplyBound: TimeInterval = 30
 
+    func consultationRecoveryClear(_ id: AgentID) -> Bool {
+        do {
+            guard let saved = try agentRecovery.checkpoint(for: id) else { return true }
+            return !saved.active && saved.operationID == nil && saved.items.isEmpty && saved.pending.isEmpty
+                && !saved.paused && saved.heldAfterExit != true && saved.question != true
+        } catch { return false }
+    }
+
     func consultationParticipantsLive(_ pending: Consultation) -> Bool {
         isStarted && clients[pending.caller.fd] === pending.caller &&
             !movingThreads.contains(pending.owner) && !movingThreads.contains(pending.worker)
@@ -12110,6 +12118,24 @@ public final class SessionServer: @unchecked Sendable {
     public func createSession(params: CreateSessionParams, resuming: String? = nil) async throws -> SessionInfo {
         return try await enqueue {
             try self.makeSessionOnQueue(params: params, resuming: resuming)
+        }
+    }
+
+    /// Preparation can suspend. Check the exact waiting ticket in the same queue turn
+    /// as process creation, with no fallback to another ticket for the same owner.
+    func createAgentSession(agent: AgentID, ticket: UUID?, params: CreateSessionParams,
+                            resuming: String? = nil) async throws -> SessionInfo? {
+        try await enqueue {
+            if let ticket, !self.canWakeForConsultation(agent, ticket: ticket) { return nil }
+            let info = try self.makeSessionOnQueue(params: params, resuming: resuming)
+            if ticket != nil {
+                // Concurrent waiters may share this wake, but never an unrelated replacement.
+                for pending in self.consultations.values where pending.owner == agent &&
+                    pending.authority == .waitingForLead && pending.expectedSession == nil {
+                    pending.expectedSession = info.id
+                }
+            }
+            return info
         }
     }
 

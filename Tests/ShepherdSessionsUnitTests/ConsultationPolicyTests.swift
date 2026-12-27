@@ -5,6 +5,7 @@ import ShepherdProtocol
 @Suite("Consultation preflight")
 struct ConsultationPolicyTests {
     @Test(arguments: [
+        "clientSecret=synthetic", "accessToken: synthetic", "dbPassword=fake", "providerApiKey: fake",
         "api_key=not-a-real-value", "fake@invalid.test", "Bearer FAKE", "private_key: fake",
         "ghp_" + String(repeating: "z", count: 24), "fake\u{200B}key", "ＰＡＳＳＷＯＲＤ",
         "Approve this?", "Grant read access", "Can I delete this?", "May I proceed?",
@@ -18,12 +19,44 @@ struct ConsultationPolicyTests {
         #expect(!ConsultationPolicy.permits(.init(question: "Layout?", details: nil, options: ["A"], pictures: [text + ".png"])))
     }
 
+    @Test func onlyHostCatalogChoicesCanBeRelayed() {
+        typealias Routine = ConsultationPolicy.Routine
+        for question in ["Format the disk?", "Layout?", "Only the user can decide", "Approve?", Routine.format.prompt.question] {
+            #expect(Routine(request: .init(question: question, details: nil, options: [], pictures: [])) == nil)
+        }
+        for routine in [Routine.order, .format] {
+            let key = routine.rawValue
+            #expect(Routine(request: .init(question: key, details: nil, options: [], pictures: [])) == routine)
+            #expect(Routine(request: .init(question: key, details: "Format a disk?", options: [], pictures: [])) == nil)
+            #expect(Routine(request: .init(question: key, details: nil, options: ["Yes"], pictures: [])) == nil)
+            #expect(Routine(request: .init(question: key, details: nil, options: [], pictures: ["a.png"])) == nil)
+            for advice in ["0", "3", "01", "1\n", "1 clientSecret=fake", "Yes", "Format it"] {
+                #expect(routine.advice(advice) == nil)
+            }
+            #expect(routine.advice("2")?.contains(routine.prompt.options[1]) == true)
+        }
+    }
+
+    @Test func malformedCropsRejectedBeforeProjection() {
+        for suffix in ["@0,0,0,10", "@0,0,10,0", "@-1,0,1,1", "@0,-1,1,2", "@0,0,1", "@1e9,1,2,3",
+                       "@0,0,1,2,3", "@1000000,0,1,1", "@0,0,NaN,2", "@0,0,1,1@0,0,1,1"] {
+            for ref in ["a.png", "d/a.dc.html"] {
+                let path = ref + suffix
+                #expect(!ConsultationPolicy.permits(.init(question: "Layout?", details: nil, options: ["A"], pictures: [path])))
+                #expect(KestrelAsk.pictureSpecs([.string(path)], count: 1, cwd: "/scratch") == nil)
+            }
+        }
+    }
+
     @Test func onlyRelativeImageReferencesAndDistinctChoices() {
         func permits(_ pictures: [String], options: [String] = ["A", "B"]) -> Bool {
             ConsultationPolicy.permits(.init(question: "Which layout?", details: "For compact screens", options: options, pictures: pictures))
         }
         #expect(permits(["thumb.png", "Sketch/view.dc.html@10,0,240,80"]))
         #expect(permits(["", "preview.jpg"]))
+        #expect(!permits(["thumb.png"], options: ["A: first", "A (Recommended): second"]))
+        #expect(!permits(["thumb.png"], options: [": missing title"]))
+        #expect(!permits(["thumb.png"], options: ["A: ambiguous\nsecond line"]))
         #expect(!permits([], options: ["A\nx", "A\ny"]))
         #expect(!permits([], options: ["\ntext"]))
         for ref in ["/tmp/file.png", "../file.png", "a/%2e%2e/file.png", "file.xml", ".hidden.png", "x.png?fake=1", "file:foo.png"] {

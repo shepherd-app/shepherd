@@ -39,6 +39,18 @@ struct QuestionPreviewSource: Equatable, Sendable {
 }
 
 enum QuestionPictures {
+    static func parseCrop(_ suffix: String) -> [Double]? {
+        guard suffix.range(of: #"^@[0-9]{1,6}(?:\.[0-9]+)?(?:,[0-9]{1,6}(?:\.[0-9]+)?){3}\z"#,
+                           options: .regularExpression) != nil else { return nil }
+        let box = suffix.dropFirst().split(separator: ",").compactMap { Double($0) }
+        return validCrop(box) ? box : nil
+    }
+
+    private static func validCrop(_ box: [Double]) -> Bool {
+        box.count == 4 && box.allSatisfy { $0.isFinite && $0 >= 0 && $0 < 1_000_000 }
+            && box[2] > 0 && box[3] > 0
+    }
+
     /// The longest side a picture keeps: enough for the dock's closer look at 2x.
     static let longestSide = 1600
     /// The most an image file may be before it is read.
@@ -67,13 +79,19 @@ enum QuestionPictures {
             kCGImageSourceShouldCacheImmediately: true,
         ]
         guard var image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        if let crop, crop.count == 4, crop.allSatisfy(\.isFinite), crop[2] > 0, crop[3] > 0 {
-            // Crop units → source pixels (a board's CSS px, or pixels) → the decoded picture's pixels.
-            let units = cssWidth.flatMap { $0 > 0 ? Double(sourceWidth) / $0 : nil } ?? 1
-            let scale = units * Double(image.width) / Double(sourceWidth)
-            let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-            let rect = CGRect(x: crop[0] * scale, y: crop[1] * scale, width: crop[2] * scale, height: crop[3] * scale).integral.intersection(bounds)
-            if !rect.isNull, rect.width >= 1, rect.height >= 1, let cut = image.cropping(to: rect) { image = cut }
+        if let crop {
+            let width = cssWidth ?? Double(sourceWidth)
+            let height = width * Double(sourceHeight) / Double(sourceWidth)
+            guard validCrop(crop), width.isFinite, height.isFinite,
+                  crop[0] < width, crop[1] < height,
+                  crop[2] <= width - crop[0], crop[3] <= height - crop[1] else { return nil }
+            // Round inward. Even a subpixel or failed cut must never expose the source.
+            let sx = Double(image.width) / width, sy = Double(image.height) / height
+            let x = ceil(crop[0] * sx), y = ceil(crop[1] * sy)
+            let w = floor((crop[0] + crop[2]) * sx) - x
+            let h = floor((crop[1] + crop[3]) * sy) - y
+            guard w >= 1, h >= 1, let cut = image.cropping(to: CGRect(x: x, y: y, width: w, height: h)) else { return nil }
+            image = cut
         }
         let byteLimit = preview ? NativeQuestionPreview.maxBytes : NativeImage.maxBytes
         var side = preview ? min(NativeQuestionPreview.longestSide, max(image.width, image.height)) : longestSide
@@ -185,6 +203,7 @@ extension SessionServer {
             let width = (try? await designs.snapshot(designID)).flatMap { snapshot in
                 DesignPath(board).flatMap { snapshot.index.boards[$0]?.w }
             }
+            guard spec.crop == nil || width != nil else { return nil }
             return prepare(data, width: width)
         }
         // An image file the agent named, only from the places above (resolved first), never a folder or something
