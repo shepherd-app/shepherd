@@ -130,11 +130,7 @@ struct AgentSpawnTests {
         let h = try ScratchServer.fresh()
         let working = try await PiAgent.launch(on: h)
         let idle = try await PiAgent.launch(on: h)
-        for pi in [working, idle] { // an agent's own pane, as the app makes it
-            var tab = try #require(h.server.state.tabs.first { $0.id == pi.agent.tabID })
-            tab.layout = tab.layout.updatingLeaf(pi.agent.paneID!) { $0.agentID = pi.agent.id }
-            try await h.server.updateTab(tab)
-        }
+        for pi in [working, idle] { try await pi.bindPane() }
         _ = try await idle.ready()
         _ = try await working.send("slow", from: try await working.ready())
         _ = try await working.send("queued work", from: try await working.snapshot { $0.running && !$0.provisional.isEmpty })

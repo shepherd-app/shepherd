@@ -259,7 +259,7 @@ extension FleetDispatch {
             switch result {
             case .failure(let failure): self.snapshotFailed(id, failure, completion: nil)
             case .success:
-                guard self.acceptsWorker(current), self.commitLedger() else { return }
+                guard self.acceptsWorker(current), self.commitLedger(.outbound(id)) else { return }
                 self.transfer(id)
             }
         }

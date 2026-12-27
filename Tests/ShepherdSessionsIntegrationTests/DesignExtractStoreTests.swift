@@ -177,25 +177,18 @@ struct DesignExtractStoreTests {
     @Test func theSocketAnswersAnExtractionAndRefusesAnotherAgent() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        let space = Fixture.space()
-        let designID = DesignID()
-        var drawer = Fixture.agent(in: space, name: "Checkout funnel")
-        drawer.agent.designID = designID
-        var stranger = Fixture.agent(in: space, name: "another design agent")
-        stranger.agent.designID = DesignID()
-        try await h.seed(Fixture.workspace([drawer, stranger], space: space))
-        _ = try await h.server.createDesign(Design(id: designID, name: "Checkout funnel", agentID: drawer.agent.id, createdAt: 1_000))
+        let (designID, drawer, stranger) = try await h.drawnDesign()
         _ = try await h.server.writeDesignBoards(designID, sources: [T.a: Self.page(Self.cardMarkup)])
         let source = try await h.server.designBoard(designID, path: T.a).source
         let element = try #require(DesignBoardTree(source: source)?.elements.first { $0.name == "div" }).tid
         let agent = try ExtensionClient(path: h.socketPath)
 
-        try agent.send(.designExtract(id: 1, agentID: stranger.agent.id, designID: designID, request: DesignExtractRequest(path: "A.dc.html", element: "\(element)", piece: "Card")))
+        try agent.send(.designExtract(id: 1, agentID: stranger, designID: designID, request: DesignExtractRequest(path: "A.dc.html", element: "\(element)", piece: "Card")))
         guard case .error(1, "not_your_design", _) = try await agent.reply() else { Issue.record("another agent was served"); return }
-        try agent.send(.designExtract(id: 2, agentID: drawer.agent.id, designID: designID, request: DesignExtractRequest(path: "A.dc.html", element: "\(element)", piece: "Card")))
+        try agent.send(.designExtract(id: 2, agentID: drawer, designID: designID, request: DesignExtractRequest(path: "A.dc.html", element: "\(element)", piece: "Card")))
         guard case .designExtracted(2, let result) = try await agent.reply() else { Issue.record("no extraction"); return }
         #expect(result.piece == "Card.dc.html" && result.result.changed)
-        try agent.send(.designExtract(id: 3, agentID: drawer.agent.id, designID: designID, request: DesignExtractRequest(path: "A.dc.html", element: "\(element)", piece: "Card")))
+        try agent.send(.designExtract(id: 3, agentID: drawer, designID: designID, request: DesignExtractRequest(path: "A.dc.html", element: "\(element)", piece: "Card")))
         guard case .error(3, "invalid_extract", let why) = try await agent.reply() else { Issue.record("a second extraction was served"); return }
         #expect(why.contains("already has the name Card"), "the first one made it: \(why)")
     }

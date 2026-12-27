@@ -41,17 +41,23 @@ struct LoopCycleServerTests {
         h.server.serveAutomations(hosting)
     }
 
-    /// A goal loop on a scratch repository, served.
-    private func goalLoop(on h: ScratchServer) async throws -> (Automation, URL) {
+    /// A goal loop on a scratch repository, saved but not served.
+    private func savedLoop(on h: ScratchServer, trigger: AutomationTrigger = .manual) async throws -> (Automation, URL) {
         try StubPi.installAsEngine()
         let repo = try makeScratchRepo()
         try await h.server.addSpace(Space(name: "acme-checkout", path: repo.path))
         let automation = Automation(name: "Checkout latency", prompt: "Make checkout fast.", cwd: repo.path,
-                                    trigger: .schedule(AutomationSchedule(rrule: "FREQ=WEEKLY;BYDAY=MO;BYHOUR=9")),
+                                    trigger: trigger,
                                     loop: LoopSpec(goal: "p95 of checkout under 300 ms"))
         try await h.server.addAutomation(automation)
-        serve(h)
         return (automation, repo)
+    }
+
+    /// A goal loop on a scratch repository, served.
+    private func goalLoop(on h: ScratchServer) async throws -> (Automation, URL) {
+        let saved = try await savedLoop(on: h, trigger: .schedule(AutomationSchedule(rrule: "FREQ=WEEKLY;BYDAY=MO;BYHOUR=9")))
+        serve(h)
+        return saved
     }
 
     private func step(_ step: LoopStep, of automation: Automation, on h: ScratchServer) -> Agent? {
@@ -503,12 +509,7 @@ struct LoopCycleServerTests {
     /// A goal loop whose Suggest thread's pi waits for the file `boot`, with a person's note held behind the step's prompt.
     /// Its launch is over, so a Stop from here finds a thread that stays.
     private func heldStep(on h: ScratchServer, boot: URL, env: [String: String] = [:]) async throws -> (Automation, Agent, note: UUID) {
-        try StubPi.installAsEngine()
-        let repo = try makeScratchRepo()
-        try await h.server.addSpace(Space(name: "acme-checkout", path: repo.path))
-        let automation = Automation(name: "Checkout latency", prompt: "Make checkout fast.", cwd: repo.path,
-                                    loop: LoopSpec(goal: "p95 of checkout under 300 ms"))
-        try await h.server.addAutomation(automation)
+        let (automation, _) = try await savedLoop(on: h)
         var launch = AgentLaunchSettings()
         launch.childEnvironment = env.merging(["STUB_PI_STARTUP_GATE": boot.path]) { _, gate in gate }
         var hosting = h.server.headlessAutomationHosting(launch: { [launch] in launch }, defaults: { .stub })
@@ -630,12 +631,7 @@ struct LoopCycleServerTests {
     @Test func deletingALoopStopsItsRunningStep() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        try StubPi.installAsEngine()
-        let repo = try makeScratchRepo()
-        try await h.server.addSpace(Space(name: "acme-checkout", path: repo.path))
-        let automation = Automation(name: "Checkout latency", prompt: "Make checkout fast.", cwd: repo.path,
-                                    loop: LoopSpec(goal: "p95 of checkout under 300 ms"))
-        try await h.server.addAutomation(automation)
+        let (automation, _) = try await savedLoop(on: h)
         let log = h.dir.appendingPathComponent("pi-stdin.jsonl")
         var launch = AgentLaunchSettings()
         launch.childEnvironment = ["STUB_PI_LOG": log.path]

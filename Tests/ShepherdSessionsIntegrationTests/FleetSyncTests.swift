@@ -212,13 +212,7 @@ struct FleetSyncTests {
         // B's was noticed when it came back, after A's: the later write wins on both Macs.
         try await a.waitForText(.agents, "B's edit")
         try await back.waitForText(.agents, "B's edit")
-        let kept = { (mac: Mac) in
-            mac.server.fleetSyncHistory(Self.agents).compactMap { entry -> Data? in
-                if case .blob(let hash, _) = entry.change { return try? Data(contentsOf: mac.server.fleetStoreDirectory!.appendingPathComponent("blobs/\(hash)")) }
-                return nil
-            }.map { String(decoding: $0, as: UTF8.self) }
-        }
-        try await eventually("the loser in both Macs' history") { kept(a).contains("A's edit") && kept(back).contains("A's edit") }
+        try await eventually("the loser in both Macs' history") { Self.kept(a).contains("A's edit") && Self.kept(back).contains("A's edit") }
         #expect(a.server.fleetSyncWinner(Self.agents) == back.server.fleetSyncWinner(Self.agents))
     }
 
@@ -291,11 +285,7 @@ struct FleetSyncTests {
         _ = try PiSettingsFile(url: b.piSettings).update { $0["shellCommandPrefix"] = "source B/restore-env.sh"; return [] }
 
         // A peer with a valid token sends an op for a key that isn't in the allowlist, and one with a bad name.
-        let token = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: a.host.dir.appendingPathComponent("fleet/peers.json"))) as? [String: Any])
-        let peers = try #require(token["peers"] as? [[String: Any]])
-        let aToken = try #require(peers.first?["myToken"] as? String)
-        let peer = RemoteHostClient()
-        _ = try await peer.connect(host: "127.0.0.1", port: b.port, token: aToken, clientName: "MacBook Pro", capabilities: [], fetchesState: false)
+        let peer = try await b.connectAsPeer(a)
         defer { peer.disconnect() }
         let aID = try #require(try await a.read().hostID)
         let start = try await peer.fleetSyncState(.hello(vector: FleetVersionVector()))
@@ -308,6 +298,17 @@ struct FleetSyncTests {
         let vector = try await peer.fleetSyncState(.ops([managed, escape]))
         #expect(vector[aID] == next, "the op with a bad name was refused, the other only stored")
         #expect(try b.piJSON()["shellCommandPrefix"] as? String == "source B/restore-env.sh", "stored, never executed")
+    }
+
+    /// The instructions `mac` keeps in its history, whichever way each was stored.
+    private static func kept(_ mac: Mac) -> [String] {
+        mac.server.fleetSyncHistory(agents).map { entry in
+            switch entry.change {
+            case .value(let text): return text
+            case .blob(let hash, _): return (try? String(contentsOf: mac.server.fleetStoreDirectory!.appendingPathComponent("blobs/\(hash)"), encoding: .utf8)) ?? ""
+            case .deletion: return ""
+            }
+        }
     }
 
     // MARK: Host settings
@@ -536,17 +537,8 @@ struct FleetSyncTests {
         // B's write was scanned when it came back, after A's: the later write wins on both, as before compaction.
         try await a.waitForText(.agents, "B's offline edit")
         try await back.waitForText(.agents, "B's offline edit")
-        func kept(_ mac: Mac) -> [String] {
-            mac.server.fleetSyncHistory(Self.agents).map { entry in
-                switch entry.change {
-                case .value(let text): return text
-                case .blob(let hash, _): return (try? String(contentsOf: mac.server.fleetStoreDirectory!.appendingPathComponent("blobs/\(hash)"), encoding: .utf8)) ?? ""
-                case .deletion: return ""
-                }
-            }
-        }
         try await eventually("the loser kept on both Macs") {
-            kept(a).contains("A's offline edit") && kept(back).contains("A's offline edit")
+            Self.kept(a).contains("A's offline edit") && Self.kept(back).contains("A's offline edit")
         }
         #expect(a.server.fleetSyncWinner(Self.agents) == back.server.fleetSyncWinner(Self.agents))
     }

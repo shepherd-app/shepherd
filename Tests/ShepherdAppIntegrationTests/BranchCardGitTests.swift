@@ -12,13 +12,9 @@ import ShepherdSessions
 @Suite("Branch card git")
 struct BranchCardGitTests {
     @Test func aBranchBehindOriginReadsItsLagAndItsOwnLines() throws {
-        let origin = try makeScratchRepo(files: ["ledger.go": "a\nb\n"])
-        let clone = try makeScratchDirectory("clone")
-        defer { for url in [origin, clone] { try? FileManager.default.removeItem(at: url) } }
-        try git(["clone", "-q", origin.path, clone.path], in: clone.deletingLastPathComponent())
-        for args in [["config", "user.name", "T"], ["config", "user.email", "t@example.com"], ["switch", "-qc", "agent/refund-events"]] {
-            try git(args, in: clone)
-        }
+        let repo = try BranchGitTests.Clone()
+        defer { repo.remove() }
+        let origin = repo.origin, clone = repo.clone
         // origin/main moves on twice.
         for n in 1...2 {
             try "\(n)\n".write(to: origin.appendingPathComponent("other\(n).txt"), atomically: true, encoding: .utf8)

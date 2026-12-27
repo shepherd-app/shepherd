@@ -6,10 +6,6 @@ import ShepherdRemote
 import ShepherdTestSupport
 @testable import ShepherdSessions
 
-private extension NativeThreadResult {
-    var wasAccepted: Bool { if case .accepted = self { return true }; return false }
-}
-
 @Suite("Recovery checkpoint staging", .integrationTimeLimit)
 struct RecoveryStagingTests {
     private func images(_ bytes: Int) -> [NativeImage] {
@@ -314,10 +310,9 @@ struct RecoveryStagingTests {
         #expect(saved.items.map(\.entry.text) == ["first"])
     }
 
-    @Test(arguments: ["stop", "settle", "switch", "switch-delete"], [false, true])
-    func aHeldClearReplyCannotAuthorizeAnotherRun(end: String, boundary: Bool) async throws {
-        let h = try ScratchServer.fresh()
-        defer { h.stop() }
+    /// A held run with two images steered into it; with `boundary`, the second was queued and delivered at a boundary first.
+    private func steeredImages(on h: ScratchServer, boundary: Bool) async throws
+        -> (pi: PiAgent, running: NativeThreadSnapshot, first: UUID, second: UUID, firstImage: [NativeImage], secondImage: [NativeImage]) {
         let pi = try await PiAgent.launch(on: h)
         _ = try await pi.send("tools:1 hold", from: try await pi.ready())
         let running = try await pi.snapshot { $0.running && $0.provisional.contains { $0.toolCallID != nil } }
@@ -331,11 +326,20 @@ struct RecoveryStagingTests {
                     }
                 }
             }
+            #expect(pi.stdin("prompt").count == 2)
         }
         #expect(try await pi.send("tools:0 first image", delivery: .steer, images: firstImage, operationID: first, from: running).wasAccepted)
         if !boundary {
             #expect(try await pi.send("tools:0 second image", delivery: .steer, images: secondImage, operationID: second, from: running).wasAccepted)
         }
+        return (pi, running, first, second, firstImage, secondImage)
+    }
+
+    @Test(arguments: ["stop", "settle", "switch", "switch-delete"], [false, true])
+    func aHeldClearReplyCannotAuthorizeAnotherRun(end: String, boundary: Bool) async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let (pi, running, first, second, firstImage, secondImage) = try await steeredImages(on: h, boundary: boundary)
         #expect(pi.stdin("prompt").count == 3)
         try await h.server.enqueue {
             let thread = try #require(h.server.rpcThread(forAgent: pi.agent.id))
@@ -407,25 +411,7 @@ struct RecoveryStagingTests {
     func settlementCannotRetireImageOwnershipDuringQueueRestoration(end: String, boundary: Bool) async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        let pi = try await PiAgent.launch(on: h)
-        _ = try await pi.send("tools:1 hold", from: try await pi.ready())
-        let running = try await pi.snapshot { $0.running && $0.provisional.contains { $0.toolCallID != nil } }
-        let first = UUID(), second = UUID(), firstImage = images(1024), secondImage = images(2048)
-        if boundary {
-            #expect(try await pi.send("tools:0 second image", images: secondImage, operationID: second, from: running).wasAccepted)
-            await withCheckedContinuation { continuation in
-                h.server.queue.async {
-                    h.server.rpcThread(forAgent: pi.agent.id)!.deliverAtBoundary(expiresAt: Date().timeIntervalSince1970 * 1000 + 10_000) {
-                        continuation.resume()
-                    }
-                }
-            }
-            #expect(pi.stdin("prompt").count == 2)
-        }
-        #expect(try await pi.send("tools:0 first image", delivery: .steer, images: firstImage, operationID: first, from: running).wasAccepted)
-        if !boundary {
-            #expect(try await pi.send("tools:0 second image", delivery: .steer, images: secondImage, operationID: second, from: running).wasAccepted)
-        }
+        let (pi, running, first, second, firstImage, secondImage) = try await steeredImages(on: h, boundary: boundary)
         _ = try await pi.snapshot { $0.queue?.items.count == (boundary ? 1 : 2) }
         try await h.server.enqueue {
             let thread = try #require(h.server.rpcThread(forAgent: pi.agent.id))

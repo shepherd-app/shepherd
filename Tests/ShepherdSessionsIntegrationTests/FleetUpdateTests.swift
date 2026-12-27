@@ -640,15 +640,21 @@ struct FleetUpdateTests {
     }
 
     /// A Mac that began to install and never comes back on another build, whether its link is up or not, ends the job with a reason.
+    /// Updates `b` from `a` as far as its install, where it stays until `updater` advances.
+    private static func installing(_ b: Mac, from a: Mac, _ updater: FakeUpdater) async throws -> UUID {
+        let id = try await b.hostID()
+        try await checkedUpdate(a, id, updater, .now)
+        try await waitForStage(.downloading, on: a, of: id)
+        updater.advance()
+        try await waitForStage(.installing, on: a, of: id)
+        return id
+    }
+
     @Test func aMacThatNeverFinishesInstallingEndsTheJobAsFailed() async throws {
         let updater = FakeUpdater()
         let (a, b, _) = try await Self.fleet(updaterB: updater)
         defer { a.stop(); b.stop() }
-        let id = try await b.hostID()
-        try await Self.checkedUpdate(a, id, updater, .now)
-        try await Self.waitForStage(.downloading, on: a, of: id)
-        updater.advance()   // installing, and it stays so
-        try await Self.waitForStage(.installing, on: a, of: id)
+        let id = try await Self.installing(b, from: a, updater)
         // Past the patience a Mac that went to install is given, seen look by look.
         for _ in 0..<25 {
             let looks = updater.asked.count
@@ -664,11 +670,7 @@ struct FleetUpdateTests {
         let updater = FakeUpdater()
         let (a, b, _) = try await Self.fleet(updaterB: updater)
         defer { a.stop(); b.stop() }
-        let id = try await b.hostID()
-        try await Self.checkedUpdate(a, id, updater, .now)
-        try await Self.waitForStage(.downloading, on: a, of: id)
-        updater.advance()
-        try await Self.waitForStage(.installing, on: a, of: id)
+        let id = try await Self.installing(b, from: a, updater)
 
         let clock = a.clock
         updater.afterNextRequest { clock.advance(11 * 60); updater.advance() }   // it installed while this host was asleep
@@ -681,11 +683,7 @@ struct FleetUpdateTests {
         let updater = FakeUpdater()
         let (a, b, origin) = try await Self.fleet(updaterB: updater)
         defer { a.stop() }
-        let id = try await b.hostID()
-        try await Self.checkedUpdate(a, id, updater, .now)
-        try await Self.waitForStage(.downloading, on: a, of: id)
-        updater.advance()
-        try await Self.waitForStage(.installing, on: a, of: id)
+        let id = try await Self.installing(b, from: a, updater)
 
         updater.swallowAnswer { $0 == .status }
         try await FleetDispatchTests.wait("a look the host never answers") { updater.swallowedAnswers == 1 }
@@ -703,11 +701,7 @@ struct FleetUpdateTests {
         let updater = FakeUpdater()
         let (a, b, _) = try await Self.fleet(updaterB: updater)
         defer { a.stop(); b.stop() }
-        let id = try await b.hostID()
-        try await Self.checkedUpdate(a, id, updater, .now)
-        try await Self.waitForStage(.downloading, on: a, of: id)
-        updater.advance()
-        try await Self.waitForStage(.installing, on: a, of: id)
+        let id = try await Self.installing(b, from: a, updater)
 
         let clock = a.clock
         updater.afterNextRequest { clock.advance(11 * 60) }

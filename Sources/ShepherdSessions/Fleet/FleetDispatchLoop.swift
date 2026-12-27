@@ -50,7 +50,7 @@ extension FleetDispatch {
     }
 
     /// Tells the loop of each step this Mac placed that changed since it was last told.
-    func notifyLoopSteps() {
+    func notifyLoopSteps(in outbound: [UUID: FleetDispatchRecord]) {
         for (id, record) in outbound where record.kind == .loopStep {
             let signature = Self.loopStepSignature(record)
             guard loopStepsTold[id] != signature else { continue }
