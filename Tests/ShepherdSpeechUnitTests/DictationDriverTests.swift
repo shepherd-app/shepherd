@@ -18,7 +18,6 @@ final class DraftBox {
 
 @MainActor
 final class FakeMicrophone: DictationMicrophone {
-    var allowed = true
     /// When set, the permission question waits until `answer`.
     var asks = false
     private var question: CheckedContinuation<Bool, Never>?
@@ -36,7 +35,7 @@ final class FakeMicrophone: DictationMicrophone {
     }
 
     func requestPermission() async -> Bool {
-        guard asks else { return allowed }
+        guard asks else { return true }
         return await withCheckedContinuation { question = $0 }
     }
 

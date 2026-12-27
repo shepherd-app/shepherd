@@ -54,12 +54,12 @@ struct PiSessionFileTests {
     /// pi uses realpath(3): /tmp lives under /private, and Foundation's symlink resolution
     /// would drop that prefix and look in the wrong project directory.
     @Test func pathsResolveLikeRealpathKeepingThePrivatePrefix() throws {
-        #expect(PiSessionFile.realPath("/tmp") == "/private/tmp")
+        #expect(PiSessionFolder.realPath("/tmp") == "/private/tmp")
         #expect(PiSessionFile.mangled("/tmp") == "private-tmp")
     }
 
     @Test func aMissingPathStillNormalizes() {
-        #expect(PiSessionFile.realPath("/definitely/../missing/./dir") == "/missing/dir")
+        #expect(PiSessionFolder.realPath("/definitely/../missing/./dir") == "/missing/dir")
     }
 
     // MARK: Seeding
@@ -79,7 +79,7 @@ struct PiSessionFileTests {
         #expect(header["type"] as? String == "session")
         #expect(header["id"] as? String == id)
         #expect(header["version"] as? Int == 3)
-        #expect(header["cwd"] as? String == PiSessionFile.realPath(scratch.cwd.path))
+        #expect(header["cwd"] as? String == PiSessionFolder.realPath(scratch.cwd.path))
         #expect(header["timestamp"] as? String != nil)
     }
 
@@ -209,7 +209,7 @@ struct PiSessionFileTests {
         #expect(lines[1].contains("hello child") && lines[2].contains("hi parent"))
         let header = try scratch.header(of: copy)
         #expect(header["id"] as? String == id)
-        #expect(header["cwd"] as? String == PiSessionFile.realPath(scratch.cwd.path))
+        #expect(header["cwd"] as? String == PiSessionFolder.realPath(scratch.cwd.path))
         #expect(header["parentSession"] == nil)
         #expect(header["timestamp"] as? String != "2026-01-01T00:00:00.000Z")
     }
@@ -305,9 +305,8 @@ struct PiSessionFileTests {
     }
 }
 
-/// Adoption: an agent's conversation from before Shepherd ran its own pi is copied, once, from
-/// "your pi" into Shepherd's home, decided by what each side holds, and the user's file is only
-/// ever read.
+/// Adoption: a session file in Shepherd's home that links elsewhere becomes Shepherd's own copy, and a
+/// conversation only standalone pi has is never adopted.
 @Suite("Adopting a conversation from your pi")
 struct PiSessionAdoptionTests {
     enum Side: String, CaseIterable, CustomTestStringConvertible {

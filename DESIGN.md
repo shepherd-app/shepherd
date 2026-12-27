@@ -185,6 +185,10 @@ that scales row heights, never controls. Text size scales type only.
 
 - In Spaces, dragging an inactive thread onto a space moves its conversation and working directory
   there. The thread menu's Move to Space is the keyboard-accessible alternative.
+- The Activity sidebar's sections go in the person's own order, kept on each device: drag a header
+  (on touch, hold it first), or use its menu's Move to Top, Move Up, Move Down and Reset Section
+  Order, which are also VoiceOver actions. Needs you is always first and never moves. The standard
+  order is Designs, Loops, Projects, Orchestrators, Groups, Working, Done, Pinned, Recents.
 - The keyboard is first-class and the fast path never needs a dialog. The workplace menu's ↑↓
   includes its visible Base row, and Return opens the branch picker.
 - Every action is a menu-bar item. Chords follow the

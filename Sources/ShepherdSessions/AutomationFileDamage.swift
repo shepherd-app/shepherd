@@ -5,6 +5,8 @@ import Foundation
 struct AutomationFileDamage: Error, CustomStringConvertible, Equatable {
     let description: String
 
+    init(description: String) { self.description = description }
+
     /// `noun` names the file for a person ("run history").
     init(_ noun: String, at url: URL, original: Data?, error: any Error) {
         let reason: String

@@ -77,7 +77,7 @@ extension ShepherdViewModel {
     func forkAgent(_ id: AgentID) {
         guard let source = sessionSource(id) else { return }
         // A new agent asked to start in a missing folder would run in the home folder.
-        guard Self.folderExists(source.cwd) else { return failMissingFolder("Couldn’t fork “\(source.agent.name)”", source.cwd) }
+        guard SessionServer.folderExists(source.cwd) else { return failMissingFolder("Couldn’t fork “\(source.agent.name)”", source.cwd) }
         Task {
             do {
                 let (sessionID, cwd, root) = (source.sessionID, source.cwd, pi.sessionsRoot)
@@ -221,7 +221,7 @@ extension ShepherdViewModel {
     /// Open in Finder: the folder the agent works in.
     func openAgentInFinder(_ id: AgentID) {
         guard let source = sessionSource(id) else { return }
-        guard Self.folderExists(source.cwd) else { return failMissingFolder("Couldn’t open the folder", source.cwd) }
+        guard SessionServer.folderExists(source.cwd) else { return failMissingFolder("Couldn’t open the folder", source.cwd) }
         NSWorkspace.shared.open(URL(fileURLWithPath: source.cwd, isDirectory: true))
     }
 

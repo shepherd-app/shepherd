@@ -132,7 +132,7 @@ struct PiSignInSessionTests {
         session.handle(.prompt(PiSignInPrompt(id: "p1", kind: .secret, message: "Key", keyForm: true)))
         // No suspension here: the new key's debounced request cannot have been dispatched.
         switch change {
-        case "mode": session.setKeyMode(.variable)
+        case "mode": session.keyMode = .variable
         case "clear": session.key = "old"; session.key = ""
         default: session.key = "new-unchecked-key"
         }

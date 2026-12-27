@@ -15,8 +15,7 @@ import SwiftUI
 /// Notes (titles and stickies) sit on the canvas under the boards, read-only. With Select, a drag
 /// that starts on a board's label, or on a board selected whole, moves the board (`move`: its
 /// offset in canvas points as it goes, then once more when it ends); any other drag pans. The
-/// board actions (`SHBoardActions`) float over one board, and "Ask for another direction"
-/// (`SHDirectionTile`) follows the last board.
+/// board actions (`SHBoardActions`) float over one board.
 ///
 /// Only the boards on screen are built, each an `SHBoardFrame` compared by value, so a pan
 /// moves frames without redrawing them and a change to one board redraws that board alone. The
@@ -44,8 +43,6 @@ public struct SHDesignCanvas<Slot: View, Popover: View>: View {
     let notes: [SHCanvasNote]
     /// The board the actions float over, and what they do; nil for none.
     let actions: SHCanvasActions?
-    /// "Ask for another direction", after the last board; nil draws no tile.
-    let anotherDirection: (() -> Void)?
     /// A board being dragged: nil when boards don't move.
     let move: ((SHBoardMove) -> Void)?
     /// A right-click (or a control-click) with Select or Comment: the items of the menu it opens
@@ -60,7 +57,7 @@ public struct SHDesignCanvas<Slot: View, Popover: View>: View {
     public init(boards: [SHCanvasBoard], viewport: Binding<SHCanvasViewport>, tool: Binding<SHCanvasTool>,
                 selection: [SHCanvasElement] = [], hover: SHCanvasElement? = nil,
                 pins: [SHCanvasPin] = [], openPin: @escaping (String) -> Void = { _ in }, popoverAnchor: SHCanvasElement? = nil,
-                notes: [SHCanvasNote] = [], actions: SHCanvasActions? = nil, anotherDirection: (() -> Void)? = nil,
+                notes: [SHCanvasNote] = [], actions: SHCanvasActions? = nil,
                 move: ((SHBoardMove) -> Void)? = nil, contextMenu: ((SHCanvasPick) async -> [SHCanvasMenuItem])? = nil,
                 pick: @escaping (SHCanvasPick) -> Void, point: @escaping (SHCanvasPick?) -> Void = { _ in },
                 resized: @escaping (CGSize) -> Void = { _ in }, zooming: @escaping (Bool) -> Void = { _ in },
@@ -75,7 +72,6 @@ public struct SHDesignCanvas<Slot: View, Popover: View>: View {
         self.popoverAnchor = popoverAnchor
         self.notes = notes
         self.actions = actions
-        self.anotherDirection = anotherDirection
         self.move = move
         self.contextMenu = contextMenu
         self.pick = pick
@@ -101,7 +97,6 @@ public struct SHDesignCanvas<Slot: View, Popover: View>: View {
             }
             rings
             input
-            directionTile
             pinLayer
             actionsLayer
             popoverLayer
@@ -164,18 +159,6 @@ public struct SHDesignCanvas<Slot: View, Popover: View>: View {
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-    }
-
-    /// "Ask for another direction", 36pt after the last board, while it is on screen.
-    @ViewBuilder private var directionTile: some View {
-        if let anotherDirection, let last = boards.last {
-            let origin = SHDirectionTile.origin(after: viewport.screen(last.frame))
-            let rect = CGRect(origin: origin, size: SHDesignMetrics.directionTileSize)
-            if rect.intersects(CGRect(origin: .zero, size: size)) {
-                SHDirectionTile(action: anotherDirection)
-                    .placed(x: origin.x, y: origin.y)
-            }
-        }
     }
 
     /// The board actions over their board, clear of every label on screen, kept inside the canvas.

@@ -326,7 +326,4 @@ struct FleetDevicesIntegrationTests {
         do { _ = try await remote.fleetAction(.enrollApp(name: "x")); Issue.record("a remote client was given an app token") }
         catch RemoteHostClientError.rejected(let code, _) { #expect(code == FleetProtocol.Code.forbidden) }
     }
-
-    // MARK: A Mac with no other Mac
-
 }

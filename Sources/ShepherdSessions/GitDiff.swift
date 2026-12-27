@@ -40,15 +40,25 @@ public enum GitDiff {
         func trash(_ path: String) throws {
             try FileManager.default.trashItem(at: root.appendingPathComponent(path), resultingItemURL: nil)
         }
-        let tracked = { (path: String) -> Bool in
-            (try? runGit(["ls-files", "--error-unmatch", "--", path], cwd: cwd))?.status == 0
+        func tracked(_ path: String) throws -> Bool {
+            let args = ["ls-files", "-z", "--", path]
+            let result = try runGit(args, cwd: cwd)
+            guard result.status == 0 else {
+                throw GitDiffError.commandFailed(command: commandDescription(args), status: result.status, stderr: result.stderr)
+            }
+            return !result.stdout.isEmpty
         }
-        if file.isNew, let path = file.newPath, !tracked(path) {
+        if file.isNew, let path = file.newPath, try !tracked(path) {
             try trash(path)
             return
         }
         var paths: [String] = []
-        if file.isRenamed, let old = file.oldPath { paths.append(old) }
+        if file.isRenamed, let old = file.oldPath {
+            // Copy and rename share the same diff flag. A copy leaves the source in the index,
+            // even when its working file has since disappeared. Never overwrite that staged copy.
+            let sameFile = file.newPath.map { namesOneFile(old, $0, in: root) } ?? false
+            if try sameFile || !tracked(old) { paths.append(old) }
+        }
         if let path = file.isNew ? nil : (file.isRenamed ? nil : (file.newPath ?? file.oldPath)) { paths.append(path) }
         if file.isNew, let path = file.newPath {
             // Staged but never committed: unstage, then trash the file.
@@ -62,10 +72,12 @@ public enum GitDiff {
                 throw GitDiffError.commandFailed(command: commandDescription(["checkout", "HEAD", "--"] + paths), status: result.status, stderr: result.stderr)
             }
         }
-        if file.isRenamed, let path = file.newPath, FileManager.default.fileExists(atPath: root.appendingPathComponent(path).path) {
+        if file.isRenamed, let path = file.newPath {
             _ = try runGit(["rm", "--cached", "-q", "--ignore-unmatch", "--", path], cwd: cwd)
-            if let old = file.oldPath, namesOneFile(old, path, in: root) { return }
-            try trash(path)
+            if FileManager.default.fileExists(atPath: root.appendingPathComponent(path).path) {
+                if let old = file.oldPath, namesOneFile(old, path, in: root) { return }
+                try trash(path)
+            }
         }
     }
 

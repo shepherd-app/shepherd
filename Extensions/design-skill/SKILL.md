@@ -285,7 +285,8 @@ words (`label`). A board's name has everything before `.dc.html` percent-encoded
 
 ## Variations and another direction
 
-Two buttons on the canvas send fixed words with a record:
+The canvas's Variations button sends fixed words with a record; another direction arrives as
+the person's own chat message (which carries what they see, as usual):
 
 - "Draw variations of the selected board as new boards beside it." The board is the record's
   one `selectedBoards` entry. Draw two or three variations of it that each change one thing

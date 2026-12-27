@@ -7,16 +7,10 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
+import { jiti, root } from "./fixtures/jiti-loader.mjs";
 import { withPi } from "./fixtures/pi-rpc-harness.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const pkg = process.env.PI_PACKAGE_DIR;
-if (!pkg) throw Error("Set PI_PACKAGE_DIR");
 const status = path.join(root, "Extensions/shepherd-status.ts");
-const { createJiti } = createRequire(path.join(pkg, "package.json"))("jiti");
-const jiti = createJiti(import.meta.url, { alias: { "@earendil-works/pi-coding-agent": path.join(pkg, "dist/index.js") } });
 const { expandExtraSkills, skillSigils } = await jiti.import(status);
 
 const files = { "/s/a/SKILL.md": "---\nname: a\ndescription: A\n---\nBODY_A\n", "/s/b/SKILL.md": "BODY_B", "/s/c/SKILL.md": "---\nname: c\n---\n\nBODY_C\n\n" };

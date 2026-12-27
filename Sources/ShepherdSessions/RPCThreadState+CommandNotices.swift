@@ -156,7 +156,7 @@ extension RPCThreadState {
     }
 
     private func record(level: NoticeLevel, text: String, kept: Bool = false) {
-        let text = Self.stripANSI(text).trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = AppProcesses.stripANSI(text).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         let notice = CommandNotice(id: UUID(), level: level, text: Self.clippedText(text, limit: Self.noticeBytes),
                                    at: Date().timeIntervalSince1970 * 1000)

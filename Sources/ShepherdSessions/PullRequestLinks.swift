@@ -125,7 +125,7 @@ public struct PullRequestLinkHosting {
 }
 
 extension SessionServer {
-    /// Hosting with no app: gh through a login shell, and `deleteAgentRemovingWorktree`. What the
+    /// Hosting with no app: gh through a login shell and a checked automatic close. What the
     /// user is told is only logged unless the host replaces `closed` and `keptOpen`.
     @MainActor
     public func headlessPullRequestHosting(closeOnMerge: @escaping @MainActor () -> Bool) -> PullRequestLinkHosting {
@@ -139,12 +139,8 @@ extension SessionServer {
                 return try await ThreadPullRequest.lookup(cwd: cwd, includeChecks: includeChecks)
             },
             removeWorktreeAgent: { [unowned self] id in
-                let agent = self.state.agents.first { $0.id == id }
-                let path = agent?.worktreePath
-                // Asked again once the thread is gone: another may have moved in meanwhile.
-                return try await self.deleteAgentRemovingWorktree(id, checkUnused: {
-                    if let path { try self.verifyWorktreeUnused(path, except: id) }
-                })
+                guard let observer = self.pullRequestLinks else { throw OrchestratorRefusal("No active merge observer.") }
+                return try await observer.removeVerified(id)
             })
         hosting.closed = { agent, link, _, _, kept in
             ShepherdLog.info("closed \(agent.id): pull request #\(link.ref.number) merged\(kept.map { "; kept branch \($0)" } ?? "")")
@@ -157,7 +153,24 @@ extension SessionServer {
     @MainActor
     func verifyWorktreeUnused(_ path: String, except id: AgentID) throws {
         let queries = storageQueries ?? WorktreeQueries(server: self)
+        // Match WorktreeQueries' Foundation spelling (notably /var vs /private/var).
         try queries.verifyCheckoutUnused(URL(fileURLWithPath: path).resolvingSymlinksInPath().standardized.path, except: id)
+        let root = PiHome.canonical(path)
+        // A fork may carry its checkout independently of its pane cwd. An app
+        // tab can also have a newer layout than the server tab with the same ID.
+        func inside(_ cwd: String) -> Bool {
+            let canonical = PiHome.canonical((cwd as NSString).expandingTildeInPath)
+            return canonical == root || canonical.hasPrefix(root + "/")
+        }
+        let current = state
+        let own = current.agents.first { $0.id == id }
+        guard !queries.starting.values.contains(where: inside),
+              !current.agents.contains(where: { $0.id != id && $0.worktreePath.map(inside) == true }),
+              !(current.tabs + (queries.hosting?.tabs() ?? [])).contains(where: { tab in
+                  tab.layout.leaves.contains { leaf in
+                      !(tab.id == own?.tabID && leaf.id == own?.paneID) && inside(leaf.cwd)
+                  }
+              }) else { throw RemoteCreateAgentError("Another thread uses this checkout.") }
     }
 
     /// The pull request a run's thread opened, recorded on its settled runs that have none as the link is found.
@@ -389,12 +402,15 @@ public final class PullRequestLinks {
         closing.insert(id)
         defer { closing.remove(id) }
         guard let target = await closeTarget(id), let server else { return }
-        let (agent, link, branch) = target
+        let (agent, link, proof) = target
+        let branch = proof.branch
+        pendingRemoval[id] = target
+        defer { pendingRemoval[id] = nil }
         let keptBranch: String?
         do {
             keptBranch = try await hosting.removeWorktreeAgent(id)
         } catch {
-            noteKeptOpen(agent, link: link, reason: (error as? RemoteCreateAgentError)?.message ?? error.localizedDescription)
+            noteKeptOpen(agent, link: link, reason: (error as? RemoteCreateAgentError)?.message ?? (error as? OrchestratorRefusal)?.description ?? error.localizedDescription)
             return
         }
         // GitHub may have deleted it on merge already; the forge deletes only a merged, same-repo head.
@@ -406,17 +422,42 @@ public final class PullRequestLinks {
         hosting.closed(agent, link, branch, remote, keptBranch)
     }
 
+    /// Bridge the host's ID-only removal hook without taking a second baseline.
+    /// The exact observed proof is usable once and only during this close.
+    private var pendingRemoval: [AgentID: (Agent, ThreadPullRequest, GitWorktree.AutomaticClose)] = [:]
+
+    fileprivate func removeVerified(_ id: AgentID) async throws -> String? {
+        guard let server, let (agent, link, proof) = pendingRemoval.removeValue(forKey: id) else {
+            throw OrchestratorRefusal("No verified merge to close.")
+        }
+        return try await server.retireAutomatically(.init(agent: agent, checkout: proof)) {
+            server.pullRequestLinks === self && self.hosting.closeOnMerge() && self.links[id] == link
+                && self.seenOpen[id] == link.ref
+        }
+    }
+
     /// The merged thread that can close now, checked on this Mac alone; one that must stay is noted.
-    private func closeTarget(_ id: AgentID) async -> (Agent, ThreadPullRequest, String)? {
+    private func closeTarget(_ id: AgentID) async -> (Agent, ThreadPullRequest, GitWorktree.AutomaticClose)? {
         guard hosting.closeOnMerge(), let link = links[id], link.state == .merged,
               seenOpen[id] == link.ref, let server,
               let agent = server.state.agents.first(where: { $0.id == id }), let branch = agent.worktreeBranch,
               let repo = server.state.spaces.first(where: { $0.id == agent.spaceID })?.path else { return nil }
         let path = agent.worktreePath ?? GitWorktree.destination(repo: repo, branch: branch)
-        if let reason = await Self.closeBlocker(agent, link: link, branch: branch, repo: repo, path: path) {
+        if let reason = Self.closeBlocker(agent, link: link, branch: branch) {
             noteKeptOpen(agent, link: link, reason: reason)
             return nil
         }
+        let proof: GitWorktree.AutomaticClose
+        do {
+            proof = try await Task.detached {
+                try GitWorktree.AutomaticClose(repo: repo, path: path, branch: branch, pushedHead: link.headRefOid,
+                                              policy: .mergedPullRequest)
+            }.value
+        } catch {
+            noteKeptOpen(agent, link: link, reason: error.localizedDescription)
+            return nil
+        }
+        guard hosting.closeOnMerge(), links[id] == link, seenOpen[id] == link.ref else { return nil }
         // The checks took a moment: a turn that started meanwhile keeps it.
         if let now = server.state.agents.first(where: { $0.id == id })?.status, now == .working || now == .blocked {
             noteKeptOpen(agent, link: link, reason: now == .working ? "it's running" : "it's waiting on your answer")
@@ -427,7 +468,7 @@ public final class PullRequestLinks {
             noteKeptOpen(agent, link: link, reason: "another thread uses its checkout")
             return nil
         }
-        return (agent, link, branch)
+        return (agent, link, proof)
     }
 
     /// The folder a thread's lookups run in: its pane's, else its space's.
@@ -437,8 +478,8 @@ public final class PullRequestLinks {
             ?? NSHomeDirectory()
     }
 
-    /// Why the thread must stay: nil when closing loses nothing.
-    private static func closeBlocker(_ agent: Agent, link: ThreadPullRequest, branch: String, repo: String, path: String) async -> String? {
+    /// Eligibility before the off-queue checkout inspection.
+    private static func closeBlocker(_ agent: Agent, link: ThreadPullRequest, branch: String) -> String? {
         switch agent.status {
         case .working: return "it's running"
         case .blocked: return "it's waiting on your answer"
@@ -451,17 +492,7 @@ public final class PullRequestLinks {
             return PiHome.canonical(worktree).hasPrefix(root + "/")
         } ?? true
         guard ours else { return "Shepherd didn't create its worktree" }
-        return await Task.detached {
-            do {
-                // `identity` refuses a primary checkout; the branch must still be the pull request's.
-                let identity = try GitWorktree.identity(at: path)
-                try GitWorktree.verifyIdentity(worktree: path, repo: repo, branch: branch)
-                guard identity.branch == branch else { return "its checkout moved to \(identity.branch)" }
-                return try GitWorktree.closeBlocker(worktree: path, pushedHead: link.headRefOid)
-            } catch {
-                return error.localizedDescription
-            }
-        }.value
+        return nil
     }
 
     /// Keeps the thread and says why, once per reason.

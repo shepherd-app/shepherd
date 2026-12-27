@@ -23,7 +23,6 @@ extension MobileLayout {
     /// The header's page popup: at most this wide (a longer name truncates), narrower over a canvas
     /// narrower than `padDesignSideBySideMinWidth`, and over one narrower than
     /// `padDesignPageLabelMinWidth` only its glyph, so the header never overflows.
-    static let padDesignPageMenuMaxWidth: CGFloat = 180
     static let padDesignPageMenuNarrowMaxWidth: CGFloat = 120
     static let padDesignPageLabelMinWidth: CGFloat = 440
     /// The design agent's latest word over a narrow window's canvas (iPadSplitView): 360pt wide.
@@ -59,7 +58,6 @@ extension MobileLayout {
     static let padDesignCommentAction: CGFloat = 14
     /// The card starts below the status bar (iPadDesign: 30pt down).
     static let padDesignPaneTop: CGFloat = 30
-    static let padDesignScribbleHint = "Handwriting in the chat box works too: Scribble turns it into text."
 }
 
 extension EnvironmentValues {

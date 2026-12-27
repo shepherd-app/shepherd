@@ -146,9 +146,6 @@ struct ThreadOriginTests {
         return (DesignReferenceFence.fenced(records, nonce: "0123456789ab") ?? "") + "words"
     }
 
-    /// A message draws its references only when the host kept every copy its fence names for the
-    /// send or queued message it is: never from ids the text alone carries (a peer agent's prompt,
-    /// a client typing a fence).
     struct FenceCase: Sendable, CustomTestStringConvertible {
         let label: String
         let named: [String]

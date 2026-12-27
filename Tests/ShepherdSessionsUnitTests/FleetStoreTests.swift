@@ -36,10 +36,9 @@ struct FleetStoreTests {
         let dir = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let folder = dir.appendingPathComponent("fleet")
-        let original = try FleetIdentity.loadOrCreate(in: folder)
+        _ = try FleetIdentity.loadOrCreate(in: folder)
         try Data("{".utf8).write(to: folder.appendingPathComponent("identity.json"))
         #expect(throws: (any Error).self) { try FleetIdentity.loadOrCreate(in: folder) }
-        _ = original
     }
 
     // MARK: Peers
@@ -172,7 +171,7 @@ struct FleetStoreTests {
         let name = String(repeating: "é", count: 80)
         let cut = FleetDiscovery.instanceName(name)
         #expect(cut.utf8.count <= 63 && cut.allSatisfy { $0 == "é" })
-        #expect(FleetDiscovery.truncated("abc", bytes: 10) == "abc")
+        #expect(FleetPairingLink.truncated("abc", bytes: 10) == "abc")
     }
 
     static func entries(of txt: Data) -> [String] {

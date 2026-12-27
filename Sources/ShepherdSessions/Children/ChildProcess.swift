@@ -25,7 +25,6 @@ final class ChildProcess: @unchecked Sendable {
     private var stdinClosed = false
     private let writer = DispatchSemaphore(value: 1)
     private var exitSeen = false
-    private var drained = false
     private var exitStatus: (code: Int32?, signal: Int32?) = (nil, nil)
     private let readerDone = DispatchSemaphore(value: 0)
 
@@ -106,20 +105,18 @@ final class ChildProcess: @unchecked Sendable {
         guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0, fcntl(fd, F_SETNOSIGPIPE, 1) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
-        guard let process, let pipes else {
+        if let process, let pipes {
+            process.terminationHandler = { [weak self] process in
+                let signalled = process.terminationReason == .uncaughtSignal
+                self?.exited(code: signalled ? nil : process.terminationStatus, signal: signalled ? process.terminationStatus : nil)
+            }
+            try process.run()
+            try? pipes.output.fileHandleForWriting.close()
+            try? pipes.errors.fileHandleForWriting.close()
+            try? pipes.input.fileHandleForReading.close()
+        } else {
             watchAdopted()
-            Thread.detachNewThread { [weak self] in self?.readFrames() }
-            Thread.detachNewThread { [weak self] in self?.readErrors() }
-            return
         }
-        process.terminationHandler = { [weak self] process in
-            let signalled = process.terminationReason == .uncaughtSignal
-            self?.exited(code: signalled ? nil : process.terminationStatus, signal: signalled ? process.terminationStatus : nil)
-        }
-        try process.run()
-        try? pipes.output.fileHandleForWriting.close()
-        try? pipes.errors.fileHandleForWriting.close()
-        try? pipes.input.fileHandleForReading.close()
         Thread.detachNewThread { [weak self] in self?.readFrames() }
         Thread.detachNewThread { [weak self] in self?.readErrors() }
     }
@@ -137,7 +134,7 @@ final class ChildProcess: @unchecked Sendable {
                 self.lock.withLock { self.abandoned = true }
                 _ = self.readerDone.wait(timeout: .now() + 1)
             }
-            self.closeOnce()
+            self.onClose?(code, signal)
         }
     }
 
@@ -164,15 +161,6 @@ final class ChildProcess: @unchecked Sendable {
         source.activate()
         // It may have ended while no build watched it.
         DispatchQueue.global().async(execute: reap)
-    }
-
-    private func closeOnce() {
-        let status: (Int32?, Int32?)? = lock.withLock {
-            guard !drained else { return nil }
-            drained = true
-            return exitStatus
-        }
-        if let status { onClose?(status.0, status.1) }
     }
 
     /// One JSON line to the helper; false when it can't take it.

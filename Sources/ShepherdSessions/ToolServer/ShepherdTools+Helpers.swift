@@ -310,16 +310,7 @@ extension ShepherdTools {
 
     /// Whether `value` is a UUID in its usual spelling.
     static func isUUID(_ value: String) -> Bool {
-        let bytes = Array(value.utf8)
-        guard bytes.count == 36 else { return false }
-        for (index, byte) in bytes.enumerated() {
-            if [8, 13, 18, 23].contains(index) {
-                if byte != UInt8(ascii: "-") { return false }
-            } else if !(0x30...0x39 ~= byte || 0x41...0x46 ~= byte || 0x61...0x66 ~= byte) {
-                return false
-            }
-        }
-        return true
+        UUID(uuidString: value) != nil
     }
 
     /// A non-empty string field, as JavaScript reads a truthy one.

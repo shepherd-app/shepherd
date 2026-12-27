@@ -79,9 +79,9 @@ final class DesignCommentCards {
 /// on the empty canvas clears it. The element under the pointer is ringed as it moves. What the
 /// screen shows goes with every message the chat sends (`viewRecord`).
 ///
-/// The board actions work on the board picked whole last: Comment, Tweak, Variations and
-/// "Ask for another direction" (messages to the design agent, the board named in their view
-/// record), and Duplicate. A board dragged by its label moves, written once when it lands. Present
+/// The board actions work on the board picked whole last: Comment, Tweak, Variations (a message
+/// to the design agent, the board named in its view record), and Duplicate. A board dragged by
+/// its label moves, written once when it lands. Present
 /// (and Play on an interactive board) shows one board focused, its in-project links moving
 /// between boards. A canvas with pages shows one page's boards and notes at a time.
 ///
@@ -258,16 +258,7 @@ final class DesignScreenModel {
 
     /// The boards on screen, nearest the middle of the view first.
     static func visible(_ boards: [SHCanvasBoard], viewport: SHCanvasViewport, size: CGSize) -> [DesignPath] {
-        let middle = viewport.canvas(CGPoint(x: size.width / 2, y: size.height / 2))
-        return boards.visible(in: viewport, size: size)
-            .sorted { distance($0.frame, middle) < distance($1.frame, middle) }
-            .compactMap { DesignPath($0.id) }
-    }
-
-    private static func distance(_ rect: CGRect, _ point: CGPoint) -> CGFloat {
-        let dx = max(rect.minX - point.x, 0, point.x - rect.maxX)
-        let dy = max(rect.minY - point.y, 0, point.y - rect.maxY)
-        return dx * dx + dy * dy
+        boards.nearestMiddle(in: viewport, size: size).compactMap { DesignPath($0.id) }
     }
 
     // MARK: Pulling
@@ -879,13 +870,8 @@ final class DesignScreenModel {
         snapshot?.index.boards[path]?.isInteractive == true
     }
 
-    /// Whether the canvas can ask the design agent for more ("Ask for another direction").
-    var canAsk: Bool { canvasActions != nil && !(snapshot?.index.boards.isEmpty ?? true) }
-
     /// The words Variations sends; the board they are about goes in the message's view record, as data.
     static let variationsMessage = "Draw variations of the selected board as new boards beside it."
-    /// What "Ask for another direction" puts in the chat's composer, for the person to send.
-    static let anotherDirectionDraft = "Draw another direction"
 
     /// Variations: asks the design agent for variations of `path`, the record naming it selected.
     @discardableResult

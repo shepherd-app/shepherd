@@ -178,11 +178,8 @@ for (const entry of ["dist/index.js", "dist/bundle/index.js"]) test(`${entry}: d
   assert.equal(receipt.failedEntryID, failure.id);
   assert.equal(typeof receipt.leafID, "string");
   assert.equal(typeof receipt.generation, "string");
-  console.log(JSON.stringify({ sdk: entry, sessionFile: file, sessionID: receipt.sessionID, failedEntryID: receipt.failedEntryID,
-    leafID: receipt.leafID, generation: receipt.generation, operationID: receipt.operationID }));
   await settled;
   await until("the operation's durable terminal receipt", () => session.getRecoveryOperation(operationID)?.state === "settled");
-  assert.equal(session.getRecoveryOperation(operationID).state, "settled");
   assert.equal(session.recoverCheckpoint(checkpoint.token, operationID.toUpperCase()).state, "settled");
   assert.equal(requests.length, 5, "two turns, two explicit summaries, one manual recovery");
   assert.deepEqual(userEntries(manager), originalUsers);

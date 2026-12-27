@@ -427,10 +427,12 @@ struct OnboardingView: View {
                 VStack(spacing: SH.Space.xs) {
                     if let rows = config.accounts(on: host, page: page) {
                         ForEach(rows.filter { $0.badge == "Subscription" }) { row in
-                            OnboardingRow(title: row.name, detail: row.detail) {
+                            OnboardingRow(title: row.name, detail: row.auth == .checkFailed ? row.problem : row.detail) {
                                 OnboardingIcon(symbol: "person.badge.key", on: row.isSignedIn)
                             } trailing: {
-                                if row.isSignedIn {
+                                if row.auth == .checkFailed {
+                                    Button("Retry") { Task { await config.refresh(page, on: host) } }
+                                } else if row.isSignedIn {
                                     Text("Signed in").font(.sh(.ui)).foregroundStyle(Color.sh.textTertiary)
                                 } else {
                                     Button(engine == .muse ? "Sign in with Meta" : engine == .codex ? "Sign in with ChatGPT" : "Sign in") { login = row }.buttonStyle(SpaceLinkStyle(tone: .strong))
@@ -444,7 +446,10 @@ struct OnboardingView: View {
                             SettingsNote(text: CodexAccount.home)
                         }
                         let keys = rows.filter { $0.badge == "API key" }
-                        if !keys.isEmpty {
+                        if let failed = keys.first(where: { $0.auth == .checkFailed }) {
+                            SHInlineProblem(failed.problem ?? MuseAccount.key(failed))
+                            Button("Retry") { Task { await config.refresh(page, on: host) } }
+                        } else if !keys.isEmpty {
                             OnboardingRow(title: "Use an API key") {
                                 OnboardingIcon(symbol: "person.badge.key", on: keys.contains(where: \.isSignedIn))
                             } trailing: {

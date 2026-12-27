@@ -92,18 +92,14 @@ struct MCPConfigFileTests {
     @Test func aNewFileIs0600AndAnExistingFileKeepsItsMode() throws {
         let fresh = try scratchFile()
         try fresh.update { $0.upsert(.local("a", command: "x")) }
-        #expect(try mode(fresh.url) == 0o600)
+        #expect(try posixPermissions(fresh.url) == 0o600)
 
         let shared = try scratchFile("{}")
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: shared.url.path)
         try shared.update { $0.upsert(.local("a", command: "x")) }
-        #expect(try mode(shared.url) == 0o644)
+        #expect(try posixPermissions(shared.url) == 0o644)
         // No temp file is left behind.
         #expect(try FileManager.default.contentsOfDirectory(atPath: shared.url.deletingLastPathComponent().path) == ["mcp.json"])
-    }
-
-    private func mode(_ url: URL) throws -> Int {
-        (try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber)?.intValue ?? -1
     }
 
     /// Someone else saved the file while Shepherd's edit was in flight: the edit is applied again

@@ -68,8 +68,7 @@ public struct SHCanvasViewport: Equatable, Sendable {
     }
 }
 
-/// The canvas toolbar's tools (SHCanvasToolbar): Select picks a board, Comment pins a comment
-/// (not built: drawn disabled), Pan drags the canvas.
+/// The canvas toolbar's tools (SHCanvasToolbar): Select picks a board, Comment pins a comment, Pan drags the canvas.
 public enum SHCanvasTool: String, CaseIterable, Sendable {
     case select, comment, pan
 
@@ -339,6 +338,17 @@ extension Array where Element == SHCanvasBoard {
             rect.size.height += SHDesignMetrics.labelHeight + SHDesignMetrics.labelGap
             return rect.insetBy(dx: -SHDesignMetrics.ringWidth, dy: -SHDesignMetrics.ringWidth).intersects(bounds)
         }
+    }
+
+    /// The boards on screen, nearest the middle of the view first.
+    public func nearestMiddle(in viewport: SHCanvasViewport, size: CGSize) -> [SHCanvasBoard] {
+        let middle = viewport.canvas(CGPoint(x: size.width / 2, y: size.height / 2))
+        func distance(_ rect: CGRect) -> CGFloat {
+            let dx = Swift.max(rect.minX - middle.x, 0, middle.x - rect.maxX)
+            let dy = Swift.max(rect.minY - middle.y, 0, middle.y - rect.maxY)
+            return dx * dx + dy * dy
+        }
+        return visible(in: viewport, size: size).sorted { distance($0.frame) < distance($1.frame) }
     }
 
     /// The front-most board under a screen point.

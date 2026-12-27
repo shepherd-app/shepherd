@@ -11,7 +11,6 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 products=$1 app=$2 windows=${3:-false}
 [[ "$windows" == windows ]] && windows=true
-# The fixture app: the production views and stores, with the fixture entry point and hosts.
 [[ "$app" == *.app && ! -L "$app" ]] && { [[ ! -e "$app" ]] || grep -qs com.shepherd.ios-fixture "$app/Info.plist"; } || { echo "not replacing $app: not an earlier fixture app" >&2; exit 64; }
 # FluidAudio's C wrappers (ShepherdSpeech's dependency) are clang modules its Swift module names: their headers come from
 # the package checkout: beside the products when they were built elsewhere, else this worktree's own.

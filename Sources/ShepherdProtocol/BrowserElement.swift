@@ -70,17 +70,7 @@ public struct BrowserElement: Codable, Hashable, Sendable {
     /// `text` cut to at most `bytes` UTF-8 bytes on a character boundary, with "…" when cut and
     /// `ellipsis` asks for it.
     static func cut(_ text: String, to bytes: Int, ellipsis: Bool = false) -> String {
-        guard text.utf8.count > bytes else { return text }
-        let mark = ellipsis ? "…" : ""
-        var result = ""
-        var used = mark.utf8.count
-        for character in text {
-            let size = String(character).utf8.count
-            if used + size > bytes { break }
-            result.append(character)
-            used += size
-        }
-        return result + mark
+        BrowserOutcome.truncated(text, toBytes: bytes, mark: ellipsis ? "…" : "")
     }
 }
 

@@ -55,21 +55,16 @@ final class FilesItem: NSObject, NSFileProviderItem {
     }
 
     /// A thread's folder: a new file can be made in it on a Mac that takes one (`writable`).
-    static func thread(_ location: FilesLocation, name: String, writable: Bool) -> FilesItem {
+    static func thread(_ location: FilesLocation, name: String, writable: Bool, modified: Double? = nil) -> FilesItem {
         FilesItem(location, name: name, type: .folder,
                   capabilities: writable ? [.allowsReading, .allowsContentEnumerating, .allowsAddingSubItems] : [.allowsReading, .allowsContentEnumerating],
-                  content: Data())
+                  content: Data(), modified: modified)
     }
 
     /// An entry of a thread's folder. A file is read, and saved in place on a Mac that takes saves (`writable`);
     /// nothing is renamed, moved or deleted from here.
     static func entry(_ location: FilesLocation, _ entry: ThreadFileEntry, writable: Bool) -> FilesItem {
-        if entry.isDirectory {
-            return FilesItem(location, name: entry.name, type: .folder,
-                             capabilities: writable ? [.allowsReading, .allowsContentEnumerating, .allowsAddingSubItems]
-                                                    : [.allowsReading, .allowsContentEnumerating],
-                             content: Data(), modified: entry.modified)
-        }
+        if entry.isDirectory { return thread(location, name: entry.name, writable: writable, modified: entry.modified) }
         let type = UTType(filenameExtension: (entry.name as NSString).pathExtension) ?? .data
         return FilesItem(location, name: entry.name, type: type, capabilities: writable ? [.allowsReading, .allowsWriting] : [.allowsReading],
                          content: entry.filesVersion, size: entry.size, modified: entry.modified)
