@@ -1,8 +1,10 @@
 import Foundation
+import SwiftUI
 import UIKit
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdUI
 
 // Screens for a question whose options carry pictures (AskPicsPhone, AskPicsPhoneCloser): the cards to swipe (on iPad with
 // room, the Mac's row), then one option full screen. The pictures are made-up boards of an imaginary chat app's composer
@@ -168,6 +170,34 @@ enum QuestionPictureFixture {
     }
 }
 
+/// The viewer as a caller that passes no drawing uses it (its signature before `image`): it zooms each option's own
+/// picture, and another tab shows that one's.
+private struct OwnPicturesViewer: View {
+    let pictures: [Int: SHQuestionPicture]
+    @State private var looking = 2
+
+    var body: some View {
+        SHQuestionPictureViewer(question: "How should the composer show dictation?",
+                                options: QuestionPictureFixture.names.enumerated().map {
+                                    SHQuestionDockOption(number: $0.offset + 1, title: $0.element, hasPicture: true)
+                                },
+                                pictures: pictures, looking: $looking, pick: { _ in }, close: {})
+    }
+
+    /// Presented over the app's window, as a thread's cover is.
+    static func present() {
+        let pictures: [Int: SHQuestionPicture] = Dictionary(uniqueKeysWithValues: (0..<3).map { index in
+            let image = UIImage(data: QuestionPictureFixture.board(index, scale: 1600.0 / 1440))!.cgImage!
+            return (index + 1, .picture(Image(decorative: image, scale: 2), size: CGSize(width: image.width, height: image.height)))
+        })
+        let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows).first(where: \.isKeyWindow)
+        let cover = UIHostingController(rootView: OwnPicturesViewer(pictures: pictures))
+        cover.modalPresentationStyle = .fullScreen
+        window?.rootViewController?.present(cover, animated: false)
+    }
+}
+
 extension FixtureCatalog {
     /// AskPicsPhone and AskFullTouch: the cards, then one option full screen as it opens (a wide board fills a
     /// narrow screen), fitted, at 100% with the controls hidden, and a standalone tall image.
@@ -193,7 +223,18 @@ extension FixtureCatalog {
             })
         }
         let look = "Look closer at Floating pill"
+        let own = FixtureScreen(name: "question-pictures-full-own", prepare: { _ in
+            OwnPicturesViewer.present()
+            try? await Task.sleep(for: .milliseconds(600))
+            SidebarAutomationsCheck.enableAccessibility()
+            // Only the zoomable picture answers to its name: pressing it hides the controls, and again shows them.
+            for label in ["Talk mode", "Fit", "Picture of Talk mode", "Picture of Talk mode"] {
+                await TriggerFlowCheck.press(label)
+                try? await Task.sleep(for: .milliseconds(600))
+            }
+        })
         return [
+            own,
             screen("question-pictures"),
             screen("question-pictures-full", press: [look]),
             screen("question-pictures-full-fit", press: [look, "Fit"]),
