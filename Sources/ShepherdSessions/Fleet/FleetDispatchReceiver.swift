@@ -363,7 +363,8 @@ extension FleetDispatch {
         switch status {
         case .pending:
             return
-        case .needsInput, .ready, .working:
+        case .needsInput, .ready, .working, .handled:
+            // `handled`: the engine took the task as a command without a turn; it is up, and the thread says the rest.
             if preparing { threadStarted(id) }
         case .failed(let reason):
             guard preparing || (entry.record.state == .running && entry.expectsResult) else { return }
