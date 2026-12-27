@@ -345,6 +345,63 @@ struct FleetNestingTests {
 
     // MARK: A starter's rows
 
+    /// Isolated reproduction for the Mac and the paired Home / iPad listing, with no live hosts.
+    @Test(arguments: [false, true])
+    func orchestratorDisclosure(paired: Bool) throws {
+        var lead = agent("Orchestrator", .working, in: space)
+        lead.orchestrator = OrchestratorLead()
+        let workers = (1...20).map { started("Worker \($0)", by: lead, at: Double($0)) }
+        func id(_ agent: Agent) -> SidebarRowID {
+            paired ? .remote(RemoteAgentRef(hostID: Self.miniLink, agentID: agent.id)) : .local(agent.id)
+        }
+        func listing(_ count: Int) -> SidebarLists {
+            let agents = [lead] + Array(workers.prefix(count))
+            return SidebarDerivation.lists(paired ? source(local: [], hosts: [host(agents)]) : source(local: agents))
+        }
+
+        let root = id(lead)
+        let key = SidebarSent.foldKey(root)
+        let other = SidebarSent.foldKey(.local(AgentID()))
+        var open: Set<String> = [other]
+        var selections = 0
+        var toggles = 0
+        func toggle(_ target: String) {
+            toggles += 1
+            open.formSymmetricDifference([target])
+        }
+        let lists = listing(20)
+        func click(current: Bool) throws {
+            let row = try #require(lists.presented(selected: root, shortcuts: false, openFolds: open).orchestrators.first)
+            row.activate(isCurrent: current, select: { selections += 1 }, toggle: toggle)
+        }
+        try click(current: false) // cursor highlight alone isn't focus
+        #expect(selections == 1 && open == [other])
+        #expect(lists.sentFoldToReveal(for: root) == nil)
+        try click(current: true)
+        #expect(open == [other, key] && selections == 1 && toggles == 1)
+        try click(current: false)
+        #expect(open == [other, key] && selections == 2)
+        try click(current: true)
+        #expect(open == [other] && selections == 2 && toggles == 2)
+        for count in [3, 20] {
+            let refreshed = listing(count).presented(selected: root, shortcuts: false, openFolds: open)
+            #expect(refreshed.orchestrators.map(\.id) == [root])
+        }
+        #expect(lists.sentFoldToReveal(for: id(workers[9])) == key)
+        let small = try #require(listing(2).orchestrators.first)
+        small.activate(isCurrent: true, select: { selections += 1 }, toggle: toggle)
+        #expect(selections == 3 && toggles == 2)
+        for selected in [nil, root] {
+            let shown = lists.presented(selected: selected, shortcuts: false, openFolds: open)
+            let parent = try #require(shown.orchestrators.first)
+            let chevron = try #require(parent.disclosure(toggle: toggle))
+            let before = toggles
+            chevron.toggle()
+            #expect(toggles == before + 1 && selections == 3)
+            #expect(open.contains(key) != chevron.open && open.contains(other))
+        }
+    }
+
     @Test func moreThanTwoFoldUnderTheirStarter() {
         let (sender, children, records) = self.sender(sending: [.running, .running, .delivering, .done])
         let source = source(local: [sender], hosts: [host(children)], records: records)

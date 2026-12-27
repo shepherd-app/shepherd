@@ -173,13 +173,15 @@ struct SidebarItem: View, Equatable {
 
     private func threadRow(_ row: SidebarListRow) -> some View {
         let sidebar = SidebarThreads.of(hosts)
-        let fold = row.fold.map { fold in SHSidebarRow.Fold(open: fold.open) { sidebar.toggleFold(fold.key) } }
+        let fold = row.disclosure(toggle: sidebar.toggleFold)
         // Tapping a row opens it and engages the list keys on it, as a click focuses a Mac list.
         return Button {
-            navigator.engagePadList(row.id)
-            PadSidebarRowMenu.open(row, hosts: hosts, navigator: navigator)
-            // A repeat tap can leave the engagement flag unchanged after the composer took focus.
-            if row.selected, !phone { listFocus?.wrappedValue = true }
+            row.activate(isCurrent: row.selected, select: {
+                navigator.engagePadList(row.id)
+                PadSidebarRowMenu.open(row, hosts: hosts, navigator: navigator)
+                // A repeat tap can leave the engagement flag unchanged after the composer took focus.
+                if row.selected, !phone { listFocus?.wrappedValue = true }
+            }, toggle: sidebar.toggleFold)
         } label: {
             SHSidebarRow(row.title, leading: row.leading, selected: row.selected || cursor == row.id, dimmed: row.offline, accessory: row.accessory,
                          hasGoal: row.hasGoal, nested: row.foldedUnder != nil || row.groupMember, badge: row.pullRequest, elbow: row.fleetNested,
@@ -191,7 +193,7 @@ struct SidebarItem: View, Equatable {
         .accessibilityLabel(row.accessibilityLabel)
         .accessibilityValue(row.contextDescription)
         .accessibilityAddTraits(row.selected || cursor == row.id ? .isSelected : [])
-        .modifier(SentFoldAction(fold: row.fold) { SidebarThreads.of(hosts).toggleFold($0) })
+        .modifier(SentFoldAction(fold: fold))
         .accessibilityActions {
             if phone, let thread = row.threadRef { ThreadRowAccessibilityActions(thread: thread, hosts: hosts, navigator: navigator) }
         }

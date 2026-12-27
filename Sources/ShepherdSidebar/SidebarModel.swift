@@ -187,7 +187,7 @@ public struct SidebarListRow: Identifiable, Equatable {
 }
 
 /// A sender's chevron, on a sender of more than two sent threads: where its open state is remembered (`ShepherdViewModel.collapsedProjects`, with
-/// the other chevrons'), and whether it is open now (`[SidebarListRow].foldingSent`). Selecting a sender or one of its threads opens it.
+/// the other chevrons'), and whether it is open now (`[SidebarListRow].foldingSent`). Only selecting a nested thread reveals its sender.
 public struct SidebarFold: Equatable {
     public let key: String
     public var open = false
@@ -195,6 +195,14 @@ public struct SidebarFold: Equatable {
     public init(key: String, open: Bool = false) {
         self.key = key
         self.open = open
+    }
+}
+
+extension SidebarListRow {
+    /// Compare the thread on screen, not the keyboard cursor painted as selected.
+    public func activate(isCurrent: Bool, select: () -> Void, toggle: (String) -> Void) {
+        if isCurrent, let fold { toggle(fold.key) }
+        else { select() }
     }
 }
 
@@ -329,6 +337,11 @@ public struct SidebarLists: Equatable {
     public var supervisionQueues = SupervisionQueues<SidebarRowID>(blocked: [], unseenDone: [])
 
     public var all: [SidebarListRow] { sections.flatMap(\.rows) }
+
+    /// Look through the unfolded lists, including a child's second appearance outside Needs you.
+    public func sentFoldToReveal(for id: SidebarRowID) -> String? {
+        all.lazy.filter { $0.id == id }.compactMap(\.sentRoot).first.map(SidebarSent.foldKey)
+    }
 
     /// The threads an Orchestrator runs. Read from the drawn rows: `activity` is from before they nest, so its rows don't say.
     public var dispatchedByOrchestrators: Set<SidebarRowID> {
