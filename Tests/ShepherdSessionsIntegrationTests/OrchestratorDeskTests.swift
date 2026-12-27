@@ -435,6 +435,93 @@ struct OrchestratorDeskTests {
         try await eventuallyOnMain("recovered on poll alone") { s.record[1]?.pullRequest?.head == "new" }
     }
 
+    @Test(arguments: [false, true])
+    func failedCompletionRechecksCachedClosureUntilConfirmed(replaced: Bool) async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.mailStatus(.working)
+        try await s.dispatch(.init(title: "A", brief: "Say hello"))
+        try await s.runs(1)
+        let worker = try #require(s.thread(1))
+        var now = ContinuousClock.now
+        var closed = ThreadPullRequest(ref: .init(kind: .pullRequest, repo: "acme/shop", number: 9),
+                                       state: .closed, headRefOid: "old")
+        closed.checks = .passed
+        let replacement = ThreadPullRequest(ref: .init(kind: .pullRequest, repo: "acme/shop", number: 10),
+                                            state: .open, headRefOid: "new")
+        var answer: ThreadPullRequest? = closed
+        var calls = 0
+        var hosting = PullRequestLinkHosting(closeOnMerge: { false }, lookup: { cwd in
+            guard cwd == worker.worktreePath else { return nil }
+            calls += 1
+            guard let answer else { throw URLError(.notConnectedToInternet) }
+            return answer
+        }, removeWorktreeAgent: { _ in nil })
+        hosting.now = { now }
+        let links = s.h.server.servePullRequestLinks(hosting)
+        await links.poll()
+        try await eventuallyOnMain("prior closure") { s.record[1]?.pullRequest?.checks == .passed }
+        answer = nil
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        #expect(s.record[1]?.pullRequest?.checks == nil)
+        #expect(s.record.reviewStage(for: 1, agents: []) == .closed)
+        let before = calls
+        await links.poll()
+        #expect(calls == before + 1)
+        #expect(links.links[worker.id]?.state == .closed)
+        answer = replaced ? replacement : closed
+        now += PullRequestLinks.pollInterval
+        await links.poll()
+        try await eventuallyOnMain("confirmed branch PR") { s.record[1]?.pullRequest == answer?.orchestratorPull }
+        #expect(calls == before + 2)
+        now += PullRequestLinks.pollInterval * 5
+        await links.poll()
+        #expect(calls == before + (replaced ? 3 : 2))
+    }
+
+    @Test(arguments: [false, true])
+    func blockedPassRechecksReviewAfterStopOrCancellation(cancel: Bool) async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.mailStatus(.working)
+        try await s.dispatch(.init(title: "A", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        let worker = try #require(s.thread(1))
+        var now = ContinuousClock.now
+        var workerCalls = 0
+        var ordinaryCalls = 0
+        let (held, holding) = AsyncStream<CheckedContinuation<Void, Never>>.makeStream()
+        var hosting = PullRequestLinkHosting(closeOnMerge: { false }, lookup: { cwd in
+            if cwd == worker.worktreePath {
+                workerCalls += 1
+                throw URLError(.notConnectedToInternet)
+            }
+            ordinaryCalls += 1
+            if ordinaryCalls == 2 { await withCheckedContinuation { _ = holding.yield($0) } }
+            return ThreadPullRequest(ref: .init(kind: .pullRequest, repo: "acme/shop", number: 8), state: .open)
+        }, removeWorktreeAgent: { _ in nil })
+        hosting.now = { now }
+        let links = s.h.server.servePullRequestLinks(hosting)
+        await links.poll()
+        now += PullRequestLinks.pollInterval
+        let pass = Task {
+            await links.poll()
+            holding.finish()
+        }
+        for await release in held {
+            defer { release.resume() }
+            if cancel { pass.cancel() } else { try await s.h.server.stopOrchestrator(s.lead) }
+            break
+        }
+        await pass.value
+        #expect(workerCalls == 1)
+        await links.poll()
+        #expect(ordinaryCalls == 3)
+        #expect(workerCalls == (cancel ? 2 : 1))
+    }
+
     @Test func firstOfflinePollRetriesWithinBudgetAndRevokesStaleReadiness() async throws {
         let s = try await Setup()
         defer { s.stop() }

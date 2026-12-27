@@ -221,7 +221,9 @@ public final class PullRequestLinks {
     private var seenOpen: [AgentID: ForgeItemRef] = [:]
     /// Threads the poll has looked up at least once in this host's run.
     private var polled: Set<AgentID> = []
-    /// Missing review links retry after 1, 1, 2, then at most 4 poll intervals.
+    /// A failed lookup may hide a replacement PR. Keep the old link closed until GitHub answers.
+    private var staleClosures: Set<AgentID> = []
+    /// Missing or stale review links retry after 1, 1, 2, then at most 4 poll intervals.
     private static let retryIntervals = [1, 1, 2, 4]
     private var reviewRetries: [AgentID: (step: Int, due: ContinuousClock.Instant)] = [:]
     /// Threads whose turn runs: the one that ends looks its link up again.
@@ -301,6 +303,7 @@ public final class PullRequestLinks {
                     server?.runPullRequestSeen(id, url: other.url, head: other.headRefName)
                 }
                 // Completion awaits this lookup before moving the worker into review.
+                if links[id]?.state == .closed { staleClosures.insert(id) }
                 server?.orchestratorDesk?.pullRequestLookupFailed(id)
                 // A loop's Build thread may have no link to keep it in the poll.
                 if await server?.loopBuildLookupFailed(id) == true { polled.remove(id) }
@@ -308,6 +311,7 @@ public final class PullRequestLinks {
             }
         }
         guard workspace?.agents.contains(where: { $0.id == id }) == true else { return nil }
+        staleClosures.remove(id)
         if found != nil { reviewRetries[id] = nil }
         if links[id] != found {
             links[id] = found
@@ -339,7 +343,7 @@ public final class PullRequestLinks {
     /// then loops' open pull requests whose Build thread is gone. A merge can't be undone, so a kept
     /// thread is only checked on this Mac, and asked about again when nothing there keeps it.
     public func poll() async {
-        guard let state = workspace else { return }
+        guard !Task.isCancelled, let state = workspace else { return }
         // Deleted threads' links go with them.
         let ids = Set(state.agents.map(\.id))
         for id in Set(links.keys).union(closeNotes.keys).union(polled) where !ids.contains(id) { forget(id) }
@@ -350,19 +354,27 @@ public final class PullRequestLinks {
         reviewRetries = reviewRetries.filter { reviewing.contains($0.key) }
         passAnswers = [:]
         for agent in state.agents where state.isOrdinaryThread(agent) {
+            if Task.isCancelled { break }
             let id = agent.id
             let lookedUp = polled.contains(id)
-            let missingReview = reviewing.contains(id) && links[id] == nil
-            if missingReview, let retry = reviewRetries[id], hosting.now() < retry.due { continue }
-            guard !lookedUp || missingReview || links[id]?.isOpen == true || closeNotes[id] != nil else { continue }
+            // Earlier lookups can suspend across Stop or settlement. Only the extra
+            // review probes depend on the lead; ordinary open links still poll.
+            let reviewProbe = reviewing.contains(id) && (links[id] == nil || staleClosures.contains(id))
+                && workspace?.agents.contains { agent in
+                    guard let lead = agent.orchestrator, !lead.stopped else { return false }
+                    return lead.work(of: id)?.state == .inReview
+                } == true
+            if reviewProbe, let retry = reviewRetries[id], hosting.now() < retry.due { continue }
+            guard !lookedUp || reviewProbe || links[id]?.isOpen == true || closeNotes[id] != nil else { continue }
             polled.insert(id)
             guard GitWorktree.isRepo(Self.cwd(of: agent, in: state)) else { continue }
             if lookedUp, links[id]?.state == .merged {
                 // Asked afresh before the close, as the branch may have a new pull request by now.
                 guard !closing.contains(id), await closeTarget(id) != nil else { continue }
+                if Task.isCancelled { break }
                 await refresh(id)
             } else {
-                if missingReview {
+                if reviewProbe {
                     let step = reviewRetries[id]?.step ?? 0
                     let due = hosting.now() + Self.pollInterval * Self.retryIntervals[step]
                     reviewRetries[id] = (min(step + 1, Self.retryIntervals.count - 1), due)
@@ -371,8 +383,9 @@ public final class PullRequestLinks {
             }
         }
         passAnswers = nil
-        guard let server else { return }
+        guard !Task.isCancelled, let server else { return }
         for orphan in await server.orphanedLoopPullRequests() {
+            guard !Task.isCancelled else { return }
             // gh couldn't say: the cycle stays as it is until the next poll.
             guard let link = try? await hosting.lookupURL(orphan.url, orphan.cwd) else { continue }
             await server.orphanedLoopPullRequestSeen(orphan, link)
@@ -385,6 +398,7 @@ public final class PullRequestLinks {
         let noted = closeNotes.removeValue(forKey: id) != nil
         seenOpen.removeValue(forKey: id)
         polled.remove(id)
+        staleClosures.remove(id)
         reviewRetries[id] = nil
         if had || noted { hosting.changed() }
     }
