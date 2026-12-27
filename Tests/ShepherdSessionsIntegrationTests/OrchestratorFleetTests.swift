@@ -86,6 +86,15 @@ struct OrchestratorFleetTests {
         }
         _ = try await desk.perform(.dispatch(work: [.init(title: "Write fence", brief: "stall", host: b.name)]), from: parent.agent.id)
         try await Fleet.wait("injected \(boundary) failure") { failed.current }
+        if boundary == "launch" {
+            try await Fleet.wait("local launch refusal") { b.taken().first?.state == .failed }
+            #expect(a.sent().first?.state != .failed)
+            #expect(b.dispatched.isEmpty)
+            await b.server.queue.run {
+                b.server.fleet?.dispatch.writeLedger = FleetStore.write
+                b.server.fleet?.dispatch.pushPending()
+            }
+        }
         try await Fleet.wait("terminal refusal") { a.sent().first?.state == .failed }
         #expect(b.dispatched.isEmpty)
         if boundary != "launch" { #expect(b.taken().isEmpty) }
