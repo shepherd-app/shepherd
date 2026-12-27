@@ -249,22 +249,60 @@ struct OrchestratorFleetTests {
         // Simulate losing the workspace rename after a successful archive.
         _ = try Lookup(lead, owner: owner, call: "new", directory: root)
         var next = lead
-        try Lookup(lead, owner: owner, call: "new", directory: root).apply(to: &next)
-        let fresh = try next.dispatchAfterLookup([(draft, [])], callID: "new", at: Date())
+        let prior = try Lookup(lead, owner: owner, call: "new", directory: root).apply(to: &next)
+        let fresh = try next.dispatchAfterLookup([(draft, [])], callID: "new", archived: prior, at: Date())
         #expect(fresh == [4097])
         let snapshot = try JSONEncoder().encode(next)
         #expect(snapshot.count < 4096)
         var restarted = try JSONDecoder().decode(OrchestratorLead.self, from: snapshot)
         #expect(throws: OrchestratorRefusal.self) { try restarted.dispatch([(draft, [])], callID: "call-1", at: Date()) }
-        try Lookup(restarted, owner: owner, call: "call-1", directory: root).apply(to: &restarted)
-        let replay = try restarted.dispatch([(draft, [])], callID: "call-1", at: Date())
+        let archived = try Lookup(restarted, owner: owner, call: "call-1", directory: root).apply(to: &restarted)
+        let replay = try restarted.dispatchAfterLookup([(draft, [])], callID: "call-1", archived: archived, at: Date())
         #expect(replay == [1] && restarted.work.count == 1)
         var other = OrchestratorLead()
-        try Lookup(other, owner: AgentID(), call: "call-1", directory: root).apply(to: &other)
-        _ = try other.dispatch([(draft, [])], callID: "call-1", at: Date())
+        let independent = try Lookup(other, owner: AgentID(), call: "call-1", directory: root).apply(to: &other)
+        _ = try other.dispatchAfterLookup([(draft, [])], callID: "call-1", archived: independent, at: Date())
         #expect(other.work.count == 1)
         try FileManager.default.removeItem(at: db)
         #expect(throws: OrchestratorRefusal.self) { try Lookup(next, owner: owner, call: "call-1", directory: root) }
+    }
+
+    @Test func leadHistoryReplaysCannotLowerTheRollbackFence() throws {
+        let root = try makeScratchDirectory("rollback")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let db = root.appendingPathComponent(DispatchHistory.file)
+        let owner = AgentID()
+        let draft = OrchestratorWork.Draft(title: "Work", brief: "Run", spaceID: SpaceID())
+        var lead = OrchestratorLead()
+        func dispatch(_ number: Int) throws -> [Int] {
+            let call = "call-\(number)"
+            let lookup = try DispatchHistory.LeadLookup(lead, owner: owner, call: call, directory: root)
+            let prior = try lookup.apply(to: &lead)
+            return try lead.dispatchAfterLookup([(draft, [])], callID: call, archived: prior, at: Date())
+        }
+        for i in 1...128 { #expect(try dispatch(i) == [i]) }
+        let firstSpill = try Data(contentsOf: db)
+        for i in 1...64 { #expect(try dispatch(i) == [i]) }
+        #expect(try dispatch(1) == [1])
+        #expect(lead.dispatchReceipts?.isEmpty == true)
+        // A pre-fix host may have already filled the tail entirely with replays.
+        lead.dispatchReceipts = Dictionary(uniqueKeysWithValues: (1...64).map {
+            (OrchestratorLead.receiptKey("call-\($0)"), $0..<($0 + 1))
+        })
+        #expect(try dispatch(1) == [1])
+        #expect(lead.dispatchWitness == OrchestratorLead.receiptKey("call-128"))
+        lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        let file = try FileHandle(forWritingTo: db)
+        try file.truncate(atOffset: 0)
+        try file.write(contentsOf: firstSpill)
+        try file.close()
+        // Prove this is a readable earlier index, not a permission or format error.
+        var earlier = lead
+        earlier.dispatchWitness = OrchestratorLead.receiptKey("call-64")
+        let lookup = try DispatchHistory.LeadLookup(earlier, owner: owner, call: "call-1", directory: root)
+        #expect(lookup.prior == 1..<2)
+        #expect(throws: OrchestratorRefusal.self) { try dispatch(65) }
+        #expect(lead.work.count == 128 && lead[129] == nil)
     }
 
     @Test func retiredWorkerRejectsCreateAcrossRestart() throws {

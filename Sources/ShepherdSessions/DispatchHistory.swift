@@ -97,7 +97,7 @@ final class DispatchHistory {
         let before: [String: Range<Int>]?
         let witness: String?
         let nextWitness: String?
-        let prior: (key: String, batch: Range<Int>)?
+        let prior: Range<Int>?
 
         init(_ lead: OrchestratorLead, owner: AgentID, call: String, directory: URL) throws {
             guard !call.isEmpty, call.utf8.count <= 1024 else { throw OrchestratorRefusal("Invalid dispatch receipt.") }
@@ -107,33 +107,40 @@ final class DispatchHistory {
                 FleetHash(of: Data((owner.rawValue + key).utf8)).hex
             }
             let history = try DispatchHistory(in: directory, create: witness == nil)
-            if let witness, try history.lookup(scoped(witness)) == nil { throw DispatchHistory.unavailable }
+            var highWater = 0
+            if let witness {
+                guard let batch = try history.lookup(scoped(witness)), OrchestratorLead.validBatch(batch) else {
+                    throw DispatchHistory.unavailable
+                }
+                highWater = batch.upperBound
+            }
             let inline = lead.dispatchReceipts ?? [:]
             if inline.count >= Self.inlineLimit {
                 try history.archive(inline.lazy.map { (scoped($0.key), $0.value) })
-                nextWitness = inline.max { $0.value.upperBound < $1.value.upperBound }?.key
+                // Older builds reinserted archived replays into this tail. Never
+                // let those keys lower the durable rollback fence.
+                let newest = inline.max { $0.value.upperBound < $1.value.upperBound }
+                nextWitness = (newest?.value.upperBound ?? 0) > highWater ? newest?.key : witness
             } else {
                 nextWitness = witness
             }
             let key = OrchestratorLead.receiptKey(call)
             if let batch = try history.lookup(scoped(key)) {
                 guard OrchestratorLead.validBatch(batch) else { throw DispatchHistory.unavailable }
-                prior = (key, batch)
+                prior = batch
             } else {
                 prior = nil
             }
         }
 
-        func apply(to lead: inout OrchestratorLead) throws {
+        func apply(to lead: inout OrchestratorLead) throws -> Range<Int>? {
             guard lead.dispatchReceipts == before, lead.dispatchWitness == witness else {
                 throw OrchestratorRefusal("Dispatch history changed. Retry this call.")
             }
             if (before?.count ?? 0) >= Self.inlineLimit { lead.dispatchReceipts = [:] }
             lead.dispatchWitness = nextWitness
-            if let prior {
-                if lead.dispatchReceipts == nil { lead.dispatchReceipts = [:] }
-                lead.dispatchReceipts?[prior.key] = prior.batch
-            }
+            // Pass the answer only to this call, never back into the persisted tail.
+            return prior
         }
     }
 }

@@ -76,7 +76,11 @@ final class OrchestratorDesk {
     /// Changes one lead's record and saves it before anything acts on it. One at a time and in the order asked, so what a later change
     /// says is never undone by an earlier one that was slower to save.
     @discardableResult
-    func change<T: Sendable>(_ id: AgentID, dispatchCall: String? = nil, _ body: @escaping @Sendable (inout OrchestratorLead, Date) throws -> T) async throws -> T {
+    func change<T: Sendable>(_ id: AgentID, _ body: @escaping @Sendable (inout OrchestratorLead, Date) throws -> T) async throws -> T {
+        try await change(id, dispatchCall: nil) { lead, now, _ in try body(&lead, now) }
+    }
+
+    private func change<T: Sendable>(_ id: AgentID, dispatchCall: String?, _ body: @escaping @Sendable (inout OrchestratorLead, Date, Range<Int>?) throws -> T) async throws -> T {
         let before = saving, now = Date()
         let save = Task { @MainActor [server] in
             await before?.value
@@ -94,8 +98,8 @@ final class OrchestratorDesk {
                 if dispatchCall != nil, lookup == nil, lead.dispatchWitness != nil {
                     throw OrchestratorRefusal("Dispatch history changed. Retry this call.")
                 }
-                try lookup?.apply(to: &lead)
-                return try body(&lead, now)
+                let prior = try lookup?.apply(to: &lead)
+                return try body(&lead, now, prior)
             }
         }
         saving = Task { _ = await save.result }
@@ -161,9 +165,9 @@ final class OrchestratorDesk {
             guard !ready.isEmpty else { throw OrchestratorRefusal("Name at least one piece of work.") }
             let asked = ready
             // All or none: a refused item leaves nothing half dispatched.
-            let (numbers, made) = try await change(id, dispatchCall: callID) { lead, now in
+            let (numbers, made) = try await change(id, dispatchCall: callID) { lead, now, prior in
                 guard !lead.stopped else { throw OrchestratorRefusal("The person stopped this work.") }
-                let numbers = try lead.dispatchAfterLookup(asked, callID: callID, at: now)
+                let numbers = try lead.dispatchAfterLookup(asked, callID: callID, archived: prior, at: now)
                 return (numbers, numbers.compactMap { lead[$0] })
             }
             if numbers.count != made.count {

@@ -93,10 +93,10 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     }
 
     /// Only the host can distinguish an archived replay from a fresh call on a cache miss.
-    package mutating func dispatchAfterLookup(_ asked: [(work: OrchestratorWork.Draft, after: [String])], callID: String?, at now: Date) throws(OrchestratorRefusal) -> [Int] {
+    package mutating func dispatchAfterLookup(_ asked: [(work: OrchestratorWork.Draft, after: [String])], callID: String?, archived: Range<Int>? = nil, at now: Date) throws(OrchestratorRefusal) -> [Int] {
         if let callID {
             guard !callID.isEmpty, callID.utf8.count <= 1024 else { throw OrchestratorRefusal("Invalid dispatch receipt.") }
-            if let prior = dispatchReceipts?[Self.receiptKey(callID)] {
+            if let prior = archived ?? dispatchReceipts?[Self.receiptKey(callID)] {
                 guard Self.validBatch(prior), prior.upperBound <= nextNumber else { throw OrchestratorRefusal("Invalid dispatch receipt.") }
                 return Array(prior)
             }
