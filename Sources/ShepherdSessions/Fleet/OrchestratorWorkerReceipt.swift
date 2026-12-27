@@ -38,29 +38,42 @@ extension FleetDispatch {
         return FleetHash(of: data)
     }
 
-    func matchesWorker(_ theirs: FleetDispatchRecord, _ ours: FleetDispatchRecord, createReply: Bool = false) -> Bool {
-        guard ours.orchestratorWork != nil else { return theirs.orchestratorWork == nil }
+    enum WorkerReceipt {
+        case accept, missingBranchFacts, stale, reject
+
+        var canMerge: Bool { self == .accept || self == .missingBranchFacts }
+    }
+
+    func workerReceipt(_ theirs: FleetDispatchRecord, _ ours: FleetDispatchRecord, createReply: Bool = false) -> WorkerReceipt {
+        guard ours.orchestratorWork != nil else { return theirs.orchestratorWork == nil ? .accept : .reject }
         guard ours.id == theirs.id, ours.kind == theirs.kind, ours.orchestratorWork == theirs.orchestratorWork,
               ours.targetHostID == theirs.targetHostID, ours.targetHostID != nil,
               ours.parentHostID == hostID, theirs.parentHostID == hostID,
               ours.parentAgentID == theirs.parentAgentID, ours.parentAgentID != nil,
               ours.repoKey == theirs.repoKey, ours.commitSHA == theirs.commitSHA, ours.subdir == theirs.subdir,
-              ours.comparisonBranch == theirs.comparisonBranch, ours.branch == nil || ours.branch == theirs.branch,
+              ours.comparisonBranch == theirs.comparisonBranch,
               ours.model == theirs.model, ours.thinking == theirs.thinking, theirs.movedOn == nil,
               ours.remoteAgentID == nil || ours.remoteAgentID == theirs.remoteAgentID,
-              theirs.workerReceiptHash == nil, let revision = theirs.workerRevision else { return false }
+              theirs.workerReceiptHash == nil, let revision = theirs.workerRevision else { return .reject }
 
         // Zero is only the stateless capacity refusal, never a receiver ledger revision.
         if theirs.state == .waitingRoom {
-            return createReply && revision == 0 && ours.workerRevision == nil && theirs.branch == nil &&
-                theirs.remoteAgentID == nil && theirs.workerStarted == nil && theirs.resultText == nil && theirs.resultBranchFacts == nil
+            guard createReply, revision == 0, theirs.branch == nil, theirs.remoteAgentID == nil,
+                  theirs.workerStarted == nil, theirs.resultText == nil, theirs.resultBranchFacts == nil else { return .reject }
+            return ours.workerRevision == nil ? .accept : .stale
         }
-        guard revision > 0, revision >= (ours.workerRevision ?? 0),
-              theirs.task == ours.task, theirs.parentDepth == ours.parentDepth else { return false }
+        guard revision > 0, theirs.task == ours.task, theirs.parentDepth == ours.parentDepth else { return .reject }
+        // The create answer can predate branch assignment. It cannot name a different branch.
+        if revision < (ours.workerRevision ?? 0) {
+            guard theirs.state != .preparing || theirs.remoteAgentID == nil,
+                  ours.branch == nil || theirs.branch == nil || ours.branch == theirs.branch else { return .reject }
+            return .stale
+        }
+        guard ours.branch == nil || ours.branch == theirs.branch else { return .reject }
         if revision == ours.workerRevision {
             // Legacy projections have no proof of equality. Wait for a newer revision.
-            guard let hash = ours.workerReceiptHash else { return false }
-            return hash == Self.receiptHash(theirs)
+            guard let hash = ours.workerReceiptHash else { return .reject }
+            return hash == Self.receiptHash(theirs) ? .accept : .reject
         }
 
         let result = theirs.state == .delivering || theirs.state == .done
@@ -69,16 +82,20 @@ extension FleetDispatch {
               theirs.state == .failed || (theirs.failure == nil && theirs.failureDetail == nil),
               ours.workerStarted != true || theirs.workerStarted == true,
               theirs.remoteAgentID != nil || theirs.workerStarted != true,
-              theirs.remoteAgentID == nil || theirs.branch?.isEmpty == false else { return false }
+              theirs.remoteAgentID == nil || theirs.branch?.isEmpty == false else { return .reject }
         switch theirs.state {
         case .preparing:
-            return ours.state == .preparing && theirs.remoteAgentID == nil
-        case .running, .delivering, .done:
-            return theirs.remoteAgentID != nil
+            return ours.state == .preparing && theirs.remoteAgentID == nil ? .accept : .reject
+        case .running:
+            return theirs.remoteAgentID != nil ? .accept : .reject
+        case .delivering, .done:
+            guard theirs.remoteAgentID != nil, theirs.workerStarted == true else { return .reject }
+            // Research can finish without any commits or push, but still reports its assigned branch.
+            return theirs.resultBranchFacts == nil ? .missingBranchFacts : .accept
         case .failed, .cancelled:
-            return true
+            return .accept
         default:
-            return false
+            return .reject
         }
     }
 

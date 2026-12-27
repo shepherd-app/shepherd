@@ -161,13 +161,27 @@ struct OrchestratorFleetTests {
             reject(receipt, from: peer)
             receipt.workerRevision = 1
             receipt.workerStarted = false
+            let delayed = receipt
+            receipt.workerRevision = 2
             receipt.branch = "fleet/read"
             receipt.remoteAgentID = AgentID()
             reject(receipt, from: peer)
             receipt.remoteAgentID = nil
             reject(receipt, from: UUID())
             #expect(engine.changed(receipt, from: peer))
-            receipt.workerRevision = 2
+            let ledger = engine.directory.appendingPathComponent(FleetDispatch.outboundFile)
+            let preparing = try #require(engine.record(id))
+            let bytes = try Data(contentsOf: ledger)
+            engine.outbound[id] = nil
+            engine.load()
+            #expect(engine.record(id) == preparing)
+            engine.created(id, .success(delayed), completion: nil)
+            #expect(engine.record(id) == preparing)
+            #expect(try Data(contentsOf: ledger) == bytes)
+            var conflict = delayed
+            conflict.parentAgentID = AgentID()
+            #expect(engine.workerReceipt(conflict, preparing, createReply: true) == .reject)
+            receipt.workerRevision = 3
             receipt.remoteAgentID = AgentID()
             receipt.state = .running
             receipt.activity = "Reading"
@@ -189,12 +203,35 @@ struct OrchestratorFleetTests {
                 conflict(&bad)
                 reject(bad, from: peer)
             }
-            receipt.workerRevision = 3
+            receipt.workerRevision = 4
             receipt.workerStarted = true
             receipt.state = .delivering
             receipt.resultText = "Finished"
             receipt.activity = nil
             receipt.resultBranchFacts = .init(branch: "fleet/read")
+            for state in [FleetDispatchState.delivering, .done] {
+                var unstarted = receipt
+                unstarted.state = state
+                unstarted.workerStarted = false
+                reject(unstarted, from: peer)
+                unstarted.workerStarted = nil
+                reject(unstarted, from: peer)
+
+                var separate = restored
+                separate.id = UUID()
+                engine.outbound[separate.id] = separate
+                var incomplete = receipt
+                incomplete.id = separate.id
+                incomplete.state = state
+                incomplete.resultBranchFacts = nil
+                #expect(engine.changed(incomplete, from: peer))
+                let failed = try #require(engine.record(separate.id))
+                #expect(failed.state == .failed && failed.failure == FleetDispatchCode.turnFailed)
+                #expect(failed.resultText == nil && failed.failureDetail?.contains("branch") == true)
+                engine.load()
+                #expect(engine.changed(incomplete, from: peer))
+                #expect(engine.record(separate.id) == failed)
+            }
             let swaps: [(inout FleetDispatchRecord) -> Void] = [
                 { $0.branch = nil }, { $0.branch = "other"; $0.resultBranchFacts = .init(branch: "other") },
                 { $0.resultBranchFacts = .init(branch: "other") }, { $0.remoteAgentID = AgentID() },
@@ -315,6 +352,42 @@ struct OrchestratorFleetTests {
         #expect(FleetDispatch.launchProvider(nil) == nil)
     }
 
+    @Test func changedParentDepthCannotReplayOrReplaceAWorker() async throws {
+        let (a, b, origin) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true)
+        defer { a.stop(); b.stop() }
+        let sender = try await a.hostID()
+        try await b.server.queue.runThrowing {
+            let engine = try #require(b.server.fleet?.dispatch)
+            let parent = AgentID()
+            var known = FleetDispatchRecord(parentAgentID: parent, parentHostID: sender, parentHostName: a.name,
+                targetHostID: engine.hostID, state: .failed, failure: FleetDispatchCode.commitUnreachable,
+                title: "W1", task: "Read", repoKey: Fleet.repoKey, commitSHA: origin.sha, createdAt: 1)
+            known.orchestratorWork = 1
+            known.parentDepth = 2
+            engine.inbound[known.id] = .init(record: known)
+            #expect(engine.commitLedger())
+            let original = try #require(engine.inbound[known.id])
+            var replay = FleetDispatchCreate(dispatchID: known.id, task: known.task, title: known.title,
+                repoKey: known.repoKey, commitSHA: origin.sha,
+                from: .init(hostID: sender, hostName: a.name, agentID: parent, agentTitle: "", depth: 1))
+            replay.orchestratorWork = 1
+            let hash = FleetHash(of: Data())
+            for recovery in [false, true] {
+                if recovery {
+                    replay.snapshot = .init(commit: origin.sha, rootHash: hash, digest: hash, files: 0,
+                        directories: 0, deletions: 0, parts: 0, fileCount: 0, bytes: 0, repoOnly: true)
+                }
+                var refusal: FleetDispatchRefusal?
+                engine.receiveCreate(replay, from: sender) {
+                    if case .failure(let error) = $0 { refusal = error }
+                }
+                #expect(refusal?.code == FleetDispatchCode.invalid)
+                #expect(engine.inbound[known.id] == original)
+            }
+        }
+        #expect(b.dispatched.isEmpty)
+    }
+
     @Test func stopFencesAReplayedNamedDispatch() async throws {
         let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
         defer { a.stop(); b.stop() }
@@ -331,7 +404,7 @@ struct OrchestratorFleetTests {
         try await Fleet.wait("receiver to honor Stop") { b.taken().first?.state == .cancelled }
         var create = FleetDispatchCreate(dispatchID: sent.id, task: sent.task, title: sent.title, repoKey: sent.repoKey,
             commitSHA: sent.commitSHA, model: sent.model, thinking: sent.thinking,
-            from: .init(hostID: sent.parentHostID, hostName: sent.parentHostName, agentID: id, agentTitle: sent.parentTitle))
+            from: .init(hostID: sent.parentHostID, hostName: sent.parentHostName, agentID: id, agentTitle: sent.parentTitle, depth: sent.parentDepth))
         create.orchestratorWork = 1
         let replay = create
         let answer = await b.server.queue.run { () -> FleetDispatchState? in
