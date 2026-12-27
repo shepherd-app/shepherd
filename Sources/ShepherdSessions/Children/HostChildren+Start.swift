@@ -652,6 +652,12 @@ extension HostChildren {
             opening = true
             do { try command(run, "prompt", fields, timeout: configuration.promptBound, expected: closed, resuming: question) }
             catch let failure as Failure where failure.code == Self.unanswered {
+                // Cancellation takes precedence over uncertainty: a prompt withdrawn by a stop was not
+                // abandoned, so it reports the stop instead of asking whether the task began.
+                if lock.withLock({ run.cancelled }) || cancellation?.isCancelled == true {
+                    let stopped = lock.withLock({ run.error }).flatMap { $0.isEmpty ? nil : $0 }
+                    throw Failure(stopped ?? "Parent session ended or dispatch cancelled")
+                }
                 unacknowledged = true
                 throw failure
             }

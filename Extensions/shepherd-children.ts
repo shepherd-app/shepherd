@@ -1532,10 +1532,11 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     return new Promise((resolve, reject) => {
       // Only the first prompt owns this turn. A steer can't take credit for a turn already in flight.
       const first = type === "prompt" && !fields.streamingBehavior;
-      if (first) { run.launchPromptID = id; run.promptConsumed = false; }
+      if (first) { run.launchPromptID = id; }
       const unanswered = reason => {
-        if (first && !run.cancelled) {
-          if (run.promptConsumed) { resolve(undefined); return; }
+        // Cancellation takes precedence over uncertainty: a prompt withdrawn by a stop reports the stop.
+        if (run.cancelled) { reject(Error(run.error || "Parent session ended or dispatch cancelled")); return; }
+        if (first) {
           reason += `. Whether the helper began the task is unknown. Check ${run.sessionFile} and the working folder before retrying.`;
         }
         reject(Error(reason));
@@ -1652,10 +1653,9 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     const launch = run.launchPromptID;
     if (!run.cancelled && launch && run.pending.has(launch) && TURN_FRAMES.has(event.type)
       && (event.operationID == null || event.operationID === launch)) {
-      // Only this process's initial prompt owns a turn start. Consume the waiter
-      // before another frame (even a negative response in this chunk) can race it.
-      if (event.type === "agent_start" || event.type === "turn_start") takeCommand(run, launch)?.resolve(undefined);
-      else run.promptConsumed = true;
+      // Any turn activity on this fresh process proves it consumed the initial prompt. Settle the
+      // waiter before another frame (even a negative response in this chunk) can race it.
+      takeCommand(run, launch)?.resolve(undefined);
     }
     const cli = cliRuns.get(run.id);
     if (cli) {

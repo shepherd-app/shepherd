@@ -14,13 +14,15 @@ struct HostChildLaunchTests {
     private let scratch = ScratchDirectories()
 
     /// Speaks just enough of the RPC wire to open a session, take one prompt and settle; `HELPER_FIXTURE` makes it leave
-    /// at once (`exit`), never answer (`hang`), finish its turn without acknowledging the prompt (`noack`) or take the prompt
-    /// and say nothing (`mute`).
+    /// at once (`exit`), never answer (`hang`), finish its turn without acknowledging the prompt (`noack`), take the prompt
+    /// and say nothing (`mute`), take it and say nothing while ignoring SIGTERM (`defiant`), or finish a message and then
+    /// refuse the prompt (`weak-negative`).
     private static let helper = #"""
         #!/bin/sh
         case "$HELPER_FIXTURE" in
           exit) echo "fixture: not signed in" >&2; exit 3;;
           hang) exec /bin/sleep 600;;
+          defiant) trap '' TERM;;
         esac
         printf '%s\n' '{"type":"extension_ui_request","method":"notify","message":"{\"shepherdChildTools\":[\"read\",\"bash\",\"edit\",\"write\",\"grep\",\"find\",\"ls\"]}"}'
         while IFS= read -r line; do
@@ -43,8 +45,12 @@ struct HostChildLaunchTests {
             prompt)
               if [ -n "$SHEPHERD_CODEX_CHILD_DIR" ]; then echo prompt >> "$SHEPHERD_CODEX_CHILD_DIR/prompts"; fi
               case "$HELPER_FIXTURE" in
-                mute) continue;;
+                mute|defiant) continue;;
                 agent_start|turn_start) printf '{"type":"%s"}\n' "$HELPER_FIXTURE"; continue;;
+                weak-negative)
+                  printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"fixture weak"}],"stopReason":"stop"}}'
+                  printf '{"type":"response","id":"%s","success":false,"error":"negative acknowledgement"}\n' "$id"
+                  continue;;
               esac
               if [ "$HELPER_FIXTURE" != noack ]; then printf '{"type":"response","id":"%s","success":true}\n' "$id"; fi
               printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"fixture done"}],"stopReason":"stop"}}'
@@ -72,6 +78,7 @@ struct HostChildLaunchTests {
                          defaults: ChildProfiles.Defaults = .init(), inventory: LaunchInventory = .init(choices: []),
                          asked: Asked = Asked(), slow: Duration? = nil, startBound: TimeInterval = 0.5,
                          unverifiedFirst: Bool = false, piModels: [String] = ["fixture/fixture"], codex: Bool = false,
+                         claude: Bool = false, muse: Bool = false,
                          promptBound: TimeInterval = 0.5, resolveBound: TimeInterval? = nil, hold: ChildGate? = nil, secondHold: ChildGate? = nil) throws -> HostChildren {
         let root = try scratch.make("child-launch")
         let profiles = root.appendingPathComponent("profiles")
@@ -91,6 +98,19 @@ struct HostChildLaunchTests {
         if codex {
             let found = CodexInstallation.Status.ready(version: "0.154.0", binary: URL(fileURLWithPath: "/fixture/bin/codex"))
             launcher.codex = CodexHarness(home: root.appendingPathComponent("codex"), discovery: CodexDiscovery(found: found), executable: script)
+        }
+        if claude {
+            launcher.claude = ClaudeHarness(support: root)
+        }
+        if muse {
+            // An installed Muse is a version tree the runtime store accepts; admission never runs it.
+            let helpers = root.appendingPathComponent("harnesses/muse/versions/1.0.0-R100.1/Helpers")
+            try FileManager.default.createDirectory(at: helpers, withIntermediateDirectories: true)
+            try Data(#"{"active":"1.0.0-R100.1"}"#.utf8).write(to: root.appendingPathComponent("harnesses/muse/current.json"))
+            let binary = helpers.appendingPathComponent("muse")
+            try "#!/bin/sh\nexit 0\n".write(to: binary, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+            launcher.muse = MuseHarness(home: root.appendingPathComponent("muse"))
         }
         let parentEngine = AgentEngine.parse(parent).engine
         var configuration = HostChildren.Configuration(agentID: AgentID(), parentEngine: parentEngine, owner: "fixture", cwd: root.path,
@@ -123,11 +143,11 @@ struct HostChildLaunchTests {
     }
 
     /// A start blocks its caller, as a tool call's own thread does: never one of the test's.
-    private func start(_ runtime: HostChildren, _ call: [String: String] = [:]) async -> Result<String, HostChildren.Failure> {
+    private func start(_ runtime: HostChildren, _ call: [String: String] = [:], cancellation: ToolCallCancellation? = nil) async -> Result<String, HostChildren.Failure> {
         await withCheckedContinuation { continuation in
             Thread.detachNewThread {
                 do {
-                    let receipt = try runtime.start(["task": "fixture task"].merging(call) { $1 }, cancellation: nil)
+                    let receipt = try runtime.start(["task": "fixture task"].merging(call) { $1 }, cancellation: cancellation)
                     continuation.resume(returning: .success(receipt["id"] as? String ?? ""))
                 } catch let failure as HostChildren.Failure {
                     continuation.resume(returning: .failure(failure))
@@ -241,6 +261,22 @@ struct HostChildLaunchTests {
         defer { unsure.shutdown() }
         #expect(refusal(await start(unsure, ["model": "fixture/fixture"])).contains(try #require(LaunchInventory.Problem.checking.errorDescription)))
         #expect(unsure.lock.withLock { unsure.runs.isEmpty })
+    }
+
+    @Test func everyDocumentedHelperRouteResolvesWhenItsHarnessIsReady() async throws {
+        // The routes the helper guidance names, each through live admission: nothing is guessed.
+        let asked = Asked()
+        let inventory = LaunchInventory(choices: [
+            Self.choice(.pi), Self.choice(.codex, "openai/gpt-5"), Self.choice(.claude, "anthropic/opus"),
+            Self.choice(.muse, "meta/maverick"), Self.choice(.kestrel, "anthropic/fixture"),
+        ])
+        let runtime = try runtime(inventory: inventory, asked: asked, codex: true, claude: true, muse: true)
+        defer { runtime.shutdown() }
+        for model in ["pi:fixture/fixture", "codex:openai/gpt-5", "claude:anthropic/opus", "muse:meta/maverick", "kestrel:anthropic/fixture"] {
+            #expect(try await resolve(runtime, model).get() == model)
+        }
+        #expect(asked.all == ["pi fixture/fixture", "codex openai/gpt-5", "claude anthropic/opus", "muse meta/maverick", "kestrel anthropic/fixture"])
+        #expect(runtime.lock.withLock { runtime.runs.isEmpty })
     }
 
     @Test func severalReadyHarnessesAreBrokenByTheParentsOrRefused() async throws {
@@ -582,6 +618,35 @@ struct HostChildLaunchTests {
         runtime.cancel(run)
         try await settled(runtime, run)
         #expect(run.state == "stopped")
+    }
+
+    @Test func aWeakTurnSignalStillSettlesThePromptBeforeALateNegative() async throws {
+        let runtime = try runtime(mode: "weak-negative", promptBound: 0.3)
+        defer { runtime.shutdown() }
+        let id = try await start(runtime).get()
+        let run = try only(runtime)
+        #expect(runtime.lock.withLock { run.id == id && run.state == "running" && !run.cancelled })
+        #expect(run.output == "fixture weak")
+        runtime.cancel(run)
+        try await settled(runtime, run)
+        #expect(run.state == "stopped")
+    }
+
+    @Test func cancellingAnUnacknowledgedPromptReportsTheStopNotUncertainty() async throws {
+        // The helper ignores SIGTERM, so the prompt bound lapses while the stop is still escalating.
+        let runtime = try runtime(mode: "defiant", promptBound: 0.3)
+        defer { runtime.shutdown() }
+        let cancellation = ToolCallCancellation()
+        async let refused = start(runtime, cancellation: cancellation)
+        try await eventually("the prompt in flight") {
+            runtime.lock.withLock { runtime.runs.values.first?.launchPromptID != nil }
+        }
+        cancellation.cancel()
+        let said = refusal(await refused)
+        let run = try only(runtime)
+        try await settled(runtime, run)
+        #expect(said.contains("Cancelled") && !said.contains("unknown"))
+        #expect(run.state == "stopped" && run.error == "Cancelled")
     }
 
     @Test func anUnacknowledgedPromptWithNoSignOfATurnIsStoppedAsUncertain() async throws {

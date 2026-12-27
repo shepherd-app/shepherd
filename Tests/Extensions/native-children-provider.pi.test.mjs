@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
-import { children, fixtureParentEnv, harness, providerServer, put, scratchHome, tempDir, withEnv } from "./fixtures/children-harness.mjs";
+import { children, fixtureParentEnv, harness, providerServer, put, scratchHome, tempDir, until, withEnv } from "./fixtures/children-harness.mjs";
 
 async function withParent(dir, home, fn) {
   const host = await projectConfigHost(path.join(dir, "shepherd.sock"));
@@ -315,6 +315,12 @@ test("a Pi parent checks the host route and explicit effort before starting a he
           send({ type: "agent_settled" });
           continue;
         }
+        if (type === "prompt" && message === "weak-negative") {
+          appendFileSync(arg("--session-dir") + "/prompts", message);
+          send({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{type: "text", text: "weak"}] } });
+          send({ type: "response", id, success: false, error: "negative acknowledgement" });
+          continue;
+        }
         send({ id, type: "response", success: true, data: { model, models: [model], levels: ["high"], thinkingLevel: arg("--thinking") } });
       }`);
     const setup = { command: [process.execPath, script], endpointProviders: ["fixture"] };
@@ -335,7 +341,7 @@ test("a Pi parent checks the host route and explicit effort before starting a he
         // A matching start must settle independently of the command timer. The safety
         // deadline aborts the fixture long before the missing-ack timeout could rescue it.
         timers.promptBound = 60_000;
-        for (const task of ["working", "late-negative"]) {
+        for (const task of ["working", "late-negative", "weak-negative"]) {
           const working = await h.call("start", { task, model: "fixture/fixture:high" }, AbortSignal.timeout(5000));
           assert.equal(working.state, "running");
           assert.equal((await h.call("result", { id: working.id })).state, "running");
@@ -344,11 +350,12 @@ test("a Pi parent checks the host route and explicit effort before starting a he
         }
         timers.promptBound = 300;
         await assert.rejects(h.call("start", { task: "unrelated", model: "fixture/fixture:high" }), /negative acknowledgement/);
-        // A completed turn proves receipt even without a prompt acknowledgement.
+        // A completed turn proves receipt even without a prompt acknowledgement. The start returns on
+        // the turn's first signal; completion itself follows on its own.
         const done = await h.call("start", { task: "noack", model: "fixture/fixture:high" });
         assert.deepEqual(requests.at(-1), ["fixture", "fixture/fixture", "high"], "the call's suffix is explicit");
         assert.equal(done.output, "done");
-        assert.equal(done.state, "complete");
+        await until(async () => (await h.call("result", { id: done.id })).state === "complete");
         await assert.rejects(h.call("start", { task: "mute", model: "fixture/fixture:high" }),
           /acknowledgement timed out.*Whether the helper began the task is unknown.*working folder before retrying/);
         const { id } = (await h.call("result", {})).find(run => run.task === "mute");
@@ -363,6 +370,89 @@ test("a Pi parent checks the host route and explicit effort before starting a he
         h.ctx.model = { provider: "fixture", id: "fixture" };
         await assert.rejects(h.call("start", { task: "x", model: "inherit", thinking: "low" }), /did not verify/);
         assert.deepEqual(requests.slice(-2), [["fixture", "pi:fixture/fixture", undefined], ["fixture", "pi:fixture/fixture", "low"]]);
+      } finally { await h.shutdown(); }
+    });
+  } finally { server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a host-verified route still needs its harness installed before a helper starts", async () => {
+  const dir = tempDir("route-gates");
+  const server = net.createServer(socket => {
+    socket.on("error", () => {});
+    socket.on("data", children.jsonLines(frame => {
+      if (frame.type !== "resolveChildModel") return;
+      socket.write(JSON.stringify({ id: frame.id, type: "childModel", model: frame.model }) + "\n");
+    }, error => socket.destroy(error)));
+  });
+  try {
+    const env = fixtureParentEnv(dir, scratchHome(dir));
+    await new Promise(resolve => server.listen(env.SHEPHERD_SOCKET, resolve));
+    await withEnv({ ...env, SHEPHERD_CHILD_MODEL_ROUTE: "1" }, async () => {
+      const h = await harness(dir, { models: [] });
+      try {
+        for (const [model, reason] of [
+          ["claude:anthropic/opus", /Install and enable Claude Code/],
+          ["muse:meta/maverick", /Enable and install Muse Code/],
+          ["codex:openai/gpt-5", /Enable and install Codex/],
+          ["kestrel:fixture/fixture", /Kestrel is off/],
+        ]) {
+          await assert.rejects(h.call("start", { task: "x", model }), reason);
+        }
+        assert.deepEqual(await h.call("result", {}), [], "no run was made for any of them");
+      } finally { await h.shutdown(); }
+    });
+  } finally { server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("cancelling an unacknowledged prompt reports the stop, not uncertainty", async () => {
+  const dir = tempDir("route-stop");
+  const server = net.createServer(socket => {
+    socket.on("error", () => {});
+    socket.on("data", children.jsonLines(frame => {
+      if (frame.type !== "resolveChildModel") return;
+      socket.write(JSON.stringify({ id: frame.id, type: "childModel", model: "kestrel:fixture/fixture" }) + "\n");
+    }, error => socket.destroy(error)));
+  });
+  try {
+    const env = fixtureParentEnv(dir, scratchHome(dir));
+    await new Promise(resolve => server.listen(env.SHEPHERD_SOCKET, resolve));
+    const script = path.join(dir, "fake-kestrel.mjs");
+    put(script, `
+      import { createInterface } from "node:readline";
+      import { appendFileSync } from "node:fs";
+      process.on("SIGTERM", () => {});
+      const arg = key => process.argv[process.argv.indexOf(key) + 1];
+      const model = { provider: arg("--provider-label"), id: arg("--model") };
+      const send = frame => console.log(JSON.stringify(frame));
+      send({ type: "extension_ui_request", method: "notify", message: JSON.stringify({ shepherdChildTools: arg("--tools").split(",") }) });
+      for await (const line of createInterface({ input: process.stdin })) {
+        const { id, type, message } = JSON.parse(line);
+        if (type === "prompt") { appendFileSync(arg("--session-dir") + "/prompts", message); send({ type: "agent_start", operationID: "stale" }); continue; }
+        send({ id, type: "response", success: true, data: { model, models: [model], levels: ["high"], thinkingLevel: arg("--thinking") } });
+      }`);
+    const setup = { command: [process.execPath, script], endpointProviders: ["fixture"] };
+    await withEnv({ ...env, SHEPHERD_CHILD_MODEL_ROUTE: "1", SHEPHERD_KESTREL_CHILD: JSON.stringify(setup) }, async () => {
+      const h = await harness(dir, { models: [], timers: { setInterval, clearInterval, promptBound: 300 } });
+      try {
+        const controller = new AbortController();
+        const started = h.call("start", { task: "mute", model: "fixture/fixture:high" }, controller.signal);
+        // The prompt reached the helper when it recorded the task; abort then, while the
+        // bound still has far to run and the stop still has to escalate past SIGTERM.
+        await until(() => {
+          try {
+            return fs.readdirSync(path.join(dir, "children")).some(id => fs.existsSync(path.join(dir, "children", id, "prompts")));
+          } catch { return false; }
+        });
+        controller.abort();
+        await assert.rejects(started, (error) => {
+          assert.match(error.message, /Cancelled/);
+          assert.doesNotMatch(error.message, /unknown/);
+          return true;
+        });
+        const [row] = await h.call("result", {});
+        const stopped = await h.call("result", { id: row.id });
+        assert.equal(stopped.state, "stopped");
+        assert.equal(stopped.error, "Cancelled");
       } finally { await h.shutdown(); }
     });
   } finally { server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
