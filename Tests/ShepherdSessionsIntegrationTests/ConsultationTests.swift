@@ -31,7 +31,7 @@ struct ConsultationTests {
             let prompt = WorkerConsultation.Prompt(question: "Layout?", details: nil, options: [], pictures: [])
             let shown = source.state.presentConsultation(.init(address: address, untrusted: prompt),
                                                          worker: source.state, dock: .init(address: address, leadID: AgentID(),
-                                                             workerID: AgentID(), workTitle: "Task", surface: .workerOverride)) { _ in false }
+                                                             workerID: AgentID(), workTitle: "Task", surface: .workerOverride)) { _ in .unavailable }
             #expect(shown)
             #expect(source.state.askedQuestion == nil)
             return (source.state.handoff, address.attempt)
@@ -169,6 +169,85 @@ struct ConsultationTests {
         #expect(try await read(s.mail, 2) == "[]")
     }
 
+    @Test func cancelledPreparationStillWakesForTheOtherWorker() async throws {
+        let s = try await OrchestratorDeskTests.Setup()
+        defer { s.stop() }
+        let server = s.h.server, lead = s.lead
+        try await s.dispatch(.init(title: "One", brief: "stall"), .init(title: "Two", brief: "stall"))
+        for work in 1...2 { try await s.runs(work) }
+        let one = try #require(s.thread(1)?.id), two = try #require(s.thread(2)?.id)
+        try await eventuallyOnMain("both running") {
+            server.queue.sync { [one, two].allSatisfy { server.rpcThread(forAgent: $0)?.running == true } }
+        }
+        server.orchestratorDesk = nil
+        let first = try ExtensionClient(path: s.h.socketPath), second = try ExtensionClient(path: s.h.socketPath)
+        defer { first.closeConnection(); second.closeConnection() }
+        let prompt = OrchestratorCall.consult(question: "report.order", details: nil, options: nil, pictures: nil)
+        try first.send(.orchestrator(id: 1, agent: one, request: prompt))
+        try second.send(.orchestrator(id: 2, agent: two, request: prompt))
+        try await eventuallyOnMain("waiting tickets") { server.queue.sync { server.consultations.count == 2 } }
+        let a = try #require(server.queue.sync { server.consultations.values.first { $0.worker == one }?.id })
+        let b = try #require(server.queue.sync { server.consultations.values.first { $0.worker == two }?.id })
+        var hosting = s.hosting
+        var preparations = 0
+        hosting.launch = { [unowned server] in
+            preparations += 1
+            if preparations == 1 {
+                // Only A passed the preflight. B joins twice during launch preparation.
+                server.orchestratorDesk?.wakeForConsultation(lead, ticket: b)
+                server.orchestratorDesk?.wakeForConsultation(lead, ticket: b)
+                server.queue.sync { server.cancelConsultations { $0.id == a } }
+            }
+            return AgentLaunchSettings()
+        }
+        server.orchestratorDesk = OrchestratorDesk(server: server, hosting: hosting)
+        s.desk.wakeForConsultation(lead, ticket: a)
+        #expect(try await read(first, 1).contains("without an answer"))
+        let message = try await read(s.mail, 0)
+        let notice = try JSONDecoder().decode(WorkerConsultation.self, from: Data(try #require(message.split(separator: "\n").last).utf8))
+        #expect(preparations == 2 && notice.address.questionID == b)
+        try s.mail.send(.orchestrator(id: 3, agent: lead, request: .resolve(work: 2, questionID: b,
+            attempt: notice.address.attempt, advice: "1", escalate: false)))
+        _ = try await read(s.mail, 3)
+        #expect(try await read(second, 2).contains("NOT the person"))
+        #expect(server.queue.sync { server.consultations.isEmpty })
+    }
+
+    @Test(arguments: [40, 64])
+    func onlyTheRevisionFieldAcceptsAFullObjectID(_ length: Int) async throws {
+        let s = try await OrchestratorDeskTests.Setup()
+        defer { s.stop() }
+        let server = s.h.server, lead = s.lead
+        try await s.dispatch(.init(title: "Review", brief: "stall"))
+        try await s.runs(1)
+        let worker = try #require(s.thread(1)?.id)
+        try await eventuallyOnMain("worker ready") { server.queue.sync { server.rpcThread(forAgent: worker)?.running == true } }
+        let channel = try ExtensionClient(path: s.h.socketPath)
+        defer { channel.closeConnection() }
+        let hash = String(repeating: "Aa90", count: length / 4)
+        for (offset, key) in ["work.revision", "design.target"].enumerated() {
+            try channel.send(.orchestrator(id: offset + 1, agent: worker, request: .consult(question: key, details: nil, options: nil, pictures: nil)))
+            try await eventuallyOnMain("decision") { server.queue.sync { server.rpcThread(forAgent: lead)?.dialogs.count == 1 } }
+            guard case .snapshot(let card) = try await server.nativeThread(agentID: lead, request: .snapshot()) else {
+                Issue.record("No decision"); return
+            }
+            let dialog = try #require(card.dialogs.first)
+            func answer(_ value: String) async throws -> NativeThreadResult {
+                try await server.nativeThread(agentID: lead, request: .answer(expectedSessionID: card.piSessionID,
+                    generation: card.generation, operationID: UUID(), dialogID: dialog.id, answer: .input(value: value)))
+            }
+            for invalid in ["glpat-" + "fake", hash + "!", String(repeating: "Z", count: length)] + (offset == 1 ? [hash] : []) {
+                guard case .failure("invalid_answer", let message) = try await answer(invalid), !message.contains(invalid) else {
+                    Issue.record("Unsafe or invalid answer not rejected generically"); return
+                }
+            }
+            let valid = offset == 0 ? hash : "Compact"
+            guard case .accepted = try await answer(valid) else { Issue.record("Valid answer refused"); return }
+            #expect(try await read(channel, offset + 1).contains(valid))
+            guard case .failure("dialog_unavailable", _) = try await answer(valid) else { Issue.record("Stale answer reused"); return }
+        }
+    }
+
     @Test func preparedWakeCannotBorrowAnotherTicketOrConsumeRecovery() async throws {
         let s = try await OrchestratorDeskTests.Setup()
         defer { s.stop() }
@@ -291,7 +370,7 @@ struct ConsultationTests {
         #expect(inspection.dialogs.first?.consultation?.surface == .workerOverride)
         #expect(inspection.dialogs.first?.consultation?.address == address)
         if question == "design.target" { #expect(dialog.title.contains("Which design target")) }
-        if question == "work.revision" { #expect(dialog.title.contains("no verified commit")) }
+        if question == "work.revision" { #expect(dialog.title.contains("has not verified")) }
         let banner = ThreadBanners.question(card.dialogs, asked: "Worker question W1", title: "Desk",
                                             target: .agent(lead), automation: false)
         #expect(banner.actions == [.open] && banner.question == nil && !banner.body.contains(question))
@@ -325,10 +404,10 @@ struct ConsultationTests {
                 Issue.record("Lead could not inspect worker crop"); return
             }
             #expect(chunk.data == Data([3, 4]))
-            for invalid in [raw, "clientSecret=synthetic"] {
+            for invalid in [raw, "clientSecret=synthetic", "glpat-" + "fake"] {
                 let stale = try await server.nativeThread(agentID: lead, request: .answer(expectedSessionID: card.piSessionID,
                     generation: card.generation, operationID: UUID(), dialogID: dialog.id, answer: .input(value: invalid)))
-                guard case .failure = stale else { Issue.record("Accepted unsafe text as a human answer"); return }
+                guard case .failure("invalid_answer", _) = stale else { Issue.record("Accepted unsafe text as a human answer"); return }
             }
             #expect(dialog.pictures?.first?.option == 1 && dialog.pictures?.first?.byteCount == 2)
         }

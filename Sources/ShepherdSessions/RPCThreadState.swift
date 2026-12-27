@@ -1879,11 +1879,14 @@ final class RPCThreadState {
                 return
             }
             if let receive = consultationAnswers[dialogID] {
-                guard (dialogs[index].consultation?.surface != .leadDecision || index == 0), receive(answer) else {
+                let hidden = dialogs[index].consultation?.surface == .leadDecision && index != 0
+                switch hidden ? .unavailable : receive(answer) {
+                case .accepted: completion(accepted)
+                case .invalid:
+                    completion(.failure(code: "invalid_answer", message: "Check the answer format and omit sensitive data. The question is still open."))
+                case .unavailable:
                     completion(.failure(code: "dialog_unavailable", message: "This consultation is no longer available."))
-                    return
                 }
-                completion(accepted)
                 return
             }
             if case .choices(let values, let text) = answer {
@@ -3912,7 +3915,8 @@ final class RPCThreadState {
     }
 
     // These live only for the waiting tool call. Never forward their answers to harness stdin.
-    private var consultationAnswers: [String: (NativeDialogAnswer) -> Bool] = [:]
+    enum ConsultationResponse { case accepted, invalid, unavailable }
+    private var consultationAnswers: [String: (NativeDialogAnswer) -> ConsultationResponse] = [:]
     private var consultationOverrides = Set<String>()
     private var consultationDrawn: [String: () -> Void] = [:]
 
@@ -3933,7 +3937,7 @@ final class RPCThreadState {
     }
 
     func presentConsultation(_ notice: WorkerConsultation, worker: RPCThreadState, dock: WorkerConsultation.Dock,
-                             receive: @escaping (NativeDialogAnswer) -> Bool) -> Bool {
+                             receive: @escaping (NativeDialogAnswer) -> ConsultationResponse) -> Bool {
         let id = "consult:" + notice.address.questionID.uuidString
         guard dialogs.count < Self.dialogLimit, !dialogs.contains(where: { $0.id == id }) else { return false }
         let prompt = notice.untrusted

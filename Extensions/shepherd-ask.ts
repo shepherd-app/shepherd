@@ -91,8 +91,9 @@ function pictureSpecs(raw, count, cwd) {
     let text = typeof raw[i] === "string" && raw[i].length <= MAX_PICTURE_TEXT ? raw[i].trim() : "";
     if (!text) return null;
     let crop;
-    const at = text.indexOf("@");
-    if (at >= 0) {
+    const at = text.lastIndexOf("@");
+    if (at >= 0 && (text.slice(at).includes(",") || !/\.[A-Za-z][A-Za-z0-9]*$/.test(text.slice(at)))) {
+      if (text.slice(0, at).includes(",")) return null;
       const suffix = text.slice(at);
       if (!/^@[0-9]{1,6}(?:\.[0-9]+)?(?:,[0-9]{1,6}(?:\.[0-9]+)?){3}$/.test(suffix)) return null;
       const box = suffix.slice(1).split(",").map(Number);
