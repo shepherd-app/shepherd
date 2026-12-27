@@ -88,7 +88,19 @@ extension OrchestratorDesk {
     func workerChanged(_ parent: AgentID, _ dispatch: UUID) async {
         guard let item = lead(parent)?.work.first(where: { $0.placement?.remote?.dispatchID == dispatch }) else { return }
         if item.state == .stopped { return await cancelWorker(dispatch, parent: parent) }
-        let record = await server.queue.run { [server] in server.fleet?.dispatch.record(dispatch) }
+        let record = await server.queue.run { [server] () -> FleetDispatchRecord? in
+            guard let engine = server.fleet?.dispatch, let record = engine.record(dispatch) else { return nil }
+            guard item.followsRemote, record.parentAgentID == parent, let remote = item.placement?.remote,
+                  record.state == .delivering || record.state == .done else { return record }
+            let checked = remote.checkedOutcome(record, work: item.id)
+            if checked.state == .failed {
+                // Persist the refusal first. A restart can replay it even if the
+                // lead save fails; no invalid delivery is left live forever.
+                engine.outbound[dispatch] = checked
+                engine.save()
+            }
+            return checked
+        }
         if let record, record.parentAgentID != parent || record.orchestratorWork != item.id { return }
         if item.followsRemote {
             // Status reads and periodic checks are read-only until the projection changes.

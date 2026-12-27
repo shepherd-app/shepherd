@@ -660,11 +660,19 @@ extension FleetDispatch {
         let comparison = entry.record.comparisonBranch ?? entry.record.start?.base.flatMap { base in
             base.hasPrefix("origin/") ? String(base.dropFirst("origin/".count)) : nil
         }
+        let worker = entry.record.orchestratorWork != nil
         Task.detached { [weak self] in
-            let summary = branch.map { FleetDispatchGit.branchFacts(worktree: worktree, branch: $0, start: start, comparison: comparison) }
+            let summary = worker
+                ? FleetDispatchGit.workerBranchFacts(worktree: worktree, branch: branch, start: start)
+                : branch.map { FleetDispatchGit.branchFacts(worktree: worktree, branch: $0, start: start, comparison: comparison) }
             self?.queue.async {
                 guard let self, var entry = self.inbound[id], entry.record.state == .running, entry.finishingRun == token else { return }
                 entry.finishingRun = nil
+                if worker, summary == nil || summary?.branch != entry.record.branch {
+                    entry.record.resultText = nil
+                    entry.record.resultBranchFacts = nil
+                    return self.failRun(id, entry, message: "Cannot verify the worker's assigned branch and committed head.")
+                }
                 entry.record.resultText = String(text.prefix(FleetDispatchProtocol.maxResultBytes))
                 entry.acknowledgedWorkerRevision = nil
                 entry.record.resultBranchFacts = summary

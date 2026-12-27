@@ -20,13 +20,16 @@ struct OrchestratorRevision: Equatable, Sendable {
     let review: OrchestratorPullRequest?
     var remote: OrchestratorRemote? = nil
 
-    static func required(for item: OrchestratorWork, in lead: OrchestratorLead) throws -> Self? {
+    static func required(for item: OrchestratorWork, in lead: OrchestratorLead, deferUnfinished: Bool = false) throws -> Self? {
         var sources = Set(item.after)
         if let review = item.reviews { sources.insert(review) }
         var revision: Self?
         for id in sources.sorted() {
             guard let work = lead[id] else { throw OrchestratorRefusal("Missing prerequisite W\(id).") }
-            if item.reviews != id, work.state == .merged || work.state == .done { continue }
+            if item.reviews != id {
+                if work.state == .merged || work.state == .done { continue }
+                if deferUnfinished, work.state == .waiting || work.state == .working { continue }
+            }
             guard work.state == .inReview, work.spaceID == item.spaceID, let branch = work.placement?.remote?.branch ?? work.branch, ChangesService.isSafeName(branch) else {
                 throw OrchestratorRefusal("W\(id) needs a settled branch in this project.")
             }

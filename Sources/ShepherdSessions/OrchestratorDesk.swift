@@ -168,21 +168,28 @@ final class OrchestratorDesk {
             // A restored board receipt alone is not evidence of execution.
             // Validate after edges against the live ledger before saving siblings.
             let checked = numbers.compactMap { current[$0] == nil ? preview[$0] : nil }.filter { item in
-                item.reviews != nil || item.after.contains { current[$0]?.state == .inReview && current[$0]?.placement?.remote != nil }
+                item.reviews != nil || !item.after.isEmpty
             }
             for item in checked {
-                guard let project = state.spaces.first(where: { $0.id == item.spaceID }),
-                      let revision = try OrchestratorRevision.required(for: item, in: current) else {
-                    throw OrchestratorRefusal("Missing dependency revision.")
+                guard let revision = try OrchestratorRevision.required(for: item, in: preview, deferUnfinished: true) else { continue }
+                guard let project = state.spaces.first(where: { $0.id == item.spaceID }) else {
+                    throw OrchestratorRefusal("Missing dependency project.")
                 }
                 if item.reviews != nil {
                     _ = try await revision.verifyReview(in: project, links: server.pullRequestLinks)
-                } else {
-                    guard let remote = revision.remote, let repository = revision.repository,
+                } else if let remote = revision.remote {
+                    guard let repository = revision.repository,
                           let dependency = FleetWorkerDependency(work: revision.source, remote: remote),
                           await verifiesSource(dependency, owner: id, target: remote.hostID, project: project, repository: repository) else {
                         throw OrchestratorRefusal("Cannot confirm the original worker result and project.")
                     }
+                } else {
+                    _ = try await Task.detached {
+                        guard let binding = OrchestratorRepository.verified(project) else {
+                            throw OrchestratorRefusal("Cannot verify the dependency project.")
+                        }
+                        return try revision.pin(in: binding.path, repoKey: binding.key)
+                    }.value
                 }
             }
             // All or none: a refused item leaves nothing half dispatched.

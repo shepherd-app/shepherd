@@ -132,6 +132,81 @@ struct OrchestratorFleetTests {
         }
     }
 
+    @Test func anotherPublishedBranchFailsWorkerInsteadOfStrandingTheLead() async throws {
+        let (a, b, origin) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
+        defer { a.stop(); b.stop() }
+        for mac in [a, b] { try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/web.git"], in: mac.folder) }
+        let (parent, desk) = try await lead(on: a)
+        let owner = parent.agent.id
+        _ = try await desk.perform(.dispatch(work: [.init(title: "Produce", brief: "stall", host: b.name)]), from: owner)
+        let thread = try await b.runningThread()
+        let folder = URL(fileURLWithPath: try #require(thread.worktreePath))
+        try await Fleet.wait("assigned checkout") { (try? Fleet.head(folder)) == origin.sha }
+        let assigned = try #require(b.taken().first?.branch)
+        try b.report(thread.id, .working)
+        try await Fleet.wait("actual execution") { desk.lead(owner)?[1]?.state == .working }
+        try git(["switch", "-c", "other-published"], in: folder)
+        try git(["commit", "--allow-empty", "-m", "Wrong branch"], in: folder)
+        // Never push via the configured identity URL; only to the scratch bare repo.
+        try git(["push", origin.url.path, "refs/heads/other-published"], in: folder)
+        let ordinary = FleetDispatchGit.branchFacts(worktree: folder.path, branch: assigned, start: origin.sha)
+        #expect(ordinary.branch == "other-published" && ordinary.pushed)
+        // The stall stub intentionally never settles. Drive the receiver's
+        // settled-turn callback, not an extension .done that pi holds while running.
+        await b.server.queue.run {
+            b.server.fleet?.dispatch.agentStatusChanged(thread.id, .done)
+        }
+        try await Fleet.wait("explicit receiver refusal") { b.taken().first?.state == .failed }
+        try await Fleet.wait("failure reaches lead") { a.sent().first?.state == .failed && desk.lead(owner)?[1]?.state == .failed }
+        for record in [try #require(b.taken().first), try #require(a.sent().first)] {
+            #expect(record.failure == FleetDispatchCode.turnFailed && record.failureDetail?.contains("assigned branch") == true)
+            #expect(record.branch == assigned && record.resultBranchFacts == nil && record.resultText == nil)
+        }
+        #expect(desk.lead(owner)?[1]?.placement?.remote?.head == nil)
+    }
+
+    @Test(arguments: ["missing", "wrong-repo", "repointed"])
+    func invalidSettledEdgeRejectsReviewAndSiblingsAtomically(_ problem: String) async throws {
+        let (a, b, origin) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
+        defer { a.stop(); b.stop() }
+        for mac in [a, b] { try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/web.git"], in: mac.folder) }
+        let (parent, desk) = try await lead(on: a)
+        let owner = parent.agent.id, space = a.space.id
+        let binding = try #require(OrchestratorRepository.verified(a.space))
+        let reviewBranch = "orchestrator/review"
+        let sourceBranch = "orchestrator/dependency"
+        try git(["branch", reviewBranch], in: a.folder)
+        if problem != "missing" { try git(["branch", sourceBranch], in: a.folder) }
+        let original = OrchestratorRepository(key: problem == "wrong-repo" ? "github.com/acme/other" : binding.key,
+            path: problem == "repointed" ? binding.path + "-old" : binding.path)
+        let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/web", number: 7)
+        var hosting = a.server.headlessPullRequestHosting(closeOnMerge: { false })
+        hosting.lookup = { _ in nil }
+        let sha = origin.sha
+        hosting.lookupURL = { _, _ in .init(ref: ref, state: .open, headRefName: reviewBranch, headRefOid: sha) }
+        _ = a.server.servePullRequestLinks(hosting)
+        let sources = [(reviewBranch, binding, AgentID()), (sourceBranch, original, AgentID())]
+        try await desk.change(owner) { lead, now in
+            for (branch, repo, thread) in sources {
+                let number = try lead.add(.init(title: branch, brief: "Change", spaceID: space), at: now)
+                _ = lead.claim(number, thread: thread, branch: branch, repository: repo, at: now)
+                lead.turnEnded(thread, text: "Committed", pullRequest: branch == reviewBranch
+                    ? .init(number: 7, url: ref.url, merged: false, head: sha) : nil, at: now)
+            }
+            lead.updates.removeAll()
+        }
+        let before = desk.lead(owner)
+        await #expect(throws: OrchestratorRefusal.self) {
+            try await desk.perform(.dispatch(work: [
+                .init(title: "Review", brief: "stall", reviews: 1, host: b.name),
+                .init(title: "Pending", brief: "stall", kind: .research),
+                .init(title: "Dependent", brief: "stall", after: ["Pending", "W2"], host: b.name)
+            ]), from: owner)
+        }
+        #expect(desk.lead(owner) == before && desk.lead(owner)?[1]?.reviewRounds == 0)
+        #expect(a.sent().isEmpty && b.taken().isEmpty)
+    }
+
     @Test(arguments: ["after", "review", "moved", "old"])
     func remoteResultStaysOnItsOriginalMac(_ mode: String) async throws {
         let (a, b, origin) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
@@ -289,6 +364,38 @@ struct OrchestratorFleetTests {
         #expect(b.dispatched.isEmpty)
         if boundary != "launch" { #expect(b.taken().isEmpty) }
         await mac.server.queue.run { mac.server.fleet?.dispatch.writeLedger = FleetStore.write }
+    }
+
+    @Test func incompleteStoredDeliveryIsRetiredOnceWithoutPublishingItsText() async throws {
+        let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
+        defer { a.stop(); b.stop() }
+        let (parent, desk) = try await lead(on: a)
+        let owner = parent.agent.id, space = a.space.id
+        let remote = OrchestratorRemote(dispatchID: UUID(), hostID: try await b.hostID(), name: b.name,
+            repoKey: Fleet.repoKey, commit: try Fleet.head(a.folder))
+        try await desk.change(owner) { lead, now in
+            let number = try lead.add(.init(title: "Verify", brief: "Check", spaceID: space, host: remote.name), at: now)
+            _ = lead.claimRemote(number, remote: remote, model: "stub/model-a", thinking: .off, at: now)
+        }
+        let sender = try await a.hostID()
+        try await a.server.queue.runThrowing {
+            let engine = try #require(a.server.fleet?.dispatch)
+            var legacy = FleetDispatchRecord(id: remote.dispatchID, parentAgentID: owner, parentHostID: sender,
+                parentHostName: a.name, targetHostID: remote.hostID, state: .delivering, title: "Verify", task: "Check",
+                repoKey: remote.repoKey, commitSHA: remote.commit, branch: "fleet/unverified",
+                resultText: "unverified success", createdAt: engine.now)
+            legacy.orchestratorWork = 1
+            engine.outbound[legacy.id] = try JSONDecoder().decode(FleetDispatchRecord.self, from: JSONEncoder().encode(legacy))
+        }
+        await desk.workerChanged(owner, remote.dispatchID)
+        let message = try #require(await parent.nextMessage())
+        #expect(message.text.contains("failed") && !message.text.contains("unverified success"))
+        #expect(desk.lead(owner)?[1]?.state == .failed && desk.lead(owner)?[1]?.placement?.remote?.branch == nil)
+        let retired = try #require(a.sent().first)
+        #expect(retired.state == .failed && retired.resultText == nil && retired.branch == nil)
+        await desk.workerChanged(owner, remote.dispatchID)
+        let duplicate = await parent.nextMessage(timeout: .milliseconds(200))
+        #expect(duplicate == nil && b.dispatched.isEmpty)
     }
 
     @Test func workerRejectsGenericControlsAndForgedPushes() async throws {
