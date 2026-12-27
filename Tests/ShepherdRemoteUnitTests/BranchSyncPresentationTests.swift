@@ -37,6 +37,13 @@ struct BranchSyncPresentationTests {
         #expect(row.label == "No upstream" && row.action == nil && row.note == "Fetch origin.")
     }
 
+    /// A new empty file has no lines to count, and an older host leaves new files out of its counts.
+    @Test func newFilesAreNeverCalledClean() {
+        #expect(BranchChangesRow(additions: 0, deletions: 0, changedFiles: 1) == .files("1 uncommitted file"))
+        #expect(BranchChangesRow(additions: 0, deletions: 0, changedFiles: 0) == .none)
+        #expect(BranchChangesRow(additions: 3, deletions: 0, changedFiles: 0) == .lines)
+    }
+
     private static func overview(branch: String, base: String?, scope: ChangesScope) -> ChangesOverview {
         ChangesOverview(repository: "/r", branch: branch, defaultScope: scope, defaultBase: base,
                         entries: [.init(scope: .uncommitted, files: 3), .init(scope: .pullRequest, unavailable: "No pull request for this branch.")])

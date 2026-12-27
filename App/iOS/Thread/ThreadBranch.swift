@@ -111,7 +111,10 @@ struct ThreadBranchSheet: View {
                     BranchSheetRow(symbol: "plus.forwardslash.minus") {
                         Text("Changes")
                         Spacer(minLength: SH.Space.m)
-                        if let status = store.status { SHDiffStat(added: status.additions, removed: status.deletions, font: .sh(.caption)) }
+                        if let status = store.status, case .files(let files) = BranchChangesRow(additions: status.additions, deletions: status.deletions,
+                                                                                                changedFiles: label?.changedFiles ?? 0) {
+                            Text(files).font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary)
+                        } else if let status = store.status { SHDiffStat(added: status.additions, removed: status.deletions, font: .sh(.caption)) }
                         Image(systemName: "chevron.right").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
                     }
                 }

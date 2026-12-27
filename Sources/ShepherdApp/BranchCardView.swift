@@ -385,15 +385,16 @@ struct BranchCardView<Subagents: View>: View {
             }
             .buttonStyle(.shRow(radius: SH.Radius.m))
             .help("Show Changes")
-        } else if let git, git.additions + git.deletions == 0, card.changedFiles == 0 {
+        } else if let git, BranchChangesRow(additions: git.additions, deletions: git.deletions, changedFiles: card.changedFiles) == .none {
             SHDetailsRow(symbol: "plus.forwardslash.minus", label: "Changes") { Text("None") }
         } else {
             // Another Mac's numbers aren't read here: its row opens that Mac's Changes.
             Button { perform(.showChanges) } label: {
                 SHDetailsRow(symbol: "plus.forwardslash.minus",
-                             label: onBase && card.changedFiles > 0 ? "\(card.changedFiles) uncommitted file\(card.changedFiles == 1 ? "" : "s")" : "Changes",
+                             label: card.changedFiles > 0 && (onBase || git.map { $0.additions + $0.deletions == 0 } == true)
+                                 ? BranchChangesRow.uncommitted(card.changedFiles) : "Changes",
                              chevron: .right) {
-                    if let git { SHDiffStat(added: git.additions, removed: git.deletions, font: .sh(.caption)) }
+                    if let git, git.additions + git.deletions > 0 { SHDiffStat(added: git.additions, removed: git.deletions, font: .sh(.caption)) }
                 }
             }
             .buttonStyle(.shRow(radius: SH.Radius.m))

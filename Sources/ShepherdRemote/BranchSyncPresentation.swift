@@ -66,6 +66,25 @@ public struct BranchSyncPresentation: Equatable, Sendable {
     public static func commits(_ count: Int) -> String { "\(count) commit\(count == 1 ? "" : "s")" }
 }
 
+// MARK: Changed files
+
+/// How a branch's Changes row reads. Line counts alone never call a checkout clean: a new empty or binary file adds no lines,
+/// and an older host counts tracked files only.
+public enum BranchChangesRow: Equatable, Sendable {
+    case none
+    /// "2 uncommitted files": what there is to say when no line counts show it.
+    case files(String)
+    case lines
+
+    public init(additions: Int, deletions: Int, changedFiles: Int) {
+        if additions + deletions > 0 { self = .lines }
+        else if changedFiles > 0 { self = .files(Self.uncommitted(changedFiles)) }
+        else { self = .none }
+    }
+
+    public static func uncommitted(_ files: Int) -> String { "\(files) uncommitted file\(files == 1 ? "" : "s")" }
+}
+
 // MARK: The base branch
 
 /// "origin/main" reads "main": the branch a base names, wherever its copy is.
