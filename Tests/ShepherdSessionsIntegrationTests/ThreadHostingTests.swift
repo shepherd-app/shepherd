@@ -234,6 +234,67 @@ struct ThreadHostingTests {
         #expect(!h.server.state.agents.contains { $0.id == worker.id })
     }
 
+    @Test func helperFastIsBoundToTheLiveParentAndCurrentDefaults() async throws {
+        let (h, _, _) = try host()
+        defer { h.stop() }
+        // A bound Codex route: the harness reads its listing behind `account/read`, so the host can verify the
+        // account binding end to end. Never contact a provider.
+        let codex = try StubCodex.install(in: makeScratchDirectory("codex-helper-speed"))
+        let adapter = h.dir.appendingPathComponent("adapter")
+        try "#!/bin/sh\nexec /bin/sleep 30\n".write(to: adapter, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: adapter.path)
+        h.server.harnesses = [.codex: CodexHarness(home: codex.home,
+                                                  discovery: CodexDiscovery(found: .ready(version: "0.154.0", binary: codex.binary)),
+                                                  executable: adapter)]
+        h.server.setHarnesses(["codex": true])
+        let model = "openai/gpt-fixture"
+        var tier = ServiceTier.standard
+        h.server.serveThreads(ThreadHosting(defaults: {
+            .init(model: nil, thinking: .medium, serviceTier: tier, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        let parent = try await PiAgent.launch(on: h)
+        let owner = try await parent.ready().piSessionID
+        let session = try await parent.thread { @Sendable in $0.session }
+        func check(_ sessionID: String, _ requested: String) async throws {
+            try await h.server.authorizeChildFast(agentID: parent.agent.id, owner: sessionID, session: session,
+                                                   model: "codex:" + requested, cwd: h.dir.path, prompt: "User approved Fast")
+        }
+        await #expect(throws: AgentStartFailure.self) { try await check(owner, model) }
+        tier = .fast
+        try await check(owner, model)
+        await #expect(throws: HostChildren.Failure.self) { try await check("stale", model) }
+        await #expect(throws: AgentStartFailure.self) { try await check(owner, "openai/unlisted") }
+        tier = .standard
+        await #expect(throws: AgentStartFailure.self) { try await check(owner, model) }
+    }
+
+    @Test func helperFastExcludesKestrelRoutesFailClosed() async throws {
+        let (h, _, _) = try host()
+        defer { h.stop() }
+        let model = "openai-codex/gpt-fixture"
+        h.server.harnesses = [.kestrel: SpawnHarness(listing: ModelListing(models: [model], defaultModel: model,
+                                                                          serviceTiers: [model: ["standard", "fast"]]))]
+        h.server.setHarnesses(["kestrel": true])
+        var tier = ServiceTier.standard
+        h.server.serveThreads(ThreadHosting(defaults: {
+            .init(model: nil, thinking: .medium, serviceTier: tier, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        let parent = try await PiAgent.launch(on: h)
+        let owner = try await parent.ready().piSessionID
+        let session = try await parent.thread { @Sendable in $0.session }
+        // No binding the host can verify: refused before any approval, even with a Fast default and a listing
+        // that offers Fast.
+        for requested in [model, "openai-codex/unlisted"] {
+            for next in [ServiceTier.standard, .fast] {
+                tier = next
+                await #expect(throws: AgentStartFailure.self) {
+                    try await h.server.authorizeChildFast(agentID: parent.agent.id, owner: owner, session: session,
+                                                           model: "kestrel:" + requested, cwd: h.dir.path, prompt: "User approved Fast")
+                }
+            }
+        }
+    }
+
     /// An explicit Fast on a Kestrel route is refused before any approval is sought: the host cannot verify its account
     /// binding, so no listing, approval or default can authorize it. Omitted and standard speeds still ride the user's own
     /// setting, which Kestrel launches keep honoring. Capture the real Kestrel command at the engine boundary.
@@ -1271,6 +1332,7 @@ private struct SpawnHarness: AgentHarness {
     var name: String { "Kestrel" }
     var note: String { "0.0.0" }
     func runs(_ config: NewAgentConfig) -> Bool { true }
-    func models() -> ModelListing { ModelListing(models: ["acme/large", "acme/small"], defaultModel: "acme/large") }
+    var listing = ModelListing(models: ["acme/large", "acme/small"], defaultModel: "acme/large")
+    func models() -> ModelListing { listing }
     func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand { SessionCommand(argv: ["/bin/sleep", "30"], env: [:]) }
 }
