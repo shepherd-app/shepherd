@@ -415,7 +415,11 @@ final class FleetDispatch: @unchecked Sendable {
             leftBehind = Dictionary(saved.compactMap { key, host in UUID(uuidString: key).map { ($0, host) } }) { first, _ in first }
         }
         savedOutbound = outbound
+        savedInbound = inbound
         savedPins = pins
+        // A crash between staging retry pins and publishing the new ID can
+        // leave an extra pin. It is not an attempt and cannot be resumed.
+        pins = pins.filter { outbound[$0.key] != nil }
         savedCancels = owedCancels
         savedLeft = leftBehind
         // A fix that ended before this host started is not news.
@@ -467,6 +471,7 @@ final class FleetDispatch: @unchecked Sendable {
 
     // Last successful replacements, not the last attempted save. A sidecar failure
     // must neither publish a dependent change nor erase the previous receipt.
+    private(set) var savedInbound: [UUID: Inbound] = [:]
     private var savedOutbound: [UUID: FleetDispatchRecord] = [:]
     private var savedPins: [UUID: FleetDispatchGit.Pin] = [:]
     private var savedCancels: [UUID: Set<UUID>] = [:]
@@ -483,7 +488,7 @@ final class FleetDispatch: @unchecked Sendable {
 
     /// Each file is atomic independently. Check the requested receipt, not the
     /// aggregate health of this Mac's ledger, before acknowledging or launching.
-    func commitLedger(_ required: Receipt? = nil) -> Bool {
+    func commitLedger(_ required: Receipt? = nil, replacing previous: UUID? = nil) -> Bool {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         func write<T: Encodable>(_ value: T, _ name: String) -> Bool {
@@ -507,20 +512,37 @@ final class FleetDispatch: @unchecked Sendable {
         }
         if sidecar(stagedPins, Self.pinsFile) { savedPins = stagedPins }
         if sidecar(owedCancels, Self.cancelsFile) { savedCancels = owedCancels }
-        if sidecar(leftBehind, Self.leftFile) { savedLeft = leftBehind }
+        // The former target may exist only in leftBehind. Don't erase its
+        // sole durable identity until the cancellation debt has replaced it.
+        var stagedLeft = leftBehind
+        for (id, target) in savedLeft where owedCancels[id]?.contains(target) == true && savedCancels[id]?.contains(target) != true {
+            stagedLeft[id] = target
+        }
+        if sidecar(stagedLeft, Self.leftFile) { savedLeft = stagedLeft }
 
         let taken = inbound.values.sorted { ($0.record.createdAt, $0.record.id.uuidString) < ($1.record.createdAt, $1.record.id.uuidString) }
         let received = write(taken, Self.inboundFile)
         var publish = outbound
-        let blocked = Set(outbound.keys.filter { id in
+        var blocked = Set(outbound.keys.filter { id in
             // An obsolete pin left on disk cannot prevent a dispatch from ending.
             (pins[id] != nil && pins[id] != savedPins[id]) ||
                 owedCancels[id] != savedCancels[id] || leftBehind[id] != savedLeft[id]
         })
+        // A failed retry changes IDs. The removal and insertion are one
+        // outbound replacement, dependent on both the new pin and old debt.
+        if let previous, case .outbound(let next) = required {
+            if owedCancels[previous] != savedCancels[previous] || leftBehind[previous] != savedLeft[previous] {
+                blocked.insert(next)
+            }
+            if blocked.contains(next) { publish[previous] = savedOutbound[previous] }
+        }
         for id in blocked { publish[id] = savedOutbound[id] }
         let sent = publish.values.sorted { ($0.createdAt, $0.id.uuidString) < ($1.createdAt, $1.id.uuidString) }
         let published = write(sent, Self.outboundFile)
-        if received { updateReserved() }
+        if received {
+            savedInbound = inbound
+            updateReserved()
+        }
         if published {
             savedOutbound = publish
             if blocked.isEmpty, stagedPins.count != pins.count, sidecar(pins, Self.pinsFile) {
@@ -589,7 +611,9 @@ final class FleetDispatch: @unchecked Sendable {
         record.state == .preparing ? roomWaits[record.id] ?? record : record
     }
 
-    func record(_ id: UUID) -> FleetDispatchRecord? { outbound[id] }
+    // Desk ticks and callbacks read the same published receipt, never a
+    // speculative result awaiting a successful outbound replacement.
+    func record(_ id: UUID) -> FleetDispatchRecord? { savedOutbound[id] }
 
     /// The providers limiting the fleet now and how many of this Mac's dispatches wait for each (the Fleet page's strip).
     func limitStatuses() -> [FleetLimitStatus] {
@@ -1426,7 +1450,9 @@ final class FleetDispatch: @unchecked Sendable {
     func result(_ id: UUID, text: String, facts: FleetBranchFacts?, loopReport: LoopStepReport? = nil, from peer: UUID) -> Bool {
         guard var record = outbound[id], record.orchestratorWork == nil, speaks(peer, for: record) else { return false }
         // A dispatch that was stopped, or already failed, takes no result; the target is told it arrived.
-        guard record.state.isLive else { return true }
+        guard record.state.isLive else {
+            return savedOutbound[id] == record || commitLedger(.outbound(id))
+        }
         record.checkingDelivery = nil
         record.resultText = String(text.prefix(FleetDispatchProtocol.maxResultBytes))
         record.resultBranchFacts = facts
@@ -1566,6 +1592,11 @@ final class FleetDispatch: @unchecked Sendable {
 
     /// Tells each Mac still to be told that `id` stopped, until it answers or says it has none.
     func sendCancel(_ id: UUID) {
+        // Never clear an unsaved debt (including a local "no longer paired"
+        // answer) before its handoff from leftBehind has committed.
+        if owedCancels[id] != savedCancels[id] || pendingCancel(id) != nil && savedOutbound[id] != outbound[id] {
+            guard commitLedger(.outbound(id)) else { return }
+        }
         var targets = owedCancels[id] ?? []
         if let pending = pendingCancel(id) { targets.insert(pending) }
         for target in targets { sendCancel(id, to: target) }
@@ -1595,7 +1626,7 @@ final class FleetDispatch: @unchecked Sendable {
     /// Returns once the Mac over `link` has answered the cancel, a refusal included; throws when it didn't answer.
     private static func tellCancel(_ id: UUID, over link: RemoteHostClient) async throws {
         do { _ = try await link.fleetDispatchControl(id, .cancel) }
-        catch RemoteHostClientError.rejected(let code, _) where !transportCodes.contains(code) {}
+        catch RemoteHostClientError.rejected(let code, _) where !transportCodes.contains(code) && code != writeRefusal.code {}
     }
 
     /// The Mac still to be told that the record `id` itself stopped.
