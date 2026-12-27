@@ -10,7 +10,7 @@ enum ConsultationPolicy {
         let fields = [prompt.question, prompt.details ?? ""] + prompt.options + prompt.pictures
         guard fields.allSatisfy(safeText), safeText(fields.joined(separator: " ")) else { return false }
         // A missing option name would make NativeQuestionOption fall back to the description.
-        let names = NativeQuestionOption.options(prompt.options).map(\.title)
+        let names = NativeQuestionOption.options(KestrelAsk.consultationOptions(prompt)).map(\.title)
         return Set(names).count == names.count && names.allSatisfy { !$0.contains(where: \.isNewline) }
     }
 

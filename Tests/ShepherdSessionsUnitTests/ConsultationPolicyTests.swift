@@ -25,6 +25,7 @@ struct ConsultationPolicyTests {
         #expect(permits(["thumb.png", "Sketch/view.dc.html@10,0,240,80"]))
         #expect(permits(["", "preview.jpg"]))
         #expect(!permits([], options: ["A\nx", "A\ny"]))
+        #expect(!permits(["a.png"], options: ["Compact: hides details", "Compact\nShows more"]))
         #expect(!permits([], options: ["\ntext"]))
         for ref in ["/tmp/file.png", "../file.png", "a/%2e%2e/file.png", "file.xml", ".hidden.png", "x.png?fake=1", "file:foo.png"] {
             #expect(!permits([ref]))

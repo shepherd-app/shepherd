@@ -95,7 +95,10 @@ function pictureSpecs(raw, count, cwd) {
     if (at) {
       text = text.slice(0, at.index);
       const box = at.slice(1, 5).map(Number);
-      if (box[2] > 0 && box[3] > 0) crop = box;
+      if (!box.every(Number.isFinite) || box[0] < 0 || box[1] < 0 || box[2] <= 0 || box[3] <= 0) return null;
+      crop = box;
+    } else if (text.includes("@") && text.includes(",")) {
+      return null;
     }
     const slash = text.indexOf("/");
     if (slash > 0 && !text.startsWith(".") && /\.dc\.html$/.test(text)) {

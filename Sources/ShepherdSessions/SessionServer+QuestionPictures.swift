@@ -45,7 +45,7 @@ enum QuestionPictures {
     /// the board's width in CSS px, so a crop in CSS px lands on the picture's pixels; nil for pixels. A source
     /// whose header says more than `maxPixels` is refused before it is decoded; one past `decodeLongestSide` is
     /// decoded down to it.
-    static func prepare(_ data: Data, crop: [Double]?, cssWidth: Double?, maxPixels: Int = maxSourcePixels) -> QuestionPictureDrawn? {
+    static func prepare(_ data: Data, crop: [Double]?, cssWidth: Double?, cssHeight: Double? = nil, maxPixels: Int = maxSourcePixels) -> QuestionPictureDrawn? {
         guard data.count <= maxFileBytes, let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0,
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let sourceWidth = properties[kCGImagePropertyPixelWidth] as? Int, let sourceHeight = properties[kCGImagePropertyPixelHeight] as? Int,
@@ -58,13 +58,20 @@ enum QuestionPictures {
             kCGImageSourceShouldCacheImmediately: true,
         ]
         guard var image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        if let crop, crop.count == 4, crop.allSatisfy(\.isFinite), crop[2] > 0, crop[3] > 0 {
-            // Crop units → source pixels (a board's CSS px, or pixels) → the decoded picture's pixels.
-            let units = cssWidth.flatMap { $0 > 0 ? Double(sourceWidth) / $0 : nil } ?? 1
-            let scale = units * Double(image.width) / Double(sourceWidth)
-            let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-            let rect = CGRect(x: crop[0] * scale, y: crop[1] * scale, width: crop[2] * scale, height: crop[3] * scale).integral.intersection(bounds)
-            if !rect.isNull, rect.width >= 1, rect.height >= 1, let cut = image.cropping(to: rect) { image = cut }
+        if let crop {
+            // Never widen a requested region, including on a downsampled render.
+            let width = cssWidth ?? Double(sourceWidth)
+            let height = cssHeight ?? Double(sourceHeight)
+            guard (cssWidth == nil) == (cssHeight == nil), width.isFinite, height.isFinite, width > 0, height > 0,
+                  abs(Double(sourceWidth) * height - Double(sourceHeight) * width) <= max(width, height),
+                  crop.count == 4, crop.allSatisfy(\.isFinite), crop[0] >= 0, crop[1] >= 0,
+                  crop[2] > 0, crop[3] > 0, crop[2] <= width - crop[0], crop[3] <= height - crop[1] else { return nil }
+            let sx = Double(image.width) / width, sy = Double(image.height) / height
+            let x = ceil(crop[0] * sx), y = ceil(crop[1] * sy)
+            let right = floor((crop[0] + crop[2]) * sx), bottom = floor((crop[1] + crop[3]) * sy)
+            guard right > x, bottom > y, right <= Double(image.width), bottom <= Double(image.height),
+                  let cut = image.cropping(to: CGRect(x: x, y: y, width: right - x, height: bottom - y)) else { return nil }
+            image = cut
         }
         var side = longestSide
         while side >= 200 {
@@ -149,12 +156,19 @@ extension SessionServer {
     private func drawQuestionPicture(_ spec: QuestionPictureSpec, roots: [String]) async -> QuestionPictureDrawn? {
         if let design = spec.design, let board = spec.board {
             let designID = DesignID(rawValue: design)
-            guard let rendered = try? await renderDesignBoard(designID, request: DesignRenderRequest(path: board, scale: 2)),
-                  let data = Data(base64Encoded: rendered.image.data) else { return nil }
-            let width = (try? await designs.snapshot(designID)).flatMap { snapshot in
-                DesignPath(board).flatMap { snapshot.index.boards[$0]?.w }
+            var request = DesignRenderRequest(path: board, scale: 2)
+            if spec.crop != nil {
+                // Pin the layout used for the crop, not a later snapshot or a guessed scale.
+                guard let path = DesignPath(board), let snapshot = try? await designs.snapshot(designID),
+                      let frame = snapshot.index.boards[path], let width = Int(exactly: frame.w),
+                      let height = Int(exactly: frame.h) else { return nil }
+                request.width = width
+                request.height = height
             }
-            return QuestionPictures.prepare(data, crop: spec.crop, cssWidth: width)
+            guard let rendered = try? await renderDesignBoard(designID, request: request),
+                  let data = Data(base64Encoded: rendered.image.data) else { return nil }
+            return QuestionPictures.prepare(data, crop: spec.crop, cssWidth: request.width.map { Double($0) },
+                                            cssHeight: request.height.map { Double($0) })
         }
         // An image file the agent named, only from the places above (resolved first), never a folder or something
         // too large to read.

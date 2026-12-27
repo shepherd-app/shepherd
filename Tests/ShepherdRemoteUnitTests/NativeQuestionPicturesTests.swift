@@ -24,6 +24,23 @@ struct NativeQuestionPicturesTests {
         return false
     }
 
+    @Test func aPendingOrFailedFetchNeverFallsBackToAnUnrelatedWholePicture() async throws {
+        let host = Images.Host([:]), gate = Images.Gate()
+        host.gate = gate
+        let images = Images.store(host)
+        let pictures = NativeQuestionPictures()
+        let prompt = Self.prompt()
+        pictures.hold("whole-board", try #require(NativeQuestionPictures.decode(Self.png)))
+        defer { pictures.cancel(); gate.releaseAll(); images.cancelAll() }
+        pictures.load(prompt, from: images)
+        try await Images.registered("the host is fetching the crop") { host.active == 1 }
+        #expect(pictures.picture(prompt.options[0]) == .loading)
+        gate.releaseAll()
+        try await Images.registered("the cropped picture was unavailable") { pictures.missing.contains(Self.id) }
+        #expect(pictures.picture(prompt.options[0]) == nil)
+        #expect(host.asked.map(\.id) == [Self.id])
+    }
+
     @Test func aFetchTheThreadsImagesStopIsAskedForAgain() async throws {
         let host = Images.Host([Self.id: Self.png]), gate = Images.Gate()
         host.gate = gate

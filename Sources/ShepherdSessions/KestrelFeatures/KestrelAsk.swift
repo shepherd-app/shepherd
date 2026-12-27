@@ -114,7 +114,11 @@ enum KestrelAsk {
             if let at = text.range(of: #"@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)$"#, options: .regularExpression) {
                 let box = text[at].dropFirst().split(separator: ",").compactMap { Double($0) }
                 text = String(text[..<at.lowerBound])
-                if box.count == 4, box[2] > 0, box[3] > 0 { crop = box }
+                guard box.count == 4, box.allSatisfy(\.isFinite), box[0] >= 0, box[1] >= 0,
+                      box[2] > 0, box[3] > 0 else { return nil }
+                crop = box
+            } else if text.contains("@") && text.contains(",") {
+                return nil
             }
             if let slash = text.firstIndex(of: "/"), slash > text.startIndex, !text.hasPrefix("."), text.hasSuffix(".dc.html") {
                 return PictureSpec(design: String(text[..<slash]), board: String(text[text.index(after: slash)...]), crop: crop)
@@ -133,6 +137,13 @@ enum KestrelAsk {
             let real = URL(fileURLWithPath: root).resolvingSymlinksInPath().path
             return target.hasPrefix(real.hasSuffix("/") ? real : real + "/")
         }
+    }
+
+    /// Keep choice boundaries stable even if a requested picture fails to render.
+    /// Both the worker override and the lead answer against these same strings.
+    static func consultationOptions(_ prompt: WorkerConsultation.Prompt) -> [String] {
+        guard prompt.pictures.contains(where: { !$0.isEmpty }) else { return prompt.options }
+        return offered(prompt.options, pictures: true, recommended: nil).options
     }
 
     /// The options as the dock shows them: with pictures, "Name: description" becomes the name over its description;
