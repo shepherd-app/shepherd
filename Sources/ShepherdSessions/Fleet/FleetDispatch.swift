@@ -1375,7 +1375,6 @@ final class FleetDispatch: @unchecked Sendable {
             record.failureDetail = theirs.failureDetail
         case .cancelled:
             record.state = .cancelled
-            if record.orchestratorWork != nil { record.failureDetail = theirs.failureDetail }
             record.activity = nil
         default: break
         }
@@ -1572,7 +1571,7 @@ final class FleetDispatch: @unchecked Sendable {
             return
         }
         guard workerRetries[id]?.ready(at: now) != false else { return }
-        if worker != nil, capabilities(of: target)?.contains(RemoteProtocol.fleetDispatchOrchestratorCapability) != true { return }
+        if worker != nil, !supportsWorkerReceipts(target) { return }
         let cancel = FleetCancel(id: id, host: target)
         guard !cancelling.contains(cancel), let link = client(target) else { return }
         cancelling.insert(cancel)
@@ -1611,15 +1610,26 @@ final class FleetDispatch: @unchecked Sendable {
 
     func workerCancelAnswered(_ id: UUID, on target: UUID, _ answer: Result<FleetDispatchRecord, Error>) {
         guard pendingCancel(id) == target, let record = outbound[id], record.orchestratorWork != nil else { return }
+        var settled = record
         let confirmed: Bool
         switch answer {
-        case .success(let receipt): confirmed = matchesWorker(receipt, record, confirmingStop: true)
+        case .success(let receipt):
+            // A local Stop changes state but not the last accepted receiver revision.
+            // Even an exact echo cannot acknowledge a new cancellation.
+            if !receipt.state.isLive, let revision = receipt.workerRevision, revision > (record.workerRevision ?? 0),
+               matchesWorker(receipt, record), let hash = Self.receiptHash(receipt) {
+                settled.workerRevision = revision
+                settled.workerReceiptHash = hash
+                confirmed = true
+            } else {
+                confirmed = false
+            }
         case .failure(RemoteHostClientError.rejected(let code, _)): confirmed = code == FleetDispatchProtocol.Code.cancelAbsent
         default: confirmed = false
         }
-        if confirmed, capabilities(of: target)?.contains(RemoteProtocol.fleetDispatchOrchestratorCapability) == true {
-            outbound[id]?.cancelPending = nil
-            if case .success(let receipt) = answer { outbound[id]?.workerRevision = receipt.workerRevision }
+        if confirmed, supportsWorkerReceipts(target) {
+            settled.cancelPending = nil
+            outbound[id] = settled
             if commitLedger() { return }
             outbound[id] = record
         }

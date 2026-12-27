@@ -468,6 +468,12 @@ extension FleetDispatch {
             if entry.record.kind == .move, entry.record.move?.stage == .starting { return reply(.success(entry.record)) }
             if entry.record.kind == .move { discardStaged(entry) }
             entry.record.state = .cancelled
+            if entry.record.orchestratorWork != nil {
+                // Stop can win while a result is awaiting delivery. A cancelled v2
+                // receipt cannot carry the superseded result.
+                entry.record.resultText = nil
+                entry.record.resultBranchFacts = nil
+            }
             entry.record.updatedAt = now
             entry.expectsResult = false
             entry.unsent = false
@@ -708,8 +714,15 @@ extension FleetDispatch {
         moveAgentRemoved(agentID)
         guard let (id, found) = inbound.first(where: { $0.value.record.remoteAgentID == agentID && $0.value.record.state.isLive }) else { return }
         var entry = found
-        entry.record.state = .cancelled
-        if entry.record.orchestratorWork != nil { entry.record.failureDetail = "The remote thread was deleted." }
+        if entry.record.orchestratorWork != nil {
+            entry.record.state = .failed
+            entry.record.failure = FleetDispatchCode.peerGone
+            entry.record.failureDetail = "The remote thread was deleted."
+            entry.record.resultText = nil
+            entry.record.resultBranchFacts = nil
+        } else {
+            entry.record.state = .cancelled
+        }
         entry.record.updatedAt = now
         entry.expectsResult = false
         entry.unsent = true
