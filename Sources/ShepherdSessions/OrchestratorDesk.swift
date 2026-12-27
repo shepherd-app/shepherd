@@ -276,8 +276,12 @@ final class OrchestratorDesk {
         let space = server.state.spaces.first { $0.id == item.spaceID }
         let defaults = hosting.defaults()
         let model = item.model ?? sender.model.map { sender.engine?.qualified($0) ?? $0 } ?? defaults.model
+        let localDetail: String
         do {
-            if try await startOnFleet(item, parent: sender, lead: current, space: space, model: model, defaults: defaults) { return }
+            switch try await startOnFleet(item, parent: sender, lead: current, space: space, model: model, defaults: defaults) {
+            case .submitted: return
+            case .local(let detail): localDetail = detail
+            }
         } catch let wait as OrchestratorFlight.Deferred {
             if item.detail != wait.reason {
                 await note(id) { lead, _ in
@@ -295,7 +299,7 @@ final class OrchestratorDesk {
         let thread = AgentID()
         let branch = space.flatMap { GitWorktree.isRepo($0.path) ? "orchestrator/w\(item.id)-\(GitWorktree.generatedBranch())" : nil }
         do {
-            guard try await change(id, { lead, now in lead.claim(item.id, thread: thread, branch: branch, at: now) }) else { return }
+            guard try await change(id, { lead, now in lead.claim(item.id, thread: thread, branch: branch, detail: localDetail, at: now) }) else { return }
         } catch {
             // Still waiting, so the next tick tries again.
             ShepherdLog.warning("orchestrator \(id): W\(item.id) could not be claimed: \(error)")

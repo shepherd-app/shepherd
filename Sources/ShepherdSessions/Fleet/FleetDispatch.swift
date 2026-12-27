@@ -217,6 +217,7 @@ final class FleetDispatch: @unchecked Sendable {
     var onWorker: ((AgentID, UUID) -> Void)?
     var workerNotifications: [UUID: WorkerNotice] = [:]
     var workerReceipts: [UUID: FleetDispatchRecord] = [:]
+    var workerHistory: () -> FleetReliability.History = { .init() }
     var orchestratorReservations: [UUID: UUID] = [:]
     /// Server queue: a loop step this Mac placed changed (where it runs, how it ended, its report): its loop moves its cycle.
     var onLoopStep: ((FleetDispatchRecord) -> Void)?
