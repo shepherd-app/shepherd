@@ -162,7 +162,6 @@ public enum BranchGit {
     }
 
     private static let changed = Failure(message: "Branch, remote or checkout changed. Refresh before updating.")
-    private static let mapping = "+refs/heads/*:refs/remotes/origin/*"
 
     /// Keep effective config as bytes. In particular, a space at the end of a
     /// local URL is part of its path. Never put these values in diagnostics.
@@ -181,14 +180,48 @@ public enum BranchGit {
             }
         }
 
+        /// A `remote.origin.fetch` refspec that only writes into `refs/remotes/origin/` (never
+        /// `refs/heads/`, `refs/tags/`, `origin/HEAD`, or remapping one branch onto another).
+        /// Allows standard `+refs/heads/*:refs/remotes/origin/*`, single-branch clones like
+        /// `+refs/heads/main:refs/remotes/origin/main`, benign extra specs like
+        /// `+refs/pull/*/head:refs/remotes/origin/pr/*`, and negative refspecs (`^refs/...`).
+        private static func isSafeFetchSpec(_ data: Data) -> Bool {
+            guard let raw = String(data: data, encoding: .utf8), !raw.isEmpty,
+                  !raw.contains("\0"), !raw.contains(".."), !raw.contains("//"),
+                  !raw.contains("@{"), !raw.contains("\\"),
+                  raw.unicodeScalars.allSatisfy({ $0.value > 0x20 && $0.value != 0x7f }) else { return false }
+            if raw.hasPrefix("^") {
+                return raw.hasPrefix("^refs/") && !raw.contains(":") && !raw.hasSuffix("/")
+            }
+            let body = raw.hasPrefix("+") ? String(raw.dropFirst()) : raw
+            let parts = body.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+            guard parts.count == 2 else { return false }
+            let src = String(parts[0]), dst = String(parts[1])
+            guard src.hasPrefix("refs/"), !src.hasSuffix("/"),
+                  dst.hasPrefix("refs/remotes/origin/"), !dst.hasSuffix("/"),
+                  dst != "refs/remotes/origin/HEAD" else { return false }
+            let dstTail = String(dst.dropFirst("refs/remotes/origin/".count))
+            guard !dstTail.isEmpty, dstTail.filter({ $0 == "*" }).count <= 1 else { return false }
+            if src.hasPrefix("refs/heads/") {
+                return String(src.dropFirst("refs/heads/".count)) == dstTail
+            }
+            return true
+        }
+
         func origin(_ cwd: String) throws -> Data? {
             let urls = values("remote.origin.url")
             let specs = values("remote.origin.fetch")
             if urls.isEmpty, specs.isEmpty,
                try !git(["remote"], cwd: cwd).split(separator: "\n").contains("origin") { return nil }
-            guard urls.count == 1, urls.first?.isEmpty == false, specs == [Data(mapping.utf8)],
+            let hasHeadsMapping = specs.contains { data in
+                guard let raw = String(data: data, encoding: .utf8) else { return false }
+                let body = raw.hasPrefix("+") ? String(raw.dropFirst()) : raw
+                return body.hasPrefix("refs/heads/")
+            }
+            guard urls.count == 1, urls.first?.isEmpty == false,
+                  !specs.isEmpty, hasHeadsMapping, specs.allSatisfy(Self.isSafeFetchSpec),
                   values("remote.origin.mirror").isEmpty else {
-                throw Failure(message: "Update requires a single origin with the standard remote-tracking fetch mapping.")
+                throw Failure(message: "Update requires a single origin with remote-tracking fetch mappings under refs/remotes/origin/.")
             }
             return try raw(["remote", "get-url", "--all", "origin"], cwd: cwd)
         }
@@ -246,7 +279,7 @@ public enum BranchGit {
     private static func ready(_ cwd: String) throws -> Checkout {
         if conflict(cwd: cwd) != nil { throw Failure(message: "A rebase or merge is already in progress here.") }
         let state = try checkout(cwd)
-        guard try git(["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"], cwd: cwd).isEmpty else {
+        guard try git(["--no-optional-locks", "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"], cwd: cwd).isEmpty else {
             throw Failure(message: "Commit or revert the uncommitted changes first.")
         }
         return state

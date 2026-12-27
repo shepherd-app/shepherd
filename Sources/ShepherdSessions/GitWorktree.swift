@@ -231,7 +231,8 @@ public enum GitWorktree {
               (try? run(["-C", repoPath, "check-ref-format", "--branch", local])) == local + "\n" else {
             throw Failure(message: "“\(branch)” isn’t a valid branch name.")
         }
-        func verifyCommitRef(_ ref: String) throws {
+        @discardableResult
+        func verifyCommitRef(_ ref: String) throws -> String {
             guard (try? run(["-C", repoPath, "symbolic-ref", "--quiet", ref])) == nil else {
                 throw Failure(message: "“\(branch)” isn’t a branch.")
             }
@@ -240,27 +241,42 @@ public enum GitWorktree {
             guard try run(["-C", repoPath, "cat-file", "-t", oid]).trimmingCharacters(in: .whitespacesAndNewlines) == "commit" else {
                 throw Failure(message: "“\(branch)” isn’t a branch.")
             }
+            return oid
         }
-        if remote { try verifyCommitRef("refs/remotes/origin/\(local)") }
+        let remoteOid = remote ? try verifyCommitRef("refs/remotes/origin/\(local)") : nil
         let destination = destination(repo: repo, branch: local)
         guard !FileManager.default.fileExists(atPath: destination) else { throw Failure(message: "\(destination) already exists") }
         let localRef = "refs/heads/\(local)"
         let hasLocal = try run(["-C", repoPath, "for-each-ref", "--format=%(refname)", localRef])
             .split(separator: "\n").contains { $0.utf8.elementsEqual(localRef.utf8) }
+        let expectedOid: String
         if remote, !hasLocal {
             guard (try? run(["-C", repoPath, "symbolic-ref", "--quiet", localRef])) == nil else {
                 throw Failure(message: "“\(branch)” isn’t a branch.")
             }
+            expectedOid = remoteOid!
             try retryingUnreadableSibling {
                 try run(["-C", repoPath] + parallelCheckout(repo: repoPath)
                         + ["worktree", "add", "--no-guess-remote", "--track", "-b", local, "--", destination, "refs/remotes/origin/\(local)"])
             } cleanup: { _ = try? run(["-C", repoPath, "branch", "-D", "--", local]) }
         } else {
             guard hasLocal else { throw Failure(message: "Branch “\(local)” doesn’t exist.") }
-            try verifyCommitRef(localRef)
+            expectedOid = try verifyCommitRef(localRef)
+            // `git worktree add` detaches HEAD when given `refs/heads/<local>`, so pass the short
+            // name with `--no-guess-remote` and post-verify attachment to `refs/heads/<local>`
+            // at the branch commit (never detached at a same-named tag).
             try retryingUnreadableSibling {
                 try run(["-C", repoPath] + parallelCheckout(repo: repoPath) + ["worktree", "add", "--no-guess-remote", "--", destination, local])
             }
+        }
+        let checkedHead = try? run(["-C", destination, "symbolic-ref", "--quiet", "--no-recurse", "HEAD"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let checkedOid = try? run(["-C", destination, "rev-parse", "--verify", "HEAD"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard checkedHead == localRef, checkedOid == expectedOid else {
+            _ = try? run(["-C", repoPath, "worktree", "remove", "--force", destination])
+            if remote, !hasLocal { _ = try? run(["-C", repoPath, "branch", "-D", "--", local]) }
+            throw Failure(message: "Couldn’t attach the new worktree to branch “\(local)”.")
         }
         return (destination, local)
     }

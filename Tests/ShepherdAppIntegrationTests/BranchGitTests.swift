@@ -601,4 +601,90 @@ struct BranchGitTests {
         #expect(!FileManager.default.fileExists(atPath: cwd + "/contacted"))
         #expect(try repo.head("victim") == head)
     }
+
+    /// F1: Benign extra origin fetch mappings (e.g. GitHub PR refs or negative refspecs) keep
+    /// Update, Sync, and Fetch working, while branch-aliasing mappings still fail closed before contact.
+    @Test func benignExtraOriginFetchMappingsWorkWhileAliasingMappingsFailClosed() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path
+        try BranchGit.push(cwd: cwd, branch: "agent/refund-events")
+        try git(["config", "--add", "remote.origin.fetch", "+refs/pull/*/head:refs/remotes/origin/pr/*"], in: repo.clone)
+        try git(["config", "--add", "remote.origin.fetch", "^refs/heads/archived/*"], in: repo.clone)
+
+        try repo.commit("main.txt", "1\n", in: repo.origin)
+        try BranchGit.fetchBase(cwd: cwd, base: "main")
+        try BranchGit.fetchAll(cwd: cwd)
+        #expect(GitWorktree.fetch(repo: cwd, branch: "main"))
+        let confirmed = try BranchGit.confirmUpdate(cwd: cwd, base: "main")
+        #expect(try BranchGit.update(cwd: cwd, base: "main", rebase: true, confirmation: confirmed) == .done)
+        #expect(try repo.head() == repo.head("refs/remotes/origin/main"))
+
+        // Sync also works with benign extra fetch mappings.
+        try BranchGit.push(cwd: cwd, branch: "agent/refund-events")
+        try git(["switch", "-q", "agent/refund-events"], in: repo.origin)
+        try repo.commit("remote.txt", "r\n", in: repo.origin)
+        try git(["switch", "-q", "main"], in: repo.origin)
+        try BranchGit.fetchBase(cwd: cwd, base: "agent/refund-events")
+        let syncConfirm = try BranchGit.confirmSync(cwd: cwd)
+        #expect(try BranchGit.sync(cwd: cwd, expected: syncConfirm, method: .pull) == .done)
+        #expect(try repo.head() == syncConfirm.tip)
+
+        // Remapping a different branch onto `origin/main` is still rejected before contact.
+        try git(["config", "--add", "remote.origin.fetch", "+refs/heads/evil:refs/remotes/origin/main"], in: repo.clone)
+        try git(["config", "remote.origin.uploadpack", "touch contacted; git upload-pack"], in: repo.clone)
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.fetchBase(cwd: cwd, base: "main") }
+        #expect(!GitWorktree.fetch(repo: cwd, branch: "main"))
+        #expect(!FileManager.default.fileExists(atPath: cwd + "/contacted"))
+    }
+
+    /// F2: Untracked scratch files do not block Update or Sync and remain intact afterward.
+    @Test func untrackedFilesDoNotBlockUpdateOrSync() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path
+        let scratch = repo.clone.appendingPathComponent("notes.md")
+        try "scratch notes\n".write(to: scratch, atomically: true, encoding: .utf8)
+
+        try repo.commit("main.txt", "1\n", in: repo.origin)
+        #expect(try BranchGit.update(cwd: cwd, base: "main", rebase: true) == .done)
+        #expect(try String(contentsOf: scratch, encoding: .utf8) == "scratch notes\n")
+
+        try BranchGit.push(cwd: cwd, branch: "agent/refund-events")
+        try git(["switch", "-q", "agent/refund-events"], in: repo.origin)
+        try repo.commit("remote.txt", "2\n", in: repo.origin)
+        try git(["switch", "-q", "main"], in: repo.origin)
+        try BranchGit.fetchBase(cwd: cwd, base: "agent/refund-events")
+        let syncConfirm = try BranchGit.confirmSync(cwd: cwd)
+        #expect(try BranchGit.sync(cwd: cwd, expected: syncConfirm, method: .pull) == .done)
+        #expect(try repo.head() == syncConfirm.tip)
+        #expect(try String(contentsOf: scratch, encoding: .utf8) == "scratch notes\n")
+    }
+
+    /// F3: When an existing branch and a tag share the same name at different commits, both
+    /// `GitWorktree.addExisting` and `BranchGit.switchBranch` attach to `refs/heads/<name>` at
+    /// the branch tip rather than detaching at the tag.
+    @Test func existingBranchSharingNameWithTagStaysAttachedToBranchTip() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path
+        let branchCommit = try repo.head()
+        try git(["branch", "release", branchCommit], in: repo.clone)
+        try repo.commit("newer.txt", "newer\n", in: repo.clone)
+        let tagCommit = try repo.head()
+        try git(["tag", "-a", "release", "-m", "v1", tagCommit], in: repo.clone)
+        #expect(branchCommit != tagCommit)
+
+        let added = try GitWorktree.addExisting(repo: cwd, branch: "release")
+        defer { try? git(["worktree", "remove", "--force", added.path], in: repo.clone) }
+        let wt = URL(fileURLWithPath: added.path)
+        #expect(added.branch == "release")
+        #expect(try git(["symbolic-ref", "--quiet", "--no-recurse", "HEAD"], in: wt).trimmingCharacters(in: .whitespacesAndNewlines) == "refs/heads/release")
+        #expect(try git(["rev-parse", "HEAD"], in: wt).trimmingCharacters(in: .whitespacesAndNewlines) == branchCommit)
+
+        try git(["worktree", "remove", "--force", added.path], in: repo.clone)
+        #expect(try BranchGit.switchBranch(cwd: cwd, to: "release") == "release")
+        #expect(try git(["symbolic-ref", "--quiet", "--no-recurse", "HEAD"], in: repo.clone).trimmingCharacters(in: .whitespacesAndNewlines) == "refs/heads/release")
+        #expect(try repo.head() == branchCommit)
+    }
 }
