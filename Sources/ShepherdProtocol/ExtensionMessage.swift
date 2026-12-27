@@ -558,6 +558,9 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
         case .fleetListHosts:
             self = .fleetListHosts(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID))
         case .fleetDispatch:
+            if c.contains(.speed) {
+                throw DecodingError.dataCorruptedError(forKey: .speed, in: c, debugDescription: "Fleet cannot guarantee an explicit speed.")
+            }
             let id = try c.decode(Int.self, forKey: .id), agentID = try c.decode(AgentID.self, forKey: .agentID)
             let dispatchID = try c.decodeIfPresent(String.self, forKey: .dispatchID), task = try c.decode(String.self, forKey: .task)
             let title = try c.decodeIfPresent(String.self, forKey: .title), host = try c.decodeIfPresent(String.self, forKey: .host)

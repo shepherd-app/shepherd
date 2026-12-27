@@ -105,6 +105,21 @@ struct KestrelLaunchTests {
         #expect(listing.name(of: "kestrel:anthropic/claude-sonnet-5") == nil)
     }
 
+    @Test func workerFollowUpsNeverCarryFastAcrossModelsOrUpgradeStandard() {
+        let model = "kestrel:openai-codex/gpt-6"
+        var worker = Agent(name: "worker", spaceID: SpaceID(), tabID: TabID())
+        worker.engine = .kestrel
+        worker.model = "openai-codex/gpt-6"
+        worker.serviceTier = .fast
+        #expect(SpawnSpeed.allowsDelivery(to: worker, requested: .fast, model: model))
+        #expect(!SpawnSpeed.allowsDelivery(to: worker, requested: .standard, model: model))
+        worker.model = "openai/gpt-6"
+        #expect(!SpawnSpeed.allowsDelivery(to: worker, requested: .fast, model: model))
+        #expect(SpawnSpeed.allowsDelivery(to: worker, requested: nil, model: nil))
+        worker.serviceTier = .standard
+        #expect(SpawnSpeed.allowsDelivery(to: worker, requested: .fast, model: model))
+    }
+
     @Test func explicitFastNeedsAnOfferedTierAndALaunchAdapter() {
         for (engine, model, supported) in [(AgentEngine.kestrel, "openai-codex/gpt-6", true), (.kestrel, "openai/gpt-6", true),
                                           (.codex, "openai/gpt-6", true), (.kestrel, "openai/gpt-image", false),

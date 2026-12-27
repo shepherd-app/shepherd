@@ -21,6 +21,7 @@ enum OrchestratorText {
         var parts = ["W\(item.id) \(item.title)", word(item.state)]
         if let blocker = item.state == .waiting ? lead.blocker(of: item) : nil { parts.append(blocker) } else if !item.detail.isEmpty { parts.append(item.detail) }
         if let pull = item.pullRequest { parts.append("PR #\(pull.number)") }
+        if let speed = item.speed { parts.append("requested speed: \(speed.rawValue)") }
         if let target = item.reviews { parts.append("reviews W\(target)") }
         return parts.joined(separator: " | ")
     }

@@ -234,11 +234,7 @@ struct ThreadHostingTests {
         #expect(!h.server.state.agents.contains { $0.id == worker.id })
     }
 
-    /// Capture the real Kestrel command at the engine boundary. Never contact a provider.
-    @Test func agentSpawnSpeedRequiresOneApprovalOrTheUserDefault() async throws {
-        try StubPi.installAsEngine()
-        let (h, path, token) = try host()
-        defer { h.stop() }
+    private func speedFixture(_ h: ScratchServer) throws -> URL {
         let script = h.dir.appendingPathComponent("fixture")
         try """
             #!/bin/sh
@@ -253,6 +249,113 @@ struct ThreadHostingTests {
         let engine = KestrelEngine(command: [script.path], home: h.dir.appendingPathComponent("kestrel"))
         h.server.harnesses = [.kestrel: KestrelHarness(engine)]
         h.server.setHarnesses(["kestrel": true])
+        return script
+    }
+
+    @Test func orchestratorSpeedIsAtomicAndScopedToTheFirstLaunch() async throws {
+        try StubPi.installAsEngine()
+        let (h, path, token) = try host()
+        defer { h.stop() }
+        let args = try speedFixture(h).appendingPathExtension("args")
+        let model = "kestrel:openai-codex/gpt-fixture"
+        var tier = ServiceTier.standard
+        let hosting = ThreadHosting(defaults: {
+            .init(model: model, thinking: .medium, serviceTier: tier, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
+        h.server.serveThreads(hosting)
+        let space = Space(name: "work", path: h.dir.path)
+        try await h.server.addSpace(space)
+        let pane = LeafPane(cwd: space.path)
+        let tab = ShepherdCore.Tab(spaceID: space.id, order: 0, layout: .leaf(pane))
+        var lead = Agent(name: "lead", spaceID: space.id, tabID: tab.id, paneID: pane.id, nameIsFinal: true)
+        lead.orchestrator = OrchestratorLead()
+        lead.serviceTier = .fast
+        try await h.server.addAgent(lead, withTab: tab)
+        h.server.serveOrchestrators(hosting)
+        let create = try #require(h.server.onRemoteCreateAgent)
+        var requests = [RemoteCreateAgentRequest]()
+        h.server.onRemoteCreateAgent = { request, completion in
+            requests.append(request)
+            create(request, completion)
+        }
+        let desk = try #require(h.server.orchestratorDesk)
+        let fast = OrchestratorCall.Dispatch(title: "Fast", brief: "Person approved", kind: .research, thinking: .high, speed: .fast)
+        let normal = OrchestratorCall.Dispatch(title: "Normal", brief: "Second", kind: .research, speed: .standard)
+        func refused(_ work: [OrchestratorCall.Dispatch]) async throws {
+            do {
+                _ = try await desk.perform(.dispatch(work: work), from: lead.id)
+                Issue.record("Unexpectedly dispatched")
+            } catch is AgentStartFailure {} catch is OrchestratorRefusal {}
+            #expect(h.server.state.agents.count == 1)
+            #expect(requests.isEmpty)
+            #expect(h.server.state.agents.first?.orchestrator?.work.isEmpty == true)
+            #expect(!FileManager.default.fileExists(atPath: args.path))
+        }
+        try await refused([normal, fast])
+        let app = RemoteHostClient(localSocket: path)
+        defer { app.disconnect() }
+        var questions = [AppRelayJob]()
+        app.onAppRelay = { [weak app] token, job in
+            questions.append(job)
+            app?.appRelayAnswer(token: token, result: .done(text: questions.count == 1 ? "approve_fast" : "cancel"))
+        }
+        _ = try await app.connect(host: "", port: 0, token: token, clientName: "Shepherd",
+                                  capabilities: RemoteProtocol.clientCapabilities + [RemoteProtocol.fastSpawnConfirmationCapability])
+        try await refused([fast, .init(title: "Invalid", brief: "B", after: ["W999"])])
+        try await refused([fast, .init(title: "Unsupported", brief: "B", model: "kestrel:openai-codex/plain", speed: .fast)])
+        #expect(questions.isEmpty)
+        func launch(_ work: OrchestratorCall.Dispatch, expected: ServiceTier) async throws {
+            _ = try await desk.perform(.dispatch(work: [work]), from: lead.id)
+            try await eventuallyOnMain("the worker's first launch") {
+                let item = h.server.state.agents.first { $0.id == lead.id }?.orchestrator?.work.last
+                return item?.brief == nil && (try? String(contentsOf: args, encoding: .utf8))?.contains("gpt-fixture") == true
+            }
+            let request = try #require(requests.last)
+            #expect(request.serviceTier == work.speed)
+            #expect(request.thinking == (work.thinking ?? .medium))
+            #expect(request.initialPrompt?.hasPrefix(work.brief) == true)
+            let command = try String(contentsOf: args, encoding: .utf8)
+            #expect(command.contains("--speed\nfast\n") == (expected == .fast))
+            let record = try #require(h.server.state.agents.first { $0.id == lead.id }?.orchestrator)
+            let item = try #require(record.work.last)
+            #expect(item.speed == work.speed)
+            #expect(item.model == model)
+            #expect(h.server.state.agents.first { $0.id == item.threadID }?.serviceTier == expected)
+            try FileManager.default.removeItem(at: args)
+        }
+        try await launch(fast, expected: .fast)
+        let prompt = try #require(requests.first?.initialPrompt)
+        #expect(questions == [.confirmFastSpawn(sender: lead.id, model: model, cwd: space.path, prompt: prompt)])
+        tier = .fast
+        try await launch(normal, expected: .standard)
+        try await launch(.init(title: "Default", brief: "Third"), expected: .fast)
+        try await launch(fast, expected: .fast)
+        #expect(questions.count == 1)
+
+        // The default no longer authorizes the delayed launch when its dependency finishes.
+        var delayed = fast
+        delayed.after = ["W4"]
+        _ = try await desk.perform(.dispatch(work: [delayed]), from: lead.id)
+        tier = .standard
+        let id = lead.id, settled = Date()
+        try await h.server.commitStateOffQueue { state in
+            guard let index = state.agents.firstIndex(where: { $0.id == id }) else { return }
+            try state.agents[index].orchestrator?.settle(4, .done, note: "Ready", at: settled)
+        }
+        desk.pump(id)
+        try await eventuallyOnMain("fresh consent refused") {
+            h.server.state.agents.first { $0.id == id }?.orchestrator?[5]?.state == .failed
+        }
+        #expect(questions.count == 2)
+        #expect(requests.count == 4)
+    }
+
+    /// Capture the real Kestrel command at the engine boundary. Never contact a provider.
+    @Test func agentSpawnSpeedRequiresOneApprovalOrTheUserDefault() async throws {
+        try StubPi.installAsEngine()
+        let (h, path, token) = try host()
+        defer { h.stop() }
+        let script = try speedFixture(h)
         var tier = ServiceTier.standard
         h.server.serveThreads(ThreadHosting(defaults: {
             .init(model: "kestrel:openai-codex/gpt-fixture", thinking: .medium, serviceTier: tier,
