@@ -145,6 +145,64 @@ struct OrchestratorFleetTests {
         try await Fleet.wait("coordinated cancellation") { b.taken().first?.state == .cancelled }
     }
 
+    @Test func restartAfterUnreachableReceiptReplacesOnlyThatAttempt() async throws {
+        let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
+        defer { a.stop(); b.stop() }
+        for mac in [a, b] { try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/web.git"], in: mac.folder) }
+        try git(["switch", "-c", "source"], in: a.folder)
+        try git(["commit", "--allow-empty", "-m", "pinned"], in: a.folder)
+        let commit = try Fleet.head(a.folder)
+        let (parent, desk) = try await lead(on: a)
+        // Stop the sender on the ledger write, before the queued replacement can run.
+        await a.server.queue.run {
+            guard let engine = a.server.fleet?.dispatch else { return }
+            engine.writeLedger = { [weak engine] data, url in
+                guard FleetStore.write(data, to: url) else { return false }
+                if url.lastPathComponent == FleetDispatch.outboundFile, engine?.pins.values.first?.workerCommitRetry != nil {
+                    engine?.stop()
+                }
+                return true
+            }
+        }
+        _ = try await desk.perform(.dispatch(work: [.init(title: "Recover", brief: "stall", host: b.name)]), from: parent.agent.id)
+        try await Fleet.wait("durable failed receipt") { a.server.queue.sync { a.server.fleet?.dispatch.stopped == true } }
+        let failed = try #require(b.taken().first)
+        #expect(failed.failure == FleetDispatchCode.commitUnreachable && b.dispatched.isEmpty)
+        try git(["commit", "--allow-empty", "-m", "new tip"], in: a.folder)
+        try git(["switch", "-c", "other", "HEAD~2"], in: a.folder)
+        try "private".write(to: a.folder.appendingPathComponent("dirty"), atomically: true, encoding: .utf8)
+        try await a.server.queue.runThrowing {
+            let engine = try #require(a.server.fleet?.dispatch)
+            engine.writeLedger = FleetStore.write
+            engine.outbound.removeAll()
+            engine.pins.removeAll()
+            engine.releaseSnapshot(id: failed.id)
+            engine.load()
+            let saved = try #require(engine.record(failed.id))
+            #expect(saved.workerRevision == failed.workerRevision && saved.workerBundle == nil)
+            #expect(engine.pins[failed.id]?.workerCommitRetry == failed)
+            let target = try #require(saved.targetHostID)
+            for state in [FleetDispatchState.preparing, .failed, .running] {
+                var conflict = failed
+                conflict.state = state
+                conflict.failure = FleetDispatchCode.refused
+                #expect(!engine.changed(conflict, from: target))
+            }
+            #expect(engine.record(failed.id) == saved)
+            engine.stopped = false
+            engine.scheduleEvaluation()
+            engine.reconcile()
+            engine.reconcile()
+        }
+        let thread = try await b.runningThread(dispatch: failed.id)
+        let checkout = URL(fileURLWithPath: try #require(thread.worktreePath))
+        try await Fleet.wait("original pin") { (try? Fleet.head(checkout)) == commit }
+        try await Fleet.wait("newer revision") { a.sent().first?.state == .running }
+        #expect((a.sent().first?.workerRevision ?? 0) > (failed.workerRevision ?? 0))
+        #expect(!FileManager.default.fileExists(atPath: checkout.appendingPathComponent("dirty").path))
+        #expect(b.dispatched.count == 1 && b.taken().count == 1)
+    }
+
     @Test func interruptedCleanBundleResumesByHashWithoutEdits() async throws {
         let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
         defer { a.stop(); b.stop() }
@@ -154,9 +212,25 @@ struct OrchestratorFleetTests {
         let (parent, desk) = try await lead(on: a)
         await a.server.queue.run { a.server.fleet?.dispatch.wire = { _ in throw RemoteHostClientError.disconnected } }
         _ = try await desk.perform(.dispatch(work: [.init(title: "Resume", brief: "stall", host: b.name)]), from: parent.agent.id)
-        try await Fleet.wait("lost transfer") { a.sent().first?.checkingDelivery == true }
+        try await Fleet.wait("lost transfer") {
+            guard let record = a.sent().first else { return false }
+            return record.workerBundle != nil && record.checkingDelivery == true
+        }
         let sent = try #require(a.sent().first)
         let digest = try #require(sent.workerBundle)
+        try git(["commit", "--allow-empty", "-m", "advance"], in: a.folder)
+        try git(["switch", "-c", "different", "HEAD~2"], in: a.folder)
+        let outgoing = try await a.server.queue.runThrowing {
+            try #require(a.server.fleet?.dispatch.directory.appendingPathComponent("outgoing"))
+        }
+        let file = outgoing.appendingPathComponent("\(sent.id.uuidString.lowercased()).bundle")
+        #expect(FleetSnapshotBlobs.hash(of: file) == digest)
+        let other = try Fleet.head(a.folder)
+        #expect(throws: FleetSnapshotSender.Failure.self) {
+            _ = try FleetSnapshotSender.workerRepository(id: sent.id, root: a.folder.path, commit: other,
+                expected: digest, directory: outgoing, warnAbove: .max, refuseAbove: .max)
+        }
+        #expect(FleetSnapshotBlobs.hash(of: file) == digest)
         try "not part of the worker".write(to: a.folder.appendingPathComponent("dirty"), atomically: true, encoding: .utf8)
         await a.server.queue.run {
             guard let engine = a.server.fleet?.dispatch else { return }

@@ -41,7 +41,7 @@ extension FleetDispatch {
                 snapshots[id]?.waited = false
                 return done(.success(()))
             }
-            return buildRepositoryOnly(id, root: pin.root, commit: commit, rev: incrementalBundles.contains(id) ? pin.rev : nil,
+            return buildRepositoryOnly(id, pin: pin, commit: commit, incremental: incrementalBundles.contains(id), expected: record.workerBundle,
                                        workerRepo: record.orchestratorWork == nil ? nil : record.repoKey, done: done)
         }
         guard let record = outbound[id], let pin = pins[id], let service = indexService, let target = record.targetHostID, let commit = record.commitSHA else {
@@ -202,23 +202,23 @@ extension FleetDispatch {
     }
 
     /// Makes the transfer that is only the repository (`FleetSnapshotSender.repositoryOnly`), off the queue.
-    private func buildRepositoryOnly(_ id: UUID, root: String, commit: String, rev: String?, workerRepo: String?, done: @escaping (Result<Void, FleetDispatchRefusal>) -> Void) {
+    private func buildRepositoryOnly(_ id: UUID, pin: FleetDispatchGit.Pin, commit: String, incremental: Bool, expected: FleetHash?,
+                                     workerRepo: String?, done: @escaping (Result<Void, FleetDispatchRefusal>) -> Void) {
+        let root = pin.root
         let outgoing = directory.appendingPathComponent("outgoing", isDirectory: true)
         let caps = self.caps
         Task.detached { [weak self] in
             do {
-                if let workerRepo, FleetRepoKeys.key(folder: root) != workerRepo || rev == nil {
-                    throw FleetSnapshotSender.Failure.git("Worker repository changed")
-                }
-                let built = try FleetSnapshotSender.repositoryOnly(id: id, root: root, commit: commit, rev: rev, directory: outgoing, warnAbove: caps.warn, refuseAbove: caps.refuse)
-                // git bundle takes a ref, not a raw SHA. It may have moved since the desk
-                // committed its receipt. Never ship a different tip (even a descendant).
-                if workerRepo != nil, let bundle = built.bundle {
-                    guard let heads = FleetDispatchGit.run(["bundle", "list-heads", bundle.url.path], in: root), heads.status == 0,
-                          heads.output.hasPrefix(commit + " "), !heads.output.contains("\n") else {
-                        try? FileManager.default.removeItem(at: bundle.url)
-                        throw FleetSnapshotSender.Failure.git("Worker base changed")
+                let built: FleetSnapshotSender.Built
+                if let workerRepo {
+                    guard FleetRepoKeys.key(folder: root) == workerRepo, pin.sha == commit, incremental else {
+                        throw FleetSnapshotSender.Failure.git("Worker repository changed")
                     }
+                    built = try FleetSnapshotSender.workerRepository(id: id, root: root, commit: commit, expected: expected,
+                        directory: outgoing, warnAbove: caps.warn, refuseAbove: caps.refuse)
+                } else {
+                    built = try FleetSnapshotSender.repositoryOnly(id: id, root: root, commit: commit, rev: incremental ? pin.rev : nil,
+                        directory: outgoing, warnAbove: caps.warn, refuseAbove: caps.refuse)
                 }
                 self?.queue.async { self?.snapshotBuilt(id, built, done: done) }
             } catch let FleetSnapshotSender.Failure.tooLarge(bytes, biggest) {

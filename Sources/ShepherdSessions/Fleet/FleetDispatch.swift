@@ -1143,7 +1143,13 @@ final class FleetDispatch: @unchecked Sendable {
                     return
                 }
                 switch outcome {
-                case .success: self.sendCreate(id, completion: completion)
+                case .success:
+                    if record.orchestratorWork != nil,
+                       self.stopped || self.outbound[id]?.state != .preparing || self.outbound[id]?.workerRevision != record.workerRevision {
+                        self.sending.remove(id)
+                        return
+                    }
+                    self.sendCreate(id, completion: completion)
                 case .failure(let refusal): self.sending.remove(id); self.snapshotFailed(id, refusal, completion: completion)
                 }
             }
@@ -1359,6 +1365,24 @@ final class FleetDispatch: @unchecked Sendable {
         if theirs.state == .failed, [FleetDispatchCode.cloneFailed, FleetDispatchCode.commitUnreachable].contains(theirs.failure ?? ""),
            record.state != .preparing || awaitingRepository.contains(record.id) { return }
         if record.orchestratorWork != nil {
+            if theirs.state == .failed, theirs.failure == FleetDispatchCode.commitUnreachable,
+               record.state == .preparing, record.remoteAgentID == nil, theirs.remoteAgentID == nil,
+               theirs.workerStarted == false, record.workerBundle == nil, canSendRepository(record),
+               pins[record.id]?.sha == record.commitSHA {
+                // commitLedger writes pins before outbound. A crash between writes leaves
+                // the older revision, so the failure still passes the normal newer fence.
+                pins[record.id]?.workerCommitRetry = theirs
+                record.workerRevision = theirs.workerRevision
+                record.workerStarted = theirs.workerStarted
+                record.checkingDelivery = true
+                record.updatedAt = now
+                let id = record.id
+                queue.async { [weak self] in
+                    guard let self, !self.stopped, let current = self.outbound[id], current.checkingDelivery == true else { return }
+                    self.probeDelivery(current)
+                }
+                return
+            }
             record.workerRevision = theirs.workerRevision
             record.workerStarted = theirs.workerStarted
             record.checkingDelivery = nil
@@ -1379,7 +1403,7 @@ final class FleetDispatch: @unchecked Sendable {
         // The target has the repository and can't fetch the commit from its origin: the commits it lacks go as a bundle of their own,
         // once. Its word decides, not this Mac's remote-tracking refs: a branch GitHub deleted after a squash merge stays in them until
         // a prune, so a commit that looks pushed here can be one origin no longer serves.
-        if theirs.state == .failed, theirs.failure == FleetDispatchCode.commitUnreachable, record.state == .preparing, canSendRepository(record),
+        if record.orchestratorWork == nil, theirs.state == .failed, theirs.failure == FleetDispatchCode.commitUnreachable, record.state == .preparing, canSendRepository(record),
            snapshots[record.id]?.header.bundle == nil {
             record.failure = nil
             record.failureDetail = nil
@@ -1890,6 +1914,20 @@ final class FleetDispatch: @unchecked Sendable {
         guard var record = outbound[id], record.state == .preparing || record.state == .running, speaks(target, for: record) else { return }
         switch result {
         case .success(let theirs):
+            // Never merge this as new state. Only an exact status from the original
+            // receiver can restart the same dispatch before it accepted the header.
+            if record.orchestratorWork != nil, record.state == .preparing,
+               let revision = record.workerRevision, theirs.workerRevision == revision,
+               matchesWorkerIdentity(theirs, record), pins[id]?.workerCommitRetry == theirs,
+               theirs.state == .failed, theirs.failure == FleetDispatchCode.commitUnreachable,
+               theirs.remoteAgentID == nil, theirs.workerStarted == false {
+                guard !sending.contains(id), !transferring.contains(id), acceptsWorker(record), commitLedger() else { return }
+                outbound[id]?.checkingDelivery = nil
+                repoBundles.insert(id)
+                incrementalBundles.insert(id)
+                send(id, completion: nil)
+                return
+            }
             guard matchesWorker(theirs, record) else { return }
             let checking = record.checkingDelivery == true
             if checking {
