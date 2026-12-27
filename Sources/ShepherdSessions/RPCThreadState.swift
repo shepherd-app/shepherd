@@ -179,7 +179,16 @@ final class RPCThreadState {
     /// How often in a row the queue's own delivery was refused its recovery save.
     var drainSaveRefusals = 0
     /// Requests get a snapshot rather than `native_starting`.
-    var isServable: Bool { piSessionID != nil && !historyPending && !originsPending }
+    var isServable: Bool { !awaitingStartupBinding && piSessionID != nil && !historyPending && !originsPending }
+    var awaitingStartupBinding = false
+
+    /// Binding is the commit point for a new launch. Before it, neither a
+    /// failed save nor cancellation may leave an already-sent opening.
+    func startupBound() {
+        guard awaitingStartupBinding, session.isAlive, startup != nil else { return }
+        awaitingStartupBinding = false
+        announceIfServable()
+    }
     private(set) var generation = UUID().uuidString
     private(set) var revision: UInt64 = 0
     /// Called on the session queue each time `revision` moves.
