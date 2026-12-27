@@ -21,6 +21,8 @@ public struct NewAgentConfig: Sendable {
     public var spaceID: SpaceID
     public var workingDirectory: String
     public var reservedAgentID: AgentID?
+    /// Host-only comparison, never a provider or permission selection.
+    var deliveryScope: AutomationDeliveryScope?
     public var coordinatorFor: ProjectID?
     public var model: String?
     /// A caller's fallback (also used for previews), not evidence of an explicit pick.

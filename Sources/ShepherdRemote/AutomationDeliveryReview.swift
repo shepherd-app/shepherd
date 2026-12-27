@@ -26,14 +26,12 @@ public extension LoopStepRecord {
 public struct AutomationDeliveryReview: Equatable, Identifiable, Sendable {
     public let key: AutomationKey
     public let request: RemoteAutomationRequest
-    private let automation: Automation
-    private let runs: [AutomationRun]
-    private let cycle: LoopCycle?
-    private let attempts: [LoopStepRecord]
+    public let scope: AutomationDeliveryScope
+    public var guardedRequest: RemoteAutomationRequest { .reviewed(scope) }
 
     public var id: AutomationKey { key }
-    public var required: Bool { !runs.isEmpty || !attempts.isEmpty }
-    public var title: String { "Start “\(automation.name)” again?" }
+    public var required: Bool { !scope.uncertainRuns.isEmpty || scope.cycles.contains { !$0.uncertainSteps.isEmpty } }
+    public var title: String { "Start “\(scope.automation.name)” again?" }
     public var message: String {
         "Delivery is uncertain. Earlier work may already have started. Check the original threads before starting again to avoid duplicate work."
     }
@@ -45,19 +43,38 @@ public struct AutomationDeliveryReview: Equatable, Identifiable, Sendable {
               !automation.isGoalLoop || record != nil else { return nil }
         self.key = key
         self.request = request
-        self.automation = automation
-        cycle = record?.latest
-        let uncertain = runs.filter(\.requiresDeliveryReview)
+        guard let current = AutomationDeliveryScope(request: request, automation: automation, runs: runs, cycles: record?.cycles ?? []) else { return nil }
+        scope = current
+    }
+}
+
+public extension AutomationDeliveryScope {
+    static var cycleLimit: Int { 20 }
+
+    init?(request: RemoteAutomationRequest, automation: Automation, runs: [AutomationRun], cycles history: [LoopCycle]) {
+        let action: AutomationDeliveryScope.Action
+        var relevant = runs
+        var cycles = automation.isGoalLoop ? Array(history.suffix(Self.cycleLimit)) : []
+        var target: LoopStep?
         switch request {
         case .retryStep(let id, let revision, let step):
-            guard let latest = record?.latest, latest.id == id, latest.revision == revision else { return nil }
-            self.runs = uncertain.filter { $0.cycleID == id && $0.step == step }
-            attempts = latest.steps.filter { $0.step == step && $0.requiresDeliveryReview }
-        case .run, .runEvent:
-            self.runs = uncertain
-            attempts = (record?.cycles ?? []).flatMap(\.steps).filter(\.requiresDeliveryReview)
+            guard let latest = cycles.last, latest.id == id, latest.revision == revision else { return nil }
+            action = .retry(id, revision, step)
+            relevant = runs.filter { $0.cycleID == id && $0.step == step }
+            cycles = [latest]
+            target = step
+        case .run: action = .run
+        case .runEvent(let id): action = .event(id)
         default: return nil
         }
+        self.init(action: action, automation: automation, runs: relevant.map(\.id),
+                                        uncertainRuns: relevant.filter(\.requiresDeliveryReview).map(\.id),
+                                        cycles: cycles.map { cycle in
+            let indices = cycle.steps.indices.filter { i in
+                (target == nil || target == cycle.steps[i].step) && cycle.steps[i].requiresDeliveryReview
+            }
+            return .init(id: cycle.id, revision: cycle.revision, uncertainSteps: indices)
+        })
     }
 }
 

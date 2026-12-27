@@ -478,9 +478,9 @@ final class AutomationsStore {
             return
         }
         if case .retryStep = decision.request {
-            sendLoopControl(key, decision.request)
+            sendLoopControl(key, decision.guardedRequest)
         } else {
-            send(key, decision.request) { [weak self] ok in if ok { self?.reread(key) } }
+            send(key, decision.guardedRequest) { [weak self] _ in self?.reread(key) }
         }
     }
 
@@ -682,6 +682,7 @@ final class AutomationsStore {
         do {
             _ = try await loopRequest(client, key.automation, request)
         } catch RemoteHostClientError.rejected(let code, _) where Self.movedCodes.contains(code) {
+            if case .reviewed = request { reread(key) }
             throw LoopControlFailure(message: "The cycle moved on while you looked. It shows where it stands now.", moved: true)
         } catch {
             throw LoopControlFailure(message: AutomationsModel.failureText(request, error), moved: false)

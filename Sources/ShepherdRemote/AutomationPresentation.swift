@@ -463,7 +463,7 @@ public struct AutomationsModel: Equatable, Sendable {
     /// trying again rather than claiming it failed.
     public static func failureText(_ request: RemoteAutomationRequest, _ error: Error) -> String {
         let (what, maybe): (String, String?) = switch request {
-        case .run: ("start the run", "the run may have started")
+        case .run, .reviewed: ("start the run", "the run may have started")
         case .stop: ("stop the run", "the run may have stopped")
         case .setEnabled(let on): (on ? "turn the loop on" : "turn the loop off",
                                    "the loop may have been turned \(on ? "on" : "off")")

@@ -31,6 +31,8 @@ struct AgentStartup: Sendable {
     var timeout: TimeInterval = 60
     var waitsForBinding = false
     var withdrawFailedOpening = false
+    /// Checked on the owning queue immediately before a reviewed prompt goes out.
+    var permitsOpening: (@Sendable () -> Bool)?
     /// The old session still owns this prompt until the new pane binding commits.
     var transferredOpeningID: UUID?
 }
@@ -43,6 +45,7 @@ extension RPCThreadState {
         private let events: AsyncStream<AgentStartupReceipt.Status>.Continuation
         private let timeout: TimeInterval
         private let withdrawFailedOpening: Bool
+        private let permitsOpening: (@Sendable () -> Bool)?
         private var deadline = UUID()
         private var waiting = false
         private var served = false
@@ -54,6 +57,7 @@ extension RPCThreadState {
             events = launch.events
             timeout = launch.timeout
             withdrawFailedOpening = launch.withdrawFailedOpening
+            permitsOpening = launch.permitsOpening
             self.thread = thread
             events.yield(.pending)
             arm()
@@ -80,6 +84,10 @@ extension RPCThreadState {
             served = true
             guard !waiting else { return }
             if openingID == nil { finish(.ready) } else { arm() }
+        }
+
+        func permits(_ operation: UUID) -> Bool {
+            operation != openingID || permitsOpening?() != false
         }
 
         func dispatching(_ operation: UUID, prompt: String) {

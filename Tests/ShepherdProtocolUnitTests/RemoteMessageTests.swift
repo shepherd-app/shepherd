@@ -298,6 +298,8 @@ enum RemoteSamples {
                                              enabled: false)
     static let automationRequests: [RemoteAutomationRequest] = [
         .setEnabled(enabled: true), .setEnabled(enabled: false), .run, .stop, .runs,
+        .reviewed(.init(action: .run, automation: Automation(id: automation, name: "Watch", prompt: "Check", cwd: "/r"),
+                        runs: [op], uncertainRuns: [op], cycles: [])),
         .create(draft: draft), .update(draft: draft), .delete,
         .create(draft: RemoteAutomationDraft(name: "loop", prompt: "p", cwd: "/r", enabled: true, settings: AutomationSettings(
             trigger: .github([GitHubTrigger(repo: "acme/app", events: [.issueLabeled, .pullRequestMerged], labels: ["shepherd"])]),
@@ -1765,7 +1767,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.hostSettingsV2Capability, RemoteProtocol.hostSettingsCloseOnMergeCapability, RemoteProtocol.hostSettingsBackgroundServiceCapability,
             RemoteProtocol.hostConfigCapability, RemoteProtocol.worktreeStorageCapability, RemoteProtocol.hostExtensionsCapability, RemoteProtocol.hooksCapability, RemoteProtocol.appsCapability, RemoteProtocol.appsV2Capability, RemoteProtocol.agentRestartCapability, RemoteProtocol.completionSeenCapability,
             RemoteProtocol.pushMuteCapability, RemoteProtocol.sideChatCapability, RemoteProtocol.agentAutoRenameCapability,
-            RemoteProtocol.automationTriggersCapability, RemoteProtocol.forgeCapability, RemoteProtocol.forgeBrowseCapability,
+            RemoteProtocol.automationTriggersCapability, RemoteProtocol.automationDeliveryCapability, RemoteProtocol.forgeCapability, RemoteProtocol.forgeBrowseCapability,
             // Offered whenever the host's fleet service runs, which is every host that started (SessionServer.startFleet).
             RemoteProtocol.fleetCapability, RemoteProtocol.fleetPressureCapability, RemoteProtocol.fleetCheckCapability, RemoteProtocol.fleetDispatchCapability, RemoteProtocol.fleetDispatchCloseCapability, RemoteProtocol.fleetDispatchRenameCapability,
             RemoteProtocol.fleetSyncCapability, RemoteProtocol.fleetSyncCompactCapability, RemoteProtocol.fleetSnapshotCapability, RemoteProtocol.fleetMoveCapability, RemoteProtocol.fleetMoveHarnessCapability, RemoteProtocol.fleetRendezvousCapability, RemoteProtocol.fleetLinkCapability, RemoteProtocol.fleetPairLinkCapability, RemoteProtocol.fleetUpdateCapability,
@@ -1842,6 +1844,7 @@ struct RemoteProtocolConstantTests {
         #expect(RemoteProtocol.harnessesCapability == "harnesses.v1")
         #expect(RemoteProtocol.threadGroupsCapability == "threadGroups.v1")
         #expect(RemoteProtocol.agentAutoRenameCapability == "agent.autoRename.v1")
+        #expect(RemoteProtocol.automationDeliveryCapability == "automation.delivery.v1")
         #expect(RemoteProtocol.loopsCapability == "loops.v1")
         #expect(RemoteProtocol.loopsExperimentCapability == "experiments.loops.v1")
         #expect(HostSettingChange.loopsEnabled(true).capability == RemoteProtocol.loopsExperimentCapability)

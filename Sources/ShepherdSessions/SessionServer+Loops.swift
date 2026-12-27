@@ -72,14 +72,17 @@ extension SessionServer {
     /// One cycle of a Goal loop: Suggest starts now. An event that fires while a cycle is still before
     /// Pick waits in the loop's inbox for the next Suggest; Run now then refuses.
     @MainActor
-    func startCycle(_ automation: Automation, events: [AutomationEvent]) async throws {
+    func startCycle(_ automation: Automation, events: [AutomationEvent], scope: AutomationDeliveryScope? = nil) async throws {
         guard let hosting = automationHosting else { throw AgentStartFailure(message: "loops aren't served") }
         if let problem = await automationRunHistoryProblem() { throw AgentStartFailure(message: problem) }
         let trigger: String? = if events.isEmpty { "Run now" }
             // A schedule's tick, not every event without a GitHub kind: a slip, a signal and new MCP items have none either.
             else if events.allSatisfy({ $0.id.hasPrefix("schedule:") }) { "Scheduled run" }
             else { AutomationRunText.summary(events) }
-        try await enqueue { try self.beginCycle(automation.id, trigger: trigger, events: events) }
+        try await enqueue {
+            if let scope { try self.checkDelivery(scope) }
+            try self.beginCycle(automation.id, trigger: trigger, events: events)
+        }
         hosting.triggersChanged()
     }
 
@@ -308,7 +311,8 @@ extension SessionServer {
     @discardableResult
     func startLoopThread(_ automation: Automation, prompt: String, name: String?, branch: String,
                          origin: AutomationOrigin, reservedID: AgentID? = nil,
-                         model stepModel: String? = nil, thinking stepThinking: ThinkingLevel? = nil) async throws -> AgentID {
+                         model stepModel: String? = nil, thinking stepThinking: ThinkingLevel? = nil,
+                         scope: AutomationDeliveryScope? = nil) async throws -> AgentID {
         guard let hosting = automationHosting else { throw AgentStartFailure(message: "loops aren't served") }
         let cwd = (automation.cwd as NSString).expandingTildeInPath
         guard Self.folderExists(cwd) else { throw AgentStartFailure.missingAutomationFolder("\(automation.cwd) is not a directory") }
@@ -317,6 +321,7 @@ extension SessionServer {
         var config = automation.launchConfig(spaceID: spaceID, cwd: cwd, prompt: prompt, defaults: defaults,
                                              stepModel: stepModel, stepThinking: stepThinking)
         config.initialName = name
+        config.deliveryScope = scope
         let attempt = reservedID ?? AgentID()
         config.reservedAgentID = attempt
         config.automationOrigin = origin

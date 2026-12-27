@@ -150,6 +150,10 @@ extension ShepherdViewModel {
         do {
             _ = try await loopRequest(key, request)
         } catch RemoteHostClientError.rejected(RemoteAutomationRequest.staleRevisionCode, _) {
+            if case .reviewed = request {
+                if key.host == PageHost.localID { await loadLocalAutomationRuns() }
+                else { await loadRemoteAutomationRuns(key) }
+            }
             throw AgentStartFailure(message: "The cycle moved on while you looked. It shows where it stands now.")
         } catch {
             throw AgentStartFailure(message: AutomationsModel.failureText(request, error))

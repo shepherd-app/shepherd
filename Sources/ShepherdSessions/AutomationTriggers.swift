@@ -55,6 +55,8 @@ public actor AutomationTriggers {
         /// Start one run. New-thread destinations get one event (or none: Run now); a thread
         /// destination gets every event delivered at once.
         public var start: @Sendable (Automation, [AutomationEvent]) async throws -> Void
+        var reviewedStart: (@Sendable (Automation, [AutomationEvent], AutomationDeliveryScope) async throws -> Void)?
+        var validateDelivery: (@Sendable (AutomationDeliveryScope) async throws -> Void)?
         /// Record a run that never started.
         public var recordFailure: @Sendable (AutomationID, AutomationEvent?, String) async -> Void
         public var notify: @Sendable (_ title: String, _ body: String) async -> Void
@@ -486,11 +488,17 @@ public actor AutomationTriggers {
     }
 
     /// Start one pending event's run now, past the daily and concurrent caps (the user asked).
-    public func runPending(_ automation: Automation, eventID: String) async throws {
+    public func runPending(_ automation: Automation, eventID: String, scope: AutomationDeliveryScope? = nil) async throws {
         try checkStorage()
         // A start the host will refuse (run history unreadable) must not spend the event or a start.
         // Checked before reading the record: the actor may interleave a tick at this await.
         if let host, let held = await host.holdReason(automation) { throw SourceError(held, permanent: false) }
+        if let scope {
+            guard let validate = host?.validateDelivery, host?.reviewedStart != nil else {
+                throw AgentStartFailure(message: "The host cannot verify this delivery.")
+            }
+            try await validate(scope)
+        }
         guard let host, await host.automations().contains(automation),
               var record = file.records[automation.id.rawValue],
               let index = record.pending.firstIndex(where: { $0.event.id == eventID }) else {
@@ -503,7 +511,12 @@ public actor AutomationTriggers {
         try commitClaim(record, id: automation.id.rawValue)
         host.changed()
         do {
-            try await host.start(automation, [pending.event])
+            if let scope {
+                guard let start = host.reviewedStart else { throw AgentStartFailure(message: "The host cannot verify this delivery.") }
+                try await start(automation, [pending.event], scope)
+            } else {
+                try await host.start(automation, [pending.event])
+            }
         } catch {
             if !(error is RecordedAutomationFailure) {
                 await host.recordFailure(automation.id, pending.event, "\(error)")

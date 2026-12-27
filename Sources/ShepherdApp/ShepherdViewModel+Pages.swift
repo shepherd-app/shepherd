@@ -138,18 +138,13 @@ extension ShepherdViewModel {
             return
         }
         switch decision.request {
-        case .retryStep: sendReviewedLoopControl(key, decision.request)
-        case .runEvent(let id): sendReviewedEvent(key, eventID: id)
-        case .run: sendReviewedRun(key)
+        case .retryStep: sendReviewedLoopControl(key, decision.guardedRequest)
+        case .run where key.host == PageHost.localID:
+            startReviewedAutomation(key.automation, request: decision.guardedRequest)
+        case .runEvent where key.host == PageHost.localID:
+            if let host = localAutomationKey(key.automation) { sendToLocalHost(host, decision.guardedRequest) }
+        case .run, .runEvent: performRemoteAutomation(key, decision.guardedRequest)
         default: break
-        }
-    }
-
-    private func sendReviewedRun(_ key: AutomationKey) {
-        if key.host == PageHost.localID {
-            startReviewedAutomation(key.automation)
-        } else {
-            performRemoteAutomation(key, .run)
         }
     }
 
@@ -164,14 +159,6 @@ extension ShepherdViewModel {
     /// Run now on a pending event: past the limits.
     func runPendingAutomationEvent(_ key: AutomationKey, eventID: String) {
         requestDelivery(key, .runEvent(eventID: eventID))
-    }
-
-    private func sendReviewedEvent(_ key: AutomationKey, eventID: String) {
-        if key.host == PageHost.localID {
-            runPendingAutomationEvent(key.automation, eventID: eventID)
-        } else {
-            performRemoteAutomation(key, .runEvent(eventID: eventID))
-        }
     }
 
     func dismissAutomationEvent(_ key: AutomationKey, eventID: String) {

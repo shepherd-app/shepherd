@@ -264,7 +264,53 @@ extension RemoteAutomationRequest {
     public static let loopDamagedCode = "loop_damaged"
 }
 
+/// Evidence a client saw when choosing to start, not a definition to install.
+/// The host reconstructs it from its own state. Old .run and .retryStep frames
+/// remain unchanged; an old decoder cannot silently discard this guard.
+public struct AutomationDeliveryScope: Codable, Hashable, Sendable {
+    public enum Action: Codable, Hashable, Sendable {
+        case run
+        case event(String)
+        case retry(UUID, UInt64, LoopStep)
+    }
+
+    public struct Cycle: Codable, Hashable, Sendable {
+        public let id: UUID
+        public let revision: UInt64
+        public let uncertainSteps: [Int]
+
+        public init(id: UUID, revision: UInt64, uncertainSteps: [Int]) {
+            self.id = id
+            self.revision = revision
+            self.uncertainSteps = uncertainSteps
+        }
+    }
+
+    public let action: Action
+    public let automation: Automation
+    public let runs: [UUID]
+    public let uncertainRuns: [UUID]
+    public let cycles: [Cycle]
+
+    public init(action: Action, automation: Automation, runs: [UUID], uncertainRuns: [UUID], cycles: [Cycle]) {
+        self.action = action
+        self.automation = automation
+        self.runs = runs
+        self.uncertainRuns = uncertainRuns
+        self.cycles = cycles
+    }
+
+    public var request: RemoteAutomationRequest {
+        switch action {
+        case .run: .run
+        case .event(let id): .runEvent(eventID: id)
+        case .retry(let cycle, let revision, let step): .retryStep(cycleID: cycle, revision: revision, step: step)
+        }
+    }
+}
+
 public enum RemoteAutomationRequest: Codable, Hashable, Sendable {
+    case reviewed(AutomationDeliveryScope)
     /// On or off: whether the host starts a run when Shepherd launches.
     case setEnabled(enabled: Bool)
     /// Start a run now. A no-op while one is going, as on the host.

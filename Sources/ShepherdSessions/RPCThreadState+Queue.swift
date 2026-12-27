@@ -217,6 +217,10 @@ extension RPCThreadState {
         if images.isEmpty, context == nil, text == "/goal" || text.hasPrefix("/goal "),
            commands?.contains(where: { $0.name == "goal" }) == true {
             if handOffBegan { completion(Self.goalWhileMoving); return }
+            guard startup?.permits(id) != false else {
+                completion(.failure(code: "delivery_changed", message: AutomationDeliveryReview.changed))
+                return
+            }
             let commandDone = beginCommandWindow(for: text)
             let word = text.dropFirst("/goal".count).trimmingCharacters(in: .whitespacesAndNewlines)
             // Every other argument resumes a goal or sets one.
@@ -883,6 +887,12 @@ extension RPCThreadState {
                 self.dropDispatch(id)
                 if delivery == .followUp { self.discardPreparedTurn?() }
                 completion(boundaryExpired)
+                return
+            }
+            guard self.startup?.permits(id) != false else {
+                self.dropDispatch(id)
+                self.discardPreparedTurn?()
+                completion(.failure(code: "delivery_changed", message: AutomationDeliveryReview.changed))
                 return
             }
             let commandDone = self.beginCommandWindow(for: prompt)

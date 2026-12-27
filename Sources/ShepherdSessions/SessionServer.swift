@@ -5743,7 +5743,9 @@ public final class SessionServer: @unchecked Sendable {
     /// A remote client managing an automation. Everything but reading its runs goes through
     /// `onAutomationRequest`, the handler an agent's `automation_*` tools reach, so a remote
     /// change follows the same rules as a local one.
-    private func remoteAutomation(id: Int, automationID: AutomationID, request: RemoteAutomationRequest, client: ExtensionConnection) {
+    private func remoteAutomation(id: Int, automationID: AutomationID, request incoming: RemoteAutomationRequest, client: ExtensionConnection) {
+        let scope: AutomationDeliveryScope? = if case .reviewed(let value) = incoming { value } else { nil }
+        let request = scope?.request ?? incoming
         let exists = store.state.automations.contains { $0.id == automationID }
         func fail(_ code: String, _ message: String) {
             send(.error(id: id, code: code, message: message), to: client)
@@ -5759,6 +5761,12 @@ public final class SessionServer: @unchecked Sendable {
         }
         if !reads, store.state.automations.contains(where: { $0.id == automationID && $0.projectID != nil }) {
             return fail(Self.projectAutomationScopeError.code, Self.projectAutomationScopeError.description)
+        }
+        switch request {
+        case .run, .runEvent, .retryStep:
+            do { try checkDelivery(automationID, request: request, scope: scope) }
+            catch { return fail(RemoteAutomationRequest.staleRevisionCode, String(describing: error)) }
+        default: break
         }
         let routed: AutomationRequest
         let automation = store.state.automations.first { $0.id == automationID }
@@ -5778,6 +5786,7 @@ public final class SessionServer: @unchecked Sendable {
             }
         }
         switch request {
+        case .reviewed: return fail("unsupported", "Invalid delivery guard.")
         case .runs:
             // A history that can't be read is an error, never an empty list: the page says why.
             if let problem = runLog.recheck() { return fail(RemoteAutomationRequest.runHistoryDamagedCode, problem) }
@@ -5805,7 +5814,7 @@ public final class SessionServer: @unchecked Sendable {
             return answer { try await triggers.dismiss(automationID, eventID: eventID); return .ok }
         case .runEvent(let eventID):
             guard let automation else { return fail("no_such_automation", "The loop no longer exists on the host.") }
-            return answer { try await triggers.runPending(automation, eventID: eventID); return .ok }
+            return answer { try await triggers.runPending(automation, eventID: eventID, scope: scope); return .ok }
         case .setAllPaused(let paused):
             return answer { try await triggers.setAllPaused(paused); return .ok }
         case .readNow:
@@ -5818,6 +5827,10 @@ public final class SessionServer: @unchecked Sendable {
         case .setEnabled(let enabled):
             routed = .update(automationID: automationID, name: nil, prompt: nil, cwd: nil, enabled: enabled)
         case .run:
+            if let scope {
+                guard onAutomationRequest != nil else { return fail("unsupported", "Host cannot manage loops without a GUI.") }
+                return answer { try await self.startAutomation(automationID, scope: scope); return .ok }
+            }
             routed = .start(automationID: automationID)
         case .stop:
             routed = .stop(automationID: automationID)
@@ -8568,9 +8581,13 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     func pushMessage(toAgent agentID: AgentID, text: String, delivery: AgentMessageDelivery,
-                     fleetResultID: UUID? = nil, automationDelivery: UUID?) async -> Bool {
+                     fleetResultID: UUID? = nil, automationDelivery: UUID?, scope: AutomationDeliveryScope? = nil) async -> Bool {
         await withCheckedContinuation { continuation in
             queue.async { [self] in
+                if let scope, (try? checkDelivery(scope.automation.id, request: scope.request, scope: scope, operation: automationDelivery)) == nil {
+                    continuation.resume(returning: false)
+                    return
+                }
                 guard !movingThreads.contains(agentID), peerDeliveries.count < 4096,
                       peerDeliveries.values.filter({ $0.agentID == agentID }).count < 64 else {
                     continuation.resume(returning: false)
