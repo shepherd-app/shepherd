@@ -51,14 +51,9 @@ extension ShepherdViewModel {
 
     /// Where a new tab opens, for the menu: "<space> on <host>" ("payments on build-01").
     func terminalPlace(_ target: TerminalTarget) -> String {
-        if let remote = target.remote, let connection = remoteHosts.allConnections.first(where: { $0.id == remote.hostID }) {
-            let agent = terminalAgent(target)
-            let space = agent.flatMap { agent in connection.state.spaces.first { $0.id == agent.spaceID }?.name }
-            return "\(space ?? "The thread's folder") on \(connection.config.name)"
-        }
-        let agent = terminalAgent(target)
-        let space = agent.flatMap { agent in state.spaces.first { $0.id == agent.spaceID }?.name }
-        return "\(space ?? "The thread's folder") on This Mac"
+        let connection = target.remote.flatMap { remote in remoteHosts.allConnections.first { $0.id == remote.hostID } }
+        let space = terminalAgent(target).flatMap { agent in (connection?.state ?? state).spaces.first { $0.id == agent.spaceID }?.name }
+        return "\(space ?? "The thread's folder") on \(connection?.config.name ?? "This Mac")"
     }
 
     /// The new-tab row's title: only a worktree thread's terminal opens "in the worktree".

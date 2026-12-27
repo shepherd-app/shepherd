@@ -460,6 +460,8 @@ enum BrowserImageClamp {
     static let shrinkStep = 0.75
     static let maxShrinks = 5
 
+    static func jpeg(_ image: CGImage, quality: Double) -> Data? { CaptureShot.jpeg(image, quality: quality) }
+
     /// `width` × `height` with the longest edge cut to `maxEdge`, keeping the proportions.
     static func size(width: Int, height: Int, maxEdge: Int = maxEdge) -> (width: Int, height: Int) {
         let longest = max(width, height)
@@ -482,7 +484,7 @@ enum BrowserImageClamp {
         for _ in 0...maxShrinks {
             guard let candidate = current else { return nil }
             for quality in qualities {
-                guard let data = jpeg(candidate, quality: quality) else { return nil }
+                guard let data = CaptureShot.jpeg(candidate, quality: quality) else { return nil }
                 if data.count <= maxBytes { return Encoded(data: data, width: candidate.width, height: candidate.height) }
             }
             width = max(1, Int((Double(width) * shrinkStep).rounded()))
@@ -526,12 +528,5 @@ enum BrowserImageClamp {
         context.setFillColor(CGColor(gray: 0.5, alpha: 1))
         context.fill(covers)
         return context.makeImage()
-    }
-
-    static func jpeg(_ image: CGImage, quality: Double) -> Data? {
-        let data = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
-        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
-        return CGImageDestinationFinalize(destination) ? data as Data : nil
     }
 }

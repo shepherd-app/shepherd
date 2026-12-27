@@ -18,10 +18,6 @@ func nativeJoinedList(_ parts: [String]) -> String {
     return parts.dropLast().joined(separator: ", ") + " and " + parts[parts.count - 1]
 }
 
-private func capitalizedFirst(_ text: String) -> String {
-    text.prefix(1).uppercased() + text.dropFirst()
-}
-
 // MARK: Shell commands
 
 /// What a shell command does, as far as the thread cares: its line reads "Ran tests",
@@ -1230,7 +1226,7 @@ private func stretchWords(_ calls: [NativeActivityCall], thoughts: Int) -> (Stri
         if let duration, meta.last == duration { return (headline ?? label, meta.dropLast() + setbacks + [duration]) }
         return (headline ?? label, meta + setbacks)
     }
-    let labels = words.enumerated().map { $0.offset == 0 ? $0.element.0 : lowercasedFirst($0.element.0) }
+    let labels = words.enumerated().map { $0.offset == 0 ? $0.element.0 : $0.element.0.lowercasedFirst }
     return (headline ?? nativeJoinedList(labels), [nativeCount(calls.count, "action")] + setbacks + [duration].compactMap { $0 })
 }
 
@@ -1241,10 +1237,6 @@ func nativeSameCall(_ call: NativeActivityCall, _ earlier: NativeActivityCall) -
     func words(_ text: String?) -> [Substring]? { text?.split(whereSeparator: \.isWhitespace) }
     if call.kind == .run { return words(call.command) != nil && words(call.command) == words(earlier.command) }
     return call.detail == earlier.detail
-}
-
-private func lowercasedFirst(_ text: String) -> String {
-    text.prefix(1).lowercased() + text.dropFirst()
 }
 
 /// Why a `shepherd_child_start` was refused, from the first sentence of its error ("Unknown agent
@@ -1452,7 +1444,7 @@ private func runWords(_ calls: [NativeActivityCall], duration: String?, describe
         }
     }
     if let ranIndex { phrases[ranIndex] = "ran " + nativeJoinedList(nouns) }
-    let label = capitalizedFirst(nativeJoinedList(phrases))
+    let label = nativeJoinedList(phrases).capitalizedFirst
 
     var meta: [String] = []
     for value in order {

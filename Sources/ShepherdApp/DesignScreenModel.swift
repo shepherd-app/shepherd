@@ -258,16 +258,7 @@ final class DesignScreenModel {
 
     /// The boards on screen, nearest the middle of the view first.
     static func visible(_ boards: [SHCanvasBoard], viewport: SHCanvasViewport, size: CGSize) -> [DesignPath] {
-        let middle = viewport.canvas(CGPoint(x: size.width / 2, y: size.height / 2))
-        return boards.visible(in: viewport, size: size)
-            .sorted { distance($0.frame, middle) < distance($1.frame, middle) }
-            .compactMap { DesignPath($0.id) }
-    }
-
-    private static func distance(_ rect: CGRect, _ point: CGPoint) -> CGFloat {
-        let dx = max(rect.minX - point.x, 0, point.x - rect.maxX)
-        let dy = max(rect.minY - point.y, 0, point.y - rect.maxY)
-        return dx * dx + dy * dy
+        boards.nearestMiddle(in: viewport, size: size).compactMap { DesignPath($0.id) }
     }
 
     // MARK: Pulling

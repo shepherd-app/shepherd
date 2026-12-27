@@ -6,6 +6,7 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdSessions
 import ShepherdRemote
+import ShepherdViews
 
 /// What a review reads from the host's Changes engine: this Mac's
 /// `server.changes`, or a remote host's `changes*` queries. A review without one (an older
@@ -267,12 +268,7 @@ extension DiffLine.Kind {
 
 extension DiffFile {
     /// The strip's status letter: A new, D deleted, R renamed, otherwise M.
-    var reviewStatus: SHFileStatus {
-        if isNew { return .added }
-        if isDeleted { return .deleted }
-        if isRenamed { return .renamed }
-        return .modified
-    }
+    var reviewStatus: SHFileStatus { SHFileStatus(ReviewFileStatus(self)) }
 }
 
 extension ChangesScope {

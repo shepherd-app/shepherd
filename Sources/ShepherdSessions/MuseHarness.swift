@@ -60,10 +60,7 @@ struct MuseHarness: AgentHarness {
     func pendingHandover(sessionID: String) -> (bytes: Int, refused: Bool, startsOver: Bool) {
         HarnessHistory.pending("handoff", in: home.appendingPathComponent("sessions/\(sessionID).msp.json"))
     }
-    struct Problem: LocalizedError, CustomStringConvertible {
-        let description: String
-        var errorDescription: String? { description }
-    }
+    typealias Problem = HarnessProblem
 
     func runs(_ config: NewAgentConfig) -> Bool { true }
 

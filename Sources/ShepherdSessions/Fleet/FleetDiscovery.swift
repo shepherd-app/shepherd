@@ -44,21 +44,12 @@ final class FleetDiscovery: @unchecked Sendable {
     deinit { stop() }
 
     /// A DNS-SD instance name is at most 63 bytes of UTF-8.
-    static func instanceName(_ name: String) -> String { truncated(name, bytes: 63) }
-
-    static func truncated(_ text: String, bytes: Int) -> String {
-        var result = ""
-        for character in text {
-            guard result.utf8.count + String(character).utf8.count <= bytes else { break }
-            result.append(character)
-        }
-        return result
-    }
+    static func instanceName(_ name: String) -> String { FleetPairingLink.truncated(name, bytes: 63) }
 
     /// The TXT record's `key=value` entries, each length prefixed.
     static func txtRecord(hostID: UUID, name: String, build: String?) -> Data {
-        var entries = ["v=1", "id=\(FleetProtocol.advertisedIDHash(hostID))", "name=\(truncated(name, bytes: 100))"]
-        if let build { entries.append("build=\(truncated(build, bytes: 40))") }
+        var entries = ["v=1", "id=\(FleetProtocol.advertisedIDHash(hostID))", "name=\(FleetPairingLink.truncated(name, bytes: 100))"]
+        if let build { entries.append("build=\(FleetPairingLink.truncated(build, bytes: 40))") }
         var data = Data()
         for entry in entries {
             let bytes = Array(entry.utf8)

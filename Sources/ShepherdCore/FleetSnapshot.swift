@@ -325,7 +325,7 @@ public struct FleetMerkleTree: Sendable {
         return FleetHash(digest: hasher.finalize())
     }
 
-    private static func split(_ path: String) -> (parent: String, name: String) {
+    public static func split(_ path: String) -> (parent: String, name: String) {
         guard let slash = path.lastIndex(of: "/") else { return ("", path) }
         return (String(path[..<slash]), String(path[path.index(after: slash)...]))
     }
@@ -341,24 +341,14 @@ public struct FleetMerkleTree: Sendable {
         let (parent, name) = Self.split(path)
         let node = Node(kind: kind == .symlink ? .symlink : kind == .executable ? .executable : .file, hash: hash)
         // Every directory above the file that doesn't exist yet is made, with its place in its parent.
-        var current = parent
-        while !current.isEmpty {
-            let (up, directory) = Self.split(current)
-            if children[current] == nil { children[current] = [:] }
-            if children[up]?[directory] != nil { break }
-            children[up, default: [:]][directory] = Node(kind: .directory, hash: FleetHash(a: 0, b: 0, c: 0, d: 0))
-            current = up
-        }
+        makeParents(of: parent)
         // A file where a directory was (or the other way round) replaces it.
         if children[parent]?[name]?.kind == .directory { remove(path) }
         children[parent, default: [:]][name] = node
         markDirty(from: parent)
     }
 
-    /// Records a whole directory by its hash, with nothing beneath it (a snapshot that says "your `node_modules` is the one I
-    /// have"). The tree's hash comes out the same as if every file under it had been set.
-    public mutating func setDirectory(_ path: String, hash: FleetHash) {
-        let (parent, name) = Self.split(path)
+    private mutating func makeParents(of parent: String) {
         var current = parent
         while !current.isEmpty {
             let (up, directory) = Self.split(current)
@@ -367,6 +357,13 @@ public struct FleetMerkleTree: Sendable {
             children[up, default: [:]][directory] = Node(kind: .directory, hash: FleetHash(a: 0, b: 0, c: 0, d: 0))
             current = up
         }
+    }
+
+    /// Records a whole directory by its hash, with nothing beneath it (a snapshot that says "your `node_modules` is the one I
+    /// have"). The tree's hash comes out the same as if every file under it had been set.
+    public mutating func setDirectory(_ path: String, hash: FleetHash) {
+        let (parent, name) = Self.split(path)
+        makeParents(of: parent)
         if children[parent]?[name]?.kind == .directory, children[path] != nil { dropDirectory(path) }
         children[parent, default: [:]][name] = Node(kind: .directory, hash: hash)
         markDirty(from: parent)

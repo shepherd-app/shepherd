@@ -155,7 +155,7 @@ struct ProjectSettingsScreen: View {
                     let runsOn = [link.destination == .local ? host?.name : hostOptions?.first { $0.reference == link.destination }?.name].compactMap { $0 }
                         + ProjectHostsPresentation.runners(of: link, space: space ?? remoteSpace(link), options: hostOptions, settings: project.settings)
                     SettingsControlRow(space?.name ?? remoteSpace(link)?.name ?? "A space on another host",
-                                       note: ([runsOn.joined(separator: ", ")].filter { !$0.isEmpty } + [Self.provenance(link)]).joined(separator: " · ")) {
+                                       note: ([runsOn.joined(separator: ", ")].filter { !$0.isEmpty } + [ProjectHostsPresentation.provenance(link)]).joined(separator: " · ")) {
                         Button("Remove", role: .destructive) {
                             Task { _ = await model.unlink(ref, space: link.spaceID, host: link.host) }
                         }
@@ -218,13 +218,6 @@ struct ProjectSettingsScreen: View {
     private func remoteSpace(_ link: ProjectSpaceLink) -> Space? {
         guard link.destination != .local else { return nil }
         return hostOptions?.first { $0.reference == link.destination }?.spaces?.first { $0.id == link.spaceID }
-    }
-
-    static func provenance(_ link: ProjectSpaceLink) -> String {
-        switch link.provenance {
-        case .user: "Added by you"
-        case .project: "Added by the project · " + Date(milliseconds: link.linkedAt).formatted(.dateTime.month(.abbreviated).day())
-        }
     }
 
     // MARK: Memory

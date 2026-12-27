@@ -128,7 +128,7 @@ struct DeleteDesignWords: Hashable {
 
     init(name: String, boards: Int, versions: Int?, comments: Int?, system: String?, agentWorking: Bool, drawing: Int) {
         title = "Delete “\(name)”?"
-        var lines = [Line(role: .goes, lead: Self.count(boards, "board"),
+        var lines = [Line(role: .goes, lead: nativeCount(boards, "board"),
                           text: Self.after(boards: boards, versions: versions, comments: comments))]
         lines.append(Line(role: .goes, lead: nil, text: "The design agent’s chat for this design"))
         if let system {
@@ -137,7 +137,7 @@ struct DeleteDesignWords: Hashable {
         self.lines = lines
         note = "You can undo right after."
         if agentWorking {
-            let what = drawing > 0 ? "is drawing \(Self.count(drawing, "board")) right now" : "is drawing right now"
+            let what = drawing > 0 ? "is drawing \(nativeCount(drawing, "board")) right now" : "is drawing right now"
             warning = "The design agent \(what). Deleting stops it, and what it’s drawing is lost."
             confirm = "Stop and delete"
         } else {
@@ -146,15 +146,12 @@ struct DeleteDesignWords: Hashable {
         }
     }
 
-    /// "4 boards", "1 board".
-    static func count(_ n: Int, _ noun: String) -> String { n == 1 ? "1 \(noun)" : "\(n) \(noun)s" }
-
     /// What follows the boards: ", their 23 versions and 2 comments", " and their 23 versions",
     /// " and 2 comments", or nothing.
     static func after(boards: Int, versions: Int?, comments: Int?) -> String {
         let their = boards == 1 ? "its" : "their"
-        let kept = (versions ?? 0) > 0 ? "\(their) \(count(versions ?? 0, "version"))" : nil
-        let said = (comments ?? 0) > 0 ? count(comments ?? 0, "comment") : nil
+        let kept = (versions ?? 0) > 0 ? "\(their) \(nativeCount(versions ?? 0, "version"))" : nil
+        let said = (comments ?? 0) > 0 ? nativeCount(comments ?? 0, "comment") : nil
         switch (kept, said) {
         case let (kept?, said?): return ", \(kept) and \(said)"
         case let (kept?, nil): return " and \(kept)"
@@ -209,7 +206,7 @@ struct DeleteSystemWords: Hashable {
     init(name: String, components: Int, usedBy: [String], repo: String?, building: Bool) {
         let used: Line = usedBy.isEmpty
             ? Line(role: .stays, lead: nil, text: "No designs use it yet")
-            : Line(role: .stays, lead: "Used by \(DeleteDesignWords.count(usedBy.count, "design")); they keep their copy:",
+            : Line(role: .stays, lead: "Used by \(nativeCount(usedBy.count, "design")); they keep their copy:",
                    text: " " + usedBy.joined(separator: ", "))
         if building {
             title = "Delete “\(name)”?"
@@ -226,7 +223,7 @@ struct DeleteSystemWords: Hashable {
             confirm = "Stop and delete"
         } else {
             title = "Delete the design system “\(name)”?"
-            let parts = components > 0 ? "Its colors, type, spacing and \(DeleteDesignWords.count(components, "component"))"
+            let parts = components > 0 ? "Its colors, type, spacing and \(nativeCount(components, "component"))"
                 : "Its colors, type and spacing"
             message = "\(parts) go from Shepherd."
             var lines = [used]
@@ -351,8 +348,8 @@ struct ImportAgainWords: Hashable {
         formatter.dateFormat = calendar.isDate(imported, equalTo: now, toGranularity: .year) ? "MMM d" : "MMM d, yyyy"
         date = formatter.string(from: imported)
         self.copyName = copyName
-        let pages = preview.pages > 1 ? " · \(DeleteDesignWords.count(preview.pages, "page"))" : ""
-        copyRest = " · \(DeleteDesignWords.count(preview.boards, "board"))\(pages)"
+        let pages = preview.pages > 1 ? " · \(nativeCount(preview.pages, "page"))" : ""
+        copyRest = " · \(nativeCount(preview.boards, "board"))\(pages)"
         if let first = preview.systems.first {
             systemBefore = first.existing != nil ? "Uses the " : ""
             system = first.title

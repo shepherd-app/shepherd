@@ -1,5 +1,4 @@
 import Foundation
-import CryptoKit
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
@@ -118,7 +117,7 @@ extension SessionServer {
         let command: ProjectCommandReceipt?
         if let operation = request.operationID {
             let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
-            let hash = SHA256.hash(data: try encoder.encode(request)).map { String(format: "%02x", $0) }.joined()
+            let hash = ProjectPublicationFiles.hash(try encoder.encode(request))
             command = .init(operationID: operation, sha256: hash)
         } else { command = nil }
         if case .message(let op, _, _) = request, current.messages.contains(where: { $0.id == op }) { return current }

@@ -96,10 +96,7 @@ struct FleetDispatchCardView: View, Equatable {
         if compactRows, let compact = card.compact {
             FleetCompactDispatchRow(card: card, compact: compact, actions: actions)
         } else {
-            switch card.layout {
-            case .row: row
-            case .state: state
-            }
+            state
         }
     }
 
@@ -135,38 +132,11 @@ struct FleetDispatchCardView: View, Equatable {
         }
     }
 
-    /// FleetDispatch: the title line, why it went there, and Open and Stop.
-    private var row: some View {
-        let sh = Color.sh
-        return VStack(alignment: .leading, spacing: SH.Space.m) {
-            head
-            Text(card.detail)
-                .font(.sh(.ui, weight: .regular))
-                .lineSpacing(AppLayout.fleetProseSpacing)
-                .foregroundStyle(sh.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if !card.actions.isEmpty { buttons(card.actions) }
-        }
-        .padding(AppLayout.fleetMoveCardInset)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .fleetCard()
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(card.accessibilityLabel)
-    }
-
     /// "Sending with uncommitted changes": how much of the checkout's changes has reached the Mac, and a warning above the size that takes a while.
     private func sendingProgress(_ sending: FleetSendingCard) -> some View {
         let sh = Color.sh
         return VStack(alignment: .leading, spacing: SH.Space.m) {
-            HStack(spacing: SH.Space.m) {
-                SHMeter(fraction: sending.fraction ?? 0, height: AppLayout.fleetMetricBarHeight)
-                Text(sending.progress)
-                    .font(.sh(.caption, weight: .regular))
-                    .foregroundStyle(sh.textTertiary)
-                    .lineLimit(1)
-                    .fixedSize()
-            }
+            progressBar(sending.progress, fraction: sending.fraction)
             if let warning = sending.warning {
                 Text(warning).font(.sh(.caption, weight: .regular)).foregroundStyle(sh.lanternText)
             }
@@ -178,20 +148,23 @@ struct FleetDispatchCardView: View, Equatable {
 
     /// "Cloning" (FleetStates, "Repo isn't on that Mac"): git's own progress under the words, in the sending card's own bar.
     private func cloningProgress(_ cloning: FleetCloningCard) -> some View {
-        let sh = Color.sh
-        return HStack(spacing: SH.Space.m) {
-            SHMeter(fraction: cloning.fraction ?? 0, height: AppLayout.fleetMetricBarHeight)
-            Text(cloning.progress)
+        progressBar(cloning.progress, fraction: cloning.fraction)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(cloning.progress)
+    }
+
+    private func progressBar(_ text: String, fraction: Double?) -> some View {
+        HStack(spacing: SH.Space.m) {
+            SHMeter(fraction: fraction ?? 0, height: AppLayout.fleetMetricBarHeight)
+            Text(text)
                 .font(.sh(.caption, weight: .regular))
-                .foregroundStyle(sh.textTertiary)
+                .foregroundStyle(Color.sh.textTertiary)
                 .lineLimit(1)
                 .fixedSize()
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(cloning.progress)
     }
 
-    /// FleetStates: the title line, what it waits for, how far it is and what the person can do.
+    /// FleetStates and FleetDispatch: the title line, why it went there or what it waits for, how far it is and what the person can do.
     private var state: some View {
         let sh = Color.sh
         return VStack(alignment: .leading, spacing: SH.Space.m) {

@@ -167,10 +167,7 @@ extension DesignViewRecord {
     /// data), then a blank line. Nothing a viewer's board writes can close the fence without the
     /// nonce, which is new for every message.
     public func fenced(nonce: String = DesignViewRecord.nonce()) -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let json = (try? encoder.encode(self)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
-        return "\(Self.preamble)\n<design-data nonce=\"\(nonce)\">\n\(json)\n</design-data nonce=\"\(nonce)\">\n\n"
+        return "\(Self.preamble)\n<design-data nonce=\"\(nonce)\">\n\(NonceFence.json(self))\n</design-data nonce=\"\(nonce)\">\n\n"
     }
 
     /// Twelve random lowercase hex digits.

@@ -8,6 +8,13 @@ enum NonceFence {
         "<\(tag) nonce=\"\(nonce)\">\n\(body)\n</\(tag) nonce=\"\(nonce)\">\n"
     }
 
+    /// A record as JSON with sorted keys; "{}" when it can't be written.
+    static func json(_ value: some Encodable) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return (try? encoder.encode(value)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+    }
+
     /// `text` starts with `preamble` and an opening marker.
     static func opens(_ text: String, preamble: String, tag: String) -> Bool {
         text.hasPrefix(preamble + "\n<\(tag) nonce=\"")
