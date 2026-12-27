@@ -78,7 +78,7 @@ Multi-select questions need no capability: dialog carries `multiple`, answered w
 ## Threads, terminals, files, and changes
 
 - **Agent lifecycle & actions:**
-  - `createAgent`: `initialImages` requires `agent.create.images.v1`; empty `spaceID` requires `agent.create.noSpace.v1`; client-chosen `agentID` requires `agent.create.id.v1` (taken → `invalid`); `thinking.levels.v1` exposes full levels (else clamped to `ThinkingLevel.legacy`). Uploads chunk at 256 KiB (max 32 MiB/file).
+  - `createAgent`: `initialImages` requires `agent.create.images.v1`; empty `spaceID` requires `agent.create.noSpace.v1`; client-chosen `agentID` requires `agent.create.id.v1` (taken → `invalid`); optional `thinkingPicked` marks `thinking` as the person's pick, refused where the model doesn't take it (absent: a fallback, fitted to the model); `thinking.levels.v1` exposes full levels (else clamped to `ThinkingLevel.legacy`). Uploads chunk at 256 KiB (max 32 MiB/file).
   - `agent.move.v1`: moves idle ordinary thread between spaces on same host.
   - `agent.seen.v1`: host tracks `completedAt` and monotonic `seenCompletedAt` so Done clears everywhere.
   - `agent.sideChat.v1` (`/btw`): unlisted read-only fork, replaced on new `/btw`, deleted with parent (`deleteKeepingWorktree`).

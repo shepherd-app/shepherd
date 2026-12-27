@@ -1149,6 +1149,7 @@
       "createAgent": [
         "{\"cwd\":\"/tmp/checkout\",\"id\":6,\"initialImages\":[{\"data\":\"iVA=\",\"mimeType\":\"image/png\",\"name\":\"shot.png\"}],\"initialPrompt\":\"fix the \\\"thing\\\"\\nplease\",\"model\":\"anthropic/claude-4\",\"serviceTier\":\"fast\",\"spaceID\":\"space\",\"thinking\":\"high\",\"type\":\"createAgent\",\"worktreeBase\":\"origin/release\",\"worktreeBranch\":\"worktree/a\",\"worktreeFetchFirst\":false}\n",
         "{\"agentID\":\"agent\",\"id\":8,\"initialPrompt\":\"task\",\"spaceID\":\"space\",\"type\":\"createAgent\"}\n",
+        "{\"id\":9,\"initialPrompt\":\"task\",\"model\":\"pi:anthropic/claude-4\",\"spaceID\":\"space\",\"thinking\":\"high\",\"thinkingPicked\":true,\"type\":\"createAgent\"}\n",
         "{\"id\":7,\"spaceID\":\"space\",\"type\":\"createAgent\"}\n"
       ],
       "creationBranches": [
@@ -1700,7 +1701,8 @@
       "startThread": [
         "{\"id\":6,\"thread\":{\"agentID\":\"agent\"},\"type\":\"startThread\"}\n",
         "{\"id\":6,\"thread\":{\"agentID\":\"agent\",\"cwd\":\"/tmp/acme-web-worktrees/fix\",\"initialPrompt\":\"fix it\",\"model\":\"anthropic/claude-4\",\"name\":\"Fix it (fork)\",\"piSessionID\":\"sess-1\",\"serviceTier\":\"fast\",\"spaceID\":\"space\",\"thinking\":\"high\",\"worktreeBase\":\"main\",\"worktreeBranch\":\"agent/fix\",\"worktreePath\":\"/tmp/acme-web-worktrees/fix\"},\"type\":\"startThread\"}\n",
-        "{\"id\":6,\"thread\":{\"agentID\":\"agent\",\"cwd\":\"/tmp/acme-web\",\"spaceID\":\"space\",\"worktreeBranch\":\"origin/fix\",\"worktreeBranchExists\":true},\"type\":\"startThread\"}\n"
+        "{\"id\":6,\"thread\":{\"agentID\":\"agent\",\"cwd\":\"/tmp/acme-web\",\"spaceID\":\"space\",\"worktreeBranch\":\"origin/fix\",\"worktreeBranchExists\":true},\"type\":\"startThread\"}\n",
+        "{\"id\":7,\"thread\":{\"agentID\":\"agent\",\"model\":\"pi:anthropic/claude-4\",\"spaceID\":\"space\",\"thinking\":\"high\",\"thinkingPicked\":true},\"type\":\"startThread\"}\n"
       ],
       "stateFetch": [
         "{\"id\":3,\"type\":\"stateFetch\"}\n"

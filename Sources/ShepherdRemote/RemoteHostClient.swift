@@ -712,7 +712,8 @@ public final class RemoteHostClient: @unchecked Sendable {
         worktreeFetchFirst: Bool? = nil,
         initialImages: [NativeImage] = [],
         serviceTier: ServiceTier? = nil,
-        agentID chosenID: AgentID? = nil
+        agentID chosenID: AgentID? = nil,
+        thinkingPicked: Bool = false
     ) async throws -> AgentID {
         // An older host would pick its own id: a client waiting for the one it chose would never see the thread.
         try require(.createAgentID, if: chosenID != nil, "Update Shepherd on the host to show a new thread as it starts.")
@@ -741,7 +742,8 @@ public final class RemoteHostClient: @unchecked Sendable {
                 worktreeFetchFirst: worktreeFetchFirst,
                 initialImages: images,
                 serviceTier: serviceTier,
-                agentID: chosenID
+                agentID: chosenID,
+                thinkingPicked: thinkingPicked ? true : nil
             )
         }
         guard case .agentCreated(_, let agentID) = reply else { throw Self.unexpected(reply, "unexpected createAgent reply") }

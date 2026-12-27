@@ -353,6 +353,8 @@ public struct NewThreadCreation: Equatable, Sendable {
     public var worktreeFetchFirst: Bool?
     /// The speed it starts at; nil leaves the host's (a host before `createAgentServiceTierCapability`, or a model with no raised tier).
     public var serviceTier: ServiceTier? = nil
+    /// The person picked `thinking`; otherwise it is a default the host fits to the model.
+    public var thinkingPicked = false
 }
 
 public enum NewThreadRules {

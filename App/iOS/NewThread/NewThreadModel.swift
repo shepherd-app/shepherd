@@ -96,7 +96,7 @@ final class NewThreadModel {
                  spaceID: creation.spaceID, cwd: creation.cwd, model: creation.model, thinking: creation.thinking,
                  initialPrompt: creation.initialPrompt, worktreeBranch: creation.worktreeBranch,
                  worktreeBase: creation.worktreeBase, worktreeFetchFirst: creation.worktreeFetchFirst,
-                 initialImages: images, serviceTier: creation.serviceTier, agentID: id)
+                 initialImages: images, serviceTier: creation.serviceTier, agentID: id, thinkingPicked: creation.thinkingPicked)
          }) {
         self.hosts = hosts
         self.threads = threads
@@ -551,6 +551,8 @@ final class NewThreadModel {
         if let listed { LastNewThreadModel.record(listed, host: hostID) }
         // A row of pi's says so to a host that finds its bare id on several harnesses.
         creation.model = listed.map { NewThreadReadiness.launchModel($0, listing: models) }
+        // Only a level the person picked, and that the model is known to take, is held to.
+        creation.thinkingPicked = defaults.thinkingEdited && thinkingLevels.contains(creation.thinking)
         let images = attachments.map(\.image)
         let presentationID = navigator.presented?.id
         // A host that takes the phone's id for it adds the thread, and pushes it, before its checkout and pi are ready: it opens

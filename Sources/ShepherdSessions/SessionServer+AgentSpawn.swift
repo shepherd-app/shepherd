@@ -84,7 +84,7 @@ extension SessionServer {
         // A first message no harness has read: this attempt has its own deadline, as the first did.
         if spawn.startup == nil, !spawn.handOff, let bound = pane.sessionID, let opening = await heldOpening(sessionID: bound) {
             let (_, events) = AsyncStream<AgentStartupReceipt.Status>.makeStream(bufferingPolicy: .bufferingNewest(1))
-            spawn.startup = AgentStartup(opening: nil, events: events, transferredOpeningID: opening)
+            spawn.startup = AgentStartup(opening: nil, events: events, waitsForBinding: true, transferredOpeningID: opening)
         }
         // Read just before pi spawns: the pane still holds the agent, and nothing bound it meanwhile.
         let wanted = spawn.stillWanted

@@ -5425,6 +5425,7 @@ public final class SessionServer: @unchecked Sendable {
             request.agentID = thread.agentID
             request.worktreePath = thread.worktreePath
             request.worktreeBranchExists = thread.worktreeBranchExists == true
+            request.thinkingPicked = thread.thinkingPicked == true
             request.standalone = thread.spaceID == nil
             guard !request.standalone || thread.agentID != nil else {
                 send(.error(id: id, code: "invalid", message: "A standalone thread needs its id."), to: client)
@@ -5495,7 +5496,7 @@ public final class SessionServer: @unchecked Sendable {
                 }
                 self.queue.async { self.send(reply, to: connection.value) }
             }
-        case .createAgent(let id, let spaceID, let cwd, let model, let thinking, let initialPrompt, let worktreeBranch, let worktreeBase, let worktreeFetchFirst, let initialImages, let serviceTier, let chosenID):
+        case .createAgent(let id, let spaceID, let cwd, let model, let thinking, let initialPrompt, let worktreeBranch, let worktreeBase, let worktreeFetchFirst, let initialImages, let serviceTier, let chosenID, let thinkingPicked):
             let images = initialImages ?? []
             // A client's chosen id names a new thread only (`createAgentIDCapability`).
             if let chosenID, store.state.agents.contains(where: { $0.id == chosenID }) {
@@ -5520,6 +5521,7 @@ public final class SessionServer: @unchecked Sendable {
                 initialImages: images,
                 serviceTier: serviceTier
             )
+            request.thinkingPicked = thinkingPicked == true
             // An empty space is No space (`createAgentNoSpaceCapability`): a folder of its own, no checkout to branch.
             if spaceID.rawValue.isEmpty {
                 guard worktreeBranch == nil else {

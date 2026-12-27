@@ -260,6 +260,7 @@ extension SessionServer {
                                     model: startupModel ?? defaults.model, thinking: request.thinking ?? defaults.thinking,
                                     initialPrompt: request.initialPrompt, initialImages: request.initialImages,
                                     serviceTier: request.serviceTier)
+        config.requestedThinking = request.thinkingPicked ? request.thinking : nil
         config.initialName = request.name
         config.piSessionID = request.piSessionID
         config.reservedAgentID = request.agentID

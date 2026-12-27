@@ -802,11 +802,14 @@ public struct RemoteThreadStart: Codable, Hashable, Sendable {
     public var worktreePath: String?
     /// The new worktree checks out `worktreeBranch` as it is (local, or "origin/x"), not a new branch from `worktreeBase`.
     public var worktreeBranchExists: Bool?
+    /// As `RemoteRequest.createAgent`'s.
+    public var thinkingPicked: Bool?
 
     public init(spaceID: SpaceID?, cwd: String? = nil, model: String? = nil, thinking: ThinkingLevel? = nil, serviceTier: ServiceTier? = nil,
                 initialPrompt: String? = nil, initialImages: [NativeImage]? = nil, name: String? = nil, piSessionID: String? = nil,
                 agentID: AgentID? = nil, worktreeBranch: String? = nil, worktreeBase: String? = nil, worktreePath: String? = nil,
-                worktreeBranchExists: Bool? = nil) {
+                worktreeBranchExists: Bool? = nil, thinkingPicked: Bool? = nil) {
+        self.thinkingPicked = thinkingPicked
         self.spaceID = spaceID; self.cwd = cwd; self.model = model; self.thinking = thinking; self.serviceTier = serviceTier
         self.initialPrompt = initialPrompt; self.initialImages = initialImages; self.name = name; self.piSessionID = piSessionID
         self.agentID = agentID; self.worktreeBranch = worktreeBranch; self.worktreeBase = worktreeBase; self.worktreePath = worktreePath
@@ -1273,7 +1276,10 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
         initialImages: [NativeImage]? = nil,
         serviceTier: ServiceTier? = nil,
         /// The new thread's id, chosen by the client (`createAgentIDCapability`); nil lets the host pick it.
-        agentID: AgentID? = nil
+        agentID: AgentID? = nil,
+        /// The person picked `thinking`: a model that doesn't take it refuses the start. Otherwise, and from an older client, it is a
+        /// fallback the host fits to the model.
+        thinkingPicked: Bool? = nil
     )
 
     case upload(id: Int, action: RemoteUploadAction)
@@ -1346,7 +1352,7 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
         case request, frame
         case type, id, token, clientName, protocolVersion, capabilities
         case sessionID, cols, rows, data, viewportGeneration, paused
-        case path, spaceID, cwd, model, thinking, initialPrompt, worktreeBranch
+        case path, spaceID, cwd, model, thinking, thinkingPicked, initialPrompt, worktreeBranch
         case text, submit, agentID, paneID, axis, relativeTo, split, ratio, action, query, fetchFirst, worktreeBase, worktreeFetchFirst
         case automationID, initialImages, serviceTier, retryFailed, png
         case requestToken, outcome, result
@@ -1738,7 +1744,8 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
                 worktreeFetchFirst: try c.decodeIfPresent(Bool.self, forKey: .worktreeFetchFirst),
                 initialImages: try c.decodeIfPresent([NativeImage].self, forKey: .initialImages),
                 serviceTier: try c.decodeIfPresent(ServiceTier.self, forKey: .serviceTier),
-                agentID: try c.decodeIfPresent(AgentID.self, forKey: .agentID)
+                agentID: try c.decodeIfPresent(AgentID.self, forKey: .agentID),
+                thinkingPicked: try c.decodeIfPresent(Bool.self, forKey: .thinkingPicked)
             )
         }
     }
@@ -2096,8 +2103,9 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
             try c.encode(id, forKey: .id)
             try c.encode(spaceID, forKey: .spaceID)
             try c.encodeIfPresent(png, forKey: .png)
-        case .createAgent(let id, let spaceID, let cwd, let model, let thinking, let initialPrompt, let worktreeBranch, let worktreeBase, let worktreeFetchFirst, let initialImages, let serviceTier, let agentID):
+        case .createAgent(let id, let spaceID, let cwd, let model, let thinking, let initialPrompt, let worktreeBranch, let worktreeBase, let worktreeFetchFirst, let initialImages, let serviceTier, let agentID, let thinkingPicked):
             try c.encode(Kind.createAgent, forKey: .type)
+            try c.encodeIfPresent(thinkingPicked, forKey: .thinkingPicked)
             try c.encodeIfPresent(agentID, forKey: .agentID)
             try c.encode(id, forKey: .id)
             try c.encode(spaceID, forKey: .spaceID)

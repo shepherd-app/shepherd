@@ -84,6 +84,24 @@ struct AgentStartupTests {
         #expect(chat.1 == .pi && chat.0.model == parent.agent.model)
     }
 
+    /// A client's picked level is held to; its default is fitted to the model, as an older client's level is.
+    @Test @MainActor func onlyAPickedLevelCanRefuseAClientsThread() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        host.server.harnesses = [.kestrel: Catalog()]
+        host.server.setHarnesses(["kestrel": true])
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await host.server.addSpace(space)
+        let threads = hosting { AgentLaunchSettings() }
+        var request = RemoteCreateAgentRequest(spaceID: space.id, cwd: nil, model: "kestrel:only/plain", thinking: .high, initialPrompt: "first")
+        request.thinkingPicked = true
+        await #expect(throws: AgentStartFailure.self) { try await host.server.startRequestedAgent(request, hosting: threads) }
+        #expect(host.server.state.agents.isEmpty, "the prompt stays with the client alone")
+        request.thinkingPicked = false
+        let id = try await host.server.startRequestedAgent(request, hosting: threads)
+        #expect(host.server.state.agents.first { $0.id == id }?.thinkingLevel == .off)
+    }
+
     @Test @MainActor func provisioningThrowsLeaveNoEmptyRetryOrDuplicate() async throws {
         struct Refused: Error {}
         let host = try isolatedHost()

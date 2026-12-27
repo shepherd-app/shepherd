@@ -757,6 +757,8 @@ final class NewThreadState {
         let launchModel = chosenModel.isEmpty ? nil : NewThreadReadiness.launchModel(chosenModel, listing: listing)
         if pickedMac(vm) == nil { LastNewThreadModel.record(chosenModel, host: place.host) }
         let level = thinkingLevel(vm)
+        // Only a level the person picked, and that the model is known to take, is held to; a default is fitted to the model.
+        let thinkingPicked = edited.thinking && thinkingLevels(vm).contains(level)
         let tier = place.host == nil || vm.remoteHosts.allConnections.first(where: { $0.id == place.host })?.supportsCreateAgentServiceTier == true
             ? serviceTier : nil
         let useWorktree = worktree && offersWorktree(vm) && !asOrchestrator
@@ -823,7 +825,8 @@ final class NewThreadState {
                     // The host makes the thread's folder as it starts it (`createAgentNoSpaceCapability`).
                     try await vm.createRemoteAgent(
                         hostID: host, spaceID: SpaceID(rawValue: ""), cwd: nil, model: launchModel,
-                        thinking: level, initialPrompt: text, initialImages: images, serviceTier: tier, shown: remoteShown)
+                        thinking: level, initialPrompt: text, initialImages: images, serviceTier: tier, thinkingPicked: thinkingPicked,
+                        shown: remoteShown)
                 } else if let host = place.host {
                     guard let space = vm.remoteHosts.allConnections.first(where: { $0.id == host })?.state.spaces
                         .first(where: { $0.id == place.space }) else { throw AgentStartFailure(message: "That space is gone.") }
@@ -833,7 +836,7 @@ final class NewThreadState {
                         hostID: host, spaceID: space.id, cwd: space.path, model: launchModel,
                         thinking: level, initialPrompt: text,
                         worktreeBranch: useWorktree ? NewThreadRules.generatedBranch() : nil, initialImages: images, serviceTier: tier,
-                        shown: remoteShown)
+                        thinkingPicked: thinkingPicked, shown: remoteShown)
                 } else {
                     let spaceID: SpaceID
                     let directory: String
@@ -853,6 +856,7 @@ final class NewThreadState {
                                                 model: launchModel, thinking: level,
                                                 initialPrompt: withPieces ? nil : text)
                     config.reservedAgentID = threadID
+                    config.requestedThinking = thinkingPicked ? level : nil
                     if withPieces {
                         config.openingReferencesPending = true
                         config.initialName = NewAgentConfig.provisionalName(for: text.isEmpty ? Self.pieceName(submittedReferences) : text)
