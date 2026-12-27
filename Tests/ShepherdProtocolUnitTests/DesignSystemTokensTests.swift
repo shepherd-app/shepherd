@@ -293,8 +293,9 @@ struct DesignSystemTokensTests {
         #expect(changes.updated == ["--bg"] && next.colors.map(\.value) == ["#ffffff"])
     }
 
-    @Test func aResyncLeavesDataThemeDarkValuesOutAndDecodesLegacyDeclarations() throws {
-        let css = ":root { --bg: #f8fafc; }\n[data-theme=\"dark\"] { --bg: #0b1020; }\n"
+    @Test(arguments: ["[data-theme=\"dark\"]", "[data-theme='dark']", ":root[data-theme = dark]"])
+    func aResyncLeavesDataThemeDarkValuesOutAndDecodesLegacyDeclarations(selector: String) throws {
+        let css = ":root { --bg: #f8fafc; }\n\(selector) { --bg: #0b1020; }\n"
         let declared = DesignSystemCSS.declarations(css, file: "tokens.css")
         let tokens = DesignSystemTokens(name: "acme", colors: [.init(name: "--bg", value: "#f8fafc", dark: "#0b1020", source: .init(file: "tokens.css", line: 1))])
         let (same, none) = tokens.resynced(from: ["tokens.css": declared])

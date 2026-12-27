@@ -871,7 +871,8 @@ public enum DesignSystemCSS {
             }
         }
         let compact = collapsed.filter { !$0.isWhitespace }
-        return !collapsed.hasPrefix("@") && (compact.contains("[data-theme=\"dark\"]") || compact.contains("[data-theme='dark']"))
+        return !collapsed.hasPrefix("@") && (compact.contains("[data-theme=dark]") ||
+            compact.contains("[data-theme=\"dark\"]") || compact.contains("[data-theme='dark']"))
     }
 
     /// A hex color (`#abc`, `#aabbcc`, `#aabbccdd`).
