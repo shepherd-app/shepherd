@@ -78,7 +78,7 @@ struct ReviewBranchCards: View {
     }
 
     private var compareRow: some View {
-        let base = comparedBase
+        let base = store.comparedBase
         return Button(action: pickBase) {
             TouchCardRow {
                 Text(base == nil ? "Compare with…" : "Compared with").font(.sh(.ui, weight: .medium))
@@ -91,11 +91,6 @@ struct ReviewBranchCards: View {
         }
         .buttonStyle(.shRow(radius: 0))
         .accessibilityHint("Chooses the branch to compare with")
-    }
-
-    private var comparedBase: String? {
-        guard store.scope?.kind == .branch else { return nil }
-        return store.missingBase ?? store.base
     }
 }
 

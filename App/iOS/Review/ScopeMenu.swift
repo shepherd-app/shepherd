@@ -155,7 +155,7 @@ struct ChangesBasePicker: View {
                             .listRowBackground(Color.clear)
                     }
                     Section {
-                        ForEach(changesBaseOptions(branches, selected: store.base, query: query)) { option in
+                        ForEach(changesBaseOptions(branches, selected: store.comparedBase ?? "", query: query)) { option in
                             Button { choose(option.name) } label: { row(option) }
                                 .listRowBackground(sh.bgRaised)
                                 .listRowInsets(EdgeInsets(top: 0, leading: SH.Space.l, bottom: 0, trailing: SH.Space.l))
@@ -163,7 +163,7 @@ struct ChangesBasePicker: View {
                     } header: {
                         Text("Branches").shSectionLabel()
                     }
-                    if let base = branches.pullRequestBase, query.isEmpty {
+                    if let base = changesPullRequestBase(branches, branch: store.overview?.branch), query.isEmpty {
                         Section {
                             Button { choose(base) } label: {
                                 HStack(spacing: SH.Space.m) {

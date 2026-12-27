@@ -18,7 +18,10 @@ extension FixtureCatalog {
                     store.pickBase("origin/master")
                     await ReviewFixture.until { store.list?.scope == .branch(base: "origin/master") && !store.loading }
                 }
-                if state == .pick { app.navigator.reviewPresentation.state(for: ref).pickingBase = true }
+                if state == .pick {
+                    app.navigator.reviewPresentation.state(for: ref).pickingBase = true
+                    await ReviewFixture.until { store.branches != nil }
+                }
             }, verify: { _ in
                 let problem = BaseSyncFixture.problem(state, store: ChangesFixture.store, status: BranchStatusStore.of(ref).status)
                 FixtureCheck.report(problem.map { "FIXTURE CHECK FAILED: \($0)" } ?? "FIXTURE CHECK ok: \(state.rawValue) compares what it says")
@@ -95,6 +98,10 @@ enum BaseSyncFixture {
     /// What the screen must not get wrong whatever it looks like.
     @MainActor static func problem(_ state: State, store: ReviewStore, status: RemoteBranchStatus?) -> String? {
         if state.onBase, status?.pull != nil || store.scopeOptions.contains(where: { $0.kind == .pullRequest }) { return "the base branch offers a pull request" }
+        if state == .pick, let branches = store.branches, changesPullRequestBase(branches, branch: store.overview?.branch) != nil {
+            return "the base branch's picker offers a pull request's base"
+        }
+        if (store.comparedBase != nil) != (state == .compare || !state.onBase) { return "the picker checks \(store.comparedBase ?? "nothing")" }
         let expected: ChangesScope = switch state {
         case .compare: .branch(base: "origin/master")
         case .feature, .missing: .branch(base: nil)
@@ -104,7 +111,7 @@ enum BaseSyncFixture {
         if (store.missingBase != nil) != (state == .missing) { return "missing base: \(store.missingBase ?? "none")" }
         if state == .missing, store.loadError != nil || !store.entries.isEmpty { return "a missing base shows a failure or files" }
         if (store.comparisonReset != nil) != (state == .compare) { return "the way back is wrong" }
-        if store.canCommit != (state != .compare && state != .missing) { return "Commit is wrong" }
+        if store.canCommit != ![.compare, .missing, .clean, .behind, .diverged].contains(state) { return "Commit is wrong" }
         return nil
     }
 }

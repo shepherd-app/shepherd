@@ -616,6 +616,9 @@ final class ReviewStore {
         usesChanges ? changesComparisonReset(scope, overview: overview, preference: basePreference) : nil
     }
 
+    /// The branch the files are compared with, or the missing one they would be; nil outside a branch comparison.
+    var comparedBase: String? { scope?.kind == .branch ? missingBase ?? base : nil }
+
     /// The base branch compared with another: its commits are already made.
     var reviewsBase: Bool { comparisonReset?.onBase == true }
 
@@ -1120,8 +1123,10 @@ final class ReviewStore {
     var canSend: Bool { !submitting && !comments.isEmpty }
     /// "Send 1 comment".
     var sendTitle: String { comments.isEmpty ? "Send comments" : reviewSendTitle(comments: comments.count) }
+    /// The working tree is on screen and matches HEAD.
+    private var hasNothingToCommit: Bool { usesChanges && loaded && entries.isEmpty && list?.scope == .uncommitted }
     /// Commit asks for the working tree's files: never from an older host's PR diff.
-    var canCommit: Bool { !submitting && !reviewsBase && missingBase == nil && (usesChanges || (!entries.isEmpty && !filesArePR)) }
+    var canCommit: Bool { !submitting && !reviewsBase && missingBase == nil && !hasNothingToCommit && (usesChanges || (!entries.isEmpty && !filesArePR)) }
 
     /// Sends the comments as the agent's next turn; true once the host took it. The next review
     /// opens on what the agent does with them (Last turn).

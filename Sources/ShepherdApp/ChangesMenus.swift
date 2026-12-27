@@ -237,7 +237,7 @@ private struct ChangesBasePicker: View {
                     SHChangesMenuDivider()
                     SHChangesMenuRow("A commit…", systemImage: SHChangesScopeGlyph.commits.systemImage,
                                      enabled: !(session.overview?.commits.isEmpty ?? true)) { pickingCommit = true }
-                    if let pullBase = branches.pullRequestBase {
+                    if let pullBase = changesPullRequestBase(branches, branch: session.overview?.branch) {
                         SHChangesMenuRow("The PR’s base", systemImage: SHChangesScopeGlyph.pullRequest.systemImage,
                                          trailing: .text(pullBase)) { choose(pullBase) }
                     }

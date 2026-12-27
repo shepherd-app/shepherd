@@ -90,6 +90,12 @@ public enum BranchChangesRow: Equatable, Sendable {
 /// "origin/main" reads "main": the branch a base names, wherever its copy is.
 public func changesBaseBranch(_ base: String) -> String { base.hasPrefix("origin/") ? String(base.dropFirst("origin/".count)) : base }
 
+/// The picker's "The PR's base"; nil on the base branch itself, whose open pull request (a release) is not this review's.
+public func changesPullRequestBase(_ branches: ChangesBranches, branch: String?) -> String? {
+    guard let base = branches.defaultBase, let branch, changesBaseBranch(base) == branch else { return branches.pullRequestBase }
+    return nil
+}
+
 /// The base the space (or worktree) names when no such branch is here; nil when it resolves, or on the base branch itself.
 public func changesMissingBase(_ overview: ChangesOverview, preference: String?) -> String? {
     guard let preference, !preference.isEmpty, overview.repository != nil, overview.defaultBase == nil,

@@ -56,6 +56,12 @@ struct BranchSyncPresentationTests {
         #expect(changesScopeOptions(feature, selected: .uncommitted, base: nil).contains { $0.kind == .pullRequest })
     }
 
+    @Test func theBaseBranchsPickerHasNoPullRequestBase() {
+        let branches = ChangesBranches(defaultBase: "origin/nightly", pullRequestBase: "origin/master", branches: [])
+        #expect(changesPullRequestBase(branches, branch: "nightly") == nil)
+        #expect(changesPullRequestBase(branches, branch: "agent/x") == "origin/master")
+    }
+
     @Test func aPickedComparisonGoesBackToWhatTheBranchOpensOn() {
         let base = Self.overview(branch: "nightly", base: "origin/nightly", scope: .uncommitted)
         let review = changesComparisonReset(.branch(base: "origin/master"), overview: base, preference: "origin/nightly")

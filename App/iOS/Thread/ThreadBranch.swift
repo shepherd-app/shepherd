@@ -263,7 +263,9 @@ struct BranchStatusRows: View {
 
     @ViewBuilder private func pullTrailing(_ pull: PullRequestSummary) -> some View {
         let word = Self.pullWord(pull)
-        Text(word.text).font(.sh(.caption)).foregroundStyle(word.color)
+        // In the card passing checks are a quiet word, as in the thread's details; a failure or an end keeps its color.
+        let quiet = inCard && pull.checks == .passed && pull.state != .merged && pull.state != .closed
+        Text(word.text).font(.sh(.caption)).foregroundStyle(quiet ? Color.sh.textTertiary : word.color)
         Image(systemName: "chevron.right").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
     }
 
