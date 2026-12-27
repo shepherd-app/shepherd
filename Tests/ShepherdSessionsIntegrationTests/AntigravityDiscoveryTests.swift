@@ -120,7 +120,7 @@ struct AntigravityDiscoveryTests {
         try await server.addSpace(Space(name: "acme-web", path: host.dir.path))
         let started = Locked([Agent]())
         // As above, it fails before anything is launched.
-        server.automationHosting = .failingBeforeLaunch(on: server, started: started, Reached())
+        server.automationHosting = .failingBeforeLaunch(on: server, started: started, Reached(), thinking: .low)
         func justUp(switchedOn: Bool = true) {
             let fresh = discovery(root)
             _ = server.harnessOffer.set(["antigravity": switchedOn])

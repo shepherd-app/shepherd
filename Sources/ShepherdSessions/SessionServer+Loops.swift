@@ -348,9 +348,12 @@ extension SessionServer {
             // A throw precedes opening delivery. A failed receipt, on the other
             // hand, can still have a live process and must keep the checkout.
             if let checkout, !(await rollbackLoopCheckout(checkout)) {
+                let message = "Cleanup required: inspect branch \(branch) and checkout \(checkout.path). \(error)"
+                if let recorded = error as? RecordedAutomationFailure {
+                    throw RecordedAutomationFailure(description: message, startup: recorded.startup)
+                }
                 let prior = error as? AgentStartFailure
-                var failure = AgentStartFailure(message: "Cleanup required: inspect branch \(branch) and checkout \(checkout.path). \(error)",
-                                                kind: prior?.kind ?? .refused)
+                var failure = AgentStartFailure(message: message, kind: prior?.kind ?? .refused)
                 failure.automationAdmission = prior?.automationAdmission
                 throw failure
             }

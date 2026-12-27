@@ -566,6 +566,7 @@ struct LoopCycleServerTests {
         }
         #expect(failure?.automationAdmission?.recovery == .enableHarness)
         #expect(server.state.agents.isEmpty)
+        #expect(failure?.message.contains("Cleanup required: inspect branch \(branch)") == (use != "clean"))
         #expect(FileManager.default.fileExists(atPath: path) == (use != "clean"))
         #expect(try git(["branch", "--list", branch], in: repo).isEmpty == (use == "clean"))
     }
@@ -621,6 +622,32 @@ struct LoopCycleServerTests {
 
     private func held(by agentID: AgentID, on h: ScratchServer) async -> [UUID] {
         await h.server.enqueueValue { @Sendable in h.server.rpcThread(forAgent: agentID)?.unreadOpeningPrompts.map(\.entry.id) ?? [] }
+    }
+
+    @Test func stopWithdrawsOpeningDuringRecoverySaveAndKeepsHumanNote() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let boot = h.dir.appendingPathComponent("boot"), log = h.dir.appendingPathComponent("inputs.jsonl")
+        let (automation, suggest, note) = try await heldStep(on: h, boot: boot, env: ["STUB_PI_LOG": log.path])
+        let server = h.server
+        let save = Locked<((Bool) -> Void)?>(nil)
+        try await server.enqueue { @Sendable in
+            let thread = try #require(server.rpcThread(forAgent: suggest.id))
+            thread.onPrepareRecovery = { _, _, _, done in save.withValue { $0 = done } }
+        }
+        try Data().write(to: boot)
+        try await eventually("opening save in progress") { @Sendable in save.withValue { $0 != nil } }
+        try await stopCycle(try await cycle(automation, on: h), of: automation, on: h)
+        try await server.enqueue { @Sendable in
+            let thread = try #require(server.rpcThread(forAgent: suggest.id))
+            thread.onPrepareRecovery = nil
+            let late = try #require(save.withValue { $0 })
+            late(false)
+            #expect(!thread.awaitingSaveRetry && thread.paused)
+            #expect(thread.items.map(\.entry.id) == [note])
+            #expect(thread.unreadOpeningPrompts.isEmpty)
+        }
+        #expect(prompts(in: log).isEmpty)
     }
 
     @Test func refusedRecoverySaveWithdrawsOnlyTheStepOpening() async throws {
