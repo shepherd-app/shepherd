@@ -1002,7 +1002,7 @@ export default function shepherdPanes(pi: ExtensionAPI) {
       model: Type.Optional(Type.String({ description: harnesses.length > 1
         ? "Pin the new thread's model as its harness lists it (provider/id, e.g. anthropic/claude-fable-5-1); omit for the harness's default"
         : "Pin the new thread's model (a pi model id such as claude-fable-5-1); omit for Shepherd's default" })),
-      speed: Type.Optional(Type.Union([Type.Literal("standard"), Type.Literal("fast")], { description: "standard (normal) or fast (higher cost, supported Kestrel OpenAI and Codex models only). Omit for the user's new-thread default. Request fast only if explicitly asked; never infer it from your own speed." })),
+      speed: Type.Optional(Type.Union([Type.Literal("standard"), Type.Literal("fast")], { description: "standard (normal) or fast (higher cost, supported Codex models only). Omit for the user's new-thread default. Request fast only if explicitly asked; never infer it from your own speed." })),
       thinking: Type.Optional(Type.String({ description: "Pin its reasoning level: off, minimal, low, medium, high, xhigh or max; omit for the default" })),
     }),
     async execute(_toolCallId, params, signal) {

@@ -105,10 +105,15 @@ struct KestrelLaunchTests {
         #expect(listing.name(of: "kestrel:anthropic/claude-sonnet-5") == nil)
     }
 
-    @Test func explicitFastNeedsAnOfferedTierAndALaunchAdapter() {
-        for (engine, model, supported) in [(AgentEngine.kestrel, "openai-codex/gpt-6", true), (.kestrel, "openai/gpt-6", true),
-                                          (.codex, "openai/gpt-6", true), (.kestrel, "openai/gpt-image", false),
-                                          (.kestrel, "acme/gpt", false), (.pi, "openai/gpt-6", false)] {
+    /// An agent-spawned Fast needs a route bound to the signed-in account, not just a listing that claims a tier:
+    /// Kestrel reports no binding the host can verify (however the model is named, however the endpoint is served),
+    /// and a Codex route needs a listed `openai/` chat model offering Fast.
+    @Test func explicitFastNeedsABoundRouteAndAnOfferedTier() {
+        for (engine, model, supported) in [(AgentEngine.kestrel, "openai-codex/gpt-6", false), (.kestrel, "openai/gpt-6", false),
+                                          (.kestrel, "fixture/gpt-6", false), (.kestrel, "acme/gpt", false),
+                                          (.codex, "openai/gpt-6", true), (.codex, "openai/gpt-image-1", false),
+                                          (.codex, "openai-codex/gpt-6", false), (.codex, "openai/", false),
+                                          (.pi, "openai/gpt-6", false)] {
             var listing = ModelListing(models: [model], defaultModel: model)
             #expect(!SpawnSpeed.supportsFast(engine: engine, model: model, listing: listing))
             listing.serviceTiers = [model: ["standard", "fast"]]

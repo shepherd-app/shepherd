@@ -1,18 +1,23 @@
 import ShepherdCore
 import ShepherdProtocol
 
-/// Only positive evidence from the selected harness counts, never a provider name alone.
+/// Only positive evidence from the selected harness counts, never a provider name alone. And only a route bound to the
+/// signed-in account counts: Codex reads its listing behind `account/read` and its launch refuses a Fast that is no
+/// longer offered, while Kestrel reports no account identity the host could check and a Kestrel launch carries no record
+/// of this authorization, so every Kestrel Fast route is excluded fail-closed.
 enum SpawnSpeed {
     static func supportsFast(engine: AgentEngine, model: String, listing: ModelListing) -> Bool {
         guard listing.models.contains(model),
               listing.serviceTiers?[model]?.contains(ServiceTier.fast.rawValue) == true else { return false }
         switch engine {
         case .kestrel:
-            guard let resolved = try? KestrelLaunch.model(model) else { return false }
-            return KestrelLaunch.speedProviders.contains(resolved.provider)
-                && ServiceTierSupport.tiers(for: .init(provider: resolved.label, id: resolved.id)).contains(.fast)
+            // No binding the host can verify. Excluded until the harness reports one the host can check.
+            return false
         case .codex:
-            return model.hasPrefix("openai/") && model.count > "openai/".count
+            guard model.hasPrefix("openai/") else { return false }
+            let id = String(model.dropFirst("openai/".count))
+            guard !id.isEmpty else { return false }
+            return ServiceTierSupport.tiers(for: .init(provider: "openai", id: id)).contains(.fast)
         default:
             return false
         }
@@ -26,10 +31,12 @@ extension SessionServer {
     func authorizeSpawnSpeed(_ speed: ServiceTier?, model: String?, sender: AgentID, cwd: String, prompt: String,
                              defaults: @MainActor () -> ThreadHosting.Defaults) async throws -> ServiceTier? {
         guard speed == .fast else { return speed }
-        let unsupported = AgentStartFailure(message: "Fast requires a listed Kestrel OpenAI or Codex model offering Fast. Do not retry.")
+        let unsupported = AgentStartFailure(message: "Fast requires a listed Codex model offering Fast. Do not retry.")
         guard let model else { throw unsupported }
         let picked = AgentEngine.parse(model)
-        guard picked.engine == .kestrel || picked.engine == .codex,
+        // Only Codex routes carry account binding the host can verify (see above): anything else is refused before
+        // the harness is even asked, so no listing or approval can authorize it.
+        guard picked.engine == .codex,
               enabledHarnesses.contains(picked.engine), let harness = harnesses[picked.engine] else { throw unsupported }
         // Picker caches can include a previous listing after discovery failed.
         guard let listing = try? await Task.detached(operation: { try harness.models() }).value,

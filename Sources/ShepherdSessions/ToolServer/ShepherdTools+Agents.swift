@@ -241,7 +241,7 @@ extension ShepherdTools {
             ] : [
                 ("model", Schema.string("Pin the new thread's model (a pi model id such as claude-fable-5-1); omit for Shepherd's default")),
             ]) + [
-                ("speed", Schema.words(["standard", "fast"], "standard (normal) or fast (higher cost, supported Kestrel OpenAI and Codex models only). Omit for the user's new-thread default. Request fast only if explicitly asked; never infer it from your own speed.")),
+                ("speed", Schema.words(["standard", "fast"], "standard (normal) or fast (higher cost, supported Codex models only). Omit for the user's new-thread default. Request fast only if explicitly asked; never infer it from your own speed.")),
                 ("thinking", Schema.string("Pin its reasoning level: off, minimal, low, medium, high, xhigh or max; omit for the default")),
             ], required: ["prompt"])
         ) { arguments, host in
