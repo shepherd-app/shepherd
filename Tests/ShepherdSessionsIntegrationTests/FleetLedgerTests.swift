@@ -175,6 +175,140 @@ struct FleetLedgerTests {
         #expect(after.record(running.id)?.resultText == nil)
     }
 
+    @Test(arguments: [false, true])
+    func localStopWaitsForDurableReceiver(parentStop: Bool) throws {
+        let dir = try makeScratchDirectory("ledger")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fleet = engine(dir)
+        defer { fleet.stop() }
+        let parent = AgentID(), child = AgentID()
+        let stops = Locked<[AgentID]>([])
+        fleet.host.terminateThread = { agent in stops.withValue { $0.append(agent) } }
+        var local = record()
+        local.parentAgentID = parent
+        local.remoteAgentID = child
+        local.targetHostID = host
+        let id = local.id
+        fleet.outbound[id] = local
+        fleet.inbound[id] = .init(record: local)
+        let unrelated = record()
+        fleet.outbound[unrelated.id] = unrelated
+        try #require(fleet.commitLedger())
+        fail(FleetDispatch.inboundFile, on: fleet)
+        if parentStop {
+            fleet.cancelDispatches(ownedBy: parent)
+        } else {
+            var refusal: FleetDispatchRefusal?
+            fleet.agentControl(from: parent, key: id.uuidString, .cancel) {
+                if case .failure(let error) = $0 { refusal = error }
+            }
+            #expect(refusal == FleetDispatch.writeRefusal)
+        }
+        fleet.evaluate()
+        #expect(fleet.record(id)?.cancelPending == true)
+        #expect(fleet.inbound[id]?.record == local)
+        #expect(fleet.log().first { $0.id == id }?.state == .running)
+        #expect(stops.current.isEmpty)
+        #expect(fleet.result(id, text: "late", facts: nil, from: host))
+        #expect(fleet.record(id)?.resultText == nil)
+        #expect(fleet.result(unrelated.id, text: "finished", facts: nil, from: peer))
+        #expect(fleet.record(unrelated.id)?.state == .done)
+
+        let retry: FleetDispatch
+        if parentStop {
+            fleet.stop()
+            retry = engine(dir)
+            retry.load()
+            retry.host.terminateThread = fleet.host.terminateThread
+            #expect(retry.record(id)?.cancelPending == true)
+            #expect(retry.savedInbound[id]?.record == local)
+            retry.evaluate()
+        } else {
+            retry = fleet
+            retry.writeLedger = FleetStore.write
+            var answer: FleetDispatchRecord?
+            retry.agentControl(from: parent, key: id.uuidString, .cancel) { answer = try? $0.get() }
+            #expect(answer?.state == .cancelled)
+        }
+        defer { retry.stop() }
+        retry.evaluate()
+        #expect(stops.current == [child])
+        #expect(retry.changed(local, from: host))
+        #expect(retry.result(id, text: "late again", facts: nil, from: host))
+        let after = engine(dir)
+        after.load()
+        #expect(after.record(id)?.state == .cancelled)
+        #expect(after.record(id)?.cancelPending == nil)
+        #expect(after.record(id)?.resultText == nil)
+        #expect(after.savedInbound[id]?.record.state == .cancelled)
+        #expect(after.record(unrelated.id)?.resultText == "finished")
+    }
+
+    @Test func localStopReplaysOnlyTheReceiptAfterFailedSenderClear() throws {
+        let dir = try makeScratchDirectory("ledger")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fleet = engine(dir)
+        defer { fleet.stop() }
+        var local = record()
+        local.targetHostID = host
+        local.remoteAgentID = AgentID()
+        let id = local.id
+        fleet.outbound[id] = local
+        fleet.inbound[id] = .init(record: local)
+        try #require(fleet.commitLedger())
+        let stops = Locked(0)
+        fleet.host.terminateThread = { _ in stops.withValue { $0 += 1 } }
+        fleet.writeLedger = { data, url in
+            if url.lastPathComponent == FleetDispatch.outboundFile,
+               !String(decoding: data, as: UTF8.self).contains("cancelPending") { return false }
+            return FleetStore.write(data, to: url)
+        }
+        fleet.cancel(id)
+        #expect(fleet.savedInbound[id]?.record.state == .cancelled)
+        #expect(fleet.record(id)?.cancelPending == true)
+        #expect(fleet.outbound[id]?.cancelPending == true)
+        #expect(stops.current == 1)
+        fleet.writeLedger = FleetStore.write
+        fleet.evaluate()
+        #expect(fleet.record(id)?.cancelPending == nil)
+        #expect(stops.current == 1)
+    }
+
+    @Test func localStopDoesNotControlWorkerOrAnotherParent() throws {
+        let dir = try makeScratchDirectory("ledger")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fleet = engine(dir)
+        defer { fleet.stop() }
+        fleet.host.terminateThread = { _ in Issue.record("Stopped unrelated work") }
+        var local = record()
+        local.parentAgentID = AgentID()
+        local.remoteAgentID = AgentID()
+        local.targetHostID = host
+        let id = local.id
+        fleet.outbound[id] = local
+        var other = local
+        other.orchestratorWork = 1
+        fleet.inbound[id] = .init(record: other)
+        fleet.save()
+        fleet.cancel(id)
+        #expect(fleet.record(id)?.cancelPending == true)
+        #expect(fleet.savedInbound[id]?.record.state == .running)
+        other.orchestratorWork = nil
+        other.parentAgentID = AgentID()
+        other.state = .done
+        fleet.inbound[id] = .init(record: other)
+        fleet.save()
+        fleet.evaluate()
+        #expect(fleet.record(id)?.cancelPending == true)
+        #expect(fleet.savedInbound[id]?.cancelledBySender == false)
+        other.parentAgentID = local.parentAgentID
+        fleet.inbound[id] = .init(record: other)
+        fleet.save()
+        fleet.evaluate()
+        #expect(fleet.record(id)?.cancelPending == nil)
+        #expect(fleet.savedInbound[id]?.record.state == .done)
+    }
+
     @Test func workerTickCannotReadUnpublishedResult() throws {
         let dir = try makeScratchDirectory("ledger")
         defer { try? FileManager.default.removeItem(at: dir) }

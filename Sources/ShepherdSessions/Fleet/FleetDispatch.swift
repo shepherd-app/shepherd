@@ -580,7 +580,10 @@ final class FleetDispatch: @unchecked Sendable {
             for (id, _) in done.dropFirst(Self.keptFinished) { items[id] = nil }
         }
         trim(&outbound, finished: { !$0.state.isLive && $0.cancelPending != true }, order: \.updatedAt)
-        trim(&inbound, finished: { !$0.record.state.isLive && !$0.unsent }, order: { $0.record.updatedAt })
+        // Keep the receiver receipt until the sender has durably cleared its local debt.
+        let pendingHere = Set(outbound.values.filter(localStopPending).map(\.id))
+            .union(savedOutbound.values.filter(localStopPending).map(\.id))
+        trim(&inbound, finished: { !$0.record.state.isLive && !$0.unsent && !pendingHere.contains($0.record.id) }, order: { $0.record.updatedAt })
         leftBehind = leftBehind.filter { outbound[$0.key] != nil }
         roomWaits = roomWaits.filter { id, _ in outbound[id].map { $0.state == .waitingRoom || $0.state == .preparing } ?? false }
         // A pin goes with its record, once nothing can send it again. A failed dispatch keeps it: Try again sends the same checkout.
@@ -609,7 +612,19 @@ final class FleetDispatch: @unchecked Sendable {
     /// `record` as the person sees it: work a full Mac turned away is tried again every few seconds, and still waits for room until a
     /// Mac takes it.
     func shown(_ record: FleetDispatchRecord) -> FleetDispatchRecord {
-        record.state == .preparing ? roomWaits[record.id] ?? record : record
+        if record.state == .preparing { return roomWaits[record.id] ?? record }
+        return stopStatus(record)
+    }
+
+    /// Keep the sender terminal for late results, but don't tell readers it stopped before acknowledgment.
+    func stopStatus(_ record: FleetDispatchRecord) -> FleetDispatchRecord {
+        if localStopPending(record) {
+            var copy = record
+            copy.state = .running
+            copy.activity = "Stop pending"
+            return copy
+        }
+        return record
     }
 
     // Desk ticks and callbacks read the same published receipt, never a
@@ -760,7 +775,7 @@ final class FleetDispatch: @unchecked Sendable {
                 return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "That dispatch id belongs to another thread.")))
             }
             guard savedOutbound[id] == existing || commitLedger(.outbound(id)) else { return reply(.failure(Self.writeRefusal)) }
-            return reply(.success(existing))
+            return reply(.success(stopStatus(existing)))
         }
         if placing.contains(id) { waiters[id, default: []].append(reply); return }
         let trimmedTask = task.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1258,7 +1273,7 @@ final class FleetDispatch: @unchecked Sendable {
         guard record.state == .preparing || record.state == .waitingWake else {
             // The person stopped it, or the target already reported: nothing to add. A cancel that waited for this answer goes now.
             sendCancel(id)
-            completion?(.success(record))
+            completion?(.success(stopStatus(outbound[id] ?? record)))
             takePress(id)
             return
         }
@@ -1434,7 +1449,7 @@ final class FleetDispatch: @unchecked Sendable {
     func changed(_ theirs: FleetDispatchRecord, from peer: UUID) -> Bool {
         guard var record = outbound[theirs.id], speaks(peer, for: record), matchesWorker(theirs, record) else { return false }
         // The thread this sent work to moved on to another Mac: the work is that Mac's now, and so is its result.
-        if let moved = theirs.movedOn, record.kind != .move, record.orchestratorWork == nil, record.checkingDelivery != true {
+        if let moved = theirs.movedOn, !localStopPending(record), record.kind != .move, record.orchestratorWork == nil, record.checkingDelivery != true {
             mergeTitle(theirs, into: &record)
             record.targetHostID = moved.hostID
             record.targetHostName = moved.hostName
@@ -1571,26 +1586,56 @@ final class FleetDispatch: @unchecked Sendable {
 
     /// Cancels one dispatch the sender holds and stops its thread (best effort, now or when the Mac is reachable).
     func cancel(_ id: UUID, save shouldSave: Bool = true, workerOwner: AgentID? = nil) {
-        guard var record = outbound[id], record.state.isLive else { return }
+        guard var record = outbound[id] else { return }
+        if localStopPending(record) { return sendCancel(id) }
+        guard record.state.isLive else { return }
         if record.orchestratorWork != nil, workerOwner == nil || workerOwner != record.parentAgentID { return }
         if record.kind == .move { return cancelMove(id) }
         // A held one with a target may be running there: the answer to its create can have been lost before the restart.
         let sent = record.targetHostID != nil && [.preparing, .running, .delivering, .waitingWake, .heldRestart].contains(record.state)
         record.checkingDelivery = nil
+        let accepted = record.state == .running || record.state == .delivering
         record.state = .cancelled
-        record.cancelPending = sent && record.targetHostID != hostID ? true : nil
+        // Local create installs an entry on this queue before returning. A stop
+        // before admission has no receiver to chase.
+        let local = record.targetHostID == hostID
+        let needsStop = !local || (record.orchestratorWork == nil && (accepted || inbound[id] != nil || savedInbound[id] != nil))
+        record.cancelPending = sent && needsStop ? true : nil
         record.updatedAt = now
         outbound[id] = record
         releaseSnapshot(id: id)
         if let left = leftBehind.removeValue(forKey: id) { owe(id, to: left) }
         if shouldSave { save() }
-        if owedCancels[id] != nil { sendCancel(id) }
-        guard sent, let target = record.targetHostID else { return }
-        if target == hostID {
-            queue.async { [weak self] in self?.control(id, .cancel, from: self?.hostID ?? UUID()) { _ in } }
-        } else {
+        if owedCancels[id] != nil || record.cancelPending == true {
             sendCancel(id)
             scheduleEvaluation()
+        }
+        if local, sent, record.orchestratorWork != nil {
+            queue.async { [weak self] in self?.control(id, .cancel, from: self?.hostID ?? UUID()) { _ in } }
+        }
+    }
+
+    func localStopPending(_ record: FleetDispatchRecord) -> Bool {
+        record.targetHostID == hostID && record.state == .cancelled && record.cancelPending == true
+            && record.orchestratorWork == nil && record.kind != .move
+    }
+
+    /// Same queue, two independent durable receipts. Never route a generic
+    /// cancel to a worker, moved thread or another parent's dispatch.
+    private func cancelHere(_ id: UUID) {
+        guard let mine = outbound[id], localStopPending(mine), mine.parentHostID == hostID else { return }
+        func matches(_ other: FleetDispatchRecord) -> Bool {
+            other.id == id && other.kind == mine.kind && other.orchestratorWork == nil && other.movedOn == nil
+                && other.parentHostID == hostID && other.targetHostID == hostID && other.parentAgentID == mine.parentAgentID
+                && other.repoKey == mine.repoKey && other.commitSHA == mine.commitSHA
+                && (mine.remoteAgentID == nil || mine.remoteAgentID == other.remoteAgentID)
+        }
+        guard let entry = inbound[id], matches(entry.record),
+              let saved = savedInbound[id], matches(saved.record) else { return }
+        control(id, .cancel, from: hostID) { [self] result in
+            guard case .success(let receipt) = result, matches(receipt), !receipt.state.isLive,
+                  savedInbound[id]?.record == receipt, outbound[id] == mine else { return }
+            cancelSettled(id, on: hostID)
         }
     }
 
@@ -1610,6 +1655,7 @@ final class FleetDispatch: @unchecked Sendable {
         // The Mac the work is going to again is told by the create itself (`sendCreate`), and one a create is on its way to is told once
         // it has answered (`created`), so the two can't cross.
         if let record = outbound[id], record.targetHostID == target, record.state.isLive || creating.contains(id) { return }
+        if target == hostID { return cancelHere(id) }
         // A Mac that left the fleet can't be told.
         guard peers().contains(where: { $0.hostID == target }) else { return cancelSettled(id, on: target) }
         let cancel = FleetCancel(id: id, host: target)
@@ -1646,6 +1692,7 @@ final class FleetDispatch: @unchecked Sendable {
         owedCancels[id]?.remove(target)
         if owedCancels[id]?.isEmpty == true { owedCancels[id] = nil }
         save()
+        if target == hostID, savedOutbound[id]?.cancelPending == true { outbound[id]?.cancelPending = true }
     }
 
     /// Controls a dispatch only for the thread that sent it.
@@ -1661,8 +1708,8 @@ final class FleetDispatch: @unchecked Sendable {
         case .status:
             readStatus(record, reply: reply)
         case .cancel:
-            guard record.state.isLive else { return reply(.success(record)) }
             cancel(record.id)
+            if let current = outbound[record.id], localStopPending(current) { return reply(.failure(Self.writeRefusal)) }
             reply(.success(outbound[record.id] ?? record))
         case .close:
             closeRemoteThread(record, reply: reply)
@@ -1817,6 +1864,7 @@ final class FleetDispatch: @unchecked Sendable {
     /// Ask the receiver on demand: the sender's log can miss pushes, and pi can make progress
     /// without changing status. A live read never rewrites the log or starts the remote thread.
     private func readStatus(_ record: FleetDispatchRecord, reply: @escaping (Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void) {
+        if localStopPending(record) { return reply(.failure(Self.writeRefusal)) }
         guard record.state == .running, record.kind != .move, let target = record.targetHostID else {
             return reply(.success(record))
         }
@@ -1837,7 +1885,7 @@ final class FleetDispatch: @unchecked Sendable {
                     default: break
                     }
                 }
-                reply(.success(latest))
+                reply(.success(self.stopStatus(latest)))
             }
         }
         if target == hostID {
