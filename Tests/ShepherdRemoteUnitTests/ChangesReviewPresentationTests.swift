@@ -139,7 +139,7 @@ struct ChangesReviewPresentationTests {
     @Test func theBasePickerPutsTheDefaultAndRecentsFirst() {
         let options = changesBaseOptions(Self.branches, selected: nil)
         #expect(options.map(\.name) == ["origin/main", "origin/release/2.4", "feat/ledger-v2", "agent/pay-button-jump"])
-        #expect(options.map(\.tag) == ["default", nil, nil, "worktree"])
+        #expect(options.map(\.tag) == ["base", nil, nil, "worktree"])
         #expect(options.filter(\.selected).map(\.name) == ["origin/main"])
     }
 

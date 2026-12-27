@@ -25,6 +25,7 @@ struct ProjectsSettings: View {
                                       chooseIcon: { if let icon { vm.chooseSpaceIcon(icon.target) } },
                                       resetIcon: { if let icon { Task { await vm.resetSpaceIcon(icon.target) } } },
                                       rename: project.project.projectID != nil ? { vm.spaceRenameTarget = project.project.projectID } : nil,
+                                      base: project.project.projectID.flatMap { SpaceBaseSetting(vm: vm, space: $0) },
                                       remove: project.project.projectID != nil ? { vm.requestSpaceDelete(project.project.projectID) } : nil,
                                       harnesses: vm.settings.harnessRows)
             } else {

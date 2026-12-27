@@ -10,6 +10,9 @@ extension BranchCardPreviewTests {
         case theSwitchBranchPickerMovesToAnotherCheckout
         case theNewThreadBranchPicker
         case theNameSheets
+        case everySyncState
+        case theSyncSheets
+        case theSpaceBaseRow
 
         /// The surfaces that wait until Vision no longer reads their loading text (`Preview.render(untilGone:)`).
         static let readingText: [Surface] = [.theSwitchBranchPicker, .theCardWithItsPicker, .theSwitchBranchPickerMovesToAnotherCheckout, .theNewThreadBranchPicker]
@@ -24,6 +27,9 @@ extension BranchCardPreviewTests {
         case .theSwitchBranchPickerMovesToAnotherCheckout: try await theSwitchBranchPickerMovesToAnotherCheckout()
         case .theNewThreadBranchPicker: try await theNewThreadBranchPicker()
         case .theNameSheets: try await theNameSheets()
+        case .everySyncState: try await everySyncState()
+        case .theSyncSheets: try await theSyncSheets()
+        case .theSpaceBaseRow: try await theSpaceBaseRow()
         }
     }
 

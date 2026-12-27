@@ -111,13 +111,16 @@ struct ThreadBranchSheet: View {
                     BranchSheetRow(symbol: "plus.forwardslash.minus") {
                         Text("Changes")
                         Spacer(minLength: SH.Space.m)
-                        if let status = store.status { SHDiffStat(added: status.additions, removed: status.deletions, font: .sh(.caption)) }
+                        if let status = store.status, case .files(let files) = BranchChangesRow(additions: status.additions, deletions: status.deletions,
+                                                                                                changedFiles: label?.changedFiles ?? 0) {
+                            Text(files).font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary)
+                        } else if let status = store.status { SHDiffStat(added: status.additions, removed: status.deletions, font: .sh(.caption)) }
                         Image(systemName: "chevron.right").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
                     }
                 }
                 .buttonStyle(.plain)
                 SHHairline()
-                BranchStatusRows(ref: ref, store: store, host: host, rulesPull: true) { navigator.dismissPresented() }
+                BranchStatusRows(ref: ref, store: store, host: host) { navigator.dismissPresented() }
                 if let agent, let host {
                     let peers = AgentBranchPeer.peers(of: agent, in: host.state.agents)
                     if !peers.isEmpty {
@@ -153,69 +156,117 @@ struct ThreadBranchSheet: View {
     }
 }
 
-/// "3 behind main · Update" and "Pull request #31 · Checks passed": the sheet's rows and Changes' summary card's.
+/// "3 behind main · Update" and "Pull request #31 · Checks passed": the sheet's rows, and in Changes' branch card (`inCard`) the
+/// boards' plain rows, the pull request first.
 struct BranchStatusRows: View {
     let ref: AgentRef
     let store: BranchStatusStore
     let host: MobileHost?
-    /// A line under the pull request, as under the sheet's other rows; Changes' card ends at that row.
-    var rulesPull = false
+    var inCard = false
     /// Before the pull request opens (the sheet closes).
     var leaving: () -> Void = {}
     @Environment(MobileNavigator.self) private var navigator
     @State private var choosing = false
 
     var body: some View {
-        if let conflict = store.status?.conflict {
-            BranchSheetRow(symbol: "exclamationmark.triangle") {
-                Text(conflict.files.count == 1 ? "Stopped on a conflict" : "Stopped on \(conflict.files.count) conflicts")
-                    .foregroundStyle(Color.sh.failed)
-                Spacer(minLength: SH.Space.m)
-                Button("Abort") { Task { await store.abort(host) } }
-                    .foregroundStyle(Color.sh.running)
-                    .disabled(store.busy)
-                    .accessibilityHint("Puts the branch back as it was before Update")
-            }
-            SHHairline()
-        } else if let status = store.status, let base = status.base, status.behind > 0 {
-            BranchSheetRow(symbol: "arrow.down") {
-                Text("\(status.behind) behind \(base)")
-                Spacer(minLength: SH.Space.m)
-                if store.busy {
-                    SHBusyLabel("Updating…")
-                } else {
-                    Button("Update") { choosing = true }
-                        .foregroundStyle(Color.sh.running)
-                        .confirmationDialog("Update from \(base)", isPresented: $choosing, titleVisibility: .visible) {
-                            Button("Rebase") { Task { await store.update(host, rebase: true) } }
-                            Button("Merge") { Task { await store.update(host, rebase: false) } }
-                        } message: {
-                            Text("Fetches \(base), then puts this branch on top of it. Uncommitted changes stop it.")
-                        }
-                }
-            }
-            SHHairline()
-        }
-        if let pull = store.status?.pull {
-            Button {
-                leaving()
-                navigator.open(.forge(.pullRequest(host: ref.host, ref: pull.ref)))
-            } label: {
-                BranchSheetRow(symbol: ForgeGlyph.pullRequest) {
-                    Text("Pull request #\(pull.ref.number)")
-                    Spacer(minLength: SH.Space.m)
-                    let word = Self.pullWord(pull)
-                    Text(word.text).font(.sh(.caption)).foregroundStyle(word.color)
-                    Image(systemName: "chevron.right").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
-                }
-            }
-            .buttonStyle(.plain)
-            if rulesPull { SHHairline() }
-        }
+        if inCard { cardRows } else { sheetRows }
         if let error = store.error {
             Text(error).font(.sh(.caption)).foregroundStyle(Color.sh.failed)
                 .padding(.horizontal, MobileLayout.gutter).padding(.vertical, SH.Space.s)
         }
+    }
+
+    @ViewBuilder private var cardRows: some View {
+        if let conflict = store.status?.conflict {
+            TouchCardRow { Text(Self.conflictText(conflict)).font(.sh(.ui, weight: .medium)).foregroundStyle(Color.sh.failed) } trailing: { abort }
+        }
+        if let pull = store.status?.pull {
+            Button { open(pull) } label: {
+                TouchCardRow { Text("Pull request #\(pull.ref.number)").font(.sh(.ui, weight: .medium)) } trailing: { pullTrailing(pull) }
+            }
+            .buttonStyle(.shRow(radius: 0))
+        }
+        if let (base, behind) = update {
+            TouchCardRow {
+                Text("\(base) has \(behind) new commit\(behind == 1 ? "" : "s")").font(.sh(.ui, weight: .medium))
+            } trailing: { updateControl(base) }
+        }
+    }
+
+    @ViewBuilder private var sheetRows: some View {
+        if let conflict = store.status?.conflict {
+            BranchSheetRow(symbol: "exclamationmark.triangle") {
+                Text(Self.conflictText(conflict)).foregroundStyle(Color.sh.failed)
+                Spacer(minLength: SH.Space.m)
+                abort
+            }
+            SHHairline()
+        } else if let (base, behind) = update {
+            BranchSheetRow(symbol: "arrow.down") {
+                Text("\(behind) behind \(base)")
+                Spacer(minLength: SH.Space.m)
+                updateControl(base)
+            }
+            SHHairline()
+        }
+        if let pull = store.status?.pull {
+            Button { open(pull) } label: {
+                BranchSheetRow(symbol: ForgeGlyph.pullRequest) {
+                    Text("Pull request #\(pull.ref.number)")
+                    Spacer(minLength: SH.Space.m)
+                    pullTrailing(pull)
+                }
+            }
+            .buttonStyle(.plain)
+            SHHairline()
+        }
+    }
+
+    /// The base and how many commits it has that the branch doesn't; nil while an Update is stopped.
+    private var update: (String, Int)? {
+        guard let status = store.status, status.conflict == nil, let base = status.base, status.behind > 0 else { return nil }
+        return (base, status.behind)
+    }
+
+    private static func conflictText(_ conflict: RemoteBranchConflict) -> String {
+        conflict.files.count == 1 ? "Stopped on a conflict" : "Stopped on \(conflict.files.count) conflicts"
+    }
+
+    private func open(_ pull: PullRequestSummary) {
+        leaving()
+        navigator.open(.forge(.pullRequest(host: ref.host, ref: pull.ref)))
+    }
+
+    private var actionColor: Color { inCard ? .sh.textPrimary : .sh.running }
+
+    private var abort: some View {
+        Button("Abort") { Task { await store.abort(host) } }
+            .buttonStyle(.shLink(color: actionColor, font: .sh(.ui, weight: .medium)))
+            .disabled(store.busy)
+            .accessibilityHint("Puts the branch back as it was before Update")
+    }
+
+    @ViewBuilder private func updateControl(_ base: String) -> some View {
+        if store.busy {
+            SHBusyLabel("Updating…")
+        } else {
+            Button("Update") { choosing = true }
+                .buttonStyle(.shLink(color: actionColor, font: .sh(.ui, weight: .medium)))
+                .confirmationDialog("Update from \(base)", isPresented: $choosing, titleVisibility: .visible) {
+                    Button("Rebase") { Task { await store.update(host, rebase: true) } }
+                    Button("Merge") { Task { await store.update(host, rebase: false) } }
+                } message: {
+                    Text("Fetches \(base), then puts this branch on top of it. Uncommitted changes stop it.")
+                }
+        }
+    }
+
+    @ViewBuilder private func pullTrailing(_ pull: PullRequestSummary) -> some View {
+        let word = Self.pullWord(pull)
+        // In the card passing checks are a quiet word, as in the thread's details; a failure or an end keeps its color.
+        let quiet = inCard && pull.checks == .passed && pull.state != .merged && pull.state != .closed
+        Text(word.text).font(.sh(.caption)).foregroundStyle(quiet ? Color.sh.textTertiary : word.color)
+        Image(systemName: "chevron.right").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
     }
 
     /// A finished pull request says how it ended; an open one, its checks (as the Mac's card).

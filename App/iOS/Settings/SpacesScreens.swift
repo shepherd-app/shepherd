@@ -197,6 +197,17 @@ private struct SpaceOverview: View {
                     }
                     .tint(Color.sh.textSecondary)
                 }
+                if let git = spaceGit {
+                    SettingsSection("Git") {
+                        SHListCard {
+                            SettingsControlRow("Base branch", note: "Changes, Update and new worktrees in this space use it") {
+                                Text(git.base).font(.sh(.mono)).foregroundStyle(Color.sh.textSecondary)
+                            }
+                        }
+                        // Only the space's own Mac may set it (`spaceAction` is refused from a device).
+                        SettingsFootnote("Set on \(git.host), in Settings ▸ Spaces.")
+                    }
+                }
                 // SplitSpace: what every harness's threads in the space use, then what only pi's read.
                 SettingsSection("Skills and tools") {
                     SHListCard {
@@ -230,6 +241,12 @@ private struct SpaceOverview: View {
             }
         }
         .refreshable { if connection?.host?.isConnected == true { await model.load() } }
+    }
+
+    private var spaceGit: (base: String, host: String)? {
+        guard let connection, let host = connection.host, let state = connection.store.mobileHost(connection.hostID)?.state,
+              let space = state.spaces.first(where: { row in connection.space.map { row.id == $0 } ?? (row.path == model.directory) }) else { return nil }
+        return (space.worktreeBase ?? "origin\u{2019}s default", host.name)
     }
 
     /// The space's host's harnesses, for what one that is on doesn't run yet.

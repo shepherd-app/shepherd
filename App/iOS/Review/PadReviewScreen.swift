@@ -4,53 +4,127 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 
-/// The side pane's Changes tab on iPad and iPhone Duo's inner display (DuoOpenSidePane, DuoBookSidePane): under the pane's tabs, the
-/// compare row ("agent/widgets vs main ⌄ +137 −16 Commit…"), the file switcher ("‹ NeedsYouWidget.swift ⌄ 1 of 3 +84 −12 ›") in place
+/// The side pane's Changes tab on iPad and iPhone Duo's inner display: the phone's list (BaseSyncPadScene, BaseSyncDuoOpenScene), and
+/// for the file tapped there (DuoOpenSidePane, DuoBookSidePane), under the pane's tabs, the compare row with the way back to the list ("agent/widgets vs main ⌄ +137 −16 Commit…"), the file switcher ("‹ NeedsYouWidget.swift ⌄ 1 of 3 +84 −12 ›") in place
 /// of a strip of chips and a head per file, then that file's diff, unified, its lines taking comments; comments not yet sent wait in the
 /// send bar. The scope, the base and the diff options are in the pane's ⋯ (`SidePaneChangesOptions`). Full screen
 /// (iPadReviewSplit, `PadChangesFull`) lists the files beside every file's diff.
 struct SidePaneChanges: View {
     let ref: AgentRef
     @Environment(MobileHosts.self) private var hosts
+    @Environment(MobileNavigator.self) private var navigator
     @FocusState private var editorFocused: Bool
 
     var body: some View {
         let store = ReviewStores.shared.store(for: ref)
+        let presentation = navigator.reviewPresentation.state(for: ref)
         VStack(spacing: 0) {
-            PaneCompareRow(store: store)
-            if !store.entries.isEmpty { PaneFileSwitcher(store: store) }
-            ScrollView {
-                ReviewRefreshError(store: store).padding(store.loadError == nil ? 0 : SH.Space.l)
-                ReviewDetachedComments(store: store, editorFocused: $editorFocused)
-                if let fileID = store.currentFile, store.entry(fileID) != nil {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        PadFileRows(store: store, fileID: fileID, style: padDiffStyle(store, compact: true), editorFocused: $editorFocused)
-                    }
-                    .id(fileID)
-                } else {
-                    ReviewLoadState(store: store) { store.refresh() }.padding(MobileLayout.gutter)
-                }
+            if presentation.showsFile, !store.entries.isEmpty {
+                file(store)
+            } else {
+                PaneFileList(store: store, presentation: presentation)
             }
-            .scrollDismissesKeyboard(.interactively)
-            .frame(maxHeight: .infinity)
             PadSendBar(store: store, close: {})
         }
         .background(Color.sh.bgWindow)
         .task(id: hosts.host(ref.host)?.session) { await store.loadIfNeeded(hosts: hosts) }
         .reviewViewer(ref)
+        .onChange(of: store.pullRequest) { _, _ in store.refresh() }
+        .onChange(of: store.basePreference) { _, _ in store.refresh() }
+        // A pane opened at no file has the first ready.
+        .onChange(of: store.entries.first?.id, initial: true) { _, first in
+            if store.entry(store.currentFile) == nil, let first { store.currentFile = first }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Changes")
+    }
+
+    @ViewBuilder private func file(_ store: ReviewStore) -> some View {
+        PaneCompareRow(store: store)
+        PaneFileSwitcher(store: store)
+        ScrollView {
+            ReviewRefreshError(store: store).padding(store.loadError == nil ? 0 : SH.Space.l)
+            ReviewDetachedComments(store: store, editorFocused: $editorFocused)
+            if let fileID = store.currentFile, store.entry(fileID) != nil {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    PadFileRows(store: store, fileID: fileID, style: padDiffStyle(store, compact: true), editorFocused: $editorFocused)
+                }
+                .id(fileID)
+            } else {
+                ReviewLoadState(store: store) { store.refresh() }.padding(MobileLayout.gutter)
+            }
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .frame(maxHeight: .infinity)
         // The file's hunks come when it is shown, and the next file's meanwhile.
         .task(id: store.currentFile) {
             guard let id = store.currentFile else { return }
             store.ensure(id)
             if let next = store.entry(after: id) { store.ensure(next.id) }
         }
-        .onChange(of: store.pullRequest) { _, _ in store.refresh() }
-        // A pane opened at no file shows the first.
-        .onChange(of: store.entries.first?.id, initial: true) { _, first in
-            if store.entry(store.currentFile) == nil, let first { store.currentFile = first }
+    }
+}
+
+/// The pane's list: the branch, what it is compared with, then the files, with Commit… at the bottom.
+private struct PaneFileList: View {
+    let store: ReviewStore
+    let presentation: ReviewPresentation
+    @FocusState private var editorFocused: Bool
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: MobileLayout.reviewCardSpacing) {
+                if let problem = store.overview?.turnHistoryProblem {
+                    SHBanner(.failed, title: "Turn history", message: problem, stacked: true) {
+                        Button("Refresh") { store.refresh() }.buttonStyle(.sh(.ghost, size: .s))
+                    }
+                }
+                ReviewRefreshError(store: store)
+                ReviewBranchCards(store: store, branch: store.overview?.branch, popover: presentation) { presentation.pickingBase = true }
+                ReviewDetachedComments(store: store, editorFocused: $editorFocused)
+                ReviewLoadState(store: store) { store.refresh() }
+                if !store.entries.isEmpty {
+                    ReviewSectionHead(title: "Files")
+                    SHLazyListCard(store.summaries) { summary in
+                        Button {
+                            store.currentFile = summary.id
+                            presentation.showsFile = true
+                        } label: {
+                            SHReviewFileRow(SHReviewFileRow.Item(summary)).equatable()
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(.horizontal, MobileLayout.gutter)
+            .padding(.vertical, SH.Space.l)
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Changes")
+        .scrollDismissesKeyboard(.interactively)
+        .frame(maxHeight: .infinity)
+        // The base branch compared with another has nothing to commit from here.
+        if !store.reviewsBase, store.missingBase == nil, !store.entries.isEmpty {
+            HStack { Spacer(); PadCommitButton(store: store, look: .pill) }
+                .padding(.horizontal, SH.Space.l)
+                .frame(minHeight: MobileLayout.reviewSendBarHeight)
+                .overlay(alignment: .top) { SHHairline() }
+        }
+    }
+}
+
+/// The base picker as the pane's popover, from the base and from the ⋯'s Compare with….
+struct ChangesBasePopover: ViewModifier {
+    let store: ReviewStore
+    let presentation: ReviewPresentation?
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if let presentation {
+            content.popover(isPresented: Binding(get: { presentation.pickingBase }, set: { presentation.pickingBase = $0 })) {
+                ChangesBasePicker(store: store) { presentation.pickingBase = false }
+                    .frame(width: MobileLayout.reviewBasePickerSize.width, height: MobileLayout.reviewBasePickerSize.height)
+            }
+        } else {
+            content
+        }
     }
 }
 
@@ -65,7 +139,7 @@ struct SidePaneChangesOptions: View {
         ChangesScopeMenu(store: store, pickBase: { presentation.pickingBase = true }) {
             Label("Compare: \(store.scopeTitle)", systemImage: SHGlyph.gitBranch.symbolName)
         }
-        if let id = store.currentFile {
+        if presentation.showsFile, let id = store.currentFile {
             let viewed = store.viewed.contains(id)
             Button(viewed ? "Mark unviewed" : "Mark viewed", systemImage: viewed ? "checkmark.circle.fill" : SHGlyph.resolved.symbolName) {
                 store.toggleViewed(id)
@@ -107,6 +181,13 @@ private struct PaneCompareRow: View {
         let sh = Color.sh
         let presentation = navigator.reviewPresentation.state(for: store.ref)
         HStack(spacing: SH.Space.m) {
+            Button {
+                store.leaveFile()
+                presentation.showsFile = false
+            } label: { Image(systemName: "list.bullet") }
+                .buttonStyle(.shIcon(size: SH.Height.touch))
+                .padding(.leading, -SH.Space.l)
+                .accessibilityLabel("All files")
             if let compare = store.compare {
                 HStack(spacing: SH.Space.s) {
                     Text("vs").foregroundStyle(sh.textTertiary).fixedSize()
@@ -141,11 +222,7 @@ private struct PaneCompareRow: View {
         .padding(.horizontal, SH.Space.xl)
         .frame(minHeight: MobileLayout.reviewCompareHeight)
         .overlay(alignment: .bottom) { SHHairline() }
-        // The base picker opens here, from the base and from the ⋯'s Compare against….
-        .popover(isPresented: Binding(get: { presentation.pickingBase }, set: { presentation.pickingBase = $0 })) {
-            ChangesBasePicker(store: store) { presentation.pickingBase = false }
-                .frame(width: MobileLayout.reviewBasePickerSize.width, height: MobileLayout.reviewBasePickerSize.height)
-        }
+        .modifier(ChangesBasePopover(store: store, presentation: presentation))
         .accessibilityElement(children: .contain)
     }
 }
@@ -219,15 +296,16 @@ private struct PaneFileSwitcher: View {
 /// agent to commit.
 private struct PadCommitButton: View {
     let store: ReviewStore
-    /// In the navigation bar, whose capsule styles the button; in a pane's compare row, a text link.
-    var inBar = false
+    /// In the navigation bar, whose capsule styles the button; in a pane's compare row, a text link; under its list, the ink pill.
+    enum Look { case link, bar, pill }
+    var look = Look.link
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
 
     var body: some View {
         if CommitHooks.available(host: hosts.host(store.ref.host)) {
             Button("Commit\u{2026}") { CommitHooks.open(thread: store.ref, navigator: navigator, sizeClass: .regular) }
-                .buttonStyle(CommitLinkStyle(inBar: inBar))
+                .buttonStyle(CommitLinkStyle(look: look))
                 .disabled(!store.canCommit)
                 .accessibilityHint("Choose the message and push options, then commit on the host")
                 .commitPopover(ref: store.ref)
@@ -237,7 +315,7 @@ private struct PadCommitButton: View {
                     if await store.commit(hosts: hosts) { navigator.finishQueuedReview(store.ref, hosts: hosts) }
                 }
             }
-            .buttonStyle(CommitLinkStyle(inBar: inBar))
+            .buttonStyle(CommitLinkStyle(look: look))
             .disabled(!store.canCommit)
             .accessibilityHint("Asks the agent to commit these changes")
         }
@@ -246,14 +324,22 @@ private struct PadCommitButton: View {
 
 /// Commit…'s look: plain ink words, in the compare row and the bar's capsule alike.
 private struct CommitLinkStyle: ButtonStyle {
-    let inBar: Bool
+    let look: PadCommitButton.Look
 
-    func makeBody(configuration: Configuration) -> some View {
+    @ViewBuilder func makeBody(configuration: Configuration) -> some View {
+        if look == .pill {
+            SHTouchPillStyle(.primary).makeBody(configuration: configuration)
+        } else {
+            link(configuration)
+        }
+    }
+
+    private func link(_ configuration: Configuration) -> some View {
         configuration.label
             .font(.shSans(MobileLayout.touchBodyFont, .medium))
             .foregroundStyle(Color.sh.textPrimary)
             .opacity(configuration.isPressed ? 0.6 : 1)
-            .padding(.horizontal, inBar ? SH.Space.xs : 0)
+            .padding(.horizontal, look == .bar ? SH.Space.xs : 0)
             .frame(minHeight: SH.Height.touch)
             .fixedSize()
             .contentShape(Rectangle())
@@ -532,7 +618,7 @@ private struct PadFullReview: View {
                 PadReviewTitle(store: store, presentation: presentation)
             }.shBarTitleType() }
             ToolbarItemGroup(placement: .topBarTrailing) {
-                PadCommitButton(store: store, inBar: true)
+                PadCommitButton(store: store, look: .bar)
                 Button("Close review", systemImage: "arrow.down.right.and.arrow.up.left", action: close)
                     .tint(Color.sh.textPrimary)
                 PadDiffOptions(store: store, presentation: presentation, compact: false)
@@ -543,7 +629,7 @@ private struct PadFullReview: View {
 }
 
 /// "Review" over where the review stands: "agent/refund-events vs origin/main · 2 of 5 viewed".
-/// It holds the base picker, which opens from the options' Compare against….
+/// It holds the base picker, which opens from the options' Compare with….
 private struct PadReviewTitle: View {
     let store: ReviewStore
     let presentation: ReviewPresentation

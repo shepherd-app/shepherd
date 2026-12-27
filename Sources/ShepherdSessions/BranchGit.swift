@@ -125,6 +125,45 @@ public enum BranchGit {
         }
     }
 
+    /// The upstream is gone and must stay the same missing one while a fix runs.
+    private static func checkGone(_ cwd: String, _ expected: BranchSyncStatus) throws {
+        try checkName(expected.branch, cwd: cwd)
+        guard expected.upstream != nil, expected.tip == nil, tracking(cwd) == expected, conflict(cwd: cwd) == nil else {
+            throw Failure(message: "Tracking or checkout changed. Refresh first.")
+        }
+    }
+
+    /// Creates origin's deleted copy of this branch again. origin is asked first: a copy that is still there is
+    /// someone's work this checkout hasn't fetched, so it is never pushed over.
+    public static func publishAgain(cwd: String, expected: BranchSyncStatus) throws {
+        try checkGone(cwd, expected)
+        let branch = expected.branch
+        guard expected.upstream == "refs/remotes/origin/\(branch)",
+              try git(["config", "--get-all", "branch.\(branch).remote"], cwd: cwd) == "origin",
+              try git(["config", "--get-all", "branch.\(branch).merge"], cwd: cwd) == "refs/heads/\(branch)" else {
+            throw Failure(message: "\(branch) tracks another branch. Use Git to choose where it goes.")
+        }
+        guard expected.writeIdentity != nil, BranchCardGitReader.pushesToOrigin(branch: branch, git: { try? git($0, cwd: cwd) }) else {
+            throw Failure(message: "Check the origin fetch and push configuration in Git.")
+        }
+        guard try git(["ls-remote", "origin", "refs/heads/\(branch)"], cwd: cwd, timeout: GitWorktree.networkTimeout * 3).isEmpty else {
+            throw Failure(message: "origin still has \(branch). Fetch from origin instead.")
+        }
+        try checkGone(cwd, expected)
+        try git(["push", "--no-progress", "--no-follow-tags", "--recurse-submodules=no", "origin", "refs/heads/\(branch):refs/heads/\(branch)"],
+                cwd: cwd, timeout: 120)
+    }
+
+    /// Points a branch whose upstream is gone at another of origin's branches. Only its tracking configuration changes.
+    public static func track(cwd: String, expected: BranchSyncStatus, upstream: String) throws {
+        try checkGone(cwd, expected)
+        let name = upstream.hasPrefix("origin/") ? String(upstream.dropFirst("origin/".count)) : ""
+        guard !name.isEmpty else { throw Failure(message: "Choose one of origin’s branches.") }
+        try checkName(name, cwd: cwd)
+        guard hasOriginRef(cwd: cwd, base: name) else { throw Failure(message: "origin/\(name) isn’t here. Fetch it first.") }
+        try git(["branch", "--set-upstream-to=refs/remotes/origin/\(name)", expected.branch], cwd: cwd)
+    }
+
     /// Commit & push deliberately advances HEAD, not the approved destination or upstream.
     public static func pushCommitted(cwd: String, commit: String, expected: BranchSyncStatus) throws {
         guard let current = tracking(cwd), current.branch == expected.branch,
@@ -214,6 +253,11 @@ public enum BranchGit {
             throw Failure(message: "Checkout or base changed during fetch. Refresh first.")
         }
         return try integrate(cwd, target: target, method: rebase ? .rebase : .merge, timeout: timeout)
+    }
+
+    /// Uncommitted files, new ones too: what a sync or an update refuses over.
+    public static func isDirty(cwd: String) -> Bool {
+        (try? git(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"], cwd: cwd))?.isEmpty != true
     }
 
     /// The commit sheet captures the same identity as the branch card before any hooks run.
@@ -367,6 +411,8 @@ public struct BranchCardGit: Equatable, Sendable {
     public var behind = 0
     /// Legacy display value. Use sync.ahead to distinguish no upstream from zero.
     public var ahead = 0
+    /// When this checkout last fetched the branch it is on; nil when its last fetch was of something else.
+    public var fetchedAt: Date?
 
     public init(additions: Int = 0, deletions: Int = 0, base: String? = nil, behind: Int = 0, ahead: Int = 0) {
         self.additions = additions
@@ -395,6 +441,9 @@ public enum BranchCardGitReader {
         let ref = comparisonBase(base, git: git)
         var status = BranchCardGit()
         status.sync = syncStatus(git: git)
+        if let branch = status.sync?.branch, let path = git(["rev-parse", "--git-path", "FETCH_HEAD"]) {
+            status.fetchedAt = fetchedAt(URL(fileURLWithPath: path, relativeTo: URL(fileURLWithPath: directory, isDirectory: true)), branch: branch)
+        }
         status.ahead = status.sync?.ahead ?? 0
         status.base = ref.map(baseName)
         status.baseRef = ref.map(qualifiedBase)
@@ -413,6 +462,12 @@ public enum BranchCardGitReader {
         }
         (status.additions, status.deletions) = shortstat(git(args) ?? "")
         return status
+    }
+
+    /// FETCH_HEAD's date, if that fetch read `branch`.
+    private static func fetchedAt(_ url: URL, branch: String) -> Date? {
+        guard let text = try? String(contentsOf: url, encoding: .utf8), text.contains("branch '\(branch)' of ") else { return nil }
+        return (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
     }
 
     private static func snapshotTree(_ directory: String) throws -> String {
@@ -445,6 +500,11 @@ public enum BranchCardGitReader {
             return ChangesService.isSafeName(candidate) && git(["check-ref-format", ref]) != nil
                 && git(["rev-parse", "--verify", "--quiet", "\(ref)^{commit}"]) != nil
         }
+    }
+
+    /// origin is one place, read from and pushed to alike, with nothing sending `branch` elsewhere.
+    static func pushesToOrigin(branch: String, git: ([String]) -> String?) -> Bool {
+        writeDestination(git: git, branch: branch).safeOrigin
     }
 
     private static let salt = UUID().uuidString

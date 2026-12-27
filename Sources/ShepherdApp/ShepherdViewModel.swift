@@ -536,6 +536,9 @@ final class ShepherdViewModel {
 
     /// The branch card's Update from the base, New branch and Rename branch sheets.
     var branchSheet: BranchSheet?
+    /// Pull, Sync…, Publish again and tracking another branch. Off: the card only says where the branch stands, and their actions
+    /// do nothing. The commit, push, update, fetch and switch the card already had are not these.
+    @ObservationIgnored var branchSyncWrites = false
     /// Each local thread's branch card, made when its card first shows.
     @ObservationIgnored var branchCardStores: [AgentID: BranchCardStore] = [:]
     /// The read-only card of each thread running on another Mac (GXRemote), made when it first shows.

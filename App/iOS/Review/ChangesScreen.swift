@@ -40,7 +40,7 @@ struct ChangesScreen: View {
                 ReviewRefreshError(store: store)
                 let branch = store.overview?.branch ?? agent?.worktreeBranch
                 if !store.entries.isEmpty || branch != nil {
-                    ReviewSummaryCard(totals: store.totals, branch: branch, status: (ref, BranchStatusStore.of(ref), host))
+                    ReviewBranchCards(store: store, branch: branch) { presentation.pickingBase = true }
                 }
                 ReviewLoadState(store: store) { store.refresh() }
                 if !store.entries.isEmpty {
@@ -94,6 +94,7 @@ struct ChangesScreen: View {
         .task(id: host?.session) { await store.loadIfNeeded(hosts: hosts) }
         .reviewViewer(ref)
         .onChange(of: store.pullRequest) { _, _ in store.refresh() }
+        .onChange(of: store.basePreference) { _, _ in store.refresh() }
     }
 
     private func finishReview() {

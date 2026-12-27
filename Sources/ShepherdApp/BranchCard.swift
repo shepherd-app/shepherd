@@ -19,17 +19,20 @@ struct BranchCardModel: Equatable {
     /// A worktree Shepherd made: Change Base… applies.
     var worktree: Bool
     var directory: String?
+    /// The checkout's changed files, new ones too, as its host counts them.
+    var changedFiles: Int
     var others: [BranchCardOther] {
         didSet { asking = Self.asking(in: others) }
     }
     /// How many of the other branches' threads wait on the person, counted when `others` is set, not each time the card draws.
     private(set) var asking: Int
 
-    init(space: String, branch: String, worktree: Bool, directory: String?, others: [BranchCardOther]) {
+    init(space: String, branch: String, worktree: Bool, directory: String?, changedFiles: Int = 0, others: [BranchCardOther]) {
         self.space = space
         self.branch = branch
         self.worktree = worktree
         self.directory = directory
+        self.changedFiles = changedFiles
         self.others = others
         asking = Self.asking(in: others)
     }
@@ -49,19 +52,37 @@ struct BranchCardOther: Equatable, Identifiable {
 struct BranchCardStatus: Equatable, Sendable {
     var git: BranchCardGit
     var pull: PullRequestSummary?
+    /// The base the space or worktree names, when no such branch is here.
+    var missingBase: String?
+    /// A rebase or merge stopped here, waiting on the person.
+    var conflict: BranchGit.Conflict?
+    /// "2m ago", when it last fetched, made as the card reads so it moves on with each read.
+    var fetched: String?
 }
 
 enum BranchCardAction: Equatable {
     case showChanges, commit, copyBranch, showInFinder
     case push, update, newBranch, renameBranch
+    /// The branch's own upstream: fast-forward to it, choose rebase or merge, or fix one that is gone.
+    case pull, sync, publishAgain
+    case track(String)
+    case fetch
     /// The card swaps itself for the Branch picker (the view handles these).
-    case pickBranch, pickBase
+    case pickBranch, pickBase, pickFix, pickUpstream
     case switchBranch(String)
     /// Re-point the thread at another checkout that has the branch (branch, path); no git runs.
     case moveToCheckout(String, String)
     case changeBase(String)
     case openPull(ForgeItemRef)
     case select(AgentID)
+
+    /// Writes to the branch from its upstream, to origin's gone copy, or to what it tracks.
+    var syncsUpstream: Bool {
+        switch self {
+        case .pull, .sync, .publishAgain, .track: true
+        default: false
+        }
+    }
 }
 
 /// The header's way into the card for one agent; equal by agent, so the toolbar's equality holds.
@@ -72,6 +93,9 @@ struct BranchCardHandle: Equatable {
     let perform: @MainActor (BranchCardAction) -> Void
     /// The checkout's branches for the Switch branch and Change base pickers.
     var branches: @MainActor () async throws -> BranchPickerList = { throw BranchGit.Failure(message: "This thread has no checkout.") }
+
+    /// The sync row offers its action (`ShepherdViewModel.branchSyncWrites`); without, it only reads.
+    var syncs = false
 
     static func == (a: Self, b: Self) -> Bool { a.agentID == b.agentID }
 }
@@ -99,6 +123,8 @@ final class BranchCardStore {
     private(set) var refreshRequest = 0
     /// The commits a push the card started sends, while it runs: the card shows "Pushing 1 commit" until it lands.
     var pushing: Int?
+    /// A pull the card started is running.
+    var pulling = false
     /// The base git last named, and the checkout it was read in: whether the next read starts by asking GitHub.
     @ObservationIgnored var lastBase: (directory: String, base: String?)?
     @ObservationIgnored let handle: BranchCardHandle
@@ -132,7 +158,7 @@ extension ShepherdViewModel {
         }, perform: { [weak self] action in self?.performBranchCard(action, on: id) }, branches: { [weak self] in
             guard let self, let directory = self.checkoutDirectory(of: id) else { throw BranchGit.Failure(message: "This thread has no checkout.") }
             return try await self.branchPickerList(cwd: directory, agent: id)
-        })
+        }, syncs: branchSyncWrites)
     }
 
     /// A checkout's branches for a picker, read by This Mac's host (a thread's checkout, else its
@@ -216,7 +242,7 @@ extension ShepherdViewModel {
     private func branchCard(_ id: AgentID) -> BranchCardModel? {
         guard let (agent, state) = cardAgent(id), let label = AgentBranchLabel(agent: agent) else { return nil }
         return BranchCardModel(space: state.spaces.first { $0.id == agent.spaceID }?.name ?? "", branch: label.branch,
-                               worktree: agent.worktreeBranch != nil, directory: checkoutDirectory(of: id),
+                               worktree: agent.worktreeBranch != nil, directory: checkoutDirectory(of: id), changedFiles: label.changedFiles,
                                others: BranchCardModel.others(of: agent, in: state.agents))
     }
 
@@ -231,13 +257,18 @@ extension ShepherdViewModel {
         let ask = { Task { await forge.pullRequest(directory: (directory as NSString).expandingTildeInPath, branch: card.branch) } }
         // The base branch itself has no pull request of its own; any other branch's is read beside git.
         let asked = expected == card.branch ? nil : ask()
-        let read = await Task.detached { BranchCardGitReader.read(cwd: directory, base: base) }.value
+        let (read, conflict) = await Task.detached { (BranchCardGitReader.read(cwd: directory, base: base), BranchGit.conflict(cwd: directory)) }.value
         store?.lastBase = (directory, read.base)
-        guard let resolved = read.base, resolved != card.branch, read.sync?.branch == card.branch else { return BranchCardStatus(git: read) }
-        return BranchCardStatus(git: read, pull: await (asked ?? ask()).value)
+        var status = BranchCardStatus(git: read, conflict: conflict, fetched: read.fetchedAt.map { ForgePresentation.ago($0) })
+        if let base, read.base == nil, let branch = read.sync?.branch, branch != BranchCardGitReader.baseName(base) { status.missingBase = base }
+        guard let resolved = read.base, resolved != card.branch, read.sync?.branch == card.branch else { return status }
+        status.pull = await (asked ?? ask()).value
+        return status
     }
 
     func performBranchCard(_ action: BranchCardAction, on id: AgentID) {
+        // Held here as well as in the card: no route to these writes but this one.
+        guard branchSyncWrites || !action.syncsUpstream else { return }
         switch action {
         case .showChanges:
             openReview(agentID: id, path: nil)
@@ -252,7 +283,14 @@ extension ShepherdViewModel {
         case .openPull(let ref): showBranchPullRequest(ref, for: id)
         case .select(let other):
             selectAgent(other)
-        case .pickBranch, .pickBase: break
+        case .pickBranch, .pickBase, .pickFix, .pickUpstream: break
+        case .pull: pullBranch(id)
+        case .sync: branchSheet = .sync(id)
+        case .publishAgain: branchSheet = .publishAgain(id)
+        case .track(let upstream):
+            guard let cwd = checkoutDirectory(of: id), let expected = branchCardStores[id]?.status?.git.sync else { return }
+            branchGit(id, "Couldn’t track \(upstream)") { try BranchGit.track(cwd: cwd, expected: expected, upstream: upstream) }
+        case .fetch: fetchOrigin(id)
         case .update: branchSheet = .update(id)
         case .newBranch: branchSheet = .newBranch(id)
         case .renameBranch: branchSheet = .renameBranch(id)
@@ -276,10 +314,50 @@ extension ShepherdViewModel {
             }
         case .changeBase(let base):
             Task {
-                do { try await recordWorktree(id, base: base) }
+                do {
+                    try await recordWorktree(id, base: base)
+                    branchCardStores[id]?.requestRefresh()
+                    reloadChanges(of: id)
+                }
                 catch { actionError = ActionError(title: "Couldn’t change the base", message: ActionError.describe(error)) }
             }
         }
+    }
+
+    /// Pull: fast-forwards to the branch's own upstream. One that can't (uncommitted files, commits on both sides) opens
+    /// the sync sheet, which says why and offers what there is to do.
+    private func pullBranch(_ id: AgentID) {
+        guard let cwd = checkoutDirectory(of: id), let store = branchCardStores[id], let expected = store.status?.git.sync, !store.pulling else { return }
+        store.pulling = true
+        Task {
+            let end = await personWriteBegan(id)
+            defer { end?() }
+            do { _ = try await Task.detached(priority: .userInitiated) { try BranchGit.sync(cwd: cwd, expected: expected, method: .pull) }.value }
+            catch { branchSheet = .sync(id, problem: ActionError.describe(error)) }
+            store.pulling = false
+            readCheckoutOnHost(id)
+            store.requestRefresh()
+            reloadChanges(of: id)
+        }
+    }
+
+    /// Fetch from origin, for a base or an upstream that isn't here yet.
+    func fetchOrigin(_ id: AgentID) {
+        guard let cwd = checkoutDirectory(of: id) else { return }
+        branchGit(id, "Couldn’t fetch from origin", finished: { [weak self] in self?.reloadChanges(of: id) }) { try BranchGit.fetchAll(cwd: cwd) }
+    }
+
+    /// Records the base for the checkout `id` works in, where it came from: a worktree's own, else the space's (Settings ▸ Spaces).
+    func chooseBase(_ base: String, for id: AgentID) {
+        guard let agent = cardAgent(id)?.agent else { return }
+        if agent.worktreeBase != nil { performBranchCard(.changeBase(base), on: id) } else { setWorktreeBase(base, for: agent.spaceID) }
+    }
+
+    /// The thread is on its space's base branch, which has no pull request of its own (a release out of it is not this thread's).
+    func isOnBaseBranch(_ id: AgentID) -> Bool {
+        guard let (agent, state) = cardAgent(id), let branch = AgentBranchLabel(agent: agent)?.branch,
+              let base = agent.changesBase(in: state) ?? branchCardStores[id]?.status?.git.base else { return false }
+        return BranchCardGitReader.baseName(base) == branch
     }
 
     /// One `BranchGit` change off the main thread: its failure in words, then the checkout read
@@ -310,11 +388,15 @@ extension ShepherdViewModel {
 
 /// A sheet the branch card opens over the window.
 enum BranchSheet: Identifiable, Equatable {
-    case commit(AgentID), update(AgentID), newBranch(AgentID), renameBranch(AgentID)
+    case commit(AgentID), update(AgentID), newBranch(AgentID), renameBranch(AgentID), publishAgain(AgentID)
+    /// `problem`: why the pull that opened it stopped.
+    case sync(AgentID, problem: String? = nil)
 
     var id: String {
         switch self {
         case .commit(let id): "commit-\(id.rawValue)"
+        case .sync(let id, _): "sync-\(id.rawValue)"
+        case .publishAgain(let id): "publish-\(id.rawValue)"
         case .update(let id): "update-\(id.rawValue)"
         case .newBranch(let id): "new-\(id.rawValue)"
         case .renameBranch(let id): "rename-\(id.rawValue)"
