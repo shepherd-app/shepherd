@@ -70,7 +70,7 @@ function script(dir) {
       // The parent.
       const start = (task, extra = {}) => ({ name: "shepherd_child_start", args: { agent: "design-editor", task, ...extra } });
       if (text === "ROUND") {
-        if (steps.length === 0) return { toolCalls: [start("HELPER_A board A.dc.html"), start("HELPER_B board B.dc.html"), { name: "shepherd_child_start", args: { role: "scout", model: "fixture/helper", task: "SCOUT look around" } }] };
+        if (steps.length === 0) return { toolCalls: [start("HELPER_A board A.dc.html"), start("HELPER_B board B.dc.html"), { name: "shepherd_child_start", args: { role: "scout", model: "pi:fixture/helper", task: "SCOUT look around" } }] };
         return { text: "round delegated" };
       }
       // The scenarios below start a helper whose design call Shepherd holds, then act on it a prompt at a time, so

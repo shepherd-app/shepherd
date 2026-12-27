@@ -53,6 +53,8 @@ extension HostChildren {
         lock.withLock {
             if workflows.values.contains(where: { $0.state == "running" }) { return "running a workflow" }
             if sending || !queueStarts.isEmpty { return "delivering a helper's result" }
+            // A start still asking which harness has its model: its wait is bounded (`askInventory`).
+            if lookupWaiters > 0 { return "checking a helper's model" }
             let busy = runs.values.contains { run in
                 run.preparing || run.stopping?.isOpen == false || run.starting?.isOpen == false || run.controlBusy
                     || !run.relays.isEmpty || run.waiting.values.contains { $0.result == nil }
@@ -207,6 +209,7 @@ extension HostChildren {
             "runningTools": run.runningTools.map { ["id": $0.id, "name": $0.name, "args": $0.args, "activity": $0.activity] as [String: Any] },
         ]
         func put(_ key: String, _ value: Any?) { if let value { out[key] = value } }
+        put("requestedThinking", run.requestedThinking)
         put("name", run.name); put("profileSource", run.profileSource); put("systemPromptMode", run.systemPromptMode)
         put("inheritProjectContext", run.inheritProjectContext); put("workflowID", run.workflowID); put("endedAt", run.endedAt)
         put("error", run.error); put("queueRequestID", run.queueRequestID); put("toolCallID", run.toolCallID); put("stepIndex", run.stepIndex)
@@ -231,6 +234,7 @@ extension HostChildren {
                       model: text("model"), engine: AgentEngine(rawValue: text("engine")), cwd: text("cwd"), thinking: text("thinking"),
                       task: text("task"), context: text("context"), delivery: text("delivery"), tools: v["tools"] as? [String] ?? [],
                       sessionFile: text("sessionFile"))
+        run.requestedThinking = v["requestedThinking"] as? String
         run.profileSource = v["profileSource"] as? String
         run.systemPromptMode = v["systemPromptMode"] as? String
         run.inheritProjectContext = v["inheritProjectContext"] as? Bool

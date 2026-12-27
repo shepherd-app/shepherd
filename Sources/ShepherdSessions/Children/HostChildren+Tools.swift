@@ -39,14 +39,15 @@ extension HostChildren {
     private static let idSchema = #"{"type":"string","minLength":1,"maxLength":80}"#
     private static let textSchema = #"{"type":"string","minLength":1,"maxLength":16384}"#
 
-    static let startDescription = "Start an owned background Pi helper. Explicit call overrides profile, then Shepherd defaults, then parent model/thinking. Fresh or fork context; tools intersect the parent allowlist. Cwd is not a sandbox. Progress stays in the child record. A child never reaches the user: when it is blocked it asks you (needsReply, in a notice and result with a questionID): answer it yourself if you can with shepherd_child_resume and that questionID, else ask the user in your own reply and pass their answer down. Result reads consume pending notices. For dependent work use delivery:continue and end your turn; completion resumes you. Do not poll child_result. No nested delegation or automatic worktrees."
+    static let modelRoutes = "Use harness:provider/id on a ready harness: pi:provider/id, codex:openai/id, claude:anthropic/id, kestrel:provider/id or muse:meta/id. Use the requested model’s actual IDs; ask before switching."
+    static let startDescription = "Start an owned background helper on Pi, Codex, Claude Code, Kestrel or Muse Code in this thread, not a separate visible agent_spawn thread. Never substitute another harness or model. Explicit call overrides profile, then Shepherd defaults, then parent model/thinking. Fresh or fork context; tools intersect the parent allowlist. Cwd is not a sandbox. Progress stays in the child record. A child never reaches the user: when it is blocked it asks you (needsReply, in a notice and result with a questionID): answer it yourself if you can with shepherd_child_resume and that questionID, else ask the user in your own reply and pass their answer down. Result reads consume pending notices. For dependent work use delivery:continue and end your turn; completion resumes you. Do not poll child_result. No nested delegation or automatic worktrees."
 
     static let startParameters = """
         {"type":"object","properties":{"task":\(textSchema),\
         "delivery":{"type":"string","enum":["report","continue"],"description":"report stores the result without starting a parent turn; continue resumes the parent to finish dependent work (default). Blocking questions may notify in either mode."},\
         "agent":{"type":"string","minLength":1,"maxLength":80,"description":"Profile: scout, reviewer, planner, worker (default), or one from shepherd_child_agents. Labels go in name."},\
         "name":{"type":"string","minLength":1,"maxLength":80,"description":"Label, e.g. card-network-rules."},\
-        "context":{"type":"string","enum":["fresh","fork"]},"cwd":{"type":"string","maxLength":4096},"model":{"type":"string","maxLength":256},\
+        "context":{"type":"string","enum":["fresh","fork"]},"cwd":{"type":"string","maxLength":4096},"model":{"type":"string","maxLength":256,"description":"\(modelRoutes)"},\
         "thinking":{"type":"string","enum":["off","minimal","low","medium","high","xhigh","max"]}},"required":["task"]}
         """
 
