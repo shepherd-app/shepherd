@@ -93,8 +93,9 @@ function sessionState(session) {
 }
 
 const piCommands = {
-  prompt: ({ message, images, streamingBehavior }, { session, accept }) => session.prompt(message, {
-    images, streamingBehavior, source: 'rpc', preflightResult: disposition => accept({ disposition }),
+  prompt: ({ message, images, streamingBehavior, workerReport }, { session, accept }) => session.prompt(message, {
+    // Distinct from extension input: still run UserPromptSubmit hooks.
+    images, streamingBehavior, source: workerReport === true ? 'shepherd-worker' : 'rpc', preflightResult: disposition => accept({ disposition }),
   }),
   steer: async ({ message, images }, { session }) => ({ disposition: await session.steer(message, images, { source: 'rpc' }) }),
   follow_up: async ({ message, images }, { session }) => ({ disposition: await session.followUp(message, images, { source: 'rpc' }) }),

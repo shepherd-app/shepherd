@@ -976,7 +976,7 @@ final class CodexBridge: ToolHookAdapter {
     /// What a message says, its picked skills written into it (`MuseSkills.expand`): Codex's own skills are off.
     private func words(_ frame: CodexFrame) throws -> String {
         let message = frame["message"] as? String ?? ""
-        guard frame["type"] as? String == "prompt", !configuration.skillRoots.isEmpty,
+        guard frame["type"] as? String == "prompt", frame["workerReport"] as? Bool != true, !configuration.skillRoots.isEmpty,
               message.contains("$") || message.contains("/skill:") else { return message }
         do { return try MuseSkills(configuration.skillRoots).expand(message)?.transcript ?? message }
         catch { throw CodexFailure((error as? MuseFailure)?.message ?? "Could not prepare the selected skill.") }

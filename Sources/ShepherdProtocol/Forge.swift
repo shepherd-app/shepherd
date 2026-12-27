@@ -135,15 +135,28 @@ public struct ThreadPullRequest: Codable, Hashable, Sendable {
     /// The head commit GitHub has: a checkout still at it has nothing unpushed.
     public var headRefOid: String
 
+    public var checks: OrchestratorPullRequest.Checks?
     public static let fields = "url,number,state,isDraft,headRefName,headRefOid"
 
     /// gh's `--json` answer; nil for anything that isn't a pull request.
     public init?(json: String) {
-        struct Read: Decodable { var url: String; var state: String; var isDraft: Bool?; var headRefName: String?; var headRefOid: String? }
+        struct Read: Decodable {
+            var url: String; var state: String; var isDraft: Bool?; var headRefName: String?; var headRefOid: String?
+            var statusCheckRollup: [Check]?
+        }
+        struct Check: Decodable { var conclusion: String?; var state: String? }
         guard let read = try? JSONDecoder().decode(Read.self, from: Data(json.utf8)),
               let ref = ForgeItemRef(link: read.url), ref.kind == .pullRequest else { return nil }
         self.init(ref: ref, state: PullRequestState(gitHub: read.state, isDraft: read.isDraft),
                   headRefName: read.headRefName ?? "", headRefOid: read.headRefOid ?? "")
+        if let rows = read.statusCheckRollup {
+            let results = Set(rows.map { ($0.conclusion ?? $0.state ?? "").uppercased() })
+            if results.isEmpty { checks = .absent }
+            else if !results.isDisjoint(with: ["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"]) {
+                checks = .failed
+            } else if !results.isSubset(of: ["SUCCESS", "NEUTRAL", "SKIPPED"]) { checks = .pending }
+            else { checks = results == ["SUCCESS"] ? .passed : .skipped }
+        }
     }
 
     public init(ref: ForgeItemRef, state: PullRequestState, headRefName: String = "", headRefOid: String = "") {

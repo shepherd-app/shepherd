@@ -15,6 +15,24 @@ struct NativeThreadWireTests {
         return try JSONDecoder().decode(NativeThreadSnapshot.self, from: JSONSerialization.data(withJSONObject: json))
     }
 
+    @Test func workReportsRequireMetadataAndMatchingUserContent() throws {
+        let json = #"{"entryID":"u","role":"user","blocks":[{"kind":"text","text":"Quiet"}],"truncated":false}"#
+        var row = try JSONDecoder().decode(NativeThreadMessage.self, from: Data(json.utf8))
+        #expect(row.workReports.isEmpty)
+        let report = NativeWorkReport(work: 8, title: "Check", status: .quiet, body: "Quiet",
+                                      threadID: nil, pullRequestNumber: nil, clippedSummary: nil)
+        row.workReportBatch = NativeWorkReportBatch(prompt: "Quiet", reports: [(0, report)])
+        let encoded = try JSONEncoder().encode(row)
+        let decoded = try JSONDecoder().decode(NativeThreadMessage.self, from: encoded)
+        #expect(decoded == row && decoded.workReports == [report])
+        row.role = "assistant"
+        #expect(row.workReports.isEmpty)
+        var fields = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        fields["workReportBatch"] = ["future": true]
+        let unknown = try JSONDecoder().decode(NativeThreadMessage.self, from: JSONSerialization.data(withJSONObject: fields))
+        #expect(unknown.workReportBatch == nil && unknown.blocks.first?.text == "Quiet")
+    }
+
     @Test func aFleetResultIDRoundTripsOutsideTheMessageText() throws {
         let json = Data(#"{"entryID":"u","role":"user","blocks":[{"kind":"text","text":"Result"}],"truncated":false,"fleetResultID":"\#(Self.op.uuidString)"}"#.utf8)
         let row = try JSONDecoder().decode(NativeThreadMessage.self, from: json)

@@ -509,6 +509,18 @@ public enum GitWorktree {
         return remaining.count
     }
 
+    static func isCommitOID(_ value: String) -> Bool {
+        (value.count == 40 || value.count == 64) && value.allSatisfy { $0.isASCII && $0.isHexDigit }
+    }
+
+    /// A pinned review never resets, fetches into or publishes the worker's branch.
+    static func verifyReviewHead(worktree: String, expected: String) throws {
+        let actual = try run(["-C", worktree, "rev-parse", "--verify", "HEAD"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isCommitOID(expected), actual == expected else {
+            throw Failure(message: "Review checkout HEAD \(actual) differs from PR head \(expected). No review credited.")
+        }
+    }
+
     /// Why closing a merged pull request's worktree would lose work: uncommitted changes, or
     /// commits no remote has when HEAD isn't the pull request's head (`pushedHead`). Nil when safe.
     public static func closeBlocker(worktree: String, pushedHead: String) throws -> String? {
