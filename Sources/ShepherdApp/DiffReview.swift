@@ -113,6 +113,17 @@ final class ReviewSession: Identifiable {
     var list: ChangesList?
     /// The scope menu's diffstats, commits and pull request; nil until the engine answers.
     var overview: ChangesOverview?
+    /// The base the thread's worktree or space names, found or not; read with the overview.
+    var basePreference: String?
+    /// That base, when no such branch is here and the pane would compare against it.
+    var missingBase: String? {
+        guard engine != nil, scope == .branch(base: nil), let overview else { return nil }
+        return changesMissingBase(overview, preference: basePreference)
+    }
+    /// The way back from a comparison the reader picked.
+    var comparisonReset: ChangesComparisonReset? {
+        engine == nil ? nil : changesComparisonReset(scope, overview: overview, preference: basePreference)
+    }
     /// The base picker's branches; asked for when the picker opens.
     var branches: ChangesBranches?
     /// Why the last branch request failed, until the next one starts.

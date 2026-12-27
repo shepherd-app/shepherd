@@ -267,6 +267,8 @@ public struct BranchCardGit: Equatable, Sendable {
     public var behind = 0
     /// Legacy Push eligibility, including first publish. Never display this as a sync count.
     public var ahead = 0
+    /// When this checkout last fetched the branch it is on; nil when its last fetch was of something else.
+    public var fetchedAt: Date?
 
     public init(additions: Int = 0, deletions: Int = 0, base: String? = nil, behind: Int = 0, ahead: Int = 0) {
         self.additions = additions
@@ -320,6 +322,9 @@ public enum BranchCardGitReader {
 
         // Leave the legacy Update base/lag and Push eligibility above untouched.
         status.sync = tracking(git)
+        if let branch = status.sync?.branch, let path = git(["rev-parse", "--git-path", "FETCH_HEAD"]) {
+            status.fetchedAt = fetchedAt(URL(fileURLWithPath: path, relativeTo: URL(fileURLWithPath: directory, isDirectory: true)), branch: branch)
+        }
         var from = "HEAD"
         if let branch = status.sync?.branch, let comparison = ChangesService.comparisonBase(preference, git: git),
            branch != comparison.branch {
@@ -343,6 +348,12 @@ public enum BranchCardGitReader {
         defer { try? FileManager.default.removeItem(at: temp) }
         let changes = ChangesService(directory: temp)
         return try changes.snapshot(changes.repository(directory)).tree
+    }
+
+    /// FETCH_HEAD's date, if that fetch read `branch`.
+    private static func fetchedAt(_ url: URL, branch: String) -> Date? {
+        guard let text = try? String(contentsOf: url, encoding: .utf8), text.contains("branch '\(branch)' of ") else { return nil }
+        return (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
     }
 
     static func tracking(_ git: ([String]) -> String?) -> BranchSyncStatus? {

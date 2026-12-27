@@ -243,7 +243,7 @@ extension BranchCardOverlay {
 }
 
 /// The card itself, from values (`GlassBranchCard`): where the thread runs (the Mac, Open in), the
-/// branch (⌄ holds Switch Branch… and the branch's actions), a row while a push runs, the pull
+/// branch (⌄ holds Switch Branch… and the branch's actions), where it stands against its own upstream, the pull
 /// request and its checks, Changes, and the base with Update when it has moved; then the subagents.
 struct BranchCardView<Subagents: View>: View {
     /// nil: the thread works outside git, and the card holds where it runs and its subagents.
@@ -308,13 +308,12 @@ struct BranchCardView<Subagents: View>: View {
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.space)).maxY } action: { branchRowBottom($0) }
-        if let sync = git?.sync, sync.branch == card.branch {
-            SHDetailsRow(symbol: SHGlyph.resync.symbolName, label: "Sync") { Text(sync.detail) }
-        }
         if let pushing {
             // Nothing spins: the words shimmer while the push runs, and the row goes when it lands.
             SHDetailsRow(symbol: "arrow.triangle.pull", label: git?.sync?.ahead == nil ? "Pushing…" : "Pushing \(pushing) commit\(pushing == 1 ? "" : "s")")
                 .shShimmer(active: true)
+        } else if runsOn == nil {
+            syncRow
         }
         if let pull = status?.pull {
             Button { perform(.openPull(pull.ref)) } label: {
@@ -328,13 +327,24 @@ struct BranchCardView<Subagents: View>: View {
             }
             .buttonStyle(.shRow(radius: SH.Radius.m))
         }
-        if let git, git.additions + git.deletions == 0 {
+        // On the base branch the row counts the files; its commits are the upstream row's.
+        let onBase = git?.base != nil && git?.base == card.branch
+        if status?.missingBase != nil {
+            Button { perform(.showChanges) } label: {
+                SHDetailsRow(symbol: "plus.forwardslash.minus", label: "Changes", chevron: .right) { Text("No base branch") }
+            }
+            .buttonStyle(.shRow(radius: SH.Radius.m))
+            .help("Show Changes")
+        } else if let git, BranchChangesRow(additions: git.additions, deletions: git.deletions, changedFiles: card.changedFiles) == .none {
             SHDetailsRow(symbol: "plus.forwardslash.minus", label: "Changes") { Text("None") }
         } else {
             // Another Mac's numbers aren't read here: its row opens that Mac's Changes.
             Button { perform(.showChanges) } label: {
-                SHDetailsRow(symbol: "plus.forwardslash.minus", label: "Changes", chevron: .right) {
-                    if let git { SHDiffStat(added: git.additions, removed: git.deletions, font: .sh(.caption)) }
+                SHDetailsRow(symbol: "plus.forwardslash.minus",
+                             label: card.changedFiles > 0 && (onBase || git.map { $0.additions + $0.deletions == 0 } == true)
+                                 ? BranchChangesRow.uncommitted(card.changedFiles) : "Changes",
+                             chevron: .right) {
+                    if let git, git.additions + git.deletions > 0 { SHDiffStat(added: git.additions, removed: git.deletions, font: .sh(.caption)) }
                 }
             }
             .buttonStyle(.shRow(radius: SH.Radius.m))
@@ -351,13 +361,35 @@ struct BranchCardView<Subagents: View>: View {
         }
     }
 
+    /// The branch against its own upstream, never the base it is compared with: what there is to pull and push.
+    /// Read-only: Push stays in the ⌄ menu, and Update's Resolve… finishes or aborts a stopped rebase or merge.
+    @ViewBuilder private var syncRow: some View {
+        if let conflict = status?.conflict {
+            SHDetailsRow(symbol: "exclamationmark.triangle", label: conflict.kind == .rebase ? "Rebase stopped on conflicts" : "Merge stopped on conflicts") {
+                Button("Resolve…") { perform(.update) }
+                    .buttonStyle(.plain)
+                    .font(.sh(.caption, weight: .semibold))
+                    .foregroundStyle(Color.sh.textPrimary)
+                    .help("Abort, or finish it")
+            }
+        } else if let sync = status?.git.sync.map(BranchSyncPresentation.init), status?.git.sync?.branch == card?.branch {
+            SHDetailsRow(symbol: "arrow.clockwise", label: sync.label) {
+                if let fetched = status?.fetched, sync.action == nil, sync.note == nil {
+                    // Short, so the row keeps the upstream's name.
+                    Text(fetched).fixedSize().help("Fetched \(fetched)").accessibilityLabel("Fetched \(fetched)")
+                }
+            }
+            .help(sync.note ?? sync.label)
+        }
+    }
+
     @ViewBuilder private var localMenu: some View {
         let git = status?.git
         Button("Switch Branch…") { perform(.pickBranch) }
         Divider()
         Button("Commit…") { perform(.commit) }
         Button(Self.pushTitle(git?.sync?.ahead ?? 0)) { perform(.push) }.disabled(git == nil || git?.ahead == 0 || pushing != nil)
-        Button("Update from \(git?.base ?? "Base")") { perform(.update) }.disabled(git?.base == nil)
+        Button("Update from \(git?.base ?? "Base")") { perform(.update) }.disabled(git?.base == nil || git?.base == card?.branch)
         Divider()
         Button("New Branch from Here…") { perform(.newBranch) }
         Button("Rename Branch…") { perform(.renameBranch) }

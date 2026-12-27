@@ -107,6 +107,18 @@ struct BranchGitTests {
         #expect(throws: BranchGit.Failure.self) { try BranchGit.push(cwd: repo.clone.path, branch: "--force") }
     }
 
+    /// "Fetched 2m ago" is about the branch's own upstream: a fetch of the base alone says nothing of it.
+    @Test func theFetchAgeIsTheBranchsOwn() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path
+        try BranchGit.push(cwd: cwd, branch: repo.branch())
+        try git(["fetch", "-q", "origin", "main"], in: repo.clone)
+        #expect(BranchCardGitReader.status(cwd: cwd, base: "main", changesBase: nil).fetchedAt == nil)
+        try git(["fetch", "-q", "origin"], in: repo.clone)
+        #expect(BranchCardGitReader.status(cwd: cwd, base: "main", changesBase: nil).fetchedAt != nil)
+    }
+
     @Test func commitTakesOnlyTheTickedFiles() throws {
         let repo = try Clone()
         defer { repo.remove() }

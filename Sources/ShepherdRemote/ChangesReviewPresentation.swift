@@ -119,7 +119,10 @@ public struct ChangesScopeOption: Identifiable, Equatable, Sendable {
 public func changesScopeOptions(_ overview: ChangesOverview, selected: ChangesScope?, base: String?) -> [ChangesScopeOption] {
     let entries = Dictionary(overview.entries.map { ($0.scope.kind, $0) }, uniquingKeysWith: { first, _ in first })
     let head = overview.branch ?? overview.head ?? "HEAD"
+    // The base branch has no pull request of its own, not even an open release.
+    let onBase = overview.branch != nil && overview.branch == overview.defaultBase.map(changesBaseBranch)
     return ChangesScope.Kind.allCases.compactMap { kind in
+        if kind == .pullRequest, onBase { return nil }
         let entry = entries[kind]
         let scope: ChangesScope
         var detail: String?
@@ -198,8 +201,10 @@ public struct ChangesBaseOption: Identifiable, Equatable, Sendable {
     public var id: String { comparisonRef ?? name }
     public var comparisonRef: String?
     public var name: String
-    /// "default" for the default base, "worktree" for a branch checked out elsewhere.
+    /// "base" for the default base ("default" when choosing where to branch from), "worktree" for a branch checked out elsewhere.
     public var tag: String?
+    /// How long ago its last commit was ("2h"); nil when the list doesn't hold it.
+    public var age: String?
     public var selected: Bool
 }
 
@@ -207,7 +212,7 @@ public struct ChangesBaseOption: Identifiable, Equatable, Sendable {
 /// commit; the checked-out branch is not a base to compare against, but it is one to branch from
 /// (`includeCurrent`, the new-worktree chooser). `query` filters by name, ignoring case.
 public func changesBaseOptions(_ branches: ChangesBranches, selected: String?, query: String = "",
-                               includeCurrent: Bool = false) -> [ChangesBaseOption] {
+                               includeCurrent: Bool = false, now: Date = Date()) -> [ChangesBaseOption] {
     // Keep checkout/creation names unchanged. A comparison carries the full ref
     // through ordering, deduplication, selection and recents, not just the label.
     let sorted = branches.branches.sorted { $0.committedAt > $1.committedAt }
@@ -233,7 +238,8 @@ public func changesBaseOptions(_ branches: ChangesBranches, selected: String?, q
         let label = branch?.name ?? ref
         guard needle.isEmpty || label.lowercased().contains(needle) else { return nil }
         return ChangesBaseOption(comparisonRef: includeCurrent ? nil : branch?.comparisonRef, name: label,
-                                 tag: ref == base ? "default" : branch?.worktree != nil ? "worktree" : nil,
+                                 tag: ref == base ? (includeCurrent ? "default" : "base") : branch?.worktree != nil ? "worktree" : nil,
+                                 age: branch.map { changesAgeText(Date(timeIntervalSince1970: $0.committedAt), now: now) },
                                  selected: ref == chosen)
     }
 }
