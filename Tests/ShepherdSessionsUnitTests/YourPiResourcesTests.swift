@@ -10,19 +10,15 @@ import Testing
 /// Shepherd (Settings \u25b8 Tools \u25b8 Extensions).
 @Suite("Shepherd-home files, copied")
 struct YourPiResourcesTests {
-    /// A scratch "your pi" (`agent/`) and home folder (`home/`), laid out from `files` (path:
-    /// text), with `settings` as its settings.json.
+    /// A scratch "your pi" (`agent/`), laid out from `files` (path: text).
     struct Layout {
         let root: URL
         var agent: URL { root.appendingPathComponent("agent", isDirectory: true) }
-        var home: URL { root.appendingPathComponent("home", isDirectory: true) }
 
-        init(_ files: [String: String], settings: String? = nil) throws {
+        init(_ files: [String: String]) throws {
             root = try makeScratchDirectory("res")
             for (path, text) in files { try write(text, path) }
             try FileManager.default.createDirectory(at: agent, withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-            if let settings { try write(settings, "agent/settings.json") }
         }
 
         func write(_ text: String, _ path: String) throws {

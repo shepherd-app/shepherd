@@ -290,14 +290,10 @@ final class HostSocket: @unchecked Sendable {
         guard !path.isEmpty, !agentID.isEmpty else { throw ToolFailure("This thread is not running under Shepherd.") }
         let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
         guard descriptor >= 0 else { throw ToolFailure("Shepherd is not reachable.", code: "disconnected") }
-        var address = sockaddr_un()
-        address.sun_family = sa_family_t(AF_UNIX)
-        let bytes = Array(path.utf8)
-        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else {
+        guard var address = try? SessionServer.socketAddress(for: path) else {
             Darwin.close(descriptor)
             throw ToolFailure("Shepherd's socket path is too long.")
         }
-        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
         let connected = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }

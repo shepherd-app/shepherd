@@ -83,12 +83,12 @@ struct SubagentEditForm: View {
                     .shHelp("Never more than the parent has")
                 }
                 SettingsRow(title: "Starts with") {
-                    SubagentSegments(label: "Starts with", selection: stringBinding("defaultContext", fallback: inheritedContext, also: "context"),
-                                     options: [("fresh", "Fresh context"), ("fork", "A copy of the thread")])
+                    SHSegmentedPicker("Starts with", selection: stringBinding("defaultContext", fallback: inheritedContext, also: "context"),
+                                      options: [("fresh", "Fresh context"), ("fork", "A copy of the thread")])
                 }
                 SettingsRow(title: "Instructions are") {
-                    SubagentSegments(label: "Instructions are", selection: stringBinding("systemPromptMode", fallback: isDelegate ? "append" : "replace"),
-                                     options: [("replace", "Its whole prompt"), ("append", "Added to default")])
+                    SHSegmentedPicker("Instructions are", selection: stringBinding("systemPromptMode", fallback: isDelegate ? "append" : "replace"),
+                                      options: [("replace", "Its whole prompt"), ("append", "Added to default")])
                 }
                 SettingsRow(title: "Read the space's AGENTS.md", subtitle: model.form.bool("inheritProjectContext") ?? isDelegate ? "On" : "Off by default") {
                     SettingsSwitch(label: "Read the space's AGENTS.md", isOn: flag("inheritProjectContext", default: isDelegate))
@@ -181,18 +181,5 @@ struct SubagentEditForm: View {
         Binding(
             get: { model.form.bool(key) ?? fallback },
             set: { on in model.form.set(key, bool: on || fallback ? on : nil) })
-    }
-}
-
-// MARK: Controls
-
-/// The kit's segmented control at the Settings scale.
-private struct SubagentSegments: View {
-    let label: String
-    @Binding var selection: String
-    let options: [(String, String)]
-
-    var body: some View {
-        SHSegmentedPicker(label, selection: $selection, options: options).shControlScale(.settings)
     }
 }

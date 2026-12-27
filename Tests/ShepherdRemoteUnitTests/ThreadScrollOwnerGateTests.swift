@@ -5,7 +5,6 @@ import ShepherdRemote
 @Suite("Thread scroll owner: the automatic gate")
 struct ThreadScrollOwnerGateTests {
     typealias Owner = ThreadScrollOwner
-    typealias Anchor = ThreadScrollOwner.Anchor
     typealias Fixture = ThreadScrollOwnerTests
 
     // MARK: A. A mount is automatic

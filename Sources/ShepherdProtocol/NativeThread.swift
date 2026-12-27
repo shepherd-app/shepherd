@@ -53,6 +53,8 @@ public enum NativeThreadRequest: Codable, Hashable, Sendable {
     /// Also serves a local image one of the thread's replies shows (`NativeReplyImage.imageID`; `replyImages` in
     /// `supportedActions`, `native.replyImages.v1`): the host reads the path from its own copy of that reply.
     case image(expectedSessionID: String, imageID: String, offset: Int)
+    /// One piece of the current option's larger PNG. Never accepts an image ID or a source.
+    case questionPreview(NativeQuestionPreview)
     /// Goal controls execute even during work or evaluation; fenced by the displayed goal revision.
     case goal(expectedSessionID: String, generation: String, operationID: UUID, action: NativeGoalAction,
               expectedGoalID: String? = nil, expectedGoalRevision: Int? = nil, expectedGoalState: NativeGoalState? = nil)
@@ -508,6 +510,27 @@ public enum NativeThreadResult: Codable, Hashable, Sendable {
     case imageChunk(value: NativeImageChunk)
     /// What a background task printed, for `.backgroundOutput`.
     case backgroundOutput(value: NativeBackgroundOutput)
+}
+
+public struct NativeQuestionPreview: Codable, Hashable, Sendable {
+    public static let maxBytes = 6 * 1024 * 1024
+    public static let longestSide = 4096
+
+    public let sessionID: String
+    public let generation: String
+    public let dialogID: String
+    public let option: Int
+    public let token: UUID
+    public var offset: Int
+
+    public init(sessionID: String, generation: String, dialogID: String, option: Int, token: UUID, offset: Int = 0) {
+        self.sessionID = sessionID
+        self.generation = generation
+        self.dialogID = dialogID
+        self.option = option
+        self.token = token
+        self.offset = offset
+    }
 }
 
 /// One piece of an image the host read from pi's saved thread (`NativeThreadRequest.image`). The client
@@ -1100,7 +1123,9 @@ public struct NativeImageRef: Hashable, Sendable, Identifiable {
     }
 
     /// "PNG", "JPEG".
-    public var format: String {
+    public var format: String { Self.format(mimeType: mimeType) }
+
+    public static func format(mimeType: String) -> String {
         switch mimeType {
         case "image/jpeg": "JPEG"
         case "image/gif": "GIF"
@@ -1156,6 +1181,8 @@ public struct NativeQuestionPicture: Codable, Hashable, Sendable {
     public var design: String?
     public var board: String?
     public var imageID: String?
+    /// Fresh per drawing, even when the question ID and thumbnail bytes are reused.
+    public var previewToken: UUID?
     public var width: Int?
     public var height: Int?
     public var byteCount: Int?

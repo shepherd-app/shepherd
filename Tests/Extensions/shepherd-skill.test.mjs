@@ -6,18 +6,7 @@ import { test } from "node:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
-
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const pkg = process.env.PI_PACKAGE_DIR;
-if (!pkg) throw Error("Set PI_PACKAGE_DIR to the installed Pi package");
-const require = createRequire(path.join(pkg, "package.json"));
-const { createJiti } = require("jiti");
-const jiti = createJiti(import.meta.url, { alias: {
-  "@earendil-works/pi-coding-agent": path.join(pkg, "dist/index.js"),
-  typebox: path.join(pkg, "node_modules/typebox/build/index.mjs"),
-} });
+import { jiti, pkg, root } from "./fixtures/jiti-loader.mjs";
 const { default: install } = await jiti.import(path.join(root, "Extensions/shepherd-panes.ts"));
 const { loadSkillsFromDir } = await import(path.join(pkg, "dist/core/skills.js"));
 

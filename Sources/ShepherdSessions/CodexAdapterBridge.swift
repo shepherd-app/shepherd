@@ -750,13 +750,9 @@ final class CodexBridge: ToolHookAdapter {
         }
     }
 
-    private static func contextText(_ rows: [CodexFrame]) -> [String] {
-        rows.compactMap { $0["context"] as? Bool == false ? nil : $0["content"] as? String }
-    }
-
     /// Rows the model reads with whatever it is sent next.
     private func keepForModel(_ rows: [CodexFrame]) {
-        reports += Self.contextText(rows).map { Self.reportHeader + $0 }
+        reports += AdapterGates.contextText(rows).map { Self.reportHeader + $0 }
     }
 
     /// Asks whether the run may end; a completed one a hook or the goal sends back goes on in another turn. `stopped`:
@@ -768,7 +764,7 @@ final class CodexBridge: ToolHookAdapter {
             let timedOut = answer["timedOut"] as? Bool == true
             let rows = timedOut ? [gates.timeoutNote("before the turn ended")] : answer["messages"] as? [CodexFrame] ?? []
             try say(rows)
-            let back = Self.contextText(rows.filter { !AdapterGates.isHelperReport($0) }).joined(separator: "\n")
+            let back = AdapterGates.contextText(rows.filter { !AdapterGates.isHelperReport($0) }).joined(separator: "\n")
             if outcome == "completed", answer["continue"] as? Bool == true, !back.isEmpty {
                 keepForModel(rows.filter(AdapterGates.isHelperReport))
                 if try start(["type": "custom_message", "message": back, Self.carried: true]) { return }

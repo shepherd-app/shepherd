@@ -330,7 +330,6 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
         case namespace, system
         case call, proposals
         case what
-        case server, challenge, report
         case parentPath, create, projectID, expectedRevision, projectScopes, userTimestamp, bashScope
         case seq, mark, at, expiresAt
         case action, lines, details, appEdit

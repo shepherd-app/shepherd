@@ -22,7 +22,6 @@ struct SpaceSettingsFormPreviewTests {
         model.loadModels = { _ in ["anthropic/claude-sonnet-4-6", "anthropic/claude-opus-4-6", "openai/gpt-5"] }
         let project = try #require(model.rows.first { $0.project.name == "payments" && $0.host.id == "local" })
         let root = URL(fileURLWithPath: project.project.directory)
-        try? FileManager.default.removeItem(at: root.appendingPathComponent(".shepherd/settings.json"))
         let file = root.appendingPathComponent(".shepherd/settings.json")
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data((state == "invalid" ? "{ \"defaultModel\": " : #"{"defaultProvider":"anthropic","defaultModel":"claude-opus-4-6","defaultThinkingLevel":"high","packages":["npm:demo-tools"]}"#).utf8).write(to: file)

@@ -175,7 +175,6 @@ struct DesignImportIntegrationTests {
         let original = DesignTests.contents(of: source.appendingPathComponent("project")).filter { !$0.key.hasPrefix(".") && $0.key != "support.js" }
         let copied = DesignTests.contents(of: h.server.designs.projectFolder(for: design.id))
         #expect(copied == original)
-        let snapshot = try await h.server.designSnapshot(design.id)
-        print("Imported \(design.name): \(snapshot.index.boards.count) boards listed, \(snapshot.boards.count) board files")
+        _ = try await h.server.designSnapshot(design.id)
     }
 }

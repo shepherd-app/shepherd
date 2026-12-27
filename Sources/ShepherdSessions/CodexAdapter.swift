@@ -78,10 +78,10 @@ public enum CodexAdapter {
 
     /// What codex left running: it can end, or crash, before the commands it started, each in a group of its own.
     private static func end(_ tree: OwnedProcessTree) {
-        guard tree.hasLiving else { return }
+        guard tree.hasLiveDescendants else { return }
         tree.signalDescendants(SIGTERM)
         let limit = Date(timeIntervalSinceNow: 1)
-        while tree.hasLiving {
+        while tree.hasLiveDescendants {
             guard Date() < limit else { return tree.signalDescendants(SIGKILL) }
             usleep(20_000)
         }

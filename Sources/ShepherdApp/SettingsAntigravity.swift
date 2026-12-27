@@ -13,17 +13,8 @@ struct AntigravitySettings: View {
     @State private var remoteAsks: Bool?
     private var config: ClientHostConfig { vm.harnessAccountConfig }
 
-    private var host: SettingsHost? {
-        if let id = vm.harnessSettingsHostID {
-            guard let remote = vm.remoteHosts.connections.first(where: { $0.id == id }) else { return nil }
-            return SettingsHost(id: id, name: remote.config.name, client: remote.settingsClient, capabilities: remote.capabilities)
-        }
-        guard let local = vm.localHost else { return nil }
-        return SettingsHost(id: local.id, name: "This Mac", client: local.settingsClient, capabilities: local.capabilities)
-    }
-
     var body: some View {
-        let target = host
+        let target = vm.harnessSettingsHost
         let remote = vm.harnessSettingsHostID != nil
         let supported = target.map { config.canRead($0) && config.canEdit($0) && $0.supports(.harnessAccounts) }
         // Another Mac's switch is its own; this page reads only its account.

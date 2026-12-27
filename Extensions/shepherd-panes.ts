@@ -285,10 +285,7 @@ export default function shepherdPanes(pi: ExtensionAPI) {
                   // Never let delivery break the session.
                 }
               } else {
-                const resolver = pending.get(reply.id);
-                if (resolver) {
-                  resolver(reply);
-                }
+                pending.get(reply.id)?.(reply);
               }
             } catch {
               // Ignore undecodable lines; the request times out.
@@ -1214,12 +1211,7 @@ export default function shepherdPanes(pi: ExtensionAPI) {
           if (FLEET_FINAL.has(last.state)) return text(describeDispatch(last));
           const left = deadline - Date.now();
           if (left <= 0) return text(`still ${last.state} after ${seconds} s\n${describeDispatch(last)}`);
-          await new Promise<void>((resolve) => {
-            const done = () => { clearTimeout(timer); signal?.removeEventListener("abort", done); resolve(); };
-            const timer = setTimeout(done, Math.min(FLEET_POLL_MS, left));
-            timer.unref?.();
-            signal?.addEventListener("abort", done, { once: true });
-          });
+          await pause(Math.min(FLEET_POLL_MS, left), undefined, { signal, ref: false }).catch(() => {});
         }
       },
     });

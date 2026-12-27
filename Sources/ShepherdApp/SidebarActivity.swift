@@ -80,18 +80,23 @@ extension ShepherdViewModel {
         }
     }
 
-    /// Selecting a sender, or a thread it sent, shows what it sent (Activity: the Spaces tree folds none).
-    func openSentFoldsHoldingSelection() {
-        guard let selected = selectedSidebarRow else { return }
-        for row in sidebarLists.all where row.id == selected {
-            let keys = [row.fold?.key, row.sentRoot.map(SidebarSent.foldKey)].compactMap { $0 }
-            for key in keys where !collapsedProjects.contains(key) { collapsedProjects.insert(key) }
-        }
+    /// A header was dropped on another place among the sections.
+    func moveSidebarSection(_ section: SidebarActivitySection, to landing: SidebarSectionOrder.Landing) {
+        sidebarSectionOrder = sidebarSectionOrder.moving(section, to: landing)
     }
 
+    func applySidebarSectionMove(_ move: SidebarSectionMove) {
+        if let order = move.result { sidebarSectionOrder = order }
+    }
+
+    func resetSidebarSectionOrder() { sidebarSectionOrder = SidebarSectionOrder() }
+
     func openActivitySectionHoldingSelection() {
-        openSentFoldsHoldingSelection()
-        guard sidebarStyle == .activity, let selected = selectedSidebarRow,
+        guard let selected = selectedSidebarRow else { return }
+        for key in sidebarLists.sentFoldsToReveal(for: selected) where !collapsedProjects.contains(key) {
+            collapsedProjects.insert(key)
+        }
+        guard sidebarStyle == .activity,
               let section = sidebarLists.sections.first(where: { $0.rows.contains { $0.id == selected } })?.section else { return }
         collapsedActivitySections.remove(section)
         // Selecting a thread listed only under its group opens the group.

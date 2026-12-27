@@ -2,7 +2,6 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import ShepherdCore
-import UniformTypeIdentifiers
 
 /// The picture a person chose, as the PNG a space keeps: whole, centered on a clear square of at most `pixels` a side.
 public enum SpaceIconImage {
@@ -24,11 +23,7 @@ public enum SpaceIconImage {
               let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: color, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         context.draw(image, in: CGRect(x: (side - image.width) / 2, y: (side - image.height) / 2, width: image.width, height: image.height))
-        let output = NSMutableData()
-        guard let square = context.makeImage(),
-              let destination = CGImageDestinationCreateWithData(output, UTType.png.identifier as CFString, 1, nil) else { return nil }
-        CGImageDestinationAddImage(destination, square, nil)
-        return CGImageDestinationFinalize(destination) ? output as Data : nil
+        return context.makeImage().flatMap { NativeImagePreparation.encode($0, as: .png) }
     }
 }
 

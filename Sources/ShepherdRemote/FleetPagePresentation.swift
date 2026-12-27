@@ -326,12 +326,8 @@ public enum FleetPagePresentation {
         return live.map { limit in
             let name = NativeTurnError.providerName(limit.provider)
             let wait = NativeTurnError.spanText(limit.seconds - snapshotAge)
-            let text: String
-            if live.count == 1 {
-                text = "\(name) is limiting your account. New \(modelNoun(limit.provider)) threads wait about \(wait) before they start, on every Mac. Other models start now."
-            } else {
-                text = "\(name) is limiting your account. New \(modelNoun(limit.provider)) threads wait about \(wait) before they start, on every Mac."
-            }
+            let text = "\(name) is limiting your account. New \(modelNoun(limit.provider)) threads wait about \(wait) before they start, on every Mac."
+                + (live.count == 1 ? " Other models start now." : "")
             return FleetLimitStrip(id: limit.provider, text: text, waiting: limit.waiting > 0 ? "\(limit.waiting) waiting" : nil)
         }
     }

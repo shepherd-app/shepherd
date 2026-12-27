@@ -19,6 +19,50 @@ struct NativeQuestionPicturesTests {
                                                                                          byteCount: png.count)]))
     }
 
+    @Test func fullscreenIsCapabilityGatedAndReadsOnlyTheRequestedOption() async {
+        let query = NativeQuestionPreview(sessionID: "s", generation: "g", dialogID: "q", option: 2, token: UUID())
+        let command = NativeThreadRequest.questionPreview(query)
+        #expect(RemoteHostClient.missingCapability(command, capabilities: []) != nil)
+        #expect(RemoteHostClient.missingCapability(command, capabilities: [RemoteProtocol.nativeQuestionPreviewCapability]) == nil)
+        #expect(RemoteHostClient.isRead(command))
+        let host = Images.Host([query.token.uuidString: Images.png])
+        let fetch: NativeThreadImages.Fetch = { request in
+            guard case .questionPreview(let piece) = request, piece.option == 2 else { return .failure(code: "unexpected", message: "") }
+            return try await host.answer(.image(expectedSessionID: piece.sessionID, imageID: piece.token.uuidString, offset: piece.offset))
+        }
+        let image = await NativeQuestionPictures.preview(query, fetch: fetch) { true }
+        #expect(image?.width == 100)
+        #expect(host.asked.map(\.offset) == [0, NativeImage.chunkBytes, 2 * NativeImage.chunkBytes])
+        host.lie = { piece in
+            var copy = piece
+            copy.totalBytes = Int.max
+            return copy
+        }
+        #expect(await NativeQuestionPictures.preview(query, fetch: fetch) { true } == nil)
+        #expect(host.asked.count == 4)
+    }
+
+    @Test func cancellationAndStaleReadsDropLateBytes() async throws {
+        let query = NativeQuestionPreview(sessionID: "s", generation: "g", dialogID: "q", option: 1, token: UUID())
+        for cancel in [false, true] {
+            let gate = Images.Gate()
+            defer { gate.releaseAll() }
+            let host = Images.Host([query.token.uuidString: Images.png])
+            host.gate = gate
+            var current = true
+            let task = Task {
+                await NativeQuestionPictures.preview(query, fetch: { _ in
+                    try await host.answer(.image(expectedSessionID: "s", imageID: query.token.uuidString, offset: 0))
+                }, current: { current })
+            }
+            try await Images.registered("preview held") { host.active == 1 }
+            if cancel { task.cancel() } else { current = false }
+            gate.releaseAll()
+            #expect(await task.value == nil)
+            #expect(host.asked.count == 1)
+        }
+    }
+
     static func isDrawn(_ picture: NativeQuestionPictures.Picture?) -> Bool {
         if case .drawn? = picture { return true }
         return false

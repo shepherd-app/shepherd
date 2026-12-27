@@ -432,7 +432,7 @@ public enum FleetCheckPresentation {
     }
 
     /// "just now", "3m ago", "2h ago", "3d ago".
-    static func since(_ seconds: TimeInterval) -> String {
+    public static func since(_ seconds: TimeInterval) -> String {
         switch seconds {
         case ..<60: "just now"
         case ..<3600: "\(Int(seconds / 60))m ago"
@@ -447,7 +447,7 @@ public enum FleetCheckPresentation {
         if asleep.count == 1, let one = asleep.first {
             return "\(base) \(one.name) is asleep, so its column is from \(one.since.map { "\($0)" } ?? "its last look")."
         }
-        return "\(base) \(FleetDispatchPresentation.joined(asleep.map(\.name))) are asleep, so their columns are from their last look."
+        return "\(base) \(nativeJoinedList(asleep.map(\.name))) are asleep, so their columns are from their last look."
     }
 
     // MARK: The panel
@@ -488,7 +488,7 @@ public enum FleetCheckPresentation {
             else if item.atLeast { verb = (one ? "asks for " : "ask for ") + "\(row.name) or newer" }
             else { verb = (one ? "pins " : "pin ") + row.name }
             let files = merged.sources.isEmpty ? "" : " in \(merged.sources.joined(separator: ", "))"
-            detail.body = "\(merged.subjects.isEmpty ? "A repository here" : FleetDispatchPresentation.joined(merged.subjects)) \(verb)\(files). "
+            detail.body = "\(merged.subjects.isEmpty ? "A repository here" : nativeJoinedList(merged.subjects)) \(verb)\(files). "
                 + (has.map { "\(name) has \(tool) \($0)." } ?? "\(name) doesn’t have \(tool).")
             if item.tool == FleetRepoNeed.Tool.xcode.rawValue, missing {
                 detail.effect = "Auto doesn’t send repos with an Xcode project to \(name) until Xcode is installed."
@@ -500,7 +500,7 @@ public enum FleetCheckPresentation {
             let tool = item.tool ?? item.name
             detail.pill = "Missing on \(name)"
             detail.title = "\(row.name) on \(name)"
-            detail.body = "The \(FleetDispatchPresentation.joined(merged.subjects.isEmpty ? [item.name] : merged.subjects)) MCP server runs \(tool). \(name) doesn’t have it."
+            detail.body = "The \(nativeJoinedList(merged.subjects.isEmpty ? [item.name] : merged.subjects)) MCP server runs \(tool). \(name) doesn’t have it."
             detail.effect = "Threads on \(name) start without that server. Auto still sends work there."
         case .remote:
             detail.pill = "Fails on \(name)"
@@ -510,7 +510,7 @@ public enum FleetCheckPresentation {
         case .provider:
             detail.pill = "Fails on \(name)"
             detail.title = "\(item.value) on \(name)"
-            detail.body = "\(row.why). \(item.subjects.count == 1 ? "The one that doesn’t answer is" : "The ones that don’t answer are") \(FleetDispatchPresentation.joined(item.subjects))."
+            detail.body = "\(row.why). \(item.subjects.count == 1 ? "The one that doesn’t answer is" : "The ones that don’t answer are") \(nativeJoinedList(item.subjects))."
             detail.effect = "Auto doesn’t send threads on those models to \(name) until they work."
         case .disk:
             detail.pill = "Low on \(name)"
@@ -558,8 +558,8 @@ public enum FleetCheckPresentation {
             return install(tool, version: item.want, packageManager: packageManager, mac: mac)
         case .command:
             guard let program = item.tool, !program.isEmpty else { return nil }
-            if let known = FleetCheckProgram(program) {
-                return install(known.tool, version: nil, packageManager: packageManager, mac: mac)
+            if let tool = Self.programTools[program] {
+                return install(tool, version: nil, packageManager: packageManager, mac: mac)
             }
             switch packageManager {
             case "nix": return ("nix profile install nixpkgs#\(program)", "\(mac) installs tools with nix, so the command uses it. The package may be named differently.")
@@ -572,20 +572,14 @@ public enum FleetCheckPresentation {
     }
 
     /// A program's own installer, for a Mac with neither nix nor Homebrew; and a name a package manager knows it by.
-    struct FleetCheckProgram {
-        var tool: FleetRepoNeed.Tool
-        init?(_ command: String) {
-            switch command {
-            case "npx", "node": tool = .node
-            case "pnpm": tool = .pnpm
-            case "yarn": tool = .yarn
-            case "python3", "python": tool = .python
-            case "cargo": tool = .cargo
-            case "go": tool = .go
-            default: return nil
-            }
-        }
-    }
+    private static let programTools: [String: FleetRepoNeed.Tool] = [
+        "npx": .node, "node": .node,
+        "pnpm": .pnpm,
+        "yarn": .yarn,
+        "python3": .python, "python": .python,
+        "cargo": .cargo,
+        "go": .go,
+    ]
 
     static func install(_ tool: FleetRepoNeed.Tool, version: String?, packageManager: String, mac: String) -> (command: String, note: String)? {
         let major = version.flatMap { $0.split(separator: ".").first.map(String.init) }
@@ -675,7 +669,7 @@ public enum FleetCheckPresentation {
     private static func sentence(_ item: FleetCheckItem, row: FleetCheckRow, merged: FleetCheckPage.Merged?, mac: String) -> String {
         switch item.kind {
         case .tool:
-            let who = merged.map { FleetDispatchPresentation.joined($0.subjects) } ?? ""
+            let who = merged.map { nativeJoinedList($0.subjects) } ?? ""
             let asks = who.isEmpty ? "" : "\(who) ask for it\(merged?.sources.isEmpty == false ? " in \(merged!.sources.joined(separator: ", "))" : ""). "
             return "\(asks)This Mac \(item.value == "Missing" ? "doesn’t have it" : "has \(item.value.replacingOccurrences(of: "Has ", with: ""))")."
         case .command: return "the \(item.tool ?? item.name) program, which an MCP server runs, isn’t installed here."
@@ -699,8 +693,4 @@ public enum FleetCheckPresentation {
         case .build, .other: return "Fix \(row.name) on \(mac)"
         }
     }
-}
-
-private extension String {
-    var lowercasedFirst: String { prefix(1).lowercased() + dropFirst() }
 }

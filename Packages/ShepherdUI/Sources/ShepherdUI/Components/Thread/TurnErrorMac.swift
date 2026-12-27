@@ -156,21 +156,7 @@ extension SHTurnError {
                 .shHelp("Copy the error")
                 .accessibilityLabel(copied ? "Copied" : "Copy error")
             Spacer(minLength: 0)
-            Button {
-                toggleDetails()
-            } label: {
-                HStack(spacing: SH.Space.xs) {
-                    Text("Details").font(.shSans(SHTurnErrorMacMetrics.actionSize)).foregroundStyle(sh.textSecondary)
-                    SHTurningChevron(isOpen: detailsOpen)
-                        .font(.system(size: SHThreadMetrics.chevron - 1, weight: .semibold))
-                        .foregroundStyle(sh.textSecondary)
-                        .frame(width: SHThreadMetrics.chevron)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .shHelp("Everything the provider sent back")
-            .accessibilityLabel(detailsOpen ? "Hide details" : "Show details")
+            detailsButton(size: SHTurnErrorMacMetrics.actionSize)
         }
         .shAnimation(.content, value: retry != nil)
     }
