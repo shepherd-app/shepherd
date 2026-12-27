@@ -90,6 +90,9 @@ struct FleetDispatchHost: @unchecked Sendable {
     /// Stops a thread's turn, as Stop does (server queue).
     var stopThread: @Sendable (AgentID) -> Void = { _ in }
     var terminateThread: @Sendable (AgentID) -> Void = { _ in }
+    var authorizeRetirement: @Sendable (FleetWorkerClose) async throws -> FleetDispatchRecord = { _ in
+        throw FleetDispatch.unsafeRetirement
+    }
     var closeThread: @Sendable (AgentID, UUID) async throws -> FleetCloseProcesses = { _, _ in .init(sessionsStopped: false, sweep: nil) }
     enum MessageResult { case accepted, starting, refused }
     /// Tries the native send once. A starting thread has accepted nothing.
@@ -221,7 +224,7 @@ final class FleetDispatch: @unchecked Sendable {
     var fixesEnded: Set<UUID> = []
     var onWorker: ((AgentID, UUID) -> Void)?
     var workerNotifications: [UUID: WorkerNotice] = [:]
-    var requestingRetirement: Set<UUID> = []
+    var requestingRetirement: [UUID: FleetDispatchRecord] = [:]
     var retirementRetry: [UUID: WorkerBackoff] = [:]
     var retiring: [UUID: Inbound] = [:]
     var workerReceipts: [UUID: FleetDispatchRecord] = [:]
@@ -1696,7 +1699,7 @@ final class FleetDispatch: @unchecked Sendable {
             guard record.state.isLive else { return reply(.success(record)) }
             cancel(record.id)
             reply(.success(outbound[record.id] ?? record))
-        case .closeWorker:
+        case .closeWorker, .authorizeWorkerClose:
             reply(.failure(Self.workerOwnershipRefusal))
         case .close:
             closeRemoteThread(record, reply: reply)
@@ -1918,7 +1921,8 @@ final class FleetDispatch: @unchecked Sendable {
                 guard let self else { return }
                 self.deliveryProbes.remove(id)
                 guard !self.stopped, let current = self.outbound[id],
-                      current.state == record.state, current.checkingDelivery == record.checkingDelivery else { return }
+                      current.state == record.state, current.checkingDelivery == record.checkingDelivery,
+                      current.workerRevision == record.workerRevision else { return }
                 if record.orchestratorWork != nil {
                     self.noteWorkerProbe(result, for: current)
                 } else if current.checkingDelivery != true { return }
@@ -1936,8 +1940,26 @@ final class FleetDispatch: @unchecked Sendable {
         }
     }
 
-    private func reconciled(_ id: UUID, _ result: Result<FleetDispatchRecord, Error>, from target: UUID) {
+    func reconciled(_ id: UUID, _ result: Result<FleetDispatchRecord, Error>, from target: UUID) {
         guard var record = outbound[id], record.state == .preparing || record.state == .running, speaks(target, for: record) else { return }
+        if record.orchestratorWork != nil, record.state == .running {
+            // unknown_dispatch also conceals another owner's entry. Neither it nor
+            // an identity mismatch disproves the last accepted running receipt.
+            let uncertain: Bool
+            switch result {
+            case .failure(RemoteHostClientError.rejected(let code, _)):
+                uncertain = code == FleetDispatchProtocol.Code.unknownDispatch
+            case .success(let receipt): uncertain = workerReceipt(receipt, record) == .reject
+            default: uncertain = false
+            }
+            if uncertain {
+                if record.checkingDelivery != true {
+                    outbound[id]?.checkingDelivery = true
+                    save()
+                }
+                return
+            }
+        }
         switch result {
         case .success(let theirs):
             guard workerReceipt(theirs, record).canMerge else { return }
@@ -1964,7 +1986,6 @@ final class FleetDispatch: @unchecked Sendable {
             if record.state == .running {
                 record.state = .failed
                 record.failure = FleetDispatchCode.peerGone
-                if record.orchestratorWork != nil { record.failureDetail = "The receiver no longer has this worker." }
             } else {
                 record.state = .heldRestart
             }
@@ -2003,6 +2024,10 @@ extension FleetDispatch.Inbound {
         spaceID = try c.decodeIfPresent(SpaceID.self, forKey: .spaceID)
         madeRef = try c.decodeIfPresent(Bool.self, forKey: .madeRef) ?? false
         cancelledBySender = try c.decodeIfPresent(Bool.self, forKey: .cancelledBySender) ?? false
+        retiringWorker = try c.decodeIfPresent(FleetWorkerClose.self, forKey: .retiringWorker)
+        workerRepo = try c.decodeIfPresent(String.self, forKey: .workerRepo)
+        workerCompletedAt = try c.decodeIfPresent(Double.self, forKey: .workerCompletedAt)
+        workerRetained = try c.decodeIfPresent(Bool.self, forKey: .workerRetained)
     }
 }
 

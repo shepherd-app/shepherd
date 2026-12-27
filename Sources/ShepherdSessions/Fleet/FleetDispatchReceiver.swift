@@ -407,6 +407,22 @@ extension FleetDispatch {
     func control(_ id: UUID, _ control: FleetDispatchControl, from sender: UUID,
                  reply: @escaping (Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void) {
         guard inboundLedger != .unreadable else { return reply(.failure(Self.workerWriteRefusal)) }
+        if case .authorizeWorkerClose(let key) = control {
+            guard key.dispatch == id, sender == key.target, pendingRetirement(key) != nil else {
+                return reply(.failure(Self.workerOwnershipRefusal))
+            }
+            let authorize = host.authorizeRetirement
+            Task { [weak self] in
+                let confirmed = try? await authorize(key)
+                self?.queue.async {
+                    guard let self, let confirmed, self.pendingRetirement(key) == confirmed else {
+                        return reply(.failure(Self.unsafeRetirement))
+                    }
+                    reply(.success(confirmed))
+                }
+            }
+            return
+        }
         if control == .cancel, inbound[id] == nil, inboundLedger == .ready {
             return reply(.failure(.init(code: FleetDispatchProtocol.Code.cancelAbsent, message: "No dispatch to cancel.")))
         }
@@ -424,6 +440,8 @@ extension FleetDispatch {
                 entry.record.lastThreadEventAt = facts.lastThreadEventAt
             }
             reply(.success(entry.record))
+        case .authorizeWorkerClose:
+            reply(.failure(Self.workerOwnershipRefusal))
         case .commit:
             guard !worker else { return reply(.failure(Self.workerOwnershipRefusal)) }
             commitInbound(id, from: sender, reply: reply)
@@ -573,11 +591,21 @@ extension FleetDispatch {
         // Older records cannot prove which build folders arrived in a snapshot; close the thread but keep those files.
         let candidates = entry.cleanupCandidates ?? []
         let close = host.closeThread
+        let owner = entry.record.parentHostID
+        let link = worker && capabilities(of: owner)?.contains(RemoteProtocol.fleetWorkerCloseCapability) == true ? client(owner) : nil
         Task.detached { [weak self] in
             let result: Result<String, FleetDispatchRefusal>
             do {
                 if worker {
-                    guard let path, let branch, let repo = entry.workerRepo else { throw Self.unsafeRetirement }
+                    guard let path, let branch, let repo = entry.workerRepo, let link,
+                          let key = FleetWorkerClose(entry.record) else { throw Self.unsafeRetirement }
+                    try Self.checkWorkerCheckout(path, repo: repo, branch: branch)
+                    let permission = try await link.fleetDispatchControl(id, .authorizeWorkerClose(key))
+                    guard permission.parentHostID == owner, permission.closeReport == nil,
+                          FleetWorkerClose(permission) == key, permission.workerReceiptHash != nil,
+                          permission.resultText == entry.record.resultText,
+                          permission.resultBranchFacts == entry.record.resultBranchFacts else { throw Self.unsafeRetirement }
+                    // Approval could have waited on a workspace write or a slow link.
                     try Self.checkWorkerCheckout(path, repo: repo, branch: branch)
                 }
                 let stopped = try await close(agent, id)

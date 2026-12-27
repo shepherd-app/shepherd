@@ -47,8 +47,10 @@ struct FleetDispatchWireTests {
         record.workerRevision = 5
         #expect(FleetWorkerClose(record) == nil)
         record.workerResultRevision = 4
-        let command = FleetDispatchControl.closeWorker(try #require(FleetWorkerClose(record)))
-        #expect(try JSONDecoder().decode(FleetDispatchControl.self, from: JSONEncoder().encode(command)) == command)
+        let key = try #require(FleetWorkerClose(record))
+        for command in [FleetDispatchControl.closeWorker(key), .authorizeWorkerClose(key)] {
+            #expect(try JSONDecoder().decode(FleetDispatchControl.self, from: JSONEncoder().encode(command)) == command)
+        }
         #expect(RemoteProtocol.fleetMemberCapabilities.contains(RemoteProtocol.fleetWorkerCloseCapability))
         record.state = .delivering
         #expect(FleetWorkerClose(record) == nil)

@@ -290,6 +290,8 @@ public enum FleetDispatchControl: Codable, Hashable, Sendable {
     /// Close a settled dispatch, keeping its source and saved conversation.
     case close
     case closeWorker(FleetWorkerClose)
+    /// Receiver to owner after checkout preflight, only during an outstanding close.
+    case authorizeWorkerClose(FleetWorkerClose)
     /// Send the thread a message. A finished dispatch starts a new run on the same thread.
     case message(text: String, delivery: FleetMessageDelivery)
     /// A move: the sender has written its tombstone, and the thread starts here now. Repeating it answers the same record
@@ -299,7 +301,7 @@ public enum FleetDispatchControl: Codable, Hashable, Sendable {
     /// Rename the existing thread, even after its run finishes (`fleet.dispatch.rename.v1`).
     case rename(name: String)
 
-    private enum Kind: String, Codable { case status, cancel, close, closeWorker, message, commit, rename }
+    private enum Kind: String, Codable { case status, cancel, close, closeWorker, authorizeWorkerClose, message, commit, rename }
     private enum CodingKeys: String, CodingKey { case type, text, delivery, name, worker }
 
     public init(from decoder: Decoder) throws {
@@ -307,6 +309,7 @@ public enum FleetDispatchControl: Codable, Hashable, Sendable {
         switch try c.decode(Kind.self, forKey: .type) {
         case .status: self = .status
         case .cancel: self = .cancel
+        case .authorizeWorkerClose: self = .authorizeWorkerClose(try c.decode(FleetWorkerClose.self, forKey: .worker))
         case .closeWorker: self = .closeWorker(try c.decode(FleetWorkerClose.self, forKey: .worker))
         case .close: self = .close
         case .commit: self = .commit
@@ -322,6 +325,9 @@ public enum FleetDispatchControl: Codable, Hashable, Sendable {
         switch self {
         case .status: try c.encode(Kind.status, forKey: .type)
         case .cancel: try c.encode(Kind.cancel, forKey: .type)
+        case .authorizeWorkerClose(let worker):
+            try c.encode(Kind.authorizeWorkerClose, forKey: .type)
+            try c.encode(worker, forKey: .worker)
         case .closeWorker(let worker):
             try c.encode(Kind.closeWorker, forKey: .type)
             try c.encode(worker, forKey: .worker)

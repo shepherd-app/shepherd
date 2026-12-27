@@ -159,7 +159,16 @@ struct OrchestratorPlacementTests {
         var unheard = lead
         try unheard.settle(1, .done, note: "", at: now)
         #expect(!unheard.canRetire(record))
-        lead.delivered(lead.updates)
+        let owner = try #require(record.parentAgentID)
+        let operation = UUID()
+        lead.offerReports(lead.updates, owner: owner, operation: operation)
+        lead.updates.removeAll()
+        var queued = lead
+        try queued.settle(1, .done, note: "", at: now)
+        queued.consumedReport(owner: AgentID(), operation: operation)
+        queued.consumedReport(owner: owner, operation: UUID())
+        #expect(!queued.canRetire(record), "enqueue, wrong owner and wrong operation are not consumption")
+        lead.consumedReport(owner: owner, operation: operation)
         #expect(!lead.canRetire(record), "still in review")
         try lead.settle(1, .done, note: "", at: now)
         lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))

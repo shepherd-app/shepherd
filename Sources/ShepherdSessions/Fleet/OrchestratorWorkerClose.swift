@@ -1,6 +1,7 @@
 import Foundation
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdRemote
 
 extension FleetDispatch {
     /// Never turn a W into an ordinary fleet_close. A saved, delivered result is
@@ -18,12 +19,13 @@ extension FleetDispatch {
                   isConnected(key.target), let link = client(key.target),
                   record.workerReceiptHash != nil, supportsWorkerReceipts(key.target),
                   capabilities(of: key.target)?.contains(RemoteProtocol.fleetWorkerCloseCapability) == true,
-                  requestingRetirement.insert(key.dispatch).inserted else { continue }
+                  requestingRetirement[key.dispatch] == nil else { continue }
+            requestingRetirement[key.dispatch] = record
             Task { [weak self] in
                 let ack = try? await link.fleetDispatchControl(key.dispatch, .closeWorker(key))
                 self?.queue.async {
                     guard let self else { return }
-                    self.requestingRetirement.remove(key.dispatch)
+                    guard self.requestingRetirement.removeValue(forKey: key.dispatch) == record else { return }
                     if let ack, self.acceptRetirement(ack, for: key) {
                         self.retirementRetry[key.dispatch] = nil
                     } else {
@@ -36,8 +38,8 @@ extension FleetDispatch {
 
     func acceptRetirement(_ ack: FleetDispatchRecord, for key: FleetWorkerClose) -> Bool {
         guard let ours = outbound[key.dispatch], FleetWorkerClose(ours) == key,
-              FleetWorkerClose(ack) == key, matchesWorker(ack, ours),
-              ours.resultText == ack.resultText, let report = ack.closeReport, !report.isEmpty else { return false }
+              FleetWorkerClose(ack) == key, workerReceipt(ack, ours) == .accept,
+              ours.resultBranchFacts == ack.resultBranchFacts, ours.resultText == ack.resultText, let report = ack.closeReport, !report.isEmpty else { return false }
         if let prior = ours.closeReport { return prior == report && ours.workerRevision == ack.workerRevision }
         guard (ack.workerRevision ?? 0) > (ours.workerRevision ?? 0), let hash = Self.receiptHash(ack) else { return false }
         outbound[key.dispatch]?.workerReceiptHash = hash
@@ -49,6 +51,18 @@ extension FleetDispatch {
             return false
         }
         return true
+    }
+
+    /// Called again inside the owner's state transaction, not just when the
+    /// request is sent. Never accept an unsolicited or superseded preflight.
+    func pendingRetirement(_ key: FleetWorkerClose) -> FleetDispatchRecord? {
+        guard !stopped, let current = outbound[key.dispatch], current == requestingRetirement[key.dispatch],
+              current.parentHostID == hostID, current.closeReport == nil,
+              FleetWorkerClose(current) == key, owedCancels[key.dispatch] == nil,
+              current.workerReceiptHash != nil, supportsWorkerReceipts(key.target),
+              capabilities(of: key.target)?.contains(RemoteProtocol.fleetWorkerCloseCapability) == true,
+              isConnected(key.target) else { return nil }
+        return current
     }
 
     static let unsafeRetirement = FleetDispatchRefusal(code: "not_settled",
@@ -113,6 +127,40 @@ extension FleetDispatch {
               status.status == 0, status.output.isEmpty,
               try GitWorktree.closeBlocker(worktree: path, pushedHead: "") == nil else {
             throw unsafeRetirement
+        }
+    }
+}
+
+extension SessionServer {
+    /// Called only for a live thread's matched operation, never for a socket
+    /// enqueue, peer receipt, or an item merely sitting in the recovered queue.
+    func workerReportConsumed(owner: AgentID, operation: UUID) {
+        guard store.state.agents.first(where: { $0.id == owner })?.orchestrator?.work.contains(where: {
+            $0.placement?.remote?.report?.operation == operation
+        }) == true else { return }
+        scheduleStateMutation({ state in
+            guard let index = state.agents.firstIndex(where: { $0.id == owner }) else { return }
+            state.agents[index].orchestrator?.consumedReport(owner: owner, operation: operation)
+        }, completion: { result in
+            if case .failure = result { ShepherdLog.warning("Could not save worker report consumption; keeping worker") }
+        })
+    }
+
+    /// The receiver calls back after Git preflight. State persistence repeats
+    /// these guards at publication, serializing with Stop, Finish and new edges.
+    func authorizeWorkerRetirement(_ key: FleetWorkerClose) async throws -> FleetDispatchRecord {
+        try await commitStateOffQueue { state in
+            guard let engine = self.fleet?.dispatch, let record = engine.pendingRetirement(key),
+                  let i = state.agents.firstIndex(where: { $0.id == key.owner }),
+                  state.agents[i].movedTo == nil, state.agents[i].waitingOn == nil,
+                  state.agents[i].status == .done || state.agents[i].status == .idle,
+                  var lead = state.agents[i].orchestrator, lead.canRetire(record),
+                  let j = lead.work.firstIndex(where: { $0.id == key.work }),
+                  var remote = lead.work[j].placement?.remote else { throw FleetDispatch.unsafeRetirement }
+            remote.retirementRevision = record.workerRevision
+            lead.work[j].placement = .fleet(remote)
+            state.agents[i].orchestrator = lead
+            return record
         }
     }
 }

@@ -21,8 +21,20 @@ public struct OrchestratorRemote: Codable, Hashable, Sendable {
     public var agentID: AgentID?
     public var branch: String?
     public var result: String?
-    /// Clearing updates on Stop or explicit settlement is not proof of delivery.
-    public var acknowledgedRevision: UInt64?
+    /// An offered wake is not proof of consumption. Old enqueue-only receipts
+    /// intentionally decode without this proof and cannot authorize retirement.
+    public struct Report: Codable, Hashable, Sendable {
+        public let operation: UUID
+        public let owner: AgentID
+        let work: Int
+        let dispatch: UUID
+        let agent: AgentID
+        let revision: UInt64
+        public fileprivate(set) var consumed = false
+    }
+    public var report: Report?
+    /// The durable point of no return, saved by the owner after receiver preflight.
+    public var retirementRevision: UInt64?
     /// True until Fleet durably settles the cancellation. False is a receipt, not the
     /// same as nil: older stopped rows predate this field and still need reconciliation.
     public var stopRequested: Bool?
@@ -60,14 +72,29 @@ extension OrchestratorLead {
         work[i].placement = .fleet(remote)
     }
 
-    public mutating func delivered(_ sent: [OrchestratorUpdate]) {
+    public mutating func offerReports(_ sent: [OrchestratorUpdate], owner: AgentID, operation: UUID) {
+        guard !stopped else { return }
         for update in sent where update.kind == .finished && updates.contains(update) {
             guard let index = work.firstIndex(where: { $0.id == update.work }),
-                  var remote = work[index].placement?.remote, remote.result == update.text else { continue }
-            remote.acknowledgedRevision = remote.revision
+                  var remote = work[index].placement?.remote, remote.result == update.text,
+                  let revision = remote.revision, let agent = remote.agentID,
+                  remote.retirementRevision == nil else { continue }
+            remote.report = .init(operation: operation, owner: owner, work: update.work,
+                                  dispatch: remote.dispatchID, agent: agent, revision: revision)
             work[index].placement = .fleet(remote)
         }
-        updates.removeAll { sent.contains($0) }
+    }
+
+    public mutating func consumedReport(owner: AgentID, operation: UUID) {
+        guard !stopped else { return }
+        for i in work.indices {
+            guard var remote = work[i].placement?.remote, let offer = remote.report,
+                  offer.owner == owner, offer.operation == operation, offer.work == work[i].id,
+                  offer.dispatch == remote.dispatchID, offer.agent == remote.agentID,
+                  offer.revision == remote.revision, remote.stopRequested == nil else { continue }
+            remote.report?.consumed = true
+            work[i].placement = .fleet(remote)
+        }
     }
 
     public func canRetire(_ record: FleetDispatchRecord) -> Bool {
@@ -79,7 +106,10 @@ extension OrchestratorLead {
               remote.agentID != nil, remote.agentID == record.remoteAgentID, remote.branch == record.branch,
               remote.repoKey == record.repoKey, remote.commit == record.commitSHA,
               record.state == .done, record.cancelPending != true, record.checkingDelivery != true,
-              let revision = remote.revision, revision == remote.acknowledgedRevision,
+              let revision = remote.revision, let report = remote.report, report.consumed,
+              report.revision == revision, report.owner == record.parentAgentID, report.work == number,
+              report.dispatch == record.id, report.agent == record.remoteAgentID,
+              remote.retirementRevision == nil || remote.retirementRevision == revision,
               revision == record.workerRevision, let text = record.resultText,
               remote.result == String(text.suffix(OrchestratorUpdate.textLimit)),
               !updates.contains(where: { $0.work == number }) else { return false }
@@ -125,7 +155,7 @@ extension OrchestratorLead {
         switch record.state {
         case .delivering, .done:
             guard let text = record.resultText else { return false }
-            remote.acknowledgedRevision = nil
+            remote.report = nil
             remote.result = String(text.suffix(OrchestratorUpdate.textLimit))
             work[i].set(work[i].kind == .change ? .inReview : .done, OrchestratorWork.firstLine(text), at: now)
             tell(id, .finished, text, at: now)
