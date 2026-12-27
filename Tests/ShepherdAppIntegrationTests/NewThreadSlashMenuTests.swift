@@ -34,6 +34,7 @@ struct NewThreadSlashMenuTests {
         AccessibilityNode.enable()
         try StubPi.installAsEngine()
         let app = try AppHarness()
+        app.settings.defaultModel = "stub/model-a"
         let space = Fixture.space(path: app.dir.path)
         let vm = try await app.start(with: Fixture.state(spaces: [space], agents: []))
         defer { app.stop() }
@@ -82,6 +83,7 @@ struct NewThreadSlashMenuTests {
         AccessibilityNode.enable()
         try StubPi.installAsEngine()
         let app = try AppHarness()
+        app.settings.defaultModel = "stub/model-a"
         let space = Fixture.space(path: app.dir.path)
         let vm = try await app.start(with: Fixture.state(spaces: [space], agents: []))
         defer { app.stop() }

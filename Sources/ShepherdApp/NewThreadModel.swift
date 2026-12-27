@@ -566,6 +566,8 @@ final class NewThreadState {
                     applyDefaults(listing, over: saved, spaceModel: spaceModel, picked: picked)
                 }
                 loadingDefaults = false
+                // Setup's first thread runs on the harness just chosen there, never on one an earlier thread or default names.
+                if let setupHarness, !edited.model, !model.isEmpty, AgentEngine.parse(model).engine.rawValue != setupHarness { model = "" }
                 if let setupPrompt, vm.destination == .newThread, prompt == setupPrompt, !edited.model {
                     // Setup's Start thread sends on a model somebody chose. With none that runs, the page asks, on the harness just set up.
                     if blocker(vm) == nil { send(vm) } else if readiness(vm) != nil {

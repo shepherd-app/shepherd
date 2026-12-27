@@ -20,6 +20,7 @@ struct NewThreadComposerTests {
     func aThreadCanStartWithoutASpaceAndRemainInActivity(hasSpace: Bool) async throws {
         try StubPi.installAsEngine()
         let app = try AppHarness(modelCatalog: { Self.models })
+        app.settings.defaultModel = "openai/gpt-5"
         defer { app.stop() }
         let spaces = hasSpace ? [Fixture.space(path: app.dir.path)] : []
         let vm = try await app.start(with: ShepherdState(spaces: spaces))
@@ -191,6 +192,7 @@ struct NewThreadComposerTests {
     @Test func creationKeepsTheModelsFullThinkingSetAndTheChosenSpeed() async throws {
         try StubPi.installAsEngine()
         let app = try AppHarness(modelCatalog: { Self.models })
+        app.settings.defaultModel = "openai/gpt-5"
         defer { app.stop() }
         app.settings.defaultThinking = .max
         app.settings.defaultServiceTier = .fast
@@ -225,7 +227,8 @@ struct NewThreadComposerTests {
 
     @Test func anUnavailableCatalogDoesNotGuessAwayTheRequestedThinkingLevel() async throws {
         try StubPi.installAsEngine()
-        let app = try AppHarness(modelCatalog: { ModelListing(models: [], defaultModel: nil) })
+        let app = try AppHarness(modelCatalog: { ModelListing(models: [], defaultModel: nil, failedHarnesses: ["pi"]) })
+        app.settings.defaultModel = "openai/gpt-5"
         defer { app.stop() }
         app.settings.defaultThinking = .max
         let space = Fixture.space(path: app.dir.path)
@@ -236,13 +239,14 @@ struct NewThreadComposerTests {
         #expect(draft.thinkingLevel(vm) == .max, "the chip agrees with the level creation sends")
         draft.prompt = "tools:0 First task"
         draft.send(vm)
-        try await eventuallyOnMain("creation to finish without capabilities") { vm.selectedAgentID != nil && !draft.starting }
-        #expect(vm.state.agents.first?.thinkingLevel == .max, "pi, not a guessed Off–High set, resolves an unavailable model")
+        #expect(!draft.starting && vm.state.agents.isEmpty, "nothing says the model can run")
+        #expect(draft.model == "openai/gpt-5" && draft.prompt == "tools:0 First task" && draft.readiness(vm)?.card?.actions.first == .tryAgain)
     }
 
     @Test func aRemoteCreationUsesHostDefaultsAndSendsItsSpeedBeforeTheFirstTurn() async throws {
         try StubPi.installAsEngine()
         let local = try AppHarness(), remote = try RemoteHostHarness(modelCatalog: { Self.models })
+        remote.host.settings.defaultModel = "openai/gpt-5"
         defer { local.stop(); remote.stop() }
         remote.host.settings.defaultThinking = .max
         remote.host.settings.defaultServiceTier = .fast
@@ -272,6 +276,7 @@ struct NewThreadComposerTests {
         let repo = try makeScratchRepo()
         defer { try? FileManager.default.removeItem(at: repo) }
         let local = try AppHarness(), remote = try RemoteHostHarness(modelCatalog: { Self.models })
+        remote.host.settings.defaultModel = "openai/gpt-5"
         defer { local.stop(); remote.stop() }
         let space = Fixture.space("remote", path: repo.path)
         try await remote.host.start(with: ShepherdState(spaces: [space]))
@@ -324,6 +329,7 @@ struct NewThreadComposerTests {
         let gateFile = repo.deletingLastPathComponent().appendingPathComponent(gate)
         defer { try? FileManager.default.removeItem(at: repo); try? FileManager.default.removeItem(at: gateFile) }
         let local = try AppHarness(), remote = try RemoteHostHarness(modelCatalog: { Self.models })
+        remote.host.settings.defaultModel = "openai/gpt-5"
         defer { local.stop(); remote.stop() }
         let space = Fixture.space("remote", path: repo.path)
         try await remote.host.start(with: ShepherdState(spaces: [space]))
@@ -365,6 +371,7 @@ struct NewThreadComposerTests {
         let repo = try heldCheckoutRepo(gate: nil, fails: true)
         defer { try? FileManager.default.removeItem(at: repo) }
         let local = try AppHarness(), remote = try RemoteHostHarness(modelCatalog: { Self.models })
+        remote.host.settings.defaultModel = "openai/gpt-5"
         defer { local.stop(); remote.stop() }
         let space = Fixture.space("remote", path: repo.path)
         try await remote.host.start(with: ShepherdState(spaces: [space]))
@@ -392,6 +399,7 @@ struct NewThreadComposerTests {
         let gateFile = repo.deletingLastPathComponent().appendingPathComponent(gate)
         defer { try? FileManager.default.removeItem(at: repo); try? FileManager.default.removeItem(at: gateFile) }
         let local = try AppHarness(), remote = try RemoteHostHarness(modelCatalog: { Self.models })
+        remote.host.settings.defaultModel = "openai/gpt-5"
         defer { local.stop(); remote.stop() }
         let space = Fixture.space("remote", path: repo.path)
         try await remote.host.start(with: ShepherdState(spaces: [space]))
@@ -424,6 +432,7 @@ struct NewThreadComposerTests {
     @Test func aThreadWhosePushWasLostOpensAfterReconnecting() async throws {
         try StubPi.installAsEngine()
         let local = try AppHarness(), remote = try RemoteHostHarness(modelCatalog: { Self.models })
+        remote.host.settings.defaultModel = "openai/gpt-5"
         defer { local.stop(); remote.stop() }
         let space = Fixture.space("remote", path: remote.host.dir.path)
         try await remote.host.start(with: ShepherdState(spaces: [space]))
@@ -450,6 +459,7 @@ struct NewThreadComposerTests {
     @Test func anOlderHostStillStartsARemoteThreadAndShowsItOnItsAnswer() async throws {
         try StubPi.installAsEngine()
         let local = try AppHarness(), remote = try RemoteHostHarness(modelCatalog: { Self.models })
+        remote.host.settings.defaultModel = "openai/gpt-5"
         defer { local.stop(); remote.stop() }
         remote.host.server.advertisedCapabilities = RemoteProtocol.capabilities.filter { $0 != RemoteProtocol.createAgentIDCapability }
         let space = Fixture.space("remote", path: remote.host.dir.path)

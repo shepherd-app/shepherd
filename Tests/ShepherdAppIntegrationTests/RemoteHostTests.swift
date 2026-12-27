@@ -523,8 +523,8 @@ struct RemoteHostTests {
         #expect(vm.shownDestination == .newThread)
         #expect(vm.newThread.place == NewThreadPlace(host: connection.id, space: space.id))
         vm.newThread.prompt = "Fix the flaky upload test"
-        // This host has no view model to answer its defaults: they fail, and the host's own
-        // defaults apply.
+        // This host has no view model to answer its defaults: they fail, and the person picks the model.
+        vm.newThread.setModel("stub/model-a")
         try await eventuallyOnMain("the host's defaults to settle") { vm.newThread.blocker(vm) == nil }
         vm.newThread.send(vm)
 
