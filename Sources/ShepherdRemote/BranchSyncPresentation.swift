@@ -116,6 +116,12 @@ public struct ChangesComparisonReset: Equatable, Sendable {
     public var scope: ChangesScope
     /// The base branch is being reviewed against another: its committed work is not there to commit again.
     public var onBase: Bool
+
+    public init(title: String, scope: ChangesScope, onBase: Bool) {
+        self.title = title
+        self.scope = scope
+        self.onBase = onBase
+    }
 }
 
 public func changesComparisonReset(_ scope: ChangesScope?, overview: ChangesOverview?, preference: String?) -> ChangesComparisonReset? {
