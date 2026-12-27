@@ -82,9 +82,21 @@ struct OrchestratorPlacementTests {
         report.checkingDelivery = nil
         lead.observeRemote(1, dispatch: remote.dispatchID, record: report, at: now)
         #expect(lead[1]?.state == .needsYou)
+        #expect(lead.isBusy && lead.startable.isEmpty)
+        var held = lead
+        try held.settle(1, .needsYou, note: "Wait for approval", at: now)
+        #expect(!held.isBusy)
         var stopped = lead
+        for state in [OrchestratorWork.State.done, .failed, .inReview, .needsYou] {
+            let id = try stopped.add(.init(title: state.rawValue, brief: "Run", spaceID: SpaceID()), at: now)
+            try stopped.settle(id, state, note: "Keep", at: now)
+        }
+        let settled = Array(stopped.work.dropFirst())
         _ = stopped.stop(at: now)
-        _ = stopped.resume(at: now)
+        #expect(!stopped.isBusy && stopped[1]?.state == .stopped)
+        stopped = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(stopped))
+        let interrupted = stopped.resume(at: now)
+        #expect(interrupted.isEmpty && stopped.startable.isEmpty)
         lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
         report.state = .running
         report.workerRevision = 3
@@ -103,9 +115,12 @@ struct OrchestratorPlacementTests {
         report.workerRevision = 5
         for _ in 0..<2 {
             lead.observeRemote(1, dispatch: remote.dispatchID, record: report, at: now)
+            held.observeRemote(1, dispatch: remote.dispatchID, record: report, at: now)
             stopped.observeRemote(1, dispatch: remote.dispatchID, record: report, at: now)
         }
         #expect(lead.updates.map(\.text) == ["Complete"])
+        #expect(held[1]?.state == .needsYou && held[1]?.detail == "Wait for approval" && held.updates.isEmpty)
+        #expect(Array(stopped.work.dropFirst()) == settled && !stopped.isBusy)
         #expect(stopped.updates.isEmpty && stopped[1]?.state == .stopped)
     }
 
