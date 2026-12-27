@@ -1,9 +1,10 @@
 import CoreGraphics
+import CryptoKit
 import Foundation
 import ImageIO
 import ShepherdCore
 import ShepherdProtocol
-import ShepherdRemote
+import UniformTypeIdentifiers
 
 // Pictures of a question's options (AskPics): `ask_user` names a design's board (cropped, in board
 // CSS px) or an image file for each option. The host draws each once when the question arrives,
@@ -27,6 +28,14 @@ struct QuestionPictureDrawn: Equatable, Sendable {
     var width: Int
     var height: Int
     var sha256: String
+    var source: QuestionPreviewSource?
+}
+
+/// Host-only. Keep the recipe, not a second bitmap, and refuse changed source bytes or CSS geometry.
+struct QuestionPreviewSource: Equatable, Sendable {
+    let spec: QuestionPictureSpec
+    let cssWidth: Double?
+    let digest: Data
 }
 
 enum QuestionPictures {
@@ -44,7 +53,8 @@ enum QuestionPictures {
     /// the board's width in CSS px, so a crop in CSS px lands on the picture's pixels; nil for pixels. A source
     /// whose header says more than `maxPixels` is refused before it is decoded; one past `decodeLongestSide` is
     /// decoded down to it.
-    static func prepare(_ data: Data, crop: [Double]?, cssWidth: Double?, maxPixels: Int = maxSourcePixels) -> QuestionPictureDrawn? {
+    static func prepare(_ data: Data, crop: [Double]?, cssWidth: Double?, maxPixels: Int = maxSourcePixels,
+                        preview: Bool = false) -> QuestionPictureDrawn? {
         guard data.count <= maxFileBytes, let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0,
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let sourceWidth = properties[kCGImagePropertyPixelWidth] as? Int, let sourceHeight = properties[kCGImagePropertyPixelHeight] as? Int,
@@ -65,11 +75,12 @@ enum QuestionPictures {
             let rect = CGRect(x: crop[0] * scale, y: crop[1] * scale, width: crop[2] * scale, height: crop[3] * scale).integral.intersection(bounds)
             if !rect.isNull, rect.width >= 1, rect.height >= 1, let cut = image.cropping(to: rect) { image = cut }
         }
-        var side = longestSide
-        while side >= 200 {
-            guard let fitted = fit(image, longest: side), let png = NativeImagePreparation.encode(fitted, as: .png) else { return nil }
-            if png.count <= NativeImage.maxBytes, NativeImage.fitsPixelBound(width: fitted.width, height: fitted.height) {
-                let hash = ProjectPublicationFiles.hash(png)
+        let byteLimit = preview ? NativeQuestionPreview.maxBytes : NativeImage.maxBytes
+        var side = preview ? min(NativeQuestionPreview.longestSide, max(image.width, image.height)) : longestSide
+        while side >= (preview ? 1 : 200) {
+            guard let fitted = fit(image, longest: side), let png = encode(fitted) else { return nil }
+            if png.count <= byteLimit, NativeImage.fitsPixelBound(width: fitted.width, height: fitted.height) {
+                let hash = SHA256.hash(data: png).map { String(format: "%02x", $0) }.joined()
                 return QuestionPictureDrawn(png: png, width: fitted.width, height: fitted.height, sha256: hash)
             }
             side = side * 2 / 3
@@ -80,13 +91,20 @@ enum QuestionPictures {
     /// `path` with its symlinks and `..` resolved, when it is inside one of `roots` (themselves resolved): the
     /// places an agent may show a picture from. Nil for anything else, or a path that doesn't exist.
     static func allowedPath(_ path: String, roots: [String]) -> String? {
-        guard path.hasPrefix("/"), let resolved = ThreadFileSystem.canonicalRealpath(path) else { return nil }
+        guard path.hasPrefix("/"), let resolved = realPath(path) else { return nil }
         for root in roots {
-            guard let base = ThreadFileSystem.canonicalRealpath(root) else { continue }
+            guard let base = realPath(root) else { continue }
             let prefix = base.hasSuffix("/") ? base : base + "/"
             if resolved.hasPrefix(prefix) { return resolved }
         }
         return nil
+    }
+
+    /// The canonical path (`realpath(3)`: symlinks, `.`, `..`, and `/tmp` → `/private/tmp`); nil when it doesn't exist.
+    static func realPath(_ path: String) -> String? {
+        guard let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
     }
 
     private static func fit(_ image: CGImage, longest: Int) -> CGImage? {
@@ -100,6 +118,13 @@ enum QuestionPictures {
         context.interpolationQuality = .high
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
         return context.makeImage()
+    }
+
+    private static func encode(_ image: CGImage) -> Data? {
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, nil)
+        return CGImageDestinationFinalize(destination) ? data as Data : nil
     }
 }
 
@@ -131,22 +156,49 @@ extension SessionServer {
         return roots
     }
 
-    private func drawQuestionPicture(_ spec: QuestionPictureSpec, roots: [String]) async -> QuestionPictureDrawn? {
+    func drawQuestionPreview(_ source: QuestionPreviewSource, folders: [String],
+                             done: @escaping @Sendable (QuestionPictureDrawn?) -> Void) {
+        Task.detached(priority: .userInitiated) { [weak self] in
+            guard let self else { return done(nil) }
+            done(await self.drawQuestionPicture(source.spec, roots: self.questionPictureRoots(folders), preview: source))
+        }
+    }
+
+    private func drawQuestionPicture(_ spec: QuestionPictureSpec, roots: [String],
+                                     preview: QuestionPreviewSource? = nil) async -> QuestionPictureDrawn? {
+        func prepare(_ data: Data, width: Double?) -> QuestionPictureDrawn? {
+            let source = QuestionPreviewSource(spec: spec, cssWidth: width, digest: Data(SHA256.hash(data: data)))
+            guard preview == nil || preview == source else { return nil }
+            var drawn = QuestionPictures.prepare(data, crop: spec.crop, cssWidth: width, preview: preview != nil)
+            // The agent controls the trailer. Keep only bounded recipes for an open dialog.
+            if preview == nil, (spec.path?.utf8.count ?? 0) <= 4096, (spec.crop?.count ?? 0) <= 4 {
+                drawn?.source = source
+            }
+            return drawn
+        }
         if let design = spec.design, let board = spec.board {
             let designID = DesignID(rawValue: design)
-            guard let rendered = try? await renderDesignBoard(designID, request: DesignRenderRequest(path: board, scale: 2)),
+            guard let rendered = try? await renderDesignBoard(designID, request: DesignRenderRequest(path: board, scale: 2),
+                                                               deadline: preview == nil ? nil : 8),
+                  rendered.image.data.utf8.count <= (QuestionPictures.maxFileBytes + 2) / 3 * 4,
                   let data = Data(base64Encoded: rendered.image.data) else { return nil }
             let width = (try? await designs.snapshot(designID)).flatMap { snapshot in
                 DesignPath(board).flatMap { snapshot.index.boards[$0]?.w }
             }
-            return QuestionPictures.prepare(data, crop: spec.crop, cssWidth: width)
+            return prepare(data, width: width)
         }
         // An image file the agent named, only from the places above (resolved first), never a folder or something
         // too large to read.
         guard let raw = spec.path, let path = QuestionPictures.allowedPath(raw, roots: roots) else { return nil }
-        let url = URL(fileURLWithPath: path)
-        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]), values.isRegularFile == true,
-              (values.fileSize ?? .max) <= QuestionPictures.maxFileBytes, let data = try? Data(contentsOf: url) else { return nil }
-        return QuestionPictures.prepare(data, crop: spec.crop, cssWidth: nil)
+        // Don't follow a replacement symlink between realpath and open, or read unbounded growth.
+        let fd = open(path, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              (1...off_t(QuestionPictures.maxFileBytes)).contains(info.st_size),
+              let data = try? file.read(upToCount: QuestionPictures.maxFileBytes + 1),
+              data.count == info.st_size else { return nil }
+        return prepare(data, width: nil)
     }
 }
