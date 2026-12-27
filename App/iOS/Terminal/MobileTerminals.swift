@@ -107,9 +107,7 @@ final class MobileTerminals {
 
     /// Presence comes from the pushed layout, not whether a shell is running (or started yet).
     static func hasTerminals(_ ref: AgentRef, host: MobileHost?) -> Bool {
-        guard let host, let agent = host.agent(ref.agent),
-              let tab = host.state.tabs.first(where: { $0.id == agent.tabID }) else { return false }
-        return !TerminalPanel.tabs(in: tab.layout, thread: agent.paneID).isEmpty
+        layout(ref, host: host).map { !TerminalPanel.tabs(in: $0.layout, thread: $0.thread).isEmpty } ?? false
     }
 
     /// Asks only while a caller is on screen and the pushed layout has terminals. Both screen

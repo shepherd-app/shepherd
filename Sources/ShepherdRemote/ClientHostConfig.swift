@@ -50,11 +50,7 @@ public final class ClientHostConfig {
 
         public var harness: String? {
             switch self {
-            case .kestrel: "kestrel"
-            case .muse: "muse"
-            case .claude: "claude"
-            case .codex: "codex"
-            case .antigravity: "antigravity"
+            case .kestrel, .muse, .claude, .codex, .antigravity: rawValue
             default: nil
             }
         }
@@ -70,10 +66,15 @@ public final class ClientHostConfig {
     public var codex: [UUID: [HostProviderStatus]] { accounts[.codex] ?? [:] }
     public var antigravity: [UUID: [HostProviderStatus]] { accounts[.antigravity] ?? [:] }
     /// A page's accounts as the host last listed them, in this launch or an earlier one; nil when it never has.
-    public func accounts(on host: SettingsHost, page: Page) -> [HostProviderStatus]? { accounts(on: host.id, page: page) }
+    public func accounts(on host: SettingsHost, page: Page) -> [HostProviderStatus]? {
+        if page == .muse && !host.isConnected { return nil }
+        return accounts(on: host.id, page: page)
+    }
 
     public func accounts(on host: UUID, page: Page) -> [HostProviderStatus]? {
-        (page == .providers ? providers[host] : accounts[page]?[host]) ?? saved(host)[page.rawValue]
+        // A saved Muse login is not a current account check.
+        if page == .muse { return muse[host] }
+        return (page == .providers ? providers[host] : accounts[page]?[host]) ?? saved(host)[page.rawValue]
     }
 
     /// Read on first use, so nothing waits on the files at launch. Not observed: every save follows a change to the live rows.
@@ -159,8 +160,19 @@ public final class ClientHostConfig {
     @ObservationIgnored private var ahead: [UUID: (task: Task<Void, Never>, again: (SettingsHost, Bool)?)] = [:]
 
     private func readAccounts(of host: SettingsHost, pi: Bool) async {
-        guard let client = host.client, let harnesses = try? await client.hostSettings(.fetch).harnesses else { return }
+        guard let client = host.client else { return }
+        // Fence the settings preflight too: a page refresh or account change may
+        // already have supplied a newer Muse answer by the time this fails.
+        let preflight = UUID()
+        if accountRead[.muse]?[host.id] == nil { accountRead[.muse, default: [:]][host.id] = preflight }
+        let harnesses = try? await client.hostSettings(.fetch).harnesses
+        let ownsMuse = accountRead[.muse]?[host.id] == preflight
+        if ownsMuse { accountRead[.muse]?[host.id] = nil }
         guard !Task.isCancelled, !forgotten.contains(host.id) else { return }
+        guard let harnesses else {
+            if ownsMuse { museCheckFailed(on: host.id) }
+            return
+        }
         heardHarnesses?(host.id, harnesses)
         for harness in harnesses where harness.on && harness.installed != false {
             guard !Task.isCancelled else { return }
@@ -177,8 +189,20 @@ public final class ClientHostConfig {
             // Anything newer (the page's own read, a sign-in or out) took the mark.
             guard !Task.isCancelled, accountRead[page]?[host.id] == readID else { continue }
             accountRead[page]?[host.id] = nil
-            guard case .providers(let rows)? = result else { continue }
+            guard case .providers(let rows)? = result else {
+                if page == .muse { museCheckFailed(on: host.id) }
+                continue
+            }
             if page == .providers { setProviders(rows, on: host) } else { updateAccounts(rows, page: page, on: host) }
+        }
+    }
+
+    // The page may already be open. Keep a retry, not a stale login, usage or key.
+    private func museCheckFailed(on host: UUID) {
+        guard let previous = muse[host] else { return }
+        accounts[.muse]?[host] = previous.map {
+            HostProviderStatus(id: $0.id, name: $0.name, badge: $0.badge,
+                               auth: .checkFailed, problem: "Couldn’t check Muse Code accounts. Try again.")
         }
     }
 
@@ -261,7 +285,11 @@ public final class ClientHostConfig {
             let result = try await client.hostInventory(request)
             guard !Task.isCancelled, !forgotten.contains(host.id) else { return }
             if let readID {
-                guard accountRead[page]?[host.id] == readID, case .providers(let rows) = result else { return }
+                guard accountRead[page]?[host.id] == readID else { return }
+                guard case .providers(let rows) = result else {
+                    if page == .muse { throw RemoteHostClientError.outcomeUnknown(message: "Couldn’t check Muse Code accounts. Try again.") }
+                    return
+                }
                 updateAccounts(rows, page: page, on: host)
                 return
             }
@@ -275,6 +303,7 @@ public final class ClientHostConfig {
         } catch {
             guard !Task.isCancelled, !forgotten.contains(host.id) else { return }
             if let readID, accountRead[page]?[host.id] != readID { return }
+            if page == .muse { accounts[page]?[host.id] = nil }
             // The page asked by itself and says the Mac is offline; it reads again once it's back.
             if (error as? RemoteHostClientError)?.isLostConnection == true { return }
             let message = settingsProblem(error)
@@ -287,10 +316,16 @@ public final class ClientHostConfig {
     /// A completed sign-in can still be visible when this device or another signs out.
     private func updateAccounts(_ rows: [HostProviderStatus], page: Page, on host: SettingsHost) {
         accountRead[page]?[host.id] = nil
+        // Older hosts sent failed Muse reads as notSignedIn with a problem.
+        let rows = page == .muse ? rows.map { row in
+            var row = row
+            if row.auth == .notSignedIn && row.problem != nil { row.auth = .checkFailed }
+            return row
+        } : rows
         accounts[page, default: [:]][host.id] = rows
         save(rows, page: page, on: host.id)
         if progress(on: host, page: page)?.phase == .done, let provider = harnessLoginProvider[host.id],
-           !rows.contains(where: { $0.id == provider && $0.isSignedIn }) {
+           !rows.contains(where: { $0.id == provider && ($0.isSignedIn || $0.auth == .checkFailed) }) {
             clearSignIn(on: host)
         }
     }

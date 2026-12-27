@@ -200,7 +200,6 @@ private struct GitSheetFrame<Content: View>: View {
         .padding(EdgeInsets(top: M.sheetPaddingTop, leading: M.sheetPaddingHorizontal, bottom: M.sheetPaddingBottom,
                             trailing: M.sheetPaddingHorizontal))
         .frame(width: width)
-        .background(Color.sh.bgRaised, in: RoundedRectangle(cornerRadius: M.sheetRadius))
         .shPopover(radius: M.sheetRadius)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
@@ -579,7 +578,6 @@ public struct SHGitPanel: View {
             }
         }
         .frame(width: M.panelWidth)
-        .background(Color.sh.bgRaised, in: RoundedRectangle(cornerRadius: M.panelRadius))
         .shPopover(radius: M.panelRadius)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Git changes for this design")

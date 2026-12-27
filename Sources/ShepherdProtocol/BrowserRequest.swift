@@ -265,9 +265,8 @@ public enum BrowserOutcome: Hashable, Sendable {
 
     /// `text` cut to at most `limit` UTF-8 bytes on a character boundary, with the mark where it
     /// was cut.
-    public static func truncated(_ text: String, toBytes limit: Int = maxTextBytes) -> String {
+    public static func truncated(_ text: String, toBytes limit: Int = maxTextBytes, mark: String = truncationMark) -> String {
         guard text.utf8.count > limit else { return text }
-        let mark = truncationMark
         var end = text.startIndex
         var used = 0
         let room = max(0, limit - mark.utf8.count)

@@ -31,7 +31,6 @@ public struct SHSubagentTrayMetrics: Sendable {
     public var rowSpacing: CGFloat
     public var rowLeading: CGFloat
     public var rowTrailing: CGFloat
-    public var nameWidth: CGFloat
     public var nameSize: CGFloat
     public var textSize: CGFloat
     public var subjectSize: CGFloat
@@ -46,7 +45,7 @@ public struct SHSubagentTrayMetrics: Sendable {
     public static let pointer = SHSubagentTrayMetrics(
         headerHeight: 36, headerLeading: 14, headerTrailing: 10, headerGlyph: 12, titleSize: 13,
         headerButton: SH.Height.controlS, rowHeight: 46, rowSpacing: 10, rowLeading: SH.Space.m, rowTrailing: SH.Space.m,
-        nameWidth: 72, nameSize: 13, textSize: 12, subjectSize: 12, trailingSlot: SH.Height.controlS,
+        nameSize: 13, textSize: 12, subjectSize: 12, trailingSlot: SH.Height.controlS,
         showsDiff: true, cardRadius: SH.Radius.xl)
     /// A row's inset from the card, its radius, and the card's padding above the header and under the rows.
     public static let macRowMargin: CGFloat = SH.Space.s
@@ -56,18 +55,18 @@ public struct SHSubagentTrayMetrics: Sendable {
     public static let pointer = SHSubagentTrayMetrics(
         headerHeight: 32, headerLeading: SH.Space.l, headerTrailing: SH.Space.s, headerGlyph: 12, titleSize: 12,
         headerButton: SH.Height.controlS, rowHeight: 36, rowSpacing: 9, rowLeading: SH.Space.l, rowTrailing: SH.Space.s,
-        nameWidth: 72, nameSize: 12, textSize: 12.5, subjectSize: 11.5, trailingSlot: SH.Height.controlS,
+        nameSize: 12, textSize: 12.5, subjectSize: 11.5, trailingSlot: SH.Height.controlS,
         showsDiff: true, cardRadius: SH.Radius.m)
     #endif
     public static let pad = SHSubagentTrayMetrics(
         headerHeight: SHTouchQueueMetrics.headerHeight, headerLeading: SH.Space.xl, headerTrailing: SH.Space.xxs, headerGlyph: 13, titleSize: 13,
         headerButton: 36, rowHeight: SH.Height.touch, rowSpacing: SH.Space.l, rowLeading: SH.Space.xl, rowTrailing: SH.Space.xl,
-        nameWidth: 80, nameSize: 14, textSize: 15, subjectSize: 13, trailingSlot: 34,
+        nameSize: 14, textSize: 15, subjectSize: 13, trailingSlot: 34,
         showsDiff: true, cardRadius: SHTouchQueueMetrics.cardRadius)
     public static let phone = SHSubagentTrayMetrics(
         headerHeight: SHTouchQueueMetrics.headerHeight, headerLeading: SH.Space.xl, headerTrailing: SH.Space.xxs, headerGlyph: 13, titleSize: 13,
         headerButton: 36, rowHeight: SH.Height.touch, rowSpacing: SH.Space.l, rowLeading: SH.Space.xl, rowTrailing: SH.Space.xl,
-        nameWidth: 68, nameSize: 14, textSize: 15, subjectSize: 13, trailingSlot: 34,
+        nameSize: 14, textSize: 15, subjectSize: 13, trailingSlot: 34,
         showsDiff: false, cardRadius: SHTouchQueueMetrics.cardRadius)
 
     /// A finished row's chevron.
@@ -239,14 +238,7 @@ public struct SHSubagentTrayHeader: View {
             .accessibilityLabel(summary.accessibilityLabel)
             .accessibilityAddTraits(.isHeader)
             Spacer(minLength: SH.Space.m)
-            Button(action: onToggle) {
-                Image(systemName: "chevron.down")
-                    .rotationEffect(.degrees(collapsed ? 180 : 0))
-                    .shComponentAnimation(.disclosure, value: collapsed)
-            }
-            .buttonStyle(.shIcon(size: m.headerButton))
-            .help(collapsed ? "Show the subagents" : "Collapse the subagents")
-            .accessibilityLabel(collapsed ? "Show the subagents" : "Collapse the subagents")
+            collapseButton(angle: 180)
         }
         .shComponentAnimation(.content, value: summary)
         .padding(.leading, m.headerLeading)
@@ -270,20 +262,24 @@ public struct SHSubagentTrayHeader: View {
             .accessibilityLabel(summary.accessibilityLabel)
             .accessibilityAddTraits(.isHeader)
             Spacer(minLength: SH.Space.m)
-            Button(action: onToggle) {
-                Image(systemName: "chevron.down")
-                    .rotationEffect(.degrees(collapsed ? -90 : 0))
-                    .shComponentAnimation(.disclosure, value: collapsed)
-            }
-            .buttonStyle(.shIcon(size: m.headerButton))
-            .help(collapsed ? "Show the subagents" : "Collapse the subagents")
-            .accessibilityLabel(collapsed ? "Show the subagents" : "Collapse the subagents")
+            collapseButton(angle: -90)
         }
         .shComponentAnimation(.content, value: summary)
         .padding(.leading, m.headerLeading)
         .padding(.trailing, m.headerTrailing)
         .frame(height: m.headerHeight)
         #endif
+    }
+
+    private func collapseButton(angle: Double) -> some View {
+        Button(action: onToggle) {
+            Image(systemName: "chevron.down")
+                .rotationEffect(.degrees(collapsed ? angle : 0))
+                .shComponentAnimation(.disclosure, value: collapsed)
+        }
+        .buttonStyle(.shIcon(size: size.metrics.headerButton))
+        .help(collapsed ? "Show the subagents" : "Collapse the subagents")
+        .accessibilityLabel(collapsed ? "Show the subagents" : "Collapse the subagents")
     }
 
     private var tally: Text {
@@ -400,7 +396,7 @@ public struct SHSubagentTrayRow: View {
                 if let added = run.added, let removed = run.removed {
                     SHDiffStat(added: added, removed: removed, font: .sh(.caption))
                 }
-                stateWord
+                SHSubagentStateWord(run: run)
             }
             trailing(m)
         }
@@ -420,8 +416,6 @@ public struct SHSubagentTrayRow: View {
         .accessibilityAction(named: "Open") { actions.open() }
         .accessibilityHint("Opens the run")
     }
-
-    private var stateWord: some View { SHSubagentStateWord(run: run) }
     #endif
 
     @ViewBuilder private func line(_ m: SHSubagentTrayMetrics) -> some View {
@@ -614,12 +608,9 @@ public struct SHDockStack<Tray: View, Queue: View>: View {
         #if os(macOS)
         // The boards' `.tray`: a raised card on `lift`, a hairline, 2pt over its header and 6pt under its rows.
         .padding(SHSubagentTrayMetrics.macCardPadding)
-        .background { Color.clear.shLift(RoundedRectangle(cornerRadius: radius)) }
-        .shBorder(sh.lineSubtle, radius: radius)
-        #else
-        .background { Color.clear.shLift(RoundedRectangle(cornerRadius: radius)) }
-        .shBorder(sh.lineSubtle, radius: radius)
         #endif
+        .background { Color.clear.shLift(RoundedRectangle(cornerRadius: radius)) }
+        .shBorder(sh.lineSubtle, radius: radius)
     }
 }
 

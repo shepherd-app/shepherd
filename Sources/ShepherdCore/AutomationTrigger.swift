@@ -167,23 +167,17 @@ public enum RRule {
         return rule
     }
 
-    private static let weekdayCodes = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"]
+    private static let weekdayTable: [(code: String, day: Locale.Weekday)] = [
+        ("SU", .sunday), ("MO", .monday), ("TU", .tuesday), ("WE", .wednesday),
+        ("TH", .thursday), ("FR", .friday), ("SA", .saturday),
+    ]
 
     private static func weekday(_ code: String) -> Locale.Weekday? {
-        switch code {
-        case "SU": .sunday
-        case "MO": .monday
-        case "TU": .tuesday
-        case "WE": .wednesday
-        case "TH": .thursday
-        case "FR": .friday
-        case "SA": .saturday
-        default: nil
-        }
+        weekdayTable.first { $0.code == code }?.day
     }
 
     private static func weekdayNumber(_ code: String) -> Int? {
-        weekdayCodes.firstIndex(of: code).map { $0 + 1 }
+        weekdayTable.firstIndex { $0.code == code }.map { $0 + 1 }
     }
 
     private static func weekdays(_ text: String) throws -> [Calendar.RecurrenceRule.Weekday] {

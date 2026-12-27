@@ -861,10 +861,10 @@ struct ThreadPreviewTests {
                     SHAttachmentChip("Spec.dc.html") {}
                     SHAttachmentChip("screenshot.png", thumbnail: Image(systemName: "photo"))
                 }
-                SHThinking("Thought for 6s", text: "The tool summary row is 28pt elsewhere. I’ll keep it a minimum, not a fixed height, so large text sizes still fit.",
+                SHThinking("Thought for 6s", blocks: [.paragraph("The tool summary row is 28pt elsewhere. I’ll keep it a minimum, not a fixed height, so large text sizes still fit.")],
                            isExpanded: .constant(true))
-                SHThinking("Thought for 4s", text: "Check the labels first.", isExpanded: .constant(false))
-                SHThinking("Thought for 10s", text: "", isExpanded: .constant(false), spokenTitle: "Thought for 10 seconds")
+                SHThinking("Thought for 4s", blocks: [.paragraph("Check the labels first.")], isExpanded: .constant(false))
+                SHThinking("Thought for 10s", blocks: [], isExpanded: .constant(false), spokenTitle: "Thought for 10 seconds")
                 SHThinking.live()
                 changes
                 SHTurnFooter(meta: "2:44 PM · 3m 12s · 23 tool calls", link: "3 subagents", onLink: {}, onCopy: {}, onRetry: {},

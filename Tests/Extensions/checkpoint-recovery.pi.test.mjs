@@ -292,33 +292,31 @@ test("Stop does not revive a request; only a fresh explicit continuation of its 
   const held = new Promise(resolve => { release = resolve; });
   t.after(() => release({}));
   await withPi(t, { ...options, onRequest: ({ index }) => index === 0 ? { status: 400, text: "original failure" } : held }, async pi => {
-    try {
-      await pi.prompt("original");
-      const before = await entries(pi);
-      const checkpoint = (await recovery(pi)).checkpoint;
-      const operationID = randomUUID();
-      assert.equal((await pi.request({ type: "recover_checkpoint", token: checkpoint.token, operationID })).success, true);
-      await until("the fake recovery request", () => pi.provider.requests.length === 2);
-      const busyID = randomUUID();
-      const busy = await pi.request({ type: "recover_checkpoint", token: checkpoint.token, operationID: busyID });
-      assert.equal(busy.success, false);
-      assert.match(busy.error, /recovery_busy/);
-      assert.equal((await pi.request({ type: "abort" })).success, true);
-      await until("the stopped run has a settled abort checkpoint", async () => (await recovery(pi)).checkpoint != null);
-      const aborted = (await recovery(pi)).checkpoint;
-      assert.notEqual(aborted.failedEntryID, checkpoint.failedEntryID);
-      const noRevival = await pi.request({ type: "recover_checkpoint", token: checkpoint.token, operationID: busyID });
-      assert.equal(noRevival.data.state, "refused", "a replay of busy remains the original refusal, even after idle");
-      assert.equal((await pi.request({ type: "recover_checkpoint", token: checkpoint.token, operationID })).data.state, "settled");
-      assert.equal(pi.provider.requests.length, 2);
-      release({ text: "FAKE explicitly continued" });
-      assert.equal((await recover(pi, aborted)).response.success, true);
-      assert.equal(pi.provider.requests.length, 3);
-      assert.deepEqual(users(await entries(pi)), users(before));
-      const transcript = (await pi.request({ type: "get_messages", history: true })).data.messages;
-      assert(transcript.some(m => m.stopReason === "error" && m.errorMessage.includes("original failure")));
-      assert(transcript.some(m => m.stopReason === "aborted"));
-    } finally { release?.({}); }
+    await pi.prompt("original");
+    const before = await entries(pi);
+    const checkpoint = (await recovery(pi)).checkpoint;
+    const operationID = randomUUID();
+    assert.equal((await pi.request({ type: "recover_checkpoint", token: checkpoint.token, operationID })).success, true);
+    await until("the fake recovery request", () => pi.provider.requests.length === 2);
+    const busyID = randomUUID();
+    const busy = await pi.request({ type: "recover_checkpoint", token: checkpoint.token, operationID: busyID });
+    assert.equal(busy.success, false);
+    assert.match(busy.error, /recovery_busy/);
+    assert.equal((await pi.request({ type: "abort" })).success, true);
+    await until("the stopped run has a settled abort checkpoint", async () => (await recovery(pi)).checkpoint != null);
+    const aborted = (await recovery(pi)).checkpoint;
+    assert.notEqual(aborted.failedEntryID, checkpoint.failedEntryID);
+    const noRevival = await pi.request({ type: "recover_checkpoint", token: checkpoint.token, operationID: busyID });
+    assert.equal(noRevival.data.state, "refused", "a replay of busy remains the original refusal, even after idle");
+    assert.equal((await pi.request({ type: "recover_checkpoint", token: checkpoint.token, operationID })).data.state, "settled");
+    assert.equal(pi.provider.requests.length, 2);
+    release({ text: "FAKE explicitly continued" });
+    assert.equal((await recover(pi, aborted)).response.success, true);
+    assert.equal(pi.provider.requests.length, 3);
+    assert.deepEqual(users(await entries(pi)), users(before));
+    const transcript = (await pi.request({ type: "get_messages", history: true })).data.messages;
+    assert(transcript.some(m => m.stopReason === "error" && m.errorMessage.includes("original failure")));
+    assert(transcript.some(m => m.stopReason === "aborted"));
   });
 });
 

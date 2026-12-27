@@ -4,6 +4,7 @@ import Foundation
 import ShepherdCore
 import ShepherdUI
 import ShepherdSidebar
+import ShepherdViews
 
 /// The sidebar organized by project (Sidebar — Projects): the tree's values, its projects'
 /// disclosure, order and visibility, and the project menu's actions.
@@ -181,6 +182,6 @@ extension ShepherdViewModel {
     }
 
     func copyProjectPath(_ path: String) {
-        Self.copyToPasteboard(path)
+        copyToClipboard(path)
     }
 }

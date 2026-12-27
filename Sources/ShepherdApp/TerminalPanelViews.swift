@@ -4,6 +4,7 @@ import ShepherdUI
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdSidebar
 
 /// The terminal panel's strip (TerminalSplit, TerminalStates boards): the tabs with + for a new
 /// one, then Maximize or Restore, and Hide (the chevron). Its top edge is the divider.
@@ -188,7 +189,7 @@ struct TerminalMenuLayer: View {
         let close = { vm.terminalPanels.menu = nil }
         return SHTerminalMenu {
             SHChangesMenuRow(vm.newTerminalTitle(target), subtitle: vm.terminalPlace(target), systemImage: "terminal",
-                             trailing: .chord(keys.display(.newTerminal)), tallHeight: SHTerminalMetrics.menuTallRowHeight) {
+                             trailing: .chord(keys.display(.newTerminal))) {
                 close()
                 vm.newTerminalTab(target)
             }

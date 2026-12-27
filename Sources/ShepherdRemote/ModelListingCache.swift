@@ -87,7 +87,10 @@ public final class KnownModels {
     /// Reads the file the first time a Mac is asked about (`recall`), so nothing waits on it at launch.
     public subscript(host: UUID) -> ModelListing? {
         if !read.contains(host) { recall(host) }
-        return listings[host] ?? kept[host]
+        // Opening on a previous catalog must not repeat an old logout or rejection.
+        var cached = listings[host] ?? kept[host]
+        cached?.museEmptyReason = nil
+        return cached
     }
 
     /// Keeps what the Mac answered and returns it, with the models a harness that couldn't be read listed before
@@ -96,7 +99,7 @@ public final class KnownModels {
     public func learn(_ answer: ModelListing, of host: UUID) -> ModelListing {
         let last = self[host]
         let listing = last.map(answer.keeping) ?? answer
-        guard last != listing else { return listing }
+        guard (listings[host] ?? kept[host]) != listing else { return listing }
         listings[host] = listing
         cache.save(listing, for: host)
         return listing

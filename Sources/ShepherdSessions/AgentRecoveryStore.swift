@@ -71,6 +71,29 @@ final class AgentRecoveryStore {
 
     init(directory: URL) { self.directory = directory }
 
+    /// Idle recovery has no file. Never decode (or quarantine) one as part of
+    /// automatic deletion: even an unreadable or already quarantined queue wins.
+    static func verifyAbsent(_ file: URL) throws {
+        let directory = file.deletingLastPathComponent()
+        var info = stat()
+        if lstat(directory.path, &info) != 0 {
+            if errno == ENOENT { return }
+            throw OrchestratorRefusal("Cannot verify the recovery folder.")
+        }
+        guard info.st_mode & S_IFMT == S_IFDIR, info.st_uid == geteuid(),
+              try !FileManager.default.contentsOfDirectory(atPath: directory.path).contains(where: {
+                  $0 == file.lastPathComponent || $0.hasPrefix(file.lastPathComponent + ".corrupt-")
+              }) else { throw OrchestratorRefusal("The thread has retained recovery data.") }
+    }
+
+    /// Server queue, immediately before removing the record. The directory scan
+    /// ran off-queue; a checkpoint landing meanwhile must invalidate its result.
+    func stillAbsent(_ agent: AgentID, at version: UInt64) -> Bool {
+        var info = stat()
+        return revision(for: agent) == version && records[agent] == nil
+            && lstat(file(for: agent).path, &info) != 0 && errno == ENOENT
+    }
+
     func checkpoint(for agent: AgentID) throws -> Checkpoint? {
         if !loaded.contains(agent) {
             let url = file(for: agent)

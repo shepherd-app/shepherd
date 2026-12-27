@@ -23,10 +23,6 @@ public final class SHPalette: Sendable {
     /// The sidebar's glass panel, and the 1px shine inside its top edge.
     public let bgGlass: Color
     public let glassShine: Color
-    public let projectCookieDanger: Color
-    public let projectCookieConfirm: Color
-    public let projectCookieConfirmHover: Color
-    public let projectCookieConfirmTextHover: Color
     public let projectCookieShade: Color
     /// A Browser tab's tile for a site the board colors by brand (BrowserTabsTwo, -Full): violet and
     /// orange, the same in both appearances. The board's other tiles are `running` and `done`.
@@ -66,7 +62,7 @@ public final class SHPalette: Sendable {
     // Derived (not theme roles)
     /// The keyboard focus ring: running at 60% (dark) / 50% (light).
     public let focusRing: Color
-    /// `.shPopover()`'s shadow, the only shadow in the system.
+    /// `.shPopover()`'s shadow.
     public let popoverShadow: Color
     /// The `lift` shadow's close and soft layers (`View.shLift`).
     public let liftNear: Color
@@ -75,9 +71,9 @@ public final class SHPalette: Sendable {
     public let scrim: Color
     /// Behind the Mac command palette (GXPalette): black at 6% (light) / 30% (dark).
     public let paletteScrim: Color
-    /// Behind the Export sheet and an open image: black at 55% in both appearances (DZExport).
+    /// Behind the Export sheet and an open image: black at 42% in both appearances (GXImageViewer).
     public let sheetScrim: Color
-    /// Behind the Settings modal: black at 18% (light) / 45% (dark) (SettingsModal).
+    /// Behind the Settings modal: black at 16% (light) / 40% (dark).
     public let modalScrim: Color
     /// Labels on a `failed` fill (the dangerFill button, the failed count badge).
     public let textOnFailed: Color
@@ -151,10 +147,6 @@ public final class SHPalette: Sendable {
         textPrimary = role(\.textPrimary)
         textSecondary = role(\.textSecondary)
         textTertiary = role(\.textTertiary)
-        projectCookieDanger = mix(\.failed, \.textPrimary, portion: 0.8)
-        projectCookieConfirm = mix(\.failed, \.textOnLantern, portion: 0.75)
-        projectCookieConfirmHover = mix(\.failed, \.textOnLantern, portion: 0.75, brightness: 0.94)
-        projectCookieConfirmTextHover = mix(\.textOnRunning, \.textOnRunning, portion: 1, brightness: 0.94)
         let shadeLight = HexColor(l.bgBase) ?? HexColor(red: 1, green: 0, blue: 1)
         let shadeDark = HexColor(d.bgBase) ?? HexColor(red: 1, green: 0, blue: 1)
         projectCookieShade = Color(light: HexColor(red: shadeLight.red, green: shadeLight.green, blue: shadeLight.blue, alpha: 0.65),

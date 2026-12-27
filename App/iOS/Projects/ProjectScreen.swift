@@ -255,7 +255,7 @@ private struct ProjectOverview: View {
             VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
                 SettingsCaption("Suggestions")
                 SHListCard {
-                    ForEach(Self.suggestions(firstSpace: names.first), id: \.self) { text in
+                    ForEach(ProjectSuggestions.prompts(firstSpace: names.first), id: \.self) { text in
                         Button { store.draft = text } label: {
                             SettingsRow(text, leading: .symbol("sparkles"), chevron: false)
                         }
@@ -266,11 +266,5 @@ private struct ProjectOverview: View {
         }
         .frame(maxWidth: MobileLayout.threadMaxWidth, alignment: .leading)
         .frame(maxWidth: .infinity)
-    }
-
-    static func suggestions(firstSpace: String?) -> [String] {
-        var items = ["Set up this project from my recent threads", "Help me work out a plan for this project"]
-        if let firstSpace { items.append("Look around \(firstSpace) and suggest first threads") }
-        return items
     }
 }

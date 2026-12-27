@@ -76,7 +76,7 @@ private struct ForgeIssueContent: View {
             ForgeStateTag(label: badge.label)
             ForgeTitle(title: summary.title, editable: true) { await store.perform(.editTitle(ref: summary.ref, title: $0)) }
                 .padding(.top, SH.Space.l - SH.Space.xxs)
-            ForgeByline(author: summary.author, you: isViewer(summary.author), verb: "opened this", age: ForgePresentation.ago(issue.createdAt, now: now))
+            ForgeByline(author: summary.author, verb: "opened this", age: ForgePresentation.ago(issue.createdAt, now: now))
                 .padding(.top, SH.Space.m)
             if !store.bodyProse.isEmpty {
                 Prose(prose: store.bodyProse, maxWidth: AppLayout.forgeContentWidth).padding(.top, SH.Space.xl)
@@ -98,7 +98,7 @@ private struct ForgeIssueContent: View {
                 if summary.assignees.isEmpty { Text("No one yet").font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textTertiary).frame(minHeight: AppLayout.forgeRailHead) }
                 ForEach(summary.assignees, id: \.self) { login in
                     HStack(spacing: SH.Space.m) {
-                        ForgeAvatar(login: login, you: isViewer(login))
+                        ForgeAvatar(login: login)
                         Text(login).font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textPrimary)
                     }
                     .frame(height: AppLayout.forgeRailRow)
@@ -133,8 +133,6 @@ private struct ForgeIssueContent: View {
             }
         }
     }
-
-    private func isViewer(_ login: String) -> Bool { issue.viewer.map { $0.caseInsensitiveCompare(login) == .orderedSame } ?? false }
 
     private var noPullRequest: some View {
         HStack(spacing: SH.Space.m) {

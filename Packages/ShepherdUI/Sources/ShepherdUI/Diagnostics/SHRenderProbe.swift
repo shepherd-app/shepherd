@@ -53,10 +53,7 @@ public enum SHRenderProbe {
     }
     private static let recording = Mutex(Recording())
 
-    public static var isRecording: Bool {
-        get { recording.withLock { $0.active } }
-        set { recording.withLock { $0.active = newValue } }
-    }
+    public static var isRecording: Bool { recording.withLock { $0.active } }
     public static var counts: [String: Int] { recording.withLock { $0.counts } }
 
     /// Clears the counts and starts recording.

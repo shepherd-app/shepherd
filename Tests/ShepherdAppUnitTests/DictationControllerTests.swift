@@ -64,11 +64,11 @@ struct DictationControllerTests {
         target.setDraft = { written.append($0) }
 
         // Off: nothing at all.
-        #expect(!controller.begin(target, mode: .hold))
+        #expect(!controller.driver.begin(target.composer, mode: .hold))
         #expect(opened == 0)
 
         preferences.settings.enabled = true
-        #expect(!controller.begin(target, mode: .hold))
+        #expect(!controller.driver.begin(target.composer, mode: .hold))
         #expect(opened == 1)
         #expect(controller.live(for: target) == nil)
         #expect(written.isEmpty)
@@ -96,7 +96,7 @@ struct DictationControllerTests {
         target.setDraft = { draft = $0 }
         target.send = { sent += 1 }
 
-        #expect(controller.begin(target, mode: nil))
+        #expect(controller.driver.begin(target.composer, mode: nil))
         await settle { engine.started }
         engine.say("Cap it at five")
         await settle { draft == "Cap it at five" }

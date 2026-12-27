@@ -2,6 +2,7 @@ import ShepherdCore
 import ShepherdProtocol
 @testable import ShepherdSessions
 import ShepherdTestSupport
+import Testing
 
 extension ScratchServer {
     /// One space holding one agent, and a design nothing draws.
@@ -29,4 +30,15 @@ extension ScratchServer {
         broadcasts.withValue { $0.removeAll() }
         return (designID, drawer.agent.id, stranger.agent.id)
     }
+}
+
+/// The committed state after one mutation: on disk and broadcast exactly once.
+@discardableResult
+func committed(_ h: ScratchServer, sourceLocation: SourceLocation = #_sourceLocation) async throws -> ShepherdState {
+    await drainMainQueue()
+    let state = h.server.state
+    #expect(try h.persisted() == state.persisted, "state.json matches memory", sourceLocation: sourceLocation)
+    #expect(h.broadcasts.current == [state], "one broadcast of the committed state", sourceLocation: sourceLocation)
+    h.broadcasts.withValue { $0.removeAll() }
+    return state
 }

@@ -51,7 +51,6 @@ struct FleetCornerPreviewTests {
             snapshot.macs.append(FleetMacState(hostID: id, sample: asleep ? nil : sample, sampleAge: asleep ? nil : 1,
                                                readiness: FleetReadinessReport(model: "Mac mini", chip: "M4", missing: index == 4 ? [FleetMissingTool(kind: .xcode)] : [])))
         }
-        // `build-04` is the fourth peer: put it where the board lists it, and the rest after.
         snapshot.dispatches = [FleetDispatchRecord(parentHostID: P.here, parentHostName: "MacBook Pro", targetHostID: P.studio, targetHostName: "Mac Studio",
                                                    state: .waitingWake, title: "Profile cold launch", task: "", repoKey: "github.com/acme/payments-api", createdAt: 1)]
         return snapshot
@@ -425,12 +424,11 @@ struct FleetCornerPreviewTests {
     /// The thread that started the work draws each piece as one line in a thread's words: done, working, and one that waits for a Mac to wake.
     @Test func theSendersThreadDrawsCompactRows() async throws {
         let sender = Agent(name: "Speed up checkout CI", spaceID: SpaceID(), tabID: TabID())
-        var records = [
+        let records = [
             Self.record(.done, "Bump Swift tools to 6.2", sender: sender, minutes: 2),
             Self.record(.delivering, "Fix flaky payment test", sender: sender, minutes: 4),
             Self.record(.waitingWake, "Split slow UI tests", sender: sender, target: P.studio, host: "Mac Studio", minutes: 3),
         ]
-        records[2].remoteAgentID = nil
         let cards = FleetDispatchPresentation.cards(records, in: FleetCardContext(snapshot: P.snapshot, locale: Locale(identifier: "en_US")))
             .sorted { $0.createdAt < $1.createdAt }
         #expect(cards.allSatisfy { $0.compact != nil })

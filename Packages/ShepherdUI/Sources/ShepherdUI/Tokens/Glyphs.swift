@@ -102,7 +102,7 @@ public enum SHGlyph: CaseIterable, Sendable {
     /// Static outline artwork supplied with the Settings boards. Keep this native so controls
     /// retain their accessibility actions rather than mounting the board's HTML.
     public enum Settings: String, CaseIterable {
-        case search, worktrees, computer, browserSearch
+        case search, worktrees, computer
 
         public var resourceURL: URL? {
             Bundle.module.url(forResource: rawValue, withExtension: "svg", subdirectory: "Glyphs")
@@ -128,7 +128,7 @@ public enum SHGlyph: CaseIterable, Sendable {
         #else
         private var fallbackSymbol: String {
             switch self {
-            case .search, .browserSearch: "magnifyingglass"
+            case .search: "magnifyingglass"
             case .worktrees: "arrow.branch"
             case .computer: "desktopcomputer"
             }

@@ -171,7 +171,7 @@ extension SessionServer {
         let owningSpace = StatusExtension.worktreeOwningSpace(agent: agent, cwd: cwd, state: state, verifiedWorktree: verifiedWorktree)
         // An owned worktree inherits from the space holding its owning space, as a thread in that space's folder would.
         let inheritance = await projects.inheritance(of: cwd, owner: owningSpace, state: state)
-        let inherited = await projects.launchDefaults(for: cwd)
+        let inherited = agent.movedFrom == nil ? await projects.launchDefaults(for: cwd) : nil
         let mcpSpace = await projects.mcpSpace(of: owningSpace ?? cwd, state: state)
         StartTimeline.mark("spawn.project-lookups", agent.id.rawValue)
         // RPC mode ignores a positional prompt; an opening prompt goes to the session afterwards.
@@ -282,7 +282,7 @@ extension SessionServer {
                 guard let harness = harnesses[engine] else {
                     throw AgentStartFailure(message: "This thread runs on \(engine.rawValue), which this Shepherd doesn't have.")
                 }
-                let inherited = await projects.launchDefaults(for: cwd)
+                let inherited = agent.movedFrom == nil ? await projects.launchDefaults(for: cwd) : nil
                 // A space's default model is pi's: a Codex thread with none of its own takes Codex's default.
                 var model = spawn.takeModelOverride() ?? agent.model ?? (engine == .codex ? nil : inherited?.model)
                 if model == nil {

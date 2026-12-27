@@ -70,11 +70,12 @@ extension FleetDispatch {
         if state.isDesignAgent(agent) { return "A design's agent stays on this Mac." }
         if unattended.contains(agent.id) { return "A loop run stays on this Mac." }
         // Its conversation is bound to this Mac: refused before anything is stopped for the move.
-        if agent.engine == .muse { return "Switch this Muse Code thread to Pi before moving it to another Mac." }
-        if agent.engine == .codex { return "Switch this Codex thread to Pi before moving it to another Mac." }
-        if agent.engine == .claude { return "Switch this Claude Code thread to Pi before moving it to another Mac." }
-        if agent.engine == .antigravity { return "Switch this Antigravity thread to Pi before moving it to another Mac." }
-        return nil
+        return harnessMoveProblem(agent.engine ?? .pi)
+    }
+
+    static func harnessMoveProblem(_ engine: AgentEngine) -> String? {
+        [.claude, .muse, .codex, .antigravity].contains(engine)
+            ? "Switch this \(HarnessModelPicker.name(of: engine)) thread to Pi before moving it to another Mac." : nil
     }
 
     // MARK: Asking
@@ -113,8 +114,9 @@ extension FleetDispatch {
         if !agent.runsOnPi, capabilities(of: target.hostID)?.contains(RemoteProtocol.fleetMoveHarnessCapability) != true {
             return refuse(FleetDispatchCode.targetOld, "\(target.name) runs a Shepherd that can't take a \(agent.engine?.rawValue.capitalized ?? "") thread yet. Update it.")
         }
-        // Its pi there would refuse the thread's model. Another harness's models are its own, which that Mac's harness checks as it starts.
-        if agent.runsOnPi, target.lacks(model: agent.model), let model = agent.model {
+        // That Mac says what each of its harnesses can start now, and this thread's model on its own harness isn't there. It asks itself
+        // again before it builds anything (`FleetDispatchHost.admit`); this only spares the thread a stop that would come to nothing.
+        if let model = agent.model?.fleetNonEmpty, target.lacks(model: (agent.engine ?? .pi).rawValue + ":" + model) {
             return refuse(FleetDispatchCode.modelMissing, "\(target.name) has no model \(model): its provider isn't installed or signed in there. The thread stays here.", model)
         }
         // A thread another Mac sent work to follows its sender, which has to know how.

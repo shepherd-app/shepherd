@@ -133,7 +133,3 @@ struct TurnDeadEndTests {
         #expect(h.stdin("recover_checkpoint").isEmpty)
     }
 }
-
-private extension NativeThreadResult {
-    var wasAccepted: Bool { if case .accepted = self { true } else { false } }
-}

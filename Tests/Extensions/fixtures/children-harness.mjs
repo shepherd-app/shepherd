@@ -5,22 +5,11 @@ import * as fs from "node:fs";
 import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
 import { projectConfigHost } from "./project-config-host.mjs";
+import { withEnv as swapEnv } from "./fake-shepherd.mjs";
+import { jiti, pkg, root } from "./jiti-loader.mjs";
 
-export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
-// pi's package, named: never a `pi` looked up on PATH.
-export const pkg = process.env.PI_PACKAGE_DIR;
-if (!pkg) throw Error("Set PI_PACKAGE_DIR to pi's package");
-const require = createRequire(path.join(pkg, "package.json"));
-const { createJiti } = require("jiti");
-export const jiti = createJiti(import.meta.url, { alias: {
-  "@earendil-works/pi-coding-agent": path.join(pkg, "dist/index.js"),
-  "@earendil-works/pi-tui": path.join(pkg, "node_modules/@earendil-works/pi-tui/dist/index.js"),
-  "@earendil-works/pi-ai": path.join(pkg, "node_modules/@earendil-works/pi-ai/dist/index.js"),
-  typebox: path.join(pkg, "node_modules/typebox/build/index.mjs"),
-} });
+export { jiti, pkg, root };
 export const childrenSource = path.join(root, "Extensions/shepherd-children.ts");
 export const children = await jiti.import(childrenSource);
 // Node-only stand-in. EngineSmoke supplies PiHome's real launcher in a scratch home.
@@ -39,10 +28,7 @@ export async function until(fn, timeout = 20000) {
 
 /** Runs `body` with these environment variables set (undefined removes one), then puts every key back. */
 export async function withEnv(values, body) {
-  const saved = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
-  for (const [key, value] of Object.entries(values)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
-  try { return await body(); }
-  finally { for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
+  return swapEnv(Object.keys(values), values, body);
 }
 
 export const modelEntry = (id) => ({ id, name: id, reasoning: false, input: ["text"], contextWindow: 64000, maxTokens: 1024,

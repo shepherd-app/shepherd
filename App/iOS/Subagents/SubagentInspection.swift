@@ -43,12 +43,6 @@ final class SubagentInspection {
         if self.runID != runID { self.runID = runID }
     }
 
-    func close(_ thread: AgentRef) {
-        guard self.thread == thread else { return }
-        self.thread = nil
-        runID = nil
-    }
-
     /// The run inspected in `thread`, for its card's ring.
     func selected(in thread: AgentRef) -> String? {
         self.thread == thread ? runID : nil

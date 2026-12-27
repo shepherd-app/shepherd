@@ -3,6 +3,7 @@
 import "./hermetic-env.mjs";
 import { piCLI } from "./fixtures/pi-cli.mjs";
 import { packageRoot } from "../../Extensions/shepherd-pi/main.mjs";
+import { managedBash } from "../../Extensions/shepherd-bash.mjs";
 import test, { after, mock } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -145,7 +146,7 @@ test("fork extracts selected branch, omits incomplete tool batch, preserves pare
 });
 
 test("bash operations preserve cwd/env/output, timeouts and abort kill normal descendants", async () => {
-  const ops = mod.childBashOperations(), output = [];
+  const ops = managedBash(), output = [];
   const completed = await ops.exec('printf "$MARKER:$PWD"', os.tmpdir(), { env: { MARKER: "ok" }, onData: (d) => output.push(d) });
   assert.equal(completed.exitCode, 0);
   assert.equal(Buffer.concat(output).toString(), `ok:${fs.realpathSync(os.tmpdir())}`);
@@ -455,7 +456,6 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       fs.unlinkSync(path.join(process.env.PI_CODING_AGENT_DIR, "agents", "migration.md"));
     });
     await stage("child skill discovery shares the parent's collision, relative-path, exclusion and trust rules", async () => {
-      // Child discovery shares the parent's collision, relative-path, exclusion and trust rules.
       for (const base of [".pi", ".shepherd"]) {
         fs.mkdirSync(path.join(alternate, base, "skills", "shared"), { recursive: true });
         fs.writeFileSync(path.join(alternate, base, "skills", "shared", "SKILL.md"), `---\nname: shared\ndescription: ${base}\n---\n${base}\n`);
@@ -472,8 +472,6 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       assert(!denied.some(file => file.startsWith(fs.realpathSync(alternate) + path.sep)));
     });
     await stage("a child loads an extension-only provider without gaining that extension's other tools", async () => {
-      // An arbitrary provider exists only in a configured user extension. Children must load
-      // it without granting the unrelated tool that the same extension registers.
       const extensionDir = path.join(process.env.PI_CODING_AGENT_DIR, "extensions");
       fs.mkdirSync(extensionDir, { recursive: true });
       const providerFile = path.join(extensionDir, "provider.ts");
@@ -530,7 +528,6 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       assert.equal(ticks.active.size, 0, "the tick stops once the last run settles");
     });
     await stage("a finished background child's card projection: counters, summary, spawn call id", async () => {
-      // Card projection for a finished background child: counters, summary, spawn call id.
       doneCard = h.projections.at(-1).children.find((c) => c.runID === pair[0].id);
       assert.equal(doneCard.state, "complete"); assert.equal(doneCard.role, "scout"); assert.equal(doneCard.context, "background");
       assert.equal(doneCard.model, "fixture/fixture"); assert.equal(doneCard.toolCallID, "call"); assert.equal(doneCard.step, undefined);
@@ -552,7 +549,6 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       h.messages.length = 0;
     });
     await stage("a completion wakes the idle parent without any waiting tool", async () => {
-      // A completion wakes the idle parent without any waiting tool.
       const unwaited = await h.call("start", { task: "nobody waits", role: "scout" });
       await until(() => h.messages.length === 1);
       assert(h.messages[0].options.triggerTurn && h.messages[0].options.deliverAs === "followUp");
@@ -581,7 +577,6 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       h.events.get("agent_settled")();
     });
     await stage("a user's Stop is not permission for a background completion to start another turn", async () => {
-      // A user Stop is not permission for a background completion to start another turn.
       h.events.get("agent_start")();
       const stoppedParent = await h.call("start", { task: "SLOW result after parent stop", role: "scout" });
       assert.equal(h.events.get("agent_before_settle")({ entries: [], outcome: "aborted" }), undefined);
@@ -695,7 +690,6 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       assert(asked.needsReply);
       assert.equal(typeof asked.questionID, "string");
       await assert.rejects(h.call("resume", { id: ask.id, message: "stale answer", questionID: "old-attempt/question" }), /question changed/);
-      await until(() => h.messages.some((m) => m.message.content.includes(ask.id)));
       assert.equal((await h.call("result", { id: ask.id })).questionID, asked.questionID);
       const questionNotices = h.messages.filter((m) => m.message.content.includes(ask.id));
       assert.equal(questionNotices.length, 1, "a blocking question must not also send a completion wake");
@@ -726,7 +720,6 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       assert.equal(h.projections.at(-1).children.find((c) => c.runID === ask.id).question.short, "token names?", "and so does its short reason");
     });
     await stage("the control channel reconnects with a new parent and a card's answer resumes the settled child", async () => {
-      // The control channel reconnects with the new parent; a card answer resumes the settled child.
       await until(() => control.sockets.length === 2);
       assert.deepEqual(await childCommand({ runID: ask.id, action: "message", text: "card answer", mode: "steer" }), { type: "childCommandResult", id: 1 });
       await h.settled(ask.id);
@@ -793,7 +786,6 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       assert.equal((await h.call("result", {id: ask.id})).needsReply, false);
     });
     await stage("resume saves running state before pi acknowledges the new prompt", async () => {
-      // Resume saves running state before Pi acknowledges the new prompt.
       fs.writeFileSync(path.join(askDir, "control", "steer-requests", "second-answer.json"), JSON.stringify({ message: "SLOW second inspector answer" }));
       try {
         await until(() => askStatus().state === "running");
@@ -809,8 +801,6 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       assert(fs.readFileSync(asked.sessionFile, "utf8").includes("second inspector answer"));
     });
     await stage("what the user sent is recorded beside the session, what the parent's tools sent is not", async () => {
-      // What the user sent (a card or the inspector) is recorded beside the session;
-      // what the parent sent through its tools is not.
       const userSent = (file) => fs.readFileSync(path.join(path.dirname(file), "user-messages.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
       assert.deepEqual(userSent(asked.sessionFile).map((r) => r.text), ["card answer", "inspector answer", "SLOW second inspector answer"]);
       assert(userSent(asked.sessionFile).every((r) => Number.isFinite(r.at)));
@@ -850,7 +840,6 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       assert.equal(shellCard.currentTool, "bash"); assert.equal(shellCard.state, "running");
     });
     await stage("the card names the call in flight, not only its tool", async () => {
-      // The card names the call in flight, not only its tool.
       assert.equal(shellCard.lastActivity.kind, "running"); assert.equal(shellCard.lastActivity.tool, "bash");
       assert.match(shellCard.lastActivity.preview, /^printf '%s'/);
     });
@@ -886,7 +875,6 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       assert.equal((await h.call("result", {})).length, priorRuns);
     });
     await stage("pause waits at the next provider-request boundary without cancelling the current tool", async () => {
-      // Pause waits at the next provider-request boundary without cancelling the current tool.
       const pausing = await h.call("start", { task: "SHELL:sleep 1; echo pause-boundary", role: "worker" });
       const pauseReceipt = await childCommand({ runID: pausing.id, action: "pause" });
       assert.equal(pauseReceipt.error, undefined);
@@ -911,14 +899,12 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       await until(() => busy.every((_, i) => fs.existsSync(path.join(dir, `busy-${i}`))));
     });
     await stage("a card's Stop goes through the control channel and waits for exit", async () => {
-      // Card Stop goes through the same channel and waits for exit.
       assert.deepEqual(await childCommand({ runID: busy[0].id, action: "cancel" }), { type: "childCommandResult", id: controlSequence });
       assert.equal((await h.call("result", { id: busy[0].id })).state, "stopped");
       await Promise.all(busy.slice(1).map((r) => h.call("cancel", { id: r.id })));
       for (let i = 0; i < 8; i++) await until(() => !live(Number(fs.readFileSync(path.join(dir, `busy-${i}`)))));
     });
     await stage("a card's Retry resumes with the original task", async () => {
-      // Card Retry resumes with the original task.
       assert.deepEqual(await childCommand({ runID: limited.id, action: "resume" }), { type: "childCommandResult", id: controlSequence });
       await h.settled(limited.id);
       const userTurns = fs.readFileSync(partial.sessionFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.message?.role === "user");
@@ -940,7 +926,6 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       h.ctx.modelRegistry.getAll = priorCatalog;
     });
     await stage("newer unanswered questions cannot hide a resumed running child", async () => {
-      // Even newer unanswered questions cannot hide a resumed running child.
       for (let i = 0; i < 20; i++) {
         const short = await h.call("start", { task: `ASK_PARENT history ${i}`, role: "scout" });
         await h.settled(short.id);
@@ -1089,7 +1074,6 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       assert.equal(workflow.output.outputs.length, 2);
     });
     await stage("Workflow children carry their step and the enclosing workflow call; a synchronous workflow is still \"background\"", async () => {
-      // Workflow children carry their step and the enclosing workflow call; a synchronous workflow is still "background".
       const scanRun = await h.call("result", { id: workflow.children.find((k) => k.key === "scan").id });
       assert.equal(scanRun.stepIndex, 1); assert.equal(scanRun.toolCallID, "call");
       assert.equal((await h.call("result", { id: workflow.children.find((k) => k.key === "b").id })).stepIndex, 3);
@@ -1127,11 +1111,8 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       assert.equal(stoppedChild.state, "stopped");
       siblings = await h.tool("shepherd_workflow", { workflowScript: `return await Promise.all([
         runs.run("one", {agent:"worker",task:"SHELL:sleep 30"}), runs.run("two", {agent:"worker",task:"SHELL:sleep 30"})]);` });
-
-      await until(() => { siblingStatus = h.entries.filter((e) => e.customType === "shepherd-child" && e.data.workflowId === siblings.id); return siblingStatus.length === 2; });
     });
     await stage("both run keys are registered, not just admitted", async () => {
-      // Wait for both run keys to be registered, not just process admission.
       await until(async () => {
         siblingStatus = await h.tool("shepherd_workflow", { action: "status", id: siblings.id });
         return siblingStatus.children.length === 2;
@@ -1157,7 +1138,6 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       const count = h.messages.length; await h.shutdown(); await sleep(900); assert.equal(h.messages.length, count);
       assert.equal((await h.call("result", { id: last.id })).state, "stopped");
       assert(h.projections.some((p) => p.children?.some((c) => c.runID === last.id && c.state === "running")));
-      console.log(`Real Pi ${JSON.parse(fs.readFileSync(path.join(pkg, "package.json"))).version}: ${requests.length} local-provider requests, zero external model calls`);
     });
   } finally {
     await h?.shutdown(); server.closeAllConnections(); await new Promise((r) => server.close(r));

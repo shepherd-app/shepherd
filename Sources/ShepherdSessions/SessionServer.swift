@@ -431,6 +431,8 @@ public final class SessionServer: @unchecked Sendable {
     /// actor; the completion may be called from any thread. `nil` handler
     /// (headless server, tests) rejects the request.
     public var onRemoteCreateAgent: ((RemoteCreateAgentRequest, @escaping (Result<AgentID, RemoteCreateAgentError>) -> Void) -> Void)?
+    /// What this host starts threads with (`serveThreads`), for the threads Fleet starts here (`startFleetThread`). Main actor.
+    var fleetThreadHosting: ThreadHosting?
     /// A remote client's New design (`RemoteDesignRequest.create`): the app makes the design as
     /// its own New design does (the system installed, the agent started with the brief, nothing
     /// selected here) and answers the design and its agent (nil when the agent didn't start).
@@ -1840,7 +1842,7 @@ public final class SessionServer: @unchecked Sendable {
                                  withoutThinking: listing.withoutThinking, thinkingLevels: listing.thinkingLevels,
                                  serviceTiers: listing.serviceTiers, contexts: listing.contexts, withoutImages: listing.withoutImages,
                                  newThreadModels: listing.newThreadModels, enabledHarnesses: listing.enabledHarnesses,
-                                 failedHarnesses: listing.failedHarnesses, names: listing.names))
+                                 failedHarnesses: listing.failedHarnesses, names: listing.names, museEmptyReason: listing.museEmptyReason))
                 }
             }
         default:
@@ -2192,18 +2194,24 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
-    /// Changes when `fleetModels` may have. Read with every sample, so no harness is asked for its models here.
+    /// Changes when `fleetLaunchOffer` may have. Read with every sample, so no harness is asked for its models here.
     private var fleetModelsKey: String {
         ([pi.catalog.changeKey, String(harnessOffer.invalidations)] + enabledHarnesses.map(\.rawValue)).joined(separator: "\u{5}")
     }
 
-    /// The models the other Macs may give a thread here: what this Mac's own New thread and `listModels` offer, another
-    /// harness's led by its id (`kestrel:anthropic/…`), so a thread on any harness that is on here can be sent or moved here.
-    /// Blocking, as `offeredModels` is.
-    func fleetModels() -> [String] {
-        let listing = offeredModels(refreshing: true)
-        var seen = Set<String>()
-        return (listing.models + (listing.newThreadModels ?? [])).filter { seen.insert($0).inserted }
+    /// What the other Macs may give a thread here: only what a look at each harness now confirms a new thread can start on
+    /// (`launchInventory`), never the picker's remembered rows, switched-off models or defaults. A harness that couldn't be read is
+    /// named as unverified, not offered and not refused.
+    func fleetLaunchOffer() async -> FleetReadiness.Offer {
+        // A managed harness that is on and whose first look hasn't ended is unknown, and the report never starts that look: it is
+        // made at once without it, and again when the look ends (`fleetModelsKey`).
+        let looking = Set([AgentEngine.codex, .antigravity].filter { engine in
+            guard harnesses[engine] != nil, harnessOffer.enabled(engine) else { return false }
+            return engine == .codex ? harnessOffer.codex.snapshot == nil : harnessOffer.antigravity.snapshot == nil
+        })
+        var offer = FleetReadiness.Offer(await launchInventory(skipping: looking))
+        offer.unverified = (offer.unverified + looking.map(\.rawValue)).sorted()
+        return offer
     }
 
     /// Tests: a token a test's client can present to this host's listener, which takes only a device's or a Mac's own, treated as a
@@ -2238,7 +2246,7 @@ public final class SessionServer: @unchecked Sendable {
                 let providers = FleetCheckProviders(pi: pi, support: supportDirectory)
                 let pressure = fleetPressureMaker?(queue, facts)
                     ?? FleetPressure(queue: queue, clock: clock, localFacts: facts, check: .system(providers: { await providers.answers() }),
-                                     models: { [weak self] in self?.fleetModels() ?? [] })
+                                     offer: { [weak self] in await self?.fleetLaunchOffer() })
                 // iCloud is where a Mac that Bonjour can't reach is found; a build without the entitlement gets a store that says
                 // unavailable, so everything else works as it does without it.
                 let advertises = fleetOptions.advertises && !loopbackNetworkingForTests
@@ -2491,13 +2499,18 @@ public final class SessionServer: @unchecked Sendable {
             },
             defaultModel: { [home = pi.home] in PiConfig.defaultModel(in: home) },
             createThread: { [weak self] request in
-                await withCheckedContinuation { continuation in
-                    self?.queue.async {
-                        guard let self, let handler = self.onRemoteCreateAgent else {
-                            return continuation.resume(returning: .failure(RemoteCreateAgentError("This Mac can't start threads right now.")))
-                        }
-                        self.hopToMain { handler(request) { continuation.resume(returning: $0) } }
-                    } ?? continuation.resume(returning: .failure(RemoteCreateAgentError("host is shutting down")))
+                await self?.startFleetThread(request) ?? .failure(FleetStartFailure(message: "host is shutting down"))
+            },
+            admit: { [weak self] model, thinking in
+                // Unknown is not ready: a host that can't be asked admits nothing.
+                guard let self else { return .checking }
+                do {
+                    _ = try await self.resolveLaunch(model, thinking: try FleetDispatch.thinkingLevel(thinking))
+                    return nil
+                } catch let problem as LaunchInventory.Problem {
+                    return problem
+                } catch {
+                    return .checking
                 }
             },
             sendDesignReferences: { [weak self] agentID, text, references in
@@ -2549,7 +2562,8 @@ public final class SessionServer: @unchecked Sendable {
                 }
                 return FleetThreadFacts(status: agent.status, waitingOn: agent.waitingOn, lastThreadEventAt: thread?.lastTurnEventAt,
                                         completedAt: agent.completedAt, worktree: agent.worktreePath, failure: thread?.turnFailure,
-                                        stopProblem: sessionID.flatMap { self.keptStarts[$0]?.problem } ?? self.unboundStarts[agentID], served: thread?.isServable == true,
+                                        stopProblem: sessionID.flatMap { self.keptStarts[$0]?.problem } ?? self.unboundStarts[agentID],
+                                        alive: thread?.session.isAlive == true, sessionID: sessionID, served: thread?.isServable == true,
                                         waitingOnHelpers: self.isWaitingOnHelpers(agentID))
             },
             threadResult: { [weak self] agentID in
@@ -3728,7 +3742,7 @@ public final class SessionServer: @unchecked Sendable {
         let unavailable = { (message: String) in completion(.failure(code: NativeThreadCode.unavailable, message: message)) }
         if hostUpdateReserved {
             switch request {
-            case .snapshot, .transcriptSnapshot, .image, .subagentTranscript, .backgroundOutput, .abort: break
+            case .snapshot, .transcriptSnapshot, .image, .questionPreview, .subagentTranscript, .backgroundOutput, .abort: break
             default:
                 completion(.result(.failure(code: "host_updating", message: "Host update in progress. Try again after reconnecting.")))
                 return
@@ -3758,6 +3772,11 @@ public final class SessionServer: @unchecked Sendable {
         guard let tab = store.state.tabs.first(where: { $0.id == agent.tabID }),
               let paneID = agent.paneID, let leaf = tab.layout.leaf(withID: paneID) else {
             unavailable("The agent has no thread.")
+            return
+        }
+        // A stale preview must never start an idle agent.
+        if case .questionPreview = request, leaf.sessionID.flatMap({ sessions[$0] })?.isAlive != true {
+            unavailable("The question is no longer open.")
             return
         }
         if case .transcriptSnapshot(let expectedSessionID, let beforeEntryID) = request {
@@ -3926,6 +3945,13 @@ public final class SessionServer: @unchecked Sendable {
                                 self.rpcThread(forAgent: agentID) === thread,
                                 !self.movingThreads.contains(agentID), self.sessions[sessionID]?.isAlive == true,
                                 let current = self.store.state.agents.first(where: { $0.id == agentID }) else { return false }
+                          if case .questionPreview(let query) = request,
+                             let raw = thread.dialogs.first?.pictures?.first(where: { $0.previewToken == query.token })?.design {
+                              let id = DesignID(rawValue: raw)
+                              let ownsDesign = current.designID == id
+                              guard self.store.state.designs.contains(where: { $0.id == id && (ownsDesign || !$0.buildsSystem) }),
+                                    ownsDesign || (self.designsServed && self.isOrdinaryDesignToolUser(current)) else { return false }
+                          }
                           return current.spaceID == agent.spaceID && current.tabID == agent.tabID && current.paneID == paneID
                               && current.worktreePath == agent.worktreePath
                               && self.executionSpaceAuthority[agent.spaceID] == spaceAuthority
@@ -4835,6 +4861,10 @@ public final class SessionServer: @unchecked Sendable {
                     message: "Update the client to use message-free checkpoint recovery. Nothing was resent.")), to: client)
                 return
             }
+            if case .questionPreview = request, !offeredCapabilities.contains(RemoteProtocol.nativeQuestionPreviewCapability) {
+                send(.error(id: id, code: "unsupported", message: "Question previews are unavailable."), to: client)
+                return
+            }
             if case .transcriptSnapshot = request, !offeredCapabilities.contains(RemoteProtocol.nativeThreadTranscriptCapability) {
                 send(.error(id: id, code: "unsupported", message: "Update Shepherd on the host to copy the transcript."), to: client)
                 return
@@ -4848,6 +4878,14 @@ public final class SessionServer: @unchecked Sendable {
                                  transportAuthorization: { [weak self, weak client] in
                                      guard let self, let client else { return false }
                                      guard client.authenticated && self.clients[client.fd] === client else { return false }
+                                     if case .questionPreview(let query) = request {
+                                         let offered = self.offeredCapabilities(to: client)
+                                         guard offered.contains(RemoteProtocol.nativeQuestionPreviewCapability) else { return false }
+                                         let pictures = self.rpcThread(forAgent: agentID)?.dialogs.first?.pictures
+                                         if pictures?.first(where: { $0.previewToken == query.token })?.design != nil {
+                                             return client.knowsDesigns && offered.contains(RemoteProtocol.designsCapability)
+                                         }
+                                     }
                                      if case .retry = request { return client.clientCapabilities.contains(RemoteProtocol.checkpointRecoveryCapability) }
                                      return true
                                  }) { [weak self, weak client] outcome in
@@ -10715,8 +10753,43 @@ public final class SessionServer: @unchecked Sendable {
     /// layout. The GUI never observes the invalid intermediate state where
     /// only one side of that relationship exists.
     public func deleteAgent(_ agentID: AgentID) async throws {
+        try await deleteAgent(agentID, retirement: nil)
+    }
+
+    /// A checkpoint exists only while the host has something to recover. Inspect
+    /// the directory off-queue, then fence the answer at the state mutation.
+    func checkAutomaticRetirement(_ retirement: AutomaticRetirement) async throws -> UInt64 {
+        let id = retirement.agent.id
+        let (file, revision) = await enqueueValue { (self.agentRecovery.file(for: id), self.agentRecovery.revision(for: id)) }
+        do {
+            try await Task.detached {
+                try AgentRecoveryStore.verifyAbsent(file)
+                try retirement.checkout?.validate()
+            }.value
+        } catch { throw OrchestratorRefusal("Cannot verify an empty queue and unchanged checkout. Thread kept.") }
+        return revision
+    }
+
+    private func checkoutHasOtherSession(_ path: String, except own: SessionID?) -> Bool {
+        let root = PiHome.canonical(path)
+        return sessions.contains { id, session in
+            guard id != own, session.isAlive else { return false }
+            let cwd = PiHome.canonical(session.info.cwd)
+            return cwd == root || cwd.hasPrefix(root + "/")
+        }
+    }
+
+    func verifyNoCheckoutSessions(_ path: String) async throws {
+        if await enqueueValue({ self.checkoutHasOtherSession(path, except: nil) }) {
+            throw OrchestratorRefusal("Another session uses the checkout.")
+        }
+    }
+
+    func deleteAgent(_ agentID: AgentID, retirement: AutomaticRetirement?, revision: UInt64? = nil,
+                     checkedTabs: [Tab]? = nil) async throws {
         let deleted = state.agents.first { $0.id == agentID }
-        let (_, sweep) = try await deleteAgent(agentID, closingDispatch: nil)
+        let (_, sweep) = try await deleteAgent(agentID, closingDispatch: nil, retirement: retirement,
+                                                revision: revision, checkedTabs: checkedTabs)
         // A Kestrel thread's launch wrote its instructions beside its conversation (`KestrelLaunch.command`): they go with it. Its
         // conversation stays where Kestrel keeps it, as a pi thread's session file does.
         if let deleted, let home = adapterHome(of: deleted.engine) ?? (deleted.engine == .kestrel ? kestrelEngine?.home : nil) {
@@ -10726,17 +10799,34 @@ public final class SessionServer: @unchecked Sendable {
             await Task.detached { claude.removeLaunchFiles(sessionID: deleted.effectivePiSessionID) }.value
         }
         // Its side chats (`/btw`) go with it: no list holds them to reach otherwise.
-        for sideChat in state.agents where sideChat.sideChatOf == agentID {
+        for sideChat in state.agents where retirement == nil && sideChat.sideChatOf == agentID {
             do { try await deleteAgent(sideChat.id) } catch SessionServerError.noSuchAgent {}
         }
         _ = await sweep?.value
     }
 
-    private func deleteAgent(_ agentID: AgentID, closingDispatch: UUID?) async throws
+    private func deleteAgent(_ agentID: AgentID, closingDispatch: UUID?, retirement: AutomaticRetirement? = nil,
+                             revision: UInt64? = nil, checkedTabs: [Tab]? = nil) async throws
         -> (Set<SessionID>, Task<ThreadProcessSweep.Report, Never>?) {
         try await enqueue {
             guard let agent = self.store.state.agents.first(where: { $0.id == agentID }) else {
                 throw SessionServerError.noSuchAgent(agentID)
+            }
+            if let retirement {
+                let thread = self.rpcThread(forAgent: agentID)
+                guard let revision, self.agentRecovery.stillAbsent(agentID, at: revision),
+                      self.store.state.tabs == checkedTabs, retirement.matches(agent, state: self.store.state),
+                      thread?.canRetireAutomatically != false, self.unboundStarts[agentID] == nil,
+                      !self.movingThreads.contains(agentID), !self.handingOff.contains(agentID),
+                      self.harnessSwitches[agentID] == nil, self.askedWithoutPi[agentID] == nil,
+                      self.waitingForPi[agentID]?.isEmpty != false,
+                      !self.peerDeliveries.values.contains(where: { $0.agentID == agentID }),
+                      !self.keptStarts.contains(where: { !$0.value.openingPrompts.isEmpty && self.agentID(forSession: $0.key) == agentID })
+                else { throw OrchestratorRefusal("The work changed or is active. Its thread was kept.") }
+                if let checkout = retirement.checkout,
+                   self.checkoutHasOtherSession(checkout.path, except: thread?.session.id) {
+                    throw OrchestratorRefusal("Another session uses the checkout.")
+                }
             }
             if let closingDispatch {
                 let thread = self.rpcThread(forAgent: agentID)
@@ -12533,16 +12623,28 @@ public final class SessionServer: @unchecked Sendable {
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { done("Agent is gone."); return }
                 server.sendChildCommand(agentID: agentID, runID: runID, action: action, text: text, mode: mode, completion: done)
             }
-            thread.drawQuestionPictures = { [weak serverWeak, weak thread] specs, done in
-                guard let server = serverWeak, let thread else { return done([:]) }
+            let pictureFolders = { [weak serverWeak, weak thread] (preview: Bool) -> [String]? in
+                guard let server = serverWeak, let thread else { return nil }
                 // The thread's own folders: where its pi runs, its pane's folder, its worktree.
                 var folders = [thread.session.cwd]
                 if let agentID = server.agentID(forSession: sid), let agent = server.store.state.agents.first(where: { $0.id == agentID }) {
                     let state = server.store.state
-                    if let pane = state.tabs.first(where: { $0.id == agent.tabID })?.layout.firstLeaf.cwd { folders.append(pane) }
+                    if let layout = state.tabs.first(where: { $0.id == agent.tabID })?.layout {
+                        // Keep the dock's existing roots. A preview never borrows a sibling pane's folder.
+                        let pane = preview ? agent.paneID.flatMap { layout.leaf(withID: $0) } : layout.firstLeaf
+                        if let cwd = pane?.cwd { folders.append(cwd) }
+                    }
                     if let worktree = agent.worktreePath { folders.append(worktree) }
                 }
+                return folders
+            }
+            thread.drawQuestionPictures = { [weak serverWeak] specs, done in
+                guard let server = serverWeak, let folders = pictureFolders(false) else { return done([:]) }
                 server.drawQuestionPictures(specs, folders: folders, done: done)
+            }
+            thread.drawQuestionPreview = { [weak serverWeak] source, done in
+                guard let server = serverWeak, let folders = pictureFolders(true) else { return done(nil) }
+                server.drawQuestionPreview(source, folders: folders, done: done)
             }
             thread.onGoalAbsent = { [weak serverWeak] in
                 guard let server = serverWeak, let agentID = server.goalAgent(forSession: sid),

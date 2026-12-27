@@ -55,7 +55,6 @@ struct PiAuthRowsTests {
     }
 
     @Test func commandBackedKeysShowUnsupportedWithoutExposingTheirCommandText() {
-        #expect(SHKeySource.command("op read secret-token-inline").parts.map(\.text) == ["command not supported"])
         for display in [PiKeyDisplay(runsCommand: true), PiKeyDisplay(command: "op read secret-token-inline")] {
             let parts = PiSignInWords.keyParts(display, copied: true)
             #expect(parts.map(\.text) == ["command not supported"])

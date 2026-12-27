@@ -82,25 +82,19 @@ final class SHShadowFillView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        let count = max(shadows.count, 1)
-        while layers.count < count {
+        while layers.count < shadows.count {
             let sublayer = CAShapeLayer()
             sublayer.shadowOpacity = 1
             host.addSublayer(sublayer)
             layers.append(sublayer)
         }
-        while layers.count > count { layers.removeLast().removeFromSuperlayer() }
+        while layers.count > shadows.count { layers.removeLast().removeFromSuperlayer() }
         let outline = path(bounds)
         for (index, sublayer) in layers.enumerated() {
             sublayer.frame = bounds
             sublayer.path = outline
             sublayer.fillColor = fill
             sublayer.shadowPath = outline
-            guard index < shadows.count else {
-                sublayer.shadowColor = nil
-                sublayer.isHidden = false
-                continue
-            }
             let shadow = shadows[index]
             sublayer.shadowColor = shadow.color
             sublayer.shadowRadius = shadow.radius

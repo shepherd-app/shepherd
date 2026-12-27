@@ -102,7 +102,6 @@ final class PushManager {
             persistEnabledHosts()
             try await registerWithHost(host, credential)
             hostStates[host.id]?.error = nil
-            hostStates[host.id]?.revokeFailed = false
         } catch { hostStates[host.id]?.error = error.localizedDescription }
     }
 

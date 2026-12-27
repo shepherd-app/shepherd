@@ -274,7 +274,7 @@ extension ShepherdViewModel {
                         || system?.localizedCaseInsensitiveContains(query) == true else { return nil }
                 let entry = thumbnails?.entries[summary.id]
                 return DesignsPageModel.Card(
-                    id: design.id, name: design.name, system: system, detail: DesignsPageModel.boardsText(summary.boardCount),
+                    id: design.id, name: design.name, system: system, detail: RemoteDesignPresentation.boardsText(summary.boardCount),
                     edited: "edited \(SuggestionsPresentation.when(design.lastActiveAt / 1000, now: now))",
                     board: SHDesignCardBoard(size: summary.firstBoard.map { CGSize(width: $0.width, height: $0.height) }),
                     thumbnail: entry?.version ?? 0, selected: false,
@@ -288,7 +288,7 @@ extension ShepherdViewModel {
                 let used = connection.state.designs.filter { !$0.buildsSystem && $0.systemNamespace == summary.namespace }.count
                 let target = DesignSystemTarget.remote(RemoteSystemRef(hostID: connection.id, namespace: summary.namespace))
                 return DesignsPageModel.System(id: target, name: summary.info.title, source: summary.info.sources.first,
-                                               count: DeleteDesignWords.count(used, "design"), swatches: [],
+                                               count: nativeCount(used, "design"), swatches: [],
                                                menu: designSystemMenu(target))
             }
             // Builds still reading their space, before their agent wrote a system.
@@ -334,11 +334,7 @@ struct RemoteDesignLayoutView: View {
             if let screen = vm.remoteDesignScreen(ref) {
                 DesignCanvasPane(screen: screen, vm: vm,
                                  designName: vm.remoteHosts.allConnections.first { $0.id == ref.hostID }?.state.designs
-                                     .first { $0.id == ref.designID }?.name ?? "",
-                                 anotherDirection: { [vm, agent, pane = threadPaneID] in
-                                     screen.draftAnotherDirection(store: vm.remoteThreadStores.store(for: agent),
-                                                                  input: vm.remoteThreadStores.input(for: agent)) { vm.remoteFocusedPaneID = pane }
-                                 })
+                                     .first { $0.id == ref.designID }?.name ?? "")
                 RemoteDesignChatPane(vm: vm, screen: screen, agent: agent, agentName: agentName, threadPaneID: threadPaneID)
                     .designChatCard()
             }

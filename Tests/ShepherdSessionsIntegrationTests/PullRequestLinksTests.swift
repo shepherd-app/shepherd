@@ -2,7 +2,7 @@ import Foundation
 import Testing
 import ShepherdCore
 import ShepherdProtocol
-import ShepherdSessions
+@testable import ShepherdSessions
 import ShepherdTestSupport
 
 /// Close threads when their pull request merges, kept by the server with no app
@@ -82,10 +82,11 @@ struct PullRequestLinksTests {
         }
     }
 
-    /// Serves the links with gh stood in for by `setup`'s pull request state.
-    private func serve(_ setup: Setup) -> PullRequestLinks {
+    /// Serves the links with gh stood in for by `setup`'s pull request state, each lookup counted.
+    private func serve(_ setup: Setup, counting count: Locked<Int> = Locked(0)) -> PullRequestLinks {
         var hosting = setup.h.server.headlessPullRequestHosting(closeOnMerge: { [unowned setup] in setup.closeOnMerge })
         hosting.lookup = { [unowned setup] _ in
+            count.withValue { $0 += 1 }
             if setup.offline { throw URLError(.notConnectedToInternet) }
             return ThreadPullRequest(ref: Self.ref, state: setup.pullState, headRefName: Self.branch, headRefOid: setup.headRefOid)
         }
@@ -132,12 +133,7 @@ struct PullRequestLinksTests {
         case .running: break
         case .shared:
             // A fork works in the same folder.
-            let space = try #require(setup.h.server.state.spaces.first)
-            let id = AgentID()
-            let pane = LeafPane(cwd: setup.path, agentID: id)
-            let tab = Tab(spaceID: space.id, order: 1, layout: .leaf(pane))
-            let fork = Agent(id: id, name: "Fork", spaceID: space.id, tabID: tab.id, paneID: pane.id)
-            try await setup.h.server.addAgent(fork, withTab: tab)
+            _ = try await addSharing(setup)
         }
 
         await merge(setup, links)
@@ -152,6 +148,115 @@ struct PullRequestLinksTests {
         case .unpushed: #expect(links.closeNotes[setup.agentID] == "1 unpushed commit")
         case .switchOff: #expect(links.closeNotes[setup.agentID] == nil)
         case .shared: #expect(links.closeNotes[setup.agentID] == "another thread uses its checkout")
+        }
+    }
+
+    /// Hook the ID-only host callback after closeTarget, without replacing its actual removal logic.
+    @Test(arguments: ["edit", "commit", "ignored", "fork", "starting", "terminal", "offline", "corrupt", "afterRetirement"])
+    func automaticMergeRechecksItsOriginalProofAndOccupants(_ change: String) async throws {
+        let setup = try await Setup()
+        defer { setup.stop() }
+        let server = setup.h.server, path = URL(fileURLWithPath: setup.path)
+        let terminal = Tab(spaceID: setup.h.server.state.spaces.first?.id, order: 1,
+                           layout: .leaf(LeafPane(cwd: setup.path)))
+        var extra: [Tab] = []
+        let queries = server.serveAgentQueries(.init(defaults: { .init(generateDescription: false) },
+                                                     deleteAgent: { _, _ in Issue.record("Manual removal invoked") },
+                                                     tabs: {
+            if change == "afterRetirement", !server.state.agents.contains(where: { $0.id == setup.agentID }) {
+                return [terminal]
+            }
+            return extra
+        }))
+        defer { queries.hosting = nil }
+        var hosting = server.headlessPullRequestHosting(closeOnMerge: { true })
+        hosting.lookup = { _ in
+            ThreadPullRequest(ref: Self.ref, state: setup.pullState, headRefName: Self.branch, headRefOid: setup.headRefOid)
+        }
+        let remove = hosting.removeWorktreeAgent
+        var reached = false
+        hosting.removeWorktreeAgent = { id in
+            reached = true
+            switch change {
+            case "edit", "commit":
+                try "later".write(to: path.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+                if change == "commit" { try git(["commit", "-am", "later"], in: path) }
+            case "ignored":
+                try "ignored.txt\n".write(to: setup.repo.appendingPathComponent(".git/info/exclude"), atomically: true, encoding: .utf8)
+                try "ignored work".write(to: path.appendingPathComponent("ignored.txt"), atomically: true, encoding: .utf8)
+            case "fork": _ = try await self.addSharing(setup)
+            case "starting": queries.starting[UUID()] = setup.path
+            case "terminal": extra = [terminal]
+            case "offline", "corrupt":
+                let store = AgentRecoveryStore(directory: setup.h.dir.appendingPathComponent("agent-recovery"))
+                let row = RPCThreadState.QueueItem(entry: .init(id: UUID(), text: "unread", sentAt: 1), images: [])
+                try store.save(.init(sessionID: "test", active: false, items: [row], pending: [],
+                                     paused: true, mode: .oneAtATime), for: id)
+                if change == "corrupt" { try Data("{".utf8).write(to: store.file(for: id)) }
+            default: break
+            }
+            return try await remove(id)
+        }
+        let links = server.servePullRequestLinks(hosting)
+        await merge(setup, links)
+        #expect(reached)
+        #expect(server.state.agents.contains { $0.id == setup.agentID } == (change != "afterRetirement"))
+        #expect(FileManager.default.fileExists(atPath: setup.path))
+        #expect(try setup.branches().contains(Self.branch))
+        #expect(!setup.deletedOnGitHub)
+        #expect(links.closeNotes[setup.agentID] != nil)
+        #expect(queries.busy.isEmpty)
+    }
+
+    /// The chat lives outside the checkout, so the occupancy check cannot mask
+    /// losing its input in deleteAgent's recursive side-chat cleanup.
+    @Test(arguments: ["active", "queued", "offline"])
+    func aMergeCannotDiscardSideChatInput(_ mode: String) async throws {
+        let setup = try await Setup()
+        defer { setup.stop() }
+        let server = setup.h.server, parent = setup.agentID
+        let rowID = UUID()
+        let chatID: AgentID
+        let live: PiAgent?
+        let storage = AgentRecoveryStore(directory: setup.h.dir.appendingPathComponent("agent-recovery"))
+        if mode == "offline" {
+            let space = try #require(server.state.spaces.first)
+            var chat = Fixture.agent(in: space)
+            chat.agent.sideChatOf = parent
+            chatID = chat.agent.id
+            try await server.addAgent(chat.agent, withTab: chat.tab)
+            let row = RPCThreadState.QueueItem(entry: .init(id: rowID, text: "unread", sentAt: 1), images: [])
+            try storage.save(.init(sessionID: "offline", active: false, items: [row], pending: [],
+                                   paused: true, mode: .oneAtATime), for: chatID)
+            live = nil
+        } else {
+            let pi = try await PiAgent.launch(on: setup.h, cwd: setup.repo)
+            chatID = pi.agent.id
+            try await server.commitStateOffQueue { state in
+                let index = try #require(state.agents.firstIndex { $0.id == chatID })
+                state.agents[index].sideChatOf = parent
+            }
+            _ = try await pi.send("stall", from: try await pi.ready())
+            let running = try await pi.snapshot("active side chat") { @Sendable snapshot in snapshot.running }
+            if mode == "queued" {
+                _ = try await pi.send("unread", operationID: rowID, from: running)
+                _ = try await pi.snapshot("queued side chat input") { @Sendable snapshot in snapshot.queue?.items.first?.id == rowID }
+            }
+            live = pi
+        }
+        let links = serve(setup)
+        await merge(setup, links)
+        #expect(server.state.agents.contains { $0.id == parent })
+        #expect(server.state.agents.contains { $0.id == chatID && $0.sideChatOf == parent })
+        #expect(links.closeNotes[parent] != nil && !setup.deletedOnGitHub)
+        #expect(FileManager.default.fileExists(atPath: setup.path))
+        if let live {
+            let snapshot = try await live.snapshot()
+            #expect(snapshot.running)
+            if mode == "queued" { #expect(snapshot.queue?.items.first?.id == rowID) }
+        } else {
+            let saved = try Data(contentsOf: storage.file(for: chatID))
+            #expect(try JSONDecoder().decode(AgentRecoveryStore.Checkpoint.self, from: saved).items.first?.entry.id == rowID)
         }
     }
 
@@ -172,17 +277,6 @@ struct PullRequestLinksTests {
         #expect(!setup.h.server.state.agents.contains { $0.id == setup.agentID })
     }
 
-    /// Serves the links with every lookup counted and answered from `setup`'s pull request state.
-    private func serveCounting(_ setup: Setup, _ count: Locked<Int>) -> PullRequestLinks {
-        var hosting = setup.h.server.headlessPullRequestHosting(closeOnMerge: { [unowned setup] in setup.closeOnMerge })
-        hosting.lookup = { [unowned setup] _ in
-            count.withValue { $0 += 1 }
-            if setup.offline { throw URLError(.notConnectedToInternet) }
-            return ThreadPullRequest(ref: Self.ref, state: setup.pullState, headRefName: Self.branch, headRefOid: setup.headRefOid)
-        }
-        return setup.h.server.servePullRequestLinks(hosting)
-    }
-
     /// A merged thread kept for a file that isn't committed, its merge already seen by the poll.
     private func keptDirty(_ setup: Setup, _ links: PullRequestLinks) async throws -> URL {
         let file = URL(fileURLWithPath: setup.path).appendingPathComponent("draft.txt")
@@ -199,7 +293,7 @@ struct PullRequestLinksTests {
         let setup = try await Setup()
         defer { setup.stop() }
         let asked = Locked(0)
-        let links = serveCounting(setup, asked)
+        let links = serve(setup, counting: asked)
         let file = try await keptDirty(setup, links)
 
         for _ in 0..<3 { await links.poll() }
@@ -217,7 +311,7 @@ struct PullRequestLinksTests {
         let setup = try await Setup()
         defer { setup.stop() }
         let asked = Locked(0)
-        let links = serveCounting(setup, asked)
+        let links = serve(setup, counting: asked)
         let file = try await keptDirty(setup, links)
         setup.closeOnMerge = false
         try FileManager.default.removeItem(at: file)
@@ -244,7 +338,7 @@ struct PullRequestLinksTests {
         defer { setup.stop() }
         let other = try await addSharing(setup)
         let asked = Locked(0)
-        let links = serveCounting(setup, asked)
+        let links = serve(setup, counting: asked)
         setup.offline = failing
 
         await links.poll()

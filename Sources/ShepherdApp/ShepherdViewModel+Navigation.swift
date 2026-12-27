@@ -36,15 +36,6 @@ extension ShepherdViewModel {
         return state.agents[position]
     }
 
-    var blockedCount: Int {
-        // The threads waiting on the user. A subagent's question is not among them: it goes to its
-        // parent, which asks the user in its own thread when it must.
-        state.agents.count { $0.status == .blocked }
-            + remoteHosts.connections.filter { $0.phase == .connected }.reduce(0) { total, connection in
-                total + connection.state.agents.count { $0.status == .blocked }
-            }
-    }
-
     /// Spaces the user sees: everything except the reserved hidden automations space (whose
     /// agents are automation runs). They are the New thread page's projects.
     var visibleSpaces: [Space] {
@@ -259,7 +250,6 @@ extension ShepherdViewModel {
     }
 
     func selectAgent(_ id: AgentID) {
-        remoteInspectionRequest = UUID()
         remoteInspectingAgent = nil
         guard !closingThreads.contains(.local(id)), let agent = state.agents.first(where: { $0.id == id }) else { return }
         ShepherdDiagnostics.shared.record(.threadSelected)
@@ -324,7 +314,6 @@ extension ShepherdViewModel {
         rememberThread(row)
         willOpenSidebarThread(row)
         leaveSidebarList()
-        remoteInspectionRequest = UUID()
         remoteInspectingAgent = nil
         if destination != nil { destination = nil }
         selectedRemoteAgent = RemoteAgentRef(hostID: hostID, agentID: agentID)

@@ -455,7 +455,6 @@ final class MobileSearchStore {
 struct ThreadActions: Equatable {
     var ref: AgentRef
     var name: String
-    var hostName: String
     var canRename: Bool
     var canDelete: Bool
     var worktree: Bool
@@ -465,7 +464,6 @@ struct ThreadActions: Equatable {
     @MainActor init(ref: AgentRef, agent: Agent, host: MobileHost) {
         self.ref = ref
         name = agent.name
-        hostName = host.name
         let live = host.phase.isConnected
         let actions = live && host.supports(RemoteProtocol.agentActionsCapability)
         worktree = agent.worktreeBranch != nil
@@ -493,8 +491,7 @@ extension MobileSearchStore {
                                     spoken: "\(design.name), design, \(detail)", thread: nil, snippet: nil)
             ranked.append((entry, rank, index))
         }
-        ranked.sort { $0.rank != $1.rank ? $0.rank < $1.rank : $0.index < $1.index }
-        return ranked.map(\.entry)
+        return Self.ranked(ranked)
     }
 
     /// Go to's Projects whose names match `query` (every one while it is empty), best first.
@@ -566,8 +563,7 @@ extension MobileSearchStore {
                                     thread: thread.flatMap { item.detail == nil ? nil : $0.ref }, snippet: nil)
             ranked.append((entry, rank, index))
         }
-        ranked.sort { $0.rank != $1.rank ? $0.rank < $1.rank : $0.index < $1.index }
-        return ranked.map(\.entry)
+        return Self.ranked(ranked)
     }
 }
 

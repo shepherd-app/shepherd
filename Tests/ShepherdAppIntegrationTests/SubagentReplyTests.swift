@@ -66,7 +66,7 @@ struct SubagentReplyTests {
     static func pressingTheTray() async throws {
         AccessibilityNode.enable()
         let runs = [working, asked]
-        let rows = SubagentPresentation.tray(NativeSubagentTray(runs)).rows
+        let rows = NativeSubagentTray(runs).rows.map(SubagentPresentation.row)
         let log = Log()
         let actions = SubagentActions(
             inspect: { log.opened.append($0.runID) },
@@ -149,7 +149,7 @@ struct SubagentReplyTests {
         try await thread.start()
         defer { thread.stop() }
 
-        let reviewer = SubagentPresentation.names(asked).name, worker = SubagentPresentation.names(working).name
+        let reviewer = nativeRunNames(asked).name, worker = nativeRunNames(working).name
         for (run, verb, field, absent) in [(asked, "Reply", "Reply to \(reviewer)", "Steer"), (working, "Steer", "Steer \(worker)", "Reply")] {
             let window = inspector(thread, run: run)
             defer { window.close() }
@@ -173,7 +173,7 @@ struct SubagentReplyTests {
         let words = "Replace everywhere, and keep the old names as aliases."
         let window = inspector(thread, run: asked, draft: words)
         defer { window.close() }
-        let name = SubagentPresentation.names(asked).name
+        let name = nativeRunNames(asked).name
         try await eventuallyOnMain("the inspector to draw its Reply field") { window.element("Reply to \(name)") != nil }
         try #require(window.controls().first { $0.label == "Reply" }?.isEnabled == true, "Reply is lit once there are words")
 

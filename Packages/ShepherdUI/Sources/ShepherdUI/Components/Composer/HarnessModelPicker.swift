@@ -119,7 +119,6 @@ public enum SHHarnessPickerMetrics {
     static let settingsInsets = EdgeInsets(top: SH.Space.m, leading: 14, bottom: SH.Space.m, trailing: 10)
     static let settingsGap: CGFloat = SH.Space.s
     static let settingsLabelWidth: CGFloat = 58
-    public static let segmentTrackPadding: CGFloat = 1
     static let segmentSize: CGFloat = 12.5
     static let emptyInsets = EdgeInsets(top: 14, leading: SH.Space.l, bottom: 14, trailing: SH.Space.l)
     static let emptyMinHeight: CGFloat = 184
@@ -149,7 +148,6 @@ public enum SHHarnessPickerMetrics {
     static let settingsInsets = EdgeInsets(top: SH.Space.l, leading: SH.Space.xl, bottom: 14, trailing: SH.Space.xl)
     static let settingsGap: CGFloat = 10
     static let settingsLabelWidth: CGFloat = 72
-    public static let segmentTrackPadding: CGFloat = SH.Space.xxs
     static let segmentSize: CGFloat = 15
     static let emptyInsets = EdgeInsets(top: SH.Space.xl, leading: SH.Space.l, bottom: SH.Space.xl, trailing: SH.Space.l)
     static let emptyMinHeight: CGFloat = 224
@@ -189,13 +187,8 @@ public struct SHHarnessModelPicker: View {
     let rail: [SHHarnessRailItem]
     /// The rail's place showing; nil while a search spans them all.
     let tab: String?
-    let sections: [SHHarnessModelSection]
     /// The harness showing has nothing signed in, or its list couldn't be read.
     let empty: SHHarnessEmpty?
-    /// The list's last row (a harness's models, no search): "Sign in to another provider…".
-    let signIn: String?
-    /// The harness showing lists what it had, since it couldn't be read just now.
-    let failure: SHHarnessEmpty?
     /// No list has come yet: the picker is blank rather than say there are no models.
     let loading: Bool
     let thinking: [SHThinkingOption]
@@ -243,10 +236,7 @@ public struct SHHarnessModelPicker: View {
         _query = query
         self.rail = rail
         self.tab = tab
-        self.sections = sections
         self.empty = empty
-        self.signIn = signIn
-        self.failure = failure
         self.loading = loading
         self.thinking = thinking
         self.currentThinking = currentThinking

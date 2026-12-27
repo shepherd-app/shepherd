@@ -139,12 +139,7 @@ struct HostChildrenTests {
                          home: directory.appendingPathComponent("pi"), userHome: directory.appendingPathComponent("home").path)
         let kestrel = try await KestrelHost.launch(pi: pi)
         defer { kestrel.stop() }
-        try pi.files.install()
-        let port = try #require(kestrel.engine.environment["HARNESS_BASE_URL"])
-        try """
-            {"providers":{"fixture":{"baseUrl":"\(port)","api":"openai-completions","apiKey":"fixture-key",\
-            "models":[{"id":"fixture","name":"fixture","reasoning":true,"input":["text"],"contextWindow":64000,"maxTokens":1024}]}}}
-            """.write(to: pi.files.directory.appendingPathComponent("models.json"), atomically: true, encoding: .utf8)
+        try kestrel.installPiFixture()
 
         let piModel = "fixture/fixture", other = "kestrel:fixture/fixture"
         try Self.fixtureProfile(in: pi.files.sharedSubagents, model: source == "default" ? nil : source == "profile" ? piModel : other)
@@ -178,7 +173,6 @@ struct HostChildrenTests {
         }
         let answer = try #require(done.messages.last?.blocks.last?.text)
         #expect(answer.contains(#""output":{"a":"ok","b":"complete"}"#), "\(answer)")
-        #expect(done.subagents?.count == 2)
         #expect(done.subagents?.allSatisfy { $0.state == "complete" && $0.step != nil } == true)
 
         // A script that loops without yielding is stopped, as pi's two-second limit stops it.

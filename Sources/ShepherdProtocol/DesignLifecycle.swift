@@ -29,19 +29,17 @@ public enum DesignNaming {
     /// A project imported again (ImportAgain): "Checkout funnel 2", then "Checkout funnel 3", the
     /// first number no design is named; `name` itself while it is free.
     public static func importName(_ name: String, taken: some Sequence<String>) -> String {
-        let taken = Set(taken.map { $0.lowercased() })
-        let base = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard taken.contains(base.lowercased()) else { return base }
-        var number = 2
-        while taken.contains("\(base) \(number)".lowercased()) { number += 1 }
-        return "\(base) \(number)"
+        numbered(name.trimmingCharacters(in: .whitespacesAndNewlines), taken: taken)
     }
 
     /// Duplicate: "Checkout funnel copy", then "Checkout funnel copy 2", as a board's Duplicate
     /// names its copy.
     public static func duplicateName(_ name: String, taken: some Sequence<String>) -> String {
+        numbered(name.trimmingCharacters(in: .whitespacesAndNewlines) + " copy", taken: taken)
+    }
+
+    private static func numbered(_ base: String, taken: some Sequence<String>) -> String {
         let taken = Set(taken.map { $0.lowercased() })
-        let base = name.trimmingCharacters(in: .whitespacesAndNewlines) + " copy"
         guard taken.contains(base.lowercased()) else { return base }
         var number = 2
         while taken.contains("\(base) \(number)".lowercased()) { number += 1 }

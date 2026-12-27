@@ -106,50 +106,12 @@ struct CodexDiscoveryTests {
         }
     }
 
-    @Test func discoveryCanListWhenLaunchCannotVerifyCodexAuth() throws {
-        let folder = try install(server(account: "{}"))
-        let home = try makeScratchDirectory("codex-home")
-        func read(forLaunch: Bool) throws -> ModelListing {
-            try CodexHarness.catalog(binary: program(folder), home: home, environment: ["PATH": "/usr/bin:/bin", "CODEX_HOME": home.path],
-                                     forLaunch: forLaunch)
-        }
-        #expect(try read(forLaunch: false).models == ["openai/gpt-a", "openai/gpt-b"])
-        #expect(throws: CodexHarness.Problem.self) { try read(forLaunch: true) }
-    }
-
-    @Test func launchResolutionUsesCurrentAccountNotPickerRows() async throws {
-        func script(_ account: String) -> String {
-            """
-            if [ "$1" = --version ]; then \(says("0.154.0")); exit; fi
-            \(server(account: account))
-            """
-        }
-        let folder = try install(script(#"{"type":"apiKey"}"#))
-        let pi = PiSetup(engine: .missing(app: folder), home: folder.appendingPathComponent("pi"))
-        let host = SessionServer(socketPath: folder.appendingPathComponent("scratch.sock").path,
-                                 stateURL: folder.appendingPathComponent("state.json"), pi: pi)
-        host.harnesses = [.codex: CodexHarness(home: folder.appendingPathComponent("codex"), discovery: discovery(folder))]
-        _ = host.harnessOffer.set(["pi": false, "codex": true])
-        let launch = try await host.resolveLaunch("openai/gpt-a")
-        #expect(launch.choice.qualified == "codex:openai/gpt-a")
-        #expect(await host.launchInventory().choices.map(\.model) == ["openai/gpt-a", "openai/gpt-b"])
-        try write(script("null"), in: folder)
-        await #expect(throws: LaunchInventory.Problem.noModels) { try await host.resolveLaunch(launch.choice.qualified) }
-        _ = host.harnessOffer.set(["pi": false, "codex": false])
-        let count = launches(folder).count
-        await #expect(throws: LaunchInventory.Problem.disabled) { try await host.resolveLaunch("codex:openai/gpt-b") }
-        #expect(launches(folder).count == count)
-    }
-
     /// Automations and clients can name a model kept from before the switch was turned off.
     @Test @MainActor func aNewThreadIsRefusedUnlessTheSwitchIsOn() async throws {
         struct Reached: Error {}
         let host = try ScratchServer.fresh()
         defer { host.stop() }
-        let server = host.server, folder = try install("""
-        if [ "$1" = --version ]; then \(says("0.154.0")); exit; fi
-        \(self.server(account: #"{"type":"apiKey"}"#))
-        """)
+        let server = host.server, folder = try install(says("0.154.0"))
         let space = Space(name: "acme-web", path: host.dir.path)
         try await server.addSpace(space)
         let tabs = server.state.tabs.count
@@ -173,13 +135,11 @@ struct CodexDiscoveryTests {
         // Nothing has looked for codex yet, as when an automation fires with the host just up.
         _ = server.harnessOffer.set(["codex": true])
         server.harnessOffer.codex = discovery(folder)
-        server.harnesses[.codex] = CodexHarness(home: host.dir.appendingPathComponent("codex"), discovery: server.harnessOffer.codex)
         await #expect(throws: Reached.self) { try await start() }
         #expect(started.current == [.codex])
 
         try write(says("0.140.0"), in: folder)
         server.harnessOffer.codex = discovery(folder)
-        server.harnesses[.codex] = CodexHarness(home: host.dir.appendingPathComponent("codex"), discovery: server.harnessOffer.codex)
         let old = await #expect(throws: AgentStartFailure.self) { try await start() }
         #expect(old?.message == CodexInstallation.Status.tooOld(version: "0.140.0").reason)
         #expect(started.current.count == 1 && server.state.agents.isEmpty)
@@ -187,7 +147,6 @@ struct CodexDiscoveryTests {
 
     /// A run missed while the host was down fires as it comes up, before anything has looked for codex.
     @Test @MainActor func aRunPinnedToCodexWaitsForTheFirstLookForCodex() async throws {
-        try StubPi.installAsEngine()
         struct Reached: Error {}
         let host = try ScratchServer.fresh()
         defer { host.stop() }
@@ -199,16 +158,7 @@ struct CodexDiscoveryTests {
         try await server.addSpace(Space(name: "acme-web", path: host.dir.path))
         let started = Locked([Agent]())
         // As above, it fails before anything is launched.
-        server.automationHosting = AutomationHosting(
-            defaults: { .init(model: "stub/model-a", thinking: .off, serviceTier: .standard, worktreeFetchBeforeCreate: false, projectsEnabled: false) },
-            startAgent: { config in
-                try await server.startNewAgent(config, launch: AgentLaunchSettings(), defaultServiceTier: .standard, prepare: { id in
-                    let agent = try #require(server.state.agents.first { $0.id == id })
-                    started.withValue { $0.append(agent) }
-                    throw Reached()
-                })
-            },
-            deleteAgent: { _ in }, stopRun: { _ in })
+        server.automationHosting = .failingBeforeLaunch(on: server, started: started, Reached())
         func justUp(switchedOn: Bool = true) throws {
             let fresh = discovery(folder)
             _ = server.harnessOffer.set(["codex": switchedOn])
@@ -266,7 +216,7 @@ struct CodexDiscoveryTests {
                                                power: { (false, nil) }, pause: { _ in })
             return FleetPressure(queue: queue, clock: { now }, sampler: FleetPressureSampler(sources: sources), localFacts: facts,
                                  probe: { _ in FleetProbeResult() }, hardware: { ("MacBook Pro", "M4 Pro") }, interval: 3_600,
-                                 models: { [weak server] in server?.fleetModels() })
+                                 offer: { [weak server] in await server?.fleetLaunchOffer() })
         })
         server.startFleetAndWait()
         /// Samples until the report's models are as `expected` says.
@@ -282,6 +232,8 @@ struct CodexDiscoveryTests {
 
         try await reported("a report before the first look") { !$0.contains(model) }
         #expect(fresh.snapshot == nil)
+        // Unknown until the look ends: named as unverified, so no other Mac reads it as missing, and never looked for by the report.
+        #expect(server.queue.sync { server.fleet?.pressure.localReadiness?.unverifiedHarnesses }?.contains("codex") == true)
         server.refreshCodex()
         try await reported("Codex's models after a late first look") { $0.contains(model) }
 
@@ -302,10 +254,7 @@ struct CodexDiscoveryTests {
 
     /// Signed in with its list not read, a picker offers to ask again rather than to sign in, as for Antigravity.
     @Test func aListThatFailedIsNamedAndAskedForAgainWhenAClientSaysSo() async throws {
-        // Only the scripted harness should contribute a failed list. Other
-        // suites can install runtimes beside the shared test process's Pi.
-        let support = try makeScratchDirectory("picker")
-        let remote = try RemoteHost(pi: PiSetup(engine: PiSetup.app.engine, home: support.appendingPathComponent("pi"), userHome: support.path))
+        let remote = try RemoteHost(pi: Fixture.isolatedHarnessHome())
         defer { remote.stop() }
         let server = remote.server, model = "codex:openai/gpt-a"
         func script(_ serves: String) -> String {

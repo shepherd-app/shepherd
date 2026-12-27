@@ -161,14 +161,12 @@ public struct SHTouchFoldRow: View {
     let count: Int
     let kind: SHDiffLineKind
     let range: String
-    let leading: CGFloat
     let action: () -> Void
 
-    public init(count: Int, kind: SHDiffLineKind, range: String, leading: CGFloat, action: @escaping () -> Void) {
+    public init(count: Int, kind: SHDiffLineKind, range: String, action: @escaping () -> Void) {
         self.count = count
         self.kind = kind
         self.range = range
-        self.leading = leading
         self.action = action
     }
 
@@ -244,7 +242,7 @@ public struct SHSplitDiffRow: View, Equatable {
 
 /// Stripes at 135°, every 6pt: the side of a split row with no line opposite.
 struct SHHatchStripes: Shape {
-    static let spacing: CGFloat = 6
+    var spacing: CGFloat = 6
 
     func path(in rect: CGRect) -> Path {
         var path = Path()
@@ -252,7 +250,7 @@ struct SHHatchStripes: Shape {
         while x < rect.maxX {
             path.move(to: CGPoint(x: x, y: rect.maxY))
             path.addLine(to: CGPoint(x: x + rect.height, y: rect.minY))
-            x += Self.spacing
+            x += spacing
         }
         return path
     }
@@ -277,7 +275,7 @@ public struct SHSplitFoldRow: View {
     }
 
     public var body: some View {
-        let fold = SHTouchFoldRow(count: count, kind: kind, range: range, leading: SHTouchDiffMetrics.annotationLeading(gutters: 1), action: action)
+        let fold = SHTouchFoldRow(count: count, kind: kind, range: range, action: action)
         HStack(spacing: 0) {
             if side == .new { blank } else { fold }
             SHHairline(.vertical)
@@ -300,7 +298,7 @@ public struct SHSplitFoldRow: View {
             SHTouchHunkHeader("@@ -12,55 +12,21 @@ struct FleetView: View")
             SHTouchDiffLine(line(1, .context, 12, 12, "  let connected = connection.phase == .connected"))
             SHTouchDiffLine(line(2, .removed, 15, nil, "      Section {"))
-            SHTouchFoldRow(count: 13, kind: .removed, range: "18–32", leading: SHTouchDiffMetrics.annotationLeading(gutters: 1)) {}
+            SHTouchFoldRow(count: 13, kind: .removed, range: "18–32") {}
             SHTouchDiffLine(line(3, .added, nil, 16, "        HostCard(connection: connection) { showingSettings = true } // a long line wraps on the phone"),
                             selected: true)
             SHTouchDiffLine(line(4, .added, nil, 17, "          .listRowBackground(tokens.sidebar)"), gutters: 2)

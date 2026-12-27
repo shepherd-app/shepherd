@@ -4,7 +4,7 @@ import ShepherdSessions
 
 extension ShepherdViewModel {
     /// A thread in the space's own checkout, with `defaults` and no opening prompt.
-    static func quickAgentConfig(for space: Space, defaults: AgentDefaults = .piDefaults) -> NewAgentConfig {
+    static func quickAgentConfig(for space: Space, defaults: AgentDefaults = AgentDefaults(model: nil, thinking: .medium)) -> NewAgentConfig {
         NewAgentConfig(spaceID: space.id, workingDirectory: space.path, model: defaults.model,
                        thinking: defaults.thinking, initialPrompt: nil)
     }

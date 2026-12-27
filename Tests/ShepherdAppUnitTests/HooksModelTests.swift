@@ -98,7 +98,7 @@ struct HooksModelTests {
     /// JSON that doesn't read keeps the pane open with the person's text and the line that failed.
     @Test func jsonThatDoesNotReadStaysOpenWithItsError() {
         let entry = Self.snapshot.entries[0]
-        let editor = HookEditorModel(editing: entry, targets: [], label: "This Mac", home: Self.home)
+        let editor = HookEditorModel(editing: entry, targets: [], label: "This Mac")
         editor.pane = .json
         editor.jsonText = "{\n  \"hooks\": {"
         editor.pane = .form

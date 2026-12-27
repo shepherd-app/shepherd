@@ -48,11 +48,9 @@ struct LoopTemplateChips: View {
     }
 }
 
-/// Run or Goal, and a Goal loop's goal in words. A saved Goal loop stays one: no request turns it
-/// back into a Run loop.
+/// Run or Goal, for a loop that is not a Goal loop yet.
 struct LoopKindSection: View {
     @Binding var loop: LoopSpecForm
-    let savedGoal: Bool
     let switchToGoal: () -> Void
 
     var body: some View {
@@ -61,18 +59,9 @@ struct LoopKindSection: View {
                 if kind == .goal, loop.kind != .goal { switchToGoal() }
                 loop.kind = kind
             }), options: [(.run, "Run"), (.goal, "Goal")])
-                .disabled(savedGoal)
                 .listRowInsets(EdgeInsets(top: SH.Space.s, leading: SH.Space.l, bottom: SH.Space.s, trailing: SH.Space.l))
-            if loop.kind == .goal {
-                TextField("Goal", text: $loop.goal, prompt: Text("p95 checkout latency under 300 ms"), axis: .vertical)
-                    .font(.sh(.ui))
-                    .lineLimit(1...4)
-                    .accessibilityLabel("Goal")
-            }
         } footer: {
-            Text(loop.kind == .goal
-                 ? (savedGoal ? "A goal loop stays one. Delete it and make a run loop instead." : "Each cycle suggests, offers options for you to pick, builds a pull request and learns from it.")
-                 : "Each event starts one thread that follows the prompt.")
+            Text("Each event starts one thread that follows the prompt.")
         }
     }
 }

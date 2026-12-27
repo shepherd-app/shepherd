@@ -39,7 +39,7 @@ public struct SHFileSource: View {
 
 /// What an open file shows while its file is on its way, or when it cannot be had.
 public struct SHFileNotice: View {
-    public enum Kind: Equatable, Sendable { case loading, unavailable, failed(String) }
+    public enum Kind: Equatable, Sendable { case loading, failed(String) }
     let kind: Kind
     let retry: (() -> Void)?
 
@@ -54,10 +54,6 @@ public struct SHFileNotice: View {
             switch kind {
             case .loading:
                 Text("Opening…").font(.sh(.ui)).foregroundStyle(sh.textTertiary)
-            case .unavailable:
-                Text("This file isn’t available").font(.sh(.headline)).foregroundStyle(sh.textPrimary)
-                Text("It was moved or deleted, it is too large to open here, or the host can’t serve it.")
-                    .font(.sh(.caption)).foregroundStyle(sh.textTertiary).multilineTextAlignment(.center)
             case .failed(let message):
                 Text(message).font(.sh(.ui)).foregroundStyle(sh.textSecondary).multilineTextAlignment(.center)
                 if let retry { Button("Try again", action: retry).buttonStyle(.sh(.secondary, size: .s)) }

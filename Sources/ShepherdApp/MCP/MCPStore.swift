@@ -693,6 +693,4 @@ final class MCPStore {
         signIn?.cancel()
         signIn = nil
     }
-
-    static func ms(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 * 1000).rounded()) }
 }
