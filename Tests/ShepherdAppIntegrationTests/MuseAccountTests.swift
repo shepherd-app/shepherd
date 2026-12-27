@@ -10,7 +10,8 @@ import Testing
 @MainActor
 struct MuseAccountTests {
     // Only a scratch executable and memory-backed credentials. Never invoke Muse or the Keychain.
-    private func fixture(_ home: URL) throws -> MuseAccounts {
+    // Markers in the scratch home choose the behaviour; `reads`, `logins` and `overlap` record it.
+    private func fixture(_ home: URL, limits: MuseAccounts.Limits = .init()) throws -> MuseAccounts {
         let helper = home.appendingPathComponent("muse-fixture")
         let script = #"""
         #!/bin/sh
@@ -28,19 +29,57 @@ struct MuseAccountTests {
         case "$notification" in *'"initialized"'*) ;; *) exit 4 ;; esac
         read -r request
         case "$request" in *'"account/read"'*) ;; *) exit 5 ;; esac
+        mkdir busy 2>/dev/null || touch overlap
+        echo read >> reads
+        if test -f slow-read; then sleep 0.4; fi
+        while test -f hold-read; do sleep 0.02; done
         state=loggedOut
         if test -f signed-in; then state=accountLogin; fi
         if test -f shared-key; then state=apiKey; fi
-        echo '{"jsonrpc":"2.0","id":2,"result":{"credentialRequired":true,"state":"'"$state"'"}}'
+        rmdir busy 2>/dev/null || true
+        save() { mkdir -p config/muse; echo '{"providers":{"meta":{"storage":"file","grant":"'"$$"'"}}}' > config/muse/auth.json; touch signed-in; }
+        if test -f read-error-and-result || { test -f verify-error-and-result && test -f signed-in; }; then
+            echo '{"jsonrpc":"2.0","id":2,"result":{"credentialRequired":true,"state":"'"$state"'"},"error":{"code":-32000,"message":"fixture"}}'
+        elif test -f read-malformed; then
+            echo '{"jsonrpc":"2.0","id":2,"result":{"credentialRequired":true,"state":7}}'
+        elif test -f read-stateless; then
+            echo '{"jsonrpc":"2.0","id":2,"result":{"credentialRequired":true}}'
+        else
+            echo '{"jsonrpc":"2.0","id":2,"result":{"credentialRequired":true,"state":"'"$state"'"}}'
+        fi
         read -r request
         case "$request" in
           *'"account/loginStart"'*'"deviceCode"'*)
             echo '{"jsonrpc":"2.0","id":3,"result":{"verificationUrl":"https://dev.meta.ai/device","userCode":"ABCD-1234"}}'
+            echo login >> logins
             if test -f wait; then read -r request; exit 6; fi
-            touch signed-in
+            if test -f denied; then
+                echo '{"jsonrpc":"2.0","method":"account/loginCompleted","params":{"outcome":"denied"}}'
+                exit 0
+            fi
+            mkdir busy 2>/dev/null || touch overlap
+            if test -f delay-write || test -f lose-write; then
+                # Meta's grant is announced before the login is saved.
+                echo '{"jsonrpc":"2.0","method":"account/loginCompleted","params":{"outcome":"granted"}}'
+                sleep 0.5
+                if test -f delay-write; then save; fi
+                # What Muse saved changes without a new Meta login in it.
+                if test -f saved-garbage; then echo 'not json' > config/muse/auth.json; fi
+                if test -f saved-removed; then rm -f config/muse/auth.json; fi
+                if test -f saved-without-meta; then echo '{"providers":{"other":{"grant":"new"}}}' > config/muse/auth.json; fi
+                if test -f saved-other-provider; then
+                    echo '{"version":2,"providers":{"other":{"grant":"'"$$"'"},"meta":{"grant":"prior","storage":"file"}}}' > config/muse/auth.json
+                fi
+                rmdir busy 2>/dev/null || true
+                exit 0
+            fi
+            save
+            rmdir busy 2>/dev/null || true
             echo '{"jsonrpc":"2.0","method":"account/loginCompleted","params":{"outcome":"granted"}}' ;;
           *'"account/logout"'*)
+            mkdir busy 2>/dev/null || touch overlap
             mv signed-in signed-out
+            rmdir busy 2>/dev/null || true
             echo '{"jsonrpc":"2.0","id":3,"result":{"credentialRequired":true,"state":"loggedOut"}}' ;;
           *) exit 7 ;;
         esac
@@ -50,7 +89,205 @@ struct MuseAccountTests {
         let memory = InMemorySecretStore()
         return MuseAccounts(home: home, executable: { helper }, readKey: { memory.value(for: "meta-api") }, writeKey: { value in
             if let value { try memory.set(value, for: "meta-api") } else { memory.remove("meta-api") }
-        })
+        }, limits: limits)
+    }
+
+    private func lines(_ name: String, in home: URL) -> Int {
+        (try? String(contentsOf: home.appendingPathComponent(name), encoding: .utf8))?.split(separator: "\n").count ?? 0
+    }
+
+    private func exists(_ name: String, in home: URL) -> Bool {
+        FileManager.default.fileExists(atPath: home.appendingPathComponent(name).path)
+    }
+
+    /// Starts a sign-in with `markers` set and returns how it ended.
+    private func signIn(_ markers: [String], limits: MuseAccounts.Limits = .init(), savedBefore: String? = nil,
+                        check: (URL, MuseAccountStore, HostSignInProgress) async throws -> Void) async throws {
+        let home = try makeScratchDirectory("muse-sign-in")
+        defer { try? FileManager.default.removeItem(at: home) }
+        for marker in markers { try Data().write(to: home.appendingPathComponent(marker)) }
+        if let savedBefore {
+            try FileManager.default.createDirectory(at: home.appendingPathComponent("config/muse"), withIntermediateDirectories: true)
+            try Data(savedBefore.utf8).write(to: home.appendingPathComponent("config/muse/auth.json"))
+        }
+        let store = MuseAccountStore(accounts: try fixture(home, limits: limits))
+        var changes = 0
+        store.didChange = { changes += 1 }
+        let runs = RemoteSignIns()
+        guard case .signIn(let started) = try await store.perform(.signIn, provider: "meta", runs: runs) else {
+            Issue.record("Expected a sign-in"); return
+        }
+        var ended = started
+        try await eventuallyAsync("the sign-in to end") {
+            ended = try await runs.act(started.id, .poll)
+            return ended.phase == .done || ended.phase == .failed
+        }
+        #expect(!store.pending && changes == 1)
+        #expect(ended.authorizationURL == nil && ended.deviceCode == nil)
+        #expect(lines("logins", in: home) == 1 && !exists("overlap", in: home))
+        try await check(home, store, ended)
+    }
+
+    @Test func aLoginSavedAfterTheGrantIsWaitedForAndReadBackBeforeSuccess() async throws {
+        try await signIn(["delay-write"]) { home, store, ended in
+            #expect(ended.phase == .done)
+            #expect(exists("signed-in", in: home))
+            // The account before the sign-in, the login's own read, the fresh one that verified it, and this one.
+            #expect(await store.inventory().map(\.auth) == [.signedIn, .notSignedIn])
+            #expect(lines("reads", in: home) == 4)
+        }
+    }
+
+    @Test func aGrantedLoginMuseCannotReadBackFailsWithoutAnotherLoginOrChange() async throws {
+        try await signIn(["lose-write"]) { home, store, ended in
+            #expect(ended.phase == .failed && ended.message?.contains("can’t read the account") == true)
+            #expect(!exists("signed-in", in: home) && !exists("signed-out", in: home))
+            #expect(await store.inventory().map(\.auth) == [.notSignedIn, .notSignedIn])
+        }
+    }
+
+    /// An account already signed in reads as signed in whether or not the new grant was saved.
+    @Test func signingInAgainSucceedsOnlyWhenWhatMuseSavedChanged() async throws {
+        let prior = #"{"providers":{"meta":{"storage":"file","grant":"prior"}}}"#
+        func saved(_ home: URL) -> String? { try? String(contentsOf: home.appendingPathComponent("config/muse/auth.json"), encoding: .utf8) }
+        try await signIn(["signed-in", "lose-write"], savedBefore: prior) { home, store, ended in
+            #expect(ended.phase == .failed && ended.message?.contains("can’t read the account") == true)
+            #expect(saved(home) == prior && exists("signed-in", in: home))
+            #expect(await store.inventory().map(\.auth) == [.signedIn, .notSignedIn])
+        }
+        // Neither losing sight of the saved login nor a change to anything but Meta's entry is a new grant.
+        for change in ["saved-garbage", "saved-removed", "saved-without-meta", "saved-other-provider"] {
+            try await signIn(["signed-in", "lose-write", change], savedBefore: prior) { home, _, ended in
+                #expect(ended.phase == .failed && ended.message?.contains("can’t read the account") == true, "\(change)")
+                #expect(saved(home) != prior && exists("signed-in", in: home), "\(change)")
+            }
+        }
+        // Nor is a saved login that could not be read when the challenge was issued.
+        try await signIn(["signed-in"], savedBefore: "not json") { home, _, ended in
+            #expect(ended.phase == .failed && saved(home)?.contains("grant") == true)
+        }
+        for markers in [["signed-in"], ["signed-in", "delay-write"]] {
+            try await signIn(markers, savedBefore: prior) { home, store, ended in
+                #expect(ended.phase == .done)
+                #expect(saved(home) != prior && saved(home)?.contains("grant") == true)
+                #expect(await store.inventory().map(\.auth) == [.signedIn, .notSignedIn])
+            }
+        }
+    }
+
+    @Test func anAccountReplyWithAnErrorOrNoUnderstoodStateConfirmsNothing() async throws {
+        // A granted and saved login whose read-back carries both a result and an error is not verified.
+        try await signIn(["verify-error-and-result"]) { home, _, ended in
+            #expect(ended.phase == .failed && ended.message?.contains("can’t read the account") == true)
+            #expect(ended.message?.contains("fixture") == false && exists("signed-in", in: home))
+        }
+        let home = try makeScratchDirectory("muse-replies")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let accounts = try fixture(home)
+        try Data().write(to: home.appendingPathComponent("signed-in"))
+        #expect(accounts.inventory().first?.auth == .signedIn && accounts.inventory().first?.problem == nil)
+        for marker in ["read-error-and-result", "read-malformed", "read-stateless"] {
+            let file = home.appendingPathComponent(marker)
+            try Data().write(to: file)
+            let row = accounts.inventory().first
+            #expect(row?.auth != .signedIn && row?.problem != nil && row?.problem?.contains("fixture") == false, "\(marker)")
+            #expect(throws: RemoteCreateAgentError.self) { try accounts.logout() }
+            #expect(throws: RemoteCreateAgentError.self) { try accounts.login { _, _ in Issue.record("Unexpected challenge") } }
+            #expect(exists("signed-in", in: home) && !exists("signed-out", in: home) && lines("logins", in: home) == 0)
+            try FileManager.default.removeItem(at: file)
+        }
+        #expect(accounts.inventory().first?.auth == .signedIn)
+    }
+
+    @Test func readsWaitingWhenASignInStartsAreAnsweredBeforeThePersonApproves() async throws {
+        let home = try makeScratchDirectory("muse-waiting-reads")
+        defer { try? FileManager.default.removeItem(at: home) }
+        for marker in ["wait", "hold-read"] { try Data().write(to: home.appendingPathComponent(marker)) }
+        let store = MuseAccountStore(accounts: try fixture(home))
+        let runs = RemoteSignIns()
+        var answers: [[HostProviderStatus.Auth]] = []
+        // One read is in flight when the sign-in starts, and one arrives while it is still fenced.
+        Task { answers.append(await store.inventory().map(\.auth)) }
+        try await eventuallyOnMain("the read to start") { lines("reads", in: home) == 1 }
+        guard case .signIn(let started) = try await store.perform(.signIn, provider: "meta", runs: runs) else {
+            Issue.record("Expected a sign-in"); return
+        }
+        Task { answers.append(await store.inventory().map(\.auth)) }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(answers.isEmpty && store.pending)
+        try FileManager.default.removeItem(at: home.appendingPathComponent("hold-read"))
+        do {
+            try await eventuallyOnMain("both readers to be answered") { answers.count == 2 }
+        } catch {
+            _ = try? await runs.act(started.id, .cancel)
+            throw error
+        }
+        #expect(answers == Array(repeating: [.notSignedIn, .notSignedIn], count: 2))
+        // Nobody has approved anything: the sign-in is still waiting, and the held read was the only one besides its own.
+        try await eventuallyAsync("the device code") { try await runs.act(started.id, .poll).deviceCode == "ABCD-1234" }
+        #expect(store.pending && lines("reads", in: home) == 2 && !exists("overlap", in: home))
+        _ = try await runs.act(started.id, .cancel)
+        try await eventuallyOnMain("release the cancelled login") { !store.pending }
+    }
+
+    @Test func aRejectedOrTimedOutLoginSaysSoAndLeavesTheAccountAlone() async throws {
+        try await signIn(["denied"]) { home, _, ended in
+            #expect(ended.phase == .failed && ended.message == "Meta sign-in didn’t finish. Try signing in again.")
+            // The account before the sign-in and the login's own read: nothing is verified or retried.
+            #expect(!exists("signed-in", in: home) && lines("reads", in: home) == 2)
+        }
+        var limits = MuseAccounts.Limits()
+        limits.login = 0.5
+        try await signIn(["wait"], limits: limits) { home, _, ended in
+            #expect(ended.phase == .failed && ended.message == "Meta sign-in timed out. Try signing in again.")
+            // The account before the sign-in and the login's own read: nothing is verified or retried.
+            #expect(!exists("signed-in", in: home) && lines("reads", in: home) == 2)
+        }
+    }
+
+    @Test func equalReadsShareOneProcessAndAReadBegunBeforeAChangeIsNotItsAnswer() async throws {
+        let home = try makeScratchDirectory("muse-reads")
+        defer { try? FileManager.default.removeItem(at: home) }
+        for marker in ["slow-read", "signed-in"] { try Data().write(to: home.appendingPathComponent(marker)) }
+        let store = MuseAccountStore(accounts: try fixture(home))
+        async let first = store.inventory(), second = store.inventory(), third = store.inventory()
+        #expect(await [first, second, third].map { $0.map(\.auth) } == Array(repeating: [.signedIn, .notSignedIn], count: 3))
+        #expect(lines("reads", in: home) == 1)
+
+        // A read is in flight when the sign-out arrives: the sign-out waits for it, and the reader
+        // gets the account as it is after the change, never the answer from before it.
+        let stale = Task { await store.inventory() }
+        try await eventuallyOnMain("the read to start") { lines("reads", in: home) == 2 }
+        guard case .providers(let after) = try await store.perform(.signOut, provider: "meta", runs: RemoteSignIns()) else {
+            Issue.record("Expected accounts"); return
+        }
+        #expect(after.map(\.auth) == [.notSignedIn, .notSignedIn])
+        #expect(await stale.value.map(\.auth) == [.notSignedIn, .notSignedIn])
+        #expect(exists("signed-out", in: home) && !exists("overlap", in: home))
+        // The stale read, the sign-out's own, and one shared read of the result.
+        #expect(lines("reads", in: home) == 4)
+    }
+
+    @Test func aWaitingSignInAnswersReadsFromBeforeItAndCancellingReleasesIt() async throws {
+        let home = try makeScratchDirectory("muse-cancel")
+        defer { try? FileManager.default.removeItem(at: home) }
+        try Data().write(to: home.appendingPathComponent("wait"))
+        let store = MuseAccountStore(accounts: try fixture(home))
+        let runs = RemoteSignIns()
+        guard case .signIn(let started) = try await store.perform(.signIn, provider: "meta", runs: runs) else {
+            Issue.record("Expected a sign-in"); return
+        }
+        try await eventuallyAsync("the device code") { try await runs.act(started.id, .poll).deviceCode == "ABCD-1234" }
+        let reads = lines("reads", in: home)
+        #expect(await store.inventory().map(\.auth) == [.notSignedIn, .notSignedIn])
+        #expect(lines("reads", in: home) == reads)
+        await #expect(throws: RemoteCreateAgentError.self) { try await store.perform(.signOut, provider: "meta", runs: runs) }
+        let cancelled = try await runs.act(started.id, .cancel)
+        #expect(cancelled.phase == .failed)
+        try await eventuallyOnMain("release the cancelled login") { !store.pending }
+        #expect(!exists("signed-in", in: home) && lines("logins", in: home) == 1)
+        #expect(await store.inventory().map(\.auth) == [.notSignedIn, .notSignedIn])
+        #expect(lines("reads", in: home) == reads + 1 && !exists("overlap", in: home))
     }
 
     @Test func deviceLoginAndKeyLifecycleOverHostSocket() async throws {

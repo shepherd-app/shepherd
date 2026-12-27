@@ -10,6 +10,13 @@ public struct MuseAccounts: Sendable {
     private let executable: @Sendable () -> URL?
     private let readKey: @Sendable () throws -> String?
     private let writeKey: @Sendable (String?) throws -> Void
+    private let limits: Limits
+
+    /// Seconds. `settle` is how long Muse gets to finish saving and exit by itself after a change.
+    package struct Limits: Sendable {
+        package var read: TimeInterval = 12, login: TimeInterval = 300, loginSettle: TimeInterval = 5, logoutSettle: TimeInterval = 2
+        package init() {}
+    }
 
     /// Test runners and standalone tools must never access the Mac’s shared login or Keychain.
     package static func supportsApp(_ identifier: String?) -> Bool {
@@ -30,7 +37,9 @@ public struct MuseAccounts: Sendable {
     }
 
     package init(home: URL, executable: @escaping @Sendable () -> URL?,
-                 readKey: @escaping @Sendable () throws -> String?, writeKey: @escaping @Sendable (String?) throws -> Void) {
+                 readKey: @escaping @Sendable () throws -> String?, writeKey: @escaping @Sendable (String?) throws -> Void,
+                 limits: Limits = Limits()) {
+        self.limits = limits
         self.home = home
         self.executable = executable
         self.readKey = readKey
@@ -83,7 +92,37 @@ public struct MuseAccounts: Sendable {
     package func login(challenge: @escaping @Sendable (String, String) -> Void) throws {
         MuseUsage.clear(home: home)
         Self.clearKeychainMetaSlot(home: home)
-        _ = try exchange(.login, challenge: challenge)
+        let before = LoginEvidence()
+        _ = try exchange(.login, challenge: challenge, evidence: before)
+        // Meta granting the login is not Muse having saved it. Ask a fresh process, once: on any
+        // other answer say so, and neither touch what Muse saved nor start another login.
+        try Task.checkCancellation()
+        let saved: Frame.Payload
+        do { saved = try exchange(.read) } catch is CancellationError { throw CancellationError() } catch { throw Self.unverified }
+        guard saved.state == "accountLogin" else { throw Self.unverified }
+        // An account that was already signed in reads the same whether or not the new grant was
+        // saved. Only Muse's saved Meta login, readable both at the challenge and now, and different,
+        // tells them apart. Not being able to read it is never evidence. A token Muse renews by
+        // itself while the person approves looks the same; nothing here can rule that out.
+        if before.state != "loggedOut" {
+            guard let then = before.saved, let now = savedLogin(), then != now else { throw Self.unverified }
+        }
+    }
+
+    /// What the login's own process saw before the grant. Never logged, sent or kept.
+    private final class LoginEvidence {
+        var state: String?
+        var saved: SHA256Digest?
+    }
+
+    /// A digest of Muse's saved Meta login alone (see `MuseHarness.environment`), only to compare.
+    /// Nil when the file or that entry is missing or unreadable. Other providers never count.
+    private func savedLogin() -> SHA256Digest? {
+        guard let data = try? Data(contentsOf: home.appendingPathComponent("config/muse/auth.json")),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let meta = (object["providers"] as? [String: Any])?["meta"] as? [String: Any], !meta.isEmpty,
+              let entry = try? JSONSerialization.data(withJSONObject: meta, options: [.sortedKeys]) else { return nil }
+        return SHA256.hash(data: entry)
     }
 
     package func logout() throws {
@@ -115,6 +154,7 @@ public struct MuseAccounts: Sendable {
 
     private static let unavailable = RemoteCreateAgentError("Couldn’t access Muse Code accounts. Update Muse Code on the host and try again.")
     private static let unsupported = RemoteCreateAgentError("This version of Muse Code doesn’t support account access. Update Muse Code on the host.")
+    private static let unverified = RemoteCreateAgentError("Meta approved the sign-in, but Muse Code can’t read the account afterwards. Check the account here before signing in again.")
     private enum Operation { case read, login, logout }
 
     // Meta's public schema/msp/experimental/msp.schema.json. Opt in per connection and
@@ -128,9 +168,14 @@ public struct MuseAccounts: Sendable {
         let id: Int?
         let method: String?
         let result, params: Payload?
+        // Never decode or surface provider error text. A response with both an
+        // error and a result cannot confirm a login or logout.
+        struct RPCError: Decodable {}
+        let error: RPCError?
     }
 
-    private func exchange(_ operation: Operation, challenge: (@Sendable (String, String) -> Void)? = nil) throws -> Frame.Payload {
+    private func exchange(_ operation: Operation, challenge: (@Sendable (String, String) -> Void)? = nil,
+                          evidence: LoginEvidence? = nil) throws -> Frame.Payload {
         guard let executable = executable() else { throw RemoteCreateAgentError("Install Muse Code on the host first.") }
         var environment = MuseHarness.environment(home: home, inherited: ProcessInfo.processInfo.environment)
         environment.removeValue(forKey: "META_API_KEY")
@@ -140,8 +185,8 @@ public struct MuseAccounts: Sendable {
         do {
             try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             _ = try BoundedCommand.run([executable.path, "serve"] + MuseConfiguration.contributorArguments(false), directory: home, directoryFD: nil, environment: environment,
-                                       input: Data((initialize + "\n").utf8), timeout: operation == .login ? 300 : 12,
-                                       outputLimit: 1 << 20) { chunk in
+                                       input: Data((initialize + "\n").utf8), timeout: operation == .login ? limits.login : limits.read,
+                                       outputLimit: 1 << 20, exchange: { chunk in
                 buffer.append(chunk)
                 var outgoing = Data()
                 while let end = buffer.firstIndex(of: 10) {
@@ -156,7 +201,7 @@ public struct MuseAccounts: Sendable {
                         answer = frame.params
                         return nil
                     }
-                    guard frame.id == expected, let result = frame.result else { throw Self.unsupported }
+                    guard frame.id == expected, frame.method == nil, frame.error == nil, let result = frame.result else { throw Self.unsupported }
                     expected += 1
                     switch frame.id {
                     case 1:
@@ -174,6 +219,7 @@ public struct MuseAccounts: Sendable {
                         switch operation {
                         case .read: answer = result; return nil
                         case .login:
+                            evidence?.state = result.state
                             outgoing.append(Data(#"{"jsonrpc":"2.0","id":3,"method":"account/loginStart","params":{"type":"deviceCode"}}"#.utf8) + [10])
                         case .logout:
                             guard result.state == "accountLogin" else { answer = result; return nil }
@@ -188,13 +234,18 @@ public struct MuseAccounts: Sendable {
                               !code.isEmpty, code.utf8.count <= 64, code.utf8.allSatisfy({ (32...126).contains($0) }) else {
                             throw RemoteCreateAgentError("Muse Code returned an invalid Meta sign-in challenge. Try again.")
                         }
+                        evidence?.saved = savedLogin()
                         challenge?(url, code)
                     default: throw Self.unsupported
                     }
                 }
                 return outgoing
-            }
+            }, settle: operation == .login ? limits.loginSettle : operation == .logout ? limits.logoutSettle : 0)
         } catch let error as RemoteCreateAgentError { throw error }
+        catch is CancellationError { throw CancellationError() }
+        catch BoundedCommand.Failure.timedOut where operation == .login {
+            throw RemoteCreateAgentError("Meta sign-in timed out. Try signing in again.")
+        }
         catch { throw Self.unavailable }
         guard let answer else { throw Self.unavailable }
         return answer
