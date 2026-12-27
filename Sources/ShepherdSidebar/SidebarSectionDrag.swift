@@ -293,7 +293,7 @@ private struct SidebarSectionHold: UIGestureRecognizerRepresentable {
         let converter: CoordinateSpaceConverter
         var held: (section: SidebarActivitySection, start: CGPoint)?
         var moved = false
-        /// Where the finger went down, in the window.
+        /// Where the finger went down, in the recognizer's view (the window's own coordinates don't turn with a landscape screen).
         private var down: CGPoint?
 
         init(drag: SidebarSectionDrag, converter: CoordinateSpaceConverter) {
@@ -302,15 +302,15 @@ private struct SidebarSectionHold: UIGestureRecognizerRepresentable {
         }
 
         func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            down = touch.location(in: nil)
+            down = touch.location(in: recognizer.view)
             return true
         }
 
         /// Where the finger went down, in the list. The hold may be told late, with the finger already over the next header.
         func start(_ recognizer: UIGestureRecognizer) -> CGPoint {
-            let now = converter.localLocation, window = recognizer.location(in: nil)
+            let now = converter.localLocation, held = recognizer.location(in: recognizer.view)
             guard let down else { return now }
-            return CGPoint(x: now.x - (window.x - down.x), y: now.y - (window.y - down.y))
+            return CGPoint(x: now.x - (held.x - down.x), y: now.y - (held.y - down.y))
         }
 
         /// Only over a movable header: every other touch is the row's, or the scroll's.
