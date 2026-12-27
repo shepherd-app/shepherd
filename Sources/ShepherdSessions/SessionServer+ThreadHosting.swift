@@ -108,7 +108,13 @@ extension SessionServer {
         // An agent's agent_* tools: its peers are this host's threads.
         serveAgentPeers(AgentPeerHosting(
             defaults: hosting.defaults,
-            startAgent: { [unowned self] request in try await startRequestedAgent(request, hosting: hosting) },
+            startAgent: { [unowned self] request in
+                let receipt = try await startHostedThread(request, hosting: hosting, source: .peer)
+                if let parent = request.startedBy?.agentID {
+                    observePeerStartup(receipt, parent: parent, hosting: hosting)
+                }
+                return receipt.agentID
+            },
             deleteAgent: { [unowned self] id, done in
                 Task { @MainActor in
                     do { try await deleteAgent(id); done(nil) } catch { done(error) }
@@ -240,26 +246,48 @@ extension SessionServer {
     @MainActor
     func startRequestedAgent(_ request: RemoteCreateAgentRequest, hosting: ThreadHosting) async throws -> AgentID {
         if let moved = request.moved { return try await adoptMovedThread(request, moved, hosting: hosting) }
+        return try await startHostedThread(request, hosting: hosting, source: .client).agentID
+    }
+
+    enum ThreadSource { case client, peer, worker }
+
+    @MainActor
+    func startHostedThread(_ request: RemoteCreateAgentRequest, hosting: ThreadHosting, source: ThreadSource) async throws -> AgentStartupReceipt {
         let defaults = hosting.defaults()
-        var spaceID = request.spaceID, cwd = request.cwd
+        let space = state.spaces.first { $0.id == request.spaceID }
         var makeCheckout: (@Sendable () async throws -> String)?
-        if request.standalone, let agentID = request.agentID {
-            (spaceID, cwd) = try await standaloneThreadFolder(for: agentID)
-        }
-        guard let space = state.spaces.first(where: { $0.id == spaceID }) else {
-            throw RemoteCreateAgentError("Space no longer exists")
-        }
-        var startupModel = request.model
-        if startupModel == nil, request.piSessionID == nil, !request.standalone {
-            startupModel = await projects.startupModel(for: space.path)
-        }
-        var config = NewAgentConfig(spaceID: spaceID, workingDirectory: cwd ?? space.path,
-                                    model: startupModel ?? defaults.model, thinking: request.thinking ?? defaults.thinking,
+        var config = NewAgentConfig(spaceID: request.spaceID, workingDirectory: request.cwd ?? space?.path ?? "",
+                                    model: request.model, thinking: request.thinking ?? defaults.thinking,
                                     initialPrompt: request.initialPrompt, initialImages: request.initialImages,
-                                    serviceTier: request.serviceTier)
+                                    serviceTier: request.serviceTier, requestedThinking: request.thinking)
+        if source != .client {
+            guard let sender = state.agents.first(where: { $0.id == request.startedBy?.agentID }) else {
+                throw RemoteCreateAgentError("The parent thread was closed.")
+            }
+            config.launchParent = sender.engine ?? .pi
+            if source == .worker, request.model == nil, let inherited = sender.model {
+                config.model = inherited
+                config.launchEngine = sender.engine ?? .pi
+            }
+        } else if config.model == nil, request.piSessionID == nil, !request.standalone, let space {
+            config.model = await projects.startupModel(for: space.path)
+        }
+        // A saved picker ID (including a bare Pi row) has provenance. A new
+        // provider/model supplied by a worker or agent_spawn does not.
+        if config.model == nil, request.piSessionID == nil { config.model = defaults.model }
+        if request.model == nil, config.launchEngine == nil, let saved = config.model {
+            config.launchEngine = AgentEngine.parse(saved).engine
+        }
         config.initialName = request.name
         config.piSessionID = request.piSessionID
         config.reservedAgentID = request.agentID
+        if request.standalone, let agentID = request.agentID {
+            return try await provision(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp,
+                                       prepare: nil, prepareFolder: { config in
+                (config.spaceID, config.workingDirectory) = try await self.standaloneThreadFolder(for: agentID)
+            })
+        }
+        guard let space else { throw RemoteCreateAgentError("Space no longer exists") }
         if let path = request.worktreePath, let branch = request.worktreeBranch {
             // An existing checkout (an imported worktree): it must be the space's repository's, on `branch`.
             let identity = try await Task.detached { try GitWorktree.identity(at: path) }.value
@@ -324,13 +352,15 @@ extension SessionServer {
         }
         // A thread Fleet started for work in a folder of the repository starts in that folder of its fresh checkout,
         // so its checkout is made before the thread is.
+        var prepareFolder: (@MainActor (inout NewAgentConfig) async throws -> Void)?
         if let subdirectory = request.subdirectory, config.worktreePath != nil {
-            if let made = makeCheckout {
-                config.worktreeBase = try await made()
-                makeCheckout = nil
+            let made = makeCheckout
+            makeCheckout = nil
+            prepareFolder = { config in
+                if let made { config.worktreeBase = try await made() }
+                let folder = URL(fileURLWithPath: config.workingDirectory).appendingPathComponent(subdirectory).path
+                if Self.folderExists(folder) { config.workingDirectory = folder }
             }
-            let folder = URL(fileURLWithPath: config.workingDirectory).appendingPathComponent(subdirectory).path
-            if Self.folderExists(folder) { config.workingDirectory = folder }
         }
         // Otherwise the thread shows at once, with its opening prompt, and its checkout is made while it does.
         let picked = config.worktreeBase
@@ -340,8 +370,8 @@ extension SessionServer {
                 if picked == nil { try await self.setAgentWorktree(id, base: base) }
             }
         }
-        return try await startNewAgent(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp,
-                                       prepare: prepare)
+        return try await provision(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp,
+                                   prepare: prepare, prepareFolder: prepareFolder)
     }
 
     /// A client's action on one of its threads.
@@ -416,16 +446,23 @@ extension SessionServer {
         let cwd = AgentLaunch.resolvedCwd(pane.cwd)
         // A thread that has written nothing yet has nothing to hand on: its side chat starts a conversation of its own. It runs on
         // the thread's harness, from a copy of the conversation in that harness's own files.
-        let forked = try await forkConversation(of: thread, cwd: cwd)
         let earlier = state.agents.filter { $0.sideChatOf == threadID }.map(\.id)
         let defaults = hosting.defaults()
-        var config = NewAgentConfig(spaceID: thread.spaceID, workingDirectory: cwd, model: thread.modelContinuing(fallback: defaults.model),
-                                    thinking: thread.thinkingLevel ?? defaults.thinking, initialPrompt: question)
+        var config = NewAgentConfig(spaceID: thread.spaceID, workingDirectory: cwd, model: thread.model,
+                                    thinking: thread.thinkingLevel ?? defaults.thinking, initialPrompt: question,
+                                    launchEngine: thread.engine ?? .pi)
         config.initialName = "Side chat"
         config.nameIsFinal = true
-        config.piSessionID = forked
         config.sideChatOf = threadID
-        let id = try await startNewAgent(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp)
+        let receipt = try await provision(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier,
+                                          mcp: hosting.mcp, prepare: nil, prepareFolder: { config in
+            guard self.state.agents.contains(where: { $0.id == threadID && $0.engine == thread.engine &&
+                $0.model == thread.model && $0.effectivePiSessionID == thread.effectivePiSessionID }) else {
+                throw RemoteCreateAgentError("The parent changed. Ask the side chat again.")
+            }
+            config.piSessionID = try await self.forkConversation(of: thread, cwd: cwd)
+        })
+        let id = receipt.agentID
         for old in earlier {
             do { try await deleteAgent(old) } catch SessionServerError.noSuchAgent {}
         }

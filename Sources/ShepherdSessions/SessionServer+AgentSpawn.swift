@@ -33,6 +33,7 @@ public struct AgentSpawn {
     /// The start a hand-off makes on the thread's new harness (`SessionServer+HarnessSwitch`): the only one while it moves.
     var handOff = false
     var startup: AgentStartup?
+    var startupRetry: StartupRetry?
 
     public init(agent: Agent, cwd: String, settings: AgentLaunchSettings) {
         self.agent = agent
@@ -76,6 +77,11 @@ extension SessionServer {
         defer { respawningAgents.remove(agentID) }
         var spawn = spawn
         spawn.agent = agent
+        if let retry = spawn.startupRetry {
+            guard pane.sessionID == retry.previous, retry.matches(agent) else { return nil }
+            spawn.agent.model = retry.intent.model
+            spawn.agent.thinkingLevel = retry.thinking
+        }
         spawn.cwd = AgentLaunch.resolvedCwd(pane.cwd)
         // A scheduled run's engine starting again is still unattended, so it still asks first.
         if Self.automationRunAgentIDs(in: state).contains(agentID) { spawn.isAutomation = true }
@@ -99,7 +105,7 @@ extension SessionServer {
         }
         guard let info = started else { return nil }
         do {
-            try await updatePaneSession(tabID: tab.id, paneID: paneID, sessionID: info.id)
+            try await updatePaneSession(tabID: tab.id, paneID: paneID, sessionID: info.id, retry: spawn.startupRetry)
         } catch {
             // The caller stops this engine: the thread says why it has none.
             if !spawn.handOff { await keepRefusedStart(agentID, error: error) }
@@ -282,7 +288,9 @@ extension SessionServer {
                 guard let harness = harnesses[engine] else {
                     throw AgentStartFailure(message: "This thread runs on \(engine.rawValue), which this Shepherd doesn't have.")
                 }
-                let inherited = await projects.launchDefaults(for: cwd)
+                // A new launch or its startup retry has already been admitted. A nil
+                // effort there must stay absent, not be filled from a space preference.
+                let inherited = spawn.startup == nil ? await projects.launchDefaults(for: cwd) : nil
                 // A space's default model is pi's: a Codex thread with none of its own takes Codex's default.
                 var model = spawn.takeModelOverride() ?? agent.model ?? (engine == .codex ? nil : inherited?.model)
                 if model == nil {

@@ -22,6 +22,29 @@ public struct AgentStartupReceipt: Sendable {
     public let openingID: UUID?
     public let updates: AsyncStream<Status>
     public let isRetry: Bool
+
+    /// Process-local admission facts, never the prompt or a reconstructed picker choice.
+    struct Intent: Sendable {
+        let engine: AgentEngine
+        let model: String
+        let storedModel: String?
+        let requested: ThinkingLevel?
+        let fallback: ThinkingLevel
+    }
+    var intent: Intent?
+}
+
+/// The result of rechecking a stopped opening against today's capabilities.
+/// Apply it both to the command and atomically with the new pane binding.
+struct StartupRetry: Sendable {
+    let previous: SessionID
+    let opening: UUID?
+    let intent: AgentStartupReceipt.Intent
+    let thinking: ThinkingLevel?
+
+    func matches(_ agent: Agent) -> Bool {
+        (agent.engine ?? .pi) == intent.engine && agent.model == intent.storedModel
+    }
 }
 
 /// Passed through both spawn paths, before the session starts reading the child's pipes.

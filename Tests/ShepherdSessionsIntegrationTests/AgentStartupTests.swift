@@ -166,6 +166,65 @@ struct AgentStartupTests {
         #expect(agent.piSessionID == id && agent.engine == nil && agent.model == nil)
     }
 
+    private struct ChangingHarness: AgentHarness {
+        let id = AgentEngine.kestrel
+        let name = "Changing catalog"
+        let note = "scripted"
+        let attempts = Locked<[ThinkingLevel?]>([])
+        let replacement: [String]?
+        func runs(_ config: NewAgentConfig) -> Bool { true }
+        func models() -> ModelListing {
+            let levels = attempts.current.isEmpty ? ["low"] : replacement
+            return ModelListing(models: ["stub/model-a"], defaultModel: nil, thinkingLevels: levels.map { ["stub/model-a": $0] })
+        }
+        func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
+            let first = attempts.withValue { values in
+                values.append(launch.thinking)
+                return values.count == 1
+            }
+            // As in KestrelLaunch, the host uses the launch identity to retain
+            // unread input across pane replacement, before the new binding commits.
+            var env = ["SHEPHERD_AGENT_ID": agent.id.rawValue, "STUB_PI_LOG": cwd + "/retry.log"]
+            if first { env["STUB_PI_STARTUP_EXIT"] = "1" }
+            return SessionCommand(argv: StubPi.command, env: env)
+        }
+    }
+
+    @Test(arguments: ["explicit", "fallback", "unknown"])
+    @MainActor func automaticRetryRevalidatesAndAppliesPinnedEffort(_ mode: String) async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let harness = ChangingHarness(replacement: mode == "unknown" ? nil : ["high"])
+        host.server.harnesses = [.kestrel: harness]
+        host.server.setHarnesses(["kestrel": true])
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await host.server.addSpace(space)
+        // Pi also offers this ID and still accepts Low. A retry cannot swap accounts.
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: space.path, model: "kestrel:stub/model-a",
+                                    thinking: .medium, initialPrompt: "stall", requestedThinking: mode == "explicit" ? .low : nil)
+        let receipt = try await host.server.startNewAgentWithReceipt(config, launch: .init(), defaultServiceTier: .standard)
+        let hosting = ThreadHosting(defaults: {
+            .init(model: "pi:stub/model-a", thinking: .low, serviceTier: .standard, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { .init() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
+        var events: [Status] = []
+        await host.server.followChild(receipt, hosting: hosting, wanted: { true }) { events.append($0) }
+        let agent = try #require(host.server.state.agents.first { $0.id == receipt.agentID })
+        #expect(agent.engine == .kestrel && agent.model == "stub/model-a")
+        let log = PiAgent(host: host, agent: agent, sessionID: receipt.sessionID, log: host.dir.appendingPathComponent("retry.log"))
+        let openings = log.stdin("prompt").filter { $0["message"] as? String == "stall" }
+        #expect(openings.count == (mode == "explicit" ? 0 : 1))
+        if mode == "explicit" {
+            guard case .failed(let reason) = events.last else { Issue.record("retry accepted revoked Low: \(events)"); return }
+            #expect(reason.contains(LaunchInventory.Problem.unsupportedThinking.localizedDescription))
+            #expect(harness.attempts.current == [.low])
+        } else {
+            let next: ThinkingLevel? = mode == "unknown" ? nil : .high
+            #expect(events == [.pending, .pending, .working])
+            #expect(harness.attempts.current == [.low, next])
+            #expect(agent.thinkingLevel == next)
+        }
+    }
+
     @Test @MainActor func retryTransfersOnlyUnreadOpeningOnce() async throws {
         let host = try isolatedHost()
         defer { host.stop() }

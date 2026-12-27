@@ -91,17 +91,29 @@ extension SessionServer {
     public func startNewAgentWithReceipt(_ config: NewAgentConfig, launch: AgentLaunchSettings, defaultServiceTier: ServiceTier,
                                          mcp: @escaping AgentSpawn.MCP = { _, _, _, _, _ in nil },
                                          prepare: (@MainActor (AgentID) async throws -> Void)? = nil) async throws -> AgentStartupReceipt {
+        try await provision(config, launch: launch, defaultServiceTier: defaultServiceTier, mcp: mcp, prepare: prepare)
+    }
+
+    /// Resolve first, then provision a nested checkout, standalone folder or conversation fork.
+    @MainActor
+    func provision(_ config: NewAgentConfig, launch: AgentLaunchSettings, defaultServiceTier: ServiceTier,
+                   mcp: @escaping AgentSpawn.MCP, prepare: (@MainActor (AgentID) async throws -> Void)?,
+                   prepareFolder: (@MainActor (inout NewAgentConfig) async throws -> Void)? = nil) async throws -> AgentStartupReceipt {
+        let id = config.reservedAgentID ?? AgentID()
+        guard creatingAgents.insert(id).inserted else { throw AgentStartFailure(message: "Thread is already starting.") }
+        defer { creatingAgents.remove(id) }
+        let fallback = config.thinking
+        let (admitted, engine) = try await admittedLaunch(config)
+        try Task.checkCancellation()
+        var config = admitted
+        try await prepareFolder?(&config)
+        try Task.checkCancellation()
         guard state.spaces.contains(where: { $0.id == config.spaceID }) else {
             throw AgentStartFailure(message: "space no longer exists")
         }
         guard prepare != nil || Self.folderExists(config.workingDirectory) else {
             throw AgentStartFailure(message: "\(config.workingDirectory) is missing")
         }
-        let id = config.reservedAgentID ?? AgentID()
-        guard creatingAgents.insert(id).inserted else { throw AgentStartFailure(message: "Thread is already starting.") }
-        defer { creatingAgents.remove(id) }
-        let (config, engine) = try await admittedLaunch(config)
-        try Task.checkCancellation()
         var (agent, tab, pane) = config.thread(id: id, in: state, defaultServiceTier: defaultServiceTier)
         if engine != .pi { agent.engine = engine }
         try await addAgent(agent, withTab: tab)
@@ -135,7 +147,12 @@ extension SessionServer {
             try Task.checkCancellation()
             try await updatePaneSession(tabID: tab.id, paneID: pane.id, sessionID: info.id)
             StartTimeline.mark("thread.bound", id.rawValue)
-            return AgentStartupReceipt(agentID: id, sessionID: info.id, openingID: opening?.operationID, updates: updates, isRetry: false)
+            let intent = config.admittedModel.map {
+                AgentStartupReceipt.Intent(engine: engine, model: $0, storedModel: config.model,
+                                           requested: config.requestedThinking, fallback: fallback)
+            }
+            return AgentStartupReceipt(agentID: id, sessionID: info.id, openingID: opening?.operationID,
+                                       updates: updates, isRetry: false, intent: intent)
         } catch {
             // A throw means the caller still owns the unsent opening. Never
             // leave a second, empty Retry target beside its next creation.

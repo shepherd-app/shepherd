@@ -1004,15 +1004,15 @@ export default function shepherdPanes(pi: ExtensionAPI) {
       branch: Type.Optional(Type.String({ description: "worktree only: an existing branch to check out, or the new branch's name" })),
       prompt: Type.String({ description: "Opening prompt: the task and the context it needs. Don't tell it to message you back unless the user asked for that." }),
       ...(harnesses.length > 1 ? { harness: Type.Optional(Type.Union(harnesses.map((id) => Type.Literal(id)),
-        { description: `Which harness runs the new thread: ${harnesses.join(", ")}. Omit for the default model's (pi's).` })) } : {}),
+        { description: `Which harness runs the new thread: ${harnesses.join(", ")}. Specify a provider/model when choosing a harness.` })) } : {}),
       model: Type.Optional(Type.String({ description: harnesses.length > 1
-        ? "Pin the new thread's model as its harness lists it (provider/id, e.g. anthropic/claude-fable-5-1); omit for the harness's default"
-        : "Pin the new thread's model (a pi model id such as claude-fable-5-1); omit for Shepherd's default" })),
+        ? "Pin the new thread's model as its harness lists it (provider/id, e.g. anthropic/claude-fable-5-1); omit both for Shepherd's default"
+        : "Pin the new thread's model (provider/id such as anthropic/claude-fable-5-1); omit for Shepherd's default" })),
       thinking: Type.Optional(Type.String({ description: "Pin its reasoning level: off, minimal, low, medium, high, xhigh or max; omit for the default" })),
     }),
     async execute(_toolCallId, params, signal) {
       // Another harness's model is led by its id, as New thread names it ("kestrel:openai-codex/gpt-6"); the host checks it is on.
-      const harness = typeof params.harness === "string" && params.harness !== "pi" ? params.harness : undefined;
+      const harness = typeof params.harness === "string" ? params.harness : undefined;
       const model = harness ? `${harness}:${params.model ?? ""}` : params.model;
       const reply = await request({ type: "spawnAgent", cwd: params.cwd || process.cwd(), prompt: params.prompt,
         ...(model ? { model } : {}), ...(params.thinking ? { thinking: params.thinking } : {}),
@@ -1020,7 +1020,7 @@ export default function shepherdPanes(pi: ExtensionAPI) {
         signal, PEER_TIMEOUT_MS);
       const spawned = reply.agents?.[0];
       if (!spawned) return text("spawned agent thread");
-      return text(`spawned agent ${spawned.id} (${spawned.name}) in ${spawned.cwd}`);
+      return text(`spawned agent ${spawned.id} (${spawned.name}) in ${spawned.cwd} [${spawned.status}]`);
     },
   });
 
