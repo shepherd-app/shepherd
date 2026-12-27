@@ -81,6 +81,31 @@ import ShepherdCore
         #expect(lead[id]?.continuation == nil)
     }
 
+    @Test func interruptedWorkCannotFollowAClosedPullOrANewSpace() throws {
+        var lead = try fixture()
+        let id = try lead.add(.init(title: "Cut short", brief: "Make", spaceID: space), at: now)
+        let cutter = AgentID()
+        _ = lead.claim(id, thread: cutter, branch: "cut", at: now)
+        _ = lead.started(id, thread: cutter, model: nil)
+        lead.pullRequestSeen(cutter, .init(number: 3, url: "c", merged: false, head: "cut", availability: .open), at: now)
+        let pane = LeafPane(cwd: "/", agentID: cutter)
+        let tab = Tab(spaceID: space, order: 0, layout: .leaf(pane))
+        var owner = Agent(id: AgentID(), name: "Owner", spaceID: space, tabID: TabID(), paneID: PaneID())
+        owner.orchestrator = lead
+        let agent = Agent(id: cutter, name: "Cutter", spaceID: space, tabID: tab.id, paneID: pane.id)
+        var state = ShepherdState(tabs: [tab], agents: [owner, agent])
+        let row = try #require(lead[id])
+        var attempt = try #require(InterruptedWork(leadID: owner.id, item: row, state: state))
+        attempt.item = try #require(attempt.reserve(in: &lead, operation: UUID()))
+        state.agents[0].orchestrator = lead
+        #expect(attempt.matches(state))
+        var closed = lead
+        closed.pullRequestSeen(cutter, .init(number: 3, url: "c", merged: false, head: "cut", availability: .closed), at: now)
+        #expect(!attempt.matches(closed))
+        state.agents[1].spaceID = SpaceID()
+        #expect(!attempt.matches(state))
+    }
+
     @Test func delayedVerdictIdentifiesTheSupersededCommit() throws {
         var lead = try fixture()
         let id = try lead.add(.init(title: "Reader", brief: "Read", spaceID: space, reviews: 1), at: now)

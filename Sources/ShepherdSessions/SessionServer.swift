@@ -14044,9 +14044,10 @@ public final class SessionServer: @unchecked Sendable {
                 restored = true
                 return
             }
-            // Opening a dormant worker manually must not bypass the startup exclusion.
-            // Preserve queued input for explicit review, never resume the engine or drain it.
-            if !handingOff.contains(id), orchestratorOwnsRecovery(id) {
+            // Opening a dormant worker manually must not bypass the startup exclusion,
+            // including across a harness switch. Preserve queued input for explicit
+            // review, never resume the engine or drain it.
+            if orchestratorOwnsRecovery(id) {
                 checkpoint.active = false
                 checkpoint.operationID = nil
                 checkpoint.token = nil

@@ -28,6 +28,7 @@ struct InterruptedWork: Sendable {
 
     func matches(_ lead: OrchestratorLead) -> Bool {
         // A checks refresh, quiet reminder or detail change is not a new assignment.
+        // A closed pull request is abandoned work: the lead decides what holds, never an old turn.
         guard !cancellation.isCancelled, !lead.stopped, let current = lead[item.id],
               current.state == .working, current.brief == nil, current.threadID == worker,
               current.createdAt == item.createdAt, current.updatedAt == item.updatedAt,
@@ -35,14 +36,15 @@ struct InterruptedWork: Sendable {
               current.branch == item.branch, current.reviews == item.reviews,
               current.reviewingHead == item.reviewingHead,
               current.pullRequest?.head == item.pullRequest?.head,
-              current.pullRequest?.url == item.pullRequest?.url else { return false }
+              current.pullRequest?.url == item.pullRequest?.url,
+              current.pullRequest?.availability != .closed else { return false }
         return current.reviews == nil || (current.reviewingHead != nil && lead.isCurrentReviewer(current))
     }
 
     func matches(_ state: ShepherdState) -> Bool {
         guard let lead = state.agents.first(where: { $0.id == leadID })?.orchestrator, matches(lead),
               let agent = state.agents.first(where: { $0.id == worker }), agent.canHearWork,
-              agent.paneID == pane, agent.effectivePiSessionID == conversation,
+              agent.paneID == pane, agent.spaceID == item.spaceID, agent.effectivePiSessionID == conversation,
               let leaf = state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: pane) else { return false }
         return leaf.agentID == worker && leaf.sessionID == session
     }
