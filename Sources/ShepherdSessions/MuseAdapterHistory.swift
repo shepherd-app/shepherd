@@ -52,8 +52,7 @@ final class MuseHistory {
 
     func reduceHandoff() throws -> Bool {
         guard let handoff, let nativeID else { return false }
-        let quote = try HarnessHistory.repacked(transcript.lines, bytes: handoff.utf8.count, resumed: false)
-        guard quote.utf8.count < handoff.utf8.count else { return false }
+        guard let quote = try HarnessHistory.repacked(transcript.lines, bytes: handoff.utf8.count, resumed: false) else { return false }
         self.handoff = quote
         try bind(nativeID)
         return true

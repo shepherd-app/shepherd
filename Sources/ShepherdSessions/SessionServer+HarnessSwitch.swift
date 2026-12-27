@@ -30,7 +30,7 @@ final class HarnessSwitchPending {
     /// The person picked the thread's own harness again before its engine stopped.
     var calledOff = false
     /// How the receiving model reads the conversation, independent of transcript storage.
-    var transfer = HarnessHistory.Transfer.delta
+    var transfer = HarnessHistory.Transfer.unmeasured
 
     func wait(project: Bool, _ reply: @escaping (NativeThreadResult) -> Void) {
         waiters.append((project, reply))
@@ -422,7 +422,7 @@ extension SessionServer {
         var thinking: ThinkingLevel?
         var projectPick: ProjectModelPick?
         var restart = false
-        var transfer = HarnessHistory.Transfer.delta
+        var transfer = HarnessHistory.Transfer.unmeasured
         var checkpoint: AgentRecoveryStore.Checkpoint?
         /// The goal that was working as the engine stopped, to be resumed on the next one.
         var goal: NativeGoal?
@@ -554,7 +554,7 @@ extension SessionServer {
                 let seed = source != nil ? source?.transcript(sessionID: sessionID, cwd: move.cwd).flatMap(HarnessHistory.seed(transcript:))
                     : PiSessionFile.file(sessionID: sessionID, cwd: move.cwd, sessionsRoot: root)
                         .flatMap { try? Data(contentsOf: $0) }.flatMap(HarnessHistory.seed(piSession:))
-                guard let seed else { return HarnessHistory.Transfer.delta }
+                guard let seed else { return HarnessHistory.Transfer.unmeasured }
                 let held = move.target.transcript(sessionID: sessionID, cwd: move.cwd).flatMap { try? Data(contentsOf: $0) }
                 let sizes = HarnessHistory.handoverSizes(seed: seed, held: held)
                 let waiting = move.target.pendingHandover(sessionID: sessionID)
@@ -761,7 +761,7 @@ extension SessionServer {
                 seed = PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
                     .flatMap { try? Data(contentsOf: $0) }.flatMap(HarnessHistory.seed(piSession:))
             }
-            if seed == nil, transfer != .delta {
+            if seed == nil, transfer != .unmeasured {
                 throw HarnessHistory.Failure(description: "Could not reread the conversation. Retry the switch.")
             }
             seed = try seed.map(transfer.prepare)

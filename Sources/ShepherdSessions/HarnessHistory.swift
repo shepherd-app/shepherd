@@ -161,19 +161,27 @@ enum HarnessHistory {
     /// A fresh native session must never mistake excerpts for a delta. Only its model
     /// input changes; messages (including media, tool IDs and timestamps) remain intact.
     enum Transfer: Equatable {
-        case delta, whole, digest(Int)
+        case unmeasured, delta(Int), whole, digest(Int)
 
         static func choose(sizes: (new: Int, whole: Int), waiting: (bytes: Int, refused: Bool, startsOver: Bool),
                            limit: Int) -> Self {
             // Allow for the adapters' quotation and a smaller window than advertised after refusal.
             let budget = max(0, (waiting.refused ? limit / 2 : limit) - 256)
-            if !waiting.refused, !waiting.startsOver, sizes.new <= budget - waiting.bytes { return .delta }
+            if !waiting.refused, !waiting.startsOver, sizes.new <= budget - waiting.bytes { return .delta(budget) }
             return sizes.whole <= budget ? .whole : .digest(budget)
         }
 
         func prepare(_ seed: Data) throws -> Data {
             switch self {
-            case .delta: return seed
+            case .unmeasured: return seed
+            case .delta(let budget):
+                // Resume can fail after the old engine stops. The adapter must
+                // size the full replacement against the same destination.
+                guard var document = try JSONSerialization.jsonObject(with: seed) as? [String: Any] else {
+                    throw Failure(description: "Could not read the conversation. Retry the switch.")
+                }
+                document[fallbackKey] = budget
+                return try JSONSerialization.data(withJSONObject: document, options: .withoutEscapingSlashes)
             case .whole: return HarnessHistory.whole(seed)
             case .digest(let budget):
                 guard var document = try JSONSerialization.jsonObject(with: seed) as? [String: Any],
@@ -185,6 +193,17 @@ enum HarnessHistory {
                 return try JSONSerialization.data(withJSONObject: document, options: .withoutEscapingSlashes)
             }
         }
+    }
+
+    static let fallbackKey = "fallbackContextBytes"
+
+    /// On missing native state the delta no longer represents the thread. Rebuild
+    /// from effective history, still reserving the adapter's quotation overhead.
+    static func fallbackContext(_ messages: [[String: Any]], budget: Int?) throws -> [[String: Any]] {
+        let context = handover(["messages": messages], after: nil)?.context ?? []
+        let limit = budget ?? (handoverLimit(window: nil) - 256)
+        if try JSONSerialization.data(withJSONObject: context, options: .withoutEscapingSlashes).count <= limit { return context }
+        return try digestContext(context, budget: limit)
     }
 
     /// The host's word in a seed that the harness starts over with all of it.

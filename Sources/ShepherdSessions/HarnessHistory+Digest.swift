@@ -2,14 +2,16 @@ import Foundation
 
 extension HarnessHistory {
     /// One smaller quote after a confirmed pre-work context refusal.
-    static func repacked(_ prior: [Data], bytes: Int, resumed: Bool) throws -> String {
+    static func repacked(_ prior: [Data], bytes: Int, resumed: Bool) throws -> String? {
         let messages = try prior.map { line -> [String: Any] in
             guard let message = try JSONSerialization.jsonObject(with: line) as? [String: Any] else { throw CocoaError(.fileReadCorruptFile) }
             return message
         }.filter { !HarnessHistory.isNote($0) && !HarnessHistory.isPrivateSummary($0) }
         guard let history = HarnessHistory.handover(["messages": messages], after: nil) else { throw CocoaError(.fileReadCorruptFile) }
         let budget = resumed ? 24_000 : min(24_000, max(1024, bytes / 3))
-        return try AdapterTranscript.quoted(HarnessHistory.digestContext(history.context, budget: budget))
+        let quote = try AdapterTranscript.quoted(digestContext(history.context, budget: budget))
+        // Compare complete quotes, not a token estimate or the size of the archive.
+        return quote.utf8.count < bytes ? quote : nil
     }
 
     /// Extractive, not a second inference request. Work from effective context, not the
@@ -59,7 +61,11 @@ extension HarnessHistory {
             }
         }
         let header = "Local excerpts from \(context.count) history messages; details omitted. Verify current state before repeating work."
-        func contextFor(_ text: String) -> [[String: Any]] { [["role": "compactionSummary", "summary": text]] }
+        // Never concatenate role-labelled lines: output can itself contain a forged
+        // role, quotes or newlines. Only truncate values, never serialized JSON.
+        func contextFor(_ excerpts: [[String: String]]) -> [[String: Any]] {
+            [["role": "compactionSummary", "summary": header, "excerpts": excerpts]]
+        }
         // Count the serialized string, including escapes. Keep both ends of a large
         // message (constraints often follow a paste, test results follow long logs).
         func size(_ text: String) throws -> Int {
@@ -77,25 +83,26 @@ extension HarnessHistory {
             }
             return "…"
         }
-        let room = budget - (try JSONSerialization.data(withJSONObject: contextFor(header)).count)
+        let room = budget - (try JSONSerialization.data(withJSONObject: contextFor([])).count)
         var remaining = room
-        var selected = [Int: String]()
+        var selected = [Int: [String: String]]()
         func take(_ index: Int?, upTo cap: Int) throws {
             guard let index, selected[index] == nil else { return }
             let entry = entries[index]
-            let prefix = "\n\(entry.label): "
-            let limit = min(remaining, cap) - (try size(prefix))
+            var row = ["role": entry.label, "text": ""]
+            if entry.label == "tool" { row["outcome"] = "" }
+            let overhead = try JSONSerialization.data(withJSONObject: row).count + 1 // comma
+            let limit = min(remaining, cap) - overhead
             guard limit >= 32 else { return }
-            var line = prefix
             if entry.label == "tool" {
-                line += try excerpt(entry.text, limit: limit / 2 - 2) + " → "
-                line += try excerpt(entry.outcome ?? "outcome unknown", limit: limit / 2 - 4)
+                row["text"] = try excerpt(entry.text, limit: limit / 2)
+                row["outcome"] = try excerpt(entry.outcome ?? "outcome unknown", limit: limit / 2)
             } else {
-                line += try excerpt(entry.text, limit: limit)
+                row["text"] = try excerpt(entry.text, limit: limit)
             }
-            let bytes = try size(line)
+            let bytes = try JSONSerialization.data(withJSONObject: row, options: .withoutEscapingSlashes).count + 1
             guard bytes <= remaining else { return }
-            selected[index] = line
+            selected[index] = row
             remaining -= bytes
         }
         try take(users.last, upTo: room / 4)
@@ -109,7 +116,7 @@ extension HarnessHistory {
                 try take(index, upTo: max(128, min(4096, room / 12)))
             }
         }
-        let result = contextFor(header + selected.keys.sorted().compactMap { selected[$0] }.joined())
+        let result = contextFor(selected.keys.sorted().compactMap { selected[$0] })
         guard !selected.isEmpty, try JSONSerialization.data(withJSONObject: result, options: .withoutEscapingSlashes).count <= budget else {
             throw Failure(description: "Not enough room for a useful handoff. Choose a model with a larger context window.")
         }

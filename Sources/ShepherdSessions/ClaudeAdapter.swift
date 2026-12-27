@@ -733,9 +733,10 @@ final class ClaudeAdapter: @unchecked Sendable {
                 process = nil
                 if repack, !aborted {
                     repack = false
+                    let tail = context?.dropFirst(given) ?? ""
+                    let smaller = compact.flatMap { $0.utf8.count + tail.utf8.count < historyBytes ? $0 : nil }
                     do {
-                        guard let compact else { throw CocoaError(.fileReadCorruptFile) }
-                        let tail = context?.dropFirst(given) ?? ""
+                        guard let compact = smaller else { throw CocoaError(.fileReadTooLarge) }
                         (nativeID, context, counted) = (nil, compact + String(tail), nil)
                         try saveBinding()
                         try finish(["role": "custom", "customType": "claude-context", "display": true, "timestamp": now,
@@ -745,7 +746,9 @@ final class ClaudeAdapter: @unchecked Sendable {
                     } catch {
                         recovery.active = false
                         try? saveRecovery()
-                        try? failure("Could not restart Claude Code with shorter history. Check the installation and retry this message.")
+                        try? failure(smaller == nil
+                            ? "Claude Code rejected the context. No smaller handoff was available. Shorten the message or remove large attachments."
+                            : "Could not restart Claude Code with shorter history. Check the installation and retry this message.")
                     }
                 }
                 // Stop doesn't run on cancellation or failure. Let the host pause any active goal.

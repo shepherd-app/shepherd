@@ -1262,7 +1262,7 @@ struct ClaudeAdapterTests {
 
     /// Retry only a pre-work rejection. A second refusal remains recoverable and a completed
     /// tool is never repeated, even when Claude's final result says the prompt was too long.
-    @Test(arguments: ["accepted", "refused", "worked"])
+    @Test(arguments: ["accepted", "refused", "worked", "tiny"])
     func aCompactedHandoverReplacesTheOneClaudeRefused(outcome: String) async throws {
         let root = try scratch.make()
         let cli = root.appendingPathComponent("fixture-cli"), file = root.appendingPathComponent("messages.jsonl")
@@ -1287,15 +1287,21 @@ struct ClaudeAdapterTests {
         let arguments = ["--model", "sonnet", "--session", file.path, "--instructions", cli.path, "--executable", cli.path,
                          "--workspace", root.path, "--tools", "Read", "--mcp-config", root.appendingPathComponent("mcp.json").path,
                          "--seed-history", seed.path]
-        try #"{"version":1,"messages":[{"role":"user","content":[{"type":"text","text":"a very long talk"}],"timestamp":1}]}"#
+        let padding = outcome == "tiny" ? "" : String(repeating: " logs", count: 2000)
+        try #"{"version":1,"messages":[{"role":"user","content":[{"type":"text","text":"a very long talk\#(padding)"}],"timestamp":1}]}"#
             .write(to: seed, atomically: true, encoding: .utf8)
         let adapter = try ClaudeAdapter(arguments, relay: ClaudeToolRelay { data in frames.withValue { $0.append(String(decoding: data, as: UTF8.self)) } })
         try adapter.receive(["type": "prompt", "message": "go on"])
         try await eventually("the turn to settle") { frames.withValue { $0.contains { $0.contains("agent_settled") } } }
         let attempts = try String(contentsOf: root.appendingPathComponent("attempts"), encoding: .utf8).split(separator: "\n")
-        #expect(attempts.count == (outcome == "worked" ? 1 : 2))
+        let retries = outcome == "accepted" || outcome == "refused"
+        #expect(attempts.count == (retries ? 2 : 1))
         #expect(attempts.allSatisfy { $0.contains("go on") && $0.contains("a very long talk") })
-        if outcome != "worked" { #expect(attempts.last?.contains("Local excerpts") == true) }
+        if retries {
+            let original = try #require(attempts.first)
+            let retry = try #require(attempts.last)
+            #expect(retry.contains("Local excerpts") && retry.utf8.count < original.utf8.count)
+        }
         let events = frames.withValue { $0 }
         #expect(events.filter { $0.contains("agent_start") }.count == 1)
         #expect(events.filter { $0.contains("agent_end") }.count == 1)
@@ -1307,7 +1313,12 @@ struct ClaudeAdapterTests {
             #expect(!events.contains { $0.contains("errorMessage") })
             return
         }
-        #expect(events.contains { $0.contains("Claude Code rejected the context. Check") })
+        if outcome == "tiny" {
+            #expect(events.contains { $0.contains("No smaller handoff was available") })
+            #expect(!events.contains { $0.contains("Retrying once") })
+        } else {
+            #expect(events.contains { $0.contains("Claude Code rejected the context. Check") })
+        }
         #expect(try binding()["context"]?.contains("a very long talk") == true && binding()["id"] != nil && binding()["refused"] != nil)
 
         let later = Date().timeIntervalSince1970 * 1000 + 60_000
