@@ -1768,7 +1768,7 @@ struct RemoteProtocolConstantTests {
             // Offered whenever the host's fleet service runs, which is every host that started (SessionServer.startFleet).
             RemoteProtocol.fleetCapability, RemoteProtocol.fleetPressureCapability, RemoteProtocol.fleetCheckCapability, RemoteProtocol.fleetDispatchCapability, RemoteProtocol.fleetDispatchCloseCapability, RemoteProtocol.fleetDispatchRenameCapability,
             RemoteProtocol.fleetSyncCapability, RemoteProtocol.fleetSyncCompactCapability, RemoteProtocol.fleetSnapshotCapability, RemoteProtocol.fleetMoveCapability, RemoteProtocol.fleetMoveHarnessCapability, RemoteProtocol.fleetRendezvousCapability, RemoteProtocol.fleetLinkCapability, RemoteProtocol.fleetPairLinkCapability, RemoteProtocol.fleetUpdateCapability,
-            RemoteProtocol.fleetDesignsCapability, RemoteProtocol.fleetDispatchLoopCapability, RemoteProtocol.fleetDispatchOrchestratorCapability,
+            RemoteProtocol.fleetDesignsCapability, RemoteProtocol.fleetDispatchLoopCapability, RemoteProtocol.fleetDispatchOrchestratorCapability, RemoteProtocol.fleetWorkerAffinityCapability,
             RemoteProtocol.orchestratorsCapability,
             // Offered to every client, a device included.
             RemoteProtocol.fleetViewCapability, RemoteProtocol.fleetFollowCapability, RemoteProtocol.fleetMoveViewCapability, RemoteProtocol.fleetUpdateViewCapability,

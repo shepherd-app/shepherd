@@ -232,6 +232,13 @@ public final class PullRequestLinks {
     }
 
     /// Unlike refresh, admission must not reuse a cached answer when gh fails.
+    /// gh pr view accepts an assigned branch as a selector too. Never take
+    /// URLs, branch names, or repository arguments from worker prose.
+    func workerReview(branch: String, cwd: String) async -> ThreadPullRequest? {
+        guard branch.hasPrefix("fleet/"), ChangesService.isSafeName(branch) else { return nil }
+        return try? await hosting.lookupURL(branch, cwd)
+    }
+
     func reviewLookup(_ ref: ForgeItemRef, cwd: String) async -> ThreadPullRequest? {
         try? await hosting.lookupURL(ref.url, cwd)
     }

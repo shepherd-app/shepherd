@@ -6,10 +6,10 @@ struct OrchestratorPlacementTests {
     let now = Date()
     let remote = OrchestratorRemote(dispatchID: UUID(), hostID: UUID(), name: "Studio", repoKey: "example.org/team/web", commit: String(repeating: "a", count: 40))
 
-    func claimed() throws -> OrchestratorLead {
+    func claimed(repository: OrchestratorRepository? = nil) throws -> OrchestratorLead {
         var lead = OrchestratorLead()
         let number = try lead.add(.init(title: "Ship", brief: "Run", spaceID: SpaceID(), host: "Studio"), at: now)
-        let accepted = lead.claimRemote(number, remote: remote, model: "codex:openai/gpt", thinking: .high, at: now)
+        let accepted = lead.claimRemote(number, remote: remote, model: "codex:openai/gpt", thinking: .high, repository: repository, at: now)
         #expect(accepted)
         return try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
     }
@@ -66,6 +66,34 @@ struct OrchestratorPlacementTests {
         #expect(lead[1]?.placement?.remote?.head == head)
         #expect(lead[1]?.placement?.remote?.commit == remote.commit)
         #expect(lead.updates.isEmpty)
+    }
+
+    @Test func settledRemoteEdgesKeepTheirMacWithoutBecomingLocalRefs() throws {
+        var lead = try claimed(repository: .init(key: remote.repoKey, path: "/scratch"))
+        let space = try #require(lead[1]?.spaceID)
+        var result = FleetDispatchRecord(id: remote.dispatchID, parentHostID: UUID(), parentHostName: "sender", targetHostID: remote.hostID,
+            state: .delivering, title: "Ship", task: "Run", repoKey: remote.repoKey, commitSHA: remote.commit, branch: "fleet/ship",
+            remoteAgentID: AgentID(), resultText: "Committed", createdAt: 0)
+        result.orchestratorWork = 1
+        result.workerStarted = true
+        result.workerRevision = 5
+        result.resultBranchFacts = .init(branch: "fleet/ship", head: String(repeating: "b", count: 40))
+        lead.observeRemote(1, dispatch: remote.dispatchID, record: result, at: now)
+        let saved = lead
+        let pr = OrchestratorPullRequest(number: 7, url: "https://github.com/team/web/pull/7", merged: false, head: result.resultBranchFacts?.head)
+        for host in ["local", UUID().uuidString] {
+            let wrong = OrchestratorWork.Draft(title: "Other", brief: "Run", spaceID: space, reviews: 1, host: host)
+            #expect(throws: OrchestratorRefusal.self) { try lead.dispatch([(wrong, [])], remoteReviews: [1: pr], at: now) }
+            #expect(lead == saved)
+        }
+        let review = OrchestratorWork.Draft(title: "Review", brief: "Run", spaceID: space, reviews: 1)
+        #expect(throws: OrchestratorRefusal.self) { try lead.dispatch([(review, [])], at: now) }
+        _ = try lead.dispatch([(review, [])], callID: "review", remoteReviews: [1: pr], at: now)
+        lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        _ = try lead.dispatch([(review, [])], callID: "review", at: now)
+        let item = try #require(lead[2])
+        #expect(lead.work.count == 2 && item.requestedHost == remote.hostID.uuidString)
+        #expect(lead.base(of: item) == pr.head && item.remoteReview == pr && lead[1]?.branch == nil)
     }
 
     @Test func stopThenResumeDoesNotRedispatch() throws {

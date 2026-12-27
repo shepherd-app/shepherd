@@ -17,6 +17,10 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     /// work from the batch remains on the board.
     private var dispatchCalls: [String: [Int]]?
 
+    public func hasDispatched(_ callID: String?) -> Bool {
+        callID.flatMap { dispatchCalls?[$0] } != nil
+    }
+
     public static let settledLimit = 60
     /// Reviews of one piece of work before it ships with its gaps written down, or goes to the person.
     public static let reviewLimit = 2
@@ -46,7 +50,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
 
     /// Adds everything one call asks for, or nothing. `after` names a piece by its title in this call, or earlier work as "W3". A bare
     /// number is refused: a model counts it from the start of its own list, where W1 is something long finished.
-    public mutating func dispatch(_ asked: [(work: OrchestratorWork.Draft, after: [String])], callID: String? = nil, at now: Date) throws(OrchestratorRefusal) -> [Int] {
+    public mutating func dispatch(_ asked: [(work: OrchestratorWork.Draft, after: [String])], callID: String? = nil, remoteReviews: [Int: OrchestratorPullRequest] = [:], at now: Date) throws(OrchestratorRefusal) -> [Int] {
         if let callID {
             guard !callID.isEmpty, callID.utf8.count <= 1024 else { throw OrchestratorRefusal("Invalid dispatch receipt.") }
             if let prior = dispatchCalls?[callID] { return prior }
@@ -74,14 +78,21 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
             }
             made.append((work.title.trimmingCharacters(in: .whitespacesAndNewlines), try next.add(draft, at: now)))
         }
-        // Only the producer must be local. Keep Auto chains together while
-        // waiting, but allow a named consumer or Auto on an existing branch.
+        // Keep pending chains local. An already settled remote change can
+        // instead supply its receipt to another worker on that same Mac.
         for (_, id) in made {
             guard let consumer = next.index(id) else { continue }
+            if let target = next.work[consumer].reviews, let remote = next[target]?.placement?.remote {
+                guard let pr = remoteReviews[target], !pr.merged, pr.head == remote.head else {
+                    throw OrchestratorRefusal("Remote review requires the published worker result.")
+                }
+                next.work[consumer].remoteReview = pr
+                next.work[consumer].reviewingHead = pr.head
+            }
             let item = next.work[consumer]
             if let target = item.reviews {
                 guard let producer = next[target], producer.repository != nil,
-                      producer.pullRequest?.merged == false, let head = item.reviewingHead,
+                      (item.remoteReview ?? producer.pullRequest)?.merged == false, let head = item.reviewingHead,
                       (head.count == 40 || head.count == 64), head.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
                     throw OrchestratorRefusal("Review requires a verified producer repository and pull request head.")
                 }
@@ -90,17 +101,25 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
             for number in Set(item.after + [item.reviews].compactMap({ $0 })) {
                 guard let i = next.index(number), next.work[i].state.isOpen else { continue }
                 let row = next.work[i]
-                guard row.placement?.remote == nil, row.requestedHost == nil || row.requestedHost == "local" || FleetPlacement.isAuto(row.requestedHost) else {
-                    throw OrchestratorRefusal("W\(number) needs a local branch for this dependency. Dispatch the chain locally.")
-                }
                 if row.kind == .change || item.reviews == number {
                     changes += 1
                     guard changes == 1, row.spaceID == item.spaceID else {
                         throw OrchestratorRefusal("Choose one unmerged starting branch in the same project.")
                     }
                 }
+                if let remote = row.placement?.remote {
+                    guard row.state == .inReview, row.repository?.key == remote.repoKey, FleetWorkerDependency(work: number, remote: remote) != nil,
+                          FleetPlacement.isAuto(item.requestedHost) || item.requestedHost == remote.hostID.uuidString else {
+                        throw OrchestratorRefusal("W\(number) needs a settled result and a worker on its original Mac.")
+                    }
+                    next.work[consumer].requestedHost = remote.hostID.uuidString
+                    continue
+                }
+                guard row.requestedHost == nil || row.requestedHost == "local" || FleetPlacement.isAuto(row.requestedHost) else {
+                    throw OrchestratorRefusal("W\(number) needs a local branch for this dependency. Dispatch the chain locally.")
+                }
                 next.work[i].requestedHost = "local"
-                if row.state != .inReview, FleetPlacement.isAuto(item.requestedHost) {
+                if row.state != .inReview, FleetPlacement.isAuto(next.work[consumer].requestedHost) {
                     next.work[consumer].requestedHost = "local"
                 }
             }
@@ -124,7 +143,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         if let target = draft.reviews {
             guard let index = work.firstIndex(where: { $0.id == target }) else { throw OrchestratorRefusal("There is no W\(target) to review.") }
             guard work[index].state == .inReview, work[index].spaceID == draft.spaceID else { throw OrchestratorRefusal("W\(target) must finish its turn in this project before review.") }
-            guard work[index].branch != nil else { throw OrchestratorRefusal("W\(target) has no branch to review yet.") }
+            guard work[index].branch != nil || work[index].placement?.remote?.head != nil else { throw OrchestratorRefusal("W\(target) has no branch to review yet.") }
             guard !work.contains(where: { $0.reviews == target && $0.state.isOpen }) else {
                 throw OrchestratorRefusal("W\(target) is already being reviewed. Wait for that result.")
             }
@@ -447,6 +466,8 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     public var placement: OrchestratorPlacement?
     public internal(set) var repository: OrchestratorRepository?
     public internal(set) var reviewingHead: String?
+    /// Admission snapshot, not a tracked local thread PR.
+    public internal(set) var remoteReview: OrchestratorPullRequest?
     /// The thread doing it; nil before it starts and after it is closed.
     public var threadID: AgentID?
     public var branch: String?
@@ -493,7 +514,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, title, kind, spaceID, state, detail, threadID, branch, model, thinking, after, reviews, reviewRounds
-        case pullRequest, brief, reminded, createdAt, updatedAt, requestedHost, placement, repository, reviewingHead
+        case pullRequest, brief, reminded, createdAt, updatedAt, requestedHost, placement, repository, reviewingHead, remoteReview
     }
 
     public init(from decoder: any Decoder) throws {
@@ -501,6 +522,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         requestedHost = try c.decodeIfPresent(String.self, forKey: .requestedHost)
         placement = try c.decodeIfPresent(OrchestratorPlacement.self, forKey: .placement)
         repository = try c.decodeIfPresent(OrchestratorRepository.self, forKey: .repository)
+        remoteReview = try c.decodeIfPresent(OrchestratorPullRequest.self, forKey: .remoteReview)
         reviewingHead = try c.decodeIfPresent(String.self, forKey: .reviewingHead)
         id = try c.decode(Int.self, forKey: .id)
         title = try c.decode(String.self, forKey: .title)

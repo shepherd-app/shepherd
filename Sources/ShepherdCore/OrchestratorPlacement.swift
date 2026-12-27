@@ -1,5 +1,28 @@
 import Foundation
 
+/// A receipt selector, never a ref to resolve in the sender's checkout.
+public struct FleetWorkerDependency: Codable, Hashable, Sendable {
+    public let dispatchID: UUID
+    public let work: Int
+    public let agentID: AgentID
+    public let revision: UInt64
+    public let branch: String
+    public let head: String
+    public let base: String
+
+    public init?(work: Int, remote: OrchestratorRemote) {
+        guard let agent = remote.agentID, let revision = remote.revision, revision > 0,
+              let branch = remote.branch, let head = remote.head, remote.result != nil else { return nil }
+        self.work = work
+        dispatchID = remote.dispatchID
+        agentID = agent
+        self.revision = revision
+        self.branch = branch
+        self.head = head
+        base = remote.commit
+    }
+}
+
 /// The local checkout verified when this producer was claimed. A space can
 /// later be repointed, so its current repo key alone cannot authorize export.
 public struct OrchestratorRepository: Codable, Hashable, Sendable {
@@ -88,10 +111,11 @@ extension OrchestratorWork {
 }
 
 extension OrchestratorLead {
-    public mutating func claimRemote(_ id: Int, remote: OrchestratorRemote, model: String, thinking: ThinkingLevel, at now: Date) -> Bool {
+    public mutating func claimRemote(_ id: Int, remote: OrchestratorRemote, model: String, thinking: ThinkingLevel, repository: OrchestratorRepository? = nil, at now: Date) -> Bool {
         guard !stopped, let i = work.firstIndex(where: { $0.id == id }), work[i].state == .waiting,
               blocker(of: work[i]) == nil, work[i].placement == nil, work[i].requestedHost != "local" else { return false }
         work[i].placement = .fleet(remote)
+        work[i].repository = repository
         work[i].model = model
         work[i].thinking = thinking
         work[i].brief = nil

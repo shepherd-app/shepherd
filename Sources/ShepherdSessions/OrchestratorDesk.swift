@@ -146,24 +146,60 @@ final class OrchestratorDesk {
             let asked = ready
             // Preflight on a copy so a failed lookup cannot charge a review
             // round or publish any siblings. Replays don't perform a new lookup.
-            var preview = current
-            let numbers = try preview.dispatch(asked, callID: callID, at: Date())
-            let reviews = numbers.compactMap { current[$0] == nil ? preview[$0] : nil }.filter { $0.reviews != nil }
-            for review in reviews {
-                let project = state.spaces.first { $0.id == review.spaceID }
-                guard let revision = try OrchestratorRevision.required(for: review, in: current) else {
-                    throw OrchestratorRefusal("Missing review revision.")
+            var discovered: [Int: OrchestratorPullRequest] = [:]
+            if !current.hasDispatched(callID) {
+                for (draft, _) in asked {
+                    guard let source = draft.reviews, let work = current[source], let remote = work.placement?.remote else { continue }
+                    guard let project = state.spaces.first(where: { $0.id == draft.spaceID }), work.spaceID == project.id,
+                          work.state == .inReview, let repository = work.repository,
+                          let dependency = FleetWorkerDependency(work: source, remote: remote),
+                          await verifiesSource(dependency, owner: id, target: remote.hostID, project: project, repository: repository),
+                          let pr = await server.pullRequestLinks?.workerReview(branch: dependency.branch, cwd: repository.path),
+                          pr.isOpen, pr.ref.kind == .pullRequest, "github.com/" + pr.ref.repo.lowercased() == repository.key,
+                          pr.headRefName == dependency.branch, pr.headRefOid == dependency.head else {
+                        throw OrchestratorRefusal("Cannot verify W\(source)'s result as the open pull request head.")
+                    }
+                    discovered[source] = .init(number: pr.ref.number, url: pr.ref.url, merged: false, head: pr.headRefOid)
                 }
-                _ = try await revision.verifyReview(in: project, links: server.pullRequestLinks)
+            }
+            let remoteReviews = discovered
+            var preview = current
+            let numbers = try preview.dispatch(asked, callID: callID, remoteReviews: remoteReviews, at: Date())
+            // A restored board receipt alone is not evidence of execution.
+            // Validate after edges against the live ledger before saving siblings.
+            let checked = numbers.compactMap { current[$0] == nil ? preview[$0] : nil }.filter { item in
+                item.reviews != nil || !item.after.isEmpty
+            }
+            for item in checked {
+                guard let revision = try OrchestratorRevision.required(for: item, in: preview, deferUnfinished: true) else { continue }
+                guard let project = state.spaces.first(where: { $0.id == item.spaceID }) else {
+                    throw OrchestratorRefusal("Missing dependency project.")
+                }
+                if item.reviews != nil {
+                    _ = try await revision.verifyReview(in: project, links: server.pullRequestLinks)
+                } else if let remote = revision.remote {
+                    guard let repository = revision.repository,
+                          let dependency = FleetWorkerDependency(work: revision.source, remote: remote),
+                          await verifiesSource(dependency, owner: id, target: remote.hostID, project: project, repository: repository) else {
+                        throw OrchestratorRefusal("Cannot confirm the original worker result and project.")
+                    }
+                } else {
+                    _ = try await Task.detached {
+                        guard let binding = OrchestratorRepository.verified(project) else {
+                            throw OrchestratorRefusal("Cannot verify the dependency project.")
+                        }
+                        return try revision.pin(in: binding.path, repoKey: binding.key)
+                    }.value
+                }
             }
             // All or none: a refused item leaves nothing half dispatched.
-            let projects = state.spaces.filter { space in reviews.contains { $0.spaceID == space.id } }
+            let projects = state.spaces.filter { space in checked.contains { $0.spaceID == space.id } }
             let made = try await change(id, checking: projects) { lead, now in
                 guard !lead.stopped else { throw OrchestratorRefusal("The person stopped this work.") }
-                guard reviews.isEmpty || lead == current else {
-                    throw OrchestratorRefusal("Work changed while validating the review. Refresh and retry.")
+                guard checked.isEmpty || lead == current else {
+                    throw OrchestratorRefusal("Work changed while validating the dependency. Refresh and retry.")
                 }
-                return try lead.dispatch(asked, callID: callID, at: now).compactMap { lead[$0] }
+                return try lead.dispatch(asked, callID: callID, remoteReviews: remoteReviews, at: now).compactMap { lead[$0] }
             }
             pump(id)
             return "Dispatched " + made.map { item in

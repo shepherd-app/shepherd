@@ -18,35 +18,39 @@ struct OrchestratorRevision: Equatable, Sendable {
     let branch: String
     let repository: OrchestratorRepository?
     let review: OrchestratorPullRequest?
+    var remote: OrchestratorRemote? = nil
 
-    static func required(for item: OrchestratorWork, in lead: OrchestratorLead) throws -> Self? {
+    static func required(for item: OrchestratorWork, in lead: OrchestratorLead, deferUnfinished: Bool = false) throws -> Self? {
         var sources = Set(item.after)
         if let review = item.reviews { sources.insert(review) }
         var revision: Self?
         for id in sources.sorted() {
             guard let work = lead[id] else { throw OrchestratorRefusal("Missing prerequisite W\(id).") }
-            if item.reviews != id, work.state == .merged || work.state == .done { continue }
-            guard work.state == .inReview, work.spaceID == item.spaceID, work.placement?.remote == nil,
-                  let branch = work.branch, ChangesService.isSafeName(branch) else {
-                throw OrchestratorRefusal("W\(id) needs a settled local branch in this project.")
+            if item.reviews != id {
+                if work.state == .merged || work.state == .done { continue }
+                if deferUnfinished, work.state == .waiting || work.state == .working { continue }
+            }
+            guard work.state == .inReview, work.spaceID == item.spaceID, let branch = work.placement?.remote?.branch ?? work.branch, ChangesService.isSafeName(branch) else {
+                throw OrchestratorRefusal("W\(id) needs a settled branch in this project.")
             }
             guard revision == nil else {
                 throw OrchestratorRefusal("Multiple unmerged starting branches. Choose one prerequisite.")
             }
-            let review = item.reviews == id ? work.pullRequest : nil
+            let review = item.reviews == id ? (work.placement?.remote == nil ? work.pullRequest : item.remoteReview) : nil
             if item.reviews == id {
                 guard let head = item.reviewingHead, GitWorktree.isCommitOID(head),
-                      review?.merged == false, review?.head == head else {
+                      review?.merged == false, review?.head == head,
+                      work.placement?.remote == nil || work.placement?.remote?.head == head else {
                     throw OrchestratorRefusal("W\(id) needs a current, verified pull request head.")
                 }
             }
-            revision = Self(source: id, branch: branch, repository: work.repository, review: review)
+            revision = Self(source: id, branch: branch, repository: work.repository, review: review, remote: work.placement?.remote)
         }
         return revision
     }
 
     @MainActor
-    func verifyReview(in space: Space?, links: PullRequestLinks?) async throws -> FleetDispatchGit.Pin {
+    func verifyReview(in space: Space?, links: PullRequestLinks?) async throws -> FleetDispatchGit.Pin? {
         guard let space, let repository, let review, let head = review.head,
               let ref = ForgeItemRef(link: review.url), ref.kind == .pullRequest,
               ref.number == review.number, ref.url == review.url,
@@ -56,6 +60,9 @@ struct OrchestratorRevision: Equatable, Sendable {
               fresh.isOpen, fresh.ref == ref, fresh.headRefName == branch, fresh.headRefOid == head else {
             throw OrchestratorRefusal("Cannot confirm W\(source)'s open pull request, branch and head. Refresh before reviewing.")
         }
+        // The original Mac owns the Git object. Never resolve its ref or
+        // synthesize an export pin in the lead's checkout.
+        if remote != nil { return nil }
         return try await Task.detached { try pin(in: repository.path, repoKey: repository.key) }.value
     }
 
@@ -64,7 +71,7 @@ struct OrchestratorRevision: Equatable, Sendable {
     /// Fleet also checks the resulting bundle tip against this immutable SHA.
     func pin(in path: String, repoKey: String) throws -> FleetDispatchGit.Pin {
         let ref = "refs/heads/" + branch
-        guard repository == OrchestratorRepository(key: repoKey, path: path),
+        guard remote == nil, repository == OrchestratorRepository(key: repoKey, path: path),
               FleetRepoKeys.key(folder: path) == repoKey,
               FleetDispatchGit.run(["check-ref-format", ref], in: path)?.status == 0 else {
             throw OrchestratorRefusal("W\(source)'s original repository or branch cannot be verified.")

@@ -164,6 +164,10 @@ final class FleetDispatch: @unchecked Sendable {
         var record: FleetDispatchRecord
         /// The thread's next settled turn is a result to send back.
         var expectsResult = true
+        /// The lead saved this delivering receipt before our .done transition.
+        var acknowledgedWorkerRevision: UInt64?
+        /// Receiver-private binding: never send a checkout path back to the lead.
+        var workerProjectPath: String?
         /// Fences branch facts gathered off-queue against a new run taking their place.
         var finishingRun: UUID?
         /// The thread has worked since the dispatch started or was last messaged.
@@ -1111,6 +1115,10 @@ final class FleetDispatch: @unchecked Sendable {
             snapshot: snapshots[id]?.header, repo: repo, start: record.start, move: record.kind == .move ? handoff(for: record) : nil,
             comparisonBranch: record.comparisonBranch, designReferences: record.designReferences, loopStep: record.loopStep)
         create.orchestratorWork = record.orchestratorWork
+        create.workerDependency = record.workerDependency
+        // A legacy receiver must reject even after a link downgrade: an ordinary
+        // agent dispatch without a commit is invalid. Only affinity restores it.
+        if record.workerDependency != nil { create.commitSHA = nil }
         let finish: @Sendable (Result<FleetDispatchRecord, Error>) -> Void = { [weak self] result in
             self?.queue.async { self?.created(id, result, completion: completion) }
         }
@@ -1837,6 +1845,8 @@ extension FleetDispatch.Inbound {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         record = try c.decode(FleetDispatchRecord.self, forKey: .record)
         expectsResult = try c.decode(Bool.self, forKey: .expectsResult)
+        workerProjectPath = try c.decodeIfPresent(String.self, forKey: .workerProjectPath)
+        acknowledgedWorkerRevision = try c.decodeIfPresent(UInt64.self, forKey: .acknowledgedWorkerRevision)
         startedWorking = try c.decode(Bool.self, forKey: .startedWorking)
         unsent = try c.decode(Bool.self, forKey: .unsent)
         worktree = try c.decodeIfPresent(String.self, forKey: .worktree)
