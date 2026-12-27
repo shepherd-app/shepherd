@@ -157,6 +157,29 @@ extension PreviewTests {
         }
     }
 
+    /// SectionOrder boards: the standard order, Loops dragged up over Needs you (it lands under it), and an order of the person's own.
+    @Test(arguments: ["standard", "dragging", "custom"])
+    func sidebarSectionOrder(state sample: String) async throws {
+        let (workspace, agents) = try await populatedWorkspace()
+        defer { workspace.stop() }
+        let vm = workspace.vm
+        vm.settings.designToolEnabled = true
+        vm.settings.projectsEnabled = true
+        var state = vm.state
+        state.designs = [Design(name: "Checkout redesign", createdAt: 1, lastActiveAt: 2, boardCount: 4)]
+        state.automations = ["Bug backlog", "Nightly dependency bump"].map {
+            Automation(name: $0, prompt: $0, cwd: workspace.dir.path, enabled: true, trigger: .schedule(AutomationSchedule(rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0")))
+        }
+        try await workspace.seed(state)
+        vm.pinThread(.local(agents[2].id))
+        if sample == "custom" { vm.moveSidebarSection(.recents, to: .before(.designs)) }
+        try await Preview.render("sidebar-section-order-\(sample)", size: CGSize(width: 232, height: 900), afterReady: {
+            if sample == "dragging" { vm.sidebarSectionDrag.update(.automations, count: 2, at: CGPoint(x: 130, y: 60)) }
+        }) {
+            SidebarView(vm: vm).shDensity(.standard)
+        }
+    }
+
     @Test(arguments: ["working", "finished", "empty", "long"])
     func sidebarWorkingSubagents(state sample: String) async throws {
         let workspace = try PreviewWorkspace()

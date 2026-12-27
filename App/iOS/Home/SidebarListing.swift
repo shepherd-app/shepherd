@@ -27,14 +27,14 @@ extension SidebarThreads {
         var triggerStatuses: [AutomationKey: AutomationTriggerStatus]
         /// Each Goal loop's newest cycle: its step word, a waiting Pick.
         var loopCycles: [AutomationKey: LoopCycle] = [:]
-        /// The phone's Home lists threads before the places its tabs hold.
-        var threadsFirst = false
     }
 
     struct Listing: Equatable {
         var items: [SidebarActivityItem]
         /// Done's rows, for Mark all seen.
         var done: [SidebarListRow]
+        /// The order the items are in.
+        var order: SidebarSectionOrder
 
         func isThread(at index: Int) -> Bool {
             guard items.indices.contains(index), case .row(let row) = items[index] else { return false }
@@ -48,6 +48,7 @@ extension SidebarThreads {
         var inputs: Inputs
         var collapsed: Set<String>
         var folds: Set<String>
+        var order: SidebarSectionOrder
         var listing: Listing
     }
 
@@ -62,26 +63,25 @@ extension SidebarThreads {
         let source = SidebarPaired.source(hosts: hostInputs, state: state, designs: inputs.designs, threadGroups: inputs.threadGroups,
                                           triggerStatuses: inputs.triggerStatuses, unreadRunCounts: inputs.unreadRunCounts,
                                           unreadRuns: Set(inputs.unreadRuns.map(\.agent)), loopCycles: inputs.loopCycles)
+        let order = SidebarSectionOrder(saved: sectionOrder ?? [])
         if let cached = listingCache as? Cache, cached.source == source, cached.state == state, cached.inputs == inputs,
-           cached.collapsed == collapsedSections, cached.folds == openFolds {
+           cached.collapsed == collapsedSections, cached.folds == openFolds, cached.order == order {
             return cached.listing
         }
-        let lists = SidebarDerivation.lists(source, pins: SidebarPaired.pins(state), seen: SidebarPaired.seen(state))
+        var lists = SidebarDerivation.lists(source, pins: SidebarPaired.pins(state), seen: SidebarPaired.seen(state))
+        lists.order = order
         let collapsed = Set(collapsedSections.compactMap(SidebarActivitySection.init(rawValue:)))
         let presented = lists.presented(selected: inputs.selected, shortcuts: false, collapsed: collapsed, openFolds: openFolds)
-        // The Mac's own call (`ShepherdViewModel.sidebarActivityItems`): the same sections, the phone's threads first.
+        // The Mac's own call (`ShepherdViewModel.sidebarActivityItems`): the same sections, in this device's order.
         let items = presented.items(collapsed: collapsed, openRunGroups: openFolds, projects: inputs.projects, showsProjects: inputs.showsProjects, showsOrchestrators: inputs.showsOrchestrators,
                                     archivedProjectsShown: inputs.archivedProjectsShown,
-                                    forgePins: inputs.forgePins, forgePinsProblem: inputs.forgePinsProblem, threadsFirst: inputs.threadsFirst)
-        let listing = Listing(items: items, done: presented.done)
-        listingCache = Cache(source: source, state: state, inputs: inputs, collapsed: collapsedSections, folds: openFolds, listing: listing)
-        // Selecting a sender, or a thread it sent, shows what it sent; selecting a run opens its automation (as the Mac does).
-        foldsHoldingSelection = { ref in
+                                    forgePins: inputs.forgePins, forgePinsProblem: inputs.forgePinsProblem)
+        let listing = Listing(items: items, done: presented.done, order: order)
+        listingCache = Cache(source: source, state: state, inputs: inputs, collapsed: collapsedSections, folds: openFolds, order: order, listing: listing)
+        // Reveal a nested thread or an automation run, never the selected sender's own children.
+        foldsHoldingSelection = { [lists] ref in
             let id = SidebarRowID.remote(RemoteAgentRef(hostID: ref.host, agentID: ref.agent))
-            var keys: [String] = []
-            for row in lists.all where row.id == id {
-                keys += [row.fold?.key, row.sentRoot.map(SidebarSent.foldKey)].compactMap { $0 }
-            }
+            var keys = lists.sentFoldsToReveal(for: id)
             if let automation = lists.automations.first(where: { $0.id == id })?.foldedUnder {
                 keys.append(SidebarLists.runGroupKey(automation))
             }
@@ -91,6 +91,15 @@ extension SidebarThreads {
     }
 
     func toggle(_ section: SidebarActivitySection) { toggleSection(section.rawValue) }
+
+    /// A header was dropped on another place among the sections.
+    func moveSection(_ section: SidebarActivitySection, to landing: SidebarSectionOrder.Landing) {
+        setSectionOrder(SidebarSectionOrder(saved: sectionOrder ?? []).moving(section, to: landing).saved)
+    }
+
+    func apply(_ move: SidebarSectionMove) {
+        if let order = move.result { setSectionOrder(order.saved) }
+    }
 
     /// Mark all seen on Done's header.
     func markSeen(_ rows: [SidebarListRow]) {

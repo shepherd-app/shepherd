@@ -24,6 +24,15 @@
 - Clients check host-offered capabilities (`Capability.swift`) before sending and hide/disable/fallback on older hosts. Hosts enforce only what `MessageSpec` or the route checks.
 - Hosts push new message kinds only to clients that advertised decoding support in `hello`.
 - New wire fields must be optional or decode with defaults. `capabilitiesChanged` re-offers capabilities when experiments toggle.
+- **State deltas:** a client that lists `state.delta.v1` is pushed `stateDelta`, what changed since the
+  last frame that carried the workspace, in place of `stateChanged`; any other gets the whole workspace.
+  A whole one on the connection (a `state` reply or `stateChanged`) is sequence 0 and each delta is one
+  more. A client that does not hold a delta's `base` drops it and asks `stateFetch`, again and again (1 s to 15 s apart) until a
+  whole one arrives, since no other push may come. The host makes each
+  client's own view first and keeps and diffs only that, so a delta never holds what its whole state would
+  leave out. A new `ShepherdState` property needs one in `ShepherdStateDelta`. A connected client goes on
+  past the frame cap this way; `stateFetch` is still refused `too_large` there, so a
+  new one can't load, and one that lost its base shows its last workspace until the host's fits again.
 - Checklist for adding a message/capability: [rules.md](rules.md#contracts).
 
 ## Server and client behavior
@@ -73,6 +82,7 @@ Shapes: `NativeThreadRequest`, `NativeThreadSnapshot` (`NativeThread.swift`).
 | `native.replyImages.v1` | Lists local Markdown images per assistant block (max 200/read, newest first) with SHA-256 `imageID`; `.image` serves by ID (never client path). Local regular PNG/JPEG/GIF/WebP only (≤ 24 MB / 48 MP, downscaled if larger); no symlink traversal outside thread folder/`/tmp`/`/var`/`/etc`; no web images. Stale hash → `unknown_image`. |
 | `native.context.v1`, `native.retry.v1`, `native.checkpointRecovery.v1`, `native.serviceTier.v1` | Context meter/Compact, Retry in place (safe recovery also needs checkpoint cap), Speed control. Hide on older hosts. |
 | `native.goal.v1`, `native.goal.ready.v1`, `experiments.goals.v1` | Pause/Resume/Confirm fence on goal ID, revision, state, and session generation; Confirm is user attestation. Stop/Steer now pause goal first. `ready` goals require `native.goal.ready.v1`. `experiments.goals.v1` toggles `goalsEnabled` (default off; off pauses/hides without clearing). |
+| `native.thread.delta.v1` | Both peers list it. A poll that names a session and a revision goes as `nativeThreadPull`, with the request id whose whole answer the client holds (`held`); every other read is asked and answered as before. The host answers `nativeThreadDelta` only against the page it sent for exactly that request, else a whole page, and always whole when most of it changed. Each end keeps 8 pages a connection (`NativeThreadPages`), as sent and before the client's own edits; a page goes with the connection, the thread, a failed answer or the watch set. `RemoteHostClient` rebuilds the page, and asks again without `held` when a delta doesn't fit, so nothing past it ever sees a delta. A field `NativeThreadDelta.fields` doesn't name travels whenever it is set; naming another needs a new capability. |
 
 Multi-select questions need no capability: dialog carries `multiple`, answered with `choices` (host-validated against options/bounds).
 
