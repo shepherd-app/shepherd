@@ -125,8 +125,8 @@ enum QuestionPictureFixture {
 
     /// The question as the host publishes it once its pictures are drawn, and what it serves for them: each card's
     /// picture (1600 on its longest side) and, for full screen, the sharper copy. `standalone` shows image files of a
-    /// phone's screen in place of boards.
-    static func host(standalone: Bool) -> [FixtureHostData] {
+    /// phone's screen in place of boards. `decision` docks it as a worker's escalated decision on its lead.
+    static func host(standalone: Bool, decision: Bool = false) -> [FixtureHostData] {
         let points: CGFloat = standalone ? 844 : 1440
         let card = (0..<3).map { standalone ? screen($0, scale: 1600 / points) : board($0, scale: 1600 / points) }
         let sharp = (0..<3).map { standalone ? screen($0, scale: 3) : board($0, scale: 2) }
@@ -151,6 +151,14 @@ enum QuestionPictureFixture {
             NativeThreadDialog(id: "d-pics", kind: .input, title: "How should the composer show dictation?", options: options,
                                placeholder: "Say anything", pictures: drawn),
         ]))
+        if decision {
+            snapshot.messages = []
+            snapshot.dialogs[0].title = "W16 · Which dictation look should W16 build?"
+            snapshot.dialogs[0].pendingQuestionCount = 2
+            snapshot.dialogs[0].consultation = .init(address: .init(work: 16, questionID: UUID(), attempt: UUID()),
+                                                     leadID: FixtureData.dock, workerID: FixtureData.preview,
+                                                     workTitle: "Show dictation in the composer", surface: .leadDecision)
+        }
         snapshot.supportedActions += ["images", "questionPreview"]
         var hosts = ThreadFixtures.hosts(dock: snapshot)
         let earlier = hosts[0].reply
@@ -211,8 +219,8 @@ extension FixtureCatalog {
             }
             try? await Task.sleep(for: .milliseconds(400))
         }
-        func screen(_ name: String, standalone: Bool = false, press: [String] = []) -> FixtureScreen {
-            FixtureScreen(name: name, hosts: QuestionPictureFixture.host(standalone: standalone), routes: [.thread(dock)], prepare: { app in
+        func screen(_ name: String, standalone: Bool = false, decision: Bool = false, press: [String] = []) -> FixtureScreen {
+            FixtureScreen(name: name, hosts: QuestionPictureFixture.host(standalone: standalone, decision: decision), routes: [.thread(dock)], prepare: { app in
                 await drawn(app)
                 guard !press.isEmpty else { return }
                 SidebarAutomationsCheck.enableAccessibility()
@@ -235,6 +243,7 @@ extension FixtureCatalog {
         })
         return [
             own,
+            screen("orchestrator-question", decision: true),
             screen("question-pictures"),
             screen("question-pictures-full", press: [look]),
             screen("question-pictures-full-fit", press: [look, "Fit"]),

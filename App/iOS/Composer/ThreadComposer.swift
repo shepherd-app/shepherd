@@ -181,7 +181,7 @@ struct ThreadComposer: View {
                 let prompt = NativeQuestionPrompt(dialog: dialog)
                 if state.questionHiding.isHidden(key) {
                     // Folded to read the thread; it still holds the composer's place.
-                    SHQuestionCardHiddenLine(question: prompt.question) {
+                    SHQuestionCardHiddenLine(question: prompt.foldedQuestion) {
                         withSHAnimation(.disclosure) { state.questionHiding.show() }
                     }
                     .id(key + ":hidden")

@@ -4399,8 +4399,14 @@ final class RPCThreadState {
         base.queue = queue
         // Keep queued decisions off the wire until the preceding card is gone. Size
         // alongside the original indices; unrelated native gates are never filtered.
+        let hasQueuedDecision = dialogs.dropFirst().contains { $0.consultation?.surface == .leadDecision }
         let sizedDialogs = zip(dialogs, dialogSizes()).enumerated().compactMap { index, pair -> Sized<NativeThreadDialog>? in
             if index > 0, pair.0.consultation?.surface == .leadDecision { return nil }
+            if index == 0, hasQueuedDecision {
+                var head = pair.0
+                head.pendingQuestionCount = dialogs.count
+                return Sized(value: head, bytes: measured(head))
+            }
             return Sized(value: pair.0, bytes: pair.1)
         }
         var active = activeEntries()

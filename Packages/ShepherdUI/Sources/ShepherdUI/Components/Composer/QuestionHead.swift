@@ -16,6 +16,48 @@ public enum SHQuestionHeadMetrics {
     public static let hiddenSpacing: CGFloat = 10
 }
 
+/// OrchAsk: only a typed lead decision supplies this row. The existing thread link
+/// table owns navigation; it never receives the answer or switches on arrival.
+public struct SHQuestionSource: View {
+    private let work: Int
+    private let title: String
+    private let workerID: String
+    @Environment(\.shThreadLinks) private var links
+
+    public init(work: Int, title: String, workerID: String) {
+        self.work = work
+        self.title = title
+        self.workerID = workerID
+    }
+
+    public var body: some View {
+        HStack(spacing: SH.Space.xs) {
+            Text(verbatim: "W\(work)").fontWeight(.semibold).foregroundStyle(Color.sh.textPrimary).layoutPriority(1)
+            Text("·")
+            Text(verbatim: title).lineLimit(1).truncationMode(.tail)
+            if let links, let worker = links.links[workerID.lowercased()] {
+                Text("·")
+                Button {
+                    links.open(worker.id)
+                } label: {
+                    Text("Open thread").fontWeight(.medium)
+                        .foregroundStyle(Color.sh.textPrimary)
+                        #if os(iOS)
+                        .frame(minHeight: SH.Height.touch)
+                        #endif
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .layoutPriority(1)
+                .accessibilityHint("Open the worker for W\(work)")
+            }
+        }
+        .font(.sh(.caption))
+        .foregroundStyle(Color.sh.textSecondary)
+        .lineLimit(1)
+    }
+}
+
 /// The agent's glyph in lantern: a question mark.
 struct SHQuestionAskerGlyph: View {
     let size: CGFloat
@@ -94,7 +136,7 @@ public struct SHQuestionHead: View {
             .font(.sh(.body, weight: .semibold))
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
-            .accessibilityLabel("\(Self.title): \(question)")
+            .accessibilityLabel((count > 1 ? "\(Self.title), 1 of \(count): " : "\(Self.title): ") + question)
     }
     #endif
 }

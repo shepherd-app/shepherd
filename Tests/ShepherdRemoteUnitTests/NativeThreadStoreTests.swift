@@ -1709,6 +1709,82 @@ struct NativeThreadStoreTests {
         #expect(olderHost.actions.isEmpty)
     }
 
+    @Test func humanOnlyDesignDecisionUsesTheLeadDialogNotAModelSend() async throws {
+        let address = WorkerConsultation.Address(work: 14, questionID: UUID(), attempt: UUID())
+        let question = "Which design target should this worker follow? No target is recorded on the assignment."
+        var card = NativeThreadDialog(id: "consult:" + address.questionID.uuidString, kind: .input,
+                                      title: "W14 · " + question, placeholder: "Say anything")
+        card.consultation = .init(address: address, leadID: .init(), workerID: .init(),
+                                  workTitle: "Duo split", surface: .leadDecision)
+        let (store, host, task) = await started(F.snapshot(dialogs: [card]))
+        defer { task.cancel() }
+        store.draft = "Unsent lead instructions"
+        let prompt = NativeQuestionPrompt(dialog: try #require(store.dialogs.first))
+        #expect(prompt.leadDecision == card.consultation)
+        #expect(prompt.question == question && prompt.kind == .open)
+        #expect(prompt.answer(NativeQuestionPicks(prompt)) == nil)
+        let words = try #require(prompt.answer(NativeQuestionPicks(text: "Compact sidebar")))
+        let reply = try #require(prompt.dialogAnswer(words))
+        host.acceptAll()
+        host.snapshot = F.snapshot(revision: 2)
+        await store.answer(dialogID: prompt.id, sessionID: "s", generation: "g", answer: reply)
+        #expect(store.dialogs.isEmpty && store.draft == "Unsent lead instructions")
+        #expect(host.actions.count == 1)
+        guard case .answer("s", "g", _, let id, .input(let value))? = host.actions.first else {
+            Issue.record("Expected only a native dialog answer"); return
+        }
+        #expect(id == card.id && value == "Compact sidebar")
+        let permission = NativeThreadDialog(id: "native", kind: .confirm, title: card.title)
+        #expect(NativeQuestionPrompt(dialog: permission).leadDecision == nil)
+    }
+
+    @Test(arguments: [true, false])
+    func invalidConsultationStaysEditableUntilCorrectedOrResolvedElsewhere(correct: Bool) async {
+        var card = NativeThreadDialog(id: "revision", kind: .input, title: "W14 · Which revision?")
+        card.consultation = .init(address: .init(work: 14, questionID: UUID(), attempt: UUID()),
+                                  leadID: .init(), workerID: .init(), workTitle: "Review", surface: .leadDecision)
+        let (store, host, task) = await started(F.snapshot(dialogs: [card]))
+        defer { task.cancel() }
+        store.draft = "Later"
+        host.action = { _ in .failure(code: "invalid_answer", message: "Check the answer format.") }
+        await store.answer(dialogID: card.id, sessionID: "s", generation: "g", answer: .input(value: "short"))
+        #expect(store.notice == "Check the answer format.")
+        #expect(store.dialogs == [card] && store.supports("answer"))
+        #expect(host.actions.count == 1)
+        host.snapshot = F.snapshot(revision: 2)
+        if correct {
+            host.acceptAll()
+            await store.answer(dialogID: card.id, sessionID: "s", generation: "g", answer: .input(value: String(repeating: "a", count: 40)))
+        } else {
+            await store.refresh()
+        }
+        #expect(store.dialogs.isEmpty && store.notice == nil)
+        #expect(store.draft == "Later")
+        #expect(host.actions.count == (correct ? 2 : 1))
+    }
+
+    @Test func workerAnswerRacingTheLeadLeavesTheNextDecisionAndDraftAlone() async {
+        func decision(_ work: Int) -> NativeThreadDialog {
+            var dialog = NativeThreadDialog(id: "decision-\(work)", kind: .input, title: "Keep it?")
+            dialog.consultation = .init(address: .init(work: work, questionID: UUID(), attempt: UUID()),
+                                        leadID: .init(), workerID: .init(), workTitle: "Layout", surface: .leadDecision)
+            return dialog
+        }
+        let first = decision(14), next = decision(15)
+        let (store, host, task) = await started(F.snapshot(revision: 1, dialogs: [first]))
+        defer { task.cancel() }
+        store.draft = "Unsent follow-up"
+        host.snapshot = F.snapshot(revision: 2, dialogs: [next])
+        host.action = { _ in .failure(code: "dialog_unavailable", message: "Refresh the thread.") }
+        await store.answer(dialogID: first.id, sessionID: "s", generation: "g", answer: .cancel)
+        #expect(store.notice == nil)
+        #expect(store.dialogs == [next])
+        #expect(store.draft == "Unsent follow-up")
+        await store.answer(dialogID: first.id, sessionID: "s", generation: "g", answer: .input(value: "Yes"))
+        #expect(host.actions.count == 1)
+        #expect(store.dialogs == [next])
+    }
+
     @Test func answersGoOnlyToAnAvailableDialogOfTheCurrentSession() async {
         let dialogs = [NativeThreadDialog(id: "ok", kind: .confirm, title: "Sure?"),
                        NativeThreadDialog(id: "ext", kind: .editor, title: "Edit", unavailable: "external-editor")]

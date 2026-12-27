@@ -14,6 +14,26 @@ import Testing
 ///
 ///     SHEPHERD_PREVIEW_DIR=/tmp/previews SHEPHERD_PREVIEW_ONLY=questionPictures scripts/check.py ShepherdPreviewTests ThreadPreviewTests
 extension ThreadPreviewTests {
+    func orchestratorQuestion() async throws {
+        let (sample, pictures) = QuestionPictureFixtures.prompt()
+        var prompt = sample
+        let worker = AgentID()
+        let title = "Show dictation in the composer"
+        prompt.consultation = .init(address: .init(work: 16, questionID: UUID(), attempt: UUID()),
+                                    leadID: .init(), workerID: worker, workTitle: title, surface: .leadDecision)
+        let links = SHThreadLinks([.init(id: worker.rawValue, title: title, state: .attention, location: "This Mac")])
+        let decision = prompt
+        try await Preview.render("orchestrator-question", size: CGSize(width: 782, height: 500)) {
+            QuestionDock(prompt: decision, count: 2, enabled: true, hidden: false, focused: false,
+                         pictures: pictures, answer: { _ in }, setHidden: { _ in })
+                .environment(\.shThreadLinks, links)
+                .frame(width: 718)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .padding(.top, 20)
+                .background(Color.sh.bgWindow)
+        }
+    }
+
     func questionPicturesPicking() async throws {
         let (prompt, pictures) = QuestionPictureFixtures.prompt()
         try await Preview.render("question-pictures", size: CGSize(width: 1184, height: 420)) {
