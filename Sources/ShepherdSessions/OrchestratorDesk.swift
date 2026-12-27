@@ -153,11 +153,7 @@ final class OrchestratorDesk {
                     guard let project = state.spaces.first(where: { $0.id == draft.spaceID }), work.spaceID == project.id,
                           work.state == .inReview, let repository = work.repository,
                           let dependency = FleetWorkerDependency(work: source, remote: remote),
-                          await server.queue.run({ [server] in
-                              guard let engine = server.fleet?.dispatch, (try? engine.checkOrchestrator(id)) != nil else { return false }
-                              return engine.authorizedSource(dependency, owner: id, target: remote.hostID, project: project)
-                          }),
-                          await Task.detached(operation: { OrchestratorRepository.verified(project) }).value == repository,
+                          await verifiesSource(dependency, owner: id, target: remote.hostID, project: project, repository: repository),
                           let pr = await server.pullRequestLinks?.workerReview(branch: dependency.branch, cwd: repository.path),
                           pr.isOpen, pr.ref.kind == .pullRequest, "github.com/" + pr.ref.repo.lowercased() == repository.key,
                           pr.headRefName == dependency.branch, pr.headRefOid == dependency.head else {
@@ -169,20 +165,32 @@ final class OrchestratorDesk {
             let remoteReviews = discovered
             var preview = current
             let numbers = try preview.dispatch(asked, callID: callID, remoteReviews: remoteReviews, at: Date())
-            let reviews = numbers.compactMap { current[$0] == nil ? preview[$0] : nil }.filter { $0.reviews != nil }
-            for review in reviews {
-                let project = state.spaces.first { $0.id == review.spaceID }
-                guard let revision = try OrchestratorRevision.required(for: review, in: current) else {
-                    throw OrchestratorRefusal("Missing review revision.")
+            // A restored board receipt alone is not evidence of execution.
+            // Validate after edges against the live ledger before saving siblings.
+            let checked = numbers.compactMap { current[$0] == nil ? preview[$0] : nil }.filter { item in
+                item.reviews != nil || item.after.contains { current[$0]?.state == .inReview && current[$0]?.placement?.remote != nil }
+            }
+            for item in checked {
+                guard let project = state.spaces.first(where: { $0.id == item.spaceID }),
+                      let revision = try OrchestratorRevision.required(for: item, in: current) else {
+                    throw OrchestratorRefusal("Missing dependency revision.")
                 }
-                _ = try await revision.verifyReview(in: project, links: server.pullRequestLinks)
+                if item.reviews != nil {
+                    _ = try await revision.verifyReview(in: project, links: server.pullRequestLinks)
+                } else {
+                    guard let remote = revision.remote, let repository = revision.repository,
+                          let dependency = FleetWorkerDependency(work: revision.source, remote: remote),
+                          await verifiesSource(dependency, owner: id, target: remote.hostID, project: project, repository: repository) else {
+                        throw OrchestratorRefusal("Cannot confirm the original worker result and project.")
+                    }
+                }
             }
             // All or none: a refused item leaves nothing half dispatched.
-            let projects = state.spaces.filter { space in reviews.contains { $0.spaceID == space.id } }
+            let projects = state.spaces.filter { space in checked.contains { $0.spaceID == space.id } }
             let made = try await change(id, checking: projects) { lead, now in
                 guard !lead.stopped else { throw OrchestratorRefusal("The person stopped this work.") }
-                guard reviews.isEmpty || lead == current else {
-                    throw OrchestratorRefusal("Work changed while validating the review. Refresh and retry.")
+                guard checked.isEmpty || lead == current else {
+                    throw OrchestratorRefusal("Work changed while validating the dependency. Refresh and retry.")
                 }
                 return try lead.dispatch(asked, callID: callID, remoteReviews: remoteReviews, at: now).compactMap { lead[$0] }
             }

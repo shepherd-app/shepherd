@@ -162,6 +162,18 @@ struct OrchestratorFleetTests {
             }
             #expect(accepts(dependency, owner))
             #expect(!accepts(dependency, AgentID()))
+            engine.load()
+            let restored = try #require(engine.inbound[remote.dispatchID])
+            #expect(accepts(dependency, owner))
+            engine.inbound[remote.dispatchID]?.startedWorking = false
+            #expect(!accepts(dependency, owner))
+            engine.inbound[remote.dispatchID] = restored
+            engine.inbound[remote.dispatchID]?.record.workerStarted = nil
+            #expect(!accepts(dependency, owner))
+            engine.inbound[remote.dispatchID] = restored
+            engine.inbound[remote.dispatchID]?.record.resultBranchFacts = nil
+            #expect(!accepts(dependency, owner))
+            engine.inbound[remote.dispatchID] = restored
             let original = engine.inbound[remote.dispatchID]?.workerProjectPath
             engine.inbound[remote.dispatchID]?.workerProjectPath = "/changed"
             #expect(!accepts(dependency, owner))
@@ -201,16 +213,24 @@ struct OrchestratorFleetTests {
             a.server.queue.sync {
                 a.server.fleet?.dispatch.capabilityOverride = { _ in [RemoteProtocol.fleetDispatchOrchestratorCapability] }
             }
+            let before = desk.lead(owner)
+            await #expect(throws: OrchestratorRefusal.self) {
+                try await desk.perform(.dispatch(work: [.init(title: "Sibling", brief: "stall"),
+                    .init(title: "Verify", brief: "stall", after: ["W1"])]), from: owner)
+            }
+            #expect(desk.lead(owner) == before && a.sent().count == 1 && b.dispatched.count == 1)
+            #expect(!FleetDispatchGit.hasCommit(sha, in: a.folder.path, fetching: false))
+            #expect(try Fleet.head(a.folder) == origin.sha)
+            return
         }
         _ = try await desk.perform(.dispatch(work: [.init(title: "Verify", brief: "stall", kind: .research,
             after: mode == "review" ? nil : ["W1"], reviews: mode == "review" ? 1 : nil)]), from: owner)
         try await Fleet.wait("dependent worker") {
             desk.lead(owner)?[2]?.state == .failed || b.taken().contains { $0.orchestratorWork == 2 && $0.state == .running }
         }
-        if mode == "moved" || mode == "old" {
+        if mode == "moved" {
             #expect(desk.lead(owner)?[2]?.state == .failed)
             #expect(b.dispatched.count == 1)
-            if mode == "old" { #expect(a.sent().count == 1) }
         } else {
             let child = try #require(a.sent().first { $0.orchestratorWork == 2 }, "\(String(describing: desk.lead(owner)?[2]))")
             if mode == "review" {

@@ -6,13 +6,15 @@ extension FleetWorkerDependency {
     /// Both sides bind the same receipt independently. The receiver may have
     /// advanced from delivering to done after the lead saved its projection.
     func matches(_ record: FleetDispatchRecord, sender: UUID, owner: AgentID, target: UUID, key: String, acknowledged: UInt64? = nil) -> Bool {
-        record.id == dispatchID && record.kind == .agentDispatch && record.orchestratorWork == work &&
+        guard let current = record.workerRevision, current >= revision,
+              let facts = record.resultBranchFacts, facts.ahead > 0, facts.branch == branch, facts.head == head else { return false }
+        return record.id == dispatchID && record.kind == .agentDispatch && record.orchestratorWork == work &&
         record.parentHostID == sender && record.parentAgentID == owner && record.targetHostID == target &&
         record.remoteAgentID == agentID && record.repoKey == key && record.commitSHA == base &&
         record.movedOn == nil && record.resultText != nil && record.workerStarted == true &&
         [.delivering, .done].contains(record.state) && revision > 0 &&
-        (record.workerRevision == revision || (record.state == .done && acknowledged == revision)) &&
-        record.branch == branch && record.resultBranchFacts?.branch == branch && record.resultBranchFacts?.head == head &&
+        (current == revision || (record.state == .done && acknowledged == revision)) &&
+        record.branch == branch &&
         branch.hasPrefix("fleet/") && ChangesService.isSafeName(branch) &&
         FleetDispatchGit.isCommit(base) && FleetDispatchGit.isCommit(head) && head != base
     }
@@ -31,6 +33,17 @@ extension FleetWorkerDependency {
     }
 }
 
+extension OrchestratorDesk {
+    func verifiesSource(_ dependency: FleetWorkerDependency, owner: AgentID, target: UUID,
+                        project: Space, repository: OrchestratorRepository) async -> Bool {
+        guard await server.queue.run({ [server] in
+            guard let engine = server.fleet?.dispatch, (try? engine.checkOrchestrator(owner)) != nil else { return false }
+            return engine.authorizedSource(dependency, owner: owner, target: target, project: project)
+        }) else { return false }
+        return await Task.detached { OrchestratorRepository.verified(project) }.value == repository
+    }
+}
+
 extension FleetDispatch {
     func authorizedSource(_ dependency: FleetWorkerDependency, owner: AgentID, target: UUID, project: Space) -> Bool {
         guard target != hostID, let key = project.repoKey, !project.hidden, !project.holdsThreads,
@@ -45,7 +58,7 @@ extension FleetDispatch {
         guard !stopped, sender != hostID, let owner,
               peers().contains(where: { $0.hostID == sender && $0.connected }),
               capabilities(of: sender)?.contains(RemoteProtocol.fleetWorkerAffinityCapability) == true,
-              let source = inbound[dependency.dispatchID], !source.cancelledBySender, !source.expectsResult,
+              let source = inbound[dependency.dispatchID], !source.cancelledBySender, source.startedWorking, !source.expectsResult,
               host.state().spaces.contains(where: {
                   $0.id == source.spaceID && $0.path == source.workerProjectPath && $0.repoKey == key && !$0.hidden && !$0.holdsThreads
               }) else { return false }
