@@ -113,12 +113,26 @@ struct AutomationsPageActionTests {
         #expect(app.server.state.agents.isEmpty)
     }
 
+    @Test func unconfiguredRunNowDoesNotChooseAProvider() async throws {
+        try StubPi.installAsEngine()
+        let app = try AppHarness()
+        defer { app.stop() }
+        let automation = Automation(name: "No default", prompt: "watch", cwd: app.dir.path, enabled: false)
+        let vm = try await app.start(with: ShepherdState(spaces: [Fixture.space(path: app.dir.path)], automations: [automation]))
+        vm.runAutomation(AutomationKey(host: PageHost.localID, automation: automation.id))
+        try await eventuallyOnMain("the missing model refusal") { vm.remoteActionError != nil }
+        #expect(vm.remoteActionError?.contains(LaunchInventory.Problem.invalidModel.localizedDescription) == true)
+        #expect(app.server.state.agents.isEmpty)
+    }
+
     /// Run Now from the page starts a run on this Mac, its detail lists the run, and opening the
     /// run's thread leaves the page for that thread.
     @Test func runNowStartsARunWhoseThreadOpensFromThePage() async throws {
         try StubPi.installAsEngine()
         let app = try AppHarness()
         defer { app.stop() }
+        // The synthetic catalog alone isn't a user selection.
+        app.settings.defaultModel = "stub/model-a"
         let automation = Automation(name: "watch CI", prompt: "watch the build", cwd: app.dir.path, enabled: false)
         let vm = try await app.start(with: ShepherdState(spaces: [Fixture.space(path: app.dir.path)], automations: [automation]))
         let key = AutomationKey(host: PageHost.localID, automation: automation.id)

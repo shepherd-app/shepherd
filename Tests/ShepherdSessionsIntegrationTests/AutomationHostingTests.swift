@@ -427,10 +427,10 @@ struct AutomationHostingTests {
             return spec.id
         }
         let first = try await deliver("tools:1 first")
-        _ = try await pi.snapshot { $0.running && $0.provisional.contains { $0.toolCallID != nil } }
+        _ = try await pi.snapshot { @Sendable in $0.running && $0.provisional.contains { $0.toolCallID != nil } }
         let second = try await deliver("tools:1 second")
         let pending = try #require(await h.server.automationRuns(second).last?.deliveryID)
-        let queued = try await pi.snapshot { $0.queue?.items.contains { $0.id == pending } == true }
+        let queued = try await pi.snapshot { @Sendable in $0.queue?.items.contains { $0.id == pending } == true }
         if action != "boundary" {
             let result = try await pi.queue(action == "clear" ? .clear : .delete(id: pending), from: queued)
             #expect(result.wasAccepted)
