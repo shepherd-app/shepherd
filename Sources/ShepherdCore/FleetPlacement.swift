@@ -169,7 +169,9 @@ public enum FleetPlacement {
 
     /// The provider of a model id: "anthropic" for "anthropic/claude-x"; nil for a bare name.
     public static func provider(ofModel model: String?) -> String? {
-        guard let model, let slash = model.firstIndex(of: "/"), slash != model.startIndex else { return nil }
+        guard let listed = model else { return nil }
+        let model = AgentEngine.parseLaunch(listed).model
+        guard let slash = model.firstIndex(of: "/"), slash != model.startIndex else { return nil }
         return String(model[..<slash])
     }
 

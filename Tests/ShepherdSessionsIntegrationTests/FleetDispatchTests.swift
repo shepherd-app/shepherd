@@ -769,12 +769,12 @@ struct FleetDispatchTests {
         }
     }
 
-    static func heldStart() async throws -> HeldStart {
+    static func heldStart(task: String = "flaky-hold") async throws -> HeldStart {
         let gate = try makeScratchDirectory("gate").appendingPathComponent("go")
         let (a, b, _) = try await pair(originExtra: ["stub-pi-startup.json": #"{"gate":"\#(gate.path)"}"#])
         let parent = try await a.parent()
         try parent.hello()
-        let info = try parent.info(try await parent.dispatch("flaky-hold", host: "Mac mini"))
+        let info = try parent.info(try await parent.dispatch(task, host: "Mac mini"))
         let id = try #require(UUID(uuidString: info.dispatchID))
         try await eventuallyOnMain("the receiving Mac to make the thread") { b.taken().first { $0.id == id }?.remoteAgentID != nil }
         let agent = try #require(b.taken().first { $0.id == id }?.remoteAgentID)
@@ -817,10 +817,10 @@ struct FleetDispatchTests {
     /// The engine took the task as a command and no turn follows: the dispatch ends with what the thread has to show (nothing),
     /// not left running for a result that will never come, and the thread is started once.
     @Test func aTaskTheEngineHandlesWithoutATurnEndsTheDispatchInsteadOfLeavingItRunning() async throws {
-        let held = try await Self.heldStart()
+        let held = try await Self.heldStart(task: "/session-name silent")
         defer { try? held.open(); held.a.stop(); held.b.stop() }
-        let (b, id, agent) = (held.b, held.id, held.agent)
-        await b.server.enqueueValue { @Sendable in b.server.fleet?.dispatch.startupChanged(id, agent: agent, .handled) }
+        let (b, agent) = (held.b, held.agent)
+        try held.open()
         try await eventuallyOnMain("the dispatch to end on both Macs") { held.states.sender == .done && held.states.receiver == .done }
         let read = try await held.parent.status(held.info)
         #expect(read.failure == nil && (read.resultText ?? "").isEmpty, "no turn ran, so there is no answer to pass off as one")
@@ -839,6 +839,41 @@ struct FleetDispatchTests {
         try await eventuallyOnMain("the stop to reach the sender") { held.states.sender == .cancelled }
         #expect(held.states.receiver == .cancelled && b.dispatched.map(\.id) == [agent])
         #expect(StubPi.launches().filter { $0.env["SHEPHERD_AGENT_ID"] == agent.rawValue }.count == 1, "no start of its own")
+    }
+
+    @Test func stoppingWhileStartupNeedsInputDoesNotLeaveARunningDispatch() async throws {
+        let held = try await Self.heldStart()
+        defer { try? held.open(); held.a.stop(); held.b.stop() }
+        let (b, id, agent) = (held.b, held.id, held.agent)
+        let session = try #require(await b.server.enqueueValue { @Sendable in b.server.rpcThread(forAgent: agent)?.session.id })
+        await b.server.enqueueValue { @Sendable in
+            b.server.fleet?.dispatch.startupChanged(id, agent: agent, session: session, .needsInput)
+        }
+        #expect(held.states.receiver == .preparing)
+        await b.server.stopKeepingAgent(sessionID: session)
+        try await eventuallyOnMain("both sides cancelled") { held.states.sender == .cancelled && held.states.receiver == .cancelled }
+    }
+
+    @Test(arguments: [false, true])
+    func reloadingAnUnconfirmedStartKeepsOneThreadWithoutClaimingExecution(_ unknown: Bool) async throws {
+        let held = try await Self.heldStart()
+        defer { try? held.open(); held.a.stop(); held.b.stop() }
+        let (b, id) = (held.b, held.id)
+        _ = FleetMoveTests.engineOf(b) { engine in
+            let read = engine.host.threadFacts
+            engine.host.threadFacts = { agent in
+                var facts = read(agent)
+                facts?.status = .idle
+                return unknown ? nil : facts
+            }
+            engine.load()
+            engine.host.threadFacts = read
+            #expect(engine.inbound[id]?.record.failure == FleetDispatchCode.restarted)
+            #expect(engine.inbound[id]?.record.remoteAgentID == held.agent)
+            engine.pushPending()
+        }
+        try await eventuallyOnMain("restart refusal") { held.states.sender == .failed }
+        #expect(b.dispatched.map(\.id) == [held.agent])
     }
 
     /// The sender's cancel reaches a thread that exists and hasn't started: it is stopped there, and its late start is not a run.
@@ -1809,6 +1844,30 @@ struct FleetDispatchTests {
 
     /// Two creates of one title arriving together (a worktree takes a while, so the second arrives before the first has
     /// made its branch): each must get its own branch and worktree, and neither may fail on the other's name.
+    @Test func unknownThinkingIsRefusedBeforeAnyWork() async throws {
+        let (a, b, origin) = try await Self.pair(isolatedPi: true)
+        defer { a.stop(); b.stop() }
+        let sender = try await a.hostID()
+        let viaA = try await b.connectAsPeer(a)
+        defer { viaA.disconnect() }
+        let from = FleetDispatchSender(hostID: sender, hostName: "MacBook Pro", agentTitle: "Review")
+        let move = FleetMoveHandoff(agentID: AgentID(), sessionID: "s", name: "Thread", nameIsFinal: true, thinking: "future", movedAt: 1)
+        for create in [
+            FleetDispatchCreate(dispatchID: UUID(), task: "Review", title: "Review", repoKey: Self.repoKey, commitSHA: origin.sha, thinking: "future", from: from),
+            FleetDispatchCreate(dispatchID: UUID(), kind: .move, task: "", title: "Move", repoKey: Self.repoKey, commitSHA: origin.sha, from: from, move: move)
+        ] {
+            do {
+                _ = try await viaA.fleetDispatchCreate(create)
+                Issue.record("accepted an unknown reasoning level")
+            } catch RemoteHostClientError.rejected(let code, let message) {
+                #expect(code == FleetDispatchCode.invalid && message.contains("reasoning"))
+            }
+        }
+        let admit = try #require(b.server.queue.sync { b.server.fleet?.dispatch.host.admit })
+        #expect(await admit("pi:stub/model-a", "future") == .unsupportedThinking)
+        #expect(b.taken().isEmpty && b.dispatched.isEmpty)
+    }
+
     @Test func twoCreatesOfOneTitleArrivingTogetherGetTheirOwnBranchesAndBothStart() async throws {
         let (a, b, origin) = try await Self.pair()
         defer { a.stop(); b.stop() }

@@ -10,6 +10,17 @@ import ShepherdRemote
 /// sending Mac as pushes; the host only reads and reports the branch, the thread commits and pushes
 /// itself with this Mac's own git sign-in.
 extension FleetDispatch {
+    static func thinkingLevel(_ raw: String?) throws(LaunchInventory.Problem) -> ThinkingLevel? {
+        guard let raw else { return nil }
+        guard let level = ThinkingLevel(rawValue: raw) else { throw .unsupportedThinking }
+        return level
+    }
+
+    static func thinkingProblem(_ raw: String?) -> FleetDispatchRefusal? {
+        do { _ = try thinkingLevel(raw); return nil }
+        catch { return .init(code: FleetDispatchCode.invalid, message: "Unknown reasoning level.") }
+    }
+
     // MARK: Create
 
     /// `fleetDispatchCreate` from `sender` (a Mac in the fleet, or this one). Answers at once with the
@@ -18,6 +29,9 @@ extension FleetDispatch {
     func receiveCreate(_ create: FleetDispatchCreate, from sender: UUID, reply: @escaping (Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void) {
         guard create.from.hostID == sender else {
             return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "A dispatch can only come from the Mac that sends it.")))
+        }
+        if let problem = Self.thinkingProblem(create.thinking) ?? Self.thinkingProblem(create.move?.thinking) {
+            return reply(.failure(problem))
         }
         if let known = inbound[create.dispatchID] {
             guard known.record.parentHostID == sender else {
@@ -145,6 +159,9 @@ extension FleetDispatch {
     func prepare(_ id: UUID, space: Space, requestedBranch: String?) {
         guard let entry = inbound[id] else { return }
         let record = entry.record
+        let thinking: ThinkingLevel?
+        do { thinking = try Self.thinkingLevel(record.thinking) }
+        catch { return failInbound(id, FleetDispatchCode.invalid, "Unknown reasoning level.") }
         let repo = space.path
         let snapshot = snapshotsIn[id]
         // A transfer that was only the repository carries no edits: the worktree is made as for a dispatch with none.
@@ -234,7 +251,7 @@ extension FleetDispatch {
             }
             let request = await self.queue.run {
                 self.inbound[id]?.cleanupCandidates = candidates
-                return self.threadRequest(for: record, branch: branch, space: space, worktree: built?.path, startPoint: startPoint)
+                return self.threadRequest(for: record, thinking: thinking, branch: branch, space: space, worktree: built?.path, startPoint: startPoint)
             }
             // Stopped while the worktree was being built: no thread starts, and the worktree goes.
             if let built, await self.queue.run({ self.inbound[id]?.record.state != .preparing }) {
@@ -273,9 +290,9 @@ extension FleetDispatch {
         save()
     }
 
-    private func threadRequest(for record: FleetDispatchRecord, branch: String, space: Space, worktree: String? = nil, startPoint: String? = nil) -> RemoteCreateAgentRequest {
+    private func threadRequest(for record: FleetDispatchRecord, thinking: ThinkingLevel?, branch: String, space: Space, worktree: String? = nil, startPoint: String? = nil) -> RemoteCreateAgentRequest {
         var request = RemoteCreateAgentRequest(
-            spaceID: space.id, cwd: space.path, model: record.model, thinking: record.thinking.flatMap(ThinkingLevel.init(rawValue:)),
+            spaceID: space.id, cwd: space.path, model: record.model, thinking: thinking,
             // With design pieces, the task goes with them once pi serves (`FleetDispatchHost.sendDesignReferences`).
             initialPrompt: record.designReferences.isEmpty ? Self.prompt(for: record, branch: branch) : nil, worktreeBranch: branch, worktreeBase: startPoint ?? record.commitSHA,
             // It starts at its pinned commit, or at the base ref the person chose (already fetched); one from an older sender, with no
@@ -356,16 +373,17 @@ extension FleetDispatch {
     }
 
     /// One start of a dispatched thread's engine said where it stands (`AgentStartupReceipt.Status`, in order). The dispatch runs once
-    /// the engine took its first message, or waits on a person; a start that failed, timed out or exited is a failed dispatch whose
+    /// the engine took its first message; a start that failed, timed out or exited is a failed dispatch whose
     /// thread stays for Retry; one a person stopped is a stopped dispatch. Nothing here starts the engine again.
     func startupChanged(_ id: UUID, agent: AgentID, session: SessionID? = nil, _ status: AgentStartupReceipt.Status) {
         guard let entry = inbound[id], entry.record.remoteAgentID == agent, entry.record.kind != .move else { return }
         let preparing = entry.record.state == .preparing
         switch status {
-        case .pending:
+        case .pending, .needsInput:
+            // Input can still be cancelled. It isn't proof the opening was taken.
             return
-        case .needsInput, .ready, .working:
-            if preparing { threadStarted(id) }
+        case .ready, .working:
+            if preparing { threadStarted(id, confirmedWorking: status == .working) }
         case .handled:
             // The engine took the task as a command and no turn follows: the dispatch is over with what the thread has to show,
             // not left running for a result nothing will produce.
@@ -379,7 +397,7 @@ extension FleetDispatch {
             if let problem = facts?.stopProblem { return failStoppedRun(id, entry, problem: problem) }
             // A start that couldn't confirm its opening isn't a dead engine: one seen working took the task, and its turn says the
             // rest. Nothing here stops the engine or sends the task again.
-            if preparing, facts?.alive == true, facts?.status == .working || facts?.status == .blocked { return threadStarted(id) }
+            if preparing, facts?.alive == true, facts?.status == .working { return threadStarted(id) }
             failRun(id, entry, message: reason)
         case .cancelled:
             guard preparing else { return }
@@ -400,7 +418,7 @@ extension FleetDispatch {
     }
 
     /// The dispatched thread's engine runs: the sender hears `running`, and what the thread has already done is taken up.
-    private func threadStarted(_ id: UUID) {
+    private func threadStarted(_ id: UUID, confirmedWorking: Bool = false) {
         guard var entry = inbound[id], entry.record.state == .preparing, let agent = entry.record.remoteAgentID else { return }
         var settledAgent: AgentID?
         entry.record.state = .running
@@ -410,7 +428,7 @@ extension FleetDispatch {
             if let problem = facts.stopProblem { return failStoppedRun(id, entry, problem: problem) }
             entry.record.activity = Self.activity(facts)
             // Opening pi can report a turn before its start is heard here.
-            entry.startedWorking = facts.status != .idle
+            entry.startedWorking = confirmedWorking || facts.status == .working || facts.status == .done
             if facts.status == .done { settledAgent = agent }
         }
         entry.acceptedAt = now

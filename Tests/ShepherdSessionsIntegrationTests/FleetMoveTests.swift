@@ -582,6 +582,8 @@ struct FleetMoveTests {
         #expect(try #require(Self.copy(of: agent.id, on: b)).thinkingLevel == nil)
         var stale = try #require(Self.copy(of: agent.id, on: a))
         stale.thinkingLevel = .high
+        stale.engine = .kestrel
+        stale.model = "ghost/stale"
         try await a.server.updateAgent(stale)
         // The Mac mini works on it: an edit and a commit there.
         let there = URL(fileURLWithPath: try #require(Self.copy(of: agent.id, on: b)?.worktreePath))
@@ -597,6 +599,7 @@ struct FleetMoveTests {
         let home = try #require(Self.copy(of: agent.id, on: a))
         #expect(home.movedTo == nil && home.tabID == tab && home.movedFrom?.hostName == "Mac mini")
         #expect(home.thinkingLevel == nil, "the level its old copy had is not revived")
+        #expect(home.model == nil && home.engine == nil)
         #expect(Self.copy(of: agent.id, on: b)?.movedTo?.hostName == "MacBook Pro")
         // The worktree it comes back in is what it was on the Mac mini, on a branch of the same name (the old worktree still holds the name,
         // which is left as it is, so the branch carries a short suffix).
@@ -706,6 +709,40 @@ struct FleetMoveTests {
                 == "Switch this \(name) thread to Pi before moving it to another Mac.")
     }
 
+    @Test(arguments: ["missing", "", "  ", "{bad", #"{"type":"future","id":"x"}"#, #"{"type":"message","id":"x","message":{"role":"user","content":"  "}}"#])
+    func aDividerCannotTurnAnEmptySessionIntoAResume(_ body: String) async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let (agent, folder) = try await Self.thread(on: a, messages: 0)
+        let file = try #require(PiSessionFile.file(sessionID: agent.id.rawValue, cwd: folder.path, sessionsRoot: a.server.pi.sessionsRoot))
+        if body == "missing" {
+            try FileManager.default.removeItem(at: file)
+        } else if !body.isEmpty {
+            let header = try Data(contentsOf: file)
+            try (header + Data((body + "\n").utf8)).write(to: file)
+        }
+        let out = try await Self.move(agent.id, from: a, to: "Mac mini")
+        try await Self.finish(out.id, from: a)
+        let moved = try #require(Self.copy(of: agent.id, on: b))
+        #expect(moved.model == "stub/model-a" && moved.engine == nil)
+    }
+
+    @Test func aReturningThreadMustPassAdmissionBeforeItsTombstoneIsRevived() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let (agent, _) = try await Self.thread(on: a)
+        let out = try await Self.move(agent.id, from: a, to: "Mac mini")
+        try await Self.finish(out.id, from: a)
+        var away = try #require(Self.copy(of: agent.id, on: b))
+        away.model = "ghost/gone"
+        try await b.server.updateAgent(away)
+        await a.server.enqueueValue { @Sendable in a.server.fleet?.dispatch.host.admit = { _, _ in nil } }
+        let back = try await Self.move(agent.id, from: b, to: "MacBook Pro")
+        try await FleetDispatchTests.wait("return refused") { Self.moves(b).contains { $0.id == back.id && $0.failure == FleetDispatchCode.modelMissing } }
+        #expect(Self.copy(of: agent.id, on: a)?.movedTo != nil)
+        #expect(try #require(Self.copy(of: agent.id, on: b)).movedTo == nil)
+    }
+
     // MARK: A model the other Mac can't start
 
     /// What the moved thread and both Macs hold once a move ended without the thread going: the thread whole where it was, with no
@@ -750,6 +787,17 @@ struct FleetMoveTests {
         let ended = try #require(Self.moves(a).first)
         #expect(ended.failure == FleetDispatchCode.modelMissing && ended.failureDetail == "ghost/model-x")
         #expect(b.taken().first?.state == .failed && b.taken().first?.remoteAgentID == nil)
+        // Lose the reply and ask again, including after reloading the terminal .starting record.
+        let sender = try await a.hostID()
+        _ = Self.engineOf(b) { engine in
+            for reload in [false, true] {
+                if reload { engine.load() }
+                var refusal: FleetDispatchRefusal?
+                engine.commitInbound(ended.id, from: sender) { if case .failure(let error) = $0 { refusal = error } }
+                #expect(refusal?.code == ended.failure && refusal?.message == ended.failureDetail)
+                #expect(engine.commitWaiters[ended.id] == nil)
+            }
+        }
         try await Self.expectStayed(agent, worktree: worktree, a: a, b: b)
     }
 

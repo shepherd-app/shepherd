@@ -459,17 +459,22 @@ final class FleetDispatch: @unchecked Sendable {
             inbound[id]?.record.move?.stage = .staged
             changed = true
         }
-        // A create whose thread was made, and whose engine hadn't yet said it started, has a thread to follow: it is read as a
-        // running one is (`takeUpEndedRuns`), never made again and never dropped.
+        // The receipt died with the old host. Follow only a live turn or evidence of
+        // completion; otherwise keep the thread and fail the record below, never resend.
         let agents = Set(host.state().agents.map(\.id))
         for (id, entry) in inbound where entry.record.state == .preparing && entry.record.kind != .move {
-            guard let agent = entry.record.remoteAgentID, agents.contains(agent) else { continue }
+            guard let agent = entry.record.remoteAgentID, agents.contains(agent), let facts = host.threadFacts(agent),
+                  facts.stopProblem == nil else { continue }
+            let completed = facts.status == .done && (facts.completedAt ?? 0) > entry.acceptedAt
+            guard completed || (facts.alive && facts.status == .working) else { continue }
+            inbound[id]?.startedWorking = true
+            inbound[id]?.record.activity = Self.activity(facts)
             inbound[id]?.record.state = .running
             inbound[id]?.expectsResult = true
             inbound[id]?.unsent = true
             changed = true
         }
-        // A create that was still being made when the host went down has no thread to follow.
+        // No confirmed start. Keep the idempotency record, including any created thread.
         for (id, entry) in inbound where entry.record.state == .preparing && !(entry.record.kind == .move && entry.record.move?.stage == .staged) {
             // A clone that was running has left a folder. One under Shepherd's own `repos` goes. One in `~/Developer` stays:
             // the person may have finished it, or put their own work there, while the host was down.
@@ -709,6 +714,7 @@ final class FleetDispatch: @unchecked Sendable {
             return reply(.success(existing))
         }
         if placing.contains(id) { waiters[id, default: []].append(reply); return }
+        if let problem = Self.thinkingProblem(thinking) { return reply(.failure(problem)) }
         let trimmedTask = task.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedTask.isEmpty, trimmedTask.utf8.count <= FleetDispatchProtocol.maxTaskBytes else {
             return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "The task is empty or longer than \(FleetDispatchProtocol.maxTaskBytes / 1024) KiB.")))

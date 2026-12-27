@@ -233,13 +233,14 @@ extension SessionServer {
         if let engine, let prefix = parsed?.engine, engine != prefix {
             throw AgentStartFailure(message: LaunchInventory.Problem.conflictingHarness.localizedDescription)
         }
-        // A moved thread whose session is named by its own id carries no separate session id (`Agent.effectivePiSessionID`).
-        let known = config.piSessionID ?? (config.movedFrom != nil ? config.reservedAgentID?.rawValue : nil)
-        if let session = known, !session.isEmpty, engine == nil || engine == .pi {
-            let cwd = (config.workingDirectory as NSString).expandingTildeInPath
-            let resumes = await Task.detached { [pi] in
-                PiSessionFile.hasRuntimeState(sessionID: session, cwd: cwd, sessionsRoot: pi.sessionsRoot)
-            }.value
+        if engine == nil || engine == .pi {
+            var resumes = config.resumesMovedPi
+            if config.movedFrom == nil, let session = config.piSessionID, !session.isEmpty {
+                let cwd = (config.workingDirectory as NSString).expandingTildeInPath
+                resumes = await Task.detached { [pi] in
+                    PiSessionFile.hasRuntimeState(sessionID: session, cwd: cwd, sessionsRoot: pi.sessionsRoot)
+                }.value
+            }
             if resumes {
                 if harnessOffer.runtimeStore(for: .pi) != nil, !harnessOffer.isOn(.pi) {
                     throw AgentStartFailure(message: "Install or enable Pi to resume this thread.", kind: .harnessMissing)

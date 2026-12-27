@@ -2505,7 +2505,7 @@ public final class SessionServer: @unchecked Sendable {
                 // Unknown is not ready: a host that can't be asked admits nothing.
                 guard let self else { return .checking }
                 do {
-                    _ = try await self.resolveLaunch(model, thinking: thinking.flatMap(ThinkingLevel.init(rawValue:)))
+                    _ = try await self.resolveLaunch(model, thinking: try FleetDispatch.thinkingLevel(thinking))
                     return nil
                 } catch let problem as LaunchInventory.Problem {
                     return problem

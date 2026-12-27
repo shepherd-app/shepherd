@@ -57,6 +57,11 @@ public enum AgentLaunch {
                 }
                 return (false, nil)
             }
+            // A move installs its own file, even for a fresh start. Don't adopt another copy or
+            // let the divider alone suppress the admitted model and effort flags.
+            if agent.movedFrom != nil, let file = PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: pi.sessionsRoot) {
+                return (!PiSessionFile.hasMoveHistory(file, sessionID: sessionID), nil)
+            }
             // Its own session file, detached from any link, before any seeding.
             _ = PiSessionFile.adopt(sessionID: sessionID, cwd: cwd, sessionsRoot: pi.sessionsRoot)
             return (PiSessionFile.prepareForLaunch(sessionID: sessionID, cwd: cwd, sessionsRoot: pi.sessionsRoot), nil)

@@ -328,15 +328,29 @@ public enum PiSessionFile {
     /// Shepherd seeded, or the one an earlier try wrote) is replaced. File work: call it off the main actor. False when nothing was written.
     @discardableResult
     public static func install(_ source: URL, sessionID: String, cwd: String, sessionsRoot: URL, note: String?, now: Date = Date()) -> Bool {
+        installMove(source, sessionID: sessionID, cwd: cwd, sessionsRoot: sessionsRoot, note: note, now: now) != nil
+    }
+
+    /// Nil on failure, otherwise whether the incoming bytes (not an old local file) establish a resume.
+    static func installMove(_ source: URL?, sessionID: String, cwd: String, sessionsRoot: URL, note: String?, now: Date = Date()) -> Bool? {
         let fm = FileManager.default
-        guard var data = fm.contents(atPath: source.path), !data.isEmpty,
-              let newline = data.firstIndex(of: UInt8(ascii: "\n")),
+        var data: Data
+        if let source {
+            guard let incoming = fm.contents(atPath: source.path) else { return nil }
+            data = incoming
+        } else {
+            let seed: [String: Any] = ["type": "session", "version": version, "id": sessionID, "timestamp": isoTimestamp.string(from: now)]
+            guard let header = try? JSONSerialization.data(withJSONObject: seed) else { return nil }
+            data = header + Data("\n".utf8)
+        }
+        guard let newline = data.firstIndex(of: UInt8(ascii: "\n")),
               var header = try? JSONSerialization.jsonObject(with: data[..<newline]) as? [String: Any],
               header["type"] as? String == "session", header["id"] as? String == sessionID,
-              let directory = writableProjectDirectory(forCwd: cwd, sessionsRoot: sessionsRoot) else { return false }
+              let directory = writableProjectDirectory(forCwd: cwd, sessionsRoot: sessionsRoot) else { return nil }
         if let last = data.lastIndex(of: UInt8(ascii: "\n")) { data = data[...last] }
+        let resumes = !transcriptMessages(data).isEmpty
         header["cwd"] = realPath(cwd)
-        guard let headerData = try? JSONSerialization.data(withJSONObject: header, options: [.sortedKeys]) else { return false }
+        guard let headerData = try? JSONSerialization.data(withJSONObject: header, options: [.sortedKeys]) else { return nil }
         var body = Data(data[newline...])
         if let note {
             // The note continues the branch pi is on: its parent is the last entry that has an id.
@@ -349,7 +363,7 @@ public enum PiSessionFile {
                 "customType": "shepherd.move", "content": [["type": "text", "text": note]], "display": true,
             ]
             entry["parentId"] = parent ?? NSNull()
-            guard let line = try? JSONSerialization.data(withJSONObject: entry, options: [.sortedKeys, .withoutEscapingSlashes]) else { return false }
+            guard let line = try? JSONSerialization.data(withJSONObject: entry, options: [.sortedKeys, .withoutEscapingSlashes]) else { return nil }
             body += line + Data("\n".utf8)
         }
         let suffix = "_\(sessionID).jsonl"
@@ -361,11 +375,19 @@ public enum PiSessionFile {
                 try? fm.removeItem(at: directory.appendingPathComponent(stale))
             }
             try (headerData + body).write(to: directory.appendingPathComponent(name), options: .atomic)
-            return true
+            return resumes
         } catch {
             ShepherdLog.info("couldn't install session \(sessionID) in \(directory.path): \(error)")
-            return false
+            return nil
         }
+    }
+
+    /// Only complete entries survive install. A header, an unknown record or a move note is not a conversation.
+    static func hasMoveHistory(_ file: URL, sessionID: String) -> Bool {
+        guard let data = try? Data(contentsOf: file), let first = data.firstIndex(of: 10), let last = data.lastIndex(of: 10),
+              let header = try? JSONSerialization.jsonObject(with: data[..<first]) as? [String: Any],
+              header["type"] as? String == "session", header["id"] as? String == sessionID else { return false }
+        return !transcriptMessages(data[...last]).isEmpty
     }
 
     /// What was said in a session, oldest first, as "user: …" and "assistant: …" paragraphs: the

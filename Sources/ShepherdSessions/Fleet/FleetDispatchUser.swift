@@ -19,6 +19,7 @@ extension FleetDispatch {
         let id = thread.dispatchID
         // A retry of a send that already went answers what it made.
         if let existing = outbound[id] { return reply(.success(existing.summary)) }
+        if let problem = Self.thinkingProblem(thread.thinking) { return reply(.failure(problem)) }
         let task = thread.task.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !task.isEmpty, task.utf8.count <= FleetDispatchProtocol.maxTaskBytes else {
             return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "The task is empty or longer than \(FleetDispatchProtocol.maxTaskBytes / 1024) KiB.")))
