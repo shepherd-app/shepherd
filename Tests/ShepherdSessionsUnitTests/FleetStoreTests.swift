@@ -36,10 +36,9 @@ struct FleetStoreTests {
         let dir = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let folder = dir.appendingPathComponent("fleet")
-        let original = try FleetIdentity.loadOrCreate(in: folder)
+        _ = try FleetIdentity.loadOrCreate(in: folder)
         try Data("{".utf8).write(to: folder.appendingPathComponent("identity.json"))
         #expect(throws: (any Error).self) { try FleetIdentity.loadOrCreate(in: folder) }
-        _ = original
     }
 
     // MARK: Peers

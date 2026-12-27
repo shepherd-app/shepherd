@@ -320,18 +320,6 @@ public struct DesignRenderRequest: Hashable, Sendable, Codable {
 
     public static let widthRange = 40...8000
     public static let scaleRange: ClosedRange<Double> = 1...2
-
-    private enum CodingKeys: String, CodingKey { case path, width, height, scale, props, interactions }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        path = try c.decode(String.self, forKey: .path)
-        width = try c.decodeIfPresent(Int.self, forKey: .width)
-        height = try c.decodeIfPresent(Int.self, forKey: .height)
-        scale = try c.decodeIfPresent(Double.self, forKey: .scale)
-        props = try c.decodeIfPresent(JSONValue.self, forKey: .props)
-        interactions = try c.decodeIfPresent([DesignInteraction].self, forKey: .interactions)
-    }
 }
 
 /// What the app is asked to draw: the board, and the files it needs (`DesignExportFiles`: the
