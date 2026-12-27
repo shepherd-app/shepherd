@@ -65,19 +65,23 @@ struct OrchestratorFleetTests {
         #expect(b.dispatched.count == 1 && a.sent().count == 1)
     }
 
-    @Test(arguments: ["pin", "sender", "receiver", "launch"])
+    @Test(arguments: ["pin", "sender", "preCreate", "receiver", "launch"])
     func ledgerWriteFailuresNeverLaunch(_ boundary: String) async throws {
         let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
         defer { a.stop(); b.stop() }
         for mac in [a, b] { try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/web.git"], in: mac.folder) }
         let (parent, desk) = try await lead(on: a)
-        let mac = boundary == "sender" || boundary == "pin" ? a : b
+        let senderWrite = boundary == "sender" || boundary == "preCreate"
+        let mac = senderWrite || boundary == "pin" ? a : b
         let failed = Locked(false)
+        let attempts = Locked(0)
         await mac.server.queue.run {
             mac.server.fleet?.dispatch.writeLedger = { data, url in
-                let name = boundary == "pin" ? FleetDispatch.pinsFile : boundary == "sender" ? FleetDispatch.outboundFile : FleetDispatch.inboundFile
+                let name = boundary == "pin" ? FleetDispatch.pinsFile : senderWrite ? FleetDispatch.outboundFile : FleetDispatch.inboundFile
                 if url.lastPathComponent == name, data.count > 2,
                    boundary != "launch" || String(decoding: data, as: UTF8.self).contains("\"branch\":") {
+                    attempts.withValue { $0 += 1 }
+                    if boundary == "preCreate", attempts.current == 1 { return FleetStore.write(data, to: url) }
                     failed.withValue { $0 = true }
                     return false
                 }
@@ -96,16 +100,18 @@ struct OrchestratorFleetTests {
             }
         }
         try await Fleet.wait("terminal refusal") { a.sent().first?.state == .failed }
-        if boundary == "sender" {
+        if senderWrite {
             let owner = parent.agent.id
             try await Fleet.wait("claiming desk saved the pre-send failure") { desk.lead(owner)?[1]?.state == .failed }
             let lead = try #require(desk.lead(owner))
             let dispatch = try #require(lead[1]?.placement?.remote?.dispatchID)
-            #expect(a.server.queue.sync { a.server.fleet?.dispatch.record(dispatch) } == nil)
+            let published = a.server.queue.sync { a.server.fleet?.dispatch.record(dispatch) }
+            #expect(published?.state == (boundary == "preCreate" ? .preparing : nil))
+            #expect(attempts.current >= (boundary == "preCreate" ? 3 : 2))
             #expect(lead[1]?.detail.contains("Nothing was sent") == true)
             await desk.workerChanged(owner, dispatch)
             var restored = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
-            restored.observeRemote(1, dispatch: dispatch, record: nil, at: Date())
+            restored.observeRemote(1, dispatch: dispatch, record: published, at: Date())
             #expect(restored == lead && restored.startable.isEmpty)
             #expect(desk.lead(owner)?[1]?.state == .failed && a.sent().count == 1)
         }

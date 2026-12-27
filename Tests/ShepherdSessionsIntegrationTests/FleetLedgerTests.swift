@@ -322,6 +322,106 @@ struct FleetLedgerTests {
         }
     }
 
+    @Test(arguments: ["left", "outbound", "both", "none"])
+    func failedRetargetKeepsOwnershipThroughRollback(_ boundary: String) throws {
+        let dir = try makeScratchDirectory("ledger")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fleet = engine(dir)
+        defer { fleet.stop() }
+        var waiting = record()
+        let id = waiting.id
+        waiting.state = .heldRestart
+        waiting.targetHostID = nil
+        fleet.outbound[id] = waiting
+        fleet.leftBehind[id] = peer
+        try #require(fleet.commitLedger(.outbound(id)))
+        fail(FleetDispatch.outboundFile, on: fleet)
+        var refusal: FleetDispatchRefusal?
+        fleet.retry(id, host: UUID()) {
+            if case .failure(let problem) = $0 { refusal = problem }
+        }
+        #expect(refusal == FleetDispatch.writeRefusal)
+        #expect(fleet.leftBehind[id] == peer && fleet.owedCancels[id] == nil)
+        let interrupted = engine(dir)
+        interrupted.load()
+        #expect(interrupted.owedCancels[id] == [peer])
+        #expect(interrupted.record(id) == waiting)
+        var checked = false
+        fleet.writeLedger = { data, url in
+            switch url.lastPathComponent {
+            case FleetDispatch.cancelsFile:
+                guard FleetStore.write(data, to: url) else { return false }
+                // Power loss immediately after rolling back the newly staged debt.
+                let left = try? JSONDecoder().decode([String: UUID].self, from: Data(contentsOf: dir.appendingPathComponent(FleetDispatch.leftFile)))
+                #expect(left?[id.uuidString] == peer)
+                checked = true
+                return true
+            case FleetDispatch.leftFile where boundary == "left" || boundary == "both": return false
+            case FleetDispatch.outboundFile where boundary == "outbound" || boundary == "both": return false
+            default: return FleetStore.write(data, to: url)
+            }
+        }
+        fleet.save()
+        #expect(checked)
+        let restarted = engine(dir)
+        restarted.load()
+        #expect(restarted.record(id) == waiting)
+        #expect(restarted.leftBehind[id] == peer && restarted.owedCancels[id] == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func preCreateFailureRetainsSameTargetStop(failTerminal: Bool) throws {
+        let dir = try makeScratchDirectory("ledger")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fleet = engine(dir)
+        defer { fleet.stop() }
+        var waiting = record()
+        let id = waiting.id
+        waiting.targetHostID = nil
+        waiting.state = .waitingRoom
+        fleet.outbound[id] = waiting
+        fleet.leftBehind[id] = peer
+        try #require(fleet.commitLedger(.outbound(id)))
+        fleet.leftBehind[id] = nil
+        fleet.outbound[id]?.targetHostID = peer
+        fleet.outbound[id]?.state = .preparing
+        try #require(fleet.commitLedger(.outbound(id)))
+        let left = try JSONDecoder().decode([String: UUID].self, from: Data(contentsOf: dir.appendingPathComponent(FleetDispatch.leftFile)))
+        try #require(left[id.uuidString] == nil)
+        var writes = 0
+        fleet.writeLedger = { data, url in
+            if url.lastPathComponent == FleetDispatch.outboundFile {
+                writes += 1
+                if writes == 1 || failTerminal { return false }
+            }
+            return FleetStore.write(data, to: url)
+        }
+        fleet.sending.insert(id)
+        var refusal: FleetDispatchRefusal?
+        fleet.sendCreate(id) {
+            if case .failure(let problem) = $0 { refusal = problem }
+        }
+        #expect(refusal == FleetDispatch.writeRefusal)
+        #expect(fleet.sending.isEmpty && fleet.creating.isEmpty)
+        #expect(fleet.outbound[id]?.cancelPending == true)
+        if failTerminal {
+            let interrupted = engine(dir)
+            interrupted.load()
+            #expect(interrupted.record(id)?.state == .preparing && interrupted.record(id)?.targetHostID == peer)
+            fleet.writeLedger = FleetStore.write
+            fleet.save()
+        }
+        let restarted = engine(dir)
+        restarted.load()
+        #expect(restarted.record(id)?.state == .failed && restarted.record(id)?.cancelPending == true)
+        #expect(restarted.record(id)?.targetHostID == peer)
+        var rejected = false
+        restarted.retry(id, host: peer) {
+            if case .failure = $0 { rejected = true }
+        }
+        #expect(rejected && restarted.outbound.count == 1 && restarted.placing.isEmpty)
+    }
+
     @Test func formerTargetSurvivesFailedDebtHandoff() throws {
         let dir = try makeScratchDirectory("ledger")
         defer { try? FileManager.default.removeItem(at: dir) }

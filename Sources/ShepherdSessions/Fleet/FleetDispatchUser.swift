@@ -127,6 +127,11 @@ extension FleetDispatch {
         guard record.checkingDelivery != true else {
             return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "Checking delivery on the original Mac. Wait for confirmation or cancel this dispatch.")))
         }
+        // A failed pre-create write can still leave a previous worker on
+        // this Mac. A failed retry gets a new ID, so wait for the old stop.
+        if record.state == .failed, record.cancelPending == true, record.failure == Self.writeRefusal.code {
+            return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "Waiting for the previous Mac to confirm cancellation.")))
+        }
         guard record.orchestratorWork == nil else {
             return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "This work belongs to an Orchestrator.")))
         }
