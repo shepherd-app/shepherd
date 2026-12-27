@@ -69,6 +69,20 @@ struct AutomationHostingTests {
         try await eventuallyOnMain("the stub to record the launch") { launch(of: id) != nil }
     }
 
+    @Test func handledCommandSettlesWithoutAModelTurn() async throws {
+        try StubPi.installAsEngine()
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let automation = Automation(name: "Rename", prompt: "/session-name info done", cwd: h.dir.path)
+        try await h.server.addAutomation(automation)
+        serve(h)
+        try await h.server.startAutomation(automation.id)
+        try await eventually("receipt confirms a command, not a model turn") { @Sendable in
+            let run = await h.server.automationRuns(automation.id).last
+            return run?.startup?.phase == .handled && run?.startup?.delivery == .confirmed && run?.result == .finished
+        }
+    }
+
     @Test func refusedOpeningClosesOnlyItsOwnRun() async throws {
         try StubPi.installAsEngine()
         let h = try ScratchServer.fresh()
@@ -84,6 +98,7 @@ struct AutomationHostingTests {
         let runs = await h.server.automationRuns(automation.id)
         #expect(runs.count == 1 && runs.first?.endedAt != nil && runs.first?.unread == true)
         #expect(runs.first?.agentID == agent)
+        #expect(runs.first?.startup?.phase == .failed && runs.first?.startup?.delivery == .uncertain)
         #expect(launch(of: agent)?.argv.contains("stub/model-b") == true)
     }
 
@@ -128,6 +143,7 @@ struct AutomationHostingTests {
         let run = try #require(runs.first)
         #expect(runs.count == 1 && run.result == .failed && run.endedAt != nil && run.unread && run.agentID == nil)
         #expect(run.failure?.contains(gone) == true)
+        #expect(run.startup == AutomationStartup(phase: .admissionFailed, delivery: .notSent, recovery: .locateFolder))
         #expect(h.server.state.automations.first { $0.id == broken.id }?.agentID == nil)
         let started = try #require(h.server.state.automations.first { $0.id == good.id }?.agentID)
         #expect(h.server.state.agents.map(\.id) == [started])
@@ -362,6 +378,12 @@ struct AutomationHostingTests {
             await h.server.enqueueValue { (try? h.server.loopStore.cycles(refused.id).last?.steps.last?.state) == .failed }
         }
         await #expect(throws: AgentStartFailure.self) { _ = try await run(pin: "kestrel:acme/retired") }
+        let step = try await h.server.enqueue { @Sendable in try h.server.loopStore.cycles(refused.id).last?.steps.last }
+        #expect(step?.startup?.phase == .admissionFailed && step?.startup?.delivery == .notSent)
+        let retired = try #require(h.server.state.automations.first { $0.model == "kestrel:acme/retired" })
+        let failed = await h.server.automationRuns(retired.id)
+        #expect(failed.count == 1 && failed.first?.startup?.phase == .admissionFailed)
+        #expect(failed.first?.startup?.recovery == .editModel && failed.first?.startup?.engine == .kestrel)
         #expect(harness.launches.current.count == 2)
         #expect(h.server.state.agents.count == 2)
     }

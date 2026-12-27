@@ -95,11 +95,15 @@ struct AntigravityDiscoveryTests {
         // Nothing has looked for agy yet, as when an automation fires with the host just up.
         _ = server.harnessOffer.set(["antigravity": true])
         server.harnessOffer.antigravity = discovery(root)
+        server.harnesses[.antigravity] = AntigravityHarness(home: host.dir.appendingPathComponent("antigravity"),
+                                                           discovery: server.harnessOffer.antigravity, catalog: AntigravityModelCache())
         await #expect(throws: Reached.self) { try await start() }
         #expect(started.current == [.antigravity])
 
         try stub.script(version: "1.4.8")
         server.harnessOffer.antigravity = discovery(root)
+        server.harnesses[.antigravity] = AntigravityHarness(home: host.dir.appendingPathComponent("antigravity"),
+                                                           discovery: server.harnessOffer.antigravity, catalog: AntigravityModelCache())
         let old = await #expect(throws: AgentStartFailure.self) { try await start() }
         #expect(old?.message.contains("1.4.8 is too old") == true)
         #expect(started.current.count == 1 && server.state.agents.isEmpty)
@@ -107,6 +111,7 @@ struct AntigravityDiscoveryTests {
 
     /// A run missed while the host was down fires as it comes up, before anything has looked for agy.
     @Test @MainActor func aRunPinnedToAntigravityWaitsForTheFirstLookForAgy() async throws {
+        try StubPi.installAsEngine()
         struct Reached: Error {}
         let host = try ScratchServer.fresh()
         defer { host.stop() }
@@ -150,19 +155,26 @@ struct AntigravityDiscoveryTests {
         }
         #expect(started.current.last?.engine == .antigravity && started.current.last?.model == "google/gemini-pro")
 
-        // Agy reports reasoning only for its current model, never Flash here.
-        let unknown = await #expect(throws: AgentStartFailure.self) {
+        // Agy reports reasoning only for its current model. Flash can inherit
+        // a fallback but cannot verify a requested level.
+        await #expect(throws: Reached.self) {
             try await server.startLoopThread(loop, prompt: "Suggest", name: nil, branch: "loop/checkout",
                                              origin: AutomationOrigin(automationID: loop.id), model: "antigravity:google/gemini-flash")
         }
+        #expect(started.current.last?.engine == .antigravity && started.current.last?.model == "google/gemini-flash")
+        let unknown = await #expect(throws: AgentStartFailure.self) {
+            try await server.startLoopThread(loop, prompt: "Suggest", name: nil, branch: "loop/checkout",
+                                             origin: AutomationOrigin(automationID: loop.id), model: "antigravity:google/gemini-flash", thinking: .low)
+        }
+        #expect(unknown?.automationAdmission?.recovery == .editThinking)
         #expect(unknown?.message == LaunchInventory.Problem.unknownThinking.localizedDescription)
         // Neither a retired model nor a disabled harness may start a substitute.
         justUp()
         await #expect(throws: AgentStartFailure.self) { try await server.startTriggeredRun(automation("antigravity:google/retired"), events: []) }
-        #expect(started.current.count == 2)
+        #expect(started.current.count == 3)
         justUp(switchedOn: false)
         await #expect(throws: AgentStartFailure.self) { try await server.startTriggeredRun(automation("antigravity:google/gemini-pro"), events: []) }
-        #expect(started.current.count == 2)
+        #expect(started.current.count == 3)
     }
 
     /// The other Macs place threads here by the report's models, and it is made before the first look for agy ends. The clock
@@ -215,7 +227,10 @@ struct AntigravityDiscoveryTests {
     /// Signed in with its list not read, a picker offers to ask again rather than to sign in, and asking doesn't wait out the
     /// failure the host keeps.
     @Test func aListThatFailedIsNamedAndAskedForAgainWhenAClientSaysSo() async throws {
-        let remote = try RemoteHost()
+        // Only the scripted harness should contribute a failed list. Other
+        // suites can install runtimes beside the shared test process's Pi.
+        let support = try makeScratchDirectory("picker")
+        let remote = try RemoteHost(pi: PiSetup(engine: PiSetup.app.engine, home: support.appendingPathComponent("pi"), userHome: support.path))
         defer { remote.stop() }
         let root = try makeScratchDirectory("agy")
         let server = remote.server, stub = try StubAgy(installedIn: root, acp: ["probeFails": "yes"])
@@ -282,8 +297,10 @@ struct AntigravityDiscoveryTests {
     @Test @MainActor func aThreadNeedsAUsableAgyToStart() async throws {
         let host = try ScratchServer()
         defer { host.stop() }
+        let missing = discovery(host.dir)
+        host.server.harnessOffer.antigravity = missing
         host.server.harnesses[.antigravity] = AntigravityHarness(home: host.dir.appendingPathComponent("antigravity"),
-                                                                 discovery: discovery(host.dir))
+                                                                 discovery: missing)
         var made = Agent(name: "Test", spaceID: SpaceID(), tabID: TabID())
         made.engine = .antigravity
         let agent = made

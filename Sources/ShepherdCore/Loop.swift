@@ -661,6 +661,38 @@ public struct LoopCycle: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
+/// Evidence for one local attempt, independent of how the run or step ended.
+/// Absent on older records and when the host has no startup evidence.
+public struct AutomationStartup: Codable, Hashable, Sendable {
+    public enum Phase: String, Hashable, Sendable, LenientRawEnum {
+        case pending, needsInput, ready, active, handled, admissionFailed, failed, cancelled, unknown
+        public static let fallback = Phase.unknown
+    }
+
+    /// Not a retry authorization. Only a rejection before dispatch proves notSent.
+    public enum Delivery: String, Hashable, Sendable, LenientRawEnum {
+        case notSent, uncertain, confirmed
+        public static let fallback = Delivery.uncertain
+    }
+
+    public enum Recovery: String, Hashable, Sendable, LenientRawEnum {
+        case enableHarness, installHarness, signIn, editModel, editThinking, locateFolder, unknown
+        public static let fallback = Recovery.unknown
+    }
+
+    public let phase: Phase
+    public let delivery: Delivery
+    public let recovery: Recovery?
+    public let engine: AgentEngine?
+
+    public init(phase: Phase, delivery: Delivery = .uncertain, recovery: Recovery? = nil, engine: AgentEngine? = nil) {
+        self.phase = phase
+        self.delivery = delivery
+        self.recovery = recovery
+        self.engine = engine
+    }
+}
+
 /// One step's thread in a cycle.
 public struct LoopStepRecord: Codable, Hashable, Sendable {
     public enum State: String, Hashable, Sendable, LenientRawEnum {
@@ -681,10 +713,12 @@ public struct LoopStepRecord: Codable, Hashable, Sendable {
     public var host: String?
     /// Since when its thread has waited on a person's answer; that wait doesn't count against its time budget.
     public var askedAt: Double?
+    public var startup: AutomationStartup?
 
     public init(step: LoopStep, agentID: AgentID? = nil, suggestionID: String? = nil, state: State = .running,
                 startedAt: Double, endedAt: Double? = nil, tokens: Int = 0, failure: String? = nil, host: String? = nil,
-                askedAt: Double? = nil) {
+                askedAt: Double? = nil, startup: AutomationStartup? = nil) {
+        self.startup = startup
         self.askedAt = askedAt
         self.host = host
         self.step = step
@@ -697,7 +731,7 @@ public struct LoopStepRecord: Codable, Hashable, Sendable {
         self.failure = failure
     }
 
-    private enum CodingKeys: String, CodingKey { case step, agentID, suggestionID, state, startedAt, endedAt, tokens, failure, host, askedAt }
+    private enum CodingKeys: String, CodingKey { case step, agentID, suggestionID, state, startedAt, endedAt, tokens, failure, host, askedAt, startup }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -711,6 +745,7 @@ public struct LoopStepRecord: Codable, Hashable, Sendable {
         failure = try c.decodeIfPresent(String.self, forKey: .failure)
         host = try c.decodeIfPresent(String.self, forKey: .host)
         askedAt = try c.decodeIfPresent(Double.self, forKey: .askedAt)
+        startup = try c.decodeIfPresent(AutomationStartup.self, forKey: .startup)
     }
 }
 

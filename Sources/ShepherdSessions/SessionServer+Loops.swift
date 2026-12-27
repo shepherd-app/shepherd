@@ -294,7 +294,13 @@ extension SessionServer {
                                           origin: origin, reservedID: agentID, model: stepModel?.model, thinking: stepModel?.thinking)
         } catch {
             let reason = "its thread didn't start (\(error))"
-            await enqueueValue { _ = try? self.applyLoopEvent(automationID, cycleID: cycleID, .stepFailed(agentID, reason: reason)) }
+            let event: LoopCycles.Event
+            if let startup = (error as? AgentStartFailure)?.automationAdmission ?? (error as? RecordedAutomationFailure)?.startup {
+                event = .startup(agentID, startup, failure: reason)
+            } else {
+                event = .stepFailed(agentID, reason: reason)
+            }
+            await enqueueValue { _ = try? self.applyLoopEvent(automationID, cycleID: cycleID, event) }
         }
     }
 
@@ -307,13 +313,11 @@ extension SessionServer {
                          model stepModel: String? = nil, thinking stepThinking: ThinkingLevel? = nil) async throws -> AgentID {
         guard let hosting = automationHosting else { throw AgentStartFailure(message: "loops aren't served") }
         let cwd = (automation.cwd as NSString).expandingTildeInPath
-        guard Self.folderExists(cwd) else { throw AgentStartFailure(message: "\(automation.cwd) is not a directory") }
+        guard Self.folderExists(cwd) else { throw AgentStartFailure.missingAutomationFolder("\(automation.cwd) is not a directory") }
         let spaceID = try await triggeredRunSpace(cwd)
         let defaults = hosting.defaults()
-        let model = automation.launchModel(step: stepModel, defaults: defaults)
-        var config = NewAgentConfig(spaceID: spaceID, workingDirectory: cwd, model: model,
-                                    thinking: stepThinking ?? automation.thinking ?? defaults.thinking, initialPrompt: prompt, isAutomation: true)
-        config.serviceTier = automation.serviceTier
+        var config = automation.launchConfig(spaceID: spaceID, cwd: cwd, prompt: prompt, defaults: defaults,
+                                             stepModel: stepModel, stepThinking: stepThinking)
         config.initialName = name
         let attempt = reservedID ?? AgentID()
         config.reservedAgentID = attempt
@@ -321,11 +325,7 @@ extension SessionServer {
         let isRepository = await Task.detached { (try? GitWorktree.primaryCheckout(at: cwd)) != nil }.value
         if automation.workspace == .worktree, isRepository {
             // Check before creating a branch. Admission checks again after checkout.
-            do {
-                _ = try await resolveLaunch(model, thinking: config.thinking, for: config)
-            } catch {
-                throw AgentStartFailure(message: error.localizedDescription)
-            }
+            _ = try await admittedLaunch(config)
             let fetchFirst = defaults.worktreeFetchBeforeCreate
             let projectBase = state.spaces.first { $0.id == spaceID }?.worktreeBase
             let (path, base) = try await Task.detached {
@@ -345,24 +345,12 @@ extension SessionServer {
             // The step is over, so the caller's `.stepFailed` changes nothing.
             throw AgentStartFailure(message: "the step was stopped")
         }
-        let receipt: AgentStartupReceipt
-        do {
-            receipt = try await hosting.startAgent(config)
-        } catch {
-            // Once a thread exists, its run already exists too. Close that exact
-            // entry rather than letting the clock record or deliver it again.
-            if state.agents.contains(where: { $0.id == attempt && $0.automationOrigin == origin }) {
-                let reason = String(describing: error)
-                await enqueueValue { _ = self.runLog.agentStopped(attempt, failure: reason) }
-                throw RecordedAutomationFailure(description: reason)
-            }
-            throw error
-        }
-        followAutomationStartup(receipt, automation: automation)
+        let receipt = try await hosting.startAgent(config)
         let id = receipt.agentID
         // Stopped while the thread started: the Stop may have found no thread. It is stopped now rather than
         // deleted, since its row has been there for a person to send to.
         if await !stepStillWanted(origin, reservedID) { await enqueueValue { self.stopLoopThread(id) } }
+        followAutomationStartup(receipt, automation: automation)
         hosting.triggersChanged()
         return id
     }
@@ -579,7 +567,7 @@ extension SessionServer {
         for id in Set(loopRuntime.waitingSteps.map(\.automationID)) { startWaitingSteps(id) }
     }
 
-    private func applyStepEvents(_ events: [LoopCycles.Event], agentID: AgentID, automationID: AutomationID, ref: LoopStepRef) {
+    func applyStepEvents(_ events: [LoopCycles.Event], agentID: AgentID, automationID: AutomationID, ref: LoopStepRef) {
         for event in events {
             do {
                 let cycle = try applyLoopEvent(automationID, cycleID: ref.cycleID, event)
