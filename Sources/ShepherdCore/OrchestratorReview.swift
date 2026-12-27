@@ -76,6 +76,9 @@ extension OrchestratorLead {
     mutating func invalidateReview(of id: Int) {
         for index in work.indices {
             if work[index].id == id {
+                if work[index].reviews == nil, work[index].reviewArchive != nil {
+                    work[index].obsoleteReviewThrough = nextNumber - 1
+                }
                 work[index].reviewMark = nil
                 work[index].reminded = false
             }
