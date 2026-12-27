@@ -3,6 +3,40 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 
+/// A checkout can move the pane, but cannot choose a different launch.
+struct LaunchFence: Sendable {
+    let agent: Agent
+    let pane: LeafPane
+    let key: LaunchProbes.Key?
+    let resume: URL?
+
+    static func prepared(_ original: Agent, in state: ShepherdState) throws -> (Agent, LeafPane) {
+        guard let current = state.agents.first(where: { $0.id == original.id }),
+              current.tabID == original.tabID, current.spaceID == original.spaceID,
+              current.engine == original.engine, current.model == original.model,
+              current.thinkingLevel == original.thinkingLevel, current.serviceTier == original.serviceTier,
+              current.piSessionID == original.piSessionID, current.sideChatOf == original.sideChatOf,
+              current.designID == original.designID, current.coordinatorFor == original.coordinatorFor,
+              current.projectWorkerFor == original.projectWorkerFor, current.executionFor == original.executionFor,
+              current.automationOrigin == original.automationOrigin, current.startedBy == original.startedBy,
+              current.dispatchedFrom == original.dispatchedFrom, current.movedFrom == original.movedFrom,
+              current.movedTo == nil, (current.orchestrator == nil) == (original.orchestrator == nil),
+              let id = current.paneID,
+              let tab = state.tabs.first(where: { $0.id == current.tabID && $0.spaceID == current.spaceID }),
+              let pane = tab.layout.leaf(withID: id), pane.agentID == current.id, pane.sessionID == nil else {
+            throw AgentStartFailure(message: "The thread or its launch selection changed while starting.")
+        }
+        return (current, pane)
+    }
+
+    func check(in state: ShepherdState, offer: HarnessOffer) throws {
+        let (_, current) = try Self.prepared(agent, in: state)
+        guard current.id == pane.id, current.cwd == pane.cwd, key?.current(on: offer) != false else {
+            throw AgentStartFailure(message: "The folder, harness or sign-in changed while starting. Try again.")
+        }
+    }
+}
+
 /// How an agent's pi is spawned into its pane: what the caller's settings decide, as values.
 public struct AgentSpawn {
     /// What an agent's pi gets for MCP, given the parent project of its folder, the state the
@@ -33,6 +67,7 @@ public struct AgentSpawn {
     /// The start a hand-off makes on the thread's new harness (`SessionServer+HarnessSwitch`): the only one while it moves.
     var handOff = false
     var startup: AgentStartup?
+    var fence: LaunchFence?
 
     public init(agent: Agent, cwd: String, settings: AgentLaunchSettings) {
         self.agent = agent
@@ -160,9 +195,17 @@ extension SessionServer {
             // In a fleet, the newest sign-ins of the other Macs come first: a refresh token another Mac rotated is no use here.
             await fleetCredentialFence()
             StartTimeline.mark("spawn.credential-fence", agent.id.rawValue)
+            try spawn.fence?.check(in: self.state, offer: harnessOffer)
             // Ready Shepherd's pi home, and give pi a session to find, so --session-id does not warn.
             (fresh, problem) = await AgentLaunch.prepare(for: agent, cwd: cwd, pi: pi, codemode: spawn.settings.codemode,
-                                                         requiredHistoryEntryID: spawn.requiredHistoryEntryID)
+                                                         requiredHistoryEntryID: spawn.requiredHistoryEntryID,
+                                                         requiredResume: spawn.fence?.resume)
+            if spawn.fence?.resume != nil, fresh || problem != nil {
+                throw AgentStartFailure(message: problem?.description ?? "The original Pi conversation is no longer available.")
+            }
+            if let fence = spawn.fence, fence.resume == nil, !fresh, problem == nil {
+                throw AgentStartFailure(message: "An existing Pi conversation appeared while starting. Try again.")
+            }
             StartTimeline.mark("spawn.home-prepared", agent.id.rawValue)
             if spawn.requiredHistoryEntryID != nil, let problem { throw AgentSpawnRefused(problem: problem) }
         }
@@ -201,6 +244,13 @@ extension SessionServer {
                 environment["SHEPHERD_VISION_COMMAND"] = String(decoding: try JSONEncoder().encode(argv), as: UTF8.self)
             }
         }
+        if let transcript = spawn.fence?.resume {
+            let present = await Task.detached { [pi] in
+                PiSessionFile.file(sessionID: agent.effectivePiSessionID, cwd: cwd, sessionsRoot: pi.sessionsRoot) == transcript
+                    && PiSessionFile.hasRuntimeState(at: transcript)
+            }.value
+            guard present else { throw AgentStartFailure(message: "The original Pi conversation is no longer available.") }
+        }
         // A forked transcript resumes: pi not finding it is a start problem, never a new session.
         let resuming = spawn.checksResume && !fresh ? agent.effectivePiSessionID : nil
         StartTimeline.mark("spawn.command-built", agent.id.rawValue)
@@ -210,7 +260,7 @@ extension SessionServer {
         return try await createSession(
             params: CreateSessionParams(cwd: cwd, command: command.argv, cols: spawn.cols, rows: spawn.rows,
                                         env: environment, runtime: .rpc),
-            resuming: resuming, startup: spawn.startup)
+            resuming: resuming, startup: spawn.startup, fence: spawn.fence)
     }
 
     /// What an agent's pi is launched with for MCP (`AgentSpawn.mcp`), shared with its folder's parent space, scoped to
@@ -278,6 +328,7 @@ extension SessionServer {
             // In a fleet, catch up rotated OAuth tokens (Codex, Kestrel ChatGPT, MCP) before probing models or launching.
             await fleetCredentialFence()
             StartTimeline.mark("spawn.credential-fence", agent.id.rawValue)
+            try spawn.fence?.check(in: self.state, offer: harnessOffer)
             do {
                 guard let harness = harnesses[engine] else {
                     throw AgentStartFailure(message: "This thread runs on \(engine.rawValue), which this Shepherd doesn't have.")
@@ -378,7 +429,7 @@ extension SessionServer {
         defer { releaseCheckout?() }
         let info = try await createSession(
             params: CreateSessionParams(cwd: cwd, command: started.argv, cols: spawn.cols, rows: spawn.rows,
-                                        env: started.env.isEmpty ? nil : started.env, runtime: .rpc), startup: spawn.startup)
+                                        env: started.env.isEmpty ? nil : started.env, runtime: .rpc), startup: spawn.startup, fence: spawn.fence)
         if !unusable.isEmpty {
             await enqueueValue { [unusable] in
                 for line in unusable { self.rpcSession(info.id)?.1.recordHostNotice(line, level: .info) }

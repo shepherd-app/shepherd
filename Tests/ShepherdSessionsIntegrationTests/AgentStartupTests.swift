@@ -45,8 +45,10 @@ struct AgentStartupTests {
         let name = "Kestrel"
         let note = "scripted"
         func runs(_ config: NewAgentConfig) -> Bool { true }
+        var onProbe: @Sendable () -> Void = {}
         func models() -> ModelListing {
-            ModelListing(models: ["fixture/fixture", "other/same", "third/same", "only/plain"], defaultModel: nil, withoutThinking: ["only/plain"])
+            onProbe()
+            return ModelListing(models: ["fixture/fixture", "other/same", "third/same", "only/plain"], defaultModel: nil, withoutThinking: ["only/plain"])
         }
         func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
             SessionCommand(argv: StubPi.command, env: [:])
@@ -145,25 +147,146 @@ struct AgentStartupTests {
         #expect(pi.stdin("prompt").filter { $0["message"] as? String == config.initialPrompt }.count == 1)
     }
 
-    @Test @MainActor func onlyAnExistingPiConversationCanOmitItsModel() async throws {
+    @Test @MainActor func preparationCannotReplaceSelectionButCanMovePane() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let server = host.server
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await server.addSpace(space)
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: space.path, reservedAgentID: AgentID(),
+                                    model: "pi:stub/model-a", thinking: .low, initialPrompt: "tools:0 once")
+        let changes: [(inout Agent) -> Void] = [
+            { $0.engine = .kestrel }, { $0.model = "unlisted/model" },
+            { $0.thinkingLevel = .high }, { $0.piSessionID = UUID().uuidString }
+        ]
+        var preparations = 0
+        for change in changes {
+            await #expect(throws: AgentStartFailure.self) {
+                _ = try await server.startNewAgent(config, launch: .init(), defaultServiceTier: .standard, prepare: { id in
+                    preparations += 1
+                    var agent = try #require(server.state.agents.first { $0.id == id })
+                    change(&agent)
+                    try await server.updateAgent(agent)
+                })
+            }
+            #expect(server.state.agents.isEmpty && server.state.tabs.isEmpty)
+        }
+        let folder = host.dir.appendingPathComponent("prepared")
+        let log = host.dir.appendingPathComponent("prompt.log")
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_LOG": log.path]
+        let receipt = try await server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard, prepare: { id in
+            preparations += 1
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            try Data(#"{"sessionIdFromArgs": true}"#.utf8).write(to: folder.appendingPathComponent("stub-pi-startup.json"))
+            // Replace both references atomically: a dangling pane is never valid persisted state.
+            var state = server.state
+            let agent = try #require(state.agents.firstIndex { $0.id == id })
+            let tab = try #require(state.tabs.firstIndex { $0.id == state.agents[agent].tabID })
+            let pane = LeafPane(cwd: folder.path, agentID: id)
+            state.tabs[tab].layout = .leaf(pane)
+            state.agents[agent].paneID = pane.id
+            try await server.putState(state)
+        })
+        #expect(preparations == changes.count + 1)
+        #expect(await statuses(receipt.updates) == [.pending, .working])
+        let agent = try #require(server.state.agents.first)
+        #expect(agent.effectivePiSessionID == receipt.agentID.rawValue)
+        #expect(PiSessionFile.exists(sessionID: agent.effectivePiSessionID, cwd: folder.path, sessionsRoot: server.pi.sessionsRoot))
+        let pi = PiAgent(host: host, agent: agent, sessionID: receipt.sessionID, log: log)
+        #expect(pi.stdin("prompt").filter { $0["message"] as? String == config.initialPrompt }.count == 1)
+    }
+
+    @Test @MainActor func harnessProbesAfterSyncAndCannotLaunchAfterSecondRotation() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let server = host.server
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await server.addSpace(space)
+        let synced = host.dir.appendingPathComponent("synced")
+        server.harnesses = [.kestrel: Catalog(onProbe: {
+            #expect(FileManager.default.fileExists(atPath: synced.path))
+        })]
+        server.setHarnesses(["kestrel": true])
+        server.afterCredentialFenceForTests = {
+            do { try Data().write(to: synced) } catch { Issue.record(error) }
+            server.invalidateHarnessModels(.kestrel)
+        }
+        defer { server.afterCredentialFenceForTests = nil }
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: space.path, model: "kestrel:only/plain", thinking: .off)
+        var prepared = false
+        await #expect(throws: AgentStartFailure.self) {
+            _ = try await server.startNewAgent(config, launch: .init(), defaultServiceTier: .standard, prepare: { _ in
+                prepared = true
+            })
+        }
+        #expect(prepared && server.state.agents.isEmpty && server.state.tabs.isEmpty)
+    }
+
+    @Test @MainActor func synchronizedRotationInvalidatesProbeBeforeSpawn() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let server = host.server
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await server.addSpace(space)
+        let auth = server.pi.files.directory.appendingPathComponent("auth.json")
+        try FileManager.default.createDirectory(at: auth.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let exclusions = host.dir.appendingPathComponent("excluded.json")
+        server.afterCredentialFenceForTests = {
+            let source = FleetCredentialsSource(file: auth, kind: .providers, exclusions: exclusions)
+            let generation = server.state.agents.isEmpty ? "before" : "after"
+            do {
+                try source.write("credential:fixture", Data(#"{"type":"api_key","key":"\#(generation)"}"#.utf8), origin: "fixture")
+            } catch { Issue.record(error) }
+        }
+        defer { server.afterCredentialFenceForTests = nil }
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: space.path, model: "pi:stub/model-a", thinking: .low)
+        var sawFirstWrite = false
+        await #expect(throws: AgentStartFailure.self) {
+            _ = try await server.startNewAgent(config, launch: .init(), defaultServiceTier: .standard, prepare: { _ in
+                sawFirstWrite = try String(contentsOf: auth, encoding: .utf8).contains("before")
+            })
+        }
+        #expect(sawFirstWrite)
+        let sawRotation = try String(contentsOf: auth, encoding: .utf8).contains("after")
+        #expect(sawRotation)
+        #expect(server.state.agents.isEmpty && server.state.tabs.isEmpty)
+    }
+
+    @Test(arguments: [true, false]) @MainActor
+    func onlyAnExistingPiConversationCanOmitItsModel(explicit: Bool) async throws {
         let host = try isolatedHost()
         defer { host.stop() }
         let setup = host.server.pi
         let space = Space(name: "scratch", path: host.dir.path)
         try await host.server.addSpace(space)
-        let id = UUID().uuidString
-        let config = NewAgentConfig(spaceID: space.id, workingDirectory: space.path, thinking: .low, piSessionID: id)
+        let agentID = AgentID()
+        let id = explicit ? UUID().uuidString : agentID.rawValue
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: space.path, reservedAgentID: agentID,
+                                    thinking: .low, piSessionID: explicit ? id : nil)
         await #expect(throws: AgentStartFailure.self) {
             _ = try await host.server.startNewAgent(config, launch: .init(), defaultServiceTier: .standard)
         }
         try #require(PiSessionFile.seedIfMissing(sessionID: id, cwd: space.path, sessionsRoot: setup.sessionsRoot))
         let file = try #require(PiSessionFile.file(sessionID: id, cwd: space.path, sessionsRoot: setup.sessionsRoot))
         let header = try Data(contentsOf: file)
-        try (header + Data("{\"type\":\"thinking_level_change\",\"thinkingLevel\":\"low\"}\n".utf8)).write(to: file)
+        let transcript = header + Data("{\"type\":\"thinking_level_change\",\"thinkingLevel\":\"low\"}\n".utf8)
+        try transcript.write(to: file)
+        var prepared = false
+        await #expect(throws: AgentStartFailure.self) {
+            _ = try await host.server.startNewAgent(config, launch: .init(), defaultServiceTier: .standard, prepare: { _ in
+                prepared = true
+                try FileManager.default.removeItem(at: file)
+            })
+        }
+        #expect(prepared && host.server.state.agents.isEmpty && host.server.state.tabs.isEmpty)
+        #expect(!PiSessionFile.exists(sessionID: id, cwd: space.path, sessionsRoot: setup.sessionsRoot))
+        try transcript.write(to: file)
         let receipt = try await host.server.startNewAgentWithReceipt(config, launch: .init(), defaultServiceTier: .standard)
         #expect(await statuses(receipt.updates) == [.pending, .ready])
         let agent = try #require(host.server.state.agents.first)
-        #expect(agent.piSessionID == id && agent.engine == nil && agent.model == nil)
+        #expect(agent.piSessionID == config.piSessionID && agent.effectivePiSessionID == id)
+        #expect(agent.engine == nil && agent.model == nil)
     }
 
     @Test @MainActor func retryTransfersOnlyUnreadOpeningOnce() async throws {

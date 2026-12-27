@@ -2039,6 +2039,8 @@ public final class SessionServer: @unchecked Sendable {
     private let fleetReserved = FleetCounter()
     /// Tests: overrides Kestrel's ChatGPT `account.json` location for Fleet sync so tests stay in scratch directories.
     var fleetKestrelOpenAIFile: URL?
+    /// Scratch hosts can stage a credential write at the synchronization boundary without pairing.
+    var afterCredentialFenceForTests: (@Sendable () -> Void)?
     /// Tests: overrides Shepherd's Keychain API key store for Fleet sync so tests never touch the macOS Keychain.
     var fleetHarnessKeyStore: (any FleetHarnessKeyStore)?
     /// Tests: overrides `/usr/bin/security` Keychain sync (Claude subscription, Antigravity) so tests never touch the macOS Keychain.
@@ -2109,6 +2111,7 @@ public final class SessionServer: @unchecked Sendable {
             queue.async { [self] in continuation.resume(returning: fleet?.isActive == true ? fleet?.syncEngine : nil) }
         }
         await engine?.catchUpCredentials()
+        afterCredentialFenceForTests?()
     }
 
     /// Tests: the saved versions of a unit in this host's fleet store, newest first, and what decides it now.
@@ -12099,9 +12102,11 @@ public final class SessionServer: @unchecked Sendable {
         try await createSession(params: params, resuming: resuming, startup: nil)
     }
 
-    func createSession(params: CreateSessionParams, resuming: String? = nil, startup: AgentStartup?) async throws -> SessionInfo {
+    func createSession(params: CreateSessionParams, resuming: String? = nil, startup: AgentStartup?,
+                       fence: LaunchFence? = nil) async throws -> SessionInfo {
         return try await enqueue {
-            try self.makeSessionOnQueue(params: params, resuming: resuming, startup: startup)
+            try fence?.check(in: self.store.state, offer: self.harnessOffer)
+            return try self.makeSessionOnQueue(params: params, resuming: resuming, startup: startup)
         }
     }
 

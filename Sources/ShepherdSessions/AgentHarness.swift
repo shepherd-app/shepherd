@@ -331,6 +331,7 @@ final class HarnessOffer: @unchecked Sendable {
         get { lock.withLock { discovery } }
         set { lock.withLock { discovery = newValue } }
     }
+    let piAuthFile: URL
     let runtimes: HarnessRuntimeStore?
     private let downloadedRuntime: HarnessRuntimeStore
 
@@ -339,6 +340,7 @@ final class HarnessOffer: @unchecked Sendable {
          after: @escaping @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void = {
              DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + $0, execute: $1)
          }) {
+        piAuthFile = pi.files.directory.appendingPathComponent("auth.json")
         self.saved = HarnessListingStore(directory: saved)
         self.retryDelays = retryDelays
         self.after = after
