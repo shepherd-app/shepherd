@@ -132,8 +132,7 @@ extension OrchestratorLead {
         work.first { $0.reviews == id && coversTarget($0) }
     }
 
-    /// Called only after ruling out a pending reviewer. Recovery of a failed dependency must
-    /// not launch a duplicate after a replacement or an explicit lead decision.
+    /// Dependency recovery must not launch a superseded review or bypass a person hold.
     mutating func retireWaitingReviews(of id: Int, at now: Date) {
         for i in work.indices where work[i].reviews == id && work[i].state == .waiting {
             work[i].obsoleteReview = true

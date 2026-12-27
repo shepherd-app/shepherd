@@ -78,6 +78,41 @@ import Testing
         #expect(throws: OrchestratorRefusal.self) { try lead.add(draft, at: now) }
     }
 
+    @Test func upgradeAddsBranchOnlyReviewsToTrimmedPinnedChargesExactlyOnce() throws {
+        var lead = try fixture()
+        lead.pullRequestAbsent(a)
+        let draft = OrchestratorWork.Draft(title: "Read", brief: "Check", spaceID: space, reviews: 1)
+        let local = try lead.add(draft, at: now)
+        try lead.settle(local, .done, note: "Read branch", at: now)
+        lead.work[0].roundsByHead = ["abc": 1] // Older pinned row already trimmed.
+        let pinned = try lead.add(.init(title: "Read B", brief: "Check", spaceID: space, reviews: 2), at: now)
+        try lead.settle(pinned, .done, note: "Read def", at: now)
+        lead.work[1].roundsByHead = ["def": 1] // Same admission as the retained row.
+        for _ in 0..<2 {
+            lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+            #expect(lead[1]?.reviewRounds == 2)
+            #expect(lead[2]?.reviewRounds == 1)
+            #expect(throws: OrchestratorRefusal.self) { try lead.add(draft, at: now) }
+            lead.pullRequestSeen(a, pull, at: now)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func personHoldRetiresQueuedReviewAcrossRecovery(pinned: Bool) throws {
+        var lead = try fixture()
+        if !pinned { lead.pullRequestAbsent(a) }
+        let queued = try lead.add(.init(title: "Read", brief: "Check", spaceID: space, after: [3], reviews: 1), at: now)
+        lead.turnFailed(lead[3]!.threadID!, "Failed", at: now)
+        try lead.settle(1, .needsYou, note: "Decide", at: now)
+        lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        try lead.settle(3, .done, note: "Recovered", at: now)
+        #expect(lead[1]?.state == .needsYou)
+        #expect(lead[queued]?.state == .stopped)
+        #expect(lead.startable.isEmpty)
+        let claimed = lead.claim(queued, thread: reviewer, branch: "reader", at: now)
+        #expect(!claimed)
+    }
+
     @Test func upgradePreservesLegacyAndPerHeadCharges() throws {
         var lead = try fixture()
         lead.work[0].pullRequest?.head = nil
