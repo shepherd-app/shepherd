@@ -40,6 +40,10 @@ struct MuseAccountTests {
         save() { mkdir -p config/muse; echo '{"providers":{"meta":{"storage":"file","grant":"'"$$"'"}}}' > config/muse/auth.json; touch signed-in; }
         if test -f read-error-and-result || { test -f verify-error-and-result && test -f signed-in; }; then
             echo '{"jsonrpc":"2.0","id":2,"result":{"credentialRequired":true,"state":"'"$state"'"},"error":{"code":-32000,"message":"fixture"}}'
+        elif test -f reply-params; then
+            echo '{"jsonrpc":"2.0","id":2,"params":{},"result":{"state":"accountLogin"}}'
+        elif test -f reply-method; then
+            echo '{"jsonrpc":"2.0","id":2,"method":"account/loginCompleted","result":{"state":"accountLogin"}}'
         elif test -f read-malformed; then
             echo '{"jsonrpc":"2.0","id":2,"result":{"credentialRequired":true,"state":7}}'
         elif test -f read-stateless; then
@@ -53,6 +57,11 @@ struct MuseAccountTests {
             echo '{"jsonrpc":"2.0","id":3,"result":{"verificationUrl":"https://dev.meta.ai/device","userCode":"ABCD-1234"}}'
             echo login >> logins
             if test -f wait; then read -r request; exit 6; fi
+            if test -f completion-extra; then
+                save
+                echo '{"jsonrpc":"2.0","method":"account/loginCompleted","params":{"outcome":"granted"},'"$(cat completion-extra)"'}'
+                exit 0
+            fi
             if test -f denied; then
                 echo '{"jsonrpc":"2.0","method":"account/loginCompleted","params":{"outcome":"denied"}}'
                 exit 0
@@ -64,6 +73,9 @@ struct MuseAccountTests {
                 sleep 0.5
                 if test -f delay-write; then save; fi
                 # What Muse saved changes without a new Meta login in it.
+                if test -f metadata; then echo '{"providers":{"meta":{"storage":"file","grant":"prior","updated":1}}}' > config/muse/auth.json; fi
+                if test -f malformed-meta; then echo '{"providers":{"meta":{"unexpected":42}}}' > config/muse/auth.json; fi
+                if test -f refreshed; then echo '{"providers":{"meta":{"storage":"file","grant":"prior","access_token":"rotated"}}}' > config/muse/auth.json; fi
                 if test -f saved-garbage; then echo 'not json' > config/muse/auth.json; fi
                 if test -f saved-removed; then rm -f config/muse/auth.json; fi
                 if test -f saved-without-meta; then echo '{"providers":{"other":{"grant":"new"}}}' > config/muse/auth.json; fi
@@ -102,10 +114,14 @@ struct MuseAccountTests {
 
     /// Starts a sign-in with `markers` set and returns how it ended.
     private func signIn(_ markers: [String], limits: MuseAccounts.Limits = .init(), savedBefore: String? = nil,
+                        completionExtra: String? = nil,
                         check: (URL, MuseAccountStore, HostSignInProgress) async throws -> Void) async throws {
         let home = try makeScratchDirectory("muse-sign-in")
         defer { try? FileManager.default.removeItem(at: home) }
         for marker in markers { try Data().write(to: home.appendingPathComponent(marker)) }
+        if let completionExtra {
+            try Data(completionExtra.utf8).write(to: home.appendingPathComponent("completion-extra"))
+        }
         if let savedBefore {
             try FileManager.default.createDirectory(at: home.appendingPathComponent("config/muse"), withIntermediateDirectories: true)
             try Data(savedBefore.utf8).write(to: home.appendingPathComponent("config/muse/auth.json"))
@@ -147,18 +163,24 @@ struct MuseAccountTests {
     }
 
     /// An account already signed in reads as signed in whether or not the new grant was saved.
-    @Test func signingInAgainSucceedsOnlyWhenWhatMuseSavedChanged() async throws {
+    @Test func signingInAgainCannotBeVerifiedByChangesToSavedData() async throws {
+        func expectUnverified(_ ended: HostSignInProgress) {
+            #expect(ended.phase == .failed)
+            #expect(ended.message == "Muse Code is signed in, but we couldn’t verify whether it saved this new sign-in.")
+        }
         let prior = #"{"providers":{"meta":{"storage":"file","grant":"prior"}}}"#
         func saved(_ home: URL) -> String? { try? String(contentsOf: home.appendingPathComponent("config/muse/auth.json"), encoding: .utf8) }
         try await signIn(["signed-in", "lose-write"], savedBefore: prior) { home, store, ended in
-            #expect(ended.phase == .failed && ended.message?.contains("can’t read the account") == true)
+            expectUnverified(ended)
             #expect(saved(home) == prior && exists("signed-in", in: home))
             #expect(await store.inventory().map(\.auth) == [.signedIn, .notSignedIn])
         }
         // Neither losing sight of the saved login nor a change to anything but Meta's entry is a new grant.
-        for change in ["saved-garbage", "saved-removed", "saved-without-meta", "saved-other-provider"] {
-            try await signIn(["signed-in", "lose-write", change], savedBefore: prior) { home, _, ended in
-                #expect(ended.phase == .failed && ended.message?.contains("can’t read the account") == true, "\(change)")
+        for change in ["saved-garbage", "saved-removed", "saved-without-meta", "saved-other-provider", "metadata", "malformed-meta", "refreshed"] {
+            try await signIn(["signed-in", "lose-write", change], savedBefore: prior) { home, store, ended in
+                expectUnverified(ended)
+                #expect(lines("reads", in: home) == 3 && !exists("signed-out", in: home))
+                #expect(await store.inventory().first?.auth == .signedIn)
                 #expect(saved(home) != prior && exists("signed-in", in: home), "\(change)")
             }
         }
@@ -168,25 +190,38 @@ struct MuseAccountTests {
         }
         for markers in [["signed-in"], ["signed-in", "delay-write"]] {
             try await signIn(markers, savedBefore: prior) { home, store, ended in
-                #expect(ended.phase == .done)
+                expectUnverified(ended)
                 #expect(saved(home) != prior && saved(home)?.contains("grant") == true)
                 #expect(await store.inventory().map(\.auth) == [.signedIn, .notSignedIn])
             }
         }
     }
 
+    @Test func contradictoryCompletionCannotConfirmEvenASavedLogin() async throws {
+        for extra in [#""error":{"code":-32000,"message":"fixture"}"#, #""error":null"#, #""result":{}"#, #""id":null"#] {
+            try await signIn([], completionExtra: extra) { home, store, ended in
+                #expect(ended.phase == .failed && ended.message?.contains("fixture") == false)
+                #expect(lines("reads", in: home) == 2 && !exists("signed-out", in: home))
+                #expect(await store.inventory().first?.auth == .signedIn)
+            }
+        }
+    }
+
     @Test func anAccountReplyWithAnErrorOrNoUnderstoodStateConfirmsNothing() async throws {
         // A granted and saved login whose read-back carries both a result and an error is not verified.
-        try await signIn(["verify-error-and-result"]) { home, _, ended in
+        try await signIn(["verify-error-and-result"]) { home, store, ended in
             #expect(ended.phase == .failed && ended.message?.contains("can’t read the account") == true)
             #expect(ended.message?.contains("fixture") == false && exists("signed-in", in: home))
+            try FileManager.default.removeItem(at: home.appendingPathComponent("verify-error-and-result"))
+            #expect(await store.inventory().first?.auth == .signedIn)
+            #expect(lines("logins", in: home) == 1 && !exists("signed-out", in: home))
         }
         let home = try makeScratchDirectory("muse-replies")
         defer { try? FileManager.default.removeItem(at: home) }
         let accounts = try fixture(home)
         try Data().write(to: home.appendingPathComponent("signed-in"))
         #expect(accounts.inventory().first?.auth == .signedIn && accounts.inventory().first?.problem == nil)
-        for marker in ["read-error-and-result", "read-malformed", "read-stateless"] {
+        for marker in ["read-error-and-result", "read-malformed", "read-stateless", "reply-method", "reply-params"] {
             let file = home.appendingPathComponent(marker)
             try Data().write(to: file)
             let row = accounts.inventory().first
