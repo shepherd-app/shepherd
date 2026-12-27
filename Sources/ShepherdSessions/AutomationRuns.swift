@@ -3,6 +3,51 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 
+extension AgentStartFailure {
+    static func missingAutomationFolder(_ message: String) -> Self {
+        var failure = Self(message: message, kind: .folderMissing)
+        failure.automationAdmission = AutomationStartup(phase: .admissionFailed, delivery: .notSent, recovery: .locateFolder)
+        return failure
+    }
+
+    static func admission(_ problem: LaunchInventory.Problem, config: NewAgentConfig) -> Self {
+        var failure = Self(message: problem.localizedDescription)
+        guard config.isAutomation else { return failure }
+        let target: AutomationStartup.Recovery? = switch problem {
+        case .disabled: .enableHarness
+        case .notInstalled: .installHarness
+        case .unknownThinking, .unsupportedThinking: .editThinking
+        case .invalidModel, .conflictingHarness, .unknownHarness, .incompatible, .ambiguous, .unavailable: .editModel
+        case .checking, .noModels: nil // Neither proves that a sign-in will help.
+        }
+        failure.automationAdmission = AutomationStartup(phase: .admissionFailed, delivery: .notSent, recovery: target,
+                                                      engine: config.model.flatMap { AgentEngine.parseLaunch($0).engine })
+        return failure
+    }
+}
+
+extension AutomationStartup {
+    /// A failed receipt is not evidence of exit or non-delivery.
+    init(_ status: AgentStartupReceipt.Status, problem: NativeStartProblem.Kind? = nil, engine: AgentEngine? = nil) {
+        let phase: Phase = switch status {
+        case .pending: .pending
+        case .needsInput: .needsInput
+        case .ready: .ready
+        case .working: .active
+        case .failed: .failed
+        case .cancelled: .cancelled
+        }
+        let recovery: Recovery? = switch problem {
+        case .notSignedIn: .signIn
+        case .engineMissing, .harnessMissing: .installHarness
+        case .folderMissing: .locateFolder
+        default: nil
+        }
+        self.init(phase: phase, delivery: phase == .active ? .confirmed : .uncertain,
+                  recovery: phase == .failed ? recovery : nil, engine: engine)
+    }
+}
+
 /// The runs of each automation, kept by the server so a remote client can read how the last
 /// ones went after their agents are gone (`automation-runs.json` in the support directory,
 /// newest `limit` per automation). A run opens when an automation gains an agent and closes
@@ -233,12 +278,22 @@ final class AutomationRunLog: @unchecked Sendable {
 
     /// A buffered receipt can arrive after a fast turn, exit or restart.
     func startup(_ status: AgentStartupReceipt.Status, automationID: AutomationID, agentID: AgentID,
-                 current: AgentStatus, now: Date = Date(), runID: UUID? = nil) {
+                 current: AgentStatus, now: Date = Date(), runID: UUID? = nil, evidence: AutomationStartup? = nil) {
         mutate { next in
             guard var list = next[automationID],
-                  let index = list.lastIndex(where: { $0.agentID == agentID && (runID == nil || runID == $0.id) }),
-                  list[index].endedAt == nil, list[index].settledAt == nil else { return false }
+                  let index = list.lastIndex(where: { $0.agentID == agentID && (runID == nil || runID == $0.id) }) else { return false }
             var run = list[index]
+            let info = evidence ?? AutomationStartup(status)
+            // Exit or a fast turn can win the queue race. Preserve the result and
+            // attach late evidence only; never reopen a closed or settled attempt.
+            guard run.startup?.delivery != .confirmed, run.startup?.phase != .failed,
+                  run.startup?.phase != .cancelled, run.result != .interrupted else { return false }
+            if run.endedAt != nil || run.settledAt != nil {
+                guard info.phase == .active || (run.result == .failed && info.phase == .failed) else { return false }
+                next[automationID]?[index].startup = info
+                return true
+            }
+            run.startup = info
             switch status {
             case .failed(let reason):
                 run.failure = String(reason.prefix(500))
@@ -252,8 +307,7 @@ final class AutomationRunLog: @unchecked Sendable {
                 run.result = .needsYou
                 run.unread = true
             case .pending, .ready, .working:
-                guard current != .blocked else { return false }
-                run.result = .running
+                if current != .blocked { run.result = .running }
             }
             guard run != list[index] else { return false }
             list[index] = run
@@ -288,12 +342,12 @@ final class AutomationRunLog: @unchecked Sendable {
     }
 
     /// A run that never started (its thread or worktree couldn't be made).
-    func recordFailure(_ automationID: AutomationID, trigger: String?, triggerURL: String?, message: String, now: Date = Date()) {
+    func recordFailure(_ automationID: AutomationID, trigger: String?, triggerURL: String?, message: String, now: Date = Date(), startup: AutomationStartup? = nil) {
         let time = now.timeIntervalSince1970
         mutate { next in
             var list = next[automationID] ?? []
             list.append(AutomationRun(startedAt: time, endedAt: time, result: .failed, trigger: trigger, triggerURL: triggerURL,
-                                      unread: true, failure: String(message.prefix(500))))
+                                      unread: true, failure: String(message.prefix(500)), startup: startup))
             next[automationID] = Array(list.suffix(Self.limit))
             return true
         }

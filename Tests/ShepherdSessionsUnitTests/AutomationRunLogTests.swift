@@ -52,6 +52,40 @@ final class AutomationRunLogTests {
         #expect(log.runs[automationID]?.last?.endedAt != nil)
     }
 
+    @Test func concurrentReceiptsAreIndependentAndPersisted() throws {
+        let id = Self.automation.id
+        let first = AgentID(), second = AgentID()
+        for agent in [first, second] {
+            log.openThreadRun(id, agentID: agent, trigger: nil, triggerURL: nil, now: Self.start)
+            log.startup(.pending, automationID: id, agentID: agent, current: .idle, now: Self.start)
+        }
+        #expect(log.runs[id]?.map { $0.startup?.phase } == [.pending, .pending])
+        log.startup(.needsInput, automationID: id, agentID: first, current: .blocked, now: Self.start)
+        log.startup(.working, automationID: id, agentID: second, current: .working, now: Self.start)
+        #expect(log.runs[id]?.first?.startup?.phase == .needsInput)
+        #expect(log.runs[id]?.first?.result == .needsYou)
+        log.agentStopped(second, failure: "post-start crash", now: Self.start)
+        log.startup(.pending, automationID: id, agentID: first, current: .idle, now: Self.start)
+        log.startup(.failed("sign in"), automationID: id, agentID: first, current: .idle, now: Self.start)
+        log.flush()
+        let disk = AutomationRunLog(url: log.url)
+        let runs = try #require(disk.runs[id])
+        #expect(runs.count == 2 && runs.allSatisfy { $0.result == .failed })
+        #expect(runs.first?.startup == AutomationStartup(phase: .failed, delivery: .uncertain))
+        #expect(runs.last?.startup == AutomationStartup(phase: .active, delivery: .confirmed))
+    }
+
+    @Test func recoveryRequiresTypedEvidence() {
+        let config = NewAgentConfig(spaceID: Self.space.id, workingDirectory: "/tmp", model: "codex:openai/a",
+                                    thinking: .low, isAutomation: true)
+        let disabled = AgentStartFailure.admission(.disabled, config: config)
+        #expect(disabled.automationAdmission == AutomationStartup(phase: .admissionFailed, delivery: .notSent,
+                                                                 recovery: .enableHarness, engine: .codex))
+        #expect(AgentStartFailure.admission(.noModels, config: config).automationAdmission?.recovery == nil)
+        #expect(AutomationStartup(.failed("disabled"), problem: .notSignedIn).recovery == .signIn)
+        #expect(AutomationStartup(.failed("sign in")).recovery == nil)
+    }
+
     @Test func bufferedStartupDoesNotReopenASettledOrInterruptedRun() throws {
         let state = Self.state(agent: .idle)
         let agent = try #require(state.agents.first).id
@@ -69,7 +103,9 @@ final class AutomationRunLogTests {
         apply(.working)
         #expect(latest()?.failure == "timeout" && latest()?.endedAt == Self.start.timeIntervalSince1970)
         Self.replay([state, Self.state(agent: nil), Self.state(agent: .done)], log: log)
+        apply(.working)
         apply(.failed("late"))
+        #expect(latest()?.startup?.delivery == .confirmed)
         #expect(latest()?.result == .finished)
         Self.replay([Self.state(agent: .done), Self.state(agent: nil), state], log: log)
         log.closeOpenRuns(keeping: [agent], now: Self.start)

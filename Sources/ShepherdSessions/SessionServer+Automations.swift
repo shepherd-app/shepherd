@@ -105,7 +105,9 @@ extension SessionServer {
             throw AgentStartFailure(message: "space no longer exists")
         }
         guard prepare != nil || Self.folderExists(config.workingDirectory) else {
-            throw AgentStartFailure(message: "\(config.workingDirectory) is missing")
+            let message = "\(config.workingDirectory) is missing"
+            if config.isAutomation { throw AgentStartFailure.missingAutomationFolder(message) }
+            throw AgentStartFailure(message: message)
         }
         let id = config.reservedAgentID ?? AgentID()
         guard creatingAgents.insert(id).inserted else { throw AgentStartFailure(message: "Thread is already starting.") }
@@ -139,7 +141,7 @@ extension SessionServer {
                 resolved = try await resolveLaunch(config.model, engine: piConversation ? .pi : nil,
                                                    thinking: config.thinking, for: config)
             } catch {
-                throw AgentStartFailure(message: error.localizedDescription)
+                throw AgentStartFailure.admission(error, config: config)
             }
             config.model = resolved.choice.model
             engine = resolved.choice.engine
@@ -206,7 +208,9 @@ extension SessionServer {
                        }) {
                         Task { await self.automationTriggers.startupFailed(automation) }
                     }
-                    self.runLog.startup(status, automationID: automation.id, agentID: id, current: agent.status)
+                    let evidence = AutomationStartup(status, problem: self.startProblem(of: receipt.sessionID)?.kind,
+                                                     engine: agent.engine ?? .pi)
+                    self.runLog.startup(status, automationID: automation.id, agentID: id, current: agent.status, evidence: evidence)
                     guard let ref = agent.automationOrigin?.loopStep else { return }
                     // Retry step starts a fresh thread. Before failing the step,
                     // remove only its unread opening from both sides of exit;
@@ -222,15 +226,12 @@ extension SessionServer {
                         default: break
                         }
                     }
-                    let event: LoopCycles.Event
-                    switch status {
-                    case .failed(let reason): event = .stepFailed(id, reason: reason)
-                    case .cancelled: event = .stepFailed(id, reason: "Startup cancelled")
-                    case .needsInput: event = .asks(id)
-                    case .pending, .ready, .working:
-                        guard agent.status != .blocked else { return }
-                        event = .works(id)
+                    let failure: String? = switch status {
+                    case .failed(let reason): reason
+                    case .cancelled: "Startup cancelled"
+                    default: nil
                     }
+                    let event = LoopCycles.Event.startup(id, evidence, failure: failure, blocked: agent.status == .blocked)
                     _ = try? self.applyLoopEvent(automation.id, cycleID: ref.cycleID, event)
                 }
             }
@@ -271,7 +272,14 @@ extension SessionServer {
             threadState: { agentID in server?.triggerThreadState(agentID) ?? .gone },
             start: { automation, events in
                 guard let server else { throw AgentStartFailure(message: "Shepherd is shutting down") }
-                try await server.startTriggeredRun(automation, events: events)
+                do {
+                    try await server.startTriggeredRun(automation, events: events)
+                } catch let failure as AgentStartFailure {
+                    guard let startup = failure.automationAdmission else { throw failure }
+                    await server.recordAutomationFailure(automation.id, trigger: events.first?.summary, triggerURL: events.first?.url,
+                                                         message: failure.message, startup: startup)
+                    throw RecordedAutomationFailure(description: failure.message, startup: startup)
+                }
             },
             recordFailure: { id, event, message in
                 await server?.recordAutomationFailure(id, trigger: event?.summary, triggerURL: event?.url, message: message)
@@ -313,7 +321,10 @@ extension SessionServer {
         for automation in pending {
             do { try await startAutomation(automation.id) } catch {
                 ShepherdLog.warning("automation \(automation.name) failed to start: \(error)")
-                await recordLaunchFailure(automation.id, error: error)
+                // Admission failures are already recorded by Run now.
+                if (error as? AgentStartFailure)?.automationAdmission == nil {
+                    await recordLaunchFailure(automation.id, error: error)
+                }
             }
         }
     }
@@ -441,6 +452,19 @@ extension SessionServer {
     /// A settled one is replaced once the new run exists (its run stays in the log).
     @MainActor
     public func startAutomation(_ id: AutomationID) async throws {
+        do {
+            try await startAutomationRun(id)
+        } catch let error as AgentStartFailure {
+            if let startup = error.automationAdmission, state.automations.contains(where: { $0.id == id }) {
+                await recordAutomationFailure(id, trigger: nil, triggerURL: nil, message: error.message, startup: startup)
+                automationHosting?.triggersChanged()
+            }
+            throw error
+        }
+    }
+
+    @MainActor
+    private func startAutomationRun(_ id: AutomationID) async throws {
         guard let previous = state.automations.first(where: { $0.id == id }) else {
             throw AgentStartFailure(message: "loop no longer exists")
         }

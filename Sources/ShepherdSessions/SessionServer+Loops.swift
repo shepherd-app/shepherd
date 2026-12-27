@@ -294,7 +294,13 @@ extension SessionServer {
                                           origin: origin, reservedID: agentID, model: stepModel?.model, thinking: stepModel?.thinking)
         } catch {
             let reason = "its thread didn't start (\(error))"
-            await enqueueValue { _ = try? self.applyLoopEvent(automationID, cycleID: cycleID, .stepFailed(agentID, reason: reason)) }
+            let event: LoopCycles.Event
+            if let startup = (error as? AgentStartFailure)?.automationAdmission ?? (error as? RecordedAutomationFailure)?.startup {
+                event = .startup(agentID, startup, failure: reason)
+            } else {
+                event = .stepFailed(agentID, reason: reason)
+            }
+            await enqueueValue { _ = try? self.applyLoopEvent(automationID, cycleID: cycleID, event) }
         }
     }
 
@@ -307,7 +313,7 @@ extension SessionServer {
                          model stepModel: String? = nil, thinking stepThinking: ThinkingLevel? = nil) async throws -> AgentID {
         guard let hosting = automationHosting else { throw AgentStartFailure(message: "loops aren't served") }
         let cwd = (automation.cwd as NSString).expandingTildeInPath
-        guard Self.folderExists(cwd) else { throw AgentStartFailure(message: "\(automation.cwd) is not a directory") }
+        guard Self.folderExists(cwd) else { throw AgentStartFailure.missingAutomationFolder("\(automation.cwd) is not a directory") }
         let spaceID = try await triggeredRunSpace(cwd)
         let defaults = hosting.defaults()
         let model = automation.launchModel(step: stepModel, defaults: defaults)
@@ -324,7 +330,7 @@ extension SessionServer {
             do {
                 _ = try await resolveLaunch(model, thinking: config.thinking, for: config)
             } catch {
-                throw AgentStartFailure(message: error.localizedDescription)
+                throw AgentStartFailure.admission(error, config: config)
             }
             let fetchFirst = defaults.worktreeFetchBeforeCreate
             let projectBase = state.spaces.first { $0.id == spaceID }?.worktreeBase
@@ -351,10 +357,13 @@ extension SessionServer {
         } catch {
             // Once a thread exists, its run already exists too. Close that exact
             // entry rather than letting the clock record or deliver it again.
-            if state.agents.contains(where: { $0.id == attempt && $0.automationOrigin == origin }) {
+            if let agent = state.agents.first(where: { $0.id == attempt && $0.automationOrigin == origin }) {
                 let reason = String(describing: error)
-                await enqueueValue { _ = self.runLog.agentStopped(attempt, failure: reason) }
-                throw RecordedAutomationFailure(description: reason)
+                let startup = AutomationStartup(.failed(reason), problem: (error as? AgentStartFailure)?.kind, engine: agent.engine ?? .pi)
+                await enqueueValue {
+                    self.runLog.startup(.failed(reason), automationID: automation.id, agentID: attempt, current: agent.status, evidence: startup)
+                }
+                throw RecordedAutomationFailure(description: reason, startup: startup)
             }
             throw error
         }

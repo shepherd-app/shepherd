@@ -33,6 +33,8 @@ enum LoopCycles {
         case launched(AgentID)
         /// The step's thread couldn't start, or the host gave up on it.
         case stepFailed(AgentID, reason: String)
+        /// Session-fenced by the caller. A retry uses a new step agent.
+        case startup(AgentID, AutomationStartup, failure: String? = nil, blocked: Bool = false)
         /// The step's thread runs on another Mac of the Fleet (`fleet.dispatch.loop.v1`), named for the cycle.
         case placed(AgentID, host: String)
         /// `loop_suggest` from the Suggest thread.
@@ -205,6 +207,23 @@ enum LoopCycles {
                 // Its time budget counts from here.
                 guard let i = index(of: agent), Self.isLive(cycle.steps[i]) else { return }
                 cycle.steps[i].startedAt = now
+
+            case .startup(let agent, let evidence, let failure, let blocked):
+                guard let i = index(of: agent) else { return }
+                let previous = cycle.steps[i].startup?.phase
+                guard previous != .active, previous != .failed, previous != .admissionFailed, previous != .cancelled else { return }
+                let live = Self.isLive(cycle.steps[i])
+                // A fast report can settle the step before its receipt drains.
+                guard live || evidence.phase == .active else { return }
+                cycle.steps[i].startup = evidence
+                guard live else { return }
+                if let failure {
+                    fail(i, failure)
+                } else if evidence.phase == .needsInput {
+                    try apply(.asks(agent))
+                } else if !blocked {
+                    try apply(.works(agent))
+                }
 
             case .stepFailed(let agent, let reason):
                 guard let i = index(of: agent), Self.isLive(cycle.steps[i]) else { return }

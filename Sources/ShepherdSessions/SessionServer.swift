@@ -10666,9 +10666,10 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     /// A triggered run, or a launch run, that never started.
-    public func recordAutomationFailure(_ automationID: AutomationID, trigger: String?, triggerURL: String?, message: String) async {
+    public func recordAutomationFailure(_ automationID: AutomationID, trigger: String?, triggerURL: String?, message: String,
+                                        startup: AutomationStartup? = nil) async {
         await enqueueValue {
-            self.runLog.recordFailure(automationID, trigger: trigger, triggerURL: triggerURL, message: message)
+            self.runLog.recordFailure(automationID, trigger: trigger, triggerURL: triggerURL, message: message, startup: startup)
             // No thread to fail: the automation itself is what the push names (and opens).
             guard let automation = self.store.state.automations.first(where: { $0.id == automationID }),
                   let id = UUID(uuidString: automationID.rawValue) else { return }

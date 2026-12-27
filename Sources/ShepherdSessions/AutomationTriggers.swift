@@ -3,9 +3,10 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 
-/// A failed launch whose thread already opened a run in the history.
+/// The caller has already recorded this launch failure in the history.
 struct RecordedAutomationFailure: Error, CustomStringConvertible {
     let description: String
+    var startup: AutomationStartup?
 }
 
 /// Fires triggered automations: it ticks a schedule clock and polls GitHub through the user's

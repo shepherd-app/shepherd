@@ -58,11 +58,13 @@ public struct AutomationRun: Codable, Hashable, Sendable, Identifiable {
     /// A Goal loop's step thread: its cycle and step. Nil for a Run loop's run.
     public var cycleID: UUID?
     public var step: LoopStep?
+    public var startup: AutomationStartup?
 
     public init(id: UUID = UUID(), startedAt: Double, settledAt: Double? = nil, endedAt: Double? = nil,
                 result: AutomationRunResult, agentID: AgentID? = nil, trigger: String? = nil,
                 triggerURL: String? = nil, pullRequestURL: String? = nil, unread: Bool = false, failure: String? = nil,
-                cycleID: UUID? = nil, step: LoopStep? = nil) {
+                cycleID: UUID? = nil, step: LoopStep? = nil, startup: AutomationStartup? = nil) {
+        self.startup = startup
         self.id = id
         self.startedAt = startedAt
         self.settledAt = settledAt
@@ -79,7 +81,7 @@ public struct AutomationRun: Codable, Hashable, Sendable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, startedAt, settledAt, endedAt, result, agentID, trigger, triggerURL, pullRequestURL, unread, failure, cycleID, step
+        case id, startedAt, settledAt, endedAt, result, agentID, trigger, triggerURL, pullRequestURL, unread, failure, cycleID, step, startup
     }
 
     public init(from decoder: Decoder) throws {
@@ -99,6 +101,7 @@ public struct AutomationRun: Codable, Hashable, Sendable, Identifiable {
         // Absent before Loops.
         cycleID = try c.decodeIfPresent(UUID.self, forKey: .cycleID)
         step = try c.decodeIfPresent(LoopStep.self, forKey: .step)
+        startup = try c.decodeIfPresent(AutomationStartup.self, forKey: .startup)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -116,6 +119,7 @@ public struct AutomationRun: Codable, Hashable, Sendable, Identifiable {
         try c.encodeIfPresent(failure, forKey: .failure)
         try c.encodeIfPresent(cycleID, forKey: .cycleID)
         try c.encodeIfPresent(step, forKey: .step)
+        try c.encodeIfPresent(startup, forKey: .startup)
     }
 
     /// How long it took: to its first finished turn, else to its end; nil while it runs.
