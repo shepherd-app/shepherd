@@ -46,6 +46,7 @@ public final class PiModelCatalog: @unchecked Sendable {
     public let files: PiHome
     /// Readies the home before pi is asked; false when no pi may start there.
     private let ready: @Sendable () -> Bool
+    private let metadata: @Sendable (URL) throws -> FileIdentity?
     private let timeout: TimeInterval
     private let environment: [String: String]
     private let lock = NSLock()
@@ -62,7 +63,9 @@ public final class PiModelCatalog: @unchecked Sendable {
     }
 
     init(home: PiHome, timeout: TimeInterval, environment: [String: String] = ProcessInfo.processInfo.environment,
+         metadata: @escaping @Sendable (URL) throws -> FileIdentity? = FileIdentity.read,
          ready: @escaping @Sendable () -> Bool) {
+        self.metadata = metadata
         files = home
         self.timeout = timeout
         self.environment = environment
@@ -169,26 +172,64 @@ public final class PiModelCatalog: @unchecked Sendable {
         return String(decoding: result.output, as: UTF8.self)
     }
 
-    /// PiAuthStore invalidates this catalog independently of HarnessOffer. Also
-    /// detect external auth replacements even when they preserve the modification date.
-    struct LaunchIdentity: Hashable, Sendable {
-        let inputs: String
-        let generation: Int
-        let authInode: ino_t
-        let authSeconds: Int
-        let authNanoseconds: Int
+    /// No file contents enter the flight key. Replacements and in-place writes
+    /// must both invalidate it, even when the writer restores the mtime.
+    struct FileIdentity: Hashable, Sendable {
+        let device: dev_t
+        let inode: ino_t
+        let seconds: Int
+        let nanoseconds: Int
+        let modified: Int
+        let modifiedNanoseconds: Int
+
+        static func read(_ url: URL) throws -> Self? {
+            var info = stat()
+            guard stat(url.path, &info) == 0 else {
+                let error = errno
+                if error == ENOENT { return nil }
+                throw LaunchInventory.Problem.checking
+            }
+            return Self(device: info.st_dev, inode: info.st_ino,
+                        seconds: info.st_ctimespec.tv_sec, nanoseconds: info.st_ctimespec.tv_nsec,
+                        modified: info.st_mtimespec.tv_sec, modifiedNanoseconds: info.st_mtimespec.tv_nsec)
+        }
     }
 
+    struct LaunchIdentity: Hashable, Sendable {
+        let generation: Int
+        let version: String?
+        let inputs: [FileIdentity?]
+        var settings: FileIdentity?
+    }
+
+    private static let inputs = ["auth.json", "models.json", "models-store.json"]
+
     var launchIdentity: LaunchIdentity? {
-        let inputs = changeKey
-        var info = stat()
-        if stat(home.appendingPathComponent("auth.json").path, &info) != 0 {
-            guard errno == ENOENT else { return nil }
-            info = stat()
+        let before = lock.withLock { generation }
+        do {
+            let inputs = try Self.inputs.map { try metadata(home.appendingPathComponent($0)) }
+            let settings = try metadata(files.settings)
+            let version = files.engine.version
+            guard before == lock.withLock({ generation }) else { return nil }
+            return LaunchIdentity(generation: before, version: version, inputs: inputs, settings: settings)
+        } catch {
+            return nil
         }
-        return LaunchIdentity(inputs: inputs, generation: lock.withLock { generation },
-                              authInode: info.st_ino, authSeconds: info.st_ctimespec.tv_sec,
-                              authNanoseconds: info.st_ctimespec.tv_nsec)
+    }
+
+    /// Preparation may install settings. Serialize it separately from the long
+    /// RPC so concurrent callers can still join the same prepared flight.
+    private let preparing = NSLock()
+
+    func prepareLaunch() -> LaunchIdentity? {
+        guard var before = launchIdentity else { return nil }
+        return preparing.withLock {
+            guard available, ready(), let prepared = launchIdentity else { return nil }
+            // Only settings may change during preparation. Never adopt a new
+            // account, catalog generation or engine on behalf of this caller.
+            before.settings = prepared.settings
+            return before == prepared ? prepared : nil
+        }
     }
 
     /// Only a successful get_available_models for the current home. Neither configured rows
@@ -196,7 +237,7 @@ public final class PiModelCatalog: @unchecked Sendable {
     func launchListing() throws -> ModelListing {
         loading.lock()
         defer { loading.unlock() }
-        guard available, ready() else { throw LaunchInventory.Problem.checking }
+        guard available else { throw LaunchInventory.Problem.checking }
         guard let key = launchIdentity, let output = ask(),
               let current = Self.availableEntries(output), key == launchIdentity else {
             throw LaunchInventory.Problem.checking

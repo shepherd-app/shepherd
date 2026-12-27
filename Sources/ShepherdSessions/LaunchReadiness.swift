@@ -46,6 +46,8 @@ struct LaunchSource: Sendable {
     var providers: Set<String>?
     var host: HarnessOffer?
     var compatible = true
+    var piForLaunch: PiModelCatalog?
+    var executable: String?
 
     private func start(_ reply: @escaping @Sendable (LaunchProbes.Answer, LaunchProbes.Key?) -> Void) {
         guard compatible else { return reply(.failure(.incompatible), nil) }
@@ -56,10 +58,16 @@ struct LaunchSource: Sendable {
         if store != nil, runtime == nil { return reply(.failure(.notInstalled), nil) }
         // First discovery may itself invalidate a previously unknown Codex installation.
         if engine == .codex, host.codex.snapshot == nil { host.codex.refresh() }
-        let catalog = engine == .pi ? host.piCatalog.launchIdentity : nil
-        if engine == .pi, catalog == nil { return reply(.failure(.checking), nil) }
-        let key = LaunchProbes.Key(engine: engine, revision: host.revision(of: engine), runtime: runtime, catalog: catalog)
-        guard host.launchProbes.join(key, reply: { reply($0, key) }) else { return }
+        var key = LaunchProbes.Key(engine: engine, revision: host.revision(of: engine), runtime: runtime)
+        if engine == .pi {
+            if let executable, !FileManager.default.isExecutableFile(atPath: executable) {
+                return reply(.failure(.notInstalled), nil)
+            }
+            if let piForLaunch { key.catalog = piForLaunch.prepareLaunch() }
+            else { key.catalog = host.piCatalog.launchIdentity }
+            guard key.catalog != nil else { return reply(.failure(.checking), nil) }
+        }
+        guard host.launchProbes.join(key, reply: { [key] in reply($0, key) }) else { return }
         host.launchProbes.finish(key, with: probe())
     }
 
@@ -69,7 +77,7 @@ struct LaunchSource: Sendable {
         guard let key, let host else { return true }
         return host.enabled(engine) && key.revision == host.revision(of: engine)
             && key.runtime == host.runtimeStore(for: engine)?.active(engine.rawValue)
-            && (engine != .pi || key.catalog == host.piCatalog.launchIdentity)
+            && (engine != .pi || key.catalog == (piForLaunch ?? host.piCatalog).launchIdentity)
     }
 
     func probe() -> Result<[LaunchInventory.Choice], Problem> {
@@ -210,12 +218,8 @@ extension SessionServer {
     private func launchInventory(for config: NewAgentConfig?, engine: AgentEngine?, provider: String?) async -> LaunchInventory {
         var sources: [LaunchSource] = []
         if engine == nil || engine == .pi {
-            sources.append(harnessOffer.launchSource(.pi, compatible: true, read: { [pi] in
-                guard let path = pi.engine.command.first, FileManager.default.isExecutableFile(atPath: path) else {
-                    throw LaunchInventory.Problem.notInstalled
-                }
-                return try pi.catalog.launchListing()
-            }))
+            sources.append(LaunchSource(engine: .pi, read: { [pi] in try pi.catalog.launchListing() },
+                                        host: harnessOffer, piForLaunch: pi.catalog, executable: pi.engine.command.first ?? ""))
         }
         for harness in harnesses.values where engine == nil || engine == harness.id {
             if engine == nil, let provider, harness.launchProviders?.contains(provider) == false { continue }

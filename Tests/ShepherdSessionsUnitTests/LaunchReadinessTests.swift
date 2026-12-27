@@ -81,12 +81,12 @@ struct LaunchReadinessTests {
         }
     }
 
-    @Test(arguments: [false, true])
-    func piChangesAfterAnswerWhileAnotherHarnessIsPending(invalidate: Bool) async throws {
+    @Test(arguments: ["auth.json", "models.json", "models-store.json", "settings.json", "invalidate"])
+    func piChangesAfterAnswerWhileAnotherHarnessIsPending(change: String) async throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: home) }
-        let auth = home.appendingPathComponent("auth.json")
+        let auth = home.appendingPathComponent(change == "invalidate" ? "auth.json" : change)
         try Data(#"{"fixture":"first"}"#.utf8).write(to: auth)
         let date = Date(timeIntervalSince1970: 123456)
         try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: auth.path)
@@ -100,7 +100,7 @@ struct LaunchReadinessTests {
         try await pi.waitForCallers(1)
         try await other.waitForCallers(1)
         pi.release()
-        if invalidate {
+        if change == "invalidate" {
             setup.catalog.invalidate()
         } else {
             try Data(#"{"fixture":"other"}"#.utf8).write(to: auth, options: .atomic)
@@ -111,6 +111,50 @@ struct LaunchReadinessTests {
         #expect(result.choices.map(\.engine) == [local])
         #expect(throws: LaunchInventory.Problem.checking) { try result.resolve("pi:local/x") }
         #expect(throws: LaunchInventory.Problem.checking) { try result.resolve("local/x") }
+    }
+
+    @Test(arguments: ["create", "update", "replace", "invalidate", "invalidateWhilePreparing", "metadataError", "lateMetadataError"])
+    func preparedFlightFencesActualProbe(scenario: String) async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let setup = PiSetup(engine: .missing(app: home), home: home, userHome: home.path)
+        let settings = setup.files.settings
+        if scenario == "update" { try Data("{}".utf8).write(to: settings) }
+        let fail = OSAllocatedUnfairLock(initialState: scenario == "metadataError")
+        let duringPreparation = OSAllocatedUnfairLock(initialState: Optional<@Sendable () -> Void>.none)
+        let catalog = PiModelCatalog(home: setup.files, timeout: 1, environment: [:], metadata: { url in
+            if url.lastPathComponent == "models.json", fail.withLock({ $0 }) {
+                throw POSIXError(.EIO)
+            }
+            return try PiModelCatalog.FileIdentity.read(url)
+        }, ready: {
+            do {
+                try Data(#"{"fixture":true}"#.utf8).write(to: settings, options: .atomic)
+                duringPreparation.withLock { $0?() }
+                return true
+            } catch { return false }
+        })
+        if scenario == "invalidateWhilePreparing" {
+            duringPreparation.withLock { $0 = { [weak catalog] in catalog?.invalidate() } }
+        }
+        let source = LaunchSource(engine: .pi, read: {
+            #expect(scenario != "metadataError" && scenario != "invalidateWhilePreparing")
+            #expect(FileManager.default.fileExists(atPath: settings.path))
+            switch scenario {
+            case "replace": try Data("{}".utf8).write(to: settings, options: .atomic)
+            case "invalidate": catalog.invalidate()
+            case "lateMetadataError": fail.withLock { $0 = true }
+            default: break
+            }
+            return ModelListing(models: ["local/x"], defaultModel: nil)
+        }, host: HarnessOffer(pi: setup), piForLaunch: catalog)
+        let result = await LaunchSource.inventory([source])
+        if scenario == "create" || scenario == "update" {
+            #expect(try result.resolve("pi:local/x").choice.engine == .pi)
+        } else {
+            #expect(result.choices.isEmpty && result.problems[.pi] == .checking)
+        }
     }
 
     @Test func preCancelledSkipsDiscovery() async {
