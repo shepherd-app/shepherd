@@ -61,7 +61,7 @@ struct AgentDeleteTests {
         let checkout = URL(fileURLWithPath: f.path)
         _ = try git(["commit", "-q", "--allow-empty", "-m", "only here"], in: checkout)
         _ = try git(["switch", "-qc", "acme-next", "main"], in: checkout)
-        await f.h.server.setAgentCheckout(f.agent.id, AgentCheckout(branch: "acme-next", changedFiles: 0))
+        await f.h.server.setAgentCheckouts([f.agent.id], AgentCheckout(branch: "acme-next", changedFiles: 0))
 
         #expect(try await f.h.server.deleteAgentRemovingWorktree(f.agent.id) == "acme-feature")
         #expect(!FileManager.default.fileExists(atPath: f.path))

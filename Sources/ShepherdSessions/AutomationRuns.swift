@@ -390,7 +390,8 @@ final class AutomationRunLog: @unchecked Sendable {
         } while writerGeneration != seen
         runs = next
         publish()
-        save(built: seen)
+        changed()
+        writeAll(built: seen)
         return true
     }
 
@@ -452,11 +453,6 @@ final class AutomationRunLog: @unchecked Sendable {
     }
 
     /// `built` is the generation the history was built under; the write is dropped if the writer has found damage since.
-    private func save(built: Int) {
-        changed()
-        writeAll(built: built)
-    }
-
     private func writeAll(built: Int) {
         let file = File(runs: Dictionary(uniqueKeysWithValues: runs.map { ($0.key.rawValue, $0.value) }))
         let url = url

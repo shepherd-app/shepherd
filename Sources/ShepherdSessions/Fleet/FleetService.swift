@@ -31,8 +31,6 @@ struct FleetCaller: Sendable {
 /// the code window while it is joining. Runs only in the host, for as long as it runs. Every piece of state belongs to the server queue: requests and callbacks hop onto
 /// it, and nothing waits on it (docs/rules.md, Server concurrency).
 ///
-/// Slice 1 holds links and pairs Macs; nothing syncs or dispatches over them yet.
-///
 /// Fleet is how Macs connect, so the service has no off state. What a fresh host does not do is listen: it
 /// asks for its listener (`needsListener`) only once a Mac or a device is paired or a code window (Join a
 /// fleet, Add a device) is open, and the host opens and closes it as that changes.
@@ -1247,7 +1245,6 @@ final class FleetService: @unchecked Sendable {
             do {
                 return try await pair(host: route.host, port: route.port, code: code, expecting: expecting, connectTimeout: Self.routePatience)
             } catch RemoteHostClientError.rejected(let reason, let message) where reason != FleetProtocol.Code.wrongHost {
-                // The Mac answered and said no (a wrong code, Fleet off, a spent window): another route says the same.
                 throw RemoteHostClientError.rejected(code: reason, message: message)
             } catch {
                 // Nothing answered there, or another Mac did: the next route.

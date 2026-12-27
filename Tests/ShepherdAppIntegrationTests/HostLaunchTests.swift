@@ -24,10 +24,6 @@ import Testing
 /// two differences, both so the test touches nothing outside its scratch: Fleet does not advertise (no Bonjour, no iCloud:
 /// `configureFleet(advertises: false)`), and the port Fleet asks to listen on is one the child holds bound, so the bind fails and
 /// the host opens no TCP listener.
-///
-/// Once #879 (`fix/host-fd-exhaustion`) has merged, `main` tells `SessionHost.run` to start Fleet (`startFleet: true`): pass it in
-/// `launch` too. Until then, and if it is forgotten, the test fails on "the index never reached every checkout", so a host that
-/// never started Fleet cannot pass.
 @Suite("Host launch on a large workspace", .serialized, .integrationTimeLimit,
        .enabled(if: ProcessInfo.processInfo.environment["SHEPHERD_LAUNCH_SMOKE"] == "1", "run validate.py --case c-launch"))
 struct HostLaunchTests {

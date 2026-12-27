@@ -256,8 +256,6 @@ export function forkSession(manager, cwd, file) {
   return { omittedInFlight: branch.length - cut };
 }
 
-export const childBashOperations = managedBash;
-
 const textSchema = Type.String({ minLength: 1, maxLength: MAX_TEXT });
 const idSchema = Type.String({ minLength: 1, maxLength: 80 });
 
@@ -1085,7 +1083,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       });
     }
     if (process.env.SHEPHERD_CHILD_CLI !== "1") {
-      pi.registerTool(described(createBashTool(process.cwd(), { operations: childBashOperations() })));
+      pi.registerTool(described(createBashTool(process.cwd(), { operations: managedBash() })));
       pi.on("session_start", registerDescribedBuiltins(pi));
     }
     if (process.env.SHEPHERD_CHILD_RELAY) registerRelayTools(pi);
@@ -1133,7 +1131,6 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
   let scopeSequence = 0, admissionVersion = 0, userTimestamp;
   const scopeKey = (scope) => scope ? [scope.key.ownerID, scope.key.projectID, scope.key.operationID, scope.workerAgentID, scope.sessionID, scope.generation, scope.epoch ?? 0].join(":") : undefined;
   const checkScope = (scope) => {
-    if (process.env.SHEPHERD_PROJECT_COORDINATOR === "1") throw Error("Project coordinators cannot create helpers; use typed Project assignments.");
     if (scope && closedScopes.has(scopeKey(scope))) throw Error("Project helper admission is closed for this activation.");
   };
   pi.on("message_start", (event) => { if (event.message?.role === "user") userTimestamp = event.message.timestamp; });

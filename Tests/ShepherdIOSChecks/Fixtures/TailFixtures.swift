@@ -561,7 +561,6 @@ extension TailFixture {
         }
         let pad = app.navigator.layout == .pad
         var measured: [String] = []
-        var onlyInkAndRest = 0
         let gap = shownThreadScroll().map(gutter(of:)) ?? 0
         let place = app.navigator.composerPresentation.state(for: ref)
         FixtureCheck.report("FIXTURE CHECK ok: before the re-opens the reader follows \(place.follows) and keeps \(place.visibleTurn.map { "turn \($0)" } ?? "no turn")")
@@ -608,7 +607,6 @@ extension TailFixture {
                 // Mounting it at its tail there stranded the stack at the end of its estimated height: 26 blank frames (about 840 ms) and a
                 // repair on every re-open on the Duo's cover display, and two repairs on the open one. Its first frame with a row has drawn
                 // nothing yet on the open Duo, on the merge base too, so beyond the wait only the rest is judged.
-                onlyInkAndRest += 1
                 verdicts.append((result.blank == 0 && !repaired, "cycle \(cycle): no blank frame before the first row, and no repair"))
             } else {
                 verdicts.append((result.blank <= remountBlankFrames, "cycle \(cycle): at most \(remountBlankFrames) frames with no row in view, not \(result.blank)"))
@@ -623,7 +621,7 @@ extension TailFixture {
         measured.forEach { FixtureCheck.report("FIXTURE CHECK ok: \($0)") }
         let failed = verdicts.filter { !$0.ok }
         if let first = failed.first { FixtureCheck.report("FIXTURE CHECK FAILED: \(failed.count) of \(verdicts.count) checks, the first: \(first.line)") }
-        FixtureCheck.report("FIXTURE CHECK ok: \(verdicts.count) checks over \(remountCycles) re-opens, \(onlyInkAndRest) of them judged only on ink and rest")
+        FixtureCheck.report("FIXTURE CHECK ok: \(verdicts.count) checks over \(remountCycles) re-opens")
     }
 
     /// A finger already down on `scroll`, which stood at `start`, drags it `steps` times 50 pt toward the top, a display frame apart

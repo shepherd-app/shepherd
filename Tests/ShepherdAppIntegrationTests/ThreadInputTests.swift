@@ -91,7 +91,7 @@ struct ThreadInputTests {
         let attachment = try #require(thread.input.attachments.items.first)
         #expect(attachment.pixels == CGSize(width: 2000, height: 1000))
         #expect(attachment.image.mimeType == "image/png")
-        #expect(attachment.source?.path.hasPrefix(AppImageDrop.directory.path) == true)
+        #expect(attachment.source?.path.hasPrefix(AppImageDrop.dropDirectory.path) == true)
         try await eventuallyOnMain("the image chip to draw") { thread.window.element("Remove \(attachment.name)") != nil }
         let remove = try thread.window.press("Remove \(attachment.name)")
         #expect(ControlPress.undersized([remove], minimum: .desktop).isEmpty)

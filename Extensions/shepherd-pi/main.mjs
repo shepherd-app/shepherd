@@ -5,7 +5,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { pathToFileURL } from 'node:url';
 import { createModelRuntime, packageRoot } from './provider.mjs';
-import { createResources, refreshSkills, watchSkillPaths } from './resources.mjs';
+import { createResources, watchSkillPaths } from './resources.mjs';
 import { historyCommand, historyExtension, historyManager, historySettings } from './history.mjs';
 import { createRecovery, recoveryExtension } from './recovery.mjs';
 import { mcpExtension } from './mcp.mjs';
@@ -132,7 +132,7 @@ function serve(sdk, runtime, ai, ignore) {
       abort: () => recovery.abort(),
       refresh_skills: (_, ctx) => {
         if (ctx.prompting || !ctx.session.isIdle) throw new Error('skills_busy');
-        return refreshSkills(ctx.session);
+        return ctx.session.resourceLoader.refreshSkills(ctx.session);
       },
     },
   });

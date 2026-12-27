@@ -494,8 +494,6 @@ enum DesignGit {
             try git.run(["push", "-q", "--no-progress", "origin", "HEAD:refs/heads/\(branch)"], network: true)
             try? git.run(["branch", "-q", "--set-upstream-to=origin/\(branch)"])
             return nil
-        } catch let error as DesignGitError {
-            return error.message
         } catch {
             return "\(error)"
         }

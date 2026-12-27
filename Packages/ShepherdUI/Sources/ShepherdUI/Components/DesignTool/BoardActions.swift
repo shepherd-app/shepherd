@@ -207,42 +207,6 @@ extension SHBoardActions {
     }
 }
 
-/// "Ask for another direction" (DZCanvas): a dashed 300×190 tile after the last board, a `plus`
-/// over the words. It asks the design agent for one more direction.
-public struct SHDirectionTile: View {
-    let action: () -> Void
-    @State private var hovering = false
-
-    public init(action: @escaping () -> Void) {
-        self.action = action
-    }
-
-    public var body: some View {
-        let M = SHDesignMetrics.self
-        let shape = RoundedRectangle(cornerRadius: M.directionTileRadius)
-        Button(action: action) {
-            VStack(spacing: M.directionTileSpacing) {
-                Image(systemName: "plus")
-                    .font(.shSans(M.directionTileGlyph))
-                Text("Ask for another direction")
-                    .font(.shSans(M.directionTileTextSize))
-            }
-            .foregroundStyle(hovering ? Color.sh.textSecondary : Color.sh.textTertiary)
-            .frame(width: M.directionTileSize.width, height: M.directionTileSize.height)
-            .shBorder(Color.sh.lineStrong, in: shape, dash: M.directionTileDash)
-            .contentShape(shape)
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .shAnimation(.hover, value: hovering)
-    }
-
-    /// Where the tile goes after the last board, whose frame is `board` on screen.
-    public static func origin(after board: CGRect) -> CGPoint {
-        CGPoint(x: board.maxX + SHDesignMetrics.directionTileGap, y: board.minY)
-    }
-}
-
 /// A note on the canvas, read-only: a title (`title1`) or a sticky, at its canvas position.
 public struct SHCanvasNote: Identifiable, Equatable, Sendable {
     public enum Kind: Sendable {

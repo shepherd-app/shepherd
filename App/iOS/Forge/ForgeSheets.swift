@@ -104,8 +104,8 @@ struct ForgeReviewSheet: View {
                 }
             }
             SHListCard {
-                ForgeSwitchRow(title: "Also send to the agent",
-                               subtitle: model.thread.map { "The thread fixes it on \($0.branch ?? model.detail.summary.headRef)" }
+                CommitOptionRow(title: "Also send to the agent",
+                               detail: model.thread.map { "The thread fixes it on \($0.branch ?? model.detail.summary.headRef)" }
                                    ?? "Starts a thread on \(model.detail.summary.headRef)",
                                isOn: Binding(get: { sendToAgent }, set: { on in edit { $0.sendToAgent = on } }))
             }
@@ -197,14 +197,14 @@ struct ForgeMergeSheet: View {
                 }
             }
             SHListCard {
-                ForgeSwitchRow(title: "Merge when ready", subtitle: "After review and checks pass",
+                CommitOptionRow(title: "Merge when ready", detail: "After review and checks pass",
                                isOn: Binding(get: { whenReady }, set: { on in edit { $0.whenReady = on } }))
                 if !detail.deletesBranchOnMerge {
-                    ForgeSwitchRow(title: "Delete the branch", subtitle: nil,
+                    CommitOptionRow(title: "Delete the branch", detail: nil,
                                    isOn: Binding(get: { deleteBranch }, set: { on in edit { $0.deleteBranch = on } }))
                 }
                 if model.thread?.worktreePath != nil {
-                    ForgeSwitchRow(title: "Remove the worktree", subtitle: model.hostName,
+                    CommitOptionRow(title: "Remove the worktree", detail: model.hostName,
                                    isOn: Binding(get: { removesWorktree }, set: { on in edit { $0.removesWorktree = on } }))
                 }
             }
@@ -401,16 +401,5 @@ struct ForgeChoiceRow: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-    }
-}
-
-/// A switch row with an optional subtitle.
-struct ForgeSwitchRow: View {
-    let title: String
-    let subtitle: String?
-    @Binding var isOn: Bool
-
-    var body: some View {
-        CommitOptionRow(title: title, detail: subtitle, isOn: $isOn)
     }
 }

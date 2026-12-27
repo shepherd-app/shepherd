@@ -184,7 +184,6 @@ struct HistoryFreshnessTests {
         try await eventually("old answer applied") { oldFinished.current }
         let stale = try #require(try await pi.request(.snapshot()).snapshotValue)
         let visible = (stale.messages + stale.provisional).filter { $0.operationID == op && $0.role == "user" }
-        print("OUT_OF_ORDER_IMAGE_HISTORY canonicalID=\(canonicalID) freshHistoryRows=\(fresh.messages.count) oldAppliedRows=\(stale.messages.count) visibleInterrupts=\(visible.count) running=\(stale.running)")
         #expect(visible.count == 1, "A late old image answer must not erase a message already admitted by newer canonical history")
         #expect(visible.first?.entryID == canonicalID)
         #expect(pi.stdin("prompt").filter { $0["message"] as? String == text }.count == 1, "no duplicate send")

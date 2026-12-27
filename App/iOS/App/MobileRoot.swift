@@ -79,7 +79,7 @@ struct MobileRoot: View {
             // Dictation (Settings ▸ Experiments ▸ Dictation): the mic before Parakeet is here opens its page in the window in
             // front; the window listening stops as it leaves the foreground.
             if phase == .active {
-                MobileDictation.shared.openSettings = { [navigator] in navigator.open(.settings(.dictation)) }
+                MobileDictation.shared.driver.openSettings = { [navigator] in navigator.open(.settings(.dictation)) }
                 MobileDictation.shared.driver.followLanguage()
             }
             // The first phase can arrive before onAppear: the window counts only once registered.
@@ -88,8 +88,8 @@ struct MobileRoot: View {
             // Another window going away leaves this one's dictation alone; the model goes once no window is in front.
             if phase == .background {
                 let inFront = app.windows.anyInFront
-                if !inFront || DictationWindowKey.belongs(MobileDictation.shared.listening, to: window.id) {
-                    MobileDictation.shared.interrupt()
+                if !inFront || DictationWindowKey.belongs(MobileDictation.shared.driver.listening, to: window.id) {
+                    MobileDictation.shared.driver.interrupt()
                 }
                 if !inFront { Task { await ParakeetEngine.unloadModels() } }
             }

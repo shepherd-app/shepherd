@@ -96,13 +96,12 @@ public enum LoopWords {
     /// The cycle's five steps as its strip shows them. `now` times a running step.
     public static func steps(_ cycle: LoopCycle, now: Date = Date()) -> [LoopStepCell] {
         let current = current(cycle.phase)
-        let reached = Set(cycle.steps.map(\.step)).union(cycle.pick == nil ? [] : [.pick])
         return strip.map { step in
             let title = title(step)
             if step == .pick { return pickCell(cycle, current: current == .pick) }
             // Solutions may run once per explored suggestion: the latest says how it stands.
             guard let record = cycle.steps.last(where: { $0.step == step }) else {
-                let word = cycle.phase.isEnded && !reached.contains(step) ? "Not needed" : waitingWord(step, cycle: cycle)
+                let word = cycle.phase.isEnded ? "Not needed" : waitingWord(step, cycle: cycle)
                 return LoopStepCell(step: step, title: title, word: word, state: .later)
             }
             let open = record.agentID.map(LoopStepCell.Action.openThread)

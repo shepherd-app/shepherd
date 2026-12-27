@@ -7,11 +7,6 @@ public struct MuseAccount: Sendable {
 
     public init(host: String) { self.host = host }
 
-    /// Never let a paired host send credentials to another site, a custom scheme, or a lookalike domain.
-    public static func verificationURL(_ address: String?) -> URL? {
-        HostSignInProgress.museVerificationURL(address)
-    }
-
     public var sharing: String { "Shepherd shares this login with Muse Code on \(host)." }
     public var warning: String { "Signing out also signs out Muse Code on \(host)." }
 

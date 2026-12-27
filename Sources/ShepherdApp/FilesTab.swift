@@ -134,11 +134,9 @@ struct FilesTab: View {
     @ViewBuilder
     private var fileViewer: some View {
         VStack(spacing: 0) {
-            // Tab strip
             if !model.openTabs.isEmpty {
                 fileTabStrip
             }
-            // Content
             if let path = model.selectedPath {
                 FileViewerContent(model: model, path: path, changes: changes, showTree: showTree, toggleTree: { showTree.toggle() })
             } else {
@@ -346,7 +344,6 @@ private struct FileViewerContent: View {
                 .disabled(!edit.isDirty || edit.conflict != nil || model.saving)
                 .accessibilityLabel("Save")
             }
-            // Tree toggle button
             Button(action: toggleTree) {
                 Image(systemName: "sidebar.left")
                     .font(.system(size: AppLayout.Files.showTreeIconSize))

@@ -131,15 +131,3 @@ struct ThreadHeader: View, Equatable {
         return sentByOnline ? sentBy.host : "\(sentBy.host) · offline"
     }
 }
-
-/// The toolbar when no thread is on screen (the space, or Shepherd) or over a remote utility
-/// terminal: the same 44pt strip with the title only.
-struct PlainHeader: View {
-    let title: String
-    var leadingInset: CGFloat = 0
-    var showSidebar: (() -> Void)?
-
-    var body: some View {
-        SHThreadToolbar(title, leadingInset: leadingInset, sidebar: showSidebar)
-    }
-}

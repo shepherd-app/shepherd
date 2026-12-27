@@ -219,9 +219,7 @@ public struct SHCompareRow: View {
 
 // MARK: File list
 
-/// The maximized pane's file list (ChangesWide): "5 FILES" with the scope's diff stat over a row
-/// per file: its status letter, the filename in semibold mono over its directory, and its stat
-/// over its comment count or a viewed check. The current file has the selected fill.
+/// The maximized pane's file list (ChangesWide).
 public struct SHChangesFileList: View {
     public struct Item: Identifiable, Equatable, Sendable {
         public let id: String

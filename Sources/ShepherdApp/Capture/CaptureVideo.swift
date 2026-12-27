@@ -220,7 +220,7 @@ enum CaptureBuilder {
 
     /// The longest side a key frame keeps for the contact sheet: its cell's width, no more.
     static func sheetCellPixels(frames: Int) -> Int {
-        Int(CaptureVideo.sheetWidth) / CaptureSheetLayout.columns(frames)
+        Int(CaptureVideo.sheetWidth) / CaptureSheetGeometry.columns(frames)
     }
 
     /// The moments that could be key frames: marks finished, flag words said, clicks, the front
