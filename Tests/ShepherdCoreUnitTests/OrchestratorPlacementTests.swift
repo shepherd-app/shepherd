@@ -21,7 +21,7 @@ struct OrchestratorPlacementTests {
         lead.observeRemote(1, dispatch: remote.dispatchID, record: nil, at: now)
         #expect(lead.startable.isEmpty && lead.updates.isEmpty)
         var record = FleetDispatchRecord(id: remote.dispatchID, parentHostID: UUID(), parentHostName: "sender", targetHostID: UUID(),
-            state: .delivering, title: "Ship", task: "Run", repoKey: remote.repoKey, commitSHA: remote.commit, branch: "fleet/ship",
+            state: .delivering, title: "Ship", task: "Run", repoKey: remote.repoKey, commitSHA: remote.commit, branch: "fleet/ship", model: "codex:openai/gpt", thinking: "high",
             resultText: "Open PR", createdAt: 0)
         record.orchestratorWork = 1
         lead.observeRemote(1, dispatch: remote.dispatchID, record: record, at: now)
@@ -35,6 +35,7 @@ struct OrchestratorPlacementTests {
         record.resultBranchFacts = .init(branch: "fleet/ship", head: head)
         for state in [FleetDispatchState.delivering, .done] {
             let omissions: [(inout FleetDispatchRecord) -> Void] = [
+                { $0.model = "other" }, { $0.thinking = "off" }, { $0.model = nil }, { $0.thinking = nil },
                 { $0 = incomplete }, { $0.workerStarted = nil }, { $0.workerStarted = false },
                 { $0.remoteAgentID = nil }, { $0.workerRevision = nil }, { $0.workerRevision = 0 },
                 { $0.branch = nil }, { $0.resultBranchFacts = nil }, { $0.resultText = nil },
@@ -71,7 +72,7 @@ struct OrchestratorPlacementTests {
     @Test func legacyResultsRequireAnExactStoredReceiptWithoutRecreatingConsumedReports() throws {
         var record = FleetDispatchRecord(id: remote.dispatchID, parentHostID: UUID(), parentHostName: "sender",
             targetHostID: remote.hostID, state: .delivering, title: "Ship", task: "Run", repoKey: remote.repoKey,
-            commitSHA: remote.commit, branch: "fleet/ship", remoteAgentID: AgentID(), resultText: "report", createdAt: 0)
+            commitSHA: remote.commit, branch: "fleet/ship", model: "codex:openai/gpt", thinking: "high", remoteAgentID: AgentID(), resultText: "report", createdAt: 0)
         record.orchestratorWork = 1
         record.workerRevision = 5
         record.workerStarted = true
@@ -83,12 +84,13 @@ struct OrchestratorPlacementTests {
                 lead.observeRemote(1, dispatch: remote.dispatchID, record: record, at: now)
                 if consumed { lead.updates.removeAll() }
                 var legacy = try #require(lead[1]?.placement?.remote)
-                legacy.verifiedOutcome = nil
+                legacy.verifiedLaunch = nil
                 lead.work[0].placement = .fleet(legacy)
                 lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
                 let item = lead.work[0]
                 #expect(item.needsOutcomeValidation)
                 let changes: [(inout FleetDispatchRecord) -> Void] = [
+                    { $0.model = "other" }, { $0.thinking = "off" }, { $0.model = nil }, { $0.thinking = nil },
                     { $0.workerStarted = nil }, { $0.workerRevision = 6 }, { $0.resultText = "different" },
                     { $0.resultBranchFacts?.head = nil }, { $0.branch = "fleet/other" }, { $0.repoKey = "other" }
                 ]
@@ -185,7 +187,7 @@ struct OrchestratorPlacementTests {
     @Test func checkingIsReservedAndAConfirmedTurnCanResolveUncertainty() throws {
         var lead = try claimed()
         var report = FleetDispatchRecord(id: remote.dispatchID, parentHostID: UUID(), parentHostName: "sender", targetHostID: remote.hostID,
-            state: .preparing, title: "Ship", task: "Run", repoKey: remote.repoKey, commitSHA: remote.commit, createdAt: 0)
+            state: .preparing, title: "Ship", task: "Run", repoKey: remote.repoKey, commitSHA: remote.commit, model: "codex:openai/gpt", thinking: "high", createdAt: 0)
         report.orchestratorWork = 1
         report.checkingDelivery = true
         lead.observeRemote(1, dispatch: remote.dispatchID, record: report, at: now)
@@ -217,8 +219,13 @@ struct OrchestratorPlacementTests {
         lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
         report.workerRevision = 4
         let running = lead
+        let conflict = report
         lead.observeRemote(1, dispatch: remote.dispatchID, record: report, at: now)
         #expect(lead == running && lead.updates.isEmpty)
+        report.model = "other"
+        lead.observeRemote(1, dispatch: remote.dispatchID, record: report, at: now)
+        #expect(lead == running)
+        report = conflict
         report.workerRevision = 5
         for _ in 0..<2 {
             lead.observeRemote(1, dispatch: remote.dispatchID, record: report, at: now)

@@ -15,7 +15,7 @@ struct RemoteWorkerPullTests {
         _ = lead.claimRemote(id, remote: remote, model: "stub", thinking: .off, at: now)
         let worker = AgentID()
         var record = FleetDispatchRecord(id: remote.dispatchID, parentHostID: UUID(), parentHostName: "sender", targetHostID: remote.hostID,
-            state: .delivering, title: "Ship", task: "Run", repoKey: remote.repoKey, commitSHA: remote.commit, branch: "fleet/web",
+            state: .delivering, title: "Ship", task: "Run", repoKey: remote.repoKey, commitSHA: remote.commit, branch: "fleet/web", model: "stub", thinking: "off",
             resultText: "PR #9 merged, all checks passed", createdAt: 0)
         record.orchestratorWork = id
         record.remoteAgentID = worker
@@ -37,6 +37,26 @@ struct RemoteWorkerPullTests {
         """
         let field = pinned ? "\"pullRequest\":\(pull)" : "\"pullRequests\":{\"nodes\":[\(pull)]}"
         return .json("{\"data\":{\"repository\":{\"nameWithOwner\":\"\(repo)\",\(field)}}}")
+    }
+
+    @Test(arguments: ["model", "thinking", "missingModel", "missingThinking"])
+    func changedLaunchCannotUsePreviouslyVerifiedMerge(_ field: String) throws {
+        var lead = try returned()
+        let before = lead.work[0]
+        let request = try #require(RemoteWorkerPull(before))
+        let merged = try #require(request.read(fixture("MERGED")))
+        switch field {
+        case "model": lead.work[0].model = "other"
+        case "thinking": lead.work[0].thinking = .high
+        case "missingModel": lead.work[0].model = nil
+        default: lead.work[0].thinking = nil
+        }
+        lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        let changed = lead.work[0]
+        #expect(changed.needsOutcomeValidation && RemoteWorkerPull(changed) == nil)
+        lead.observeRemotePull(before, merged, at: now)
+        lead.observeRemotePull(changed, merged, at: now)
+        #expect(lead[1]?.state == .inReview && lead[1]?.pullRequest == nil)
     }
 
     @Test func exactHeadAndBothRepositoriesOnly() throws {

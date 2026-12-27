@@ -73,15 +73,18 @@ extension OrchestratorDesk {
             guard item.followsRemote || item.needsOutcomeValidation, let remote = item.placement?.remote,
                   record.state == .delivering || record.state == .done,
                   record.targetHostID == remote.hostID, record.repoKey == remote.repoKey, record.commitSHA == remote.commit,
-                  server.store.state.agents.first(where: { $0.id == parent })?.orchestrator?[item.id]?.placement == item.placement else { return record }
+                  let saved = server.store.state.agents.first(where: { $0.id == parent })?.orchestrator?[item.id],
+                  saved.placement == item.placement, saved.model == item.model, saved.thinking == item.thinking else { return record }
             let checked: FleetDispatchRecord
             if item.needsOutcomeValidation {
-                checked = remote.matchesOutcome(record, work: item.id) ? record : remote.refusedOutcome(record)
+                checked = remote.matchesOutcome(record, work: item) ? record : remote.refusedOutcome(record)
             } else if item.state == .working, let revision = remote.revision, revision > 0,
                       record.workerRevision == revision, record.kind == .agentDispatch, record.movedOn == nil {
                 // A restored delivering/done ledger blocks all later pushes. Put back
                 // the last accepted running identity so a real newer result can arrive.
                 var running = record
+                running.model = item.model
+                running.thinking = item.thinking?.rawValue
                 running.remoteAgentID = remote.agentID
                 running.branch = remote.branch
                 running.resultText = nil
@@ -94,7 +97,7 @@ extension OrchestratorDesk {
                 engine.save()
                 return record
             } else {
-                checked = remote.checkedOutcome(record, work: item.id)
+                checked = remote.checkedOutcome(record, work: item)
             }
             if checked.state == .failed {
                 // Persist the refusal first. A restart can replay it even if the
@@ -123,8 +126,8 @@ extension OrchestratorDesk {
             await server.queue.run { [server] in
                 guard let engine = server.fleet?.dispatch, engine.record(dispatch) == record,
                       let saved = server.store.state.agents.first(where: { $0.id == parent })?.orchestrator?[item.id],
-                      let remote = saved.placement?.remote, remote.verifiedOutcome == true,
-                      remote.matchesOutcome(record, work: item.id) else { return }
+                      let remote = saved.placement?.remote, remote.verifiedLaunch != nil, !saved.needsOutcomeValidation,
+                      remote.matchesOutcome(record, work: saved) else { return }
                 engine.outbound[dispatch]?.state = .done
                 engine.save()
             }

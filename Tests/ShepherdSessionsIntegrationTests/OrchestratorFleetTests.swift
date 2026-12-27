@@ -191,7 +191,8 @@ struct OrchestratorFleetTests {
         #expect(duplicate == nil && b.dispatched.isEmpty)
     }
 
-    @Test func restoredConflictDoesNotBlockANewerResultOrDeliverLegacySuccess() async throws {
+    @Test(arguments: ["model", "thinking", "started"])
+    func restoredConflictDoesNotBlockANewerResultOrDeliverLegacySuccess(_ mismatch: String) async throws {
         let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
         defer { a.stop(); b.stop() }
         let (parent, desk) = try await lead(on: a)
@@ -200,7 +201,8 @@ struct OrchestratorFleetTests {
             repoKey: Fleet.repoKey, commit: try Fleet.head(a.folder))
         var base = FleetDispatchRecord(id: remote.dispatchID, parentAgentID: owner, parentHostID: try await a.hostID(),
             parentHostName: a.name, targetHostID: remote.hostID, state: .running, title: "Verify", task: "Check",
-            repoKey: remote.repoKey, commitSHA: remote.commit, branch: "fleet/verify", remoteAgentID: AgentID(), createdAt: 0)
+            repoKey: remote.repoKey, commitSHA: remote.commit, branch: "fleet/verify", model: Self.model, thinking: "off",
+            remoteAgentID: AgentID(), createdAt: 0)
         base.orchestratorWork = 1
         base.workerStarted = true
         base.workerRevision = 4
@@ -213,11 +215,15 @@ struct OrchestratorFleetTests {
         base.state = .delivering
         base.resultText = "v4 conflict"
         base.resultBranchFacts = .init(branch: "fleet/verify", head: remote.commit)
-        let conflict = try JSONDecoder().decode(FleetDispatchRecord.self, from: JSONEncoder().encode(base))
+        var different = base
+        if mismatch == "model" { different.model = "stub/other" }
+        if mismatch == "thinking" { different.thinking = "high" }
+        let conflict = try JSONDecoder().decode(FleetDispatchRecord.self, from: JSONEncoder().encode(different))
         await a.server.queue.run { a.server.fleet?.dispatch.outbound[remote.dispatchID] = conflict }
         await desk.workerChanged(owner, remote.dispatchID)
         #expect(desk.lead(owner)?[1]?.state == .working && desk.lead(owner)?.updates.isEmpty == true)
         #expect(a.sent().first?.state == .running && a.sent().first?.resultText == nil)
+        #expect(a.sent().first?.model == Self.model && a.sent().first?.thinking == "off")
         base.workerRevision = 5
         base.resultText = "v5 verified"
         let success = base
@@ -231,20 +237,25 @@ struct OrchestratorFleetTests {
         let duplicate = await parent.nextMessage(timeout: .milliseconds(200))
         #expect(duplicate == nil)
 
-        // Recreate an old projection whose matching ledger never proved execution.
+        // Recreate an old projection with a receipt for a different launch.
+        let kind: OrchestratorWork.Kind = mismatch == "started" ? .review : .change
         try await desk.change(owner) { lead, now in
             var old = OrchestratorLead()
-            let id = try old.add(.init(title: "Verify", brief: "Check", kind: .review, spaceID: space, host: remote.name), at: now)
+            let id = try old.add(.init(title: "Verify", brief: "Check", kind: kind, spaceID: space, host: remote.name), at: now)
             _ = old.claimRemote(id, remote: remote, model: "stub/model-a", thinking: .off, at: now)
             old.observeRemote(id, dispatch: remote.dispatchID, record: success, at: now)
             var prior = try #require(old[1]?.placement?.remote)
-            prior.verifiedOutcome = nil
+            prior.verifiedLaunch = nil
             old.work[0].placement = .fleet(prior)
             lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(old))
         }
         await a.server.queue.run {
             var invalid = success
-            invalid.workerStarted = nil
+            switch mismatch {
+            case "model": invalid.model = "stub/other"
+            case "thinking": invalid.thinking = "high"
+            default: invalid.workerStarted = nil
+            }
             a.server.fleet?.dispatch.outbound[remote.dispatchID] = invalid
         }
         desk.tell(owner)
@@ -253,6 +264,8 @@ struct OrchestratorFleetTests {
         let failure = try #require(await parent.nextMessage())
         #expect(failure.text.contains("failed") && !failure.text.contains("v5 verified"))
         #expect(a.sent().first?.state == .failed && desk.lead(owner)?[1]?.state == .failed)
+        let rejected = try #require(desk.lead(owner)?[1])
+        #expect(RemoteWorkerPull(rejected) == nil && rejected.pullRequest == nil)
         await desk.workerChanged(owner, remote.dispatchID)
         let repeated = await parent.nextMessage(timeout: .milliseconds(200))
         #expect(repeated == nil && b.dispatched.isEmpty)

@@ -278,6 +278,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     @discardableResult
     public mutating func observeRemotePull(_ item: OrchestratorWork, _ seen: OrchestratorPullRequest?, at now: Date) -> Bool {
         guard !stopped, !item.needsOutcomeValidation, let i = index(item.id), work[i].placement == item.placement,
+              work[i].model == item.model, work[i].thinking == item.thinking,
               work[i].state == .inReview, work[i].kind == .change, work[i].pullRequest == item.pullRequest,
               let remote = item.placement?.remote, let head = remote.head else { return false }
         var next = seen

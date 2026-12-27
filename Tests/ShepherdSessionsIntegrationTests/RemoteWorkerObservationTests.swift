@@ -47,7 +47,7 @@ struct RemoteWorkerObservationTests {
                                   at: Date(timeIntervalSince1970: 1_700_000_000))
             _ = lead.claimRemote(id, remote: remote, model: "stub", thinking: .off, at: now)
             var record = FleetDispatchRecord(id: remote.dispatchID, parentHostID: parentHost, parentHostName: "sender", targetHostID: remote.hostID,
-                state: .done, title: "Fix", task: "Run", repoKey: remote.repoKey, commitSHA: remote.commit, branch: "fleet/one",
+                state: .done, title: "Fix", task: "Run", repoKey: remote.repoKey, commitSHA: remote.commit, branch: "fleet/one", model: "stub", thinking: "off",
                 resultText: "I merged PR #999", createdAt: 0)
             record.orchestratorWork = id
             record.remoteAgentID = worker
