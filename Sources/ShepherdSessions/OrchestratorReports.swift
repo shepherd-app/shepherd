@@ -4,15 +4,22 @@ import Foundation
 import ShepherdCore
 import ShepherdProtocol
 
+/// Host-only provenance, never decoded from a client send or reconstructed from
+/// public row IDs. It travels with the exact input through queue and dispatch.
+struct ReviewDispatch: Codable, Sendable, Equatable {
+    let thread: AgentID
+    let token: UUID
+}
+
 /// A new user input replaces the binding, even when its operation is unknown or private.
 struct ReviewPass {
-    let operation: UUID?
+    let dispatch: ReviewDispatch?
     var candidate: RPCMessage?
 
-    init(operation: UUID? = nil) { self.operation = operation }
+    init(dispatch: ReviewDispatch? = nil) { self.dispatch = dispatch }
 
     mutating func observe(_ message: RPCMessage) {
-        guard operation != nil, message.role == "assistant", message.display != false else { return }
+        guard dispatch != nil, message.role == "assistant", message.display != false else { return }
         if message.stopReason == "toolUse" || message.content.contains(where: { if case .toolCall = $0 { true } else { false } }) {
             candidate = nil
             return
@@ -205,10 +212,11 @@ struct OrchestratorRetirement: Sendable {
     let owner: AgentID
     let work: OrchestratorWork
     let agent: Agent
+    var checkout: GitWorktree.AutomaticClose?
 
     func matches(_ current: Agent, lead: OrchestratorLead?) -> Bool {
-        current.id == agent.id && current.tabID == agent.tabID && current.paneID == agent.paneID
-            && current.worktreePath == agent.worktreePath && current.worktreeBranch == agent.worktreeBranch
+        current.id == agent.id && current.spaceID == agent.spaceID && current.tabID == agent.tabID && current.paneID == agent.paneID
+            && current.worktreePath == checkout?.path && current.worktreePath == agent.worktreePath && current.worktreeBranch == agent.worktreeBranch
             && current.worktreeOriginalBranch == agent.worktreeOriginalBranch
             && current.status != .working && current.status != .blocked && current.waitingOn == nil
             && current.keptQuestion == nil && lead?.work(of: current.id) == work
@@ -232,9 +240,19 @@ extension SessionServer {
         }
     }
 
+    func withdrawReview(_ dispatch: ReviewDispatch) {
+        guard store.state.agents.contains(where: { $0.orchestrator?.work(of: dispatch.thread)?.expectsReview(dispatch.token) == true }) else { return }
+        do {
+            try updateReview(dispatch.thread) { lead, _ in
+                lead.withdrawReview(dispatch.thread, token: dispatch.token, at: Date())
+            }
+        } catch { reviewFailed(dispatch.thread) }
+    }
+
     /// Capture before the next turn can replace the reply, even if queued turns coalesce into one status.
     /// A conversation continued privately after settlement is not another dispatched review.
-    func keepReviewReply(_ reply: RPCMessage?, from thread: AgentID, operation: UUID, final: Bool) {
+    func keepReviewReply(_ reply: RPCMessage?, dispatch: ReviewDispatch, final: Bool) {
+        let thread = dispatch.thread, operation = dispatch.token
         guard let owner = store.state.agents.first(where: { $0.orchestrator?.work(of: thread) != nil }),
               let lead = owner.orchestrator, let work = lead.work(of: thread), let target = work.reviews,
               !lead.stopped, work.expectsReview(operation) else { return }

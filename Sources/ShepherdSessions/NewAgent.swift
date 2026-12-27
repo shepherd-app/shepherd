@@ -23,6 +23,7 @@ public struct NewAgentConfig {
     public var model: String?
     public var thinking: ThinkingLevel
     public var initialPrompt: String?
+    var openingReview: ReviewDispatch?
     /// Go to pi with the opening prompt (the New thread page's attachments).
     public var initialImages: [NativeImage] = []
     /// Design references send their opening message after the session starts.

@@ -2,6 +2,23 @@ import Foundation
 import ShepherdCore
 
 extension SessionServer {
+    /// Separate from confirmed deletion: no force, no replacement fingerprint.
+    @MainActor
+    func retireOrchestratorThread(_ retirement: OrchestratorRetirement) async throws {
+        let agent = retirement.agent
+        let sessions = state.tabs.filter { $0.id == agent.tabID }.flatMap { $0.layout.leaves.compactMap(\.sessionID) }
+        try await deleteAgent(agent.id, retirement: retirement)
+        guard let checkout = retirement.checkout else { return }
+        let deadline = ContinuousClock.now + .seconds(10)
+        for session in sessions {
+            while await sessionInfo(sessionID: session)?.isAlive == true {
+                guard ContinuousClock.now < deadline else { throw GitWorktree.Failure(message: "Agent processes have not stopped. Checkout was kept.") }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        try await Task.detached { try checkout.remove() }.value
+    }
+
     /// Deletes a worktree agent and removes its checkout and local branch. The checkout is checked
     /// as the agent's before anything is retired; after the agent is retired (`retire`, else
     /// `deleteAgent`), its processes must stop within `processTimeout` and `checkUnused` must pass,

@@ -751,8 +751,9 @@ final class RPCThreadState {
     var onUserMessageConsumed: ((UUID?, String) -> Void)?
     // Some adapters send an empty agent_end; pi can omit an oversized one. Hold only
     // the reviewer's last visible reply until the boundary, never the transcript.
-    var collectingReview: ((UUID) -> Bool)?
-    var onFinalReply: ((UUID, RPCMessage?, Bool) -> Void)?
+    var collectingReview: ((ReviewDispatch) -> Bool)?
+    var onReviewWithdrawn: ((ReviewDispatch) -> Void)?
+    var onFinalReply: ((ReviewDispatch, RPCMessage?, Bool) -> Void)?
     private var reviewPass = ReviewPass()
     var onActualTurnSettled: (() -> Void)?
     /// The engine started a run (true) or settled (false). pi's status extension reports the same over the socket;
@@ -1062,15 +1063,16 @@ final class RPCThreadState {
         finishReviewPass(final: false)
     }
 
-    func bindReview(_ operation: UUID?) {
-        reviewPass = ReviewPass(operation: operation.flatMap { collectingReview?($0) == true ? $0 : nil })
+    func bindReview(_ dispatch: ReviewDispatch?) {
+        if let previous = reviewPass.dispatch, previous != dispatch { onReviewWithdrawn?(previous) }
+        reviewPass = ReviewPass(dispatch: dispatch.flatMap { collectingReview?($0) == true ? $0 : nil })
     }
 
     private func finishReviewPass(final: Bool = true) {
-        guard let operation = reviewPass.operation else { return }
+        guard let dispatch = reviewPass.dispatch else { return }
         let reply = reviewPass.candidate
-        reviewPass = ReviewPass(operation: final ? nil : operation)
-        onFinalReply?(operation, reply, final)
+        reviewPass = ReviewPass(dispatch: final ? nil : dispatch)
+        onFinalReply?(dispatch, reply, final)
     }
 
     func handle(_ event: RPCEvent) {
@@ -1093,6 +1095,8 @@ final class RPCThreadState {
         case .backgroundWait(let work):
             backgroundSince = work == nil ? nil : backgroundWork == nil ? Date().timeIntervalSince1970 * 1000 : backgroundSince
             backgroundWork = work.map { String($0.prefix(Self.backgroundWorkLimit)) }
+            // The adapter has finished a pass even when only the host has queued input.
+            if backgroundWork != nil, reviewPass.candidate?.stopReason == "stop" { finishReviewPass() }
             takeQueuedWhileWaiting()
         case .backgroundTasks(let tasks):
             // The newest matter most: one still running is never the one left out for one that ended.
@@ -2391,14 +2395,17 @@ final class RPCThreadState {
     /// A new agent's opening prompt (`OpeningPrompt`), sent the moment the thread serves: in the
     /// same queue turn, before any request is answered, so the first snapshot a client gets shows
     /// it (pending until pi starts it) and none shows the thread without it.
-    func sendOpeningPrompt(_ text: String, images: [NativeImage] = [], id: UUID) {
+    func sendOpeningPrompt(_ text: String, images: [NativeImage] = [], id: UUID, review: ReviewDispatch? = nil) {
         hold(QueueItem(entry: NativeQueuedMessage(id: id, text: text, images: images.map { NativeQueuedImage(mimeType: $0.mimeType, name: $0.name) },
-                                                  sentAt: Date().timeIntervalSince1970 * 1000), images: images))
+                                                  sentAt: Date().timeIntervalSince1970 * 1000), images: images, goesAlone: review != nil, review: review))
     }
 
     /// A Goal loop's step stopped before its thread serves: there is no turn to abort, and its opening prompt (`id`) must
     /// not go. What a person sent meanwhile stays.
     func withdrawOpeningPrompt(id: UUID) {
+        for item in openingPrompts where item.entry.id == id {
+            if let review = item.review { onReviewWithdrawn?(review) }
+        }
         openingPrompts.removeAll { $0.entry.id == id }
         commit()
     }
@@ -2499,13 +2506,14 @@ final class RPCThreadState {
         pushRunArmed = true
         pushAwaitingStart = !running
         send(id: id, text: item.entry.text, delivery: .followUp, images: item.images, alone: item.goesAlone, context: item.context,
-             designPayloads: item.designPayloads, elements: item.entry.elements) { [weak self] result in
+             designPayloads: item.designPayloads, elements: item.entry.elements, review: item.review) { [weak self] result in
             if case .failure("persist_failed", _) = result, let self, self.generation == generation, self.session.isAlive {
                 self.sendOpeningLater(item, attempt: attempt, then: next)
                 return
             }
             self?.stagingOpenings.removeAll { $0.entry.id == id }
             if case .failure(let code, let message) = result {
+                if let review = item.review { self?.onReviewWithdrawn?(review) }
                 ShepherdLog.warning("rpc session \(sessionID) refused its opening prompt: \(code) \(message)")
                 let words = item.entry.text.isEmpty ? "" : "\n\nYour message: \(item.entry.text)"
                 self?.recordHostNotice(message + words)
@@ -4762,7 +4770,7 @@ extension RPCThreadState {
         var turnSequence: Int?
         var actualTurnSettled: Bool?
         var reviewCandidate: RPCMessage?
-        var reviewOperation: UUID?
+        var reviewDispatch: ReviewDispatch?
         /// The suggested prompt, and the turn it was asked for: the next build shows it and asks for no other.
         var suggestedPrompt: String?
         var suggestedTurn: Int?
@@ -4874,7 +4882,7 @@ extension RPCThreadState {
         out.turnSequence = turnSequence
         out.actualTurnSettled = actualTurnSettled
         out.reviewCandidate = reviewPass.candidate
-        out.reviewOperation = reviewPass.operation
+        out.reviewDispatch = reviewPass.dispatch
         out.suggestedPrompt = suggestedPrompt
         // An answer still on its way ends with this build: the next asks again.
         out.suggestedTurn = suggestionAsk == nil ? suggestedTurn : nil
@@ -4965,7 +4973,7 @@ extension RPCThreadState {
         runningCommands = saved.runningCommands ?? []
         turnSequence = saved.turnSequence ?? 0
         actualTurnSettled = saved.actualTurnSettled ?? false
-        reviewPass = ReviewPass(operation: saved.reviewOperation)
+        reviewPass = ReviewPass(dispatch: saved.reviewDispatch)
         if let candidate = saved.reviewCandidate { reviewPass.observe(candidate) }
         suggestedPrompt = saved.suggestedPrompt
         suggestedTurn = saved.suggestedTurn ?? 0

@@ -141,7 +141,7 @@ extension SessionServer {
         spawn.mcp = mcp
         guard let info = try await spawnAgent(spawn) else { throw AgentStartFailure(message: "session failed: pane unavailable") }
         if let opening = OpeningPrompt(config.initialPrompt, images: config.initialImages, agentID: id) {
-            await sendOpeningPrompt(opening, sessionID: info.id)
+            await sendOpeningPrompt(opening, sessionID: info.id, review: config.openingReview)
         }
         do {
             try await updatePaneSession(tabID: tab.id, paneID: pane.id, sessionID: info.id)

@@ -71,6 +71,25 @@ final class AgentRecoveryStore {
 
     init(directory: URL) { self.directory = directory }
 
+    /// Never treat quarantine, a broken link, or a read/decode error as an empty queue.
+    /// Do the uncached read off the server queue; the caller fences the result by revision.
+    static func permitsRetirement(file: URL) throws -> Bool {
+        let names: [String]
+        do { names = try FileManager.default.contentsOfDirectory(atPath: file.deletingLastPathComponent().path) }
+        catch CocoaError.fileReadNoSuchFile { return true }
+        guard !names.contains(where: { $0.hasPrefix(file.lastPathComponent + ".corrupt-") }) else { return false }
+        guard names.contains(file.lastPathComponent) else { return true }
+        let fd = open(file.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return false }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid(),
+              info.st_nlink == 1, let data = try handle.readToEnd() else { return false }
+        let saved = try JSONDecoder().decode(Checkpoint.self, from: data)
+        return !saved.active && saved.items.isEmpty && saved.pending.isEmpty && saved.heldAfterExit != true
+    }
+
     func checkpoint(for agent: AgentID) throws -> Checkpoint? {
         if !loaded.contains(agent) {
             let url = file(for: agent)

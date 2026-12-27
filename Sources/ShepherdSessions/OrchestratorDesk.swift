@@ -274,9 +274,10 @@ final class OrchestratorDesk {
         guard let sender = server.state.agents.first(where: { $0.id == id }), let current = sender.orchestrator else { return }
         let space = server.state.spaces.first { $0.id == item.spaceID }
         let thread = AgentID()
+        let review = item.reviews.map { _ in ReviewDispatch(thread: thread, token: UUID()) }
         let branch = space.flatMap { GitWorktree.isRepo($0.path) ? "orchestrator/w\(item.id)-\(GitWorktree.generatedBranch())" : nil }
         do {
-            guard try await change(id, { lead, now in lead.claim(item.id, thread: thread, branch: branch, at: now) }) else { return }
+            guard try await change(id, { lead, now in lead.claim(item.id, thread: thread, branch: branch, reviewToken: review?.token, at: now) }) else { return }
         } catch {
             // Still waiting, so the next tick tries again.
             ShepherdLog.warning("orchestrator \(id): W\(item.id) could not be claimed: \(error)")
@@ -293,6 +294,7 @@ final class OrchestratorDesk {
                                                    initialPrompt: OrchestratorText.brief(item, in: current))
             request.name = item.title
             request.agentID = thread
+            request.openingReview = review
             request.startedBy = StartedBy(agentID: id, agentTitle: sender.name, at: Date().timeIntervalSince1970 * 1000, depth: sender.threadDepth + 1,
                                           asksFirst: server.startsAskingThreads(sender, in: server.state))
             request.worktreeBranch = branch
@@ -309,9 +311,9 @@ final class OrchestratorDesk {
                 create(request) { done.resume(with: $0.mapError { $0 as Error }) }
             }
             if (try? await change(id, { lead, _ in lead.started(item.id, thread: thread, model: model) })) != true {
-                // Stopped, or the lead was deleted, while the checkout was made: nothing of it is wanted.
+                // The assignment disappeared during launch. Stop, but without a live
+                // assignment we cannot prove the checkout safe for automatic deletion.
                 server.stopThread(thread)
-                try await server.deleteAgentRemovingWorktree(thread)
             }
         } catch {
             let reason = (error as? RemoteCreateAgentError)?.message ?? String(describing: error)
@@ -445,24 +447,26 @@ final class OrchestratorDesk {
     private func close(_ agent: AgentID, of id: AgentID) async {
         guard let current = lead(id), let work = current.work(of: agent), current.finishedThreads.contains(agent),
               let item = server.state.agents.first(where: { $0.id == agent }), item.status != .working, item.status != .blocked else { return }
-        let retirement = OrchestratorRetirement(owner: id, work: work, agent: item)
+        var retirement = OrchestratorRetirement(owner: id, work: work, agent: item)
         do {
             if let path = item.worktreePath {
+                guard let branch = item.worktreeOriginalBranch ?? item.worktreeBranch, !branch.isEmpty,
+                      let repo = server.state.spaces.first(where: { $0.id == item.spaceID })?.path else { return }
                 let head = server.pullRequestLinks?.links[agent]?.headRefOid ?? ""
-                let branch = item.worktreeOriginalBranch ?? item.worktreeBranch ?? ""
-                if let reason = try await Task.detached(operation: { try Self.closeBlocker(worktree: path, branch: branch, pushedHead: head) }).value {
+                do {
+                    retirement.checkout = try await Task.detached {
+                        try GitWorktree.AutomaticClose(repo: repo, path: path, branch: branch, pushedHead: head)
+                    }.value
+                } catch {
+                    let reason = error.localizedDescription
                     await note(id) { lead, _ in
-                        guard let index = lead.work.firstIndex(where: { $0.threadID == agent }) else { return }
+                        guard let index = lead.work.firstIndex(where: { $0 == work }) else { return }
                         lead.work[index].detail = "Thread kept: \(reason)"
                     }
                     return
                 }
-                try await server.deleteAgentRemovingWorktree(agent, retire: { [server] in
-                    try await server.deleteAgent(agent, retirement: retirement)
-                })
-            } else {
-                try await server.deleteAgent(agent, retirement: retirement)
             }
+            try await server.retireOrchestratorThread(retirement)
             await note(id) { lead, now in lead.threadGone(agent, at: now) }
         } catch {
             ShepherdLog.warning("orchestrator \(id): kept \(agent): \(error)")

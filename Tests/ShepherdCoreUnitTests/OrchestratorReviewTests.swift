@@ -99,6 +99,28 @@ import Testing
         #expect(lead.updates.last?.text == "Tests passed")
     }
 
+    @Test func coldRestartRetiresOnlyPendingReviewsAndDoesNotResumeThem() throws {
+        var lead = try fixture()
+        let id = try lead.add(.init(title: "Read", brief: "Read", spaceID: space, reviews: 1), at: now)
+        let opening = UUID(), queued = UUID(), replacement = UUID()
+        _ = lead.claim(id, thread: reviewer, branch: "r", reviewToken: opening, at: now)
+        _ = lead.started(id, thread: reviewer, model: nil)
+        try lead.reserveReviewSend(reviewer, token: queued)
+        lead.resolveReviewSend(reviewer, token: queued, accepted: true, at: now)
+        lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        #expect(lead[id]?.reviewOperations == [opening, queued])
+        lead.recoverInterruptedReviews(at: now)
+        lead.workingAgain(reviewer, at: now)
+        #expect(lead[id]?.state == .needsYou && lead[id]?.reviewOperations == nil)
+        try lead.reserveReviewSend(reviewer, token: replacement)
+        lead.resolveReviewSend(reviewer, token: replacement, accepted: true, at: now)
+        lead.withdrawReview(reviewer, token: opening, at: now)
+        #expect(lead[id]?.reviewOperations == [replacement])
+        _ = lead.stop(at: now)
+        lead.recoverInterruptedReviews(at: now)
+        #expect(lead.stopped && lead[id]?.state == .stopped && lead[id]?.reviewOperations == nil)
+    }
+
     @Test func obsoleteWatermarkSurvivesReviewerEvictionBeforeHeadChange() throws {
         var lead = try fixture()
         let id = try lead.add(.init(title: "Read", brief: "Read", spaceID: space, reviews: 1), at: now)

@@ -3223,7 +3223,7 @@ public final class SessionServer: @unchecked Sendable {
         let staleGoals = store.state.agents.contains { restored($0.goalState) != $0.goalState || waits($0) || asks($0) }
         let staleReviews = store.state.agents.contains { agent in
             agent.orchestrator?.work.contains {
-                $0.reviewMark?.action == .readyToMerge || $0.reviewSending != nil || $0.reviewWrite != nil
+                $0.reviewMark?.action == .readyToMerge || $0.reviewSending != nil || $0.reviewWrite != nil || $0.reviewOperations != nil
             } == true
         }
         if staleReviews || staleGoals || !stale.isEmpty || deadInspectors || deadReviews || splitTerminals || staleRuns || !shellTabs.isEmpty
@@ -8645,7 +8645,8 @@ public final class SessionServer: @unchecked Sendable {
                 thread.lastInputFromPerson = false
                 let operation = review ?? wake?.operation ?? UUID()
                 thread.send(id: operation, text: text, delivery: .followUp, images: [], alone: true,
-                            fleetResultID: fleetResultID, fromPerson: false, authorization: { [weak self] in
+                            fleetResultID: fleetResultID, fromPerson: false,
+                            review: review.map { ReviewDispatch(thread: agentID, token: $0) }, authorization: { [weak self] in
                     guard let review else { return true }
                     return self?.store.state.agents.contains { $0.orchestrator?.work(of: agentID)?.reviewSending == review } == true
                 }) { result in
@@ -10786,7 +10787,18 @@ public final class SessionServer: @unchecked Sendable {
 
     func deleteAgent(_ agentID: AgentID, retirement: OrchestratorRetirement?) async throws {
         let deleted = state.agents.first { $0.id == agentID }
-        let (_, sweep) = try await deleteAgent(agentID, closingDispatch: nil, retirement: retirement)
+        let recoveryRevision: UInt64?
+        if let retirement {
+            let (file, revision) = await enqueueValue { (self.agentRecovery.file(for: agentID), self.agentRecovery.revision(for: agentID)) }
+            let safe = try? await Task.detached {
+                guard try AgentRecoveryStore.permitsRetirement(file: file) else { return false }
+                try retirement.checkout?.validate()
+                return true
+            }.value
+            guard safe == true else { throw OrchestratorRefusal("Cannot verify an empty queue and unchanged checkout. Thread kept.") }
+            recoveryRevision = revision
+        } else { recoveryRevision = nil }
+        let (_, sweep) = try await deleteAgent(agentID, closingDispatch: nil, retirement: retirement, recoveryRevision: recoveryRevision)
         // A Kestrel thread's launch wrote its instructions beside its conversation (`KestrelLaunch.command`): they go with it. Its
         // conversation stays where Kestrel keeps it, as a pi thread's session file does.
         if let deleted, let home = adapterHome(of: deleted.engine) ?? (deleted.engine == .kestrel ? kestrelEngine?.home : nil) {
@@ -10802,7 +10814,8 @@ public final class SessionServer: @unchecked Sendable {
         _ = await sweep?.value
     }
 
-    private func deleteAgent(_ agentID: AgentID, closingDispatch: UUID?, retirement: OrchestratorRetirement? = nil) async throws
+    private func deleteAgent(_ agentID: AgentID, closingDispatch: UUID?, retirement: OrchestratorRetirement? = nil,
+                             recoveryRevision: UInt64? = nil) async throws
         -> (Set<SessionID>, Task<ThreadProcessSweep.Report, Never>?) {
         try await enqueue {
             guard let agent = self.store.state.agents.first(where: { $0.id == agentID }) else {
@@ -10817,7 +10830,8 @@ public final class SessionServer: @unchecked Sendable {
             if let retirement {
                 let lead = self.store.state.agents.first { $0.id == retirement.owner }?.orchestrator
                 let thread = self.rpcThread(forAgent: agentID)
-                guard retirement.matches(agent, lead: lead),
+                guard self.agentRecovery.revision(for: agentID) == recoveryRevision,
+                      retirement.matches(agent, lead: lead),
                       thread?.canRecoverCheckpoint() != false, thread?.piBusy != true,
                       self.waitingForPi[agentID]?.isEmpty != false,
                       !self.peerDeliveries.values.contains(where: { $0.agentID == agentID }),
@@ -12146,7 +12160,13 @@ public final class SessionServer: @unchecked Sendable {
     /// then sent before the thread answers any request, so every client's first snapshot shows
     /// it. Its pending row is `OpeningPrompt`'s, which a client can draw while pi starts.
     public func sendOpeningPrompt(_ prompt: OpeningPrompt, sessionID: SessionID) async {
-        await enqueueValue { self.sessions[sessionID]?.thread?.sendOpeningPrompt(prompt.text, images: prompt.images, id: prompt.operationID) }
+        await sendOpeningPrompt(prompt, sessionID: sessionID, review: nil)
+    }
+
+    func sendOpeningPrompt(_ prompt: OpeningPrompt, sessionID: SessionID, review: ReviewDispatch?) async {
+        await enqueueValue {
+            self.sessions[sessionID]?.thread?.sendOpeningPrompt(prompt.text, images: prompt.images, id: prompt.operationID, review: review)
+        }
     }
 
     /// Whether an RPC session's thread serves yet, bound to an agent or not (for tests).
@@ -12905,14 +12925,15 @@ public final class SessionServer: @unchecked Sendable {
                       server.rpcThread(forAgent: agentID) === thread else { return }
                 server.projectPromptRetired(agentID: agentID, deliveryID: deliveryID, thread: thread)
             }
-            thread.collectingReview = { [weak serverWeak] operation in
-                guard let server = serverWeak, let id = server.agentID(forSession: sid) else { return false }
-                return server.store.state.agents.contains { $0.orchestrator?.work(of: id)?.expectsReview(operation) == true }
+            thread.collectingReview = { [weak serverWeak] dispatch in
+                guard let server = serverWeak, server.agentID(forSession: sid) == dispatch.thread else { return false }
+                return server.store.state.agents.contains { $0.orchestrator?.work(of: dispatch.thread)?.expectsReview(dispatch.token) == true }
             }
-            thread.onFinalReply = { [weak serverWeak, weak thread] operation, reply, final in
-                guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid),
-                      server.rpcThread(forAgent: agentID) === thread else { return }
-                server.keepReviewReply(reply, from: agentID, operation: operation, final: final)
+            thread.onReviewWithdrawn = { [weak serverWeak] dispatch in serverWeak?.withdrawReview(dispatch) }
+            thread.onFinalReply = { [weak serverWeak, weak thread] dispatch, reply, final in
+                guard let server = serverWeak, let thread, server.agentID(forSession: sid) == dispatch.thread,
+                      server.rpcThread(forAgent: dispatch.thread) === thread else { return }
+                server.keepReviewReply(reply, dispatch: dispatch, final: final)
             }
             thread.onActualTurnSettled = { [weak serverWeak, weak thread] in
                 guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid) else { return }
@@ -13427,7 +13448,16 @@ public final class SessionServer: @unchecked Sendable {
             // Its helpers can't wake a pi that is gone. A host stopping leaves its loop steps to be marked interrupted.
             if isStarted { endHelperHold(agent) }
             // A planned engine replacement is not a worker failure or an uncertain coordinator delivery.
-            if !handingOff.contains(agent) { projectRuntimeExited(agentID: agent) }
+            if !handingOff.contains(agent) {
+                projectRuntimeExited(agentID: agent)
+                if let thread = sessions[sessionID]?.thread, rpcThread(forAgent: agent) === thread {
+                    thread.bindReview(nil)
+                    for item in thread.items + thread.unreadOpeningPrompts {
+                        if let review = item.review { withdrawReview(review) }
+                    }
+                    for dispatch in thread.dispatches { if let review = dispatch.review { withdrawReview(review) } }
+                }
+            }
             executionExited(agentID: agent)
             designMergeAgentExited(agentID: agent)
             changes.agentEnded(agent)

@@ -477,9 +477,9 @@ struct OrchestratorDeskTests {
                 try edit(&state.agents[i].orchestrator!)
             }
         }
-        func privateReply() async throws {
+        func privateReply(forged: UUID = UUID()) async throws {
             try await pi.thread { @Sendable thread in
-                thread.dispatches.append(.init(id: UUID(), text: "private question", parts: nil, items: [], expectsMessage: true))
+                thread.dispatches.append(.init(id: forged, text: "private question", parts: nil, items: [], expectsMessage: true))
                 thread.handle(.messageStart(message: .init(role: "user", content: [.text("private question")])))
                 let reply = RPCMessage(role: "assistant", content: [.text("private answer")], stopReason: "stop")
                 thread.handle(.messageEnd(message: reply))
@@ -487,7 +487,7 @@ struct OrchestratorDeskTests {
             }
             await server.flushReviewReports()
         }
-        try await privateReply()
+        try await privateReply(forged: refused)
         #expect(try record() == lead)
         try await pi.thread { @Sendable thread in thread.workAdmission = { false } }
         let accepted = await server.pushMessage(toAgent: reader, text: "refuse", wake: nil, review: refused)
@@ -502,13 +502,14 @@ struct OrchestratorDeskTests {
             $0.resolveReviewSend(reader, token: first, accepted: true, at: now)
             try $0.reserveReviewSend(reader, token: second)
         }
-        try await privateReply()
+        try await privateReply(forged: first)
+        try await privateReply(forged: second)
         #expect(try record()[2]?.reviewSending == second)
         #expect(!FileManager.default.fileExists(atPath: reports.directory.path))
         try await pi.thread { @Sendable thread in
             for (operation, text) in [(first, "first finding"), (second, "second finding")] {
                 let prompt = "review \(operation)"
-                thread.dispatches.append(.init(id: operation, text: prompt, parts: nil, items: [], expectsMessage: true))
+                thread.dispatches.append(.init(id: operation, text: prompt, review: .init(thread: reader, token: operation), reviewAdmitted: true, parts: nil, items: [], expectsMessage: true))
                 thread.handle(.messageStart(message: .init(role: "user", content: [.text(prompt)])))
                 thread.handle(.messageEnd(message: .init(role: "assistant", content: [.text("internal")], stopReason: "toolUse")))
                 thread.handle(.messageEnd(message: .init(role: "assistant", content: [.thinking("hidden"), .text(text)], stopReason: "stop")))
@@ -673,6 +674,7 @@ struct OrchestratorDeskTests {
         let reader = try #require(s.thread(2)?.id)
         let item = try #require(s.record[2])
         let archive = try #require(item.reviewArchive)
+        let token = try #require(item.reviewOperations?.first)
         let reports = OrchestratorReports(root: s.h.dir, owner: s.lead, archive: archive)
         let other = OrchestratorReports(root: s.h.dir, owner: AgentID(), archive: archive)
         let fm = FileManager.default
@@ -685,7 +687,7 @@ struct OrchestratorDeskTests {
             defer { server.reportFiles.resume() }
             server.queue.sync {
                 server.keepReviewReply(.init(role: "assistant", content: [.text("Findings")], stopReason: "stop"),
-                                       from: reader, operation: UUID(uuidString: reader.rawValue)!, final: true)
+                                       dispatch: .init(thread: reader, token: token), final: true)
             }
             #expect(s.record[2]?.reviewWrite != nil)
             try fm.copyItem(at: s.h.stateURL, to: crash.appendingPathComponent("state.json"))
