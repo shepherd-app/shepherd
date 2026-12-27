@@ -75,6 +75,16 @@ final class AutomationRunLogTests {
         #expect(runs.last?.startup == AutomationStartup(phase: .active, delivery: .confirmed))
     }
 
+    @Test func savedIdentityAndExplicitReasoningAreIndependent() {
+        let defaults = AutomationHosting.Defaults(model: "stub/model-a", thinking: .high, serviceTier: .standard,
+                                                  worktreeFetchBeforeCreate: false, projectsEnabled: false)
+        let watch = Self.automation.launchConfig(spaceID: Self.space.id, cwd: "/tmp", prompt: "watch", defaults: defaults)
+        #expect(watch.launchEngine == .pi && watch.requestedThinking == nil && watch.thinking == .high)
+        let step = Self.automation.launchConfig(spaceID: Self.space.id, cwd: "/tmp", prompt: "step", defaults: defaults,
+                                               stepModel: "codex:openai/a", stepThinking: .low)
+        #expect(step.launchEngine == .codex && step.model == "openai/a" && step.requestedThinking == .low)
+    }
+
     @Test func recoveryRequiresTypedEvidence() {
         let config = NewAgentConfig(spaceID: Self.space.id, workingDirectory: "/tmp", model: "codex:openai/a",
                                     thinking: .low, isAutomation: true)

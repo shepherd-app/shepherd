@@ -21,7 +21,7 @@ extension AgentStartFailure {
         case .checking, .noModels: nil // Neither proves that a sign-in will help.
         }
         failure.automationAdmission = AutomationStartup(phase: .admissionFailed, delivery: .notSent, recovery: target,
-                                                      engine: config.model.flatMap { AgentEngine.parseLaunch($0).engine })
+                                                      engine: config.launchEngine ?? config.model.flatMap { AgentEngine.parseLaunch($0).engine })
         return failure
     }
 }
@@ -34,6 +34,7 @@ extension AutomationStartup {
         case .needsInput: .needsInput
         case .ready: .ready
         case .working: .active
+        case .handled: .handled
         case .failed: .failed
         case .cancelled: .cancelled
         }
@@ -43,7 +44,7 @@ extension AutomationStartup {
         case .folderMissing: .locateFolder
         default: nil
         }
-        self.init(phase: phase, delivery: phase == .active ? .confirmed : .uncertain,
+        self.init(phase: phase, delivery: phase == .active || phase == .handled ? .confirmed : .uncertain,
                   recovery: phase == .failed ? recovery : nil, engine: engine)
     }
 }
@@ -289,7 +290,7 @@ final class AutomationRunLog: @unchecked Sendable {
             guard run.startup?.delivery != .confirmed, run.startup?.phase != .failed,
                   run.startup?.phase != .cancelled, run.result != .interrupted else { return false }
             if run.endedAt != nil || run.settledAt != nil {
-                guard info.phase == .active || (run.result == .failed && info.phase == .failed) else { return false }
+                guard info.delivery == .confirmed || (run.result == .failed && info.phase == .failed) else { return false }
                 next[automationID]?[index].startup = info
                 return true
             }
@@ -305,6 +306,10 @@ final class AutomationRunLog: @unchecked Sendable {
                 run.endedAt = now.timeIntervalSince1970
             case .needsInput:
                 run.result = .needsYou
+                run.unread = true
+            case .handled:
+                run.result = .finished
+                run.settledAt = now.timeIntervalSince1970
                 run.unread = true
             case .pending, .ready, .working:
                 if current != .blocked { run.result = .running }

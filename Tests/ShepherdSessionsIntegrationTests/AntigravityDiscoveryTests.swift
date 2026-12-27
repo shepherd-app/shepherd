@@ -155,19 +155,26 @@ struct AntigravityDiscoveryTests {
         }
         #expect(started.current.last?.engine == .antigravity && started.current.last?.model == "google/gemini-pro")
 
-        // Agy reports reasoning only for its current model, never Flash here.
-        let unknown = await #expect(throws: AgentStartFailure.self) {
+        // Agy reports reasoning only for its current model. Flash can inherit
+        // a fallback but cannot verify a requested level.
+        await #expect(throws: Reached.self) {
             try await server.startLoopThread(loop, prompt: "Suggest", name: nil, branch: "loop/checkout",
                                              origin: AutomationOrigin(automationID: loop.id), model: "antigravity:google/gemini-flash")
         }
+        #expect(started.current.last?.engine == .antigravity && started.current.last?.model == "google/gemini-flash")
+        let unknown = await #expect(throws: AgentStartFailure.self) {
+            try await server.startLoopThread(loop, prompt: "Suggest", name: nil, branch: "loop/checkout",
+                                             origin: AutomationOrigin(automationID: loop.id), model: "antigravity:google/gemini-flash", thinking: .low)
+        }
+        #expect(unknown?.automationAdmission?.recovery == .editThinking)
         #expect(unknown?.message == LaunchInventory.Problem.unknownThinking.localizedDescription)
         // Neither a retired model nor a disabled harness may start a substitute.
         justUp()
         await #expect(throws: AgentStartFailure.self) { try await server.startTriggeredRun(automation("antigravity:google/retired"), events: []) }
-        #expect(started.current.count == 2)
+        #expect(started.current.count == 3)
         justUp(switchedOn: false)
         await #expect(throws: AgentStartFailure.self) { try await server.startTriggeredRun(automation("antigravity:google/gemini-pro"), events: []) }
-        #expect(started.current.count == 2)
+        #expect(started.current.count == 3)
     }
 
     /// The other Macs place threads here by the report's models, and it is made before the first look for agy ends. The clock

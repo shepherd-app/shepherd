@@ -665,7 +665,7 @@ public struct LoopCycle: Codable, Hashable, Sendable, Identifiable {
 /// Absent on older records and when the host has no startup evidence.
 public struct AutomationStartup: Codable, Hashable, Sendable {
     public enum Phase: String, Hashable, Sendable, LenientRawEnum {
-        case pending, needsInput, ready, active, admissionFailed, failed, cancelled, unknown
+        case pending, needsInput, ready, active, handled, admissionFailed, failed, cancelled, unknown
         public static let fallback = Phase.unknown
     }
 

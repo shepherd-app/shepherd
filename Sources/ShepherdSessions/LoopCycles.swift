@@ -211,10 +211,11 @@ enum LoopCycles {
             case .startup(let agent, let evidence, let failure, let blocked):
                 guard let i = index(of: agent) else { return }
                 let previous = cycle.steps[i].startup?.phase
-                guard previous != .active, previous != .failed, previous != .admissionFailed, previous != .cancelled else { return }
+                guard previous != .active, previous != .handled, previous != .failed,
+                      previous != .admissionFailed, previous != .cancelled else { return }
                 let live = Self.isLive(cycle.steps[i])
                 // A fast report can settle the step before its receipt drains.
-                guard live || evidence.phase == .active else { return }
+                guard live || evidence.delivery == .confirmed else { return }
                 cycle.steps[i].startup = evidence
                 guard live else { return }
                 if let failure {

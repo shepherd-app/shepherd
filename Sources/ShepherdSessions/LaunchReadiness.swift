@@ -215,6 +215,7 @@ extension SessionServer {
             config.thinking = resolution.thinking ?? config.thinking.clamped(to: choice.levels ?? [])
             return (config, choice.engine)
         } catch let problem as LaunchInventory.Problem {
+            if config.isAutomation { throw AgentStartFailure.admission(problem, config: config) }
             guard let engine else { throw AgentStartFailure(message: problem.localizedDescription) }
             let name = harnessName(engine)
             switch problem {

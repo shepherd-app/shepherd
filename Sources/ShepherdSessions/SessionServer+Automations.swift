@@ -57,10 +57,12 @@ public struct AutomationHosting {
 extension Automation {
     /// Stored picker IDs predate qualified Pi IDs. Preserve their harness; nil means
     /// inherit the saved pick, not permission to choose another provider or harness.
-    func launchModel(step: String? = nil, defaults: AutomationHosting.Defaults) -> String? {
-        guard let pick = step ?? model ?? defaults.model else { return nil }
-        let parsed = AgentEngine.parse(pick)
-        return parsed.engine.rawValue + ":" + parsed.model
+    func launchConfig(spaceID: SpaceID, cwd: String, prompt: String, defaults: AutomationHosting.Defaults,
+                      stepModel: String? = nil, stepThinking: ThinkingLevel? = nil) -> NewAgentConfig {
+        let pick = (stepModel ?? model ?? defaults.model).map(AgentEngine.parse)
+        return NewAgentConfig(spaceID: spaceID, workingDirectory: cwd, model: pick?.model,
+                              thinking: defaults.thinking, initialPrompt: prompt, isAutomation: true,
+                              serviceTier: serviceTier, requestedThinking: stepThinking ?? thinking, launchEngine: pick?.engine)
     }
 }
 
@@ -152,9 +154,27 @@ extension SessionServer {
             // A throw means the caller still owns the unsent opening. Never
             // leave a second, empty Retry target beside its next creation.
             if let started { killSession(started) }
+            // A triggered thread opens its log entry when added. Fail it before
+            // rollback detaches the agent; the trigger must not add a second run.
+            var recorded: RecordedAutomationFailure?
+            if config.isAutomation, let origin = config.automationOrigin, !(error is CancellationError) {
+                let reason = String(describing: error)
+                let recovery = AutomationStartup(.failed(reason), problem: (error as? AgentStartFailure)?.kind).recovery
+                let startup = AutomationStartup(phase: .failed, delivery: .notSent, recovery: recovery, engine: engine)
+                recorded = await enqueueValue {
+                    let automation = origin.automationID
+                    guard self.runLog.runs[automation]?.contains(where: { $0.agentID == id }) == true else { return nil }
+                    self.runLog.startup(.failed(reason), automationID: automation, agentID: id, current: .idle, evidence: startup)
+                    if let step = origin.loopStep {
+                        _ = try? self.applyLoopEvent(automation, cycleID: step.cycleID, .startup(id, startup, failure: reason))
+                    }
+                    return RecordedAutomationFailure(description: reason, startup: startup)
+                }
+            }
             if state.agents.contains(where: { $0.id == id && $0.tabID == tab.id }) {
                 try await deleteAgent(id)
             }
+            if let recorded { throw recorded }
             throw error
         }
     }
@@ -198,7 +218,8 @@ extension SessionServer {
                     default: nil
                     }
                     let event = LoopCycles.Event.startup(id, evidence, failure: failure, blocked: agent.status == .blocked)
-                    _ = try? self.applyLoopEvent(automation.id, cycleID: ref.cycleID, event)
+                    self.applyStepEvents(status == .handled ? [event, .settled(id)] : [event],
+                                         agentID: id, automationID: automation.id, ref: ref)
                 }
             }
         }
@@ -475,22 +496,8 @@ extension SessionServer {
         let spaceID = try await automationsSpaceID()
         guard !cancelledAutomationRuns.contains(id), state.automations.contains(where: { $0.id == id }) else { return }
 
-        let defaults = hosting.defaults()
-        var config = NewAgentConfig(spaceID: spaceID, workingDirectory: cwd,
-                                    model: automation.launchModel(defaults: defaults),
-                                    thinking: automation.thinking ?? defaults.thinking,
-                                    initialPrompt: automation.prompt, isAutomation: true)
-        config.serviceTier = automation.serviceTier
-        let attempt = AgentID()
-        config.reservedAgentID = attempt
-        let receipt: AgentStartupReceipt
-        do {
-            receipt = try await hosting.startAgent(config)
-        } catch {
-            // A refused spawn can leave an unlinked, invisible watch agent.
-            if state.agents.contains(where: { $0.id == attempt }) { try? await hosting.deleteAgent(attempt) }
-            throw error
-        }
+        let config = automation.launchConfig(spaceID: spaceID, cwd: cwd, prompt: automation.prompt, defaults: hosting.defaults())
+        let receipt = try await hosting.startAgent(config)
         let agentID = receipt.agentID
         do {
             // Wear the automation's name; it was chosen deliberately.

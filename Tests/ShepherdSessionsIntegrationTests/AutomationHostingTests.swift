@@ -69,6 +69,20 @@ struct AutomationHostingTests {
         try await eventuallyOnMain("the stub to record the launch") { launch(of: id) != nil }
     }
 
+    @Test func handledCommandSettlesWithoutAModelTurn() async throws {
+        try StubPi.installAsEngine()
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let automation = Automation(name: "Rename", prompt: "/session-name info done", cwd: h.dir.path)
+        try await h.server.addAutomation(automation)
+        serve(h)
+        try await h.server.startAutomation(automation.id)
+        try await eventually("receipt confirms a command, not a model turn") { @Sendable in
+            let run = await h.server.automationRuns(automation.id).last
+            return run?.startup?.phase == .handled && run?.startup?.delivery == .confirmed && run?.result == .finished
+        }
+    }
+
     @Test func refusedOpeningClosesOnlyItsOwnRun() async throws {
         try StubPi.installAsEngine()
         let h = try ScratchServer.fresh()
