@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdProtocol
 
 /// The branch card's git changes in an agent's checkout, each on the person's click (docs/rules.md
 /// "Only these paths mutate repositories"): Commit (the ticked files only, or Amend the last
@@ -258,11 +259,13 @@ public enum BranchGit {
 /// What git says once the card opens: the lines changed since the base, and how far behind it the
 /// branch is. `base` nil when no base resolves (no origin, no such branch).
 public struct BranchCardGit: Equatable, Sendable {
+    public var sync: BranchSyncStatus?
+    public var featureBranch: String?
     public var additions = 0
     public var deletions = 0
     public var base: String?
     public var behind = 0
-    /// Commits Push sends: ahead of the upstream, or of the base before the first push.
+    /// Legacy Push eligibility, including first publish. Never display this as a sync count.
     public var ahead = 0
 
     public init(additions: Int = 0, deletions: Int = 0, base: String? = nil, behind: Int = 0, ahead: Int = 0) {
@@ -276,7 +279,18 @@ public struct BranchCardGit: Equatable, Sendable {
 
 /// The card's git reads, in one checkout. Blocking; call off the main thread.
 public enum BranchCardGitReader {
+    private enum ReadPurpose { case update, status(String?) }
+
+    /// Original base lookup for the Update sheet. Never consult the Changes preference here.
     public static func read(cwd: String, base: String?, executable: String = "/usr/bin/git") -> BranchCardGit {
+        read(cwd: cwd, base: base, executable: executable, purpose: .update)
+    }
+
+    public static func status(cwd: String, base: String?, changesBase: String?) -> BranchCardGit {
+        read(cwd: cwd, base: base, executable: "/usr/bin/git", purpose: .status(changesBase))
+    }
+
+    private static func read(cwd: String, base: String?, executable: String, purpose: ReadPurpose) -> BranchCardGit {
         var environment = ProcessInfo.processInfo.environment
         environment["GIT_TERMINAL_PROMPT"] = "0"
         // The diffstat runs the repository's filters (Git LFS), from the person's PATH.
@@ -298,10 +312,51 @@ public enum BranchCardGitReader {
         }
         status.ahead = (git(["rev-list", "--count", "@{upstream}..HEAD"]) ?? ref.flatMap { git(["rev-list", "--count", "\($0)..HEAD"]) })
             .flatMap { Int($0) } ?? 0
-        // ponytail: tracked files only (`git diff` skips untracked ones); the Changes pane has the full count.
-        let from = ref.flatMap { git(["merge-base", $0, "HEAD"]) } ?? "HEAD"
-        (status.additions, status.deletions) = shortstat(git(["diff", "--shortstat", from]) ?? "")
+        guard case .status(let preference) = purpose else {
+            let from = ref.flatMap { git(["merge-base", $0, "HEAD"]) } ?? "HEAD"
+            (status.additions, status.deletions) = shortstat(git(["diff", "--shortstat", from]) ?? "")
+            return status
+        }
+
+        // Leave the legacy Update base/lag and Push eligibility above untouched.
+        status.sync = tracking(git)
+        var from = "HEAD"
+        if let branch = status.sync?.branch, let comparison = ChangesService.comparisonBase(preference, git: git),
+           branch != comparison.branch {
+            status.featureBranch = branch
+            from = git(["merge-base", comparison.oid, "HEAD"]) ?? "HEAD"
+        }
+        // Use the Changes snapshot rules (including size limits and nested repositories)
+        // only when git diff would omit untracked files. Never write the user's index.
+        var args = ["diff", "--shortstat", from]
+        if git(["ls-files", "-z", "--others", "--exclude-standard", "--full-name", "--", ":/"]) != "",
+           let tree = try? snapshotTree(directory) {
+            args.append(tree)
+        }
+        (status.additions, status.deletions) = shortstat(git(args) ?? "")
         return status
+    }
+
+    private static func snapshotTree(_ directory: String) throws -> String {
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let changes = ChangesService(directory: temp)
+        return try changes.snapshot(changes.repository(directory)).tree
+    }
+
+    static func tracking(_ git: ([String]) -> String?) -> BranchSyncStatus? {
+        guard let ref = git(["symbolic-ref", "-q", "HEAD"]), ref.hasPrefix("refs/heads/") else { return nil }
+        let branch = String(ref.dropFirst("refs/heads/".count))
+        guard let upstream = git(["for-each-ref", "--format=%(upstream)", ref]), !upstream.isEmpty else {
+            return BranchSyncStatus(branch: branch, upstream: nil)
+        }
+        guard let tip = git(["show-ref", "--verify", "--hash", upstream]), ChangesService.isOID(tip),
+              let counts = git(["rev-list", "--left-right", "--count", "HEAD...\(tip)"])?.split(whereSeparator: \.isWhitespace),
+              counts.count == 2, let ahead = Int(counts[0]), let behind = Int(counts[1]) else {
+            return BranchSyncStatus(branch: branch, upstream: upstream)
+        }
+        return BranchSyncStatus(branch: branch, upstream: upstream, ahead: ahead, behind: behind)
     }
 
     /// "origin/main" reads as "main".

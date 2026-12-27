@@ -1061,8 +1061,33 @@ public enum RemoteAgentResult: Codable, Hashable, Sendable {
     case branchUpdate(RemoteBranchConflict?)
 }
 
+/// Cached tracking information only. Neither a comparison nor a write target.
+public struct BranchSyncStatus: Codable, Hashable, Sendable {
+    public let branch: String
+    public let upstream: String?
+    public let ahead: Int?
+    public let behind: Int?
+
+    public init(branch: String, upstream: String?, ahead: Int? = nil, behind: Int? = nil) {
+        self.branch = branch
+        self.upstream = upstream
+        self.ahead = ahead
+        self.behind = behind
+    }
+
+    public var detail: String {
+        guard upstream != nil else { return "No upstream" }
+        guard let ahead, let behind else { return "Sync unknown" }
+        if ahead == 0 && behind == 0 { return "Synced" }
+        return [ahead > 0 ? "\(ahead) ahead" : nil, behind > 0 ? "\(behind) behind" : nil]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
 /// A thread's branch as its checkout has it (`RemoteAgentQuery.branchStatus`).
 public struct RemoteBranchStatus: Codable, Hashable, Sendable {
+    /// Absent on older hosts. Keep base and behind below for Update only.
+    public var sync: BranchSyncStatus?
     /// The base it is compared with ("main"); nil when none resolves.
     public var base: String?
     public var behind: Int
@@ -1073,7 +1098,8 @@ public struct RemoteBranchStatus: Codable, Hashable, Sendable {
     public var conflict: RemoteBranchConflict?
 
     public init(base: String?, behind: Int = 0, additions: Int = 0, deletions: Int = 0, pull: PullRequestSummary? = nil,
-                conflict: RemoteBranchConflict? = nil) {
+                conflict: RemoteBranchConflict? = nil, sync: BranchSyncStatus? = nil) {
+        self.sync = sync
         self.base = base
         self.behind = behind
         self.additions = additions

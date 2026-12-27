@@ -614,6 +614,23 @@ struct RemoteRequestTests {
         #expect(try JSONDecoder().decode(HarnessAccountAction.self, from: Data(json.utf8)) == action)
     }
 
+    @Test func trackingStatusRoundTripsIndependentlyOfUpdateLag() throws {
+        let sync = BranchSyncStatus(branch: "topic", upstream: "refs/remotes/upstream/topic", ahead: 1, behind: 2)
+        let reply = RemoteAgentResult.branchStatus(RemoteBranchStatus(base: "main", behind: 7, sync: sync))
+        let data = try JSONEncoder().encode(reply)
+        #expect(try JSONDecoder().decode(RemoteAgentResult.self, from: data) == reply)
+    }
+
+    @Test func legacyBranchReadsDecodeWithoutTrackingOrPublishedEndpoints() throws {
+        let decoder = JSONDecoder()
+        let status = try decoder.decode(RemoteBranchStatus.self, from: Data(#"{"behind":2,"additions":0,"deletions":0}"#.utf8))
+        #expect(status.sync == nil && status.behind == 2)
+        let pull = try decoder.decode(ChangesPullRequest.self, from: Data(#"{"number":1,"title":"A","isDraft":true,"state":"OPEN","base":"main","head":"x","url":"url"}"#.utf8))
+        #expect(pull.headOID == nil && pull.baseOID == nil)
+        #expect(BranchSyncStatus(branch: "x", upstream: nil).detail == "No upstream")
+        #expect(BranchSyncStatus(branch: "x", upstream: "refs/remotes/origin/x").detail == "Sync unknown")
+    }
+
     @Test func legacyFleetBranchFactsDecodeWithoutCheckoutStatus() throws {
         let json = #"{"branch":"fleet/checkout-notes","head":"abc","ahead":1,"pushed":true,"filesChanged":2,"insertions":3,"deletions":4}"#
         let facts = try JSONDecoder().decode(FleetBranchFacts.self, from: Data(json.utf8))
