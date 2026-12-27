@@ -98,10 +98,10 @@ extension FleetDispatch {
         guard record.parentAgentID != nil, orchestratorReservations.removeValue(forKey: id) == record.targetHostID, outbound[id] == nil else { return }
         outbound[id] = record
         pins[id] = flight.pin
+        let reason = "Could not save the Fleet dispatch. Nothing was sent."
         guard commitLedger(.outbound(id)) else {
             outbound[id]?.state = .failed
             outbound[id]?.failure = FleetDispatchCode.snapshotFailed
-            let reason = "Could not save the Fleet dispatch. Nothing was sent."
             outbound[id]?.failureDetail = reason
             pins[id] = nil
             // Only a published failure can be read by onWorker. Otherwise
@@ -110,6 +110,13 @@ extension FleetDispatch {
             return
         }
         send(id, completion: nil)
+        // The initial worker create has no snapshot. Its write barrier runs
+        // inline on this queue; transport answers always return asynchronously.
+        // A synchronous failure with only the preparing receipt published is
+        // therefore a definite non-send, not a lost acknowledgement.
+        if outbound[id]?.state == .failed, self.record(id)?.state == .preparing {
+            throw OrchestratorRefusal(reason)
+        }
     }
 
     /// Project state changes immediately; byte progress is read on demand and at each desk tick.
