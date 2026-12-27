@@ -185,6 +185,11 @@ final class FleetDispatch: @unchecked Sendable {
         var madeRef = false
         /// The sender let this try go (`cancel`): a later create of the same dispatch is a new one.
         var cancelledBySender = false
+        /// Written at the deletion fence; a crash can lose the callback after state was saved.
+        var retiringWorker: FleetWorkerClose?
+        var workerRepo: String?
+        var workerCompletedAt: Double?
+        var workerRetained: Bool?
     }
 
     let queue: DispatchQueue
@@ -216,6 +221,9 @@ final class FleetDispatch: @unchecked Sendable {
     var fixesEnded: Set<UUID> = []
     var onWorker: ((AgentID, UUID) -> Void)?
     var workerNotifications: [UUID: WorkerNotice] = [:]
+    var requestingRetirement: Set<UUID> = []
+    var retirementRetry: [UUID: WorkerBackoff] = [:]
+    var retiring: [UUID: Inbound] = [:]
     var workerReceipts: [UUID: FleetDispatchRecord] = [:]
     var orchestratorReservations: [UUID: UUID] = [:]
     /// Server queue: a loop step this Mac placed changed (where it runs, how it ended, its report): its loop moves its cycle.
@@ -404,6 +412,7 @@ final class FleetDispatch: @unchecked Sendable {
             let data = try Data(contentsOf: directory.appendingPathComponent(Self.inboundFile))
             let saved = try JSONDecoder().decode([Inbound].self, from: data)
             inbound = Dictionary(saved.map { ($0.record.id, $0) }) { first, _ in first }
+            workerReceipts = inbound.compactMapValues { $0.record.orchestratorWork == nil ? nil : $0.record }
             inboundLedger = .ready
         } catch CocoaError.fileReadNoSuchFile where inboundLedger == .fresh && inbound.isEmpty {
             // First use. A missing file is not an affirmative absence receipt.
@@ -550,17 +559,23 @@ final class FleetDispatch: @unchecked Sendable {
                 continue
             }
         }
+        func awaitingRetirement(_ record: FleetDispatchRecord) -> Bool {
+            record.workerResultRevision != nil && record.state == .done && record.closeReport == nil
+        }
         // Keep the settlement until the desk has durably copied it to its W.
         if outbound.count > Self.keptFinished {
             var unprojected = Set<UUID>()
             for agent in host.state().agents {
-                for item in agent.orchestrator?.work ?? [] where item.awaitsRemoteStop {
-                    if let remote = item.placement?.remote { unprojected.insert(remote.dispatchID) }
+                for item in agent.orchestrator?.work ?? [] {
+                    guard let remote = item.placement?.remote else { continue }
+                    if item.awaitsRemoteStop || outbound[remote.dispatchID].map(awaitingRetirement) == true {
+                        unprojected.insert(remote.dispatchID)
+                    }
                 }
             }
             trim(&outbound, finished: { !$0.state.isLive && $0.cancelPending != true && !unprojected.contains($0.id) }, order: \.updatedAt)
         }
-        trim(&inbound, finished: { !$0.record.state.isLive && !$0.unsent }, order: { $0.record.updatedAt })
+        trim(&inbound, finished: { !$0.record.state.isLive && !$0.unsent && !awaitingRetirement($0.record) }, order: { $0.record.updatedAt })
         leftBehind = leftBehind.filter { outbound[$0.key] != nil }
         roomWaits = roomWaits.filter { id, _ in outbound[id].map { $0.state == .waitingRoom || $0.state == .preparing } ?? false }
         // A pin goes with its record, once nothing can send it again. A failed dispatch keeps it: Try again sends the same checkout.
@@ -668,6 +683,7 @@ final class FleetDispatch: @unchecked Sendable {
         evaluate()
         reconcile()
         pushPending()
+        retireWorkers()
     }
 
     private var hasWork: Bool {
@@ -1320,6 +1336,7 @@ final class FleetDispatch: @unchecked Sendable {
             record.workerReceiptHash = hash
             record.workerRevision = theirs.workerRevision
             record.workerStarted = theirs.workerStarted
+            record.workerResultRevision = theirs.workerResultRevision
             record.checkingDelivery = nil
             if [.done, .delivering].contains(theirs.state), let text = theirs.resultText {
                 record.resultText = String(text.prefix(FleetDispatchProtocol.maxResultBytes))
@@ -1662,6 +1679,8 @@ final class FleetDispatch: @unchecked Sendable {
             guard record.state.isLive else { return reply(.success(record)) }
             cancel(record.id)
             reply(.success(outbound[record.id] ?? record))
+        case .closeWorker:
+            reply(.failure(Self.workerOwnershipRefusal))
         case .close:
             closeRemoteThread(record, reply: reply)
         case .rename:

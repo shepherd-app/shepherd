@@ -104,6 +104,154 @@ struct OrchestratorFleetTests {
         await mac.server.queue.run { mac.server.fleet?.dispatch.writeLedger = FleetStore.write }
     }
 
+    @Test func workerRetirementRequiresSafeCheckoutAndReplaysOnlyItsOwnReceipt() async throws {
+        try #require(ShepherdPaths.supportDirectory().path == TestProcess.supportDirectory.path)
+        let (a, b, origin) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
+        defer { a.stop(); b.stop() }
+        for mac in [a, b] { try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/web.git"], in: mac.folder) }
+        let (parent, desk) = try await lead(on: a)
+        let owner = parent.agent.id
+        _ = try await desk.perform(.dispatch(work: [.init(title: "Read", brief: "Read the README", kind: .research, host: b.name)]), from: owner)
+        let thread = try await b.runningThread()
+        let path = try #require(thread.worktreePath)
+        let tree = URL(fileURLWithPath: path)
+        try #require(tree.resolvingSymlinksInPath().path.hasPrefix(TestProcess.supportDirectory.resolvingSymlinksInPath().path + "/"))
+        let sender = try await a.hostID()
+        // The receiver offers ordinary close but not scoped retirement.
+        a.server.queue.sync { a.server.fleet?.dispatch.capabilityOverride = { _ in [RemoteProtocol.fleetDispatchCloseCapability] } }
+        // The extension status must not outrun the stub's real opening prompt.
+        try await Fleet.wait("opening turn settled") {
+            b.server.queue.sync {
+                guard let rpc = b.server.rpcThread(forAgent: thread.id) else { return false }
+                return rpc.lastTurnAssistant != nil && rpc.canMoveSpace
+            }
+        }
+        try b.report(thread.id, .working)
+        try await Fleet.wait("worker started") { b.server.queue.sync { b.server.fleet?.dispatch.inbound.values.first?.startedWorking } == true }
+        try b.report(thread.id, .done)
+        _ = try #require(await parent.nextMessage())
+        try await Fleet.wait("delivered result") {
+            guard let record = a.sent().first else { return false }
+            return desk.lead(owner)?.canRetire(record) == true && b.taken().first?.state == .done
+        }
+        let sent = try #require(a.sent().first)
+        let key = try #require(FleetWorkerClose(sent))
+        let id = sent.id
+        func control(_ command: FleetDispatchControl, from peer: UUID) async -> FleetDispatchRecord? {
+            await withCheckedContinuation { continuation in
+                b.server.queue.async {
+                    guard let engine = b.server.fleet?.dispatch else { return continuation.resume(returning: nil) }
+                    engine.control(id, command, from: peer) { result in continuation.resume(returning: try? result.get()) }
+                }
+            }
+        }
+        try await b.server.queue.runThrowing {
+            let engine = try #require(b.server.fleet?.dispatch)
+            let entry = try #require(engine.inbound[id])
+            let current = try #require(engine.host.state().agents.first { $0.id == thread.id })
+            try #require(engine.mayRetire(entry, agent: current), "\(entry), \(current.status), \(String(describing: current.completedAt))")
+            var held = entry
+            held.workerRetained = true
+            #expect(!engine.mayRetire(held, agent: current))
+            held = entry
+            held.expectsResult = true
+            #expect(!engine.mayRetire(held, agent: current))
+            held = entry
+            held.unsent = true
+            #expect(!engine.mayRetire(held, agent: current))
+        }
+        let close = FleetDispatchControl.closeWorker(key)
+        #expect(await control(.close, from: sender) == nil)
+        #expect(await control(close, from: UUID()) == nil)
+        var forged = sent
+        forged.parentAgentID = AgentID()
+        let wrong = try #require(FleetWorkerClose(forged))
+        #expect(await control(.closeWorker(wrong), from: sender) == nil)
+        forged = sent
+        forged.workerResultRevision = 1
+        let stale = try #require(FleetWorkerClose(forged))
+        #expect(await control(.closeWorker(stale), from: sender) == nil)
+
+        let file = tree.appendingPathComponent("keep.txt")
+        try Data("keep".utf8).write(to: file)
+        try git(["config", "status.showUntrackedFiles", "no"], in: tree)
+        #expect(await control(close, from: sender) == nil)
+        try git(["add", "keep.txt"], in: tree)
+        #expect(await control(close, from: sender) == nil)
+        try git(["commit", "-qm", "Unique"], in: tree)
+        let head = try Fleet.head(tree)
+        #expect(await control(close, from: sender) == nil)
+        #expect(try String(contentsOf: file, encoding: .utf8) == "keep")
+        #expect(b.dispatched.map(\.id) == [thread.id] && b.taken().first?.closeReport == nil)
+        // Publish only to the test's own bare repository. No URL lookup or external push.
+        try git(["push", origin.url.path, "HEAD:refs/heads/safe"], in: tree)
+        try git(["fetch", origin.url.path, "refs/heads/safe:refs/remotes/origin/safe"], in: tree)
+        try FleetDispatch.checkWorkerCheckout(path, repo: b.folder.path, branch: key.branch)
+        // Refusing the intent write must leave the worker intact even on a clean checkout.
+        let refused = Locked(false)
+        b.server.queue.sync {
+            b.server.fleet?.dispatch.writeLedger = { data, url in
+                if url.lastPathComponent == FleetDispatch.inboundFile,
+                   String(decoding: data, as: UTF8.self).contains("\"retiringWorker\":") {
+                    refused.withValue { $0 = true }
+                    return false
+                }
+                return FleetStore.write(data, to: url)
+            }
+        }
+        #expect(await control(close, from: sender) == nil)
+        try #require(refused.current && b.dispatched.map(\.id) == [thread.id])
+        b.server.queue.sync { b.server.fleet?.dispatch.writeLedger = FleetStore.write }
+        try await a.server.queue.runThrowing {
+            let engine = try #require(a.server.fleet?.dispatch)
+            engine.retireWorkers()
+            #expect(engine.requestingRetirement.isEmpty)
+            engine.capabilityOverride = nil
+            let link = engine.client
+            engine.client = { _ in nil }
+            engine.outbound.removeAll()
+            engine.load()
+            engine.linkChanged()
+            #expect(engine.requestingRetirement.isEmpty && engine.record(id)?.closeReport == nil)
+            engine.client = link
+            engine.linkChanged()
+        }
+        try await Fleet.wait("reconnected worker retirement") { a.sent().first?.closeReport != nil }
+        let ack = try #require(b.taken().first)
+        #expect(b.dispatched.isEmpty && ack.closeReport == a.sent().first?.closeReport)
+        #expect(try Fleet.head(tree) == head)
+        #expect(try String(contentsOf: file, encoding: .utf8) == "keep")
+        b.server.queue.sync {
+            b.server.fleet?.dispatch.inbound.removeAll()
+            b.server.fleet?.dispatch.load()
+        }
+        #expect(await control(close, from: sender) == ack)
+        #expect(await control(.closeWorker(stale), from: sender) == nil)
+        try await a.server.queue.runThrowing {
+            let engine = try #require(a.server.fleet?.dispatch)
+            engine.outbound.removeAll()
+            engine.load()
+            #expect(engine.record(id)?.closeReport == ack.closeReport)
+            #expect(engine.acceptRetirement(ack, for: key))
+            var changed = ack
+            changed.title = "Not the acknowledged receipt"
+            #expect(!engine.acceptRetirement(changed, for: key))
+            engine.outbound[id] = sent
+            var bad = ack
+            bad.workerRevision = sent.workerRevision
+            #expect(!engine.acceptRetirement(bad, for: key))
+            bad = ack
+            bad.remoteAgentID = AgentID()
+            #expect(!engine.acceptRetirement(bad, for: key))
+            #expect(engine.record(id)?.closeReport == nil)
+            engine.writeLedger = { _, _ in false }
+            #expect(!engine.acceptRetirement(ack, for: key))
+            #expect(engine.record(id)?.closeReport == nil)
+            engine.writeLedger = FleetStore.write
+            #expect(engine.acceptRetirement(ack, for: key))
+        }
+    }
+
     @Test func workerRejectsGenericControlsAndForgedPushes() async throws {
         let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
         defer { a.stop(); b.stop() }

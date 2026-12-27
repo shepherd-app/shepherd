@@ -442,7 +442,7 @@ final class OrchestratorDesk {
             defer { telling.remove(id) }
             guard await deliver(OrchestratorText.updates(sent, in: current), to: id) else { return }
             // Only what was sent goes: something newer may have arrived since.
-            await note(id) { lead, _ in lead.updates.removeAll { sent.contains($0) } }
+            await note(id) { lead, _ in lead.delivered(sent) }
         }
     }
 
@@ -456,6 +456,7 @@ final class OrchestratorDesk {
             }
             await noting?.value
             guard let current = lead(id), !current.stopped, current.updates.isEmpty else { return }
+            await server.queue.run { [server] in server.fleet?.dispatch.retireWorkers(of: id) }
             for thread in current.finishedThreads { await close(thread, of: id) }
             guard let left = try? await change(id, { lead, _ in lead.unattended() }), !left.isEmpty else { return }
             _ = await deliver(OrchestratorText.reminder(left), to: id)
@@ -517,6 +518,7 @@ final class OrchestratorDesk {
             }
             tell(leadAgent.id)
             pump(leadAgent.id)
+            await server.queue.run { [server] in server.fleet?.dispatch.retireWorkers(of: leadAgent.id) }
         }
         await continueInterrupted()
     }

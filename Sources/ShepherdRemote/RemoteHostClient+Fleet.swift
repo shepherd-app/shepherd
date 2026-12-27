@@ -180,7 +180,7 @@ extension RemoteHostClient {
         let timeout: TimeInterval
         let keepConnectionOnTimeout: Bool
         switch control {
-        case .close: (timeout, keepConnectionOnTimeout) = (120, true)
+        case .close, .closeWorker: (timeout, keepConnectionOnTimeout) = (120, true)
         // Give the receiver's 10 s Pi request time to return before the tool's 20 s deadline.
         case .rename: (timeout, keepConnectionOnTimeout) = (15, true)
         default: (timeout, keepConnectionOnTimeout) = (Self.requestTimeout, false)

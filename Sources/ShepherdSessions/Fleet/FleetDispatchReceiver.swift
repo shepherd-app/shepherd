@@ -355,6 +355,11 @@ extension FleetDispatch {
             entry.record.state = .running
             if let facts = host.threadFacts(agent) {
                 entry.worktree = facts.worktree
+                if entry.record.orchestratorWork != nil {
+                    let state = host.state()
+                    let space = state.agents.first { $0.id == agent }?.spaceID
+                    entry.workerRepo = state.spaces.first { $0.id == space }?.path
+                }
                 // Creating a thread doesn't wait for pi to serve. Its exit can precede this callback.
                 if let problem = facts.stopProblem { return failStoppedRun(id, entry, problem: problem) }
                 entry.record.activity = Self.activity(facts)
@@ -407,9 +412,7 @@ extension FleetDispatch {
         guard var entry = inbound[id], entry.record.parentHostID == sender else {
             return reply(.failure(.init(code: FleetDispatchProtocol.Code.unknownDispatch, message: "That Mac has no such dispatch.")))
         }
-        if entry.record.orchestratorWork != nil, control != .status, control != .cancel {
-            return reply(.failure(Self.workerOwnershipRefusal))
-        }
+        let worker = entry.record.orchestratorWork != nil
         switch control {
         case .status:
             // Polling must not write the inbound log or mask the next status push.
@@ -421,10 +424,28 @@ extension FleetDispatch {
             }
             reply(.success(entry.record))
         case .commit:
+            guard !worker else { return reply(.failure(Self.workerOwnershipRefusal)) }
             commitInbound(id, from: sender, reply: reply)
+        case .closeWorker(let key):
+            guard key.dispatch == id, key.target == hostID, FleetWorkerClose(entry.record) == key,
+                  entry.workerRetained != true, !entry.cancelledBySender, !entry.unsent, !entry.expectsResult, !closingThreads.contains(id) else {
+                return reply(.failure(Self.workerOwnershipRefusal))
+            }
+            let agent = host.state().agents.first { $0.id == key.agent }
+            if entry.record.closeReport != nil || (entry.retiringWorker == key && agent == nil) {
+                if entry.record.closeReport == nil {
+                    inbound[id]?.record.closeReport = "Thread removed before restart. Checkout and branch kept."
+                }
+                guard commitLedger(), let saved = inbound[id] else { return reply(.failure(Self.workerWriteRefusal)) }
+                return reply(.success(saved.record))
+            }
+            guard let agent, mayRetire(entry, agent: agent) else { return reply(.failure(Self.unsafeRetirement)) }
+            closeInbound(id, entry, reply: reply)
         case .close:
+            guard !worker else { return reply(.failure(Self.workerOwnershipRefusal)) }
             closeInbound(id, entry, reply: reply)
         case .rename(let name):
+            guard !worker else { return reply(.failure(Self.workerOwnershipRefusal)) }
             if entry.record.state == .preparing { return reply(.failure(.init(code: "starting", message: "The dispatch is still being prepared."))) }
             guard entry.record.kind == .agentDispatch, entry.record.closeReport == nil,
                   !closingThreads.contains(id), let agent = entry.record.remoteAgentID else {
@@ -486,6 +507,7 @@ extension FleetDispatch {
             if let agent = entry.record.remoteAgentID { host.terminateThread(agent) }
             confirm(entry.record)
         case .message(let text, let delivery):
+            guard !worker else { return reply(.failure(Self.workerOwnershipRefusal)) }
             if entry.record.state == .preparing { return reply(.failure(.init(code: "starting", message: "The dispatch is still being prepared."))) }
             guard !closingThreads.contains(id), entry.record.closeReport == nil,
                   let agent = entry.record.remoteAgentID, [.running, .delivering, .done].contains(entry.record.state),
@@ -543,6 +565,8 @@ extension FleetDispatch {
         guard closingThreads.insert(id).inserted else {
             return reply(.failure(.init(code: "closing", message: "Close is already in progress. Try again to check.")))
         }
+        let worker = entry.record.orchestratorWork != nil
+        if worker { retiring[id] = entry }
         let path = entry.worktree
         let branch = entry.record.branch
         // Older records cannot prove which build folders arrived in a snapshot; close the thread but keep those files.
@@ -551,6 +575,10 @@ extension FleetDispatch {
         Task.detached { [weak self] in
             let result: Result<String, FleetDispatchRefusal>
             do {
+                if worker {
+                    guard let path, let branch, let repo = entry.workerRepo else { throw Self.unsafeRetirement }
+                    try Self.checkWorkerCheckout(path, repo: repo, branch: branch)
+                }
                 let stopped = try await close(agent, id)
                 let cleaned = stopped.allowsBuildCleanup ? path.flatMap { path in branch.map { FleetDispatchGit.cleanBuildOutput(worktree: path, branch: $0, names: candidates) } } : nil
                 let processes = stopped.summary + (stopped.allowsBuildCleanup ? "" : " Build output kept.")
@@ -566,11 +594,24 @@ extension FleetDispatch {
             self?.queue.async {
                 guard let self else { return }
                 self.closingThreads.remove(id)
+                self.retiring[id] = nil
                 switch result {
                 case .failure(let refusal): reply(.failure(refusal))
                 case .success(let report):
                     guard var current = self.inbound[id] else {
                         return reply(.failure(.init(code: FleetDispatchProtocol.Code.unknownDispatch, message: "That Mac has no such dispatch.")))
+                    }
+                    if worker {
+                        guard let key = FleetWorkerClose(entry.record), current.retiringWorker == key,
+                              current.record == entry.record else { return reply(.failure(Self.unsafeRetirement)) }
+                        // Keep the immutable agent identity for exact retries, not a live handle.
+                        current.record.closeReport = report
+                        current.record.updatedAt = self.now
+                        self.inbound[id] = current
+                        guard self.commitLedger(), let saved = self.inbound[id] else {
+                            return reply(.failure(Self.workerWriteRefusal))
+                        }
+                        return reply(.success(saved.record))
                     }
                     current.record.closeReport = report
                     current.record.remoteAgentID = nil
@@ -604,6 +645,8 @@ extension FleetDispatch {
     /// with nothing queued has a result to send back.
     func agentStatusChanged(_ agentID: AgentID, _ status: AgentStatus) {
         moveAgentStatusChanged(agentID, status)
+        // A new local turn supersedes the result even if it finishes before the close arrives.
+        if status == .working || status == .blocked { retainWorker(agentID, explicitStop: false) }
         guard let (id, found) = inbound.first(where: { $0.value.record.remoteAgentID == agentID && $0.value.record.state == .running }) else { return }
         var entry = found
         if status == .done, entry.expectsResult, entry.startedWorking {
@@ -648,6 +691,7 @@ extension FleetDispatch {
         if let failure = facts?.failure { return failRun(id, found, message: failure.message) }
         var entry = found
         entry.expectsResult = false
+        if entry.record.orchestratorWork != nil { entry.workerCompletedAt = facts?.completedAt }
         let token = UUID()
         entry.finishingRun = token
         inbound[id] = entry

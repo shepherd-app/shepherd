@@ -21,6 +21,8 @@ public struct OrchestratorRemote: Codable, Hashable, Sendable {
     public var agentID: AgentID?
     public var branch: String?
     public var result: String?
+    /// Clearing updates on Stop or explicit settlement is not proof of delivery.
+    public var acknowledgedRevision: UInt64?
     /// True until Fleet durably settles the cancellation. False is a receipt, not the
     /// same as nil: older stopped rows predate this field and still need reconciliation.
     public var stopRequested: Bool?
@@ -56,6 +58,34 @@ extension OrchestratorLead {
               var remote = work[i].placement?.remote, remote.dispatchID == dispatch else { return }
         remote.stopRequested = false
         work[i].placement = .fleet(remote)
+    }
+
+    public mutating func delivered(_ sent: [OrchestratorUpdate]) {
+        for update in sent where update.kind == .finished && updates.contains(update) {
+            guard let index = work.firstIndex(where: { $0.id == update.work }),
+                  var remote = work[index].placement?.remote, remote.result == update.text else { continue }
+            remote.acknowledgedRevision = remote.revision
+            work[index].placement = .fleet(remote)
+        }
+        updates.removeAll { sent.contains($0) }
+    }
+
+    public func canRetire(_ record: FleetDispatchRecord) -> Bool {
+        guard !stopped, let number = record.orchestratorWork, let item = self[number],
+              item.state == .done || item.state == .merged, item.detail != Self.stoppedByPerson,
+              item.pullRequest?.merged != false, item.threadID == nil, let remote = item.placement?.remote,
+              remote.stopRequested == nil, remote.uncertain != true,
+              remote.dispatchID == record.id, remote.hostID == record.targetHostID,
+              remote.agentID != nil, remote.agentID == record.remoteAgentID, remote.branch == record.branch,
+              remote.repoKey == record.repoKey, remote.commit == record.commitSHA,
+              record.state == .done, record.cancelPending != true, record.checkingDelivery != true,
+              let revision = remote.revision, revision == remote.acknowledgedRevision,
+              revision == record.workerRevision, let text = record.resultText,
+              remote.result == String(text.suffix(OrchestratorUpdate.textLimit)),
+              !updates.contains(where: { $0.work == number }) else { return false }
+        return !work.contains {
+            $0.state.isOpen && ($0.after.contains(number) || $0.reviews == number)
+        }
     }
 
     public mutating func claimRemote(_ id: Int, remote: OrchestratorRemote, model: String, thinking: ThinkingLevel, at now: Date) -> Bool {
@@ -95,6 +125,7 @@ extension OrchestratorLead {
         switch record.state {
         case .delivering, .done:
             guard let text = record.resultText else { return false }
+            remote.acknowledgedRevision = nil
             remote.result = String(text.suffix(OrchestratorUpdate.textLimit))
             work[i].set(work[i].kind == .change ? .inReview : .done, OrchestratorWork.firstLine(text), at: now)
             tell(id, .finished, text, at: now)

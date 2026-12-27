@@ -147,6 +147,49 @@ struct OrchestratorPlacementTests {
         #expect(stopped.updates.isEmpty && stopped[1]?.state == .stopped)
     }
 
+    @Test func retirementRequiresDeliveryAndSettlementOfThisExactAttempt() throws {
+        var lead = try claimed()
+        var record = FleetDispatchRecord(id: remote.dispatchID, parentAgentID: AgentID(), parentHostID: UUID(),
+            parentHostName: "Lead", targetHostID: remote.hostID, state: .done, title: "Ship", task: "Run",
+            repoKey: remote.repoKey, commitSHA: remote.commit, branch: "fleet/ship", resultText: "PR ready", createdAt: 0)
+        record.orchestratorWork = 1
+        record.remoteAgentID = AgentID()
+        record.workerRevision = 8
+        lead.observeRemote(1, dispatch: remote.dispatchID, record: record, at: now)
+        var unheard = lead
+        try unheard.settle(1, .done, note: "", at: now)
+        #expect(!unheard.canRetire(record))
+        lead.delivered(lead.updates)
+        #expect(!lead.canRetire(record), "still in review")
+        try lead.settle(1, .done, note: "", at: now)
+        lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        #expect(lead.canRetire(record))
+        for state in [OrchestratorWork.State.stopped, .failed, .needsYou, .working, .waiting] {
+            var other = lead
+            try other.settle(1, state, note: "", at: now)
+            #expect(!other.canRetire(record))
+        }
+        var stopped = lead
+        _ = stopped.stop(at: now)
+        #expect(!stopped.canRetire(record))
+        var stale = record
+        stale.workerRevision = 9
+        #expect(!lead.canRetire(stale))
+        stale = record
+        stale.remoteAgentID = AgentID()
+        #expect(!lead.canRetire(stale))
+        var receipt = try #require(lead[1]?.placement?.remote)
+        receipt.uncertain = true
+        var uncertain = lead
+        uncertain.work[0].placement = .fleet(receipt)
+        #expect(!uncertain.canRetire(record))
+        try lead.add(.init(title: "After", brief: "Read", spaceID: SpaceID(), after: [1]), at: now)
+        #expect(!lead.canRetire(record))
+        lead.work[1].after = []
+        lead.work[1].reviews = 1
+        #expect(!lead.canRetire(record))
+    }
+
     @Test func olderWaitingWorkStaysLocal() throws {
         var lead = OrchestratorLead()
         try lead.add(.init(title: "Old", brief: "Run", spaceID: SpaceID()), at: now)

@@ -25,6 +25,9 @@ extension FleetDispatch {
             let previous = workerReceipts[id]
             if previous == record { continue }
             record.workerRevision = max(previous?.workerRevision ?? 0, record.workerRevision ?? 0) + 1
+            if record.state == .delivering, record.workerResultRevision == nil {
+                record.workerResultRevision = record.workerRevision
+            }
             inbound[id]?.record = record
             workerReceipts[id] = record
         }
