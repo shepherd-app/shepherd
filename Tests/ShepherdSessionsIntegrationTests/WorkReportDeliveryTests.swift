@@ -22,11 +22,17 @@ struct WorkReportDeliveryTests {
         #expect(await host.server.pushMessage(toAgent: pi.agent.id, text: text, workReportBatch: batch))
         let queued = try await pi.snapshot { $0.queue?.items.count == 1 }
         let id = try #require(queued.queue?.items.first?.id)
-        #expect(try await pi.thread { $0.items.first?.workReportBatch } == batch)
-        for words in ["edited", text] {
+        let wire = try JSONDecoder().decode(NativeThreadSnapshot.self, from: JSONEncoder().encode(queued))
+        #expect(wire.queue?.items.first?.workReportBatch == batch)
+        #expect(wire.queue?.items.first?.workReports.first?.status == .quiet)
+        _ = try await pi.send(text, from: running)
+        let pair = try await pi.snapshot { $0.queue?.items.count == 2 }
+        #expect(pair.queue?.items.last?.workReports.isEmpty == true)
+        _ = try await pi.queue(.delete(id: try #require(pair.queue?.items.last?.id)), from: pair)
+        for words in [text, "edited", text] {
             #expect(try await pi.queue(.edit(id: id, text: words), from: running).failureCode == nil)
         }
-        #expect(try await pi.thread { $0.items.first?.workReportBatch } == nil)
+        #expect(try await pi.snapshot().queue?.items.first?.workReportBatch == nil)
         pi.release(1)
         pi.release(2)
         let settled = try await pi.snapshot { !$0.running && $0.messages.contains { $0.blocks.first?.text == text } }
@@ -67,6 +73,16 @@ struct WorkReportDeliveryTests {
         }
         let delivered = try await pi.snapshot("saved return") { !$0.running && $0.messages.contains { $0.workReportBatch != nil } }
         #expect(pi.stdin("prompt").first?["message"] as? String == text)
+        #expect(pi.stdin("prompt").first?["workerReport"] as? Bool == true)
+        host.server.originStore.flush()
+        var reopened = delivered.messages
+        for index in reopened.indices {
+            reopened[index].workReportBatch = nil
+            reopened[index].operationID = nil
+        }
+        host.server.originStore.reports(delivered.piSessionID).restore(in: &reopened)
+        let restored = try #require(reopened.first { $0.workReportBatch == batch })
+        #expect(restored.operationID == delivered.messages.first { $0.workReportBatch == batch }?.operationID)
         let reports = delivered.messages.flatMap(\.workReports)
         #expect(reports == batch.reports(in: text))
         #expect(reports.first?.status == .needsYou)
@@ -75,6 +91,7 @@ struct WorkReportDeliveryTests {
         let pasted = try await pi.snapshot("pasted prompt") { snapshot in
             !snapshot.running && snapshot.messages.filter { $0.role == "user" && $0.blocks.first?.text == text }.count == 2
         }
+        #expect(pi.stdin("prompt").last?["workerReport"] == nil)
         #expect(pasted.messages.flatMap(\.workReports) == reports)
         #expect(pasted.messages.last { $0.role == "user" }?.workReportBatch == nil)
     }

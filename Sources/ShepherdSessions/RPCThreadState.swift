@@ -2512,6 +2512,7 @@ final class RPCThreadState {
             let stopped = self.stoppedReplies, stalled = self.stalledReplies
             let sentReferences = self.origins.compactMapValues(\.references)
             let adjust = self.historyAdjuster()
+            let reportArchive = self.piSessionID.flatMap { self.originStore?.reports($0) }
             let sessionID = self.session.id, directory = self.session.cwd
             self.enqueueHistoryProjection(sequence: sequence, superseded: { measured(result) }) { [weak self] in
                 guard let self else { return }
@@ -2529,6 +2530,7 @@ final class RPCThreadState {
                     let all = extra.isEmpty ? ordered : ordered + Self.markingStopped(extra, stopped: stopped, stalled: stalled)
                     let images = ThreadImages.hasImages(all) ? ThreadImages.table(for: projector.shown(all)) : [:]
                     var history = projector.append(all, sentReferences: sentReferences, images: images, adjust: adjust)
+                    reportArchive?.restore(in: &history)
                     ReplyImages.name(in: &history, directory: directory)
                     let estimate = projector.estimator.estimate()
                     Self.signposter.endInterval("History projection", interval)
