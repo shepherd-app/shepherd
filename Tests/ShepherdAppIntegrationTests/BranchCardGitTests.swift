@@ -116,14 +116,15 @@ struct BranchCardActionTests {
         await store.refresh()
         #expect(!store.handle.syncs && store.status?.git.sync?.upstream != nil)
         let config = repo.clone.appendingPathComponent(".git/config")
-        let before = try (repo.head(), Data(contentsOf: config))
+        let (head, tracking) = (try repo.head(), try Data(contentsOf: config))
 
         for action in [BranchCardAction.pull, .sync, .publishAgain, .track("origin/main")] {
             #expect(action.syncsUpstream)
             vm.performBranchCard(action, on: id)
             #expect(vm.branchSheet == nil && !store.pulling)
         }
-        #expect(try repo.head() == before.0 && Data(contentsOf: config) == before.1)
+        #expect(try repo.head() == head)
+        #expect(try Data(contentsOf: config) == tracking)
         #expect(!BranchCardAction.push.syncsUpstream && !BranchCardAction.update.syncsUpstream && !BranchCardAction.fetch.syncsUpstream)
 
         vm.branchSyncWrites = true
