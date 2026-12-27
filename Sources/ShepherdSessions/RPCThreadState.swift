@@ -151,6 +151,12 @@ final class RPCThreadState {
     private var transcriptRequests = 0
     var beforeTranscriptRead: (() -> Void)?
     private(set) var transcriptBuildCount = 0
+    var startup: Startup?
+    /// Installed by SessionServer: this start's outcome, and first, that it ran out of time. Called on the session queue.
+    var onStartupEnded: ((AgentStartupReceipt.Status) -> Void)?
+    var onStartupExpired: (() -> Void)?
+    var onStartupStopped: (() -> Void)?
+    var onStartupMismatch: (() -> Void)?
     /// Installed by SessionServer: called once, on the session queue, when the thread first
     /// serves (pi has answered `get_state` and `get_messages`).
     var onServable: (() -> Void)?
@@ -170,15 +176,36 @@ final class RPCThreadState {
     /// The held messages while their recovery checkpoints stage, before `dispatch` or the queue adds their rows: the first
     /// snapshot still shows them (#449).
     private var stagingOpenings: [QueueItem] = []
-    /// The held messages while they wait for a recovery save slot: only memory would have them otherwise.
-    var openingsAwaitingSave: [QueueItem] { awaitingSaveRetry ? stagingOpenings : [] }
+    /// Keep every follower durable while its predecessors are admitted, even
+    /// before the first save attempt. Ownership moves at the write-ahead commit.
+    var openingsAwaitingSave: [QueueItem] { stagingOpenings }
+
+    func openingTracked(_ id: UUID) {
+        stagingOpenings.removeAll { $0.entry.id == id }
+    }
     /// A message the host already took was refused its recovery save and is tried again shortly (`retryAfterSaveRefusal`).
     /// Nothing else goes to pi meanwhile (`piBusy`).
     var awaitingSaveRetry = false
     /// How often in a row the queue's own delivery was refused its recovery save.
     var drainSaveRefusals = 0
     /// Requests get a snapshot rather than `native_starting`.
-    var isServable: Bool { piSessionID != nil && !historyPending && !originsPending }
+    private var startupTerminated = false
+    private var bootComplete: Bool { !startupTerminated && !awaitingStartupBinding && hasBooted }
+    var isServable: Bool { bootComplete && startup?.matches(model: model, thinking: thinking) != false }
+    private var hasBooted: Bool { piSessionID != nil && !historyPending && !originsPending }
+    var awaitingStartupBinding = false
+    /// Everything but its pane's binding is there (for tests).
+    var waitsOnlyForBinding: Bool { awaitingStartupBinding && hasBooted }
+
+    /// Binding is the commit point for a new launch. Before it, neither a
+    /// failed save nor cancellation may leave an already-sent opening.
+    func startupBound() {
+        guard awaitingStartupBinding, session.isAlive, startup != nil else { return }
+        awaitingStartupBinding = false
+        // As after every other step that makes it servable: saved work is taken up before the opening goes.
+        commit()
+        announceIfServable()
+    }
     private(set) var generation = UUID().uuidString
     private(set) var revision: UInt64 = 0
     /// Called on the session queue each time `revision` moves.
@@ -426,6 +453,7 @@ final class RPCThreadState {
                 askedQuestion = question
                 onQuestionChanged?(question)
             }
+            startup?.dialogsChanged(dialogs)
             updateBootstrapDeadline()
         }
     }
@@ -601,7 +629,9 @@ final class RPCThreadState {
     var pushQuestion: String?
     /// The user stopped this run: pi ends a run stopped mid-tool-call with an error reply,
     /// which is not a turn that failed.
-    var stopRequested = false
+    var stopRequested = false {
+        didSet { if stopRequested { startup?.finish(.cancelled) } }
+    }
     /// What a Stop ended, which projects as `aborted` rather than as a failure: tool calls that
     /// failed as it aborted them, and the error replies pi ended those runs with (by pi's
     /// timestamp).
@@ -901,6 +931,7 @@ final class RPCThreadState {
     /// Startup that is still making progress (another history page landed) is bounded afresh from now.
     private func bootstrapProgressed() {
         guard bootstrapTimeout != nil, !isServable else { return }
+        startup?.progressed()
         let failed = bootstrapFailure != nil
         bootstrapWaitingForHuman = nil
         updateBootstrapDeadline()
@@ -1511,7 +1542,10 @@ final class RPCThreadState {
                 return
             }
             switch request {
-            case .snapshot(_, nil, _) where startupDialogs && bootstrapFailure == nil && (!dialogs.isEmpty || !questions.isEmpty), .answer:
+            case .snapshot(_, nil, _) where startupDialogs && bootstrapFailure == nil && (startup != nil || !dialogs.isEmpty || !questions.isEmpty), .answer:
+                break
+            case .abort where startup != nil || startupTerminated:
+                // Use the ordinary generation and operation table, including duplicate replies.
                 break
             case .send where holdsSendsWhileStarting && inputAuthorization()
                 && holdSend(request, alone: olderClient || isolateSend, completion: completion):
@@ -1752,6 +1786,19 @@ final class RPCThreadState {
                 if interruptsBackgroundWait, case .accepted = result { self?.signalParentInput(waiting: true) }
                 completion(result)
             }
+        case .abort where !isServable:
+            guard inputAuthorization(), let startup, !startupTerminated,
+                  !openingPrompts.contains(where: { $0.entry.id == operationID }) else {
+                completion(.failure(code: "invalid", message: "Refresh the thread before stopping this start."))
+                return
+            }
+            // Fence readiness synchronously. Neither finish callbacks nor a late bootstrap
+            // response while the child exits may make the opening deliverable again.
+            startupTerminated = true
+            onStartupStopped?()
+            startup.finish(.cancelled)
+            session.kill()
+            completion(accepted)
         case .abort:
             // Stopping refuses what pi is waiting on: a question has no Dismiss, and a turn
             // waiting on an answer would not stop.
@@ -2347,9 +2394,33 @@ final class RPCThreadState {
                         onLateResponse: acceptLateResponse ? { receive(.success($0)) } : nil, completion: receive)
     }
 
+    /// A late bootstrap reply must not flush unread prompts while the timed-out
+    /// process is being reaped. Retry takes them only after the process exits.
+    func expireStartup() {
+        startupTerminated = true
+        session.kill()
+    }
+
     private func announceIfServable() {
-        guard isServable, !announcedServable else { return }
+        guard bootComplete, !announcedServable else { return }
         announcedServable = true
+        // Inventory is not proof of the route the child actually opened. Do not
+        // drain, publish readiness or take the first item out of the hold on drift.
+        if let startup, !startup.matches(model: model, thinking: thinking) {
+            startupTerminated = true
+            onStartupMismatch?()
+            startup.finish(.failed("The harness did not confirm the selected model and thinking level."))
+            session.kill()
+            return
+        }
+        if let startup {
+            guard session.isAlive, piSessionID?.isEmpty == false, !historyUnread else {
+                startup.finish(.failed("Could not verify the harness session and history."))
+                session.kill()
+                return
+            }
+            startup.ready()
+        }
         bootstrapFailure = nil
         bootstrapTimeout = nil
         let held = openingPrompts
@@ -2370,8 +2441,28 @@ final class RPCThreadState {
     /// A Goal loop's step stopped before its thread serves: there is no turn to abort, and its opening prompt (`id`) must
     /// not go. What a person sent meanwhile stays.
     func withdrawOpeningPrompt(id: UUID) {
+        if startup?.openingID == id { startup?.finish(.cancelled) }
         openingPrompts.removeAll { $0.entry.id == id }
         commit()
+    }
+
+    /// Takes over a message the thread's stopped harness never read. Its crash copy, saved while that one started, is the
+    /// same message: left there, it would keep this one from going until it was restored, and be restored beside it.
+    func takeOver(_ incoming: [QueueItem]) {
+        guard !incoming.isEmpty else { return }
+        let ids = Set(incoming.map(\.entry.id))
+        if var saved = recoveryAtLaunch {
+            saved.pending.removeAll { ids.contains($0.entry.id) }
+            saved.items.removeAll { ids.contains($0.entry.id) }
+            let holdsWork = saved.active || !saved.pending.isEmpty || !saved.items.isEmpty || saved.operationID != nil || saved.question != nil
+            recoveryAtLaunch = holdsWork ? saved : nil
+        }
+        if isServable {
+            for item in incoming { hold(item) }
+        } else {
+            openingPrompts += incoming.filter { item in !openingPrompts.contains { $0.entry.id == item.entry.id } }
+            commit()
+        }
     }
 
     /// Holds `item` until the thread serves (once per id), or sends it now when it does.
@@ -2423,6 +2514,10 @@ final class RPCThreadState {
             completion(.failure(code: "host_updating", message: "Host update in progress."))
             return true
         }
+        guard !startupTerminated, !openingPrompts.contains(where: { $0.entry.id == operationID }) else {
+            completion(.failure(code: "operation_conflict", message: "Refresh the thread before sending."))
+            return true
+        }
         let accepted = NativeThreadResult.accepted(operationID: operationID)
         let operation = Operation(fingerprint: fingerprint)
         operation.result = accepted
@@ -2458,13 +2553,26 @@ final class RPCThreadState {
     /// meanwhile (`persist_failed`, which took nothing), is sent again after a while; then it waits in the paused queue.
     /// A held message that pi refused gives back the design references' copies it carried (`onDesignPayloadsWithdrawn`).
     /// Its sender was already told it was taken, so the thread says why it wasn't, with its words.
-    private func deliverOpeningPrompt(_ item: QueueItem, attempt: Int = 0, then next: @escaping () -> Void = {}) {
+    private func deliverOpeningPrompt(_ item: QueueItem, attempt: Int = 0, fenced: Bool = false, then next: @escaping () -> Void = {}) {
         let sessionID = session.id, id = item.entry.id, generation = generation
         guard NativeImage.fitOneSend(item.images) else {
+            startup?.refused(id, reason: "Opening images exceed the size limit.")
             ShepherdLog.warning("rpc session \(sessionID) refused its opening prompt: its images are over the limits")
             stagingOpenings.removeAll { $0.entry.id == id }
             if !item.designPayloads.isEmpty { onDesignPayloadsWithdrawn?(item.designPayloads) }
             next()
+            return
+        }
+        // Commands can bypass normal message admission. Retire the durable unread
+        // proof before even a command can reach the harness.
+        if !fenced, item.entry.text.hasPrefix("/") {
+            let candidate = checkpointForInput(item, pending: true)
+            prepareRecovery(candidate, operation: id) { [weak self] saved in
+                guard let self, self.session.isAlive, self.stagingOpenings.contains(where: { $0.entry.id == id }) else { return }
+                guard saved else { self.sendOpeningLater(item, attempt: attempt, then: next); return }
+                self.openingTracked(id)
+                self.deliverOpeningPrompt(item, attempt: attempt, fenced: true, then: next)
+            }
             return
         }
         pushRunArmed = true
@@ -2477,6 +2585,9 @@ final class RPCThreadState {
             }
             self?.stagingOpenings.removeAll { $0.entry.id == id }
             if case .failure(let code, let message) = result {
+                if code != "outcome_unknown" {
+                    self?.startup?.refused(id, reason: message.isEmpty ? code : message)
+                }
                 ShepherdLog.warning("rpc session \(sessionID) refused its opening prompt: \(code) \(message)")
                 let words = item.entry.text.isEmpty ? "" : "\n\nYour message: \(item.entry.text)"
                 self?.recordHostNotice(message + words)
@@ -2500,6 +2611,7 @@ final class RPCThreadState {
             commit()
             return
         }
+        startup?.refused(id, reason: "The opening message could not be saved.")
         queueStagedOpenings(notice: stopRequested ? nil : "A message could not be saved for recovery, so the queue is waiting. Resume the queue to send it.")
         commit()
         idleAfterQueue()
@@ -3192,6 +3304,7 @@ final class RPCThreadState {
     /// pi switched sessions (new_session / switch): nothing from the previous
     /// session may be acted on with the old generation.
     private func resetForNewSession() {
+        startup?.finish(.cancelled)
         backgroundWork = nil
         backgroundTasks = []
         cancelRecovery()
@@ -4200,7 +4313,7 @@ final class RPCThreadState {
         var base = NativeThreadSnapshot(
             piSessionID: initializing ? "" : (piSessionID ?? ""), generation: generation, revision: revision, running: running || retryDispatch != nil,
             model: model, thinking: thinking, thinkingLevels: thinkingLevels,
-            supportedActions: initializing ? ["answer"] : Self.supportedActions.filter { !compactsItself || $0 != "compact" } + (goalsAvailable ? ["goal"] : []) + (checkpointRecovery?.version == 1 ? ["checkpointRecovery"] : []) + (backgroundTasks.isEmpty ? [] : ["backgroundTasks"]), dialogsSupported: true,
+            supportedActions: initializing ? ["answer"] + (startup == nil ? [] : ["abort"]) : Self.supportedActions.filter { !compactsItself || $0 != "compact" } + (goalsAvailable ? ["goal"] : []) + (checkpointRecovery?.version == 1 ? ["checkpointRecovery"] : []) + (backgroundTasks.isEmpty ? [] : ["backgroundTasks"]), dialogsSupported: true,
             dialogs: [], widgets: snapshotWidgets, messages: [], provisional: [],
             clipped: !clips.isEmpty,
             runtime: "rpc", stats: stats, commands: commands, subagents: snapshotSubagents, context: context,
@@ -4800,6 +4913,7 @@ extension RPCThreadState {
     /// answered, a turn being captured. Each settles in moments. A question left open, a queue, a steer the engine has not
     /// read, a running tool or helper is no blocker: those are carried. Must run under the session's queue hierarchy.
     var handoffBlocker: String? {
+        if startup != nil { return "starting" }
         // An engine that never became ready is handed over as it is, and asked again by the next build.
         guard bootstrapFailure == nil else { return nil }
         if !isServable || !openingPrompts.isEmpty || !stagingOpenings.isEmpty { return "starting" }

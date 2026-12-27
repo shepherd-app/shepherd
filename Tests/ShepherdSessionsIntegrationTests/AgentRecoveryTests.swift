@@ -374,6 +374,36 @@ struct AgentRecoveryTests {
         #expect(pi.stdin("prompt").count == 1, "The current opening prompt is not an old recovery checkpoint")
     }
 
+    @Test func crashAfterOpeningWriteDoesNotOfferRetryOrReplay() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let pi = try await PiAgent.launch(on: host, env: ["STUB_PI_STARTUP_GATE": "boot", "STUB_PI_PROMPT_GATE": "wait"])
+        let opening = try #require(OpeningPrompt("tools:0 once", agentID: pi.agent.id))
+        await host.server.sendOpeningPrompt(opening, sessionID: pi.sessionID)
+        #expect(try store(host).checkpoint(for: pi.agent.id)?.unreadOpenings == [opening.operationID])
+        let later = UUID()
+        let image = ThreadImagesTests.nativeImage(ThreadImagesTests.png())
+        let input = NativeThreadRequest.send(expectedSessionID: "", generation: "", operationID: later,
+                                              text: "later unsent", delivery: .followUp, images: [image])
+        #expect(try await pi.request(input) == .accepted(operationID: later))
+        try Data().write(to: host.dir.appendingPathComponent("boot"))
+        _ = try await pi.waitForStdin("prompt")
+        let copy = try crashCopy(of: host)
+        let restarted = try ScratchServer(dir: copy)
+        defer { restarted.stop() }
+        let saved = try #require(try store(restarted).checkpoint(for: pi.agent.id))
+        #expect(saved.unreadOpenings == [later])
+        #expect(await restarted.server.agentsNeedingStartupRecovery().isEmpty)
+        #expect(saved.pending.map(\.entry.id) == [opening.operationID, later])
+        #expect(saved.pending.last?.images == [image])
+        #expect(restarted.server.state.agents.first?.startPhase == nil)
+        let restored = try await resume(pi, on: restarted)
+        let paused = try await restored.snapshot { $0.queue?.paused == true }
+        #expect(paused.queue?.items.map(\.text) == [opening.text, "later unsent"])
+        #expect(paused.queue?.items.last?.images.count == 1)
+        #expect(restored.stdin("prompt").isEmpty && restored.stdin("resume_session").isEmpty)
+    }
+
     @Test func failedStartsDoNotConsumeRecoveryOrOverwriteItsCheckpoint() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }

@@ -45,6 +45,20 @@ public final class NativeThreadImages {
     private var fetch: Fetch?
     private var sessionID: String?
     private var cache: [String: Data] = [:]
+    private var reviewRevision: UUID?
+    private var reviewed = Set<String>()
+
+    /// A large set need not remain resident together. Keep only the IDs that
+    /// passed image verification for this connection and this exact revision.
+    func beginReview(_ revision: UUID?) {
+        guard revision != reviewRevision else { return }
+        reviewRevision = revision
+        reviewed.removeAll()
+        releaseHeld()
+        askAgain()
+    }
+
+    func reviewedImage(_ id: String) -> Bool { reviewed.contains(id) }
     private var order: [String] = []
     private var bytes = 0
     /// One entry per image on its way. `token` says which fetch it is: a fetch that was cancelled, or outlived a session change,
@@ -245,6 +259,9 @@ public final class NativeThreadImages {
         // A newer session has taken over while the last piece was on its way: this image is not its to keep.
         guard session == epoch, !Task.isCancelled else { return .cancelled }
         remember(ref.id, data)
+        if let reviewRevision, ref.id.hasPrefix("held|\(reviewRevision.uuidString)|") {
+            reviewed.insert(ref.id)
+        }
         return .image(data)
     }
 

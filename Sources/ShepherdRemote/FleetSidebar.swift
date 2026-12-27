@@ -330,7 +330,7 @@ public struct FleetSidebarState: Equatable, Sendable {
                 groups.needsYou.append(item)
             }
         }
-        let running = Set(model.running.map(\.ref))
+        let running = Set((model.starting + model.running).map(\.ref))
         let asking = Set(model.needsYou.map(\.ref))
         groups.automationRuns = model.automations.filter { row in row.run.map { !asking.contains($0) } ?? false }
         var runRows: [AutomationKey: [FleetThreadRow]] = [:]

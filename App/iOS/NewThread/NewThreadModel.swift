@@ -35,6 +35,8 @@ final class NewThreadModel {
     private(set) var hostID: UUID?
     private(set) var spaceID: SpaceID?
     private(set) var defaults = NewThreadDefaults()
+    /// The model is one picked for the last thread, not a saved default (`NewThreadReadiness.Choice.picked`).
+    private var startsOnPicked = false
     private(set) var modelOptions: [String] = []
     /// The host's catalog, once it answers: whether the chosen model takes a thinking level.
     private(set) var models: ModelListing? {
@@ -47,7 +49,7 @@ final class NewThreadModel {
     /// The chosen repo's Startup model, as the same answer says it.
     @ObservationIgnored private var spaceModel: String?
     /// Another repo was chosen and its Startup model hasn't answered.
-    @ObservationIgnored private var spaceModelUnread = false
+    private var spaceModelUnread = false
     private(set) var repoQuery = ""
     /// The repo list's rows matching `repoQuery`.
     private(set) var repoMatches: [NewThreadRepoRow] = []
@@ -94,7 +96,7 @@ final class NewThreadModel {
                  spaceID: creation.spaceID, cwd: creation.cwd, model: creation.model, thinking: creation.thinking,
                  initialPrompt: creation.initialPrompt, worktreeBranch: creation.worktreeBranch,
                  worktreeBase: creation.worktreeBase, worktreeFetchFirst: creation.worktreeFetchFirst,
-                 initialImages: images, serviceTier: creation.serviceTier, agentID: id)
+                 initialImages: images, serviceTier: creation.serviceTier, agentID: id, thinkingPicked: creation.thinkingPicked)
          }) {
         self.hosts = hosts
         self.threads = threads
@@ -134,7 +136,7 @@ final class NewThreadModel {
     var blocker: NewThreadBlocker? { NewThreadRules.blocker(draft) }
 
     /// The phone's Send (DuoClosedNewThread): nothing blocks it and there's a prompt to send.
-    var canSend: Bool { blocker == nil && modelBlocker == nil && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var canSend: Bool { blocker == nil && !spaceModelUnread && modelBlocker == nil && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     // MARK: Lifetime
 
@@ -329,18 +331,36 @@ final class NewThreadModel {
         defaults.edit(model: id)
     }
 
-    /// Why the chosen model can't start, where the host says what New thread offers (a harness beside pi, or pi off):
-    /// only that starts, never pi's default behind it.
-    var modelBlocker: String? {
-        // "Host default" is no model named: the host's own.
-        let chosen = defaults.model.isEmpty ? hostDefaultModel ?? "" : defaults.model
-        guard models?.newThreadModels != nil, !modelOptions.contains(chosen) else { return nil }
-        return modelOptions.isEmpty ? "No models available. In Settings, choose a harness to enable it or sign in." : "Choose a model."
+    /// Why the form can't start on the model it holds, or that none is chosen; nil when it can, and while the host's answers are
+    /// still to come. Nothing is ever picked in its place.
+    var readiness: NewThreadReadiness? {
+        guard defaults.ready, !spaceModelUnread else { return nil }
+        let picked = defaults.modelEdited || startsOnPicked
+        let choice = NewThreadReadiness.Choice(model: defaults.model, picked: picked,
+                                               savedThinking: picked || defaults.thinkingEdited ? nil : defaults.thinking)
+        return NewThreadReadiness(choice, listing: models, levels: thinkingLevels, host: host?.name ?? "the host", installs: false)
+    }
+
+    /// Why Send is off for the model, for its hint.
+    var modelBlocker: String? { readiness?.blocker }
+
+    /// What a button of the readiness card does. Those that fix a harness open its page in Settings, where the form's draft waits.
+    func act(on action: NewThreadReadiness.Action) {
+        switch action {
+        // Settings' list, which names every harness: none is the one to set up.
+        case .setUpHarnesses: openSettings(.root)
+        case .signIn(let engine, _), .turnOn(let engine), .install(let engine): openSettings(engine)
+        case .chooseModel, .chooseThinking: panel = .model
+        case .use(let model):
+            setModel(model)
+            panel = nil
+        case .tryAgain: Task { await retryModels() }
+        }
     }
 
     /// Thinking is offered only for a model that takes a level (DESIGN › Composer); a catalog
-    /// still loading, or one that does not know the model, keeps it.
-    var offersThinking: Bool { !thinkingLevels.isEmpty }
+    /// still loading, or one that does not know the model, keeps it. While no model is chosen there is none to set.
+    var offersThinking: Bool { !thinkingLevels.isEmpty && readiness?.keepsChoice != false }
 
     /// The levels the host offers the chosen model before its pi starts (`ThinkingLevel.offered`).
     var thinkingLevels: [ThinkingLevel] {
@@ -374,11 +394,13 @@ final class NewThreadModel {
 
     /// The picker's "Sign in to another provider…" or an empty harness's Open Settings: the form goes (it comes back on the next
     /// New thread, as it was), and Settings opens on the harness's page.
-    func openSettings(_ engine: AgentEngine) {
+    func openSettings(_ engine: AgentEngine) { openSettings(SettingsPage.harness(engine).route(host: hostID)) }
+
+    private func openSettings(_ route: SettingsRoute) {
         panel = nil
         Self.reclaimed = self
         navigator.dismissPresented()
-        navigator.open(.settings(SettingsPage.harness(engine).route(host: hostID)))
+        navigator.open(.settings(route))
     }
 
     func retry(host id: UUID) { hosts.retry(id) }
@@ -449,8 +471,10 @@ final class NewThreadModel {
 
     private func applyStartingModel(hostID: UUID) {
         guard !defaults.modelEdited else { return }
-        defaults.model = LastNewThreadModel.starting(spaceModel: spaceModel, hostModel: hostDefaultModel, listing: models, host: hostID,
-                                                     spaceModelUnread: spaceModelUnread)
+        let choice = LastNewThreadModel.starting(spaceModel: spaceModel, hostModel: hostDefaultModel, listing: models, host: hostID,
+                                                 spaceModelUnread: spaceModelUnread)
+        startsOnPicked = choice.picked
+        defaults.model = choice.model
     }
 
     /// The picker's Try again: the host asks the harnesses it couldn't read again.
@@ -517,12 +541,18 @@ final class NewThreadModel {
     /// only while the initiating presentation still owns completion.
     @discardableResult
     func start() -> Task<Void, Never>? {
-        guard let creation = NewThreadRules.creation(draft), let hostID, let client = hosts.host(hostID)?.connectedClient else { return nil }
-        if let modelBlocker { errorText = modelBlocker; return nil }
+        guard var creation = NewThreadRules.creation(draft), let hostID, let client = hosts.host(hostID)?.connectedClient else { return nil }
+        // The card says why; the prompt stays.
+        guard !spaceModelUnread, readiness == nil else { return nil }
         starting = true
         errorText = nil
         keptPrompt.send(prompt)
-        if let model = creation.model { LastNewThreadModel.record(model, host: hostID) }
+        let listed = creation.model
+        if let listed { LastNewThreadModel.record(listed, host: hostID) }
+        // A row of pi's says so to a host that finds its bare id on several harnesses.
+        creation.model = listed.map { NewThreadReadiness.launchModel($0, listing: models) }
+        // Only a level the person picked, and that the model is known to take, is held to.
+        creation.thinkingPicked = defaults.thinkingEdited && thinkingLevels.contains(creation.thinking)
         let images = attachments.map(\.image)
         let presentationID = navigator.presented?.id
         // A host that takes the phone's id for it adds the thread, and pushes it, before its checkout and pi are ready: it opens
@@ -537,7 +567,7 @@ final class NewThreadModel {
             keptPrompt.opened()
             // The prompt shows while the host's pi starts, as the row the host's first snapshot carries.
             if let opening = OpeningPrompt(creation.initialPrompt, agentID: agentID) {
-                threads.store(for: ref).preview(opening.preview(model: creation.model, thinking: creation.thinking.rawValue))
+                threads.store(for: ref).preview(opening.preview(model: listed, thinking: creation.thinking.rawValue))
             }
             starting = false
             guard let presentationID, navigator.presented?.id == presentationID else { return }
@@ -567,6 +597,8 @@ final class NewThreadModel {
                 errorText = Self.message(error)
                 starting = false
                 keptPrompt.failed(prompt)
+                // The host turned it down on what it knows now: the list here may be older, and its card says how to fix it.
+                await loadCatalog(client, hostID: hostID, requestID: defaults.requestID)
                 // It opened, then failed to start (its checkout couldn't be made) and went: the form comes back with the draft,
                 // unless the person went elsewhere.
                 if let opened, navigator.selectedThread == opened || navigator.selectedThread == nil, navigator.presented == nil {

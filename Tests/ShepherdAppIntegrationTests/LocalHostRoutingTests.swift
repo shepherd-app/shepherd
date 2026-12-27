@@ -67,7 +67,7 @@ struct LocalHostRoutingTests {
         }
 
         try host.server.startLocalListener(path: host.dir.appendingPathComponent("h.sock").path)
-        let app = try await connectApp(to: host, settings: configure, pins: pins(host.server.state), beforeConnect: beforeConnect)
+        let app = try await connectApp(to: host, settings: { $0.defaultModel = "stub/model-a"; configure($0) }, pins: pins(host.server.state), beforeConnect: beforeConnect)
         let vm = app.vm
         try await eventuallyOnMain("the host's workspace as the app's", timeout: .seconds(30)) {
             vm.state.agents == host.server.state.agents && vm.state.spaces == host.server.state.spaces
@@ -180,6 +180,33 @@ struct LocalHostRoutingTests {
         try? FileManager.default.removeItem(at: other)
     }
 
+    @Test func lostCreationReplyDoesNotRestoreASendableDuplicate() async throws {
+        try StubPi.installAsEngine()
+        let s = try await Self.setUp()
+        defer { s.stop() }
+        let server = s.host.server
+        let create = try #require(server.onRemoteCreateAgent)
+        let calls = Locked([AgentID]())
+        server.onRemoteCreateAgent = { [weak server] request, done in
+            if let id = request.agentID { calls.withValue { $0.append(id) } }
+            create(request) { result in
+                server?.dropLocalClients()
+                done(result)
+            }
+        }
+        s.vm.openNewThread(in: s.space.id)
+        s.vm.newThread.prompt = "tools:0 once"
+        try await eventuallyOnMain("ready") { s.vm.newThread.blocker(s.vm) == nil }
+        s.vm.newThread.send(s.vm)
+        try await eventuallyOnMain("reconnected with the original thread", timeout: .seconds(30)) {
+            guard let id = calls.current.first else { return false }
+            return s.vm.localHost?.phase == .connected && s.vm.selectedAgentID == id
+                && s.onHost(id) != nil && !s.vm.sidebarPreparingOpeningTurns.contains(id)
+        }
+        #expect(calls.current.count == 1)
+        #expect(s.vm.newThread.prompt.isEmpty && s.vm.newThread.error == nil)
+    }
+
     @Test func aNewThreadStartsOnTheHostAndIsSelectedHere() async throws {
         try StubPi.installAsEngine()
         let s = try await Self.setUp()
@@ -256,6 +283,8 @@ struct LocalHostRoutingTests {
         s.vm.newThread.worktree = true
         s.vm.newThread.worktreeBranch = .named("agent/fix-login")
         s.vm.newThread.prompt = "Fix the login redirect"
+        let image = NativeImage(mimeType: "image/png", data: Data([7, 8, 9]), name: "draft.png")
+        s.vm.newThread.attachments.add([("draft.png", ImageAttachment(name: "draft.png", image: image))])
         try await eventuallyOnMain("the new thread's defaults") { s.vm.newThread.blocker(s.vm) == nil }
         s.vm.newThread.send(s.vm)
         try await eventuallyOnMain("the thread, selected while its checkout is made") {
@@ -265,6 +294,29 @@ struct LocalHostRoutingTests {
         let pane = { s.host.server.state.tabs.first { $0.id == agent.tabID }?.layout.leaf(withID: agent.paneID ?? PaneID()) }
         #expect(pane()?.sessionID == nil, "its pi waits for the checkout")
         #expect(s.vm.newThread.prompt.isEmpty && s.vm.newThread.blocker(s.vm) != "Starting…")
+        let receipt = try #require(agent.localOpeningReceipt)
+        // Freeze just the committed files while Git is still gated. A new host
+        // must own the exact original, without relying on the app's optimistic echo.
+        let copy = try makeScratchDirectory("prebind")
+        for name in ["state.json", "agent-recovery"] {
+            try FileManager.default.copyItem(at: s.host.dir.appendingPathComponent(name), to: copy.appendingPathComponent(name))
+        }
+        let cold = try ScratchServer(dir: copy)
+        defer { cold.stop() }
+        let checkpoint = try #require(try AgentRecoveryStore(directory: copy.appendingPathComponent("agent-recovery")).checkpoint(for: agent.id))
+        #expect(checkpoint.pending.map(\.entry.text) == ["Fix the login redirect"])
+        #expect(checkpoint.pending.first?.images == [image])
+        #expect(cold.server.state.agents.first?.startPhase == .cantStart)
+        #expect(await cold.server.agentsNeedingStartupRecovery().isEmpty)
+        let path = copy.appendingPathComponent("h.sock").path
+        let tokenURL = copy.appendingPathComponent("remote-token")
+        try cold.server.startLocalListener(path: path, tokenURL: tokenURL)
+        let client = RemoteHostClient(localSocket: path)
+        defer { client.disconnect() }
+        let token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = try await client.connect(host: "", port: 0, token: token, clientName: "Shepherd")
+        #expect(try await client.localStartResult(agent.id, receipt: receipt) == true)
+        #expect(try await client.localStartResult(agent.id, receipt: UUID()) == nil)
 
         FileManager.default.createFile(atPath: gate.path, contents: nil)
         try await eventuallyOnMain("its pi in the checkout", timeout: .seconds(20)) { pane()?.sessionID != nil }

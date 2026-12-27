@@ -131,6 +131,8 @@ extension NativeThreadMessage {
     /// A send this client captured that the host has not accepted: the thread draws it as "Sending…" in the place its
     /// accepted echo (`pending:<id>`, "pending" or "queued") then takes over.
     public static let sendingStatus = "sending"
+    /// A local presentation of a pending row backed by a host Retry identity.
+    static let heldStatus = "held"
 }
 
 extension NativeThreadSubmission {
@@ -140,7 +142,10 @@ extension NativeThreadSubmission {
 
 extension NativeTurn {
     /// The note under a user turn's last bubble: "Sending…" while the host has not accepted it.
-    public var sendingNote: String? { bubbles.last?.sending == true ? NativeThreadSubmission.sendingNote : nil }
+    public var sendingNote: String? {
+        if messages.last?.status == NativeThreadMessage.heldStatus { return "Not sent · Waiting for Retry" }
+        return bubbles.last?.sending == true ? NativeThreadSubmission.sendingNote : nil
+    }
 }
 
 /// A skill or prompt template the user sent with `/skill:name` or `/name`, which pi expanded
@@ -220,6 +225,11 @@ public struct NativeSentCommand: Equatable, Sendable {
 
 public func nativeUserBubbles(_ message: NativeThreadMessage) -> [NativeUserBubble] {
     let sending = message.status == NativeThreadMessage.sendingStatus
+    if message.status == NativeThreadMessage.heldStatus {
+        return [NativeUserBubble(id: message.entryID, text: message.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n"),
+                                 sentAt: nil, images: message.blocks.count { $0.kind == .unsupportedImage }, pending: true,
+                                 elements: message.browserElements ?? [], imageRefs: message.blocks.compactMap(\.image))]
+    }
     let pending = message.status == "pending" || message.status == "queued" || sending
     let references = message.designReferences ?? []
     let elements = message.browserElements ?? []

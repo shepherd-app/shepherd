@@ -80,7 +80,7 @@ struct UserTurnView: View, Equatable {
                                          timestamp: bubble.caption, note: position == bubbles.count - 1 ? note : nil) {
                                 // The images it carries, in the bubble above its words (GXImagesSent), when the host names each of them.
                                 if !bubble.imageRefs.isEmpty {
-                                    SentImages(refs: bubble.imageRefs, names: bubble.imageRefs.indices.map { "Image \($0 + 1)" }, origin: "Sent by you")
+                                    SentImages(refs: bubble.imageRefs, names: bubble.imageRefs.indices.map { "Image \($0 + 1)" }, origin: bubble.pending ? "Not sent" : "Sent by you")
                                 }
                                 if let command = bubble.command {
                                     SHSentCommand(kind: command.kind == .skill ? .skill : .prompt, name: command.name,

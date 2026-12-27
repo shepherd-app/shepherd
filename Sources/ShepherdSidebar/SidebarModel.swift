@@ -676,7 +676,7 @@ public enum SidebarDerivation {
             let notSignedIn = source.notSignedIn.contains(agent.id)
             // A subagent's question goes to its parent, never to the user: only the thread's own
             // question, or a missing sign-in, puts its row in Needs you.
-            let needsYou = agent.status == .blocked || notSignedIn
+            let needsYou = agent.status == .blocked || notSignedIn || (agent.startPhase == .cantStart && automation == nil)
             let run = automation.flatMap { source.openRuns[$0.id] }.flatMap { $0.agentID == agent.id ? $0 : nil }
             var row = localRow(agent, automation: automation, run: run, needsYou: needsYou,
                                failed: source.failedTurns.contains(agent.id), cannotStart: source.cannotStart.contains(agent.id),
@@ -732,8 +732,8 @@ public enum SidebarDerivation {
             // A host sends no design's agent (`withoutDesigns`); one from before that is no thread either.
             for (index, agent) in host.state.agents.enumerated() where host.state.isSidebarThread(agent, workers: hostWorkers) {
                 // Nothing on an offline host can be answered, so none of it waits on you here.
-                let needsYou = !host.offline && agent.status == .blocked
                 let watcher = watchers[agent.id]
+                let needsYou = !host.offline && (agent.status == .blocked || (agent.startPhase == .cantStart && watcher == nil))
                 let origin = watcher == nil ? agent.automationOrigin.flatMap { automations[$0.automationID] } : nil
                 // A host sends no run log with its state: its watcher is live by the run last read, else as the host
                 // reads a run with none (`AutomationRun.isLive`). An offline host's automations are not shown; their runs
@@ -971,6 +971,11 @@ public enum SidebarDerivation {
                          notSignedIn: Bool = false,
                          opening: Bool = false, since: Date?) -> SidebarListRow {
         var agent = agent
+        let starting = agent.isStarting && automation == nil
+        // Why is in its thread, with the fix and Retry. An automation's own watcher keeps its place among the automations.
+        let blockedStart = agent.startPhase == .cantStart && automation == nil
+        let needsYou = needsYou || blockedStart
+        let cannotStart = cannotStart && !blockedStart
         if opening, agent.status == .idle { agent.status = .working }
         // Failed qualifies a finished agent, or one restored idle with its failure remembered.
         let failed = failed && (agent.status == .done || agent.status == .idle)
@@ -978,11 +983,19 @@ public enum SidebarDerivation {
         let leading: SHSidebarRow.Leading
         let accessory: SHSidebarRow.Accessory
         let word: String
-        if notSignedIn {
+        if notSignedIn, !starting {
             // PiAuthStates' `.notSignedIn`: it waits for a sign-in, in Needs you.
             leading = automation == nil ? .dot(.attention) : .glyph("bolt", attention: true)
             accessory = .reason("sign in")
             word = "not signed in"
+        } else if blockedStart {
+            leading = .dot(.attention)
+            accessory = .reason("can't start")
+            word = "can't start"
+        } else if starting {
+            leading = .dot(.queued)
+            accessory = .text("starting")
+            word = "starting"
         } else if needsYou {
             leading = automation == nil ? .dot(.attention) : .glyph("bolt", attention: true)
             accessory = .reason(reason(question: agent.waitingOn, short: agent.waitingReason))
@@ -1010,7 +1023,7 @@ public enum SidebarDerivation {
         // A completion the host says was opened, here or on another device, is no longer Done.
         let finished = !needsYou && !cannotStart && agent.completionSeen != true
             && (agent.status == .done || failed || (automation != nil && !live && run?.settledAt != nil))
-        let section: SidebarActivitySection = needsYou ? .needsYou : cannotStart ? .recents
+        let section: SidebarActivitySection = needsYou ? .needsYou : starting ? .working : cannotStart ? .recents
             : automation != nil ? .automations : live || agent.status == .working ? .working : finished ? .done : .recents
         return SidebarListRow(
             id: .local(agent.id), title: agent.name, leading: leading,
@@ -1082,7 +1095,18 @@ public enum SidebarDerivation {
         let leading: SHSidebarRow.Leading
         let accessory: SHSidebarRow.Accessory
         let word: String
-        if needsYou {
+        let starting = agent.isStarting && !automation && !host.offline
+        let blockedStart = agent.startPhase == .cantStart && !automation && !host.offline
+        let needsYou = needsYou || blockedStart
+        if blockedStart {
+            leading = .dot(.attention)
+            accessory = .reason("can't start")
+            word = "can't start"
+        } else if starting {
+            leading = .dot(.queued)
+            accessory = .text("starting")
+            word = "starting"
+        } else if needsYou {
             leading = automation ? .glyph("bolt", attention: true) : .dot(.attention)
             accessory = .reason(reason(question: agent.waitingOn, short: agent.waitingReason))
             word = "needs you"
@@ -1107,7 +1131,7 @@ public enum SidebarDerivation {
         return SidebarListRow(
             id: .remote(RemoteAgentRef(hostID: host.id, agentID: agent.id)), title: agent.name, leading: leading,
             accessory: accessory, hasGoal: agent.goalState != nil,
-            section: needsYou ? .needsYou : folded ?? automation ? .automations : host.offline ? .recents : agent.status == .working ? .working
+            section: needsYou ? .needsYou : starting && folded != true ? .working : folded ?? automation ? .automations : host.offline ? .recents : agent.status == .working ? .working
                 : agent.status == .done && agent.completionSeen != true ? .done : .recents,
             completion: agent.status == .done && agent.completionSeen != true ? 1 : nil,
             offline: host.offline, help: host.offline ? "\(help) · \(host.name) is offline" : help,

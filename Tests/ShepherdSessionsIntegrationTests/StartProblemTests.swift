@@ -95,6 +95,24 @@ struct StartProblemTests {
         #expect(pi.stdin("prompt").isEmpty)
     }
 
+    /// A thread's own reads can finish just after its pi exits: ready news that late is about a dead pi, and must not
+    /// take the reason off the lists.
+    @Test func aThreadReadyOnlyAfterItsPiExitedStillCantStart() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let callbacks = Callbacks(h.server)
+        let pi = try await PiAgent.launch(on: h, env: ["STUB_PI_STARTUP_GATE": Self.gate, "STUB_PI_STARTUP_NEW_SESSION": "1"], resuming: "abc-123")
+        let thread = try #require(try await h.server.enqueue { h.server.rpcThread(forAgent: pi.agent.id) })
+        // It exits only once its agent is there to hear why.
+        try Data().write(to: h.dir.appendingPathComponent(Self.gate))
+        try await eventually("Shepherd to stop pi") { callbacks.exited(pi.sessionID) }
+        let phase = { h.server.state.agents.first { $0.id == pi.agent.id }?.startPhase }
+        #expect(phase() == .cantStart)
+
+        try await h.server.enqueue { thread.onServable?() }
+        #expect(phase() == .cantStart)
+    }
+
     /// A fresh agent's pi (nothing to resume) that warns the same goes on as today.
     @Test func aFreshPiThatWarnsGoesOn() async throws {
         let h = try ScratchServer.fresh()
@@ -275,6 +293,7 @@ struct StartProblemTests {
         FileManager.default.createFile(atPath: h.dir.appendingPathComponent(Self.gate).path, contents: nil)
         try await eventually("pi to exit") { callbacks.exited(broken.sessionID) }
         #expect(try await broken.request(.snapshot()).snapshotValue?.startProblem?.kind == .notSignedIn)
+        let reviewed = try #require(try await broken.request(.snapshot()).snapshotValue?.startProblem?.heldOpening)
         await h.server.retireSession(sessionID: broken.sessionID)
 
         await h.server.retryStart(sessionID: broken.sessionID)
@@ -282,9 +301,14 @@ struct StartProblemTests {
         try FileManager.default.removeItem(at: h.dir.appendingPathComponent(Self.gate))
 
         let log = h.dir.appendingPathComponent("retry.log")
+        let (_, events) = AsyncStream<AgentStartupReceipt.Status>.makeStream()
+        let startup = AgentStartup(opening: nil, events: events, waitsForBinding: true,
+                                   transferredOpeningID: prompt.operationID, approvedModel: "stub/model-a", approvedThinking: "medium")
         let info = try await h.server.createSession(params: CreateSessionParams(
-            cwd: h.dir.path, command: StubPi.command, env: ["STUB_PI_LOG": log.path], runtime: .rpc))
-        try await h.server.updatePaneSession(tabID: broken.agent.tabID, paneID: try #require(broken.agent.paneID), sessionID: info.id)
+            cwd: h.dir.path, command: StubPi.command, env: ["STUB_PI_LOG": log.path,
+                "STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#], runtime: .rpc), startup: startup)
+        try await h.server.updatePaneSession(tabID: broken.agent.tabID, paneID: try #require(broken.agent.paneID), sessionID: info.id,
+                                             retry: reviewed)
         let retried = PiAgent(host: h, agent: broken.agent, sessionID: info.id, log: log)
         let sent = try await retried.waitForStdin("prompt")
         #expect(sent["message"] as? String == "Fix the login redirect")

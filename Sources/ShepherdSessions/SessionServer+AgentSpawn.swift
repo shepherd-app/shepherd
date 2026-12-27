@@ -32,6 +32,9 @@ public struct AgentSpawn {
     public var stillWanted: () -> Bool = { true }
     /// The start a hand-off makes on the thread's new harness (`SessionServer+HarnessSwitch`): the only one while it moves.
     var handOff = false
+    var startup: AgentStartup?
+    var retry: HeldOpening?
+    var retryRoute: String?
 
     public init(agent: Agent, cwd: String, settings: AgentLaunchSettings) {
         self.agent = agent
@@ -80,6 +83,29 @@ extension SessionServer {
         if Self.automationRunAgentIDs(in: state).contains(agentID) { spawn.isAutomation = true }
         if spawn.problem == nil, !Self.folderExists(pane.cwd) { spawn.problem = PiHomeProblem("folder missing: \(pane.cwd)") }
         if let bound = pane.sessionID, await sessionInfo(sessionID: bound)?.isAlive == true { return nil }
+        if let bound = pane.sessionID, let opening = await heldOpening(sessionID: bound) {
+            guard let retry = spawn.retry, retry.sessionID == bound, retry.operationID == opening,
+                  await enqueueValue({ self.canRetry(retry, agent: agentID) }),
+                  let route = spawn.retryRoute else { return nil }
+            do {
+                let resolved = try await checkRetry(agent, model: route)
+                guard resolved.choice.engine == (agent.engine ?? .pi), resolved.choice.qualified == route else {
+                    throw AgentStartFailure(message: "The selected route changed. Choose the model again.")
+                }
+                spawn.agent.model = resolved.choice.model
+                spawn.agent.thinkingLevel = resolved.thinking
+                spawn.takeModelOverride = { resolved.choice.model }
+            } catch {
+                if !spawn.handOff { await keepRefusedStart(agentID, error: error) }
+                throw error
+            }
+            if spawn.startup == nil {
+                let (_, events) = AsyncStream<AgentStartupReceipt.Status>.makeStream(bufferingPolicy: .bufferingNewest(1))
+                spawn.startup = AgentStartup(opening: nil, events: events, waitsForBinding: true, transferredOpeningID: opening)
+            }
+            spawn.startup?.approvedModel = spawn.agent.model
+            spawn.startup?.approvedThinking = spawn.agent.thinkingLevel?.rawValue
+        } else if spawn.retry != nil { return nil }
         // Read just before pi spawns: the pane still holds the agent, and nothing bound it meanwhile.
         let wanted = spawn.stillWanted
         spawn.stillWanted = { [unowned self] in
@@ -98,7 +124,8 @@ extension SessionServer {
         }
         guard let info = started else { return nil }
         do {
-            try await updatePaneSession(tabID: tab.id, paneID: paneID, sessionID: info.id)
+            try await updatePaneSession(tabID: tab.id, paneID: paneID, sessionID: info.id, retry: spawn.retry,
+                                        retryModel: spawn.retryRoute)
         } catch {
             // The caller stops this engine: the thread says why it has none.
             if !spawn.handOff { await keepRefusedStart(agentID, error: error) }
@@ -140,7 +167,8 @@ extension SessionServer {
             let id = agent.engine ?? .pi
             guard runtimes.active(id.rawValue) != nil else {
                 let name = harnessName(id)
-                throw AgentStartFailure(message: "Install \(name) in Settings → \(name) to resume this thread.", kind: .harnessMissing)
+                throw AgentStartFailure(message: "Install \(name) in Settings → \(name) to resume this thread.", kind: .harnessMissing,
+                                        cause: NativeStartCause(reason: .notInstalled, harness: id.rawValue, model: agent.model))
             }
         }
         if agent.engine == .codex, let harness = harnesses[.codex] as? CodexHarness {
@@ -175,13 +203,13 @@ extension SessionServer {
         StartTimeline.mark("spawn.project-lookups", agent.id.rawValue)
         // RPC mode ignores a positional prompt; an opening prompt goes to the session afterwards.
         let command = try problem.map { AgentLaunch.refusedCommand($0) }
-            ?? AgentLaunch.rpcCommand(for: agent, cwd: cwd, pi: pi, settings: spawn.settings, sessionIsFresh: fresh,
+            ?? AgentLaunch.rpcCommand(for: agent, cwd: cwd, pi: pi, settings: spawn.settings, sessionIsFresh: fresh || spawn.retry != nil,
                                       isAutomation: spawn.isAutomation,
                                       project: state.projectContext(for: agent.id),
                                       worktreeOwningSpace: owningSpace,
                                       suggestFiles: (try? suggestions.snapshot())?.settings.files(for: spawn.isAutomation ? .automation : .thread) ?? [],
                                       modelOverride: spawn.takeModelOverride(),
-                                      inherited: inherited,
+                                      inherited: spawn.retry == nil ? inherited : nil,
                                       // The server's own socket: what its extensions report to and a hand-off holds them by.
                                       socketPath: socketPath,
                                       mcp: {
@@ -209,7 +237,7 @@ extension SessionServer {
         return try await createSession(
             params: CreateSessionParams(cwd: cwd, command: command.argv, cols: spawn.cols, rows: spawn.rows,
                                         env: environment, runtime: .rpc),
-            resuming: resuming)
+            resuming: resuming, startup: spawn.startup)
     }
 
     /// What an agent's pi is launched with for MCP (`AgentSpawn.mcp`), shared with its folder's parent space, scoped to
@@ -292,7 +320,7 @@ extension SessionServer {
                         return listing.defaultModel ?? listing.models.first
                     }.value
                 }
-                let thinking = agent.thinkingLevel ?? inherited?.thinking.flatMap(ThinkingLevel.init(rawValue:))
+                let thinking = agent.thinkingLevel ?? (spawn.retry == nil ? inherited?.thinking.flatMap(ThinkingLevel.init(rawValue:)) : nil)
                 var launch = AgentHarnessLaunch(model: model, thinking: thinking, userHome: pi.userHome, socketPath: socketPath,
                                                 instructionsDirectory: instructions.directory)
                 launch.piHome = pi.home
@@ -377,7 +405,7 @@ extension SessionServer {
         defer { releaseCheckout?() }
         let info = try await createSession(
             params: CreateSessionParams(cwd: cwd, command: started.argv, cols: spawn.cols, rows: spawn.rows,
-                                        env: started.env.isEmpty ? nil : started.env, runtime: .rpc))
+                                        env: started.env.isEmpty ? nil : started.env, runtime: .rpc), startup: spawn.startup)
         if !unusable.isEmpty {
             await enqueueValue { [unusable] in
                 for line in unusable { self.rpcSession(info.id)?.1.recordHostNotice(line, level: .info) }

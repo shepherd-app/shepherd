@@ -107,6 +107,26 @@ struct FleetSidebarTests {
 
     // MARK: Groups
 
+    /// Starting sits under Working, says so and isn't counted as running; a start that failed asks for the person.
+    @Test func aStartingThreadIsUnderWorkingUncountedAndAFailedStartNeedsYou() throws {
+        var starting = Self.agent("starting", .working, active: 3)
+        starting.startPhase = .starting
+        var stuck = Self.agent("stuck", .idle, active: 2)
+        stuck.startPhase = .cantStart
+        let agents = [starting, stuck, Self.agent("runs", .working, active: 1)]
+        let model = FleetModel(hosts: Self.hosts(agents), digests: [:])
+        #expect(model.runningCount == 1 && Self.refs(model.running) == ["runs"] && Self.refs(model.starting) == ["starting"])
+        #expect(model.starting.first?.detail.hasPrefix("starting") == true)
+        #expect(model.needsYou.map(\.ref) == [F.ref("stuck")] && model.needsYou.first?.reason == "can't start")
+        let groups = Self.groups(Self.observed(agents), Self.hosts(agents))
+        #expect(Set(Self.refs(groups.working)) == ["starting", "runs"])
+        #expect(groups.needsYou.map(\.ref) == [F.ref("stuck")])
+
+        // On a Mac that went away nothing is starting.
+        let away = FleetModel(hosts: Self.hosts(agents, phase: .disconnected), digests: [:])
+        #expect(away.starting.isEmpty && away.recents.allSatisfy { !$0.starting })
+    }
+
     @Test func theBadgeCountsAPinnedThreadThatAsks() {
         let agents = [Self.agent("ask", .blocked), Self.agent("pinned", .blocked), Self.agent("calm", .idle)]
         let state = Self.observed(agents, pins: [F.ref("pinned"), F.ref("calm")])

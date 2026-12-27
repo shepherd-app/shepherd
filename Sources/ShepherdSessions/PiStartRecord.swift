@@ -13,6 +13,11 @@ struct PiStartRecord {
         case resumedAsNew
         /// Shepherd needed it stopped (the agent stays, with no problem to show).
         case requested
+        /// The person stopped it before it was ready: its thread says so, and offers Retry.
+        case byPerson
+        /// It wasn't ready, or didn't take its thread's first message, in time.
+        case timedOut
+        case routeMismatch
     }
 
     /// The pi session this pi was launched to resume; nil for a fresh one, or when the user chose
@@ -53,8 +58,8 @@ struct PiStartRecord {
         if stop == nil { lines = [] }
     }
 
-    mutating func requestStop() {
-        if stop == nil { stop = .requested }
+    mutating func requestStop(_ why: Stop = .requested) {
+        if stop == nil { stop = why }
     }
 
     /// One line pi wrote on stderr, at `at`. True when it says pi is starting a new conversation
@@ -84,6 +89,10 @@ struct PiStartRecord {
         switch stop {
         case .resumedAsNew: Self.classify(lines: lines, exitCode: nil, resumedAsNew: true)
         case .requested: nil
+        // Said for a client that reads no `cause`.
+        case .byPerson: NativeStartProblem(kind: .refused, lines: ["Stopped before it started."])
+        case .routeMismatch: NativeStartProblem(kind: .refused, lines: ["The harness did not confirm the selected model and thinking level."])
+        case .timedOut: NativeStartProblem(kind: .refused, lines: ["It took too long to start, so Shepherd stopped it."])
         case nil where ready:
             NativeStartProblem(kind: .stopped, exitCode: exitCode, signal: signal, lines: lastWords(before: exit))
         case nil: Self.classify(lines: lines, exitCode: exitCode, signal: signal, resumedAsNew: false)
@@ -197,5 +206,24 @@ public struct SessionExit: Equatable, Sendable {
         self.code = code
         self.keepsAgent = keepsAgent
         self.startProblem = startProblem
+    }
+}
+
+extension NativeStartProblem {
+    /// This problem with what a client words itself: the cause its kind and the way it was stopped give, for `harness` on
+    /// `model`. A model pi doesn't have keeps its own words (`missingModel`), as do the kinds only pi has.
+    func explained(stop: PiStartRecord.Stop?, harness: String, model: String?, holdsMessage: Bool) -> NativeStartProblem {
+        let reason: NativeStartCause.Reason? = switch (stop, kind) {
+        case (.byPerson, _): .stoppedByPerson
+        case (.timedOut, _): .timedOut
+        case (.routeMismatch, _): .routeMismatch
+        case (_, .exited): .exited
+        case (_, .notSignedIn): lines.contains(where: PiStartRecord.modelNotFound) ? nil : .signedOut
+        default: nil
+        }
+        var problem = self
+        if problem.cause == nil { problem.cause = reason.map { NativeStartCause(reason: $0, harness: harness, model: model) } }
+        problem.holdsMessage = holdsMessage ? true : nil
+        return problem
     }
 }

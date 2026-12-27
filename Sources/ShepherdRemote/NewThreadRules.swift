@@ -353,6 +353,8 @@ public struct NewThreadCreation: Equatable, Sendable {
     public var worktreeFetchFirst: Bool?
     /// The speed it starts at; nil leaves the host's (a host before `createAgentServiceTierCapability`, or a model with no raised tier).
     public var serviceTier: ServiceTier? = nil
+    /// The person picked `thinking`; otherwise it is a default the host fits to the model.
+    public var thinkingPicked = false
 }
 
 public enum NewThreadRules {
@@ -550,23 +552,20 @@ public enum LastNewThreadModel {
         defaults.stringArray(forKey: recentKey(host)) ?? []
     }
 
-    /// The model a form nobody has changed shows: the space's Startup model while the host offers it (or before its
-    /// catalog answers), else the host's default, or what `opening` puts in its place. While the space's is still
-    /// `spaceModelUnread`, it names none, so a thread started then gets the host's choice for that space.
+    /// The model a form nobody has changed shows: the space's Startup model, the last one picked for a thread there while the host
+    /// still offers it, the host's saved default, or, with none of those, that last one all the same. Only what somebody chose:
+    /// never the first a harness lists. One that can't run now stays, and `NewThreadReadiness` says why. While the space's is
+    /// still `spaceModelUnread` it names none, so a thread started then gets the host's choice for that space.
     public static func starting(spaceModel: String?, hostModel: String?, listing: ModelListing?, host: UUID?,
-                                spaceModelUnread: Bool = false, defaults: UserDefaults = .standard) -> String {
-        if spaceModelUnread { return "" }
-        if let spaceModel, listing?.models.contains(spaceModel) != false { return spaceModel }
-        let current = hostModel ?? ""
-        return listing.flatMap { opening($0, host: host, current: current, defaults: defaults) } ?? current
-    }
-
-    /// The model the page opens on in place of `current` (the host's default), or nil to keep it: the last one a thread
-    /// there started with while the host still offers it, else the offer's own default when it lacks `current`.
-    public static func opening(_ listing: ModelListing, host: UUID?, current: String, defaults: UserDefaults = .standard) -> String? {
-        guard listing.newThreadModels != nil else { return nil }
-        let offered = listing.forNewThreads
-        if let last = defaults.string(forKey: key(host)), offered.models.contains(last) { return last == current ? nil : last }
-        return offered.models.contains(current) ? nil : offered.defaultModel
+                                spaceModelUnread: Bool = false, defaults: UserDefaults = .standard) -> NewThreadReadiness.Choice {
+        if spaceModelUnread { return .init(model: "", picked: false) }
+        if let spaceModel, !spaceModel.isEmpty { return .init(model: spaceModel, picked: false) }
+        let saved = NewThreadReadiness.Choice(model: hostModel ?? "", picked: false)
+        guard let listing, listing.harnessProblems != nil || listing.newThreadModels != nil,
+              let last = defaults.string(forKey: key(host)) else { return saved }
+        let used = NewThreadReadiness.Choice(model: last, picked: true)
+        // A host with pi alone opens on its default, as ever.
+        if saved.model.isEmpty || (listing.newThreadModels != nil && listing.forNewThreads.models.contains(last)) { return used }
+        return saved
     }
 }

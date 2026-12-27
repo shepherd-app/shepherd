@@ -184,11 +184,25 @@ public struct AgentEngine: RawRepresentable, Codable, Hashable, Sendable {
     /// The harness a listed model names and the model as that harness knows it. A bare id is pi's. Only a lead before
     /// the provider counts: a model id keeps its own colons ("openrouter/vendor/model:free").
     public static func parse(_ listed: String) -> (engine: AgentEngine, model: String) {
+        let parsed = parseLaunch(listed)
+        return (parsed.engine ?? .pi, parsed.model)
+    }
+
+    /// New launch intent, not a persisted or picker ID. Only an actual prefix selects a harness.
+    public static func parseLaunch(_ listed: String) -> (engine: AgentEngine?, model: String) {
         guard let colon = listed.firstIndex(of: ":"), colon != listed.startIndex,
               !listed[..<colon].contains("/"),
-              listed[..<colon].allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { return (.pi, listed) }
+              listed[..<colon].allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { return (nil, listed) }
         return (AgentEngine(rawValue: String(listed[..<colon])), String(listed[listed.index(after: colon)...]))
     }
+}
+
+/// Where a thread's first start stands (`Agent.startPhase`).
+public enum AgentStartPhase: String, Codable, Hashable, Sendable {
+    /// Its harness is starting: lists put it under Working, and say "starting", never that it works.
+    case starting
+    /// Its harness couldn't start: it waits on the person, with why in its thread.
+    case cantStart
 }
 
 public struct Agent: Codable, Hashable, Sendable, Identifiable {
@@ -249,6 +263,14 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
     public var waitingReason: String?
     /// True while its harness has stopped on its own and waits for Retry: lists say "stopped". Live, never saved.
     public var harnessStopped: Bool?
+    /// Where a thread that has not run yet stands: its harness is starting, or couldn't start. Live, never saved. Nil once it
+    /// has served, and from older hosts.
+    public var startPhase: AgentStartPhase?
+    /// Opaque correlation only, never authority. Published with the agent only
+    /// after its exact local opening (including attachments) is durable.
+    public var localOpeningReceipt: UUID?
+    /// Its harness is starting, and asks nothing meanwhile.
+    public var isStarting: Bool { startPhase == .starting && status != .blocked }
     /// The question its thread asks, kept for a harness that still has it after a restart (Muse Code), so the thread
     /// reads Needs you before it is opened.
     public var keptQuestion: String?
@@ -398,7 +420,7 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, spaceID, tabID, paneID, status, model, thinkingLevel, nameIsFinal
-        case piSessionID, worktreeBranch, worktreeOriginalBranch, reviewTarget, worktreeBase, worktreePath, lastActiveAt, waitingOn, waitingReason, harnessStopped, keptQuestion, checkout, designID, coordinatorFor, projectWorkerFor, executionFor, runtime
+        case piSessionID, worktreeBranch, worktreeOriginalBranch, reviewTarget, worktreeBase, worktreePath, lastActiveAt, waitingOn, waitingReason, harnessStopped, startPhase, localOpeningReceipt, keptQuestion, checkout, designID, coordinatorFor, projectWorkerFor, executionFor, runtime
         case designGrants, serviceTier, goalState, goalWaitingOn, lastFailure, automationOrigin, completedAt, seenCompletedAt, pushMuted, dispatchedFrom, startedBy, movedTo, movedFrom, sideChatOf, group, engine, orchestrator
     }
 
@@ -430,6 +452,9 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
         waitingOn = try c.decodeIfPresent(String.self, forKey: .waitingOn)
         waitingReason = try c.decodeIfPresent(String.self, forKey: .waitingReason)
         harnessStopped = try c.decodeIfPresent(Bool.self, forKey: .harnessStopped)
+        // A phase a newer host names is none here.
+        localOpeningReceipt = try c.decodeIfPresent(UUID.self, forKey: .localOpeningReceipt)
+        startPhase = try c.decodeIfPresent(String.self, forKey: .startPhase).flatMap(AgentStartPhase.init(rawValue:))
         keptQuestion = try c.decodeIfPresent(String.self, forKey: .keptQuestion)
         // Absent before the header's branch chip, and from hosts that don't read it.
         checkout = try c.decodeIfPresent(AgentCheckout.self, forKey: .checkout)
@@ -485,6 +510,8 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
         try c.encodeIfPresent(waitingOn, forKey: .waitingOn)
         try c.encodeIfPresent(waitingReason, forKey: .waitingReason)
         try c.encodeIfPresent(harnessStopped, forKey: .harnessStopped)
+        try c.encodeIfPresent(localOpeningReceipt, forKey: .localOpeningReceipt)
+        try c.encodeIfPresent(startPhase, forKey: .startPhase)
         try c.encodeIfPresent(keptQuestion, forKey: .keptQuestion)
         try c.encodeIfPresent(checkout, forKey: .checkout)
         try c.encodeIfPresent(designID, forKey: .designID)
@@ -837,6 +864,8 @@ public struct ShepherdState: Codable, Hashable, Sendable {
     /// `logicalProjects.summaries.v1` (whose `projects` is then empty). Never persisted: a saved
     /// state always holds the full records.
     public var projectSummaries: [LogicalProjectSummary]?
+    /// Local state-fetch only. A provisional agent (or its absence) is not a creation receipt.
+    public var pendingLocalStarts: [AgentID]?
     public var projectExecutions: [ProjectExecutionReceipt]
 
     public init(spaces: [Space] = [], tabs: [Tab] = [], agents: [Agent] = [], automations: [Automation] = [],
@@ -853,7 +882,7 @@ public struct ShepherdState: Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case spaces, tabs, agents, automations, designs, projects, projectSummaries, projectExecutions, sidebarIcons, sidebarIconRevision, chosenSpaceIcons
+        case spaces, tabs, agents, automations, designs, projects, projectSummaries, pendingLocalStarts, projectExecutions, sidebarIcons, sidebarIconRevision, chosenSpaceIcons
     }
 
     public init(from decoder: Decoder) throws {
@@ -869,6 +898,7 @@ public struct ShepherdState: Codable, Hashable, Sendable {
         // Absent before the Design tool.
         designs = try c.decodeIfPresent([Design].self, forKey: .designs) ?? []
         projects = try c.decodeIfPresent([Project].self, forKey: .projects) ?? []
+        pendingLocalStarts = try c.decodeIfPresent([AgentID].self, forKey: .pendingLocalStarts)
         projectSummaries = try c.decodeIfPresent([LogicalProjectSummary].self, forKey: .projectSummaries)
         projectExecutions = try c.decodeIfPresent([ProjectExecutionReceipt].self, forKey: .projectExecutions) ?? []
         // `missions` in older state.json files is ignored: the Missions feature was removed
@@ -889,10 +919,11 @@ extension ShepherdState {
     /// The state as state.json keeps it: without what only a running host knows (the question
     /// each agent waits on and its short reason, and each design's board count).
     public var persisted: ShepherdState {
-        let waiting = agents.contains(where: { $0.waitingOn != nil || $0.waitingReason != nil || $0.harnessStopped != nil })
+        let waiting = agents.contains(where: { $0.waitingOn != nil || $0.waitingReason != nil || $0.harnessStopped != nil || $0.startPhase != nil })
         let counted = designs.contains(where: { $0.boardCount != nil })
-        guard waiting || counted || projectSummaries != nil || sidebarIcons != nil || sidebarIconRevision != nil || chosenSpaceIcons != nil else { return self }
+        guard waiting || counted || pendingLocalStarts != nil || projectSummaries != nil || sidebarIcons != nil || sidebarIconRevision != nil || chosenSpaceIcons != nil else { return self }
         var state = self
+        state.pendingLocalStarts = nil
         state.projectSummaries = nil
         state.sidebarIcons = nil
         state.sidebarIconRevision = nil
@@ -901,6 +932,7 @@ extension ShepherdState {
             state.agents[index].waitingOn = nil
             state.agents[index].waitingReason = nil
             state.agents[index].harnessStopped = nil
+            state.agents[index].startPhase = nil
         }
         for index in state.designs.indices {
             state.designs[index].boardCount = nil

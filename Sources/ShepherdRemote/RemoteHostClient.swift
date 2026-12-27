@@ -586,7 +586,7 @@ public final class RemoteHostClient: @unchecked Sendable {
     public func listModels(retryFailed: Bool) async throws -> ModelListing {
         // The host asks each harness, which starts a process and may reach a provider.
         let reply = try await slowRequest(timeout: 50) { .listModels(id: $0, retryFailed: retryFailed ? true : nil) }
-        guard case .models(_, let models, let defaultModel, let withoutThinking, let thinkingLevels, let serviceTiers, let contexts, let withoutImages, let newThreadModels, let enabledHarnesses, let failedHarnesses, let names, let museEmptyReason) = reply else {
+        guard case .models(_, let models, let defaultModel, let withoutThinking, let thinkingLevels, let serviceTiers, let contexts, let withoutImages, let newThreadModels, let enabledHarnesses, let failedHarnesses, let names, let museEmptyReason, let harnessProblems) = reply else {
             if case .error(_, let code, let message) = reply {
                 throw RemoteHostClientError.rejected(code: code, message: message)
             }
@@ -595,7 +595,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         let listing = ModelListing(models: models, defaultModel: defaultModel, withoutThinking: withoutThinking,
                                    thinkingLevels: thinkingLevels, serviceTiers: serviceTiers, contexts: contexts, withoutImages: withoutImages,
                                    newThreadModels: newThreadModels, enabledHarnesses: enabledHarnesses, failedHarnesses: failedHarnesses,
-                                   names: names, museEmptyReason: museEmptyReason)
+                                   names: names, museEmptyReason: museEmptyReason, harnessProblems: harnessProblems)
         // Surfaces that hold only an id (a saved default, a run's model) name it from here.
         if names != nil { await MainActor.run { ModelNames.shared.learn(listing) } }
         return listing
@@ -634,6 +634,18 @@ public final class RemoteHostClient: @unchecked Sendable {
     }
 
     /// Starts a thread on the background host as this Mac's own app does (`startThread`).
+    /// Read-only reconciliation after losing a create reply. nil while the host still owns provisioning.
+    public func localStartResult(_ agent: AgentID, receipt: UUID?) async throws -> Bool? {
+        guard isLocal else { throw RemoteHostClientError.disconnected }
+        let reply = try await request(cancellable: true) { .stateFetch(id: $0) }
+        guard case .state(_, let state) = reply else { throw Self.unexpected(reply, "Unexpected state reply") }
+        if state.pendingLocalStarts?.contains(agent) == true { return nil }
+        guard let row = state.agents.first(where: { $0.id == agent }) else { return false }
+        // Older hosts cannot prove which input a provisional row owns.
+        if let receipt, row.localOpeningReceipt != receipt { return nil }
+        return true
+    }
+
     public func startThread(_ thread: RemoteThreadStart) async throws -> AgentID {
         var prepared = thread
         if let images = thread.initialImages {
@@ -712,7 +724,8 @@ public final class RemoteHostClient: @unchecked Sendable {
         worktreeFetchFirst: Bool? = nil,
         initialImages: [NativeImage] = [],
         serviceTier: ServiceTier? = nil,
-        agentID chosenID: AgentID? = nil
+        agentID chosenID: AgentID? = nil,
+        thinkingPicked: Bool = false
     ) async throws -> AgentID {
         // An older host would pick its own id: a client waiting for the one it chose would never see the thread.
         try require(.createAgentID, if: chosenID != nil, "Update Shepherd on the host to show a new thread as it starts.")
@@ -741,7 +754,8 @@ public final class RemoteHostClient: @unchecked Sendable {
                 worktreeFetchFirst: worktreeFetchFirst,
                 initialImages: images,
                 serviceTier: serviceTier,
-                agentID: chosenID
+                agentID: chosenID,
+                thinkingPicked: thinkingPicked ? true : nil
             )
         }
         guard case .agentCreated(_, let agentID) = reply else { throw Self.unexpected(reply, "unexpected createAgent reply") }
@@ -1944,7 +1958,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         case .fleetDigest(let id, _), .nativeThread(let id, _), .uploadResult(let id, _), .creationOptions(let id, _), .agentResult(let id, _), .helloOk(let id, _, _, _, _),
              .fleetIdentity(let id, _, _, _, _), .fleetPaired(let id, _, _, _), .fleetResult(let id, _), .fleetSyncReply(let id, _), .fleetRepoManifestAck(let id, _), .fleetSnapshotAck(let id, _), .fleetDevices(let id, _), .fleetPressureSample(let id, _, _), .fleetCheckReport(let id, _), .fleetDispatchAccepted(let id, _), .fleetDispatchState(let id, _), .ok(let id), .paneOpened(let id, _),
              .state(let id, _), .attached(let id, _),
-             .dirListing(let id, _, _, _), .models(let id, _, _, _, _, _, _, _, _, _, _, _, _),
+             .dirListing(let id, _, _, _), .models(let id, _, _, _, _, _, _, _, _, _, _, _, _, _),
              .spaceAdded(let id, _), .agentCreated(let id, _), .automationResult(let id, _), .forgeResult(let id, _), .instructions(let id, _),
              .suggestions(let id, _), .dictation(let id, _), .usage(let id, _), .hostSettings(let id, _), .hostInventory(let id, _), .hostUpdate(let id, _), .skills(let id, _), .hooks(let id, _), .projects(let id, _), .logicalProjects(let id, _), .logicalProjectRuntime(let id, _), .projectExecution(let id, _), .design(let id, _),
              .browserClaimed(let id, _),

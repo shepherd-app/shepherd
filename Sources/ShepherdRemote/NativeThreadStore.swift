@@ -171,7 +171,19 @@ public final class NativeThreadStore {
     public private(set) var previewing = false { didSet { bothVersions() } }
     /// The agent's pi stopped, before it served or on its own after (`NativeThreadSnapshot.startProblem`), and why: the
     /// host keeps the agent, and the composer says so with Retry. Not ready, not starting, and not an error; the thread keeps what it drew.
-    public private(set) var startProblem: NativeStartProblem? { didSet { bothVersions() } }
+    public private(set) var startProblem: NativeStartProblem? {
+        didSet {
+            if oldValue != startProblem { stagedStartModel = nil }
+            bothVersions()
+        }
+    }
+    public private(set) var stagedStartModel: String?
+
+    /// Picking a replacement never talks to the host. The next explicit Retry consumes the choice.
+    public func stageStartModel(_ picked: String) {
+        guard startProblem != nil, startRestart != .asking, startRestart != .starting else { return }
+        stagedStartModel = picked
+    }
     /// A phone's Retry of `startProblem` (`NativeStartRestart.perform`): progress and a refusal live here, not in a view, so they
     /// outlive the banner and show over a transcript the thread already holds.
     public private(set) var startRestart: NativeStartRestartState? { didSet { bothVersions() } }
@@ -890,7 +902,7 @@ public final class NativeThreadStore {
     }
 
     public func supports(_ action: String) -> Bool {
-        if action == "answer", snapshot?.initializing == true {
+        if action == "answer" || action == "abort", snapshot?.initializing == true {
             return request != nil && loadError == nil && supportedActions.contains(action)
                 && inFlight.isEmpty && (!busy || !startWaiters.isEmpty)
         }
@@ -899,6 +911,10 @@ public final class NativeThreadStore {
         }
         return ready && !busy && inFlight.isEmpty && supportedActions.contains(action)
     }
+
+    /// The agent is starting for its first message, and Stop stops that: the message stays with the thread
+    /// (`NativeStartCause.Reason.stoppedByPerson`).
+    public var stopsStart: Bool { snapshot?.initializing == true && supports("abort") }
 
     /// The host stops pi for a message (`interrupt` in `supportedActions`, remotely
     /// `native.interrupt.v1`). A host without it only steers.
@@ -1723,6 +1739,7 @@ public final class NativeThreadStore {
         self.owner = owner
         let run = epoch
         self.request = request
+        images.beginReview(nil)
         images.configure(sessionID: snapshot?.piSessionID, fetch: request)
         images.askAgain()
         if let preview, snapshot == nil {
@@ -1764,7 +1781,7 @@ public final class NativeThreadStore {
     public func preview(_ value: NativeThreadSnapshot) {
         guard !ready, snapshot == nil || previewing || snapshot?.initializing == true else { return }
         var value = value
-        if let current = snapshot, current.initializing == true {
+        if let current = snapshot, current.initializing == true, value.startProblem == nil {
             value.piSessionID = current.piSessionID
             value.generation = current.generation
             value.revision = current.revision
@@ -2317,11 +2334,38 @@ public final class NativeThreadStore {
             let applying = Self.signposter.beginInterval("Thread refresh", id: Self.signposter.makeSignpostID())
             defer { Self.signposter.endInterval("Thread refresh", applying) }
             switch result {
-            case .snapshot(let value) where value.startProblem != nil:
+            case .snapshot(var value) where value.startProblem != nil:
                 // A host that reads pi's session file for a stopped thread (`nativeThreadPreviewCapability`)
                 // sends its history with the problem. Nothing is woken: pi stopped, and Retry starts it. A
                 // store that drew pi's own history keeps it (`preview`).
-                if value.isPreview { preview(value) }
+                let operations = Set(value.startProblem?.heldOpening?.operations ?? [])
+                if !operations.isEmpty {
+                    for index in value.provisional.indices where value.provisional[index].status == "pending" {
+                        if let id = value.provisional[index].operationID, operations.contains(id) {
+                            value.provisional[index].status = NativeThreadMessage.heldStatus
+                        }
+                    }
+                    images.configure(sessionID: value.piSessionID, fetch: request)
+                    images.beginReview(value.startProblem?.heldOpening?.revision)
+                }
+                if value.isPreview, value != snapshot { preview(value) }
+                if !operations.isEmpty {
+                    // Preserve already-loaded history while replacing every optimistic
+                    // echo with its host-owned draft, in the exact order to be retried.
+                    let rows = value.provisional.filter { $0.status == NativeThreadMessage.heldStatus }
+                    var current = snapshot ?? value
+                    let landed = Set(messages.compactMap(\.operationID))
+                    current.provisional.removeAll { row in
+                        row.status == NativeThreadMessage.heldStatus || row.operationID.map(operations.contains) == true
+                    }
+                    current.provisional += rows.filter { $0.operationID.map(landed.contains) != true }
+                    let echoes = pending.count
+                    pending.removeAll { $0.operationID.map(operations.contains) == true }
+                    if current != snapshot || echoes != pending.count {
+                        snapshot = current
+                        derive()
+                    }
+                }
                 noteStartProblem(value.startProblem!)
             case .snapshot(let value) where value.isPreview:
                 // pi's session file, served without starting pi (`nativeThreadPreviewCapability`):
@@ -2561,7 +2605,11 @@ public final class NativeThreadStore {
         // A pi that stopped mid-turn left the last live snapshot: its running call and half-written
         // reply ended with it, so they read stopped, not running.
         // A card it had open goes with the run: nothing is left to take an answer.
-        if var last = snapshot, last.running || !last.dialogs.isEmpty || last.provisional.contains(where: { Self.isLiveStatus($0.status) }) {
+        if var last = snapshot, last.initializing == true || last.running || !last.dialogs.isEmpty || last.provisional.contains(where: { Self.isLiveStatus($0.status) }) {
+            if last.initializing == true {
+                last.initializing = nil
+                last.supportedActions = []
+            }
             last.dialogs = []
             for index in last.provisional.indices where Self.isLiveStatus(last.provisional[index].status) {
                 last.provisional[index].status = "aborted"
@@ -2590,7 +2638,10 @@ public final class NativeThreadStore {
     private static func isLiveStatus(_ status: String?) -> Bool { status == "running" || status == "streaming" }
 
     private func clearStartProblem() {
-        if startProblem != nil { startProblem = nil }
+        if startProblem != nil {
+            images.beginReview(nil)
+            startProblem = nil
+        }
         if case .failed? = startRestart { startRestart = nil }
     }
 

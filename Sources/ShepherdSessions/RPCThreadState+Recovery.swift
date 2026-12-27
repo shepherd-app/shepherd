@@ -70,7 +70,20 @@ extension RPCThreadState {
     func checkpointForInput(_ item: QueueItem, pending: Bool) -> AgentRecoveryStore.Checkpoint {
         var candidate = recoveryCheckpoint(sessionID: piSessionID ?? "")
             ?? .init(sessionID: piSessionID ?? "", active: false, items: items, pending: [], paused: paused, mode: effectiveMode)
-        if pending { candidate.pending.append(item) } else { candidate.items.append(item) }
+        // The candidate commits before stdin. From here even a crash before the reply
+        // cannot prove non-delivery. Never promote this item back to a Retry opening.
+        candidate.unreadOpenings?.removeAll { $0 == item.entry.id }
+        if candidate.unreadOpenings?.isEmpty == true {
+            candidate.unreadOpenings = nil
+            candidate.paused = paused || recoveryWaiting || (runFailed && retry == nil)
+                || items.contains(where: { $0.entry.held }) || startingQueueChild != nil || !unknownQueueChildren.isEmpty
+        }
+        candidate.openingProblem = nil
+        if let index = candidate.pending.firstIndex(where: { $0.entry.id == item.entry.id }) {
+            if pending { candidate.pending[index] = item }
+            else { candidate.pending.remove(at: index); candidate.items.append(item) }
+        } else if pending { candidate.pending.append(item) }
+        else { candidate.items.append(item) }
         candidate.attempts = 0
         candidate.operationID = nil
         candidate.token = nil
@@ -90,10 +103,13 @@ extension RPCThreadState {
         guard active || !items.isEmpty || !pending.isEmpty || recoveryDispatchID != nil || question != nil else { return nil }
         // An interrupt stops the turn too, but its messages are meant to go next (`beginInterrupt` unpauses the queue): only
         // Stop's stop pauses it. Otherwise a restart before pi heard the abort brought them back paused, with no notice.
+        let unread = (unreadOpeningPrompts + openingsAwaitingSave).map(\.entry.id)
+        let proved = !unread.isEmpty
         return .init(sessionID: piSessionID ?? sessionID, active: active, items: items, pending: pending,
-                     paused: paused || waiting || (stopRequested && interrupting == nil) || (runFailed && retry == nil)
+                     paused: proved || paused || waiting || (stopRequested && interrupting == nil) || (runFailed && retry == nil)
                         || items.contains(where: { $0.entry.held }) || startingQueueChild != nil || !unknownQueueChildren.isEmpty,
                      mode: effectiveMode, attempts: recoveryAttempts, operationID: recoveryDispatchID, token: recoveryToken, fence: recoveryFence,
+                     unreadOpenings: proved ? unread : nil,
                      background: active ? backgroundWork : nil, question: question)
     }
 
@@ -110,7 +126,8 @@ extension RPCThreadState {
         let onlyWaiting = checkpoint.background != nil && checkpoint.operationID == nil
         if onlyWaiting { interrupted = false }
         for var item in checkpoint.pending + checkpoint.items where !items.contains(where: { $0.entry.id == item.entry.id }) {
-            let pending = checkpoint.pending.contains { $0.entry.id == item.entry.id } || item.entry.state == .steering
+            let neverDispatched = checkpoint.unreadOpenings?.contains(item.entry.id) == true
+            let pending = !neverDispatched && (checkpoint.pending.contains { $0.entry.id == item.entry.id } || item.entry.state == .steering)
             // An operation id is authoritative. Text alone cannot distinguish repeated user
             // requests, expanded skills or image-only sends after a lost transport response.
             let consumed = pending && history.contains { $0.role == "user" && $0.operationID == item.entry.id }
@@ -133,6 +150,10 @@ extension RPCThreadState {
         if let cutOff { recordHostNotice(cutOff, level: .info, kept: true) }
         if checkpoint.attempts > AgentRecoveryStore.attemptLimit {
             pauseRecovery("Automatic recovery stopped after repeated interruptions. Send a message to continue.")
+        } else if checkpoint.unreadOpenings?.isEmpty == false {
+            pauseRecovery(uncertain
+                ? "An earlier input’s delivery is uncertain. Later unsent messages are saved. Check the conversation before sending."
+                : "Unsent messages were saved before restart. Check the queue before sending.")
         } else if uncertain {
             pauseRecovery("An input's delivery before restart is uncertain. Check the conversation before sending the queued input.")
         } else if cutOff != nil {

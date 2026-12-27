@@ -129,7 +129,7 @@ struct UserTurn: View, Equatable {
                             if !bubble.references.isEmpty { SentReferenceChips(records: bubble.references) }
                             // The images it carries, in the bubble above its words (GXImagesSent), when the host names each of them.
                             if !bubble.imageRefs.isEmpty {
-                                SentImages(refs: bubble.imageRefs, names: bubble.imageRefs.indices.map { "Image \($0 + 1)" }, origin: "Sent by you")
+                                SentImages(refs: bubble.imageRefs, names: bubble.imageRefs.indices.map { "Image \($0 + 1)" }, origin: bubble.pending ? "Not sent" : "Sent by you")
                             }
                         }
                         // On macOS, combining selectable text with a hidden timestamp

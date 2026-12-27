@@ -519,6 +519,18 @@ public struct RemoteCreationOptions: Codable, Hashable, Sendable {
     }
 }
 
+/// Why a harness on a host can't run a new thread (`ModelListing.harnessProblems`). Never the harness's own words, which can
+/// hold account data.
+public enum HarnessProblem: String, Codable, Hashable, Sendable {
+    /// Installed, and switched off in Settings.
+    case off
+    case notInstalled
+    /// On, with no provider signed in.
+    case signedOut
+    /// On, but its models couldn't be read.
+    case unreadable
+}
+
 /// A machine's pi models as a picker offers them (`listModels`): "provider/id" in catalog order,
 /// the one pi starts a session with when none is passed, and the ones that take no thinking level.
 public struct ModelListing: Codable, Hashable, Sendable {
@@ -554,12 +566,16 @@ public struct ModelListing: Codable, Hashable, Sendable {
     /// The name each harness gives its models ("Claude Opus 4.6"), keyed like `contexts`, or the id spelled
     /// as a name where it gives none (`names(_:)`). Absent from older hosts: a picker then shows the id (`name(of:)`).
     public var names: [String: String]?
+    /// Why each harness that offers nothing can't run here (`HarnessProblem`), by id, the ones that are off or not installed
+    /// included. A harness it leaves out can run. nil from a host that does not say.
+    public var harnessProblems: [String: String]?
 
     public init(models: [String], defaultModel: String?, withoutThinking: [String]? = nil, thinkingLevels: [String: [String]]? = nil,
                 serviceTiers: [String: [String]]? = nil, contexts: [String: String]? = nil, withoutImages: [String]? = nil,
                 newThreadModels: [String]? = nil, enabledHarnesses: [String]? = nil, failedHarnesses: [String]? = nil,
-                names: [String: String]? = nil, museEmptyReason: MuseEmptyReason? = nil) {
+                names: [String: String]? = nil, museEmptyReason: MuseEmptyReason? = nil, harnessProblems: [String: String]? = nil) {
         self.museEmptyReason = museEmptyReason
+        self.harnessProblems = harnessProblems
         self.failedHarnesses = failedHarnesses
         self.newThreadModels = newThreadModels
         self.names = names
@@ -571,6 +587,16 @@ public struct ModelListing: Codable, Hashable, Sendable {
         self.serviceTiers = serviceTiers
         self.contexts = contexts
         self.withoutImages = withoutImages
+    }
+
+    /// Why `engine` can't run a new thread, as far as the host says; nil when it can, or an older host doesn't say.
+    public func problem(of engine: AgentEngine) -> HarnessProblem? {
+        if let problem = harnessProblems?[engine.rawValue] { return HarnessProblem(rawValue: problem) }
+        // An older host: what its other fields already say.
+        guard harnessProblems == nil, let enabledHarnesses else { return nil }
+        guard enabledHarnesses.contains(engine.rawValue) else { return .off }
+        guard !(newThreadModels ?? models).contains(where: { AgentEngine.parse($0).engine == engine }) else { return nil }
+        return failedHarnesses?.contains(engine.rawValue) == true ? .unreadable : .signedOut
     }
 
     /// The name `model`'s harness gives it, as listed or led by "pi:"; nil where the listing names none.
@@ -708,7 +734,7 @@ public enum RemoteAgentAction: Codable, Hashable, Sendable {
     /// runs is left alone. `newConversation` starts without looking for the conversation it was
     /// resuming; `model` starts it on another model, once ("Use another model")
     /// (`agentRestartCapability`).
-    case restartPi(newConversation: Bool, model: String? = nil)
+    case restartPi(newConversation: Bool, model: String? = nil, retry: HeldOpening? = nil)
     /// The person opened the thread's completion `upTo` (its `Agent.completedAt`): it leaves Done
     /// on every device. Never lowers what was seen (`completionSeenCapability`).
     case markSeen(upTo: Double)
@@ -781,11 +807,16 @@ public struct RemoteThreadStart: Codable, Hashable, Sendable {
     public var worktreePath: String?
     /// The new worktree checks out `worktreeBranch` as it is (local, or "origin/x"), not a new branch from `worktreeBase`.
     public var worktreeBranchExists: Bool?
+    /// As `RemoteRequest.createAgent`'s.
+    public var thinkingPicked: Bool?
+    /// Unique per local submission, independent of the reserved agent ID.
+    public var localOpeningReceipt: UUID?
 
     public init(spaceID: SpaceID?, cwd: String? = nil, model: String? = nil, thinking: ThinkingLevel? = nil, serviceTier: ServiceTier? = nil,
                 initialPrompt: String? = nil, initialImages: [NativeImage]? = nil, name: String? = nil, piSessionID: String? = nil,
                 agentID: AgentID? = nil, worktreeBranch: String? = nil, worktreeBase: String? = nil, worktreePath: String? = nil,
-                worktreeBranchExists: Bool? = nil) {
+                worktreeBranchExists: Bool? = nil, thinkingPicked: Bool? = nil) {
+        self.thinkingPicked = thinkingPicked
         self.spaceID = spaceID; self.cwd = cwd; self.model = model; self.thinking = thinking; self.serviceTier = serviceTier
         self.initialPrompt = initialPrompt; self.initialImages = initialImages; self.name = name; self.piSessionID = piSessionID
         self.agentID = agentID; self.worktreeBranch = worktreeBranch; self.worktreeBase = worktreeBase; self.worktreePath = worktreePath
@@ -1252,7 +1283,10 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
         initialImages: [NativeImage]? = nil,
         serviceTier: ServiceTier? = nil,
         /// The new thread's id, chosen by the client (`createAgentIDCapability`); nil lets the host pick it.
-        agentID: AgentID? = nil
+        agentID: AgentID? = nil,
+        /// The person picked `thinking`: a model that doesn't take it refuses the start. Otherwise, and from an older client, it is a
+        /// fallback the host fits to the model.
+        thinkingPicked: Bool? = nil
     )
 
     case upload(id: Int, action: RemoteUploadAction)
@@ -1325,7 +1359,7 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
         case request, frame
         case type, id, token, clientName, protocolVersion, capabilities
         case sessionID, cols, rows, data, viewportGeneration, paused
-        case path, spaceID, cwd, model, thinking, initialPrompt, worktreeBranch
+        case path, spaceID, cwd, model, thinking, thinkingPicked, initialPrompt, worktreeBranch
         case text, submit, agentID, paneID, axis, relativeTo, split, ratio, action, query, fetchFirst, worktreeBase, worktreeFetchFirst
         case automationID, initialImages, serviceTier, retryFailed, png
         case requestToken, outcome, result
@@ -1717,7 +1751,8 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
                 worktreeFetchFirst: try c.decodeIfPresent(Bool.self, forKey: .worktreeFetchFirst),
                 initialImages: try c.decodeIfPresent([NativeImage].self, forKey: .initialImages),
                 serviceTier: try c.decodeIfPresent(ServiceTier.self, forKey: .serviceTier),
-                agentID: try c.decodeIfPresent(AgentID.self, forKey: .agentID)
+                agentID: try c.decodeIfPresent(AgentID.self, forKey: .agentID),
+                thinkingPicked: try c.decodeIfPresent(Bool.self, forKey: .thinkingPicked)
             )
         }
     }
@@ -2075,8 +2110,9 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
             try c.encode(id, forKey: .id)
             try c.encode(spaceID, forKey: .spaceID)
             try c.encodeIfPresent(png, forKey: .png)
-        case .createAgent(let id, let spaceID, let cwd, let model, let thinking, let initialPrompt, let worktreeBranch, let worktreeBase, let worktreeFetchFirst, let initialImages, let serviceTier, let agentID):
+        case .createAgent(let id, let spaceID, let cwd, let model, let thinking, let initialPrompt, let worktreeBranch, let worktreeBase, let worktreeFetchFirst, let initialImages, let serviceTier, let agentID, let thinkingPicked):
             try c.encode(Kind.createAgent, forKey: .type)
+            try c.encodeIfPresent(thinkingPicked, forKey: .thinkingPicked)
             try c.encodeIfPresent(agentID, forKey: .agentID)
             try c.encode(id, forKey: .id)
             try c.encode(spaceID, forKey: .spaceID)
@@ -2179,7 +2215,7 @@ public enum RemoteReply: Codable, Hashable, Sendable {
     case models(id: Int, models: [String], defaultModel: String?, withoutThinking: [String]? = nil, thinkingLevels: [String: [String]]? = nil,
                 serviceTiers: [String: [String]]? = nil, contexts: [String: String]? = nil, withoutImages: [String]? = nil,
                 newThreadModels: [String]? = nil, enabledHarnesses: [String]? = nil, failedHarnesses: [String]? = nil,
-                names: [String: String]? = nil, museEmptyReason: ModelListing.MuseEmptyReason? = nil)
+                names: [String: String]? = nil, museEmptyReason: ModelListing.MuseEmptyReason? = nil, harnessProblems: [String: String]? = nil)
     /// Space created on the host (the state push carries the full snapshot).
     case spaceAdded(id: Int, spaceID: SpaceID)
     /// Agent created and its pi process spawned on the host.
@@ -2304,7 +2340,7 @@ public enum RemoteReply: Codable, Hashable, Sendable {
         case sessionID, data, exitCode, spaceID, agentID, paneID
         case hostBuild, hostID, name, build, fleetEnabled, myTokenHash, sync, manifest
         case sample, readiness, record, check
-        case path, parent, dirs, models, defaultModel, withoutThinking, thinkingLevels, serviceTiers, contexts, withoutImages, newThreadModels, enabledHarnesses, failedHarnesses, names, museEmptyReason, attachment, options
+        case path, parent, dirs, models, defaultModel, withoutThinking, thinkingLevels, serviceTiers, contexts, withoutImages, newThreadModels, enabledHarnesses, failedHarnesses, names, museEmptyReason, harnessProblems, attachment, options
         case snapshot, settings, status
         case designID, revision, commentsRevision
         case url, push
@@ -2558,7 +2594,8 @@ public enum RemoteReply: Codable, Hashable, Sendable {
                 enabledHarnesses: try c.decodeIfPresent([String].self, forKey: .enabledHarnesses),
                 failedHarnesses: try c.decodeIfPresent([String].self, forKey: .failedHarnesses),
                 names: try c.decodeIfPresent([String: String].self, forKey: .names),
-                museEmptyReason: try c.decodeIfPresent(ModelListing.MuseEmptyReason.self, forKey: .museEmptyReason)
+                museEmptyReason: try c.decodeIfPresent(ModelListing.MuseEmptyReason.self, forKey: .museEmptyReason),
+                harnessProblems: try c.decodeIfPresent([String: String].self, forKey: .harnessProblems)
             )
         case .spaceAdded:
             return .spaceAdded(
@@ -2853,7 +2890,7 @@ public enum RemoteReply: Codable, Hashable, Sendable {
             try c.encode(path, forKey: .path)
             try c.encodeIfPresent(parent, forKey: .parent)
             try c.encode(dirs, forKey: .dirs)
-        case .models(let id, let models, let defaultModel, let withoutThinking, let thinkingLevels, let serviceTiers, let contexts, let withoutImages, let newThreadModels, let enabledHarnesses, let failedHarnesses, let names, let museEmptyReason):
+        case .models(let id, let models, let defaultModel, let withoutThinking, let thinkingLevels, let serviceTiers, let contexts, let withoutImages, let newThreadModels, let enabledHarnesses, let failedHarnesses, let names, let museEmptyReason, let harnessProblems):
             try c.encode(Kind.models, forKey: .type)
             try c.encode(id, forKey: .id)
             try c.encode(models, forKey: .models)
@@ -2868,6 +2905,7 @@ public enum RemoteReply: Codable, Hashable, Sendable {
             try c.encodeIfPresent(failedHarnesses, forKey: .failedHarnesses)
             try c.encodeIfPresent(names, forKey: .names)
             try c.encodeIfPresent(museEmptyReason, forKey: .museEmptyReason)
+            try c.encodeIfPresent(harnessProblems, forKey: .harnessProblems)
         case .spaceAdded(let id, let spaceID):
             try c.encode(Kind.spaceAdded, forKey: .type)
             try c.encode(id, forKey: .id)

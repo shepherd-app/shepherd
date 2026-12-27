@@ -286,7 +286,7 @@ extension ShepherdViewModel {
 
     /// Retry in an agent's Can't start banner: starts its pi again (`newConversation`: without
     /// looking for the conversation it was resuming).
-    func retryAgentStart(_ agentID: AgentID, newConversation: Bool = false, model: String? = nil) {
+    func retryAgentStart(_ agentID: AgentID, newConversation: Bool = false, deliberate: Bool = false) {
         // A thread whose folder is still gone: choose where it went (Locate Folder…) instead. Not while its banner asks
         // for its harness, whose Retry asks about only that.
         if threadStores.store(for: agentID).startProblem?.kind != .harnessMissing,
@@ -303,13 +303,24 @@ extension ShepherdViewModel {
             }
             return
         }
-        threadStores.store(for: agentID).restarting()
         guard let ref = localRef(agentID) else { return }
+        let store = threadStores.store(for: agentID)
+        if store.startProblem?.holdsMessage == true || store.stagedStartModel != nil {
+            guard deliberate else { return }
+            Task {
+                await NativeStartRestart.perform(.retry, store: store, offered: true, connected: true) {
+                    try await remoteHosts.agentAction(ref, action: $0)
+                }
+                showStartRefusal(store)
+            }
+            return
+        }
+        store.restarting()
         // Its row stops reading "can't start" at once, as the banner goes; a failed start says so again.
         agentStopped(agentID, problem: nil, stopped: false)
         // The background host runs the agent's pi and starts it again.
         Task {
-            do { try await remoteHosts.agentAction(ref, action: .restartPi(newConversation: newConversation, model: model)) }
+            do { try await remoteHosts.agentAction(ref, action: .restartPi(newConversation: newConversation)) }
             catch { fail("Couldn’t start the agent", error) }
         }
     }
@@ -474,6 +485,8 @@ struct NotSignedIn: Equatable {
     var provider: String?
     /// When its pi stopped.
     var at: Date
+    /// Its first message waits, unread: a sign-in doesn't send it, the person's Retry does.
+    var holdsMessage = false
 }
 
 extension ShepherdViewModel {
@@ -484,7 +497,7 @@ extension ShepherdViewModel {
             let agent = latestState.agents.first { $0.id == agentID }
             let fallback = settings.agentDefaults.model ?? yourPi.survey?.shepherdDefaultModel
             let provider = PiAuthText.missingProvider(lines: problem.lines, model: agent?.model, defaultModel: fallback)
-            notSignedIn[agentID] = NotSignedIn(provider: provider, at: Date())
+            notSignedIn[agentID] = NotSignedIn(provider: provider, at: Date(), holdsMessage: problem.holdsMessage == true)
         } else if notSignedIn[agentID] != nil {
             notSignedIn[agentID] = nil
         }
@@ -495,32 +508,63 @@ extension ShepherdViewModel {
     }
 
     /// A sign-in landed for `provider`: every agent waiting on it (or on no provider pi named)
-    /// starts again. Returns how many.
+    /// starts again, but one whose first message nothing has read, which its card's Retry sends. Returns how many.
     func retrySignedOutAgents(_ provider: String?) -> Int {
         let other = Set(latestState.agents.filter { !$0.runsOnPi }.map(\.id))
-        let ids = notSignedIn.filter { !other.contains($0.key) && (provider == nil || $0.value.provider == nil || $0.value.provider == provider) }.map(\.key)
+        let ids = notSignedIn.filter { !other.contains($0.key) && !$0.value.holdsMessage && (provider == nil || $0.value.provider == nil || $0.value.provider == provider) }.map(\.key)
         for id in ids { retryAgentStart(id) }
         return ids.count
     }
 
-    /// "Use another model": an agent not signed in starts again on `model`.
+    /// A sign-in picker is not a Retry button.
     func useAnotherModel(_ agentID: AgentID, model: String) {
-        let choice = AgentEngine.parse(model)
-        guard choice.engine != .pi else {
-            retryAgentStart(agentID, model: choice.model)
-            return
-        }
-        // A stopped Pi process cannot use another harness's ID as a Pi launch override.
-        Task {
-            do {
-                let result = try await nativeThread(agentID, request: .setModel(
-                    expectedSessionID: "", generation: "", operationID: UUID(), model: model))
-                if case .failure(let code, let message) = result {
-                    throw RemoteHostClientError.rejected(code: code, message: message)
+        threadStores.store(for: agentID).stageStartModel(model)
+    }
+}
+
+// MARK: A start that failed
+
+extension ShepherdViewModel {
+    /// This Mac's thread's.
+    func startActions(_ agentID: AgentID) -> ThreadStartActions {
+        ThreadStartActions(host: "this Mac", installs: true, perform: { [weak self] action in
+            guard let self else { return }
+            switch action {
+            case .retry: retryAgentStart(agentID, deliberate: true)
+            case .locateFolder: retryAgentStart(agentID)
+            case .startNewConversation: retryAgentStart(agentID, newConversation: true)
+            case .signIn(.pi, _): openSignIn(provider(of: agentID), origin: .agentCard, agentID: agentID)
+            case .signIn(let engine, _), .turnOn(let engine), .install(let engine): openHarnessSettings(engine)
+            case .chooseModel: break
+            }
+        }, useModel: { [weak self] picked in
+            self?.threadStores.store(for: agentID).stageStartModel(picked)
+        })
+    }
+
+    /// Another Mac's; nil where that Mac can't be asked to start it, whose thread keeps the composer's banner.
+    func startActions(_ ref: RemoteAgentRef, engine: AgentEngine) -> ThreadStartActions? {
+        guard let connection = remoteHosts.allConnections.first(where: { $0.id == ref.hostID }),
+              NativeStartRestart.isOffered(by: connection.capabilities) else { return nil }
+        let store = remoteThreadStores.store(for: ref)
+        return ThreadStartActions(host: connection.config.name, installs: false, perform: { [weak self] action in
+            switch action {
+            case .retry, .startNewConversation:
+                Task {
+                    await NativeStartRestart.perform(action, store: store, offered: true, connected: true) {
+                        try await self?.remoteHosts.agentAction(ref, action: $0)
+                    }
+                    self?.showStartRefusal(store)
                 }
-                if case .accepted = result { notSignedIn[agentID] = nil }
-            } catch { fail("Couldn’t switch models", error) }
-        }
+            case .signIn(let engine, _), .turnOn(let engine), .install(let engine): self?.openHarnessSettings(engine, hostID: ref.hostID)
+            case .locateFolder, .chooseModel: break
+            }
+        }, useModel: { picked in store.stageStartModel(picked) })
+    }
+
+    private func showStartRefusal(_ store: NativeThreadStore) {
+        guard case .failed(let why)? = store.startRestart else { return }
+        fail("Couldn’t start the agent", RemoteHostClientError.rejected(code: "refused", message: why))
     }
 }
 

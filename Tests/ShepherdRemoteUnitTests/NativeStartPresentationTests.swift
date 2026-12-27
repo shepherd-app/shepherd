@@ -215,6 +215,38 @@ struct NativeStartRestartTests {
         NativeStartBanner(store: store, offered: true, connected: true, host: "orbit")
     }
 
+    @Test func identityWithoutTheDraftCannotAuthorizeRetry() async {
+        var problem = NativeStartProblem(kind: .exited, cause: .init(reason: .exited, harness: "pi", model: "stub/a"), holdsMessage: true)
+        let id = UUID()
+        problem.heldOpening = HeldOpening(sessionID: SessionID(), operationID: id, revision: UUID(), operations: [id], imageCounts: [0])
+        let (store, _, task) = await stopped(problem)
+        defer { task.cancel() }
+        await NativeStartRestart.perform(.retry, store: store, offered: true, connected: true) { _ in
+            Issue.record("Sent an opening without the reviewed draft")
+        }
+        guard case .failed = store.startRestart else { Issue.record("Missing review refusal"); return }
+    }
+
+    @Test func pickingDoesNotSubmitAndRetryNamesOnlyTheLastChoice() async {
+        var problem = NativeStartProblem(kind: .exited, cause: .init(reason: .exited, harness: "pi", model: "stub/a"), holdsMessage: true)
+        let id = UUID()
+        problem.heldOpening = HeldOpening(sessionID: SessionID(), operationID: id, revision: UUID(), operations: [id], imageCounts: [0])
+        var snapshot = F.snapshot(generation: "start-problem", actions: [], messages: [])
+        snapshot.startProblem = problem
+        snapshot.provisional = [.pendingSend(operationID: id, text: "held", images: 0, timestamp: 1)]
+        let host = FakeHost(snapshot)
+        let store = manualStore()
+        let task = await start(store, host)
+        defer { task.cancel() }
+        store.stageStartModel("stub/b")
+        store.stageStartModel("kestrel:stub/c")
+        #expect(store.startRestart == nil && store.startProblem == problem)
+        host.starting = true
+        var sent: [RemoteAgentAction] = []
+        await NativeStartRestart.perform(.retry, store: store, offered: true, connected: true) { sent.append($0) }
+        #expect(sent == [.restartPi(newConversation: false, model: "kestrel:stub/c", retry: problem.heldOpening)])
+    }
+
     @Test func retrySendsRestartPiAndTheThreadReadsAsStartingUntilPiIsUp() async {
         let (store, host, task) = await stopped(NativeStartProblem(kind: .stopped, signal: 9))
         defer { task.cancel() }
@@ -334,6 +366,8 @@ struct NativeStartRestartTests {
     @Test(arguments: NativeStartProblem.Kind.allCases)
     func theThreadHeaderSaysStoppedOnlyForOneThatHadServed(kind: NativeStartProblem.Kind) {
         #expect(NativeStartProblem(kind: kind).statusLabel == (kind == .stopped ? "Stopped" : "Can't start"))
+        let cause = NativeStartCause(reason: .timedOut, harness: "kestrel", model: "openai/gpt-6")
+        #expect(NativeStartProblem(kind: kind, cause: cause).statusLabel == "Can't start", "it never served")
     }
 }
 

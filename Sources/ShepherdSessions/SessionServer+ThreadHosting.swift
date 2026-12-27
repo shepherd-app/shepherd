@@ -205,6 +205,8 @@ extension SessionServer {
             guard let (_, pane) = try? threadPane(of: agent.id), let session = pane.sessionID,
                   let problem = await enqueueValue({ self.startProblem(of: session) }), problem.kind == .notSignedIn,
                   waitsOn(agent, problem.lines) else { continue }
+            // A first message nothing has read goes only when the person says Retry.
+            guard await heldOpening(sessionID: session) == nil else { continue }
             do { try await perform(.restartPi(newConversation: false), on: agent.id, hosting: hosting) }
             catch { ShepherdLog.warning("restart of \(agent.id) after a sign-in failed: \(error)") }
         }
@@ -257,9 +259,11 @@ extension SessionServer {
                                     model: startupModel ?? defaults.model, thinking: request.thinking ?? defaults.thinking,
                                     initialPrompt: request.initialPrompt, initialImages: request.initialImages,
                                     serviceTier: request.serviceTier)
+        config.requestedThinking = request.thinkingPicked ? request.thinking : nil
         config.initialName = request.name
         config.piSessionID = request.piSessionID
         config.reservedAgentID = request.agentID
+        config.localOpeningReceipt = request.localOpeningReceipt
         if let path = request.worktreePath, let branch = request.worktreeBranch {
             // An existing checkout (an imported worktree): it must be the space's repository's, on `branch`.
             let identity = try await Task.detached { try GitWorktree.identity(at: path) }.value
@@ -377,10 +381,36 @@ extension SessionServer {
             let outcome = await handleTerminalRequest(.open(agentID: agentID, axis: .vertical, cwd: target, relativeTo: nil, command: command),
                                                       hosting: hosting)
             if case .failed(_, let message) = outcome { throw RemoteCreateAgentError(message) }
-        case .restartPi(let newConversation, let model):
+        case .restartPi(let newConversation, let model, let retry):
             let (_, thread) = try threadPane(of: agentID)
+            let stale = RemoteCreateAgentError("Refresh the thread and choose Retry for its current message.")
+            if let retry {
+                guard !newConversation, let model, thread.sessionID == retry.sessionID,
+                      await enqueueValue({ self.canRetry(retry, agent: agentID) }),
+                      let agent = state.agents.first(where: { $0.id == agentID }) else { throw stale }
+                let target = AgentEngine.parse(model).engine
+                if target != (agent.engine ?? .pi) {
+                    let route = try await checkRetry(agent, model: model)
+                    guard route.choice.qualified == model else { throw stale }
+                    try await retryOnAnotherHarness(agent, retry: retry, model: model)
+                } else {
+                    var spawn = AgentSpawn(agent: agent, cwd: "", settings: hosting.launch())
+                    spawn.mcp = hosting.mcp
+                    spawn.retry = retry
+                    spawn.retryRoute = model
+                    do {
+                        guard try await respawnAgent(spawn) != nil else { throw stale }
+                    } catch let failure as PaneBindingFailed {
+                        killSession(failure.sessionID)
+                        throw failure
+                    }
+                }
+                return
+            }
             if let session = thread.sessionID {
                 guard await sessionInfo(sessionID: session)?.isAlive != true else { return }
+                // Legacy clients also issue restartPi automatically after sign-in.
+                guard await heldOpening(sessionID: session) == nil else { throw stale }
                 await retryStart(sessionID: session)
             }
             await retryUnboundStart(agentID)
@@ -554,7 +584,7 @@ extension SessionServer {
     }
 
     @MainActor
-    private func threadPane(of agentID: AgentID) throws -> (Tab, LeafPane) {
+    func threadPane(of agentID: AgentID) throws -> (Tab, LeafPane) {
         guard let agent = state.agents.first(where: { $0.id == agentID }),
               let tab = state.tabs.first(where: { $0.id == agent.tabID }) else { throw SessionServerError.noSuchAgent(agentID) }
         return (tab, agent.paneID.flatMap { tab.layout.leaf(withID: $0) } ?? tab.layout.firstLeaf)

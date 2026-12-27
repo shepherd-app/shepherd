@@ -120,7 +120,7 @@ struct DesignSystemChatPane: View {
                     commandKey: ThreadCommandCenter.key(local: agentID),
                     agentName: thread.agentName,
                     workingDirectory: pane.cwd,
-                    restartPi: { [vm] in vm.retryAgentStart(agentID, newConversation: $0) },
+                    restartPi: { [vm] in vm.retryAgentStart(agentID, newConversation: $0, deliberate: !$0) },
                     designChat: true)
                 .announcesUnsentMessages(of: vm.threadStores.store(for: agentID)) { [vm] in vm.isWatching(.agent(agentID)) }
                 .environment(\.threadHarness, thread.engine ?? .pi)

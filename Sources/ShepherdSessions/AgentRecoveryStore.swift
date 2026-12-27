@@ -21,6 +21,10 @@ final class AgentRecoveryStore {
         /// Held after pi stopped on its own: the queue waits, paused, for Retry. Older files decode
         /// it as nil and older binaries ignore it; written only when set.
         var heldAfterExit: Bool?
+        /// Only a pre-dispatch checkpoint carries this proof. Absence (including old files)
+        /// means pending inputs must go through ordinary uncertain-delivery reconciliation.
+        var unreadOpenings: [UUID]?
+        var openingProblem: NativeStartProblem?
         /// The background work the turn only waited for, its reply over (`RPCThreadState.backgroundWork`): a restart
         /// ends it, and there is no turn to continue. Older files decode it as nil; written only when set.
         var background: String?
@@ -163,6 +167,8 @@ extension AgentRecoveryStore.Checkpoint {
         token = try c.decodeIfPresent(String.self, forKey: .token)
         fence = try c.decodeIfPresent(String.self, forKey: .fence)
         heldAfterExit = try c.decodeIfPresent(Bool.self, forKey: .heldAfterExit)
+        unreadOpenings = try c.decodeIfPresent([UUID].self, forKey: .unreadOpenings)
+        openingProblem = try c.decodeIfPresent(NativeStartProblem.self, forKey: .openingProblem)
         background = try c.decodeIfPresent(String.self, forKey: .background)
         question = try c.decodeIfPresent(Bool.self, forKey: .question)
     }

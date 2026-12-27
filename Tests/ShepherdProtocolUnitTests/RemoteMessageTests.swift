@@ -817,11 +817,13 @@ struct RemoteRequestTests {
                                                       worktreePath: "/tmp/acme-web-worktrees/fix")),
         .startThread(id: 6, thread: RemoteThreadStart(spaceID: S.space, cwd: "/tmp/acme-web", agentID: S.agent,
                                                       worktreeBranch: "origin/fix", worktreeBranchExists: true)),
+        .startThread(id: 7, thread: RemoteThreadStart(spaceID: S.space, model: "pi:anthropic/claude-4", thinking: .high, agentID: S.agent, thinkingPicked: true)),
         .createAgent(id: 6, spaceID: S.space, cwd: "/tmp/checkout", model: "anthropic/claude-4", thinking: .high,
                      initialPrompt: "fix the \"thing\"\nplease", worktreeBranch: "worktree/a", worktreeBase: "origin/release",
                      worktreeFetchFirst: false,
                      initialImages: [NativeImage(mimeType: "image/png", data: Data([0x89, 0x50]), name: "shot.png")], serviceTier: .fast),
         .createAgent(id: 8, spaceID: S.space, cwd: nil, model: nil, thinking: nil, initialPrompt: "task", agentID: S.agent),
+        .createAgent(id: 9, spaceID: S.space, cwd: nil, model: "pi:anthropic/claude-4", thinking: .high, initialPrompt: "task", thinkingPicked: true),
         .upload(id: 50, action: .begin(sessionID: S.session, name: "image.png", size: 20)),
         .creationOptions(id: 54, spaceID: S.space, cwd: "/host/repo", fetchFirst: false),
         .creationBranches(id: 55, spaceID: S.space),
@@ -925,7 +927,10 @@ struct RemoteRequestTests {
         .rename(name: "x"), .move(spaceID: SpaceID(rawValue: "destination")), .deleteKeepingWorktree, .reorder(target: AgentID(rawValue: "b")),
         .renameTerminal(paneID: PaneID(rawValue: "p"), title: "logs"), .renameTerminal(paneID: PaneID(rawValue: "p"), title: nil),
         .killTerminalProcess(paneID: PaneID(rawValue: "p")), .startTerminal(paneID: PaneID(rawValue: "p")),
-        .openTerminal(cwd: "/host/repo/apps/web", command: "pnpm dev"), .restartPi(newConversation: true), .restartPi(newConversation: false, model: "anthropic/claude-x"), .markSeen(upTo: 1_760_000_000_123), .mutePushes(true), .mutePushes(false), .readCheckout,
+        .openTerminal(cwd: "/host/repo/apps/web", command: "pnpm dev"), .restartPi(newConversation: true),
+        .restartPi(newConversation: false, model: "pi:stub/model-a",
+                   retry: HeldOpening(sessionID: S.session, operationID: S.op, revision: S.op, operations: [S.op], imageCounts: [1])),
+        .restartPi(newConversation: false, model: "anthropic/claude-x"), .markSeen(upTo: 1_760_000_000_123), .mutePushes(true), .mutePushes(false), .readCheckout,
         .moveToMac(FleetMoveRequest(moveID: S.op, agentID: AgentID(rawValue: "a"), host: "Mac mini", when: .whenDone)),
         .startSideChat(question: "why retry there?"),
         .setGroup(ThreadGroup(id: "launch", name: "Checkout launch")), .setGroup(nil),
@@ -935,6 +940,9 @@ struct RemoteRequestTests {
     // Add nested round-trip cases here so the same messages are pinned by WireCodecTests.
     static let additionalWireSamples: [RemoteRequest] = {
         var samples = S.agentQueries.map { RemoteRequest.agentQuery(id: 1, agentID: S.agent, query: $0) }
+        var local = RemoteThreadStart(spaceID: S.space, initialPrompt: "draft", agentID: S.agent)
+        local.localOpeningReceipt = S.op
+        samples.append(.startThread(id: 8, thread: local))
         samples += agentActions.map { .agentAction(id: 1, agentID: S.agent, action: $0) }
         samples += S.hostSettingChanges.map { .hostSettings(id: 1, request: .change($0)) }
         samples += S.configRequests.map { .hostConfig(id: 1, request: $0) }
@@ -1140,6 +1148,8 @@ struct RemoteReplyTests {
         .models(id: 16, models: [], defaultModel: nil, newThreadModels: [], enabledHarnesses: ["muse"], museEmptyReason: .rejected),
         .models(id: 14, models: ["anthropic/claude-4"], defaultModel: "anthropic/claude-4", newThreadModels: ["anthropic/claude-4"],
                 enabledHarnesses: ["pi", "antigravity"], failedHarnesses: ["antigravity"]),
+        .models(id: 16, models: [], defaultModel: nil, newThreadModels: [], enabledHarnesses: ["antigravity"],
+                harnessProblems: ["antigravity": "unreadable", "codex": "notInstalled", "claude": "off"]),
         .models(id: 12, models: ["anthropic/claude-4", "openai/gpt-5"], defaultModel: nil, withoutThinking: [],
                 thinkingLevels: ["anthropic/claude-4": ["off", "minimal", "low", "medium", "high", "xhigh", "max"]],
                 serviceTiers: ["openai/gpt-5": ["standard", "fast"]], contexts: ["openai/gpt-5": "400K"],
