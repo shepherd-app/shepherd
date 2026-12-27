@@ -61,8 +61,11 @@ final class HostChildren: @unchecked Sendable {
         var deliver: (_ content: String, _ triggerTurn: Bool, _ completion: @escaping (Delivery) -> Void) -> Void
         /// The parent design agent's relayed design tools (`HostChildren+DesignRelay`); nil for a parent that draws no design.
         var designRelay: () -> DesignRelay? = { nil }
-        /// What Kestrel's own model list says of the models a helper on Kestrel runs (`KestrelHarness.models`), for which can't
-        /// view a relayed picture. Blocking: asked on a relayed call's own thread.
+        /// Per launch, including resumes. Blocking on the calling tool's thread only.
+        var authorizeFast: (_ model: String, _ cwd: String, _ prompt: String, _ cancellation: ToolCallCancellation?) throws -> Void = { _, _, _, _ in
+            throw Failure("Fast helper authorization unavailable. Do not retry.")
+        }
+        /// Kestrel's model listing for relayed pictures.
         var kestrelModels: () -> ModelListing = { ModelListing(models: [], defaultModel: nil) }
     }
 
@@ -296,6 +299,7 @@ extension HostChildren {
         var engine: AgentEngine
         var cwd: String
         var thinking: String
+        var speed: ServiceTier?
         var task: String
         var context: String
         var delivery: String

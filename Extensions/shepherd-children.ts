@@ -266,6 +266,7 @@ const idSchema = Type.String({ minLength: 1, maxLength: 80 });
 // SHEPHERD_* variables a helper gets. `inherited` are the user's enabled extensions, `relay` the
 // design tools its bridge proxies to the parent (relaySpecs).
 export function childLaunch({ run, bridge, inherited = [], parentEnv = process.env, relay = [] }) {
+  if (run.speed === "fast" && !["codex", "kestrel"].includes(run.engine)) throw Error("Fast requires Kestrel OpenAI or Codex.");
   if (run.engine === "claude") return claudeChildLaunch(run, parentEnv);
   if (run.engine === "muse") return museChildLaunch(run, parentEnv);
   if (run.engine === "codex") return codexChildLaunch(run, parentEnv);
@@ -450,6 +451,11 @@ function codexChildLaunch(run, parentEnv) {
   for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"]) {
     for (const key of [name, name.toLowerCase()]) if (parentEnv[key]) env[key] = parentEnv[key];
   }
+  // No tier from parent environment or adapter settings, even on a legacy launch.
+  delete env.SHEPHERD_CODEX_SERVICE_TIER;
+  delete env.SHEPHERD_CODEX_REQUIRE_FAST;
+  if (run.speed) env.SHEPHERD_CODEX_SERVICE_TIER = run.speed;
+  if (run.speed === "fast") env.SHEPHERD_CODEX_REQUIRE_FAST = "1";
   if (run.seed) env.SHEPHERD_CODEX_SEED = run.seed;
   env.SHEPHERD_CODEX_INSTRUCTIONS = adapterInstructions(run, parentEnv, "codex-prompt.md");
   return { command, args: ["--codex-rpc"], env };
@@ -513,6 +519,10 @@ export function kestrelChildLaunch({ run, parentEnv = process.env, setup = kestr
     "--session-dir", run.dir, "--session-id", "session", "--cwd", run.cwd, "--max-turns", "100000",
     "--child", "--tools", [...run.tools, ...own].join(","),
     run.systemPromptMode === "replace" ? "--system-prompt-file" : "--append-system-prompt-file", promptFile];
+  if (run.speed === "fast") {
+    if (!["openai", "openai-api"].includes(model.provider)) throw Error("Fast isn't supported on this provider.");
+    args.push("--speed", "fast");
+  }
   if (run.thinking && run.thinking !== "off") args.push("--thinking", run.thinking);
   if (run.seed) args.push("--seed-messages", run.seed);
   if (run.skills?.length) {
@@ -1137,6 +1147,30 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     if (scope && closedScopes.has(scopeKey(scope))) throw Error("Project helper admission is closed for this activation.");
   };
   pi.on("message_start", (event) => { if (event.message?.role === "user") userTimestamp = event.message.timestamp; });
+  // The host checks its own live parent and model listing and asks the person if needed.
+  // Only this launch consumes the reply. A stored speed requests a fresh check on resume.
+  async function authorizeFast(engine, model, cwd, prompt, signal) {
+    signal?.throwIfAborted();
+    if (!["codex", "kestrel"].includes(engine) || !model.startsWith(engine + ":")) throw Error("Fast requires Kestrel OpenAI or Codex. Do not retry.");
+    const socket = control, sessionID = owner;
+    if (!socket || socket.destroyed) throw Error("Fast helper authorization unavailable. Do not retry.");
+    const id = ++scopeSequence;
+    const abort = () => scopeRequests.get(id)?.reject(Error("Fast helper authorization cancelled. Do not retry."));
+    const timer = setTimeout(abort, 90000);
+    timer.unref();
+    try {
+      await new Promise((resolve, reject) => {
+        scopeRequests.set(id, { resolve, reject, timer, fast: true });
+        signal?.addEventListener("abort", abort, { once: true });
+        socket.write(JSON.stringify({ type: "childFast", id, agentID: process.env.SHEPHERD_AGENT_ID, sessionID, model, cwd, prompt }) + "\n");
+      });
+    } finally {
+      signal?.removeEventListener("abort", abort);
+      clearTimeout(timer);
+      scopeRequests.delete(id);
+    }
+    if (!active || control !== socket || sessionID !== owner) throw Error("Fast helper authorization expired. Do not retry.");
+  }
   async function authorizeScope() {
     checkScope();
     if (!projectWorker) return undefined;
@@ -1222,7 +1256,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     return run.sessionID;
   };
   const summary = (run) => ({ id: run.id, name: run.name, role: run.role, state: run.state, task: run.task, startedAt: run.startedAt, endedAt: run.endedAt, currentTool: run.currentTool, latestTool: run.latestTool, model: run.model, cwd: run.cwd,
-    workflowId: run.workflowId, delivery: run.delivery ?? "continue", settled: run.settled, thinking: run.thinking, context: run.context, tools: run.tools, sessionFile: run.sessionFile, output: run.output, error: run.error, needsReply: run.needsReply, stopReason: run.lastStop, omittedInFlight: run.omittedInFlight,
+    workflowId: run.workflowId, delivery: run.delivery ?? "continue", settled: run.settled, speed: run.speed, thinking: run.thinking, context: run.context, tools: run.tools, sessionFile: run.sessionFile, output: run.output, error: run.error, needsReply: run.needsReply, stopReason: run.lastStop, omittedInFlight: run.omittedInFlight,
     turns: run.turns, toolCalls: run.toolCalls, tokens: run.tokens, contextPercent: run.contextPercent, files: fileChanges(run), added: run.added, removed: run.removed, lastActivity: run.lastActivity, questionOptions: run.questionOptions, questionText: run.questionText, questionShort: run.questionShort,
     projectScope: run.projectScope, attempt: run.attempt, questionID: run.questionID, exitCode: run.exitCode, toolCallID: run.toolCallID, stepIndex: run.stepIndex,
     relaying: run.relays?.size || undefined });
@@ -1757,6 +1791,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       }
       if (!current(run) || signal?.aborted) throw new Error("Parent session ended or dispatch cancelled");
       run.lastOutputAt = Date.now();
+      if (run.speed && (state.serviceTier ?? "standard") !== run.speed) throw Error("Helper did not open at the requested speed. Do not retry.");
       run.openingSession = false;
       await command(run, "prompt", { message, ...(images?.length ? { images } : {}) });
     } catch (error) {
@@ -1912,9 +1947,14 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
           if (control === s) { if (frame.moving === true) deliverForMove(); else parentInput(frame.waiting); }
           return;
         }
-        if (["childScope", "error"].includes(frame?.type) && scopeRequests.has(frame.id)) {
+        if (control === s && ["childScope", "ok", "error"].includes(frame?.type) && scopeRequests.has(frame.id)) {
           const request = scopeRequests.get(frame.id); scopeRequests.delete(frame.id); clearTimeout(request.timer);
           if (frame.type === "error") { request.reject(Error(frame.message)); return; }
+          if (request.fast || frame.type === "ok") {
+            if (request.fast && frame.type === "ok") request.resolve();
+            else request.reject(Error("Unexpected admission reply."));
+            return;
+          }
           if (frame.scope) {
             const key = scopeKey(frame.scope);
             if ((frame.deadline != null && !Number.isFinite(frame.deadline)) || closedScopes.has(key)) { request.reject(Error("Project helper admission is closed or has an invalid deadline.")); return; }
@@ -2004,6 +2044,8 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     bash.stopAll();
     active = false; pendingNotices.clear(); parentWorking = false; continuationScopes.clear(); wakeSettlements(); clearTimeout(noticeTimer); noticeTimer = undefined; syncTick(); clearTimeout(controlRetry);
     const socket = control; control = undefined; socket?.destroy();
+    for (const request of scopeRequests.values()) { clearTimeout(request.timer); request.reject(Error("Parent session ended.")); }
+    scopeRequests.clear();
     for (const { timer } of scopeTimers.values()) clearTimeout(timer);
     scopeTimers.clear();
     for (const workflow of workflows.values()) workflow.controller.abort();
@@ -2018,6 +2060,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     agent: Type.Optional(Type.String({ minLength: 1, maxLength: 80, description: "Profile: scout, reviewer, planner, worker (default), or one from shepherd_child_agents. Labels go in name." })),
     name: Type.Optional(Type.String({ minLength: 1, maxLength: 80, description: "Label, e.g. card-network-rules." })), context: Type.Optional(StringEnum(["fresh", "fork"])),
     cwd: Type.Optional(Type.String({ maxLength: 4096 })), model: Type.Optional(Type.String({ maxLength: 256 })),
+    speed: Type.Optional(StringEnum(["standard", "fast"], { description: "Fast costs more; listed Kestrel OpenAI or Codex only, requires host approval. Never retry a refusal." })),
     thinking: Type.Optional(StringEnum(thinkingLevels)) };
   const startParameters = Type.Object(startFields);
   const startSchema = Type.Object({ ...startFields, role: Type.Optional(idSchema) }, { additionalProperties: false });
@@ -2073,7 +2116,9 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       checkScope(projectScope);
       const stray = Object.keys(params ?? {}).filter((key) => !(key in startSchema.properties));
       if (stray.length) throw Error(`Unknown parameter${stray.length > 1 ? "s" : ""} ${stray.map((key) => `"${key}"`).join(", ")} for shepherd_child_start. Its parameters are ${Object.keys(startFields).join(", ")}; name labels the helper and agent picks its profile.`);
+      if (Object.hasOwn(params, "speed") && !["standard", "fast"].includes(params.speed)) throw Error("speed must be standard or fast.");
       params = checked(startSchema, params);
+      const speed = Object.hasOwn(params, "speed") ? params.speed : undefined;
       if (!active) throw new Error("No active parent session");
       if (!supported) throw new Error("Shepherd native children require Pi 0.85.1 or newer");
       signal?.throwIfAborted();
@@ -2129,13 +2174,14 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       if (!bridge) throw new Error("Shepherd child extension path is missing");
       if (engine === "claude" && profile.extensions?.length) throw Error("Claude Code helpers cannot load Pi extensions. Choose a Pi model or a different profile.");
       const skills = await childSkills(profile, targetContext);
+      if (speed === "fast") await authorizeFast(engine, model, cwd, queueInput?.text ?? params.task, signal);
       signal?.throwIfAborted();
       if (!active || owner !== startingOwner) throw Error("Parent session ended or dispatch cancelled");
       makeRoom();
       const id = `native-${randomUUID()}`, dir = path.join(root, id);
       fs.mkdirSync(path.join(dir, "control", "steer-requests"), { recursive: true, mode: 0o700 });
       const thinking = params.thinking ?? resolved.thinkingLevel ?? profile.thinking ?? defaults.thinking ?? ctx.thinkingLevel ?? "off";
-      const run = { id, dir, owner, projectScope, role, name: label, model, engine, cwd, thinking: engine === "claude" ? claudeThinking(thinking) : thinking, task: params.task,
+      const run = { id, dir, owner, projectScope, role, name: label, model, engine, cwd, speed, thinking: engine === "claude" ? claudeThinking(thinking) : thinking, task: params.task,
         context: params.context ?? profile.context ?? defaults.context, delivery: params.delivery ?? "continue",
         profileSource: profile.source, systemPromptMode: profile.systemPromptMode, inheritProjectContext: profile.inheritProjectContext,
         extensions: profile.extensions ?? [], skills, workflowId,
@@ -2300,6 +2346,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     if (!active) throw Error("No active parent session");
     if (run.workflowId && workflows.has(run.workflowId) && !workflows.get(run.workflowId).cleaned) throw Error("Child is still owned by an active workflow");
     if (run.settled && run.proc) await run.closed;
+    if (run.speed === "fast") await authorizeFast(run.engine, run.model, run.cwd, message, signal);
     validateAnswer?.();
     if (run.proc || ["running", "queued"].includes(run.state)) throw new Error("Child already active");
     signal?.throwIfAborted();
@@ -2347,7 +2394,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       ...(asking.length ? { parentAction: `${asking.length === 1 ? "A child" : `${asking.length} children`} of this workflow asked you a question and wait on you, never on the user. Answer each yourself if you can with shepherd_child_resume {id, message, questionID}; ask the USER yourself, in one message, only what you cannot answer, and pass their answer down the same way.` } : {}) };
   };
   pi.registerTool({ name: "shepherd_workflow", label: "workflow", parameters: workflowSchema, ...later,
-    description: "Start a background JavaScript statement body with runs.run(key,{agent,name,task,...}), runs.all([{key,agent,name,task,...}]), runs.steer(key,message,{mode}), runs.status(key), runs.cancel(key). Await or return calls. Use ordinary sequencing/branching; no imports, process or filesystem API. This is restricted execution, NOT an OS sandbox. Children retain their normal tools. Default 30-minute deadline" + ". delivery:report records completion without waking the parent; continue resumes dependent work. A child that is blocked asks you instead of finishing: its runs.run result then has needsReply:true, questionID and question (its output is not a result); once the workflow ends, answer it yourself with shepherd_child_resume {id, message, questionID} or ask the user and pass their answer down. A question wakes you in either delivery. async:false waits; new user input interrupts action:wait without stopping children. status/wait/cancel target this parent's workflow id. No automatic retries, worktrees or scheduling.",
+    description: "Start a background JavaScript statement body with runs.run(key,{agent,name,task,speed,...}), runs.all([{key,agent,name,task,speed,...}]), runs.steer(key,message,{mode}), runs.status(key), runs.cancel(key). Await or return calls. Use ordinary sequencing/branching; no imports, process or filesystem API. This is restricted execution, NOT an OS sandbox. Children retain their normal tools. Default 30-minute deadline" + ". delivery:report records completion without waking the parent; continue resumes dependent work. A child that is blocked asks you instead of finishing: its runs.run result then has needsReply:true, questionID and question (its output is not a result); once the workflow ends, answer it yourself with shepherd_child_resume {id, message, questionID} or ask the user and pass their answer down. A question wakes you in either delivery. async:false waits; new user input interrupts action:wait without stopping children. status/wait/cancel target this parent's workflow id. No automatic retries, worktrees or scheduling.",
     async execute(id, params, signal, _update, ctx) { return runWorkflow(params, signal, ctx, undefined, id); } });
   function cancelWorkflow(w) {
     if (w.state !== "running" || w.controller.signal.aborted) return;

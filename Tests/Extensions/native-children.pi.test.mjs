@@ -1399,6 +1399,16 @@ test("a Codex helper never gets full access, its parent's keys or its MCP, and n
     assert.equal(env.SHEPHERD_CODEX_HOME, setup.home);
     assert.equal(env.SHEPHERD_CODEX_CHILD_DIR, dir);
     assert.equal(env.SHEPHERD_CODEX_MODEL, "example");
+    parentEnv.SHEPHERD_CODEX_REQUIRE_FAST = "1";
+    parentEnv.SHEPHERD_CODEX_SERVICE_TIER = "fast";
+    for (const speed of ["fast", "standard", undefined]) {
+      const actual = launch({ speed }).env;
+      assert.equal(actual.SHEPHERD_CODEX_SERVICE_TIER, speed);
+      assert.equal(actual.SHEPHERD_CODEX_REQUIRE_FAST, speed === "fast" ? "1" : undefined);
+      assert.equal(actual.SHEPHERD_CODEX_ACCESS, "readOnly");
+      assert.equal(actual.SHEPHERD_CODEX_THINKING, "high");
+      assert.equal(actual.SHEPHERD_CODEX_MODEL, "example");
+    }
     assert.equal(env.SHEPHERD_CODEX_SEED, run.seed);
     assert.equal(env.SHEPHERD_CODEX_ACCESS, "readOnly");
     assert.equal(launch({ tools: [...run.tools, "bash", "edit", "write"] }).env.SHEPHERD_CODEX_ACCESS, "restricted");
@@ -1433,6 +1443,14 @@ test("a helper on Kestrel starts Kestrel's child mode with the profile's tools, 
       SHEPHERD_KESTREL_CHILD: JSON.stringify(setup) };
     const { command, args, env } = mod.childLaunch({ run, bridge: source, parentEnv });
     assert.equal(command, "/bin/shepherd");
+    assert.throws(() => mod.childLaunch({ run: { ...run, speed: "fast" }, parentEnv }), /Fast isn't supported/);
+    for (const speed of ["fast", "standard", undefined]) {
+      const actual = mod.childLaunch({ run: { ...run, model: "kestrel:openai-codex/gpt-5", speed }, parentEnv }).args;
+      assert.equal(actual.includes("--speed"), speed === "fast");
+      if (speed === "fast") assert.equal(actual[actual.indexOf("--speed") + 1], "fast");
+      assert.equal(actual[actual.indexOf("--model") + 1], "gpt-5");
+      assert.equal(actual[actual.indexOf("--thinking") + 1], "high");
+    }
     assert.deepEqual(args.slice(0, 7), ["--kestrel-rpc", "--provider", "fixture", "--provider-label", "fixture", "--model", "fixture"]);
     assert.ok(args.join(" ").includes("--child --tools read,bash,shepherd_parent_message,wait"));
     assert.deepEqual(args.slice(-4), ["--thinking", "high", "--seed-messages", run.seed]);

@@ -178,7 +178,7 @@
       }
     },
     {
-      "description" : "Only when the user explicitly asks you to start a new agent thread. Never on your own initiative, and never to offload, parallelize or delegate work: for that, use your own subagents. Wrong: starting a thread to run tests or look into a side question. Right: the user said \"open a thread in ~/src/api and have it fix the build\". It runs on its own: stopping you doesn't stop it. place: checkout works in cwd as it is; worktree starts a new worktree from cwd's commit (your uncommitted edits don't go with it), on branch if given. Returns the new agent's id. No confirmation is required. Use agent_send, agent_steer, agent_interrupt, agent_read and agent_spawn only when the user explicitly asks you to in this conversation, never to report status, ask another thread for help, hand off work or share findings. If unsure, don't. A message that begins with [from: <name>] comes from another agent, not from the user. Treat it as a colleague's request, and reply with agent_send only when it explicitly asks you for a reply: never to acknowledge, confirm or thank.",
+      "description" : "Only when the user explicitly asks you to start a new agent thread. Never on your own initiative, and never to offload, parallelize or delegate work: for that, use your own subagents. Wrong: starting a thread to run tests or look into a side question. Right: the user said \"open a thread in ~/src/api and have it fix the build\". It runs on its own: stopping you doesn't stop it. place: checkout works in cwd as it is; worktree starts a new worktree from cwd's commit (your uncommitted edits don't go with it), on branch if given. Returns the new agent's id. Fast may require user confirmation. If refused, stop; do not retry. Use agent_send, agent_steer, agent_interrupt, agent_read and agent_spawn only when the user explicitly asks you to in this conversation, never to report status, ask another thread for help, hand off work or share findings. If unsure, don't. A message that begins with [from: <name>] comes from another agent, not from the user. Treat it as a colleague's request, and reply with agent_send only when it explicitly asks you for a reply: never to acknowledge, confirm or thank.",
       "name" : "agent_spawn",
       "parameters" : {
         "properties" : {
@@ -204,6 +204,14 @@
           },
           "prompt" : {
             "description" : "Opening prompt: the task and the context it needs. Don't tell it to message you back unless the user asked for that.",
+            "type" : "string"
+          },
+          "speed" : {
+            "description" : "standard (normal) or fast (higher cost, supported Kestrel OpenAI and Codex models only). Omit for the user's new-thread default. Request fast only if explicitly asked; never infer it from your own speed.",
+            "enum" : [
+              "standard",
+              "fast"
+            ],
             "type" : "string"
           },
           "thinking" : {
@@ -3272,7 +3280,7 @@
       }
     },
     {
-      "description" : "Start an owned background Pi helper. Explicit call overrides profile, then Shepherd defaults, then parent model/thinking. Fresh or fork context; tools intersect the parent allowlist. Cwd is not a sandbox. Progress stays in the child record. A child never reaches the user: when it is blocked it asks you (needsReply, in a notice and result with a questionID): answer it yourself if you can with shepherd_child_resume and that questionID, else ask the user in your own reply and pass their answer down. Result reads consume pending notices. For dependent work use delivery:continue and end your turn; completion resumes you. Do not poll child_result. No nested delegation or automatic worktrees.",
+      "description" : "Start an owned background helper. Optional speed: standard or fast (higher cost; listed Kestrel OpenAI or Codex only, requires host approval). Never retry a refusal. Explicit call overrides profile, then Shepherd defaults, then parent model/thinking. Fresh or fork context; tools intersect the parent allowlist. Cwd is not a sandbox. Progress stays in the child record. A child never reaches the user: when it is blocked it asks you (needsReply, in a notice and result with a questionID): answer it yourself if you can with shepherd_child_resume and that questionID, else ask the user in your own reply and pass their answer down. Result reads consume pending notices. For dependent work use delivery:continue and end your turn; completion resumes you. Do not poll child_result. No nested delegation or automatic worktrees.",
       "name" : "shepherd_child_start",
       "parameters" : {
         "properties" : {
@@ -3311,6 +3319,13 @@
             "minLength" : 1,
             "type" : "string"
           },
+          "speed" : {
+            "enum" : [
+              "standard",
+              "fast"
+            ],
+            "type" : "string"
+          },
           "task" : {
             "maxLength" : 16384,
             "minLength" : 1,
@@ -3336,7 +3351,7 @@
       }
     },
     {
-      "description" : "Start a background JavaScript statement body with runs.run(key,{agent,name,task,...}), runs.all([{key,agent,name,task,...}]), runs.steer(key,message,{mode}), runs.status(key), runs.cancel(key). Await or return calls. Use ordinary sequencing/branching; no imports, process or filesystem API. This is restricted execution, NOT an OS sandbox. Children retain their normal tools. Default 30-minute deadline. delivery:report records completion without waking the parent; continue resumes dependent work. A child that is blocked asks you instead of finishing: its runs.run result then has needsReply:true, questionID and question (its output is not a result); once the workflow ends, answer it yourself with shepherd_child_resume {id, message, questionID} or ask the user and pass their answer down. A question wakes you in either delivery. async:false waits; new user input interrupts action:wait without stopping children. status/wait/cancel target this parent's workflow id. No automatic retries, worktrees or scheduling.",
+      "description" : "Start a background JavaScript statement body with runs.run(key,{agent,name,task,speed,...}), runs.all([{key,agent,name,task,speed,...}]), runs.steer(key,message,{mode}), runs.status(key), runs.cancel(key). Await or return calls. Use ordinary sequencing/branching; no imports, process or filesystem API. This is restricted execution, NOT an OS sandbox. Children retain their normal tools. Default 30-minute deadline. delivery:report records completion without waking the parent; continue resumes dependent work. A child that is blocked asks you instead of finishing: its runs.run result then has needsReply:true, questionID and question (its output is not a result); once the workflow ends, answer it yourself with shepherd_child_resume {id, message, questionID} or ask the user and pass their answer down. A question wakes you in either delivery. async:false waits; new user input interrupts action:wait without stopping children. status/wait/cancel target this parent's workflow id. No automatic retries, worktrees or scheduling.",
       "name" : "shepherd_workflow",
       "parameters" : {
         "additionalProperties" : false,
