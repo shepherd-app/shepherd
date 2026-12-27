@@ -28,33 +28,40 @@ export default function orchestrator(pi: ExtensionAPI) {
     if (signal?.aborted) return reject(new Error("Cancelled"));
     const id = ++sequence, socket = net.createConnection(socketPath);
     socket.setEncoding("utf8");
-    let bytes = 0, settled = false;
+    let bytes = 0, settled = false, sent = false;
     const finish = (error, text) => {
       if (settled) return;
       settled = true; clearTimeout(timer); signal?.removeEventListener("abort", abort); socket.destroy();
       error ? reject(error) : resolve(text);
     };
-    const unknown = why => new Error(why + " It may still have been done: read orchestrator_status before you repeat it.");
+    const unknown = why => new Error(why + (worker
+      ? sent ? " Consultation outcome unknown. Do not repeat it or infer permission. Ask the person if blocked." : " Consultation not sent."
+      : " It may still have been done: read orchestrator_status before you repeat it."));
     const abort = () => finish(unknown("Cancelled."));
     const fast = call.dispatch?.work?.filter(item => item.speed === "fast").length ?? 0;
     const timer = setTimeout(() => finish(unknown("Shepherd did not answer in time.")), worker ? 3605000 : Math.min(2147483647, TIMEOUT + fast * 90000));
     timer.unref();
     signal?.addEventListener("abort", abort, { once: true });
-    socket.on("error", error => finish(error));
+    socket.on("error", () => finish(unknown("Shepherd disconnected.")));
     socket.on("end", () => finish(unknown("Shepherd disconnected.")));
-    socket.on("connect", () => socket.write(JSON.stringify({ type: "orchestrator", id, agentID, request: call }) + "\n"));
+    socket.on("connect", () => {
+      if (settled) return;
+      sent = true;
+      socket.write(JSON.stringify({ type: "orchestrator", id, agentID, request: call }) + "\n");
+    });
     const read = textLines(line => {
       try {
         const reply = JSON.parse(line);
-        if (reply.id !== id) finish(new Error("Unexpected host reply"));
+        if (reply.id !== id) finish(unknown("Unexpected host reply."));
         else if (reply.type === "orchestrator" && typeof reply.text === "string") finish(null, reply.text);
-        else finish(new Error(reply.message ?? "Unexpected host reply"));
-      } catch (error) { finish(error); }
+        else if (reply.type === "error") finish(new Error(reply.message ?? "Request refused"));
+        else finish(unknown("Unexpected host reply."));
+      } catch { finish(unknown("Unexpected host reply.")); }
       return false;
     });
     socket.on("data", text => {
       bytes += Buffer.byteLength(text);
-      if (bytes > FRAME_LIMIT) return finish(new Error("Host reply is too long"));
+      if (bytes > FRAME_LIMIT) return finish(unknown("Host reply is too long."));
       read(text);
     });
   });
@@ -63,7 +70,8 @@ export default function orchestrator(pi: ExtensionAPI) {
     pi.registerTool({
       name: tool.name, label: tool.name, description: tool.description, parameters: tool.parameters,
       async execute(_id, parameters, signal) {
-        return { content: [{ type: "text", text: await request({ [tool.call]: parameters }, signal) }] };
+        const args = tool.call === "dispatch" && _id ? { ...parameters, callID: _id } : parameters;
+        return { content: [{ type: "text", text: await request({ [tool.call]: args }, signal) }] };
       },
     });
   }

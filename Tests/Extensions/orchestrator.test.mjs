@@ -67,17 +67,24 @@ test('a worker gets only an advisory channel, with no answer or authority parame
   assert.deepEqual(calls[0].request, { consult: prompt });
 });
 
+test('a worker never retries a lost reply or needs lead-only tools', async t => {
+  const lost = await launch(t, 'worker', () => null);
+  await assert.rejects(lost.tools.get('consult_lead').execute('q', { question: 'report.format' }),
+    error => /outcome unknown.*Do not repeat/.test(error.message) && !error.message.includes('orchestrator_status'));
+  assert.equal(lost.calls.length, 1);
+});
+
 test('a call reaches the host in the shape it decodes', async t => {
   const { calls, tools } = await launch(t, '1');
   const item = tools.get('orchestrator_dispatch').parameters.properties.work.items;
   assert.deepEqual(item.properties.speed.enum, ['standard', 'fast']);
   assert.ok(!item.required.includes('speed'));
-  const work = [{ title: 'Fix', brief: 'Do it', after: ['W1'], thinking: 'high', speed: 'standard' },
+  const work = [{ title: 'Fix', brief: 'Do it', host: 'Studio', after: ['W1'], thinking: 'high', speed: 'standard' },
     { title: 'Check', brief: 'Review', reviews: 1, speed: 'fast' }];
   const result = await tools.get('orchestrator_dispatch').execute('c1', { work });
   assert.deepEqual(result.content, [{ type: 'text', text: 'ok' }]);
   await tools.get('orchestrator_status').execute('c2', {});
-  assert.deepEqual(calls.map(({ agentID, request }) => [agentID, request]), [['lead', { dispatch: { work } }], ['lead', { status: {} }]]);
+  assert.deepEqual(calls.map(({ agentID, request }) => [agentID, request]), [['lead', { dispatch: { work, callID: 'c1' } }], ['lead', { status: {} }]]);
 });
 
 test('review decisions carry the observed head and evidence', async t => {

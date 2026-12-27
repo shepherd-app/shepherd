@@ -7,14 +7,22 @@ extension ShepherdTools {
         if context.environment[OrchestratorExtension.environmentKey] == "worker", !context.child {
             let tool = OrchestratorExtension.spec.worker
             return [ShepherdTool(name: tool.name, description: tool.description, parameters: tool.parameters) { arguments, host in
-                replyText(try host.request(["type": "orchestrator", "request": [tool.call: arguments]], timeout: 3605))
+                do {
+                    return replyText(try host.request(["type": "orchestrator", "request": [tool.call: arguments]], timeout: 3605))
+                } catch let error as ToolFailure where error.hostMessage != nil {
+                    throw error
+                } catch {
+                    throw ToolFailure("Consultation outcome unknown. Do not repeat it or infer permission. Ask the person if blocked.", code: "outcome_unknown")
+                }
             }]
         }
         guard context.orchestrator else { return [] }
         return OrchestratorExtension.spec.tools.map { tool in
             ShepherdTool(name: tool.name, description: tool.description, parameters: tool.parameters) { arguments, host in
                 let fast = (arguments["work"] as? [[String: Any]])?.filter { $0["speed"] as? String == "fast" }.count ?? 0
-                return replyText(try host.request(["type": "orchestrator", "request": [tool.call: arguments]],
+                var fields = arguments
+                if tool.call == "dispatch" { fields["callID"] = ToolCallCancellation.current?.toolCallID }
+                return replyText(try host.request(["type": "orchestrator", "request": [tool.call: fields]],
                                                   timeout: HostSocket.requestTimeout + 90 * Double(fast)))
             }
         }

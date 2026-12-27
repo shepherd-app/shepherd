@@ -105,6 +105,7 @@ public final class SessionServer: @unchecked Sendable {
 
     final class ExtensionConnection {
         let fd: Int32
+        let workerViewer = UUID()
         let projectMCPOwner = UUID()
         var projectMCPRequests: [Int: Task<Void, Never>] = [:]
         var directoryReads: [Int: (token: UUID, task: Task<Void, Never>)] = [:]
@@ -1609,6 +1610,7 @@ public final class SessionServer: @unchecked Sendable {
                 && ($0 != RemoteProtocol.orchestratorsExperimentCapability || orchestratorsEnabled != nil)
                 && ($0 != RemoteProtocol.orchestratorsCapability || orchestratorsAvailable)
                 && ($0 != RemoteProtocol.orchestratorClearPastWorkCapability || orchestratorsAvailable)
+                && ($0 != RemoteProtocol.workerViewCapability || (orchestratorsAvailable && fleet != nil))
         }
         // A retired host offers no logical Project capability at all (a separate step, not another term of the filter above).
         return retiresLogicalProjects ? offered.filter { !Self.logicalProjectCapabilities.contains($0) } : offered
@@ -2545,11 +2547,42 @@ public final class SessionServer: @unchecked Sendable {
 
     private var fleetSpacesSource: FleetSpacesSource?
 
+    /// Only the UI that implements the answer surface opts in at hello. Neither a
+    /// generic app connection nor the Fleet transport counts as a viewer.
+    private func canAnswerWorker(_ client: ExtensionConnection) -> Bool {
+        client.authenticated && client.fleetPeerID == nil && (client.isLocal || client.fleetDeviceID != nil)
+            && client.clientCapabilities.contains(RemoteProtocol.workerViewCapability)
+            && orchestratorsAvailable && !drainingForUpdate && !hostUpdateReserved
+    }
+
     /// Gives the dispatch engine what it needs of this server: the workspace and settings, the thread it
     /// starts and stops and messages, and the parent's own queue for results. Server queue.
     private func wireFleetDispatch(_ service: FleetService) {
+        service.dispatch.hasAnswerViewer = { [weak self] in
+            guard let self else { return false }
+            return self.clients.values.contains(where: self.canAnswerWorker)
+        }
+        service.dispatch.servesWorkerFacts = { [weak self] in
+            guard let self else { return false }
+            return self.orchestratorsAvailable && !self.drainingForUpdate && !self.hostUpdateReserved
+        }
+        service.dispatch.verifyReviewOpen = { [weak self] revision, space in
+            guard let self else { return false }
+            return await self.verifyReviewOpen(revision, in: space)
+        }
+        service.dispatch.workerThread = { [weak self] id in
+            guard let self, self.isStarted, !self.hostUpdateReserved, !self.movingThreads.contains(id),
+                  self.offeredCapabilities.contains(RemoteProtocol.fleetWorkerCapability),
+                  let agent = self.store.state.agents.first(where: { $0.id == id }),
+                  self.store.state.isOrdinaryThread(agent), !self.store.state.isProjectWorker(id),
+                  self.store.state.spaces.contains(where: { $0.id == agent.spaceID && !$0.hidden }) else { return nil }
+            return self.rpcThread(forAgent: id)
+        }
         service.dispatch.reservedSink = fleetReserved
         // A loop's step another Mac runs: its report and its end move the loop's cycle here.
+        service.dispatch.onWorker = { [weak self] parent, dispatch in
+            Task { @MainActor in await self?.orchestratorDesk?.workerChanged(parent, dispatch) }
+        }
         service.dispatch.onLoopStep = { [weak self] record in self?.loopStepDispatchChanged(record) }
         service.dispatch.tookOver = tookOver
         service.dispatch.host = FleetDispatchHost(
@@ -2629,6 +2662,8 @@ public final class SessionServer: @unchecked Sendable {
             },
             repoPlaces: { [weak self] in self?.fleetRepoPlaces() ?? [] },
             bindSpace: { [weak self] binding in self?.bindFleetCheckout(binding) },
+            asksBeforeDispatch: { [weak self] agent, state in self?.startsAskingThreads(agent, in: state) ?? true },
+            workerModels: { [weak self] in self?.offeredModels(refreshing: true) },
             unattended: { [weak self] in self.map { Self.unattendedAgentIDs(in: $0.store.state) } ?? [] },
             moveSource: { [weak self] agentID in self?.fleetMoveSource(agentID) },
             queuedMessages: { [weak self] agentID in self?.fleetQueuedMessages(agentID) ?? FleetQueuedMessages() },
@@ -5299,6 +5334,19 @@ public final class SessionServer: @unchecked Sendable {
         case .orchestrators(let id, let request):
             // Authorized by `MessageSpec` (offered only while `orchestratorsAvailable`).
             switch request {
+            case .worker(let query):
+                guard canAnswerWorker(client), let fleet else {
+                    send(.error(id: id, code: "forbidden", message: "Worker unavailable."), to: client)
+                    return
+                }
+                fleet.dispatch.forwardWorker(query, viewer: client.workerViewer, id: id,
+                    authorized: { [weak self, weak client] in
+                        guard let self, let client else { return false }
+                        return self.canAnswerWorker(client) && self.clients[client.fd] === client
+                    }) { [weak self, weak client] result in
+                    guard let self, let client, client.authenticated, self.clients[client.fd] === client else { return }
+                    self.send(result, to: client)
+                }
             case .start(let start):
                 guard NativeImage.fitOneSend(start.images) else {
                     send(.error(id: id, code: "invalid", message: "A new thread takes up to \(NativeImage.maxPerSend) images of \(NativeImage.maxBytes / 1024 / 1024) MiB each."), to: client)
@@ -7764,6 +7812,7 @@ public final class SessionServer: @unchecked Sendable {
         for (id, delivery) in peerDeliveries where delivery.receipt != nil && delivery.client === client && !delivery.dispatched {
             peerDeliveries.removeValue(forKey: id)
         }
+        fleet?.dispatch.workerDisconnected(client.workerViewer)
         for span in client.personWrites { changes.endWrite(span) }
         client.personWrites.removeAll()
         for (token, request) in agentRequests where !request.deletionConfirmed && (request.caller === client || request.target === client) {
@@ -7919,6 +7968,24 @@ public final class SessionServer: @unchecked Sendable {
         }
         switch message {
         case .orchestrator(let id, let agent, let request):
+            // Only the authenticated worker tool can open a consultation. RPC dialogs never do.
+            if case .consult(let question, let details, let options, let pictures) = request,
+               let origin = store.state.agents.first(where: { $0.id == agent })?.dispatchedFrom {
+                let prompt = WorkerConsultation.Prompt(question: question, details: details, options: options ?? [], pictures: pictures ?? [])
+                let reject = ExtensionReply.error(id: id, code: "consultation_unavailable", message: "No supported consultation or answer viewer is available. Ask the person here. No permission was granted.")
+                guard !drainingForUpdate, let engine = fleet?.dispatch,
+                      let intent = FleetDispatch.ConsultationIntent(prompt),
+                      let lead = origin.agentID,
+                      UUID(uuidString: lead.rawValue) != nil else { reply(reject, to: client); return }
+                engine.beginConsultation(agent, intent: intent, caller: client.workerViewer, request: id) { [weak self, weak client] text in
+                    guard let self, let client, self.clients[client.fd] === client else { return }
+                    if let text { self.reply(.orchestrator(id: id, text: text), to: client) }
+                    else if case .fact = intent {
+                        self.reply(.error(id: id, code: "needs_person", message: "The original lead cannot verify this assignment fact. Ask the person here. No permission was granted."), to: client)
+                    } else { self.reply(reject, to: client) }
+                }
+                return
+            }
             // The connection already speaks for `agent`; the desk refuses a thread that is no Orchestrator.
             if consultationCall(request, agent: agent, client: client, id: id) { return }
             orchestratorCall(request, from: agent) { result in
@@ -8153,6 +8220,7 @@ public final class SessionServer: @unchecked Sendable {
             }
             finishAgentRequest(token, result: result)
         case .cancelAgentRequest(let id, let agentID):
+            fleet?.dispatch.cancelConsultation(caller: client.workerViewer, worker: agentID, request: id)
             cancelConsultations { $0.caller === client && $0.worker == agentID && $0.request == id }
             guard connection(client, speaksFor: agentID) else { return }
             for (token, pending) in agentRequests where pending.caller === client && pending.id == id && !pending.deletionConfirmed {
@@ -13525,6 +13593,7 @@ public final class SessionServer: @unchecked Sendable {
                     let status = code.map { " (exit code \($0))" } ?? ""
                     thread?.startup?.finish(.failed("The harness exited during startup" + status + "."))
                 }
+                thread?.onFleetConsultationEnd?()
                 // The turn ended with its pi: no later one continues in its place.
                 if let server = serverWeak, let agentID = server.agentID(forSession: sid) { server.continueOnSwitchedAccount.remove(agentID) }
                 thread?.cancelPreparingPrompts()
