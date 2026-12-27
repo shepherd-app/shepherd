@@ -8624,7 +8624,14 @@ public final class SessionServer: @unchecked Sendable {
                     continuation.resume(returning: false)
                     return
                 }
-                if let client = clients.values.first(where: { $0.agentID == agentID }) {
+                let agent = store.state.agents.first(where: { $0.id == agentID })
+                let isPi = (agent?.engine ?? .pi) == .pi
+                // Non-Pi harnesses (Kestrel, Muse, Claude, Codex, Antigravity) never load Pi's
+                // continuation-gate extensions; route interrupted desk continuations directly so
+                // their in-host fence governs input without waiting on a Pi-only extension gate.
+                let directContinuation = wake?.interrupted != nil && delivery == .task && !isPi
+                if !directContinuation,
+                   let client = clients.values.first(where: { $0.agentID == agentID && (wake?.interrupted == nil || $0.hostTools == nil) }) {
                     nextPeerDeliveryID += 1
                     let id = nextPeerDeliveryID
                     guard peerDeliveries.values.reduce(0, { $0 + $1.text.utf8.count }) + text.utf8.count <= 2 * NDJSON.maxPayloadBytes else {
@@ -8639,7 +8646,7 @@ public final class SessionServer: @unchecked Sendable {
                     let runtime = sessions.first { _, value in
                         if case .rpc(let rpc, _) = value { return rpc.isAlive && rpc.processIdentifier == client.peerPID }
                         return false
-                    }?.key ?? store.state.agents.first(where: { $0.id == agentID }).flatMap { agent in
+                    }?.key ?? agent.flatMap { agent in
                         store.state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: agent.paneID ?? PaneID())?.sessionID
                     }
                     peerDeliveries[id] = PendingPeerDelivery(agentID: agentID, client: client, sessionID: runtime, text: text, delivery: delivery, fleetResultID: fleetResultID)
@@ -8657,7 +8664,7 @@ public final class SessionServer: @unchecked Sendable {
                 // Non-Pi harnesses (Kestrel, Muse, Claude, Codex, Antigravity) have no persistent extension socket;
                 // deliver tasks directly to their live RPC thread.
                 guard delivery == .task,
-                      let agent = store.state.agents.first(where: { $0.id == agentID }), (agent.engine ?? .pi) != .pi,
+                      agent != nil, !isPi,
                       let thread = rpcThread(forAgent: agentID), thread.isServable, thread.session.isAlive,
                       text.utf8.count <= NDJSON.maxPayloadBytes else {
                     continuation.resume(returning: false)
