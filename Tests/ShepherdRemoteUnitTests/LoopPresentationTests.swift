@@ -21,6 +21,46 @@ struct LoopPresentationTests {
                          options: [LoopOption(id: "b", suggestionID: "s1", letter: "B", title: "In-memory cache", recommended: true)])
     }
 
+    @Test func uncertainStepsNeverRetryOnTapAndSurviveLaterAttempts() throws {
+        var cycle = Self.picking
+        cycle.phase = .solving
+        cycle.steps[1].state = .failed
+        cycle.steps[1].startup = .init(phase: .failed, delivery: .uncertain)
+        let original = try #require(cycle.steps[1].agentID)
+        let cell = LoopWords.steps(cycle)[1]
+        #expect(cell.action == .openThread(original) && cell.retryAfterConfirmation)
+        #expect(cell.actionTitle == "Open original thread")
+        cycle.steps.append(.init(step: .solutions, state: .failed, startedAt: Self.start + 1200,
+                                 startup: .init(phase: .failed, delivery: .uncertain)))
+        let missing = LoopWords.steps(cycle)[1]
+        #expect(missing.action == nil && missing.retryAfterConfirmation)
+        #expect(missing.word.contains("Delivery is uncertain"))
+        cycle.steps.append(.init(step: .solutions, agentID: AgentID(), startedAt: Self.start + 1300))
+        let history = LoopDeliveryReview.history([cycle, Self.picking])
+        #expect(history.map(\.agent) == [nil, original])
+        #expect(history[0].id != history[1].id)
+        #expect(history.allSatisfy { $0.message.contains("Delivery is uncertain") })
+    }
+
+    @Test func stepStartupUsesItsOwnReceiptEvenBeforeThreadCreation() {
+        var cycle = Self.picking
+        cycle.phase = .solving
+        cycle.steps[1].state = .running
+        cycle.steps[1].startup = .init(phase: .pending)
+        #expect(LoopWords.steps(cycle)[1].word == "Starting")
+        cycle.steps[1].state = .failed
+        cycle.steps[1].failure = "Kestrel timed out"
+        cycle.steps[1].startup = .init(phase: .active, delivery: .confirmed)
+        #expect(LoopWords.steps(cycle)[1].word == "Failed: Kestrel timed out")
+        cycle.steps[1].agentID = nil
+        cycle.steps[1].startup = .init(phase: .admissionFailed, delivery: .notSent, recovery: .enableHarness, engine: .kestrel)
+        let cell = LoopWords.steps(cycle)[1]
+        #expect(cell.word.contains("Can't start: Kestrel timed out"))
+        #expect(cell.startupIssue?.settingsEngine == .kestrel)
+        #expect(cell.action == .retry)
+        #expect(LoopWords.last(Self.latency, cycle: cycle, goal: nil).0 == "Can't start, cycle 7")
+    }
+
     @Test func resettingAStepModelKeepsItsOwnThinking() throws {
         var form = LoopSpecForm(Self.latency)
         form.setStepModel(.suggest, model: "kestrel:openai/gpt-5", thinking: .low)
