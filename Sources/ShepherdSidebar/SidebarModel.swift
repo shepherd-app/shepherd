@@ -316,6 +316,8 @@ extension Automation {
 public struct SidebarLists: Equatable {
     public init() {}
 
+    /// This device's order of the sections; everything that walks them (`sections`) follows it.
+    public var order = SidebarSectionOrder()
     /// Unpinned threads waiting on the user, most recently active first.
     public var needsYou: [SidebarListRow] = []
     /// The threads the user pinned, in the order they pinned them (oldest first).

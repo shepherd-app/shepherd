@@ -6,8 +6,8 @@ import ShepherdSidebar
 
 /// The sidebar on the iPad and the iPhone Duo's inner display: the Mac's sidebar (iPadSidebar, DuoOpenThread, the Mac's
 /// GXThread), drawn by the same components (`SHSidebar`, `SHSidebarDestination`, `SHSidebarSectionHeader`, `SHSidebarRow`) from
-/// the same rows (`SidebarDerivation.lists`, `SidebarLists.items`): New thread, Designs, Automations and Issues & PRs, then Designs,
-/// Projects, Automations, Needs you, Working, Done, Pinned and Recents with the threads a thread sent under it, and the footer
+/// the same rows (`SidebarDerivation.lists`, `SidebarLists.items`): New thread, Designs, Automations and Issues & PRs, then Needs
+/// you and the other sections in this device's order, and the footer
 /// with the Fleet line and Settings. It floats as the boards' glass card. A thread's or a Project's long press is the Mac's row menu
 /// (`ThreadRowMenu`, `SidebarProjectMenu`).
 struct PadSidebar: View {
@@ -102,6 +102,9 @@ struct SidebarItem: View, Equatable {
     let done: [SidebarListRow]
     /// The iPhone's list: Needs you's header opens its screen.
     var phone = false
+    /// A section header's moves; empty for a row, and for Needs you.
+    let moves: [SidebarSectionMove]
+    let sectionDrag: SidebarSectionDrag
     /// The row the hardware keyboard's list keys draw (SidebarContent); nil off the pad.
     var cursor: SidebarRowID? = nil
     var cursorParent: SidebarRowID?
@@ -118,7 +121,7 @@ struct SidebarItem: View, Equatable {
     }
 
     static func == (a: SidebarItem, b: SidebarItem) -> Bool {
-        a.item == b.item && a.forgeHosts == b.forgeHosts && a.phone == b.phone && a.cursor == b.cursor && a.cursorParent == b.cursorParent
+        a.item == b.item && a.moves == b.moves && a.sectionDrag === b.sectionDrag && a.forgeHosts == b.forgeHosts && a.phone == b.phone && a.cursor == b.cursor && a.cursorParent == b.cursorParent
             && (!a.item.isDoneHeader || a.done == b.done)
     }
 
@@ -134,7 +137,9 @@ struct SidebarItem: View, Equatable {
                                        chip: section == .projects && projects.serving
                                            ? ("New project", { navigator.present(.projects(.create(host: nil))) })
                                            : section == .orchestrators ? newOrchestrator : nil,
-                                       textAction: phone && section == .needsYou ? ("Answer in Needs you", { navigator.open(.home(.needsYou)) }) : nil)
+                                       textAction: phone && section == .needsYou ? ("Answer in Needs you", { navigator.open(.home(.needsYou)) }) : nil,
+                                       namedActions: moves.accessibilityActions(sidebar.apply))
+                    .sidebarSectionHeader(section, count: count, moves: moves, drag: sectionDrag, apply: sidebar.apply) { sidebar.moveSection($0, to: $1) }
             case .project(let project):
                 Button { navigator.open(.projects(.project(project.ref))) } label: {
                     SHLeadProjectRow(project.name, selected: project.selected, summary: project.summary, needsYou: project.needsYou, archived: project.archived)

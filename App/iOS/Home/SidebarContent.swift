@@ -7,13 +7,13 @@ import ShepherdSidebar
 /// The Mac sidebar's destinations and lists, drawn once for every touch layout: the iPad's and the iPhone Duo's inner-display card
 /// (`PadSidebar`) and the iPhone's Home (`HomeScreen`, which has no card). The same components (`SHSidebarDestination`, `SHSidebarSectionHeader`,
 /// `SHSidebarRow`) draw the same rows from the Mac's own derivation (`SidebarDerivation.destinations`, `SidebarDerivation.lists`,
-/// `SidebarLists.items`): New thread, Designs, Automations and Issues & PRs, then Designs, Projects (each with its status), Automations,
-/// Needs you, Working, Done, Pinned and Recents with the threads a thread sent under it.
+/// `SidebarLists.items`): New thread, Designs, Automations and Issues & PRs, then Needs you and under it the other sections in this device's
+/// order (`SidebarSectionOrder`), which holding and dragging a header changes.
 /// `phone` adds what only the iPhone's list has: the Review queue row, Needs you's way to its screen, and the thread rows' swipes
 /// (`ThreadRowSwipes`).
 struct SidebarContent: View {
     var phone = false
-    /// Scrolls the list to an item the hardware keyboard's cursor moved to, by the least distance (`PadSidebar`).
+    /// Scrolls the list to an item, by the least distance: the hardware keyboard's cursor, and a header a drag rests beside.
     var reveal: ((AnyHashable) -> Void)?
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
@@ -25,6 +25,7 @@ struct SidebarContent: View {
     /// composer, search) keeps them instead.
     @FocusState private var listFocused: Bool
     @State private var menuRow: SidebarListRow?
+    @State private var sectionDrag = SidebarSectionDrag()
 
     var body: some View {
         // The iPad's rows sit further in than the Duo's (iPadSidebar: 282pt of the card's 304), and the card's line is inside both; the phone's
@@ -53,7 +54,7 @@ struct SidebarContent: View {
             archivedProjectsShown: sidebar.showsArchivedProjects,
             forgePins: pins.pins, forgePinsProblem: forgeShown ? forge.pinsProblems.first?.message : nil,
             unreadRuns: automations.unreadRuns, unreadRunCounts: automations.unreadRunCounts,
-            triggerStatuses: automations.triggerStatuses, loopCycles: automations.loopCycles, threadsFirst: false))
+            triggerStatuses: automations.triggerStatuses, loopCycles: automations.loopCycles))
         let cursor = phone ? nil : navigator.padList.id
         let cursorParent = cursor.flatMap { id in
             listing.items.lazy.compactMap { item -> SidebarRowID? in
@@ -76,6 +77,8 @@ struct SidebarContent: View {
                 return false
             }
         let review = phone ? HomeFeed.of(hosts).supervisionQueues.review.count : 0
+        let shownSections = listing.items.shownSections
+        let lifted = sectionDrag.section.map(listing.items.ids(in:)) ?? []
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: SHSidebarMetrics.rowSpacing) {
                 if !phone {
@@ -103,14 +106,19 @@ struct SidebarContent: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(listing.items, id: \.id) { item in
                     SidebarItem(item: item, forgeHosts: pins.hosts, done: listing.done, phone: phone,
+                                moves: item.section.map { .all(for: $0, shown: shownSections, order: listing.order) } ?? [], sectionDrag: sectionDrag,
                                 cursor: cursor, cursorParent: cursorParent, listFocus: phone ? nil : $listFocused)
                         .equatable()
                         .modifier(ThreadRowSwipes(thread: phone ? item.threadRef : nil))
+                        .opacity(lifted.contains(item.id) ? SHSidebarMetrics.draggedSectionOpacity : 1)
                 }
             }
+            .shAnimation(.list, value: listing.order)
             .padding(.horizontal, inset)
             .padding(.bottom, SH.Space.m)
         }
+        // The destinations are in it too, so a finger a little above the first header still drops on it.
+        .sidebarSectionDragArea(sectionDrag, items: listing.items, reveal: { reveal?(AnyHashable($0)) }) { sidebar.moveSection($0, to: $1) }
         // Automations' unread dots and paused triggers, read while their rows show; a loop's cycle too, so its step and a
         // waiting Pick show here.
         .task(id: listing.items.contains { if case .automation = $0 { true } else { false } }) { await automations.watch() }

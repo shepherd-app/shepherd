@@ -96,8 +96,8 @@ struct SidebarGroupsTests {
         #expect(seen.supervisionQueues.needingYou.isEmpty)
     }
 
-    /// Groups follow Needs you; a folded group keeps its row; a thread under its group and its Needs you row are two items.
-    @Test func groupsAreListedAfterNeedsYouAndFold() {
+    /// Groups come before Working; a folded group keeps its row; a thread under its group and its Needs you row are two items.
+    @Test func groupsAreListedBeforeWorkingAndFold() {
         let window = agent("window", status: .blocked, at: 3, group: launch)
         let lists = derive([window, agent("ci", status: .working, at: 2, group: launch), agent("solo", status: .working, at: 1)])
         let items = lists.items(collapsed: [], showsProjects: false)

@@ -80,6 +80,17 @@ extension ShepherdViewModel {
         }
     }
 
+    /// A header was dropped on another place among the sections.
+    func moveSidebarSection(_ section: SidebarActivitySection, to landing: SidebarSectionOrder.Landing) {
+        sidebarSectionOrder = sidebarSectionOrder.moving(section, to: landing)
+    }
+
+    func applySidebarSectionMove(_ move: SidebarSectionMove) {
+        if let order = move.result { sidebarSectionOrder = order }
+    }
+
+    func resetSidebarSectionOrder() { sidebarSectionOrder = SidebarSectionOrder() }
+
     func openActivitySectionHoldingSelection() {
         guard let selected = selectedSidebarRow else { return }
         for key in sidebarLists.sentFoldsToReveal(for: selected) where !collapsedProjects.contains(key) {

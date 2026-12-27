@@ -4,7 +4,7 @@ import ShepherdRemote
 
 /// The iPhone Home tab's root, and the iPhone Duo's closed display: a flat, cardless list with the large title
 /// (MobileAgents, DuoRedesignClosedHome). Hosts that are not connected come first with Retry, then `SidebarContent`: collapsible
-/// sections for Designs, Projects, Loops, Needs you, Working, Done, Pinned and Recents. Settings, Designs, Projects and Loops
+/// sections, Needs you first and the others in this device's order. Settings, Designs, Projects and Loops
 /// live in the tab bar (`PhoneShell`), so there is no duplicate bottom footer here. A row's long press is the Mac's row menu
 /// (`ThreadRowMenu`), and a swipe offers its Pin, Mute and Delete (`ThreadRowSwipes`).
 struct HomeScreen: View {
@@ -14,18 +14,20 @@ struct HomeScreen: View {
     var body: some View {
         let feed = HomeFeed.of(hosts)
         let model = feed.model
-        ScrollView {
-            if model.hosts.isEmpty {
-                NoHostsState().padding(.horizontal, MobileLayout.gutter)
-            } else {
-                VStack(spacing: 0) {
-                    HostNotices(cards: model.offlineHosts)
-                        .padding(.horizontal, MobileLayout.gutter)
-                        .padding(.bottom, model.offlineHosts.isEmpty ? 0 : SH.Space.m)
-                    SidebarContent(phone: true)
+        ScrollViewReader { proxy in
+            ScrollView {
+                if model.hosts.isEmpty {
+                    NoHostsState().padding(.horizontal, MobileLayout.gutter)
+                } else {
+                    VStack(spacing: 0) {
+                        HostNotices(cards: model.offlineHosts)
+                            .padding(.horizontal, MobileLayout.gutter)
+                            .padding(.bottom, model.offlineHosts.isEmpty ? 0 : SH.Space.m)
+                        SidebarContent(phone: true, reveal: { proxy.scrollTo($0) })
+                    }
+                    // Room to scroll the last row clear of the fade.
+                    .padding(.bottom, SHSidebarMetrics.touchListFade)
                 }
-                // Room to scroll the last row clear of the fade.
-                .padding(.bottom, SHSidebarMetrics.touchListFade)
             }
         }
         .swipeActionsContainer()
