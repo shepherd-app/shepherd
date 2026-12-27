@@ -11949,6 +11949,13 @@ public final class SessionServer: @unchecked Sendable {
     /// for it, and the picture comes back for the agent (`onDesignRender`). Never a live canvas
     /// view; the app draws one request at a time.
     public func renderDesignBoard(_ designID: DesignID, request: DesignRenderRequest, deadline: TimeInterval? = nil) async throws -> DesignRendered {
+        try await renderBoardFrame(designID, request: request, deadline: deadline, forCrop: false).rendered
+    }
+
+    /// The exact canvas frame supplied to the renderer, not a later snapshot.
+    /// A crop belongs to one revision: never retry its coordinates on a changed board.
+    func renderBoardFrame(_ designID: DesignID, request: DesignRenderRequest, deadline: TimeInterval?, forCrop: Bool)
+        async throws -> (rendered: DesignRendered, frame: DesignIndex.Board?, revision: UInt64) {
         guard state.designs.contains(where: { $0.id == designID }) else { throw SessionServerError.noSuchDesign(designID) }
         let path: DesignPath
         do { path = try DesignPath.validate(request.path) } catch { throw DesignStoreError.invalidPath(request.path, error) }
@@ -11969,7 +11976,7 @@ public final class SessionServer: @unchecked Sendable {
             }
         }
         let end = Date().addingTimeInterval(min(deadline ?? designRenderDeadline, designRenderDeadline))
-        for _ in 0..<3 {
+        for _ in 0..<(forCrop ? 1 : 3) {
             try Task.checkCancellation()
             let revision = try await designs.snapshot(designID).revision
             let files = try await designs.exportFiles(designID, boards: [path])
@@ -11979,8 +11986,9 @@ public final class SessionServer: @unchecked Sendable {
             guard try await designs.snapshot(designID).revision == revision else { continue }
             rendered.text = NativeRedaction.projectData(rendered.text) + " · revision \(revision)"
             rendered.diagnostics = rendered.diagnostics.map(NativeRedaction.projectData)
-            return rendered
+            return (rendered, job.files.index.boards[path], revision)
         }
+        if forCrop { throw DesignRenderFailure(code: "stale_render", message: "The board changed during the crop.") }
         throw DesignRenderFailure(code: "stale_render", message: "The design changed during three render attempts. Wait for its writes to finish and retry.")
     }
 

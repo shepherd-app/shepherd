@@ -111,8 +111,10 @@ enum KestrelAsk {
             text = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return nil }
             var crop: [Double]?
-            if let at = text.firstIndex(of: "@") {
-                guard let box = QuestionPictures.parseCrop(String(text[at...])) else { return nil }
+            // A literal @ before the extension (e.g. sidebar@2x.png) is part of the name.
+            if let at = text.lastIndex(of: "@"),
+               text[at...].contains(",") || text[at...].range(of: #"\.[A-Za-z][A-Za-z0-9]*\z"#, options: .regularExpression) == nil {
+                guard !text[..<at].contains(","), let box = QuestionPictures.parseCrop(String(text[at...])) else { return nil }
                 text = String(text[..<at])
                 crop = box
             }
