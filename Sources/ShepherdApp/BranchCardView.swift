@@ -135,7 +135,7 @@ struct BranchCardOverlay: View {
                     // The picker opens under the card's branch row, over the rest of the card (GXBranchPicker).
                     ZStack(alignment: .topTrailing) {
                         BranchCardView(card: card, status: runsOn == nil ? store?.status : nil, runsOn: runsOn, fills: inPane,
-                                       pushing: store?.pushing, pulling: store?.pulling == true, location: location, branchRowBottom: { pickerTop = $0 },
+                                       pushing: store?.pushing, pulling: store?.pulling == true, syncs: store?.handle.syncs == true, location: location, branchRowBottom: { pickerTop = $0 },
                                        showsSubagents: hasSubagents) { action in
                             switch action {
                             case .pickBranch: picking = picking == .branch ? nil : .branch
@@ -303,6 +303,8 @@ struct BranchCardView<Subagents: View>: View {
     var pushing: Int?
     /// A pull runs.
     var pulling = false
+    /// The sync row offers its action rather than only saying where the branch stands.
+    var syncs = false
     var location: ThreadDetailsLocation?
     /// Where the branch row ends, for the picker that opens under it.
     var branchRowBottom: (CGFloat) -> Void = { _ in }
@@ -415,11 +417,11 @@ struct BranchCardView<Subagents: View>: View {
     @ViewBuilder private var syncRow: some View {
         if let conflict = status?.conflict {
             SHDetailsRow(symbol: "exclamationmark.triangle", label: conflict.kind == .rebase ? "Rebase stopped on conflicts" : "Merge stopped on conflicts") {
-                rowButton("Resolve…", help: "Abort, or finish it") { perform(.sync) }
+                rowButton("Resolve…", help: "Abort, or finish it") { perform(syncs ? .sync : .update) }
             }
         } else if let sync = status?.git.sync.map(BranchSyncPresentation.init) {
             SHDetailsRow(symbol: "arrow.clockwise", label: sync.label) {
-                if let action = sync.action {
+                if syncs, let action = sync.action {
                     rowButton(action.title, help: sync.label) { perform(Self.perform(action)) }
                 } else if let fetched = status?.fetched, sync.note == nil {
                     Text(fetched)
@@ -448,7 +450,6 @@ struct BranchCardView<Subagents: View>: View {
 
     @ViewBuilder private var localMenu: some View {
         let git = status?.git
-        let sync = git?.sync.map(BranchSyncPresentation.init)
         Button("Switch Branch…") { perform(.pickBranch) }
         Divider()
         Button("Commit…") { perform(.commit) }

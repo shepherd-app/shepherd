@@ -98,6 +98,39 @@ struct BranchCardActionTests {
         #expect(vm.selectedAgentID == other.agent.id)
     }
 
+    /// Pull, Sync…, Publish again and tracking are held: the card offers none, and performing one writes nothing and opens nothing.
+    @Test func syncWritesAreHeldUntilTurnedOn() async throws {
+        let app = try AppHarness()
+        defer { app.stop() }
+        let repo = try BranchGitTests.Clone()
+        defer { repo.remove() }
+        let branch = try repo.branch()
+        try BranchGit.push(cwd: repo.clone.path, branch: branch)
+        try git(["update-ref", "-d", "refs/remotes/origin/\(branch)"], in: repo.clone)
+        let space = Fixture.space("payments", path: repo.clone.path)
+        var mine = Fixture.agent("refunds", in: space)
+        mine.agent.worktreeBranch = branch
+        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [mine]))
+        let id = mine.agent.id
+        let store = vm.branchCardStore(for: id)
+        await store.refresh()
+        #expect(!store.handle.syncs && store.status?.git.sync?.upstream != nil)
+        let config = repo.clone.appendingPathComponent(".git/config")
+        let before = try (repo.head(), Data(contentsOf: config))
+
+        for action in [BranchCardAction.pull, .sync, .publishAgain, .track("origin/main")] {
+            #expect(action.syncsUpstream)
+            vm.performBranchCard(action, on: id)
+            #expect(vm.branchSheet == nil && !store.pulling)
+        }
+        #expect(try repo.head() == before.0 && Data(contentsOf: config) == before.1)
+        #expect(!BranchCardAction.push.syncsUpstream && !BranchCardAction.update.syncsUpstream && !BranchCardAction.fetch.syncsUpstream)
+
+        vm.branchSyncWrites = true
+        vm.performBranchCard(.publishAgain, on: id)
+        #expect(vm.branchSheet == .publishAgain(id) && vm.branchCardHandle(for: id).syncs)
+    }
+
     /// Switch and rename in a worktree thread's checkout also move the branch Shepherd records,
     /// so Delete Worktree acts on the branch the worktree is really on; Change base only records.
     @Test func switchingAWorktreesBranchMovesItsRecord() async throws {

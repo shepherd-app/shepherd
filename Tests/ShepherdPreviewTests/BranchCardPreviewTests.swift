@@ -254,7 +254,8 @@ struct BranchCardPreviewTests {
             ("clean", sync(0, 0)), ("behind", sync(0, 4)), ("ahead", sync(2, 0)), ("diverged", sync(2, 3)), ("gone", sync(nil, nil, gone: true)),
             ("unpublished", sync(nil, nil, upstream: false)), ("feature", sync(2, 0, branch: "agent/refund-events")),
         ]
-        for (name, sync) in states {
+        // With its actions, then as it ships while they are held: the same words, no button.
+        for (name, sync, syncs) in states.map({ ($0.0, $0.1, true) }) + states.filter({ ["behind", "gone"].contains($0.0) }).map({ ($0.0 + "-held", $0.1, false) }) {
             let feature = name == "feature"
             var git = BranchCardGit(additions: 46, deletions: 12, base: "nightly", behind: feature ? 3 : 0)
             git.sync = sync
@@ -267,7 +268,7 @@ struct BranchCardPreviewTests {
             var card = BranchCardModel(space: "payments", branch: sync.branch, worktree: feature, directory: "/tmp/payments", others: [])
             card.changedFiles = 3
             let (model, shown) = (card, status)
-            let store = BranchCardStore(handle: BranchCardHandle(agentID: AgentID(), card: { model }, load: { _ in shown }, perform: { _ in }))
+            let store = BranchCardStore(handle: BranchCardHandle(agentID: AgentID(), card: { model }, load: { _ in shown }, perform: { _ in }, syncs: syncs))
             await store.refresh()
             try await Preview.render("branch-sync-\(name)", size: CGSize(width: 420, height: 360)) {
                 BranchCardOverlay(store: store, active: true, wide: true)

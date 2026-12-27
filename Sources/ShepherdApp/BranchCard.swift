@@ -75,6 +75,14 @@ enum BranchCardAction: Equatable {
     case changeBase(String)
     case openPull(ForgeItemRef)
     case select(AgentID)
+
+    /// Writes to the branch from its upstream, to origin's gone copy, or to what it tracks.
+    var syncsUpstream: Bool {
+        switch self {
+        case .pull, .sync, .publishAgain, .track: true
+        default: false
+        }
+    }
 }
 
 /// The header's way into the card for one agent; equal by agent, so the toolbar's equality holds.
@@ -85,6 +93,9 @@ struct BranchCardHandle: Equatable {
     let perform: @MainActor (BranchCardAction) -> Void
     /// The checkout's branches for the Switch branch and Change base pickers.
     var branches: @MainActor () async throws -> BranchPickerList = { throw BranchGit.Failure(message: "This thread has no checkout.") }
+
+    /// The sync row offers its action (`ShepherdViewModel.branchSyncWrites`); without, it only reads.
+    var syncs = false
 
     static func == (a: Self, b: Self) -> Bool { a.agentID == b.agentID }
 }
@@ -147,7 +158,7 @@ extension ShepherdViewModel {
         }, perform: { [weak self] action in self?.performBranchCard(action, on: id) }, branches: { [weak self] in
             guard let self, let directory = self.checkoutDirectory(of: id) else { throw BranchGit.Failure(message: "This thread has no checkout.") }
             return try await self.branchPickerList(cwd: directory, agent: id)
-        })
+        }, syncs: branchSyncWrites)
     }
 
     /// A checkout's branches for a picker, read by This Mac's host (a thread's checkout, else its
@@ -256,6 +267,8 @@ extension ShepherdViewModel {
     }
 
     func performBranchCard(_ action: BranchCardAction, on id: AgentID) {
+        // Held here as well as in the card: no route to these writes but this one.
+        guard branchSyncWrites || !action.syncsUpstream else { return }
         switch action {
         case .showChanges:
             openReview(agentID: id, path: nil)
