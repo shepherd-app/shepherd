@@ -12916,7 +12916,7 @@ public final class SessionServer: @unchecked Sendable {
             }
             thread.isAutomationDelivery = { [weak serverWeak] operation in
                 guard let server = serverWeak, let agent = server.agentID(forSession: sid) else { return false }
-                return server.runLog.pendingDelivery(operation, agentID: agent)
+                return server.runLog.ownsDelivery(operation, agentID: agent)
             }
             thread.onQueuedMessageRemoved = { [weak serverWeak] operation in
                 guard let server = serverWeak, let agent = server.agentID(forSession: sid) else { return }

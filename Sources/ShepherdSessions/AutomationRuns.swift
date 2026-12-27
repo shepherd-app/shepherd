@@ -327,9 +327,9 @@ final class AutomationRunLog: @unchecked Sendable {
         }
     }
 
-    func pendingDelivery(_ operation: UUID, agentID: AgentID) -> Bool {
+    func ownsDelivery(_ operation: UUID, agentID: AgentID) -> Bool {
         runs.values.contains { list in
-            list.contains { $0.deliveryID == operation && $0.agentID == agentID && $0.endedAt == nil }
+            list.contains { $0.deliveryID == operation && $0.agentID == agentID }
         }
     }
 

@@ -431,12 +431,22 @@ struct AutomationHostingTests {
         let second = try await deliver("tools:1 second")
         let pending = try #require(await h.server.automationRuns(second).last?.deliveryID)
         let queued = try await pi.snapshot { @Sendable in $0.queue?.items.contains { $0.id == pending } == true }
-        if action != "boundary" {
+        if action == "boundary" {
+            for command in [NativeQueueAction.steer(ids: [pending]), .sendNow(ids: [pending])] {
+                let refused = try await pi.queue(command, from: queued)
+                #expect(refused.failureCode == "automation_turn_busy")
+            }
+            #expect(pi.stdin("prompt").count == 1)
+            #expect(await h.server.automationRuns(second).last?.startup?.phase == .pending)
+        } else {
             let result = try await pi.queue(action == "clear" ? .clear : .delete(id: pending), from: queued)
             #expect(result.wasAccepted)
             let removed = try #require(await h.server.automationRuns(second).last)
             #expect(removed.endedAt != nil && removed.result == .stopped && removed.startup?.delivery == .notSent)
             #expect(await h.server.automationRuns(first).last?.endedAt == nil)
+            let undo = try await pi.queue(.restore(ids: [pending], index: 0), from: queued)
+            #expect(undo.failureCode == "queue_item_unavailable")
+            #expect(await h.server.automationRuns(second).last == removed)
         }
         pi.finishTool(1)
         if action == "boundary" {

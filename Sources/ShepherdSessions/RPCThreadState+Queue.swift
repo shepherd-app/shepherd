@@ -447,7 +447,8 @@ extension RPCThreadState {
             unyieldGoalIfQueueEmpty()
         case .restore(let ids, let index):
             var seen = Set<UUID>()
-            let restoring = ids.filter { seen.insert($0).inserted }.compactMap { id in deleted.first { $0.item.entry.id == id }?.item }
+            // Older handoffs may have kept a closed automation item in Undo.
+            let restoring = ids.filter { seen.insert($0).inserted && isAutomationDelivery?($0) != true }.compactMap { id in deleted.first { $0.item.entry.id == id }?.item }
             guard !restoring.isEmpty else { completion(missing); return }
             var candidate = items
             NativeQueueRules.insert(restoring.map { var item = $0; item.entry.held = false; item.holdUntil = nil; return item },
@@ -489,6 +490,12 @@ extension RPCThreadState {
             completion(accepted)
         case .steer(let ids):
             guard piBusy || handOffBegan else { sendNow(ids, completion: completion, operationID: operationID); return }
+            // Send Now also comes through here when busy. Never inject an
+            // automation into another turn, even in a mixed selection.
+            guard !ids.contains(where: { isAutomationDelivery?($0) == true }) else {
+                completion(.failure(code: "automation_turn_busy", message: "This loop needs its own turn. Wait for the current turn to finish."))
+                return
+            }
             guard canSteerNow else {
                 // A prompt of ours is on its way and pi has not started it, or pi compacts or is
                 // being stopped for an interrupt: these go right after what is ahead of them.
@@ -590,7 +597,11 @@ extension RPCThreadState {
         if !removed.isEmpty { parentInputWithdrawn() }
         let due = Date().addingTimeInterval(deletedPayloadWindow)
         for var entry in removed {
-            onQueuedMessageRemoved?(entry.item.entry.id)
+            // Retiring a run is final. Undo is for ordinary queued input only.
+            if isAutomationDelivery?(entry.item.entry.id) == true {
+                onQueuedMessageRemoved?(entry.item.entry.id)
+                continue
+            }
             if !entry.item.designPayloads.isEmpty { entry.item.holdUntil = due }
             deleted.append(entry)
         }
@@ -632,7 +643,8 @@ extension RPCThreadState {
     /// pi is idle and the user asked for these now: they open the next turn (joined when there
     /// are several), and the rest of a paused queue resumes after it.
     func sendNow(_ ids: [UUID], completion: @escaping (NativeThreadResult) -> Void, operationID: UUID) {
-        let chosen = ids.compactMap { id in items.first { $0.entry.id == id && $0.entry.state == .queued } }
+        var seen = Set<UUID>()
+        let chosen = ids.filter { seen.insert($0).inserted }.compactMap { id in items.first { $0.entry.id == id && $0.entry.state == .queued } }
         guard !chosen.isEmpty else {
             completion(.failure(code: "queue_item_unavailable", message: "That message is no longer queued."))
             return
