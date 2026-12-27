@@ -38,6 +38,8 @@ extension FleetDispatch {
               ours.parentHostID == hostID, theirs.parentHostID == hostID,
               ours.parentAgentID == theirs.parentAgentID, ours.parentAgentID != nil,
               ours.repoKey == theirs.repoKey, ours.commitSHA == theirs.commitSHA,
+              ours.branch == nil || ours.branch == theirs.branch,
+              theirs.resultBranchFacts == nil || theirs.resultBranchFacts?.branch == theirs.branch,
               ours.model == theirs.model, ours.thinking == theirs.thinking, theirs.movedOn == nil,
               ours.remoteAgentID == nil || ours.remoteAgentID == theirs.remoteAgentID,
               let revision = theirs.workerRevision, revision >= (ours.workerRevision ?? 0) else { return false }

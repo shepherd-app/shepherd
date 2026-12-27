@@ -91,19 +91,26 @@ extension FleetDispatch {
         guard let parent = record.parentAgentID, let number = record.orchestratorWork, let target = record.targetHostID,
               let model = record.model, target != hostID, (try? checkOrchestrator(parent)) != nil else { return false }
         let state = host.state()
-        guard let item = state.agents.first(where: { $0.id == parent })?.orchestrator?[number],
+        guard let lead = state.agents.first(where: { $0.id == parent })?.orchestrator, let item = lead[number],
               item.followsRemote, let receipt = item.placement?.remote, receipt.dispatchID == record.id,
               receipt.hostID == target, receipt.commit == record.commitSHA, receipt.repoKey == record.repoKey,
               state.spaces.contains(where: { !$0.hidden && $0.id == item.spaceID && $0.repoKey == record.repoKey }),
               let mac = readyMacs(record).first(where: { $0.hostID == target }) else { return false }
         if let dependency = record.workerDependency {
-            guard let lead = state.agents.first(where: { $0.id == parent })?.orchestrator,
-                  let revision = try? OrchestratorRevision.required(for: item, in: lead),
+            guard let revision = try? OrchestratorRevision.required(for: item, in: lead),
                   let remote = revision.remote, remote.hostID == target,
                   FleetWorkerDependency(work: revision.source, remote: remote) == dependency,
                   let project = state.spaces.first(where: { $0.id == item.spaceID }),
+                  revision.repository == item.repository,
+                  revision.repository == OrchestratorRepository(key: record.repoKey, path: (project.path as NSString).expandingTildeInPath),
                   record.commitSHA == dependency.head,
                   authorizedSource(dependency, owner: parent, target: target, project: project) else { return false }
+        }
+        if let source = item.reviews {
+            guard let producer = lead[source], producer.state == .inReview,
+                  let pr = producer.placement?.remote == nil ? producer.pullRequest : item.remoteReview,
+                  !pr.merged, pr.head == record.commitSHA,
+                  item.reviewingHead == record.commitSHA, producer.repository?.key == record.repoKey else { return false }
         }
         let provider = Self.launchProvider(model)
         return mac.problems(needsXcode: needsXcode(record), provider: provider).isEmpty && provider.flatMap(pressure.limitRemaining) == nil

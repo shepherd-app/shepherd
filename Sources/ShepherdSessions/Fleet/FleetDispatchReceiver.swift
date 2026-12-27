@@ -150,6 +150,10 @@ extension FleetDispatch {
         } else {
             inbound[record.id] = Inbound(record: record, acceptedAt: now)
         }
+        if record.orchestratorWork != nil {
+            inbound[record.id]?.spaceID = space?.id
+            inbound[record.id]?.workerProjectPath = space?.path
+        }
         guard commitLedger() || record.orchestratorWork == nil else {
             dropSnapshot(record.id)
             inbound[record.id] = previous
@@ -327,6 +331,7 @@ extension FleetDispatch {
             // commit, starts where this Mac's Settings ▸ Worktrees say.
             worktreeFetchFirst: (startPoint ?? record.commitSHA) == nil ? nil : false)
         // A snapshot's worktree is already made: the thread works in it.
+        if record.orchestratorWork != nil { request.requiredReviewHead = record.commitSHA }
         request.worktreePath = worktree
         request.name = record.title
         request.subdirectory = record.subdir

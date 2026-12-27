@@ -66,23 +66,42 @@ struct OrchestratorFleetTests {
     }
 
     @Test(arguments: [false, true])
-    func namedWorkerUsesUnpushedPrerequisiteInsteadOfCheckout(review: Bool) async throws {
+    func reviewUsesPublishedHeadWhileDependencyUsesUnpushedBranch(review: Bool) async throws {
         let (a, b, origin) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
         defer { a.stop(); b.stop() }
         for mac in [a, b] { try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/web.git"], in: mac.folder) }
         let branch = "orchestrator/w1-agent/example"
         try git(["switch", "-c", branch], in: a.folder)
         try git(["commit", "--allow-empty", "-m", "Prerequisite"], in: a.folder)
-        let sha = try Fleet.head(a.folder)
+        let unpublished = try Fleet.head(a.folder)
+        let sha = review ? origin.sha : unpublished
         try git(["switch", "-"], in: a.folder)
-        #expect(try Fleet.head(a.folder) == origin.sha)
+        try git(["commit", "--allow-empty", "-m", "Unrelated default"], in: a.folder)
+        let checkout = try Fleet.head(a.folder)
+        #expect(checkout != sha && unpublished != origin.sha)
         let (parent, desk) = try await lead(on: a)
         let id = parent.agent.id, space = a.space.id, worker = AgentID()
+        let binding = try #require(OrchestratorRepository.verified(a.space))
+        let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/web", number: 7)
+        var hosting = a.server.headlessPullRequestHosting(closeOnMerge: { false })
+        hosting.lookup = { _ in nil }
+        var answer = unpublished
+        hosting.lookupURL = { _, _ in .init(ref: ref, state: .open, headRefName: branch, headRefOid: answer) }
+        _ = a.server.servePullRequestLinks(hosting)
         try await desk.change(id) { lead, now in
             let source = try lead.add(.init(title: "Source", brief: "Change", spaceID: space), at: now)
-            _ = lead.claim(source, thread: worker, branch: branch, at: now)
-            lead.turnEnded(worker, text: "Committed", pullRequest: nil, at: now)
+            _ = lead.claim(source, thread: worker, branch: branch, repository: binding, at: now)
+            lead.turnEnded(worker, text: "Committed", pullRequest: .init(number: 7, url: ref.url, merged: false, head: origin.sha), at: now)
             lead.updates.removeAll()
+        }
+        if review {
+            let before = desk.lead(id)
+            await #expect(throws: OrchestratorRefusal.self) {
+                try await desk.perform(.dispatch(work: [.init(title: "Sibling", brief: "stall"),
+                    .init(title: "Stale", brief: "stall", reviews: 1, host: b.name)]), from: id)
+            }
+            #expect(desk.lead(id) == before && a.sent().isEmpty)
+            answer = origin.sha
         }
         _ = try await desk.perform(.dispatch(work: [.init(title: "Verify", brief: "stall", kind: .research,
             after: review ? nil : ["W1"], reviews: review ? 1 : nil, host: b.name)]), from: id)
@@ -92,15 +111,24 @@ struct OrchestratorFleetTests {
         let thread = try await b.runningThread(dispatch: sent.id)
         let path = try #require(thread.worktreePath)
         #expect(try Fleet.head(URL(fileURLWithPath: path)) == sha)
-        #expect(try Fleet.head(a.folder) == origin.sha)
+        #expect(try Fleet.head(a.folder) == checkout)
+        if review {
+            #expect(desk.lead(id)?[2]?.reviewingHead == origin.sha)
+            #expect(!FleetDispatchGit.hasCommit(unpublished, in: path, fetching: false))
+        }
         let key = try #require(a.space.repoKey)
         for bad in ["missing", "bad..name", "HEAD", branch + "^"] {
             #expect(throws: OrchestratorRefusal.self) {
-                try OrchestratorRevision(source: 1, branch: bad).pin(in: a.folder.path, repoKey: key)
+                try OrchestratorRevision(source: 1, branch: bad, repository: binding, review: nil).pin(in: a.folder.path, repoKey: key)
             }
         }
         #expect(throws: OrchestratorRefusal.self) {
-            try OrchestratorRevision(source: 1, branch: branch).pin(in: a.folder.path, repoKey: "other")
+            try OrchestratorRevision(source: 1, branch: branch, repository: nil, review: nil).pin(in: binding.path, repoKey: key)
+        }
+        try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/replacement.git"], in: a.folder)
+        #expect(throws: OrchestratorRefusal.self) {
+            try OrchestratorRevision(source: 1, branch: branch, repository: binding, review: nil)
+                .pin(in: binding.path, repoKey: "github.com/acme/replacement")
         }
     }
 
@@ -134,6 +162,14 @@ struct OrchestratorFleetTests {
             }
             #expect(accepts(dependency, owner))
             #expect(!accepts(dependency, AgentID()))
+            let original = engine.inbound[remote.dispatchID]?.workerProjectPath
+            engine.inbound[remote.dispatchID]?.workerProjectPath = "/changed"
+            #expect(!accepts(dependency, owner))
+            engine.inbound[remote.dispatchID]?.workerProjectPath = original
+            var other = remote
+            other.branch = "fleet/not-assigned"
+            let replacement = try #require(FleetWorkerDependency(work: 1, remote: other))
+            #expect(!accepts(replacement, owner))
             var stale = remote
             stale.revision = dependency.revision - 1
             let old = try #require(FleetWorkerDependency(work: 1, remote: stale))
@@ -142,6 +178,23 @@ struct OrchestratorFleetTests {
             engine.peers = { [] }
             #expect(!accepts(dependency, owner))
             engine.peers = members
+        }
+        if mode == "review" {
+            var hosting = a.server.headlessPullRequestHosting(closeOnMerge: { false })
+            hosting.lookup = { _ in nil }
+            var answer = origin.sha
+            let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/web", number: 8)
+            hosting.lookupURL = { selector, _ in
+                guard selector == dependency.branch || selector == ref.url else { return nil }
+                return .init(ref: ref, state: .open, headRefName: dependency.branch, headRefOid: answer)
+            }
+            _ = a.server.servePullRequestLinks(hosting)
+            let before = desk.lead(owner)
+            await #expect(throws: OrchestratorRefusal.self) {
+                try await desk.perform(.dispatch(work: [.init(title: "Stale PR", brief: "stall", reviews: 1)]), from: owner)
+            }
+            #expect(desk.lead(owner) == before && a.sent().count == 1)
+            answer = sha
         }
         if mode == "moved" { try git(["commit", "--allow-empty", "-m", "Moved"], in: folder) }
         if mode == "old" {
@@ -160,6 +213,10 @@ struct OrchestratorFleetTests {
             if mode == "old" { #expect(a.sent().count == 1) }
         } else {
             let child = try #require(a.sent().first { $0.orchestratorWork == 2 }, "\(String(describing: desk.lead(owner)?[2]))")
+            if mode == "review" {
+                #expect(desk.lead(owner)?[2]?.reviewingHead == sha)
+                #expect(desk.lead(owner)?[2]?.remoteReview?.number == 8)
+            }
             #expect(child.workerDependency == dependency && child.commitSHA == sha && child.snapshotBytes == nil)
             let consumer = try await b.runningThread(dispatch: child.id)
             let checkout = URL(fileURLWithPath: try #require(consumer.worktreePath))

@@ -64,7 +64,7 @@
                 "host": {
                   "type": "string",
                   "minLength": 1,
-                  "description": "auto (default), local, or a paired Mac name or ID. Named placement never reroutes. Remote work needs Fleet sending enabled and a matching checkout. Remote reviews and dependent work can start from one local committed branch, even before push."
+                  "description": "auto (default), local, or a paired Mac name or ID. Named placement never reroutes. Remote work needs Fleet sending enabled and a matching checkout. Reviews require a verified open pull request head. Dependent work can use one local committed branch, even before push."
                 },
                 "project": {
                   "type": "string",

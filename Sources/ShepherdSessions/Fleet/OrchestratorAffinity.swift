@@ -45,7 +45,10 @@ extension FleetDispatch {
         guard !stopped, sender != hostID, let owner,
               peers().contains(where: { $0.hostID == sender && $0.connected }),
               capabilities(of: sender)?.contains(RemoteProtocol.fleetWorkerAffinityCapability) == true,
-              let source = inbound[dependency.dispatchID], !source.cancelledBySender, !source.expectsResult else { return false }
+              let source = inbound[dependency.dispatchID], !source.cancelledBySender, !source.expectsResult,
+              host.state().spaces.contains(where: {
+                  $0.id == source.spaceID && $0.path == source.workerProjectPath && $0.repoKey == key && !$0.hidden && !$0.holdsThreads
+              }) else { return false }
         return dependency.matches(source.record, sender: sender, owner: owner, target: hostID, key: key,
                                   acknowledged: source.acknowledgedWorkerRevision)
     }

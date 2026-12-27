@@ -16,6 +16,10 @@ extension OrchestratorDesk {
             }
             dependency = verified
         } else { dependency = nil }
+        let reviewPin: FleetDispatchGit.Pin?
+        if let revision, item.reviews != nil {
+            reviewPin = try await revision.verifyReview(in: space, links: server.pullRequestLinks)
+        } else { reviewPin = nil }
         guard let requested = item.requestedHost, requested != "local", item.placement != .local else { return false }
         let auto = FleetPlacement.isAuto(requested)
         guard let space, !space.hidden, !space.holdsThreads, let key = space.repoKey, let model,
@@ -25,12 +29,18 @@ extension OrchestratorDesk {
         }
         let pin = try await Task.detached { () throws -> FleetDispatchGit.Pin? in
             let path = (space.path as NSString).expandingTildeInPath
+            if let reviewPin { return reviewPin }
             if let revision, dependency == nil { return try revision.pin(in: path, repoKey: key) }
             guard FleetRepoKeys.key(folder: path) == key else {
                 if dependency != nil { throw OrchestratorRefusal("Project repository changed.") }
                 return nil
             }
-            if dependency != nil { return nil }
+            if dependency != nil {
+                guard revision?.repository == OrchestratorRepository(key: key, path: path) else {
+                    throw OrchestratorRefusal("The producer's project binding changed.")
+                }
+                return nil
+            }
             let base = GitWorktree.resolveBase(repo: path, mode: defaults.worktreeBaseMode,
                 fetchFirst: defaults.worktreeFetchBeforeCreate, projectBase: space.worktreeBase).startPoint ?? "HEAD"
             guard !base.hasPrefix("-"), case .success(let pin) = FleetDispatchGit.pin(cwd: path, rev: base), pin.subdir == nil else { return nil }
@@ -52,9 +62,10 @@ extension OrchestratorDesk {
             if dependency != nil { throw OrchestratorRefusal("The original Mac is unavailable.") }
             return false
         }
-        let claimed = try? await change(parent.id) { lead, now in
+        let repository = OrchestratorRepository(key: key, path: (space.path as NSString).expandingTildeInPath)
+        let claimed = try? await change(parent.id, checking: [space]) { lead, now in
             guard try OrchestratorRevision.required(for: item, in: lead) == revision else { return false }
-            return lead.claimRemote(item.id, remote: flight.remote, model: model, thinking: thinking, at: now)
+            return lead.claimRemote(item.id, remote: flight.remote, model: model, thinking: thinking, repository: repository, at: now)
         }
         await server.queue.run { [server] in
             guard let engine = server.fleet?.dispatch else { return }

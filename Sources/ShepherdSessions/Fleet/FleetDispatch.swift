@@ -166,6 +166,8 @@ final class FleetDispatch: @unchecked Sendable {
         var expectsResult = true
         /// The lead saved this delivering receipt before our .done transition.
         var acknowledgedWorkerRevision: UInt64?
+        /// Receiver-private binding: never send a checkout path back to the lead.
+        var workerProjectPath: String?
         /// Fences branch facts gathered off-queue against a new run taking their place.
         var finishingRun: UUID?
         /// The thread has worked since the dispatch started or was last messaged.
@@ -1843,6 +1845,7 @@ extension FleetDispatch.Inbound {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         record = try c.decode(FleetDispatchRecord.self, forKey: .record)
         expectsResult = try c.decode(Bool.self, forKey: .expectsResult)
+        workerProjectPath = try c.decodeIfPresent(String.self, forKey: .workerProjectPath)
         acknowledgedWorkerRevision = try c.decodeIfPresent(UInt64.self, forKey: .acknowledgedWorkerRevision)
         startedWorking = try c.decode(Bool.self, forKey: .startedWorking)
         unsent = try c.decode(Bool.self, forKey: .unsent)
