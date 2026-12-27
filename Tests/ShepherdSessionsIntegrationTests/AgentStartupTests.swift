@@ -84,6 +84,34 @@ struct AgentStartupTests {
         #expect(chat.1 == .pi && chat.0.model == parent.agent.model)
     }
 
+    @Test @MainActor func routeBeforeValidatingEffort() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let server = host.server
+        server.harnesses = [.kestrel: Catalog()]
+        server.setHarnesses(["kestrel": true])
+        var config = NewAgentConfig(spaceID: SpaceID(), workingDirectory: host.dir.path,
+                                    model: "fixture/fixture", thinking: .high, launchParent: .pi)
+        #expect(try await server.admittedLaunch(config).1 == .pi)
+        config.launchPreference = .kestrel
+        let (chosen, engine) = try await server.admittedLaunch(config)
+        #expect(engine == .kestrel && chosen.requestedThinking == nil)
+        config.requestedThinking = .high
+        // Pi supports high; Kestrel has unknown levels. Never change accounts to satisfy high.
+        await #expect(throws: AgentStartFailure.self) { try await server.admittedLaunch(config) }
+        config.launchEngine = .pi
+        #expect(try await server.admittedLaunch(config).1 == .pi)
+        config.launchEngine = nil
+        config.requestedThinking = nil
+        config.model = "stub/model-a"
+        await #expect(throws: AgentStartFailure.self) { try await server.admittedLaunch(config) }
+        config.launchPreference = nil
+        config.launchParent = .kestrel
+        #expect(try await server.admittedLaunch(config).1 == .pi)
+        config.model = "fixture"
+        #expect(try await server.admittedLaunch(config).1 == .kestrel)
+    }
+
     @Test @MainActor func provisioningThrowsLeaveNoEmptyRetryOrDuplicate() async throws {
         struct Refused: Error {}
         let host = try isolatedHost()
