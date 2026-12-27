@@ -578,8 +578,11 @@ struct OnboardingView: View {
                     Image(systemName: "plus").accessibilityHidden(true)
                     Text("\(space?.name ?? "space") on This Mac")
                     Spacer(minLength: 0)
-                    Text(vm.newThread.model.isEmpty ? "Default model" : ModelNames.shared.title(vm.newThread.model))
-                    Text("\(vm.newThread.thinkingLevel(vm).title) effort")
+                    // With none chosen the New thread page asks for one: nothing here stands in for it.
+                    if !vm.newThread.model.isEmpty {
+                        Text(ModelNames.shared.title(vm.newThread.model))
+                        Text("\(vm.newThread.thinkingLevel(vm).title) effort")
+                    }
                 }.font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary).lineLimit(1)
             }
             .padding(EdgeInsets(top: SH.Space.l, leading: SH.Space.xl, bottom: SH.Space.m, trailing: SH.Space.l))

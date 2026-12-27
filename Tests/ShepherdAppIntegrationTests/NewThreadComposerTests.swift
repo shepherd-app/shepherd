@@ -248,7 +248,8 @@ struct NewThreadComposerTests {
         let local = try AppHarness(), remote = try RemoteHostHarness(modelCatalog: { Self.models })
         remote.host.settings.defaultModel = "openai/gpt-5"
         defer { local.stop(); remote.stop() }
-        remote.host.settings.defaultThinking = .max
+        // A level the host's pi has too: the host fits a default it can't run to the nearest one.
+        remote.host.settings.defaultThinking = .xhigh
         remote.host.settings.defaultServiceTier = .fast
         let space = Fixture.space("remote", path: remote.host.dir.path)
         try await remote.host.start(with: ShepherdState(spaces: [space]))
@@ -257,7 +258,7 @@ struct NewThreadComposerTests {
         vm.openNewThread(in: space.id, hostID: connection.id)
         let draft = vm.newThread
         try await eventuallyOnMain("host capabilities to load") { !draft.loadingDefaults }
-        #expect(draft.thinking == .max && draft.serviceTier == .fast)
+        #expect(draft.thinking == .xhigh && draft.serviceTier == .fast)
         #expect(draft.thinkingLevels(vm) == [.off, .low, .medium, .high, .xhigh, .max])
         #expect(draft.serviceTiers(vm) == [.standard, .fast])
         draft.setServiceTier(.standard)
@@ -265,7 +266,7 @@ struct NewThreadComposerTests {
         draft.send(vm)
         try await eventuallyOnMain("remote creation to finish") { vm.selectedRemoteAgent != nil && !draft.starting }
         let agent = try #require(remote.host.server.state.agents.first)
-        #expect(agent.thinkingLevel == .max && agent.serviceTier == .standard, "the page overrides the host's Fast default before launch")
+        #expect(agent.thinkingLevel == .xhigh && agent.serviceTier == .standard, "the page overrides the host's Fast default before launch")
         #expect(ServiceTierFile.read(for: agent.id, in: remote.host.server.pi.files) == .standard)
     }
 

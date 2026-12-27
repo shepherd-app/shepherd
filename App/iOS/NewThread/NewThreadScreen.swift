@@ -93,6 +93,7 @@ private struct NewThreadForm: View {
         ScrollView {
             VStack(alignment: .leading, spacing: SH.Space.l) {
                 card
+                readinessCard
                 footnote
                 status
             }
@@ -109,9 +110,11 @@ private struct NewThreadForm: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .background(Color.sh.bgWindow)
-        .onAppear { promptFocused = true }
+        .onAppear { promptFocused = model.readiness?.card == nil }
         // A picker needs the room the keyboard takes, most of all an iPad popover.
         .onChange(of: model.panel) { _, panel in if panel != nil { promptFocused = false } }
+        // Send waits for the card's own buttons, which the keyboard would cover on iPhone.
+        .onChange(of: model.readiness?.card, initial: true) { _, card in if card != nil { promptFocused = false } }
         .sheet(isPresented: panel(.workspace)) {
             NewThreadWhereItRuns(model: model)
                 .presentationDetents([.large])
@@ -399,15 +402,19 @@ private struct NewThreadForm: View {
         }
     }
 
+    /// Why nothing can start with the chosen model, and what fixes it: right under the prompt (HarnessReadyPhone).
+    @ViewBuilder private var readinessCard: some View {
+        if let card = model.readiness?.card {
+            SHStartProblemCard(title: card.title, message: card.message,
+                               actions: card.actions.map { action in .init(action.title) { model.act(on: action) } })
+        }
+    }
+
     /// Why dictation didn't listen or stopped, then what stops Start, or the host's error. Waiting on the host reads as progress.
     @ViewBuilder
     private var status: some View {
         if MobileDictation.shared.enabled, let problem = MobileDictation.shared.problems[dictationKey] {
             SHBanner(.failed, title: problem)
-        }
-        if let card = model.readiness?.card {
-            SHStartProblemCard(title: card.title, message: card.message,
-                               actions: card.actions.map { action in .init(action.title) { model.act(on: action) } })
         }
         if let error = model.errorText {
             SHBanner(.failed, title: "Couldn't start the thread", message: error) {

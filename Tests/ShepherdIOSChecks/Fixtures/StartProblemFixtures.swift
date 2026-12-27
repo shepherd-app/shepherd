@@ -30,7 +30,8 @@ extension FixtureCatalog {
         func first(_ name: String, _ problem: NativeStartProblem?, routes: [MobileRoute] = [.thread(thread)]) -> FixtureScreen {
             var hosts = ThreadFixtures.hosts()
             let model = "openai/gpt-6"
-            var snapshot = FixtureData.snapshot([FixtureData.user("s1", "Plan the checkout, then fix the two failing tests.")])
+            let prompt = "Plan the checkout, then fix the two failing tests."
+            var snapshot = FixtureData.snapshot([FixtureData.user("s1", prompt)])
             snapshot.model = model
             if let problem {
                 snapshot.preview = true
@@ -38,6 +39,9 @@ extension FixtureCatalog {
             } else {
                 snapshot.piSessionID = ""
                 snapshot.initializing = true
+                // Unread yet, so its host serves it as a waiting row, never as history.
+                snapshot.messages = []
+                snapshot.provisional = [.pendingSend(operationID: UUID(), text: prompt, images: 0, timestamp: FixtureData.start)]
                 snapshot.supportedActions = ["answer", "abort"]
             }
             hosts[0].threads[FixtureData.preview] = snapshot

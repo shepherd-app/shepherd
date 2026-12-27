@@ -359,8 +359,8 @@ final class NewThreadModel {
     }
 
     /// Thinking is offered only for a model that takes a level (DESIGN › Composer); a catalog
-    /// still loading, or one that does not know the model, keeps it.
-    var offersThinking: Bool { !thinkingLevels.isEmpty }
+    /// still loading, or one that does not know the model, keeps it. While no model is chosen there is none to set.
+    var offersThinking: Bool { !thinkingLevels.isEmpty && readiness?.keepsChoice != false }
 
     /// The levels the host offers the chosen model before its pi starts (`ThinkingLevel.offered`).
     var thinkingLevels: [ThinkingLevel] {

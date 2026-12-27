@@ -487,10 +487,16 @@ struct ThreadPreviewTests {
             snapshot.messages = [NativeThreadMessage(entryID: "first", role: "user", blocks: [NativeThreadBlock(kind: .text, text: "Plan the checkout, then fix the two failing tests.")])]
             snapshot.model = "openai/gpt-6"
             snapshot.thinking = "medium"
+            // As a host serves it: a start that failed is read-only history, one under way can ask.
+            snapshot.preview = problem == nil ? nil : true
+            snapshot.dialogsSupported = true
             if problem == nil {
                 snapshot.startProblem = nil
                 snapshot.initializing = true
                 snapshot.supportedActions = ["answer", "abort"]
+                // Unread yet, so its host serves it as a waiting row, never as history.
+                snapshot.provisional = [.pendingSend(operationID: UUID(), text: "Plan the checkout, then fix the two failing tests.", images: 0, timestamp: 0)]
+                snapshot.messages = []
             }
             let fixture = ThreadFixture(snapshot)
             defer { fixture.store.stop() }

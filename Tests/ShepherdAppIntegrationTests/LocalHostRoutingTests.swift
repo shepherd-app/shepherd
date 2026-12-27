@@ -75,6 +75,8 @@ struct LocalHostRoutingTests {
         defaults.set(pins(host.server.state), forKey: SidebarPins.defaultsKey)
         let settings = AppSettings(store: defaults)
         settings.followOtherProcesses(notice: "shepherd-test-settings-\(UUID().uuidString)")
+        // A new thread asks for a model until one is saved.
+        settings.defaultModel = "stub/model-a"
         configure(settings)
         let hosts = RemoteHostStore(defaults: defaults, childRefreshInterval: .milliseconds(200))
         let vm = ShepherdViewModel(settings: settings,

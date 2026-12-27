@@ -142,8 +142,8 @@ public struct NativeStartBanner: Equatable, Sendable {
 extension NativeStartProblem {
     public var title: String { title(for: .pi) }
 
-    /// The thread header's word for it.
-    public var statusLabel: String { kind == .stopped ? "Stopped" : "Can't start" }
+    /// The thread header's word for it. A `cause` is a start that never got to serving, however its process ended.
+    public var statusLabel: String { kind == .stopped && cause == nil ? "Stopped" : "Can't start" }
 
     public func title(for engine: AgentEngine?) -> String {
         let name = engine.map { $0 == .pi ? "pi" : HarnessModelPicker.name(of: $0) } ?? "The agent"

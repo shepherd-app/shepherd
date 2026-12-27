@@ -285,6 +285,7 @@ public struct SHHarnessModelPicker: View {
     static let settingsID = "#settings"
     static let signInID = "#sign-in"
     static let failureID = "#failure"
+    static let noticeID = "#notice"
 
     public init(query: Binding<String>, rail: [SHHarnessRailItem], tab: String?, sections: [SHHarnessModelSection],
                 empty: SHHarnessEmpty? = nil, signIn: String? = nil, failure: SHHarnessEmpty? = nil, notice: SHHarnessNotice? = nil,
@@ -434,9 +435,6 @@ public struct SHHarnessModelPicker: View {
                                 .accessibilityAddTraits(.isHeader)
                             SHHairline()
                         }
-                        if showsNotice, let notice {
-                            SHHarnessNoticeView(notice, act: actOnNotice).padding(SH.Space.l)
-                        }
                         if showsEmpty, let empty {
                             GeometryReader { geo in
                                 ScrollView {
@@ -526,6 +524,13 @@ public struct SHHarnessModelPicker: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
+                    // It scrolls with the rows: a popover with little room under its anchor is shorter than the notice.
+                    if showsNotice, let notice {
+                        SHHarnessNoticeView(notice, act: actOnNotice)
+                            .padding(EdgeInsets(top: SH.Space.l - SHHarnessPickerMetrics.listInset, leading: SH.Space.l - SHHarnessPickerMetrics.listInset,
+                                                bottom: SH.Space.l, trailing: SH.Space.l - SHHarnessPickerMetrics.listInset))
+                            .id(Self.noticeID)
+                    }
                     if items.isEmpty, !loading {
                         Text(emptyText).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
                             .padding(.horizontal, SH.Space.m)
@@ -544,7 +549,7 @@ public struct SHHarnessModelPicker: View {
                 .padding(.horizontal, SHHarnessPickerMetrics.listInset)
             }
             .scrollBounceBehavior(.basedOnSize)
-            .modifier(SHMenuListStartsAtTop(top: items.first?.id, proxy: proxy, list: listMotion))
+            .modifier(SHMenuListStartsAtTop(top: showsNotice ? Self.noticeID : items.first?.id, proxy: proxy, list: listMotion))
             // Outside the scroll view, as the menus' lists have it: the first row's top is the list's top.
             .padding(.vertical, SHHarnessPickerMetrics.listInset)
             .frame(maxHeight: .infinity)

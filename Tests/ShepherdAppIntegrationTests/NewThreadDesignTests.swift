@@ -289,6 +289,7 @@ struct NewThreadDesignTests {
         try StubPi.installAsEngine()
         let local = try AppHarness(), remote = try RemoteHostHarness()
         remote.host.settings.defaultModel = "stub/model-a"
+        local.settings.defaultModel = "stub/model-a"
         defer { local.stop(); remote.stop() }
         local.settings.designToolEnabled = true
         let hostSpace = Fixture.space("remote", path: remote.host.dir.path)

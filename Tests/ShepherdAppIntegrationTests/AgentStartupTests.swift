@@ -236,8 +236,8 @@ struct AgentStartupTests {
         #expect(store.previewing && !store.ready)
         #expect(vm.sidebarLists.recents.isEmpty)
         let startingRow = try #require(vm.sidebarLists.working.first)
-        #expect(startingRow.id == .local(id) && startingRow.leading == .dot(.running))
-        #expect(startingRow.accessibilityLabel.hasSuffix(", running"))
+        #expect(startingRow.id == .local(id) && startingRow.leading == .dot(.queued) && startingRow.accessory == .text("starting"))
+        #expect(startingRow.accessibilityLabel.hasSuffix(", starting"), "under Working, but not called running yet")
         let shown = try #require(promptRows().first, "the prompt shows while pi starts")
         #expect(promptRows().count == 1 && store.rows.count == 1)
 
