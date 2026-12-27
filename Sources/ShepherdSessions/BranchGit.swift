@@ -2,7 +2,7 @@ import Foundation
 
 /// The branch card's git changes in an agent's checkout, each on the person's click (docs/rules.md
 /// "Only these paths mutate repositories"): Commit (the ticked files only, or Amend the last
-/// commit), Update from the base (fetch, then rebase or merge; a conflict
+/// commit), Push (never forced), Update from the base (fetch, then rebase or merge; a conflict
 /// stops and Abort restores the branch), Switch branch, New branch from here and Rename branch. Every name reaches git only after `check-ref-format --branch`, never as an
 /// option. Blocking; call off the main thread.
 public enum BranchGit {
@@ -93,13 +93,16 @@ public enum BranchGit {
 
     // MARK: Changing
 
-    // Plain push checks fast-forward against the advertisement, not the state the
-    // person saw. It can recreate a deleted branch or advance a raced first publish.
-    // Neither a preflight read nor pinning the source OID closes that race.
-    public static let pushUnavailable = "Push is off because Git can’t guarantee the confirmed remote branch state."
-
+    /// `git push -u origin refs/heads/<b>:refs/heads/<b>`: never forced, so a diverged remote refuses.
+    /// A rejection after the branch was rewritten here (amended after it was pushed) says so.
     public static func push(cwd: String, branch: String) throws {
-        throw Failure(message: pushUnavailable)
+        try checkName(branch, cwd: cwd)
+        do {
+            try git(["push", "--no-progress", "--set-upstream", "origin", "refs/heads/\(branch):refs/heads/\(branch)"], cwd: cwd, timeout: 120)
+        } catch {
+            guard rewrittenAfterPush(cwd: cwd, branch: branch) else { throw error }
+            throw Failure(message: "\(branch) was amended after it was pushed; push with --force-with-lease in a terminal if you mean to replace it.")
+        }
     }
 
     /// origin's copy of `branch` was once this branch's tip and HEAD has moved off it (an amend or
@@ -191,7 +194,7 @@ public enum BranchGit {
         guard output.last == 10, let ref = String(data: output.dropLast(), encoding: .utf8),
               ref.hasPrefix("refs/heads/") else { throw changed }
         let branch = String(ref.dropFirst("refs/heads/".count))
-        try checkName(branch, cwd: cwd)
+        try checkUpdateName(branch, cwd: cwd)
         let config = try Configuration(cwd)
         guard config.values("branch.\(branch).mergeoptions").isEmpty else {
             throw Failure(message: "Branch merge options can change Update’s behavior. Review them in Git first.")
@@ -224,7 +227,7 @@ public enum BranchGit {
     private static func fetch(_ cwd: String, branch: String?) throws {
         guard try Configuration(cwd).origin(cwd) != nil else { throw changed }
         let name = branch ?? "*"
-        if let branch { try checkName(branch, cwd: cwd) }
+        if let branch { try checkUpdateName(branch, cwd: cwd) }
         let refs: String = try git(["for-each-ref", "--format=%(refname) %(symref)", "refs/remotes/origin"], cwd: cwd)
         for line in refs.split(separator: "\n") {
             let fields = line.split(separator: " ")
@@ -278,15 +281,26 @@ public enum BranchGit {
     /// change requires another review, not a different target on the same click.
     public struct UpdateConfirmation: Sendable {
         fileprivate let checkout: Checkout
-        fileprivate let base: String
+        fileprivate let ref: String
         fileprivate let tip: String
     }
 
     public static func confirmUpdate(cwd: String, base: String) throws -> UpdateConfirmation {
-        try checkName(base, cwd: cwd)
+        try checkUpdateName(base, cwd: cwd)
         let state = try checkout(cwd)
-        let ref = state.origin == nil ? "refs/heads/\(base)" : "refs/remotes/origin/\(base)"
-        return try UpdateConfirmation(checkout: state, base: base, tip: tip(ref, cwd: cwd))
+        let ref = try baseRef(cwd: cwd, base: base, state: state)
+        return try UpdateConfirmation(checkout: state, ref: ref, tip: tip(ref, cwd: cwd))
+    }
+
+    // A local-only recorded branch stays local. Never substitute it after an
+    // origin fetch fails, even if the two tips were identical.
+    private static func baseRef(cwd: String, base: String, state: Checkout) throws -> String {
+        let local = "refs/heads/\(base)"
+        let remote = "refs/remotes/origin/\(base)"
+        guard state.origin != nil else { return local }
+        let refs = try git(["for-each-ref", "--format=%(refname)", remote, local], cwd: cwd).split(separator: "\n")
+        if refs.contains(where: { $0.utf8.elementsEqual(remote.utf8) }) { return remote }
+        return refs.contains(where: { $0.utf8.elementsEqual(local.utf8) }) ? local : remote
     }
 
     /// Existing Update from base only. A device must not silently use a cached
@@ -294,17 +308,18 @@ public enum BranchGit {
     public static func update(cwd: String, base: String, rebase: Bool, timeout: TimeInterval? = nil,
                               requiresFetch: Bool = false, expectedBranch: String? = nil,
                               confirmation: UpdateConfirmation? = nil) throws -> Update {
-        try checkName(base, cwd: cwd)
+        try checkUpdateName(base, cwd: cwd)
         let state = try ready(cwd)
         guard expectedBranch.map({ $0.utf8.elementsEqual(state.branch.utf8) }) ?? true,
               !state.branch.utf8.elementsEqual(base.utf8) else { throw changed }
+        let ref = try baseRef(cwd: cwd, base: base, state: state)
         if let confirmation {
-            guard confirmation.checkout == state, confirmation.base.utf8.elementsEqual(base.utf8),
-                  try confirmUpdate(cwd: cwd, base: base).tip == confirmation.tip else { throw changed }
+            guard confirmation.checkout == state, confirmation.ref.utf8.elementsEqual(ref.utf8),
+                  try tip(ref, cwd: cwd) == confirmation.tip else { throw changed }
         }
         let remoteRef = "refs/remotes/origin/\(base)"
         let target: String
-        if state.origin != nil {
+        if ref == remoteRef {
             let cached = try? tip(remoteRef, cwd: cwd)
             do {
                 try fetch(cwd, branch: base)
@@ -317,7 +332,7 @@ public enum BranchGit {
             target = try tip(remoteRef, cwd: cwd)
             guard try git(["rev-parse", "--verify", "FETCH_HEAD"], cwd: cwd) == target else { throw changed }
         } else {
-            target = try tip("refs/heads/\(base)", cwd: cwd)
+            target = try tip(ref, cwd: cwd)
         }
         guard try ready(cwd) == state, confirmation == nil || confirmation?.tip == target else { throw changed }
         return try integrate(cwd, state: state, target: target, method: rebase ? .rebase : .merge, timeout: timeout)
@@ -402,6 +417,12 @@ public enum BranchGit {
     // MARK: Running
 
     private static func checkName(_ name: String, cwd: String) throws {
+        guard !name.hasPrefix("-"), (try? git(["check-ref-format", "--branch", name], cwd: cwd)) != nil else {
+            throw Failure(message: "“\(name)” isn’t a valid branch name.")
+        }
+    }
+
+    private static func checkUpdateName(_ name: String, cwd: String) throws {
         guard !name.hasPrefix("-"), !name.contains("\0"),
               (try? raw(["check-ref-format", "--branch", name], cwd: cwd)) == Data((name + "\n").utf8) else {
             throw Failure(message: "“\(name)” isn’t a valid branch name.")

@@ -31,10 +31,6 @@ struct BranchGitTests {
             try git(["commit", "-qm", message], in: dir)
         }
 
-        func seedUpstream() throws {
-            try git(["push", "-qu", "origin", "refs/heads/agent/refund-events"], in: clone)
-        }
-
         func head(_ ref: String = "HEAD") throws -> String { try git(["rev-parse", ref], in: clone).trimmingCharacters(in: .whitespacesAndNewlines) }
         func branch() throws -> String { try git(["branch", "--show-current"], in: clone).trimmingCharacters(in: .whitespacesAndNewlines) }
         func remove() { for url in [origin, clone] { try? FileManager.default.removeItem(at: url) } }
@@ -99,43 +95,16 @@ struct BranchGitTests {
         }
     }
 
-    @Test func firstPublishCannotCreateOrAdvanceARacedBranch() throws {
+    @Test func pushSendsTheBranchAndSetsItsUpstream() throws {
         let repo = try Clone()
         defer { repo.remove() }
-        let branch = "agent/refund-events"
-        let before = try repo.head()
         try repo.commit("ledger.go", "a\nB\n", in: repo.clone)
-        #expect(throws: BranchGit.Failure.self) { try BranchGit.push(cwd: repo.clone.path, branch: branch) }
-        #expect(throws: (any Error).self) { try git(["show-ref", "--verify", "refs/heads/" + branch], in: repo.origin) }
-        try git(["branch", branch, before], in: repo.origin)
-        #expect(throws: BranchGit.Failure.self) { try BranchGit.push(cwd: repo.clone.path, branch: branch) }
-        #expect(try git(["rev-parse", branch], in: repo.origin) == before + "\n")
-        #expect(throws: (any Error).self) { try git(["rev-parse", "@{upstream}"], in: repo.clone) }
-    }
-
-    @Test func staleTrackingNeverRecreatesDeletedUpstream() throws {
-        let repo = try Clone()
-        defer { repo.remove() }
-        try repo.seedUpstream()
-        let expected = try BranchGit.confirmSync(cwd: repo.clone.path)
-        try git(["branch", "-d", expected.branch], in: repo.origin)
-        #expect(throws: BranchGit.Failure.self) { try BranchGit.sync(cwd: repo.clone.path, expected: expected, method: .pull) }
-        #expect(throws: BranchGit.Failure.self) { try BranchGit.push(cwd: repo.clone.path, branch: expected.branch) }
-        #expect(throws: (any Error).self) { try git(["show-ref", "--verify", "refs/heads/" + expected.branch], in: repo.origin) }
-    }
-
-    @Test func hookCreatedCommitNeverLeavesCheckout() throws {
-        let repo = try Clone()
-        defer { repo.remove() }
-        try repo.seedUpstream()
-        let before = try repo.head()
-        try repo.hook("post-commit", "git -c core.hooksPath=/dev/null commit --allow-empty -qm extra")
-        try "mine\n".write(to: repo.clone.appendingPathComponent("ledger.go"), atomically: true, encoding: .utf8)
-        try BranchGit.commit(cwd: repo.clone.path, paths: ["ledger.go"], message: "selected", amend: false)
-        #expect(try repo.head("HEAD~2") == before)
-        let branch = try repo.branch()
-        #expect(throws: BranchGit.Failure.self) { try BranchGit.push(cwd: repo.clone.path, branch: branch) }
-        #expect(try git(["rev-parse", branch], in: repo.origin) == before + "\n")
+        try repo.commit("ledger.go", "a\nB\nc\n", in: repo.clone)
+        #expect(throws: (any Error).self, "no upstream before the first push") { try git(["rev-parse", "@{upstream}"], in: repo.clone) }
+        try BranchGit.push(cwd: repo.clone.path, branch: "agent/refund-events")
+        #expect(try git(["rev-parse", "agent/refund-events"], in: repo.origin) == git(["rev-parse", "HEAD"], in: repo.clone))
+        #expect(try git(["rev-list", "--count", "@{upstream}..HEAD"], in: repo.clone).trimmingCharacters(in: .whitespacesAndNewlines) == "0")
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.push(cwd: repo.clone.path, branch: "--force") }
     }
 
     @Test func commitTakesOnlyTheTickedFiles() throws {
@@ -154,7 +123,7 @@ struct BranchGitTests {
     @Test func amendReplacesAnUnpushedCommit() throws {
         let repo = try Clone()
         defer { repo.remove() }
-        try repo.seedUpstream()
+        try BranchGit.push(cwd: repo.clone.path, branch: "agent/refund-events")
         try repo.commit("ledger.go", "a\nB\n", in: repo.clone, "Emit refunds")
         let parent = try repo.head("HEAD~1")
         #expect(BranchGit.amendBlocked(cwd: repo.clone.path) == nil)
@@ -162,21 +131,21 @@ struct BranchGitTests {
         try BranchGit.commit(cwd: repo.clone.path, paths: ["refund.go"], message: "Emit refund events", amend: true)
         #expect(try repo.head("HEAD~1") == parent, "one commit, replaced")
         #expect(try git(["show", "--name-only", "--format=%s", "HEAD"], in: repo.clone) == "Emit refund events\n\nledger.go\nrefund.go\n")
-        // No files: only the message changes. Verify the result is still a fast-forward in scratch Git.
+        // No files: only the message changes. Then the amended commit pushes without force.
         try BranchGit.commit(cwd: repo.clone.path, paths: [], message: "Emit refund events from the outbox", amend: true)
         #expect(try repo.head("HEAD~1") == parent)
-        try repo.seedUpstream()
+        try BranchGit.push(cwd: repo.clone.path, branch: "agent/refund-events")
         #expect(try git(["rev-parse", "agent/refund-events"], in: repo.origin) == git(["rev-parse", "HEAD"], in: repo.clone))
     }
 
     /// Amending a pushed commit is the person's call; Commit & push goes off, and the card's Push
-    /// afterwards is refused (never forced).
+    /// afterwards is refused (never forced) with what happened and how to replace it by hand.
     @MainActor
     @Test func amendingAPushedCommitTurnsPushOff() async throws {
         let repo = try Clone()
         defer { repo.remove() }
         try repo.commit("ledger.go", "a\nB\n", in: repo.clone)
-        try repo.seedUpstream()
+        try BranchGit.push(cwd: repo.clone.path, branch: "agent/refund-events")
         let pushed = try repo.head()
         #expect(BranchGit.amendBlocked(cwd: repo.clone.path) == nil)
         #expect(BranchGit.pushedTo(cwd: repo.clone.path) == "origin/agent/refund-events")
@@ -184,13 +153,13 @@ struct BranchGitTests {
         let info = try await ReviewCommitGit.info(cwd: repo.clone.path, agentWorking: false, draftsMessage: false) { await LoginShell.run($0, cwd: $1) }
         let form = BranchCommitSheet.Form(info: info, selected: [], title: "Emit refund events", details: "",
                                           amendBlocked: nil, pushedTo: BranchGit.pushedTo(cwd: repo.clone.path))
-        #expect(BranchCommitSheet.pushProblem(form, amend: false) == BranchGit.pushUnavailable)
+        #expect(BranchCommitSheet.pushProblem(form, amend: false) == nil)
         #expect(BranchCommitSheet.pushProblem(form, amend: true)
             == "Commit & push is off: the amended commit will differ from origin/agent/refund-events.")
 
         try BranchGit.commit(cwd: repo.clone.path, paths: [], message: "Emit refund events", amend: true)
         #expect(try repo.head() != pushed && repo.head("HEAD~1") == repo.head("\(pushed)~1"))
-        #expect(throws: BranchGit.Failure(message: BranchGit.pushUnavailable)) {
+        #expect(throws: BranchGit.Failure(message: "agent/refund-events was amended after it was pushed; push with --force-with-lease in a terminal if you mean to replace it.")) {
             try BranchGit.push(cwd: repo.clone.path, branch: "agent/refund-events")
         }
         #expect(try git(["rev-parse", "agent/refund-events"], in: repo.origin).hasPrefix(pushed), "never forced")
@@ -213,7 +182,7 @@ struct BranchGitTests {
     @Test func aRejectedPushIsNeverForced() throws {
         let repo = try Clone()
         defer { repo.remove() }
-        try repo.seedUpstream()
+        try BranchGit.push(cwd: repo.clone.path, branch: "agent/refund-events")
         // Someone else moves the remote branch; ours diverges.
         try git(["switch", "-q", "agent/refund-events"], in: repo.origin)
         try repo.commit("other.txt", "theirs\n", in: repo.origin)
@@ -228,7 +197,7 @@ struct BranchGitTests {
     @Test func unsafeFetchMappingsFailBeforeContact() throws {
         let repo = try Clone()
         defer { repo.remove() }
-        try repo.seedUpstream()
+        try BranchGit.push(cwd: repo.clone.path, branch: "agent/refund-events")
         let cwd = repo.clone.path
         let expected = try BranchGit.confirmSync(cwd: cwd)
         try git(["branch", "victim"], in: repo.clone)
@@ -249,7 +218,7 @@ struct BranchGitTests {
         defer { repo.remove() }
         let cwd = repo.clone.path
         #expect(throws: BranchGit.Failure.self) { try BranchGit.confirmSync(cwd: cwd) }
-        try repo.seedUpstream()
+        try BranchGit.push(cwd: repo.clone.path, branch: "agent/refund-events")
         let branch = try repo.branch()
         try git(["tag", branch], in: repo.clone)
         try git(["switch", "-q", branch], in: repo.origin)
@@ -276,7 +245,7 @@ struct BranchGitTests {
         let repo = try Clone()
         defer { repo.remove() }
         let cwd = repo.clone.path
-        try repo.seedUpstream()
+        try BranchGit.push(cwd: repo.clone.path, branch: "agent/refund-events")
         let expected = try BranchGit.confirmSync(cwd: cwd)
         let other = repo.clone.appendingPathComponent(".git/other ")
         try FileManager.default.createSymbolicLink(at: other, withDestinationURL: repo.origin)
@@ -321,7 +290,7 @@ struct BranchGitTests {
         let repo = try Clone()
         defer { repo.remove() }
         let cwd = repo.clone.path
-        try repo.seedUpstream()
+        try BranchGit.push(cwd: repo.clone.path, branch: "agent/refund-events")
         let branch = try repo.branch()
         try git(["switch", "-q", branch], in: repo.origin)
         try repo.commit("theirs", "theirs\n", in: repo.origin)
@@ -334,6 +303,17 @@ struct BranchGitTests {
         #expect(throws: BranchGit.Failure.self) { try BranchGit.confirmSync(cwd: cwd) }
         #expect(try repo.head() == expected.head)
         #expect(try git(["status", "--porcelain"], in: repo.clone).isEmpty)
+    }
+
+    @Test func syncRejectsDeletedUpstreamWithoutChangingCheckout() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        try BranchGit.push(cwd: repo.clone.path, branch: "agent/refund-events")
+        let expected = try BranchGit.confirmSync(cwd: repo.clone.path)
+        try git(["branch", "-d", expected.branch], in: repo.origin)
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.sync(cwd: repo.clone.path, expected: expected, method: .pull) }
+        #expect(try repo.head() == expected.head)
+        #expect(throws: (any Error).self) { try git(["show-ref", "--verify", "refs/heads/" + expected.branch], in: repo.origin) }
     }
 
     @Test func updateRebasesOntoTheFetchedBase() throws {
@@ -365,9 +345,9 @@ struct BranchGitTests {
         #expect(try BranchGit.update(cwd: repo.clone.path, base: "main", rebase: true) == .done)
         #expect(try repo.head("HEAD~1") == repo.head("origin/main"))
 
-        // A required origin fetch may not fall back to a local namesake.
+        // A base only this checkout has was never going to be fetched.
         try git(["branch", "local-base", "origin/main"], in: repo.clone)
-        #expect(throws: BranchGit.Failure.self) { try BranchGit.update(cwd: repo.clone.path, base: "local-base", rebase: true, requiresFetch: true) }
+        #expect(try BranchGit.update(cwd: repo.clone.path, base: "local-base", rebase: true, requiresFetch: true) == .done)
     }
 
     @Test(arguments: [
