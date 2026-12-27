@@ -26,6 +26,12 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         stopped = try c.decodeIfPresent(Bool.self, forKey: .stopped) ?? false
         work = try c.decodeIfPresent([OrchestratorWork].self, forKey: .work) ?? []
+        // Older hosts counted by head. Linked rows also capture reviews before the first PR lookup.
+        let linked = Dictionary(grouping: work.compactMap(\.reviews), by: { $0 })
+        for i in work.indices {
+            let count = linked[work[i].id]?.count ?? 0
+            work[i].reviewRounds = max(work[i].reviewRounds, count)
+        }
         fallbackModels = try c.decodeIfPresent([String].self, forKey: .fallbackModels) ?? []
         updates = try c.decodeIfPresent([OrchestratorUpdate].self, forKey: .updates) ?? []
         nextNumber = max(try c.decodeIfPresent(Int.self, forKey: .nextNumber) ?? 1, (work.map(\.id).max() ?? 0) + 1)
@@ -78,20 +84,16 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
             if let pull = work[index].pullRequest, pull.head == nil || pull.availability == .closed {
                 throw OrchestratorRefusal("W\(target) needs an open pull request with a known head.")
             }
-            guard !work.contains(where: { $0.reviews == target && $0.state.isOpen && isCurrentReviewer($0) }) else {
+            guard pendingReviewer(for: target) == nil else {
                 throw OrchestratorRefusal("W\(target) is already being reviewed. Wait for that result.")
             }
             guard work[index].reviewRounds < Self.reviewLimit else {
-                throw OrchestratorRefusal("W\(target) has had \(Self.reviewLimit) reviews. Merge it with its known gaps written in the pull request, or finish it as needs_you and say what the person must decide.")
+                throw OrchestratorRefusal("W\(target) has had \(Self.reviewLimit) reviews. No more reviews. Use needs_you and ask the person to decide how to handle the known gaps.")
             }
+            retireWaitingReviews(of: target, at: now)
             work[index].reviewMark = nil
             work[index].reminded = false
             work[index].reviewRounds += 1
-            if let head = work[index].pullRequest?.head {
-                let rounds = work[index].reviewRounds
-                if work[index].roundsByHead == nil { work[index].roundsByHead = [:] }
-                work[index].roundsByHead?[head] = rounds
-            }
             work[index].updatedAt = now
         }
         let id = nextNumber
@@ -220,8 +222,6 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         guard work[index].state != .merged else { return false }
         if before?.head != seen.head || before?.url != seen.url {
             invalidateReview(of: work[index].id)
-            let rounds = work[index].roundsByHead
-            work[index].reviewRounds = seen.head.flatMap { rounds?[$0] } ?? 0
         } else if seen.checks != before?.checks || seen.availability != before?.availability {
             work[index].reminded = false
             if let mark = work[index].reviewMark, mark.action == .readyToMerge, !seen.allowsReadiness(mark.proof) {
@@ -410,6 +410,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     public var thinking: ThinkingLevel?
     public var after: [Int] = []
     public var reviews: Int?
+    /// Cumulative admissions for this W, independent of revision or outcome.
     public var reviewRounds = 0
     public internal(set) var reviewMark: OrchestratorReviewMark?
     public internal(set) var reviewingHead: String?
@@ -478,10 +479,12 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         reviews = try c.decodeIfPresent(Int.self, forKey: .reviews)
         reviewMark = try? c.decodeIfPresent(OrchestratorReviewMark.self, forKey: .reviewMark)
         obsoleteReview = try c.decodeIfPresent(Bool.self, forKey: .obsoleteReview)
-        roundsByHead = try c.decodeIfPresent([String: Int].self, forKey: .roundsByHead)
+        let legacy = try c.decodeIfPresent([String: Int].self, forKey: .roundsByHead) ?? [:]
         reminderID = try c.decodeIfPresent(UUID.self, forKey: .reminderID)
         reviewingHead = try? c.decodeIfPresent(String.self, forKey: .reviewingHead)
-        reviewRounds = try c.decodeIfPresent(Int.self, forKey: .reviewRounds) ?? 0
+        let recorded = try c.decodeIfPresent(Int.self, forKey: .reviewRounds) ?? 0
+        let spent = legacy.values.reduce(0) { min(OrchestratorLead.reviewLimit, $0 + min(OrchestratorLead.reviewLimit, max(0, $1))) }
+        reviewRounds = max(recorded, spent)
         pullRequest = try? c.decodeIfPresent(OrchestratorPullRequest.self, forKey: .pullRequest)
         brief = try c.decodeIfPresent(String.self, forKey: .brief)
         reminded = try c.decodeIfPresent(Bool.self, forKey: .reminded) ?? false
