@@ -4,8 +4,9 @@ import { projectConfigHost } from "./fixtures/project-config-host.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import * as net from "node:net";
 import * as path from "node:path";
-import { children, fixtureParentEnv, harness, providerServer, put, scratchHome, tempDir, withEnv } from "./fixtures/children-harness.mjs";
+import { children, fixtureParentEnv, harness, providerServer, put, scratchHome, tempDir, until, withEnv } from "./fixtures/children-harness.mjs";
 
 async function withParent(dir, home, fn) {
   const host = await projectConfigHost(path.join(dir, "shepherd.sock"));
@@ -115,7 +116,7 @@ test("a helper exits when its custom provider isn't loaded, and the message carr
     await withParent(dir, home, async () => {
       const h = await harness(dir, { models: [{ provider: "fixture", id: "fixture" }, { provider: "custom", id: "fixture-model" }] });
       try {
-        await assert.rejects(h.call("start", { task: "x", role: "scout", model: "custom/fixture-model" }), (error) => {
+        await assert.rejects(h.call("start", { task: "x", role: "scout", model: "pi:custom/fixture-model" }), (error) => {
           assert.match(error.message, /^Child exited before clean settlement \(1\): Error: Model "custom\/fixture-model" not found\./);
           assert.match(error.message, /custom\/fixture-model resolves in this Pi, so its provider is one the helper doesn't load/);
           return true;
@@ -138,8 +139,13 @@ test("a model the helper's own catalog lacks names the providers the helper has"
       const h = await harness(dir, { models: [{ provider: "fixture", id: "fixture" }, { provider: "fixture", id: "parent-only-model" }] });
       try {
         // Pi takes the id as a custom model and starts; its catalog never lists it.
-        await assert.rejects(h.call("start", { task: "x", role: "scout", model: "fixture/parent-only-model" }),
+        await assert.rejects(h.call("start", { task: "x", role: "scout", model: "pi:fixture/parent-only-model" }),
           /unavailable in isolated Pi\. Provider "fixture" has no model "parent-only-model" in the helper's Pi\..*Providers the helper's Pi has: fixture\./);
+        const [failed] = await h.call("result", {});
+        assert.equal(failed.state, "failed");
+        const states = h.projections.flatMap(p => p.children.filter(c => c.runID === failed.id).map(c => c.state));
+        assert.equal(states.at(-1), "failed");
+        assert.ok(!states.includes("stopped"), "startup failure never publishes a Stop");
         assert.equal(fixture.requests.length, 0);
       } finally { await h.shutdown(); }
     });
@@ -197,20 +203,394 @@ test("a model whose provider isn't loaded fails at the start, says which provide
         await assert.rejects(h.call("start", { task: "x", agent: "design-composer-editor" }), (error) => {
           assert.match(error.message, /^Model missing\/gpt-6-astra isn't loaded\. Agent profile design-composer-editor names missing\/gpt-6-astra, but provider "missing" isn't loaded in this Pi\./);
           assert.match(error.message, /Did you mean custom\/gpt-6-astra\?/);
-          assert.match(error.message, /Providers this Pi has: custom, fixture\. Fix model: in the profile, or pass model as one of those\.$/);
+          assert.match(error.message, /Providers this Pi has: custom, fixture\. Use harness:provider\/id on a ready harness: pi:provider\/id, codex:openai\/id,/);
           return true;
         });
         // A call names it.
-        await assert.rejects(h.call("start", { task: "x", role: "scout", model: "missing/gpt-6-astra:high" }), /Model missing\/gpt-6-astra isn't loaded\. The model argument names missing\/gpt-6-astra:high, but provider "missing" isn't loaded.*Did you mean custom\/gpt-6-astra\?.*Pass model as one of those, or omit model to use the thread's\.$/);
+        await assert.rejects(h.call("start", { task: "x", role: "scout", model: "pi:missing/gpt-6-astra:high" }), /Model pi:missing\/gpt-6-astra isn't loaded\. The model argument names pi:missing\/gpt-6-astra:high, but provider "missing" isn't loaded.*Did you mean custom\/gpt-6-astra\?.*Use harness:provider\/id on a ready harness: pi:provider\/id, codex:openai\/id,/);
         // A loaded provider without that id (Pi would take it as a custom model, which a helper never lists).
-        await assert.rejects(h.call("start", { task: "x", role: "scout", model: "custom/claude-sonnet-5-5" }), (error) => {
+        await assert.rejects(h.call("start", { task: "x", role: "scout", model: "pi:custom/claude-sonnet-5-5" }), (error) => {
           assert.match(error.message, /provider "custom" has no model "claude-sonnet-5-5" in this Pi\./);
           assert.match(error.message, /Its models that look like it: claude-sonnet-5\./);
           return true;
         });
         // No provider at all.
-        await assert.rejects(h.call("start", { task: "x", role: "scout", model: "nonsense" }), /no provider of this Pi lists "nonsense"; name a model as provider\/id/);
+        await assert.rejects(h.call("start", { task: "x", role: "scout", model: "pi:nonsense" }), /no provider of this Pi lists "pi:nonsense"; name a model as provider\/id/);
         assert.deepEqual(await h.call("result", {}), [], "no run was made for any of them");
+      } finally { await h.shutdown(); }
+    });
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("an older host never guesses Pi for a new bare call, even with the model loaded", async () => {
+  const dir = tempDir("legacy-route");
+  try {
+    await withParent(dir, scratchHome(dir), async () => {
+      const h = await harness(dir);
+      try {
+        await assert.rejects(h.call("start", { task: "x", model: "fixture/fixture" }), /cannot resolve unqualified.*No helper started.*pi:provider/);
+        assert.deepEqual(await h.call("result", {}), []);
+      } finally { await h.shutdown(); }
+    });
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a Pi lookup abort and timeout cancel only their own request, never the fresh retry", { timeout: 10000 }, async () => {
+  const dir = tempDir("cancel-route");
+  const frames = [], started = Promise.withResolvers();
+  const server = net.createServer(socket => {
+    socket.on("error", () => {});
+    socket.on("data", children.jsonLines(frame => {
+      if (!["resolveChildModel", "cancelChildModel"].includes(frame.type)) return;
+      frames.push(frame);
+      if (frame.type === "cancelChildModel") {
+        // Even a stale completion already in transit cannot satisfy a later attempt.
+        socket.write(JSON.stringify({ type: "error", id: frame.id, message: "stale" }) + "\n");
+      } else if (frame.model === "fixture/fresh") {
+        socket.write(JSON.stringify({ type: "error", id: frame.id, message: "fresh answer" }) + "\n");
+      } else started.resolve();
+    }, error => socket.destroy(error)));
+  });
+  try {
+    const env = fixtureParentEnv(dir, scratchHome(dir));
+    await new Promise(resolve => server.listen(env.SHEPHERD_SOCKET, resolve));
+    await withEnv({ ...env, SHEPHERD_CHILD_MODEL_ROUTE: "1", SHEPHERD_CHILD_MODEL_CANCEL: "1" }, async () => {
+      const h = await harness(dir, { timers: { setInterval, clearInterval, modelBound: 500 } });
+      try {
+        const controller = new AbortController();
+        const aborted = assert.rejects(h.call("start", { task: "x", model: "fixture/held" }, controller.signal), /stop lookup/);
+        await started.promise;
+        controller.abort(Error("stop lookup"));
+        await aborted;
+        await assert.rejects(h.call("start", { task: "x", model: "fixture/held" }), /model check timed out/);
+        await assert.rejects(h.call("start", { task: "x", model: "fixture/fresh" }), /fresh answer/);
+        assert.deepEqual(frames.map(f => f.type), ["resolveChildModel", "cancelChildModel", "resolveChildModel", "cancelChildModel", "resolveChildModel"]);
+        assert.ok(frames.every(f => f.agentID === "fixture"));
+        assert.equal(frames[0].id, frames[1].id);
+        assert.equal(frames[2].id, frames[3].id);
+        assert.equal(new Set(frames.map(f => f.id)).size, 3);
+        assert.deepEqual(await h.call("result", {}), []);
+      } finally { await h.shutdown(); }
+    });
+  } finally { server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a Pi parent checks the host route and explicit effort before starting a helper", async () => {
+  const dir = tempDir("route");
+  const requests = [];
+  const server = net.createServer(socket => {
+    socket.on("error", () => {});
+    socket.on("data", children.jsonLines(frame => {
+      if (frame.type !== "resolveChildModel") return;
+      requests.push([frame.agentID, frame.model, frame.thinking]);
+      const answer = frame.model === "fixture/ambiguous" ? { type: "error", message: "Several harnesses offer this model." }
+        : { type: "childModel", model: "kestrel:fixture/fixture" };
+      socket.write(JSON.stringify({ id: frame.id, ...answer }) + "\n");
+    }, error => socket.destroy(error)));
+  });
+  try {
+    const home = scratchHome(dir);
+    put(path.join(home, "agents", "pinned.md"), "---\nname: pinned\ndescription: saved Pi model\nmodel: fixture/fixture\n---\nRead only.\n");
+    const env = fixtureParentEnv(dir, home);
+    await new Promise(resolve => server.listen(env.SHEPHERD_SOCKET, resolve));
+    const script = path.join(dir, "fake-kestrel.mjs");
+    put(script, `
+      import { createInterface } from "node:readline";
+      import { appendFileSync } from "node:fs";
+      const arg = key => process.argv[process.argv.indexOf(key) + 1];
+      const model = { provider: arg("--provider-label"), id: arg("--model") };
+      const send = frame => console.log(JSON.stringify(frame));
+      send({ type: "extension_ui_request", method: "notify", message: JSON.stringify({ shepherdChildTools: arg("--tools").split(",") }) });
+      for await (const line of createInterface({ input: process.stdin })) {
+        const { id, type, message } = JSON.parse(line);
+        if (type === "prompt" && message === "mute") { send({ type: "agent_start", operationID: "stale" }); continue; }
+        if (type === "prompt" && ["working", "late-negative", "unrelated"].includes(message)) {
+          appendFileSync(arg("--session-dir") + "/prompts", message);
+          send({ type: message === "working" ? "turn_start" : "agent_start", operationID: message === "unrelated" ? "other" : id });
+          if (message !== "working") send({ type: "response", id, success: false, error: "negative acknowledgement" });
+          continue;
+        }
+        if (type === "prompt" && message === "noack") {
+          send({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{type: "text", text: "done"}] } });
+          send({ type: "agent_settled" });
+          continue;
+        }
+        if (type === "prompt" && message === "weak-negative") {
+          appendFileSync(arg("--session-dir") + "/prompts", message);
+          send({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{type: "text", text: "weak"}] } });
+          send({ type: "response", id, success: false, error: "negative acknowledgement" });
+          continue;
+        }
+        send({ id, type: "response", success: true, data: { model, models: [model], levels: ["high"], thinkingLevel: arg("--thinking") } });
+      }`);
+    const setup = { command: [process.execPath, script], endpointProviders: ["fixture"] };
+    await withEnv({ ...env, SHEPHERD_CHILD_MODEL_ROUTE: "1", SHEPHERD_KESTREL_CHILD: JSON.stringify(setup),
+      SHEPHERD_CHILD_THINKING: "medium", SHEPHERD_CHILD_MODEL: "fixture/fixture:low" }, async () => {
+      const timers = { setInterval, clearInterval, promptBound: 300 };
+      const h = await harness(dir, { models: [], timers });
+      try {
+        await assert.rejects(h.call("start", { task: "x", model: "fixture/ambiguous" }), /Several harnesses.*No helper started/);
+        await assert.rejects(h.call("start", { task: "x", model: "pi:fixture/fixture" }), /did not verify/);
+        assert.deepEqual(await h.call("result", {}), []);
+        const child = await h.call("start", { task: "x", model: "fixture/fixture:low", thinking: "high" });
+        assert.equal(child.model, "kestrel:fixture/fixture");
+        assert.equal(child.thinking, "high");
+        assert.deepEqual(requests, [["fixture", "fixture/ambiguous", undefined], ["fixture", "pi:fixture/fixture", undefined], ["fixture", "fixture/fixture", "high"]]);
+        assert.equal((await h.call("cancel", { id: child.id })).state, "stopped");
+        await assert.rejects(h.call("start", { task: "unsupported", model: "fixture/fixture:low" }), /did not confirm support.*task was not sent/);
+        // A matching start must settle independently of the command timer. The safety
+        // deadline aborts the fixture long before the missing-ack timeout could rescue it.
+        timers.promptBound = 60_000;
+        for (const task of ["working", "late-negative", "weak-negative"]) {
+          const working = await h.call("start", { task, model: "fixture/fixture:high" }, AbortSignal.timeout(5000));
+          assert.equal(working.state, "running");
+          assert.equal((await h.call("result", { id: working.id })).state, "running");
+          assert.equal((await h.call("cancel", { id: working.id })).state, "stopped");
+          assert.equal(fs.readFileSync(path.join(path.dirname(working.sessionFile), "prompts"), "utf8"), task, "no replay");
+        }
+        timers.promptBound = 300;
+        await assert.rejects(h.call("start", { task: "unrelated", model: "fixture/fixture:high" }), /negative acknowledgement/);
+        // A completed turn proves receipt even without a prompt acknowledgement. The start returns on
+        // the turn's first signal; completion itself follows on its own.
+        const done = await h.call("start", { task: "noack", model: "fixture/fixture:high" });
+        assert.deepEqual(requests.at(-1), ["fixture", "fixture/fixture", "high"], "the call's suffix is explicit");
+        assert.equal(done.output, "done");
+        await until(async () => (await h.call("result", { id: done.id })).state === "complete");
+        await assert.rejects(h.call("start", { task: "mute", model: "fixture/fixture:high" }),
+          /acknowledgement timed out.*Whether the helper began the task is unknown.*working folder before retrying/);
+        const { id } = (await h.call("result", {})).find(run => run.task === "mute");
+        const mute = await h.call("result", { id });
+        assert.equal(mute.state, "failed");
+        assert.ok(mute.error.includes(mute.sessionFile));
+        // Settings pin Pi but neither the default suffix nor default thinking is a request from this call.
+        await assert.rejects(h.call("start", { task: "x" }), /did not verify/);
+        assert.deepEqual(requests.at(-1), ["fixture", "pi:fixture/fixture", undefined]);
+        // A saved Pi row and an inherited parent with explicit effort are both pinned, even when the host suggests another harness.
+        await assert.rejects(h.call("start", { task: "x", agent: "pinned" }), /did not verify/);
+        h.ctx.model = { provider: "fixture", id: "fixture" };
+        await assert.rejects(h.call("start", { task: "x", model: "inherit", thinking: "low" }), /did not verify/);
+        assert.deepEqual(requests.slice(-2), [["fixture", "pi:fixture/fixture", undefined], ["fixture", "pi:fixture/fixture", "low"]]);
+      } finally { await h.shutdown(); }
+    });
+  } finally { server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a host-verified route still needs its harness installed before a helper starts", async () => {
+  const dir = tempDir("route-gates");
+  const server = net.createServer(socket => {
+    socket.on("error", () => {});
+    socket.on("data", children.jsonLines(frame => {
+      if (frame.type !== "resolveChildModel") return;
+      socket.write(JSON.stringify({ id: frame.id, type: "childModel", model: frame.model }) + "\n");
+    }, error => socket.destroy(error)));
+  });
+  try {
+    const env = fixtureParentEnv(dir, scratchHome(dir));
+    await new Promise(resolve => server.listen(env.SHEPHERD_SOCKET, resolve));
+    await withEnv({ ...env, SHEPHERD_CHILD_MODEL_ROUTE: "1" }, async () => {
+      const h = await harness(dir, { models: [] });
+      try {
+        for (const [model, reason] of [
+          ["claude:anthropic/opus", /Install and enable Claude Code/],
+          ["muse:meta/maverick", /Enable and install Muse Code/],
+          ["codex:openai/gpt-5", /Enable and install Codex/],
+          ["kestrel:fixture/fixture", /Kestrel is off/],
+        ]) {
+          await assert.rejects(h.call("start", { task: "x", model }), reason);
+        }
+        assert.deepEqual(await h.call("result", {}), [], "no run was made for any of them");
+      } finally { await h.shutdown(); }
+    });
+  } finally { server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("cancelling an unacknowledged prompt reports the stop, not uncertainty", async () => {
+  const dir = tempDir("route-stop");
+  const server = net.createServer(socket => {
+    socket.on("error", () => {});
+    socket.on("data", children.jsonLines(frame => {
+      if (frame.type !== "resolveChildModel") return;
+      socket.write(JSON.stringify({ id: frame.id, type: "childModel", model: "kestrel:fixture/fixture" }) + "\n");
+    }, error => socket.destroy(error)));
+  });
+  try {
+    const env = fixtureParentEnv(dir, scratchHome(dir));
+    await new Promise(resolve => server.listen(env.SHEPHERD_SOCKET, resolve));
+    const script = path.join(dir, "fake-kestrel.mjs");
+    put(script, `
+      import { createInterface } from "node:readline";
+      import { appendFileSync } from "node:fs";
+      process.on("SIGTERM", () => {});
+      const arg = key => process.argv[process.argv.indexOf(key) + 1];
+      const model = { provider: arg("--provider-label"), id: arg("--model") };
+      const send = frame => console.log(JSON.stringify(frame));
+      send({ type: "extension_ui_request", method: "notify", message: JSON.stringify({ shepherdChildTools: arg("--tools").split(",") }) });
+      for await (const line of createInterface({ input: process.stdin })) {
+        const { id, type, message } = JSON.parse(line);
+        if (type === "prompt") { appendFileSync(arg("--session-dir") + "/prompts", message); send({ type: "agent_start", operationID: "stale" }); continue; }
+        send({ id, type: "response", success: true, data: { model, models: [model], levels: ["high"], thinkingLevel: arg("--thinking") } });
+      }`);
+    const setup = { command: [process.execPath, script], endpointProviders: ["fixture"] };
+    await withEnv({ ...env, SHEPHERD_CHILD_MODEL_ROUTE: "1", SHEPHERD_KESTREL_CHILD: JSON.stringify(setup) }, async () => {
+      const h = await harness(dir, { models: [], timers: { setInterval, clearInterval, promptBound: 300 } });
+      try {
+        const controller = new AbortController();
+        const started = h.call("start", { task: "mute", model: "fixture/fixture:high" }, controller.signal);
+        // The prompt reached the helper when it recorded the task; abort then, while the
+        // bound still has far to run and the stop still has to escalate past SIGTERM.
+        await until(() => {
+          try {
+            return fs.readdirSync(path.join(dir, "children")).some(id => fs.existsSync(path.join(dir, "children", id, "prompts")));
+          } catch { return false; }
+        });
+        controller.abort();
+        await assert.rejects(started, (error) => {
+          assert.match(error.message, /Cancelled/);
+          assert.doesNotMatch(error.message, /unknown/);
+          return true;
+        });
+        const [row] = await h.call("result", {});
+        const stopped = await h.call("result", { id: row.id });
+        assert.equal(stopped.state, "stopped");
+        assert.equal(stopped.error, "Cancelled");
+      } finally { await h.shutdown(); }
+    });
+  } finally { server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("an acknowledgement that lands during a stop still reports the stop", async () => {
+  const dir = tempDir("route-late-ack");
+  const server = net.createServer(socket => {
+    socket.on("error", () => {});
+    socket.on("data", children.jsonLines(frame => {
+      if (frame.type !== "resolveChildModel") return;
+      socket.write(JSON.stringify({ id: frame.id, type: "childModel", model: "kestrel:fixture/fixture" }) + "\n");
+    }, error => socket.destroy(error)));
+  });
+  try {
+    const env = fixtureParentEnv(dir, scratchHome(dir));
+    await new Promise(resolve => server.listen(env.SHEPHERD_SOCKET, resolve));
+    const script = path.join(dir, "fake-kestrel.mjs");
+    put(script, `
+      import { createInterface } from "node:readline";
+      import { appendFileSync } from "node:fs";
+      process.on("SIGTERM", () => {});
+      const arg = key => process.argv[process.argv.indexOf(key) + 1];
+      const model = { provider: arg("--provider-label"), id: arg("--model") };
+      const send = frame => console.log(JSON.stringify(frame));
+      send({ type: "extension_ui_request", method: "notify", message: JSON.stringify({ shepherdChildTools: arg("--tools").split(",") }) });
+      for await (const line of createInterface({ input: process.stdin })) {
+        const { id, type, message } = JSON.parse(line);
+        if (type === "prompt") {
+          appendFileSync(arg("--session-dir") + "/prompts", message);
+          setTimeout(() => send({ type: "response", id, success: true }), 300);
+          continue;
+        }
+        send({ id, type: "response", success: true, data: { model, models: [model], levels: ["high"], thinkingLevel: arg("--thinking") } });
+      }`);
+    const setup = { command: [process.execPath, script], endpointProviders: ["fixture"] };
+    await withEnv({ ...env, SHEPHERD_CHILD_MODEL_ROUTE: "1", SHEPHERD_KESTREL_CHILD: JSON.stringify(setup) }, async () => {
+      const h = await harness(dir, { models: [], timers: { setInterval, clearInterval, promptBound: 30_000 } });
+      try {
+        const controller = new AbortController();
+        const started = h.call("start", { task: "late-ack", model: "fixture/fixture:high" }, controller.signal);
+        // Abort as soon as the prompt is recorded: the acknowledgement then lands mid-stop,
+        // long before either the bound or the stop's SIGTERM escalation runs out.
+        await until(() => {
+          try {
+            return fs.readdirSync(path.join(dir, "children")).some(id => fs.existsSync(path.join(dir, "children", id, "prompts")));
+          } catch { return false; }
+        });
+        controller.abort();
+        await assert.rejects(started, /Cancelled/);
+        const [row] = await h.call("result", {});
+        const stopped = await h.call("result", { id: row.id });
+        assert.equal(stopped.state, "stopped");
+        assert.equal(stopped.error, "Cancelled");
+      } finally { await h.shutdown(); }
+    });
+  } finally { server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a negative acknowledgement that lands during a stop reports the stop", async () => {
+  const dir = tempDir("route-nack-stop");
+  const server = net.createServer(socket => {
+    socket.on("error", () => {});
+    socket.on("data", children.jsonLines(frame => {
+      if (frame.type !== "resolveChildModel") return;
+      socket.write(JSON.stringify({ id: frame.id, type: "childModel", model: "kestrel:fixture/fixture" }) + "\n");
+    }, error => socket.destroy(error)));
+  });
+  try {
+    const env = fixtureParentEnv(dir, scratchHome(dir));
+    await new Promise(resolve => server.listen(env.SHEPHERD_SOCKET, resolve));
+    const script = path.join(dir, "fake-kestrel.mjs");
+    put(script, `
+      import { createInterface } from "node:readline";
+      import { appendFileSync } from "node:fs";
+      const arg = key => process.argv[process.argv.indexOf(key) + 1];
+      const model = { provider: arg("--provider-label"), id: arg("--model") };
+      const send = frame => console.log(JSON.stringify(frame));
+      send({ type: "extension_ui_request", method: "notify", message: JSON.stringify({ shepherdChildTools: arg("--tools").split(",") }) });
+      let promptId;
+      for await (const line of createInterface({ input: process.stdin })) {
+        const { id, type, message } = JSON.parse(line);
+        if (type === "prompt") { appendFileSync(arg("--session-dir") + "/prompts", message); promptId = id; continue; }
+        // The stop's first command races the prompt it interrupts: refuse the prompt now that a stop is under way.
+        if (type === "clear_queue" && promptId) send({ type: "response", id: promptId, success: false, error: "negative acknowledgement" });
+        send({ id, type: "response", success: true, data: { model, models: [model], levels: ["high"], thinkingLevel: arg("--thinking") } });
+      }`);
+    const setup = { command: [process.execPath, script], endpointProviders: ["fixture"] };
+    await withEnv({ ...env, SHEPHERD_CHILD_MODEL_ROUTE: "1", SHEPHERD_KESTREL_CHILD: JSON.stringify(setup) }, async () => {
+      const h = await harness(dir, { models: [], timers: { setInterval, clearInterval, promptBound: 30_000 } });
+      try {
+        const controller = new AbortController();
+        const started = h.call("start", { task: "nack", model: "fixture/fixture:high" }, controller.signal);
+        await until(() => {
+          try {
+            return fs.readdirSync(path.join(dir, "children")).some(id => fs.existsSync(path.join(dir, "children", id, "prompts")));
+          } catch { return false; }
+        });
+        controller.abort();
+        await assert.rejects(started, (error) => {
+          assert.match(error.message, /Cancelled/);
+          assert.doesNotMatch(error.message, /negative acknowledgement/);
+          return true;
+        });
+        const [row] = await h.call("result", {});
+        const stopped = await h.call("result", { id: row.id });
+        assert.equal(stopped.state, "stopped");
+        assert.equal(stopped.error, "Cancelled");
+      } finally { await h.shutdown(); }
+    });
+  } finally { server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("an empty Pi registry does not rule out other helper routes or authorize a thread", async () => {
+  const dir = tempDir("empty-pi");
+  try {
+    await withParent(dir, scratchHome(dir), async () => {
+      const h = await harness(dir, { models: [] });
+      try {
+        const tool = h.tools.get("shepherd_child_start");
+        const routes = tool.parameters.properties.model.description;
+        for (const route of ["pi:provider/id", "codex:openai/id", "claude:anthropic/id", "kestrel:provider/id", "muse:meta/id"]) {
+          assert.ok(routes.includes(route));
+        }
+        assert.match(tool.description, /not a separate visible agent_spawn thread/);
+        for (const [model, reason] of [
+          ["inherit", /none to inherit/],
+          ["pi:fixture/m:high", /provider "fixture" isn't loaded in this Pi.*Other harnesses have separate catalogs/],
+          ["antigravity:google/m", /thread-only.*only for authorized separate visible work, not as a fallback/],
+          ["unknown:fixture/m", /Unknown helper harness: unknown/],
+        ]) {
+          await assert.rejects(h.call("start", { task: "x", model }), (error) => {
+            assert.match(error.message, reason);
+            assert.ok(error.message.includes(routes));
+            return true;
+          });
+        }
+        assert.deepEqual(await h.call("result", {}), []);
       } finally { await h.shutdown(); }
     });
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }

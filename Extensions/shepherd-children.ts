@@ -37,7 +37,8 @@ export function trackChildTool(run, event) {
   return args;
 }
 // The child frames receive() acts on; an oversized frame of any other type (agent_end, turn_end) is dropped.
-const RECEIVED_FRAMES = new Set(["response", "tool_execution_start", "tool_execution_end", "message_end", "extension_ui_request", "agent_settled"]);
+const TURN_FRAMES = new Set(["agent_start", "turn_start", "tool_execution_start", "tool_execution_end", "message_start", "message_end", "agent_settled"]);
+const RECEIVED_FRAMES = new Set(["response", "extension_ui_request", ...TURN_FRAMES]);
 // User-started queued helpers use the existing tick and Stop path, without a new scheduler.
 export function queuedChildLimit(run, now = Date.now()) {
   if (!run.queueRequestID || !["running", "queued"].includes(run.state)) return;
@@ -467,11 +468,11 @@ export function kestrelSetup(env = process.env) {
 }
 // The Kestrel provider and model a catalog id names, or why Kestrel can't run it.
 export function kestrelModel(id, setup = kestrelSetup()) {
-  if (!setup) throw Error("Kestrel is off in Settings ▸ Kestrel, so a kestrel: model can't run a helper. Turn Kestrel on, or pass a Pi model.");
+  if (!setup) throw Error("Kestrel is off in Settings ▸ Kestrel, so a kestrel: model can't run a helper.");
   const slash = id.indexOf("/");
-  if (slash <= 0 || slash === id.length - 1) throw Error(`Kestrel needs a model as provider/id, not "${id}".`);
+  if (slash <= 0 || slash === id.length - 1) throw Error(`Kestrel needs a model as kestrel:provider/id, not "${id}". ${modelRoutes}`);
   const label = id.slice(0, slash), provider = setup.providers?.[label] ?? ((setup.endpointProviders ?? []).includes(label) ? label : undefined);
-  if (!provider) throw Error(`Kestrel can't use ${label} models yet. Pick an Anthropic, OpenAI, DeepSeek or Kimi model, or pick a Pi model.`);
+  if (!provider) throw Error(`Kestrel can't use ${label} models yet. Check the provider in Settings ▸ Kestrel. ${modelRoutes}`);
   return { provider, label, id: id.slice(slash + 1) };
 }
 // What a Kestrel thread reads that pi reads itself: Settings ▸ Instructions' AGENTS.md, then each folder's AGENTS.md (or
@@ -592,16 +593,17 @@ export function missingProviderHint(model, message) {
     : "";
 }
 
+const modelRoutes = "Use harness:provider/id on a ready harness: pi:provider/id, codex:openai/id, claude:anthropic/id, kestrel:provider/id or muse:meta/id. Use actual IDs; ask before switching.";
 const THINKING_SUFFIX = /:(off|minimal|low|medium|high|xhigh|max)$/;
 
 // A model the Pi that would run it can't see: which provider prefixes it does have, where the same
 // id does exist. `models` is that Pi's catalog.
 export function modelNotFound(requested, models, { origin, where = "this Pi" } = {}) {
-  const named = String(requested).replace(THINKING_SUFFIX, "");
+  const named = String(requested).replace(/^pi:/, "").replace(THINKING_SUFFIX, "");
   const providers = [...new Set(models.map((model) => model.provider))].sort();
   const slash = named.indexOf("/");
   const provider = slash > 0 ? named.slice(0, slash) : undefined, id = slash > 0 ? named.slice(slash + 1) : named;
-  const shown = providers.length > 24 ? `${providers.slice(0, 24).join(", ")} and ${providers.length - 24} more` : providers.join(", ") || "none";
+  const shown = providers.length > 24 ? `${providers.slice(0, 24).join(", ")} and ${providers.length - 24} more` : providers.join(", ");
   const said = (problem) => origin ? `${origin} names ${requested}, but ${problem}.` : `${problem[0].toUpperCase()}${problem.slice(1)}.`;
   const parts = [];
   if (provider && !providers.includes(provider)) {
@@ -616,7 +618,7 @@ export function modelNotFound(requested, models, { origin, where = "this Pi" } =
   } else {
     parts.push(said(`no provider of ${where} lists "${requested}"; name a model as provider/id`));
   }
-  parts.push(`Providers ${where} has: ${shown}.`);
+  parts.push(providers.length ? `Providers ${where} has: ${shown}.` : `No providers listed in ${where}. Other harnesses have separate catalogs.`);
   return parts.join(" ");
 }
 
@@ -1153,6 +1155,67 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     checkScope(scope);
     return scope;
   }
+  const requestedThinking = params => params.thinking ?? THINKING_SUFFIX.exec(params.model ?? "")?.[1];
+  // Negotiated at Pi launch. Older hosts never see a new frame. Saved bare picker
+  // rows mean Pi, but a new call's bare provider/id must be routed by the host.
+  async function resolveStart(profile, ctx, params, signal) {
+    const requested = params.model ?? profile.model ?? defaults.model ?? "inherit";
+    const suffix = THINKING_SUFFIX.exec(requested);
+    const name = requested.replace(THINKING_SUFFIX, "");
+    const qualified = /^[^/:]+:/.test(name);
+    const inherits = requested === "inherit";
+    const effort = requestedThinking(params);
+    if (inherits && (!ctx.model || !effort)) return resolveModel(profile, ctx, params.model);
+    if (qualified && !/^(pi|claude|codex|muse|kestrel):/.test(name)) {
+      return resolveModel(profile, ctx, params.model); // local thread-only/unknown harness diagnostic
+    }
+    const bareCall = params.model != null && !qualified && !inherits;
+    if (process.env.SHEPHERD_CHILD_MODEL_ROUTE !== "1") {
+      if (bareCall) throw Error(`This host cannot resolve unqualified helper model "${name}". No helper started. ${modelRoutes}`);
+      return resolveModel(profile, ctx, params.model);
+    }
+    const model = inherits ? `pi:${ctx.model.provider}/${ctx.model.id}` : qualified || bareCall ? name : "pi:" + name;
+    const socket = control;
+    if (!socket || socket.destroyed) throw Error("Helper model check requires the connected Shepherd host.");
+    const id = ++scopeSequence;
+    const routed = await new Promise<string>((resolve, reject) => {
+      let sent = false;
+      const agentID = process.env.SHEPHERD_AGENT_ID;
+      const send = () => {
+        if (!scopeRequests.has(id)) return;
+        socket.write(JSON.stringify({ type: "resolveChildModel", id, agentID, model, thinking: effort }) + "\n");
+        sent = true;
+      };
+      const clean = () => {
+        scopeRequests.delete(id); clearTimeout(timer);
+        socket.off("connect", send); signal?.removeEventListener("abort", abort);
+      };
+      const fail = error => { clean(); reject(error); };
+      const abandon = error => {
+        // Never disconnect a shared controller or cancel another caller's lookup.
+        if (sent && control === socket && !socket.destroyed && process.env.SHEPHERD_CHILD_MODEL_CANCEL === "1") {
+          socket.write(JSON.stringify({ type: "cancelChildModel", id, agentID }) + "\n");
+        }
+        fail(error);
+      };
+      const abort = () => abandon(signal.reason);
+      // Allow the host’s 40-second inventory bound to report the actual refusal first.
+      const timer = setTimeout(() => abandon(Error("Helper model check timed out. No helper started.")), timers.modelBound ?? 45_000);
+      timer.unref();
+      scopeRequests.set(id, { timer, model, resolve: value => { clean(); resolve(value); }, reject: fail });
+      signal?.addEventListener("abort", abort, { once: true });
+      if (socket.connecting) socket.once("connect", send); else send();
+    });
+    signal?.throwIfAborted();
+    if (control !== socket || typeof routed !== "string" || !/^(pi|claude|codex|muse|kestrel):/.test(routed)
+      || (bareCall ? routed.slice(routed.indexOf(":") + 1) !== model : routed !== model)) {
+      throw Error("Host did not verify the requested helper model. No helper started.");
+    }
+    const choice = resolveModel(profile, ctx, inherits ? "inherit" : routed + (suffix?.[0] ?? ""));
+    const actual = `${choice.engine ?? "pi"}:${choice.model.provider}/${choice.model.id}`;
+    if (actual !== routed) throw Error(`Helper resolved ${actual} instead of ${routed}. No helper started.`);
+    return choice;
+  }
   async function projectChildren(frame) {
     const scope = frame.scope;
     if (!scope?.key?.operationID || scope.workerAgentID !== process.env.SHEPHERD_AGENT_ID || scope.sessionID !== owner || !scope.generation) throw Error("Wrong Project helper scope.");
@@ -1467,9 +1530,21 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     if (run.pending.size >= 20) return Promise.reject(new Error("Child command queue is full"));
     const id = randomUUID();
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { run.pending.delete(id); reject(new Error(`Child ${type} acknowledgement timed out`)); }, timeout);
+      // Only the first prompt owns this turn. A steer can't take credit for a turn already in flight.
+      const first = type === "prompt" && !fields.streamingBehavior;
+      if (first) { run.launchPromptID = id; }
+      const unanswered = reason => {
+        // Cancellation takes precedence over uncertainty: a command that lapses after a stop, or after
+        // its parent went away, reports that instead of timing out or asking whether work began.
+        if (run.cancelled || !current(run)) { reject(Error(run.error || "Parent session ended or dispatch cancelled")); return; }
+        if (first) {
+          reason += `. Whether the helper began the task is unknown. Check ${run.sessionFile} and the working folder before retrying.`;
+        }
+        reject(Error(reason));
+      };
+      const timer = setTimeout(() => { run.pending.delete(id); unanswered(`Child ${type} acknowledgement timed out`); }, timeout);
       timer.unref();
-      run.pending.set(id, { resolve, reject, timer });
+      run.pending.set(id, { resolve, reject, unanswered, timer });
       run.proc.stdin.write(JSON.stringify({ id, type, ...fields }) + "\n", (error) => {
         if (error) { clearTimeout(timer); run.pending.delete(id); reject(error); }
       });
@@ -1479,14 +1554,14 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     if (attempt && process.env.SHEPHERD_OWNED_THREAD) requestBashSweep(attempt);
   }
   const cancel = (run, reason) => stop(run, reason, { sweep: true });
-  async function stop(run, reason = "Cancelled", { sweep = false } = {}) {
+  async function stop(run, reason = "Cancelled", { sweep = false, failed = false } = {}) {
     if (run.stopping) return run.stopping;
     if (!run.proc) {
       if (run.preparing) run.cancelled = true;
       return;
     }
     abortRelays(run);
-    run.cancelled = true; run.paused = false; run.error = reason; run.state = "running";
+    run.cancelled = true; run.failedStop = failed; run.paused = false; run.error = reason; run.state = "running";
     if (run.needsReply) { clearQuestion(run); save(run); }
     const attempt = run.attempt;
     run.stopping = (async () => {
@@ -1544,12 +1619,12 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     abortRelays(run);
     clearTimeout(run.drainTimer);
     run.exitCode = code ?? undefined;
-    if (run.cancelled && !run.stalled) run.state = "stopped";
+    if (run.cancelled && !run.stalled && !run.failedStop) run.state = "stopped";
     else if (run.stalled || !run.settled || run.error || (code !== 0 && code !== null) || signal) {
       run.state = "failed";
       run.error ||= `Child exited before clean settlement (${signal ?? code})${run.stderr.trim() ? `: ${run.stderr}` : ""}`;
     } else run.state = "complete";
-    for (const pending of run.pending.values()) { clearTimeout(pending.timer); pending.reject(new Error(run.error || "Child exited")); }
+    for (const pending of run.pending.values()) { clearTimeout(pending.timer); pending.unanswered(run.error || "Child exited"); }
     run.pending.clear();
     run.endedAt = Date.now(); run.currentTool = undefined; run.paused = false;
     if (run.lastActivity?.kind === "running") run.lastActivity = { ...run.lastActivity, kind: "tool" };
@@ -1566,8 +1641,23 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     }
     save(run); run.resolveClosed();
   }
+  function takeCommand(run, id) {
+    const pending = run.pending.get(id);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    run.pending.delete(id);
+    if (run.launchPromptID === id) run.launchPromptID = undefined;
+    return pending;
+  }
   function receive(run, event) {
     if (run.exited) return;
+    const launch = run.launchPromptID;
+    if (!run.cancelled && launch && run.pending.has(launch) && TURN_FRAMES.has(event.type)
+      && (event.operationID == null || event.operationID === launch)) {
+      // Any turn activity on this fresh process proves it consumed the initial prompt. Settle the
+      // waiter before another frame (even a negative response in this chunk) can race it.
+      takeCommand(run, launch)?.resolve(undefined);
+    }
     const cli = cliRuns.get(run.id);
     if (cli) {
       try {
@@ -1580,9 +1670,8 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       } catch (error) { void stop(run, String(error.message)); }
     }
     if (event.type === "response") {
-      const pending = run.pending.get(event.id);
+      const pending = takeCommand(run, event.id);
       if (pending) {
-        clearTimeout(pending.timer); run.pending.delete(event.id);
         event.success ? pending.resolve(event.data) : pending.reject(new Error(clip(event.error)));
       }
     } else if (event.type === "tool_execution_start") {
@@ -1657,6 +1746,15 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       run.drainTimer.unref();
     }
   }
+  // Once a process exits finish() owns the terminal state. In particular, its
+  // launch rejection after Stop must not turn a cancellation into a failure.
+  function recordLaunchError(run, error, signal) {
+    if (run.proc || run.state === "stopped") return;
+    if (run.state !== "failed") run.state = run.cancelled || signal?.aborted ? "stopped" : "failed";
+    run.endedAt ??= Date.now();
+    run.error = clip(error.message);
+    save(run);
+  }
   async function launch(run, message, signal, { images, parentTool = false, workflow } = {}) {
     run.cancelled = false; run.preparing = true;
     signal?.throwIfAborted();
@@ -1673,7 +1771,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     run.exitCode = undefined; run.endedAt = undefined; run.startedAt = Date.now(); run.state = "running";
     // The get_state and catalog requests have their own deadlines. No model request exists yet.
     run.openingSession = true;
-    run.stalled = false; run.lastOutputAt = run.startedAt;
+    run.stalled = false; run.failedStop = false; run.lastOutputAt = run.startedAt;
     run.toolArgs = new Map(); run.files ??= new Map(); run.launchCounts = { toolCalls: run.toolCalls ?? 0, turns: run.turns ?? 0 }; run.launchTokens = 0;
     run.closed = new Promise((resolve) => { run.resolveClosed = resolve; });
     // A design agent's helper gets a proxy for each design tool its profile listed (the parent's tool
@@ -1722,9 +1820,13 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     // Preparation can still refuse a lease. Only supersede the prior question once we own a new process.
     forgetNotice(run.id); clearQuestion(run);
     proc.stdin.on("error", () => {});
-    proc.stdout.on("data", () => { run.lastOutputAt = Date.now(); });
-    proc.stdout.on("data", jsonLines((event) => receive(run, event), (error) => { void stop(run, `Invalid child protocol: ${clip(error.message)}`); },
-      { skip: (type) => !RECEIVED_FRAMES.has(type) }));
+    const receiveChunk = jsonLines((event) => receive(run, event), (error) => { void stop(run, `Invalid child protocol: ${clip(error.message)}`, { failed: true }); },
+      { skip: (type) => !RECEIVED_FRAMES.has(type) });
+    proc.stdout.on("data", chunk => {
+      if (run.proc !== proc) return;
+      run.lastOutputAt = Date.now();
+      receiveChunk(chunk);
+    });
     proc.stderr.on("data", (chunk) => { run.stderr = (run.stderr + chunk.toString("utf8")).slice(-MAX_TEXT); });
     proc.once("error", (error) => { if (run.proc === proc) { run.error = clip(error.message); finish(run, 1, null); } });
     proc.once("exit", () => {
@@ -1753,16 +1855,29 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
         || (!adapter && !catalog?.models?.some((model) => `${model.provider}/${model.id}` === expected))) {
         if (adapter || run.engine === "claude") throw Error(`${harness} did not open the requested helper model ${expected}.`);
         // The parent could resolve it; the helper's own harness can't. Its catalog is what names the providers it has.
-        throw new Error(`Model ${expected} is unavailable in isolated ${harness}. ${modelNotFound(expected, catalog?.models ?? [], { where: `the helper's ${harness}` })} Check the model id and enabled Pi user extensions; project or CLI-only providers require an explicit profile extension.`);
+        const hint = run.engine === "pi" ? "Check the model id and enabled Pi user extensions; project or CLI-only providers require an explicit profile extension." : "Check the model and provider in Settings ▸ Kestrel.";
+        throw new Error(`Model ${expected} is unavailable in isolated ${harness}. ${modelNotFound(expected, catalog?.models ?? [], { where: `the helper's ${harness}` })} ${hint} ${modelRoutes}`);
       }
-      if (!current(run) || signal?.aborted) throw new Error("Parent session ended or dispatch cancelled");
+      if (run.requestedThinking != null) {
+        const { levels } = await command(run, "get_available_thinking_levels") ?? {};
+        if (!Array.isArray(levels) || !levels.includes(run.requestedThinking) || state.thinkingLevel !== run.requestedThinking) {
+          throw Error(`${harness} did not confirm support and selection of thinking ${run.requestedThinking} for ${expected}. The task was not sent.`);
+        }
+      }
+      if (!current(run) || signal?.aborted || run.cancelled) throw new Error("Parent session ended or dispatch cancelled");
       run.lastOutputAt = Date.now();
       run.openingSession = false;
-      await command(run, "prompt", { message, ...(images?.length ? { images } : {}) });
+      await command(run, "prompt", { message, ...(images?.length ? { images } : {}) }, timers.promptBound);
+      // The acknowledgement may have landed while a stop was already under way. A prompt that only
+      // finished because its waiter settled reports the stop, like the host runtime, after it ends.
+      if (!current(run) || signal?.aborted || run.cancelled) throw new Error(run.error || "Parent session ended or dispatch cancelled");
     } catch (error) {
-      const hint = missingProviderHint(run.model, error.message);
+      const hint = run.engine === "pi" ? missingProviderHint(run.model, error.message) : "";
       if (hint) error = new Error(error.message.trimEnd() + hint);
-      await stop(run, clip(error.message)); throw error;
+      // Cancellation takes precedence over every startup diagnosis: a negative response or a write
+      // error that lands mid-stop or mid-shutdown reports that instead of its own reason.
+      if (!current(run) || signal?.aborted || run.cancelled) error = new Error(run.error || "Parent session ended or dispatch cancelled");
+      await stop(run, clip(error.message), { failed: !signal?.aborted && current(run) }); throw error;
     }
     finally { signal?.removeEventListener("abort", abort); stopWithParent.delete(run); }
     return brief(run);
@@ -1912,9 +2027,18 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
           if (control === s) { if (frame.moving === true) deliverForMove(); else parentInput(frame.waiting); }
           return;
         }
-        if (["childScope", "error"].includes(frame?.type) && scopeRequests.has(frame.id)) {
+        if (control === s && ["childModel", "childScope", "error"].includes(frame?.type) && scopeRequests.has(frame.id)) {
           const request = scopeRequests.get(frame.id); scopeRequests.delete(frame.id); clearTimeout(request.timer);
-          if (frame.type === "error") { request.reject(Error(frame.message)); return; }
+          if (frame.type === "error") {
+            const hint = String(frame.message).includes("harness:provider/id") ? "" : " " + modelRoutes;
+            request.reject(Error(request.model == null ? frame.message : `Helper model ${request.model}: ${frame.message} No helper started.${hint}`));
+            return;
+          }
+          if (request.model != null || frame.type === "childModel") {
+            if (request.model == null || frame.type !== "childModel") request.reject(Error("Unexpected helper controller response."));
+            else request.resolve(frame.model);
+            return;
+          }
           if (frame.scope) {
             const key = scopeKey(frame.scope);
             if ((frame.deadline != null && !Number.isFinite(frame.deadline)) || closedScopes.has(key)) { request.reject(Error("Project helper admission is closed or has an invalid deadline.")); return; }
@@ -2004,6 +2128,8 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     bash.stopAll();
     active = false; pendingNotices.clear(); parentWorking = false; continuationScopes.clear(); wakeSettlements(); clearTimeout(noticeTimer); noticeTimer = undefined; syncTick(); clearTimeout(controlRetry);
     const socket = control; control = undefined; socket?.destroy();
+    for (const request of scopeRequests.values()) { clearTimeout(request.timer); request.reject(Error("Parent session ended.")); }
+    scopeRequests.clear();
     for (const { timer } of scopeTimers.values()) clearTimeout(timer);
     scopeTimers.clear();
     for (const workflow of workflows.values()) workflow.controller.abort();
@@ -2017,7 +2143,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     delivery: Type.Optional(StringEnum(["report", "continue"], { description: "report stores the result without starting a parent turn; continue resumes the parent to finish dependent work (default). Blocking questions may notify in either mode." })),
     agent: Type.Optional(Type.String({ minLength: 1, maxLength: 80, description: "Profile: scout, reviewer, planner, worker (default), or one from shepherd_child_agents. Labels go in name." })),
     name: Type.Optional(Type.String({ minLength: 1, maxLength: 80, description: "Label, e.g. card-network-rules." })), context: Type.Optional(StringEnum(["fresh", "fork"])),
-    cwd: Type.Optional(Type.String({ maxLength: 4096 })), model: Type.Optional(Type.String({ maxLength: 256 })),
+    cwd: Type.Optional(Type.String({ maxLength: 4096 })), model: Type.Optional(Type.String({ maxLength: 256, description: modelRoutes })),
     thinking: Type.Optional(StringEnum(thinkingLevels)) };
   const startParameters = Type.Object(startFields);
   const startSchema = Type.Object({ ...startFields, role: Type.Optional(idSchema) }, { additionalProperties: false });
@@ -2029,7 +2155,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       claudeSetup(named, process.env);
       return { engine: "claude", model: { provider: "anthropic", id: named.slice(CLAUDE_PREFIX.length) }, thinkingLevel: THINKING_SUFFIX.exec(requestedModel)?.[1] };
     }
-    if (requestedModel.startsWith("antigravity:")) throw Error("Helpers can't run on Antigravity yet. Pass a Pi, Claude Code, Codex, Kestrel or Muse Code model.");
+    if (requestedModel.startsWith("antigravity:")) throw Error(`Helpers can't run on Antigravity yet. Antigravity is thread-only. Use agent_spawn only for authorized separate visible work, not as a fallback. ${modelRoutes}`);
     if (requestedModel.startsWith(MUSE_PREFIX)) {
       const named = requestedModel.replace(THINKING_SUFFIX, "");
       museSetup(named, process.env);
@@ -2053,18 +2179,17 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     }
     // As in AgentEngine.parse, both pi:provider/id and legacy provider/id name Pi. Its CLI wants the latter.
     const piModel = requestedModel.replace(/^pi:/, "");
-    if (!requestedModel.startsWith("pi:") && /^[^/:]+:/.test(piModel.replace(THINKING_SUFFIX, ""))) throw Error(`Unknown helper harness: ${piModel.split(":")[0]}.`);
+    if (!requestedModel.startsWith("pi:") && /^[^/:]+:/.test(piModel.replace(THINKING_SUFFIX, ""))) throw Error(`Unknown helper harness: ${piModel.split(":")[0]}. ${modelRoutes}`);
     const resolved = requestedModel === "inherit" ? { model: ctx.model } : resolveCliModel({ cliModel: piModel,
       modelRuntime: { getModels: () => ctx.modelRegistry.getAll(), hasConfiguredAuth: (provider) => ctx.modelRegistry.getAll().some((m) => m.provider === provider && ctx.modelRegistry.hasConfiguredAuth?.(m)) } });
-    if (requestedModel === "inherit" && !resolved.model) throw Error("No model is selected in this thread, so the helper has none to inherit. Pass model as provider/id, or select a model in the thread first.");
+    if (requestedModel === "inherit" && !resolved.model) throw Error(`No model is selected in this thread, so the helper has none to inherit. ${modelRoutes}`);
     // Pi takes an id a known provider doesn't list as a custom model (and says so in `warning`), but a
     // helper's catalog never holds it, so it would fail after launching: refuse it here, once, saying who
     // named the model and what is loaded instead.
     const listed = resolved.model && ctx.modelRegistry.getAll().some((m) => m.provider === resolved.model.provider && m.id === resolved.model.id);
     if (requestedModel !== "inherit" && (resolved.error || !resolved.model || !listed)) {
       const origin = explicit ? "The model argument" : profile.model ? `Agent profile ${profile.name}` : "Shepherd's native-subagent model default";
-      const fix = explicit ? "Pass model as one of those, or omit model to use the thread's." : profile.model ? `Fix model: in the profile, or pass model as one of those.` : "Pass model as one of those.";
-      throw Error(`Model ${requestedModel.replace(THINKING_SUFFIX, "")} isn't loaded. ${modelNotFound(piModel, ctx.modelRegistry.getAll(), { origin, where: "this Pi" })} ${fix}`);
+      throw Error(`Model ${requestedModel.replace(THINKING_SUFFIX, "")} isn't loaded. ${modelNotFound(requestedModel, ctx.modelRegistry.getAll(), { origin })} ${modelRoutes}`);
     }
     return resolved;
   }
@@ -2122,7 +2247,9 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       if (requestedTools.some((name) => /^(shepherd_child_|shepherd_workflow|subagent$)/.test(name))) throw Error(`Agent profile ${role} lists delegation tools, and helpers can't delegate. Remove shepherd_child_*, shepherd_workflow and subagent from tools: in ${profile.filePath ?? "its file"}.`);
       const unknownTools = requestedTools.filter((name) => !ROLES.worker.tools.includes(name) && name !== "shepherd_parent_message" && !DESIGN_TOOLS.includes(name));
       if (unknownTools.length && !cli && !profile.extensions?.length) throw Error(`Agent profile ${role} lists tools no helper can load: ${unknownTools.join(", ")}. Remove them from tools: in ${profile.filePath ?? "its file"}, or add extensions: files that provide them.`);
-      const resolved = resolveModel(profile, ctx, params.model);
+      // CLI subprocesses are explicitly Pi, not new helper routing decisions.
+      const resolved = cli ? resolveModel(profile, ctx, params.model) : await resolveStart(profile, ctx, params, signal);
+      checkScope(projectScope); signal?.throwIfAborted();
       const engine = resolved.engine ?? "pi";
       const model = `${engine === "pi" ? "" : engine + ":"}${resolved.model.provider}/${resolved.model.id}`;
       if (engine === "kestrel" && profile.extensions?.length) throw Error(`Agent profile ${role} loads pi extensions (${profile.extensions.join(", ")}), which a helper on Kestrel can't run. Pass a Pi model, or remove extensions: from ${profile.filePath ?? "its file"}.`);
@@ -2135,7 +2262,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       const id = `native-${randomUUID()}`, dir = path.join(root, id);
       fs.mkdirSync(path.join(dir, "control", "steer-requests"), { recursive: true, mode: 0o700 });
       const thinking = params.thinking ?? resolved.thinkingLevel ?? profile.thinking ?? defaults.thinking ?? ctx.thinkingLevel ?? "off";
-      const run = { id, dir, owner, projectScope, role, name: label, model, engine, cwd, thinking: engine === "claude" ? claudeThinking(thinking) : thinking, task: params.task,
+      const run = { id, dir, owner, projectScope, role, name: label, model, engine, cwd, requestedThinking: cli ? undefined : requestedThinking(params), thinking: engine === "claude" ? claudeThinking(thinking) : thinking, task: params.task,
         context: params.context ?? profile.context ?? defaults.context, delivery: params.delivery ?? "continue",
         profileSource: profile.source, systemPromptMode: profile.systemPromptMode, inheritProjectContext: profile.inheritProjectContext,
         extensions: profile.extensions ?? [], skills, workflowId,
@@ -2165,7 +2292,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
         });
         const receipt = await run.starting;
         return startNote ? { ...receipt, note: startNote } : receipt;
-      } catch (error) { if (!run.proc) { run.state = "failed"; run.endedAt = Date.now(); run.error = clip(error.message); save(run); } throw error; }
+      } catch (error) { recordLaunchError(run, error, signal); throw error; }
   }
   const describeOptionalBuiltins = registerDescribedBuiltins(pi);
   cancelCli = registerCliBash(pi, { bridge, bashOperations: () => bash,
@@ -2227,7 +2354,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
   pi.registerTool({ name: "shepherd_child_agents", label: "child agents", ...later, description: "List effective agent profiles, sources and unsupported-field diagnostics. Reads only Shepherd's pi/agents folder. Invalid files stay visible as diagnostics and cannot run.",
     parameters: Type.Object({}), async execute(_id, _p, _s, _u, ctx) { return result({ defaults, ...discoverChildAgents(ctx, defaults.scope) }); } });
   pi.registerTool({ name: "shepherd_child_start", label: "start child", parameters: startParameters,
-    description: "Start an owned background helper. Model: provider/id for Pi or harness:provider/id (e.g. claude:anthropic/opus). Explicit call overrides profile, then Shepherd defaults, then parent model/thinking. Fresh or fork context; tools intersect the parent allowlist. Cwd is not a sandbox. Progress stays in the child record. A child never reaches the user: when it is blocked it asks you (needsReply, in a notice and result with a questionID): answer it yourself if you can with shepherd_child_resume and that questionID, else ask the user in your own reply and pass their answer down. Result reads consume pending notices. For dependent work use delivery:continue and end your turn; completion resumes you. Do not poll child_result. No nested delegation or automatic worktrees.",
+    description: "Start an owned background helper on Pi, Codex, Claude Code, Kestrel or Muse Code in this thread, not a separate visible agent_spawn thread. Never substitute another harness or model. Explicit call overrides profile, then Shepherd defaults, then parent model/thinking. Fresh or fork context; tools intersect the parent allowlist. Cwd is not a sandbox. Progress stays in the child record. A child never reaches the user: when it is blocked it asks you (needsReply, in a notice and result with a questionID): answer it yourself if you can with shepherd_child_resume and that questionID, else ask the user in your own reply and pass their answer down. Result reads consume pending notices. For dependent work use delivery:continue and end your turn; completion resumes you. Do not poll child_result. No nested delegation or automatic worktrees.",
     async execute(id, p, signal, _update, ctx) { return result(await start(p, signal, ctx, undefined, id)); } });
   // The parent's answer to a child's question, from either tool with the questionID. A child that asked is told to finish
   // its turn, and its process ends when that turn settles, so an answer sent into the turn is lost with it. The answer
@@ -2320,7 +2447,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     // The last launch's counts must not stop this one while it is still being prepared.
     run.launchCounts = { toolCalls: run.toolCalls ?? 0, turns: run.turns ?? 0 }; run.launchTokens = 0;
     try { run.starting = launch(run, message, signal, { parentTool: !!signal }); return await run.starting; }
-    catch (error) { if (!run.proc) { run.state = "failed"; run.endedAt = Date.now(); run.error = clip(error.message); save(run); } throw error; }
+    catch (error) { recordLaunchError(run, error, signal); throw error; }
   }
   // Every caller is the user (the app's cards and inspector),
   // never the parent's tools. Recorded beside the session before it is sent, so Shepherd's

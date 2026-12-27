@@ -14,23 +14,44 @@ struct HostChildLaunchTests {
     private let scratch = ScratchDirectories()
 
     /// Speaks just enough of the RPC wire to open a session, take one prompt and settle; `HELPER_FIXTURE` makes it leave
-    /// at once (`exit`), never answer (`hang`), finish its turn without acknowledging the prompt (`noack`) or take the prompt
-    /// and say nothing (`mute`).
+    /// at once (`exit`), never answer (`hang`), finish its turn without acknowledging the prompt (`noack`), take the prompt
+    /// and say nothing (`mute`), take it and say nothing while ignoring SIGTERM (`defiant`), or finish a message and then
+    /// refuse the prompt (`weak-negative`).
     private static let helper = #"""
         #!/bin/sh
         case "$HELPER_FIXTURE" in
           exit) echo "fixture: not signed in" >&2; exit 3;;
           hang) exec /bin/sleep 600;;
+          defiant) trap '' TERM;;
         esac
         printf '%s\n' '{"type":"extension_ui_request","method":"notify","message":"{\"shepherdChildTools\":[\"read\",\"bash\",\"edit\",\"write\",\"grep\",\"find\",\"ls\"]}"}'
         while IFS= read -r line; do
           id=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
           type=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*"type":"\([^"]*\)".*/\1/p')
           case "$type" in
-            get_state) printf '{"type":"response","id":"%s","success":true,"data":{"model":{"provider":"fixture","id":"fixture"}}}\n' "$id";;
+            get_state)
+              if [ -n "$SHEPHERD_CODEX_CHILD_DIR" ]; then
+                effort=high
+                if [ "$SHEPHERD_CODEX_MODEL" = clamped ]; then effort=low; fi
+                printf '{"type":"response","id":"%s","success":true,"data":{"model":{"provider":"openai","id":"%s"},"sessionFile":"%s/sessions/session.harness-transcript","thinkingLevel":"%s"}}\n' "$id" "$SHEPHERD_CODEX_MODEL" "$SHEPHERD_CODEX_CHILD_DIR" "$effort"
+              else
+                printf '{"type":"response","id":"%s","success":true,"data":{"model":{"provider":"fixture","id":"fixture"}}}\n' "$id"
+              fi;;
+            get_available_thinking_levels)
+              levels='"low","high"'
+              if [ "$SHEPHERD_CODEX_MODEL" = dropped ]; then levels='"low"'; fi
+              printf '{"type":"response","id":"%s","success":true,"data":{"levels":[%s]}}\n' "$id" "$levels";;
             get_available_models) printf '{"type":"response","id":"%s","success":true,"data":{"models":[{"provider":"fixture","id":"fixture"}]}}\n' "$id";;
             prompt)
-              if [ "$HELPER_FIXTURE" = mute ]; then continue; fi
+              if [ -n "$SHEPHERD_CODEX_CHILD_DIR" ]; then echo prompt >> "$SHEPHERD_CODEX_CHILD_DIR/prompts"; fi
+              case "$HELPER_FIXTURE" in
+                mute|defiant) continue;;
+                agent_start|turn_start) printf '{"type":"%s"}\n' "$HELPER_FIXTURE"; continue;;
+                weak-negative)
+                  printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"fixture weak"}],"stopReason":"stop"}}'
+                  printf '{"type":"response","id":"%s","success":false,"error":"negative acknowledgement"}\n' "$id"
+                  continue;;
+              esac
               if [ "$HELPER_FIXTURE" != noack ]; then printf '{"type":"response","id":"%s","success":true}\n' "$id"; fi
               printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"fixture done"}],"stopReason":"stop"}}'
               printf '%s\n' '{"type":"agent_settled"}';;
@@ -43,6 +64,7 @@ struct HostChildLaunchTests {
 
     private final class Asked: Sendable {
         let questions = OSAllocatedUnfairLock(initialState: [String]())
+        let cancelled = ChildGate()
         var all: [String] { questions.withLock { $0 } }
     }
 
@@ -56,7 +78,8 @@ struct HostChildLaunchTests {
                          defaults: ChildProfiles.Defaults = .init(), inventory: LaunchInventory = .init(choices: []),
                          asked: Asked = Asked(), slow: Duration? = nil, startBound: TimeInterval = 0.5,
                          unverifiedFirst: Bool = false, piModels: [String] = ["fixture/fixture"], codex: Bool = false,
-                         promptBound: TimeInterval = 0.5, resolveBound: TimeInterval? = nil, hold: ChildGate? = nil) throws -> HostChildren {
+                         claude: Bool = false, muse: Bool = false,
+                         promptBound: TimeInterval = 0.5, resolveBound: TimeInterval? = nil, hold: ChildGate? = nil, secondHold: ChildGate? = nil) throws -> HostChildren {
         let root = try scratch.make("child-launch")
         let profiles = root.appendingPathComponent("profiles")
         try FileManager.default.createDirectory(at: profiles, withIntermediateDirectories: true)
@@ -74,7 +97,20 @@ struct HostChildLaunchTests {
         }
         if codex {
             let found = CodexInstallation.Status.ready(version: "0.154.0", binary: URL(fileURLWithPath: "/fixture/bin/codex"))
-            launcher.codex = CodexHarness(home: root.appendingPathComponent("codex"), discovery: CodexDiscovery(found: found))
+            launcher.codex = CodexHarness(home: root.appendingPathComponent("codex"), discovery: CodexDiscovery(found: found), executable: script)
+        }
+        if claude {
+            launcher.claude = ClaudeHarness(support: root)
+        }
+        if muse {
+            // An installed Muse is a version tree the runtime store accepts; admission never runs it.
+            let helpers = root.appendingPathComponent("harnesses/muse/versions/1.0.0-R100.1/Helpers")
+            try FileManager.default.createDirectory(at: helpers, withIntermediateDirectories: true)
+            try Data(#"{"active":"1.0.0-R100.1"}"#.utf8).write(to: root.appendingPathComponent("harnesses/muse/current.json"))
+            let binary = helpers.appendingPathComponent("muse")
+            try "#!/bin/sh\nexit 0\n".write(to: binary, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+            launcher.muse = MuseHarness(home: root.appendingPathComponent("muse"))
         }
         let parentEngine = AgentEngine.parse(parent).engine
         var configuration = HostChildren.Configuration(agentID: AgentID(), parentEngine: parentEngine, owner: "fixture", cwd: root.path,
@@ -87,8 +123,16 @@ struct HostChildLaunchTests {
                                      publish: { _ in }, deliver: { _, _, done in done(.accepted) })
         host.resolveLaunch = { model, engine in
             let count = asked.questions.withLock { $0.append("\(engine.rawValue) \(model)"); return $0.count }
+            if let gate = count == 1 ? hold : count == 2 ? secondHold : nil {
+                // A blocking discovery can outlive cancellation. Observe cancellation immediately,
+                // but return its stale answer only when the test explicitly releases the probe.
+                await withTaskCancellationHandler {
+                    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                        Thread.detachNewThread { gate.wait(timeout: 10); done.resume() }
+                    }
+                } onCancel: { asked.cancelled.open() }
+            }
             if unverifiedFirst, count == 1 { return .failure(.checking) }
-            if let hold, count == 1 { while !hold.isOpen { try? await Task.sleep(for: .milliseconds(5)) } }
             if let slow { try? await Task.sleep(for: slow) }
             do throws(LaunchInventory.Problem) { return .success(try inventory.resolve(model, engine: engine)) }
             catch { return .failure(error) }
@@ -99,11 +143,11 @@ struct HostChildLaunchTests {
     }
 
     /// A start blocks its caller, as a tool call's own thread does: never one of the test's.
-    private func start(_ runtime: HostChildren, _ call: [String: String] = [:]) async -> Result<String, HostChildren.Failure> {
+    private func start(_ runtime: HostChildren, _ call: [String: String] = [:], cancellation: ToolCallCancellation? = nil) async -> Result<String, HostChildren.Failure> {
         await withCheckedContinuation { continuation in
             Thread.detachNewThread {
                 do {
-                    let receipt = try runtime.start(["task": "fixture task"].merging(call) { $1 }, cancellation: nil)
+                    let receipt = try runtime.start(["task": "fixture task"].merging(call) { $1 }, cancellation: cancellation)
                     continuation.resume(returning: .success(receipt["id"] as? String ?? ""))
                 } catch let failure as HostChildren.Failure {
                     continuation.resume(returning: .failure(failure))
@@ -115,11 +159,11 @@ struct HostChildLaunchTests {
     }
 
     /// Where a call's model and thinking would start a helper, without starting one.
-    private func resolve(_ runtime: HostChildren, _ model: String?, thinking: String? = nil) async -> Result<String, HostChildren.Failure> {
+    private func resolve(_ runtime: HostChildren, _ model: String?, thinking: String? = nil, profile: ChildProfiles.Profile? = nil) async -> Result<String, HostChildren.Failure> {
         await withCheckedContinuation { continuation in
             Thread.detachNewThread {
                 do {
-                    let route = try runtime.resolveModel(profile: nil, explicit: model, effort: thinking)
+                    let route = try runtime.resolveModel(profile: profile, explicit: model, effort: thinking)
                     continuation.resume(returning: .success(route.engine.rawValue + ":" + route.model))
                 } catch let failure as HostChildren.Failure {
                     continuation.resume(returning: .failure(failure))
@@ -152,6 +196,28 @@ struct HostChildLaunchTests {
 
     // MARK: - Which harness
 
+    @Test func emptyPiCatalogDoesNotDescribeOtherHarnesses() async throws {
+        let asked = Asked()
+        let runtime = try runtime(parent: "", inventory: .init(choices: [Self.choice(.kestrel)], problems: [.pi: .noModels]), asked: asked, piModels: [])
+        defer { runtime.shutdown() }
+        for (model, reason) in [("inherit", "none to inherit"), ("pi:fixture/fixture:high", "Provider \"fixture\" isn't loaded in the cached Pi picker"),
+                                ("antigravity:google/fixture", "thread-only"), ("unknown:fixture/fixture", "can't start helpers")] {
+            guard case .failure(let failure) = await start(runtime, ["model": model]) else {
+                Issue.record("Unexpected helper for \(model)")
+                return
+            }
+            #expect(failure.description.contains(reason))
+            #expect(failure.description.contains(HostChildren.modelRoutes))
+            if model.hasPrefix("pi:") { #expect(failure.description.contains("Other harnesses have separate catalogs")) }
+        }
+        #expect(asked.all == ["pi fixture/fixture"], "only the pinned Pi request can probe")
+        #expect(runtime.lock.withLock { runtime.runs.isEmpty })
+        _ = try await start(runtime, ["model": "kestrel:fixture/fixture"]).get()
+        let run = try only(runtime)
+        try await settled(runtime, run)
+        #expect(run.model == "kestrel:fixture/fixture" && run.state == "complete")
+    }
+
     @Test func aBareModelInACallRunsOnTheOneReadyHarnessThatOffersItNotOnPi() async throws {
         let asked = Asked()
         // Pi is installed but signed out; only Kestrel is ready.
@@ -164,6 +230,53 @@ struct HostChildLaunchTests {
         #expect(run.id == id && run.engine == .kestrel && run.model == "kestrel:fixture/fixture")
         #expect(run.state == "complete" && run.output == "fixture done")
         #expect(asked.all.sorted() == ["kestrel fixture/fixture", "pi fixture/fixture"], "only the harnesses a helper can run on here")
+    }
+
+    @Test(arguments: ["call", "profile", "default"])
+    func pinnedPiUsesLiveDiscoveryEvenWhenThePickerIsEmpty(_ source: String) async throws {
+        let asked = Asked()
+        let explicit = source == "call" ? "pi:fixture/fixture" : nil
+        let profile = source == "profile" ? ChildProfiles.Profile(name: "pinned", source: "shepherd", model: "fixture/fixture") : nil
+        let defaults = ChildProfiles.Defaults(model: source == "default" ? "fixture/fixture" : nil)
+        let live = try runtime(defaults: defaults, inventory: .init(choices: [Self.choice(.pi), Self.choice(.kestrel)]),
+                               asked: asked, piModels: [])
+        defer { live.shutdown() }
+        #expect(try await resolve(live, explicit, profile: profile).get() == "pi:fixture/fixture")
+        #expect(asked.all == ["pi fixture/fixture"])
+        let unavailable = try runtime(defaults: defaults,
+            inventory: .init(choices: [Self.choice(.kestrel)], problems: [.pi: .unavailable]), asked: asked, piModels: [])
+        defer { unavailable.shutdown() }
+        let reason = refusal(await resolve(unavailable, explicit, profile: profile))
+        let unavailableReason = try #require(LaunchInventory.Problem.unavailable.errorDescription)
+        #expect(reason.contains("pi:fixture/fixture") && reason.contains(unavailableReason))
+        #expect(asked.all == ["pi fixture/fixture", "pi fixture/fixture"], "no alternative route was probed")
+    }
+
+    @Test func stalePickerCannotDropThePiParentOrAuthorizeAChargeElsewhere() async throws {
+        let live = try runtime(parent: "fixture/fixture", inventory: .init(choices: [Self.choice(.pi), Self.choice(.kestrel)]), piModels: [])
+        defer { live.shutdown() }
+        #expect(try await resolve(live, "fixture/fixture").get() == "pi:fixture/fixture")
+        let unsure = try runtime(parent: "fixture/fixture",
+                                 inventory: .init(choices: [Self.choice(.kestrel)], problems: [.pi: .checking]), piModels: [])
+        defer { unsure.shutdown() }
+        #expect(refusal(await start(unsure, ["model": "fixture/fixture"])).contains(try #require(LaunchInventory.Problem.checking.errorDescription)))
+        #expect(unsure.lock.withLock { unsure.runs.isEmpty })
+    }
+
+    @Test func everyDocumentedHelperRouteResolvesWhenItsHarnessIsReady() async throws {
+        // The routes the helper guidance names, each through live admission: nothing is guessed.
+        let asked = Asked()
+        let inventory = LaunchInventory(choices: [
+            Self.choice(.pi), Self.choice(.codex, "openai/gpt-5"), Self.choice(.claude, "anthropic/opus"),
+            Self.choice(.muse, "meta/maverick"), Self.choice(.kestrel, "anthropic/fixture"),
+        ])
+        let runtime = try runtime(inventory: inventory, asked: asked, codex: true, claude: true, muse: true)
+        defer { runtime.shutdown() }
+        for model in ["pi:fixture/fixture", "codex:openai/gpt-5", "claude:anthropic/opus", "muse:meta/maverick", "kestrel:anthropic/fixture"] {
+            #expect(try await resolve(runtime, model).get() == model)
+        }
+        #expect(asked.all == ["pi fixture/fixture", "codex openai/gpt-5", "claude anthropic/opus", "muse meta/maverick", "kestrel anthropic/fixture"])
+        #expect(runtime.lock.withLock { runtime.runs.isEmpty })
     }
 
     @Test func severalReadyHarnessesAreBrokenByTheParentsOrRefused() async throws {
@@ -367,6 +480,27 @@ struct HostChildLaunchTests {
         #expect(runtime.lock.withLock { runtime.runs.isEmpty })
     }
 
+    @Test(arguments: ["clamped", "dropped", "supported"])
+    func actualCodexEffortMustStillBeAppliedAndSupportedBeforeThePrompt(_ id: String) async throws {
+        let model = "openai/" + id
+        let runtime = try runtime(inventory: .init(choices: [Self.choice(.codex, model, levels: [.high])]), codex: true)
+        defer { runtime.shutdown() }
+        let call = id == "clamped" ? ["model": "codex:" + model, "thinking": "high"] : ["model": "codex:" + model + ":high"]
+        let result = await start(runtime, call)
+        let run = try only(runtime)
+        try await settled(runtime, run)
+        let file = run.dir.appendingPathComponent("prompts")
+        #expect(runtime.descriptor(run)["requestedThinking"] as? String == "high")
+        if id == "supported" {
+            #expect(try result.get() == run.id)
+            #expect(try String(contentsOf: file, encoding: .utf8) == "prompt\n")
+        } else {
+            #expect(refusal(result).contains("did not confirm support and selection of thinking high"))
+            #expect(!FileManager.default.fileExists(atPath: file.path))
+            #expect(run.state == "failed")
+        }
+    }
+
     @Test func theLevelNeverChoosesTheHarness() async throws {
         // Pi could do max and the parent's Kestrel can't: the route is Kestrel's, so the level is refused, not moved to Pi.
         let runtime = try runtime(inventory: .init(choices: [Self.choice(.pi, levels: [.max]), Self.choice(.kestrel, levels: [.low])]))
@@ -393,6 +527,7 @@ struct HostChildLaunchTests {
         #expect(await ask(runtime) == .failure(.checking))
         #expect(runtime.handoffBlocker == nil && runtime.lock.withLock { runtime.resolving.isEmpty && runtime.lookupWaiters == 0 },
                 "nothing waits on it, so it holds nothing")
+        #expect(asked.cancelled.isOpen, "the timeout reached the underlying discovery task")
         // The first question is still unanswered. This one is its own, and is answered.
         #expect(try await ask(runtime).get().choice.engine == .kestrel)
         #expect(asked.all.count == 2)
@@ -400,6 +535,46 @@ struct HostChildLaunchTests {
         hold.open()
         #expect(try await ask(runtime).get().choice.engine == .kestrel)
         #expect(runtime.handoffBlocker == nil && runtime.lock.withLock { runtime.resolving.isEmpty })
+    }
+
+    @Test(arguments: [true, false])
+    func cancellingTheFinalWaiterFencesEvenALateCheckingReply(_ checking: Bool) async throws {
+        let asked = Asked(), firstGate = ChildGate(), nextGate = ChildGate(), cancellation = ToolCallCancellation()
+        let runtime = try runtime(inventory: .init(choices: [Self.choice(.kestrel)]), asked: asked,
+                                  unverifiedFirst: checking, hold: firstGate, secondHold: nextGate)
+        defer { firstGate.open(); nextGate.open(); runtime.shutdown() }
+        async let first = ask(runtime, cancellation: cancellation)
+        try await eventually("first probe entered") { asked.all.count == 1 }
+        let retired = try #require(runtime.lock.withLock { runtime.resolving.values.first })
+        let old = try #require(runtime.lock.withLock { retired.task })
+        cancellation.cancel()
+        #expect(await first == .failure(.checking))
+        #expect(old.isCancelled && asked.cancelled.isOpen)
+        async let replacement = ask(runtime)
+        try await eventually("retry gets its own discovery") { asked.all.count == 2 }
+        let fresh = try #require(runtime.lock.withLock { runtime.resolving.values.first })
+        firstGate.open()
+        await old.value
+        #expect(retired.result == nil && !retired.gate.isOpen)
+        #expect(asked.all.count == 2, "a cancelled checking response cannot issue another probe")
+        #expect(runtime.lock.withLock { runtime.resolving.values.first === fresh && !fresh.gate.isOpen })
+        nextGate.open()
+        #expect(try await replacement.get().choice.engine == .kestrel)
+        #expect(runtime.handoffBlocker == nil)
+    }
+
+    @Test func shuttingDownReleasesWaitersAndCancelsDiscovery() async throws {
+        let asked = Asked(), hold = ChildGate()
+        let runtime = try runtime(asked: asked, hold: hold)
+        defer { hold.open() }
+        async let result = ask(runtime)
+        try await eventually("lookup entered") { asked.all.count == 1 }
+        runtime.shutdown()
+        #expect(await result == .failure(.checking))
+        #expect(asked.cancelled.isOpen)
+        #expect(runtime.handoffBlocker == nil)
+        #expect(await ask(runtime) == .failure(.checking))
+        #expect(asked.all.count == 1)
     }
 
     @Test func aWaiterThatLeavesDoesNotTakeTheAnswerFromOneStillWaiting() async throws {
@@ -413,7 +588,11 @@ struct HostChildLaunchTests {
         cancellation.cancel()
         #expect(await first == .failure(.checking))
         #expect(runtime.lock.withLock { runtime.lookupWaiters == 1 } && runtime.handoffBlocker != nil, "one start still waits")
+        #expect(!asked.cancelled.isOpen)
+        async let third = ask(runtime)
+        try await eventually("a new waiter can still join the shared flight") { runtime.lock.withLock { runtime.lookupWaiters == 2 } }
         hold.open()
+        #expect(try await third.get().choice.engine == .kestrel)
         #expect(try await second.get().choice.engine == .kestrel)
         #expect(asked.all.count == 1 && runtime.handoffBlocker == nil)
     }
@@ -427,6 +606,84 @@ struct HostChildLaunchTests {
         let run = try only(runtime)
         try await settled(runtime, run)
         #expect(run.id == id && run.state == "complete" && run.output == "fixture done" && run.error == nil)
+    }
+
+    @Test(arguments: ["agent_start", "turn_start"])
+    func acceptedTurnDoesNotNeedASecondAcknowledgement(_ frame: String) async throws {
+        let runtime = try runtime(mode: frame, promptBound: 0.3)
+        defer { runtime.shutdown() }
+        let id = try await start(runtime).get()
+        let run = try only(runtime)
+        #expect(runtime.lock.withLock { run.id == id && run.state == "running" && !run.cancelled })
+        runtime.cancel(run)
+        try await settled(runtime, run)
+        #expect(run.state == "stopped")
+    }
+
+    @Test func aWeakTurnSignalStillSettlesThePromptBeforeALateNegative() async throws {
+        let runtime = try runtime(mode: "weak-negative", promptBound: 0.3)
+        defer { runtime.shutdown() }
+        let id = try await start(runtime).get()
+        let run = try only(runtime)
+        #expect(runtime.lock.withLock { run.id == id && run.state == "running" && !run.cancelled })
+        #expect(run.output == "fixture weak")
+        runtime.cancel(run)
+        try await settled(runtime, run)
+        #expect(run.state == "stopped")
+    }
+
+    @Test func cancellingAnUnacknowledgedPromptReportsTheStopNotUncertainty() async throws {
+        // The helper ignores SIGTERM, so the prompt bound lapses while the stop is still escalating.
+        let runtime = try runtime(mode: "defiant", promptBound: 0.3)
+        defer { runtime.shutdown() }
+        let cancellation = ToolCallCancellation()
+        async let refused = start(runtime, cancellation: cancellation)
+        try await eventually("the prompt in flight") {
+            runtime.lock.withLock { runtime.runs.values.first?.launchPromptID != nil }
+        }
+        cancellation.cancel()
+        let said = refusal(await refused)
+        let run = try only(runtime)
+        try await settled(runtime, run)
+        #expect(said.contains("Cancelled") && !said.contains("unknown"))
+        #expect(run.state == "stopped" && run.error == "Cancelled")
+    }
+
+    @Test func cancellingAHandshakeThatOutlivesItsBoundReportsTheStop() async throws {
+        // get_state never answers, so the start bound lapses while the stop is still escalating
+        // past the helper's own unanswered clear_queue and abort. Cancel once its waiter exists.
+        let runtime = try runtime(mode: "hang", startBound: 0.3)
+        defer { runtime.shutdown() }
+        let cancellation = ToolCallCancellation()
+        async let refused = start(runtime, cancellation: cancellation)
+        try await eventually("get_state in flight") {
+            runtime.lock.withLock { !(runtime.runs.values.first?.waiting.isEmpty ?? true) }
+        }
+        cancellation.cancel()
+        let said = refusal(await refused)
+        let run = try only(runtime)
+        try await settled(runtime, run)
+        #expect(said.contains("Cancelled") && !said.contains("didn't finish starting"))
+        #expect(run.state == "stopped" && run.error == "Cancelled")
+    }
+
+    @Test func aPromptThatLapsesAfterItsParentWentAwayReportsTheShutdown() async throws {
+        // shutdown() stops every run it collected, but a prompt already in flight when its parent
+        // goes away without a stop reaching it must not read as abandoned either: flip the runtime
+        // inactive exactly as that race leaves it, with the helper unstopped.
+        let runtime = try runtime(mode: "mute", promptBound: 0.3)
+        defer { runtime.shutdown() }
+        async let refused = start(runtime)
+        try await eventually("the prompt in flight") {
+            runtime.lock.withLock { runtime.runs.values.first?.launchPromptID != nil }
+        }
+        runtime.lock.withLock { runtime.active = false }
+        let said = refusal(await refused)
+        let run = try only(runtime)
+        #expect(said.contains("Parent session ended") && !said.contains("unknown"))
+        runtime.cancel(run)
+        try await settled(runtime, run)
+        #expect(run.state == "stopped")
     }
 
     @Test func anUnacknowledgedPromptWithNoSignOfATurnIsStoppedAsUncertain() async throws {

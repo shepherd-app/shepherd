@@ -172,8 +172,10 @@ struct ExtensionIdentityTests {
             .responseTiming(agentID: victim, seq: 1, mark: .sent, at: 1),
             .agentResponse(agentID: victim, requestID: "token", result: AgentCoordinationResult(text: "made up")),
             .cancelAgentRequest(id: 90, agentID: victim),
+            .cancelChildModel(id: 91, agentID: victim),
         ]
         let requests: [ExtensionMessage] = [
+            .resolveChildModel(id: 996, agentID: victim, model: "fixture/fixture", thinking: nil),
             .childScope(id: 997, agentID: victim, sessionID: "forged", userTimestamp: 1),
             .projectRuntime(id: 998, agentID: victim, projectID: ProjectID(), expectedRevision: 0, request: .read),
             .projectPublish(id: 999, agentID: victim, request: .eligibility),
@@ -228,7 +230,7 @@ struct ExtensionIdentityTests {
         }
         #expect((quiet + requests).allSatisfy { $0.speaksFor == victim })
         #expect(requests.allSatisfy { $0.replyID != nil } && quiet.allSatisfy { $0.replyID == nil })
-        #expect(Set(try (quiet + requests).map(kind)).count == 54)
+        #expect(Set(try (quiet + requests).map(kind)).count == 56)
 
         let client = try ExtensionClient(path: h.socketPath)
         for message in quiet + requests { try client.send(message) }

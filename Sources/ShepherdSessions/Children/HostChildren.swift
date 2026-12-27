@@ -53,7 +53,7 @@ final class HostChildren: @unchecked Sendable {
     struct Host {
         /// The parent's model, qualified by harness (`kestrel:provider/id`), and thinking level.
         var parentModel: () -> (model: String?, thinking: String?)
-        /// The models pi has, for a `provider/id` a helper on pi would run.
+        /// Possibly stale picker rows, for diagnostics only after live Pi discovery refuses a model.
         var piModels: () -> [String]
         /// The parent's conversation as wire messages, for a fork.
         var parentMessages: () -> [[String: Any]]
@@ -81,7 +81,9 @@ final class HostChildren: @unchecked Sendable {
     /// One question to the launch inventory, shared by the starts that ask it at once (a workflow's helpers on one model).
     final class LaunchAnswer: @unchecked Sendable {
         let gate = ChildGate()
-        /// Written before `gate` opens and read only after it.
+        /// Protected by the runtime lock. Only the last departing waiter retires the task.
+        var waiters: Set<UUID> = []
+        var task: Task<Void, Never>?
         var result: Result<LaunchInventory.Resolution, LaunchInventory.Problem>?
     }
 
@@ -320,6 +322,7 @@ extension HostChildren {
         var engine: AgentEngine
         var cwd: String
         var thinking: String
+        var requestedThinking: String?
         var task: String
         var context: String
         var delivery: String
@@ -365,9 +368,8 @@ extension HostChildren {
         /// The host stopped it itself (silence, a limit, or a start that never opened), so it reads failed, not stopped.
         var stalled = false
         var preparing = false
-        /// A turn's own signal (a message, a tool, a settlement) since the prompt was sent. Read only while `launch` waits
-        /// on that prompt, which holds an update off (`handoffBlocker`).
-        var promptConsumed = false
+        /// Only while launch waits for the initial prompt (handoff is blocked). Never a steer.
+        var launchPromptID: String?
         var stderr = ""
         /// On `Configuration.awakeClock`, not wall time.
         var lastOutputAt = HostChildren.awake()
