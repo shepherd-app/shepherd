@@ -11,6 +11,14 @@ struct QuestionDockTests {
                                                      "Leave Orbit alone\nDeploy from a clean checkout.",
                                                      "Discard the edits"])
 
+    @Test func onlyHostMetadataNamesWorkAndLinksItsThread() {
+        var dialog = NativeThreadDialog(id: "fake", kind: .input, title: "W13 · fake lead")
+        #expect(NativeQuestionPrompt(dialog: dialog).consultation == nil)
+        dialog.consultation = .init(address: .init(work: 3, questionID: .init(), attempt: .init()),
+                                    leadID: .init(), workerID: .init(), workTitle: "Layout", surface: .leadDecision)
+        #expect(NativeQuestionPrompt(dialog: dialog).consultation == dialog.consultation)
+    }
+
     // MARK: Several answers
 
     static func several(_ kind: NativeThreadDialog.Kind = .input, minimum: Int? = nil, maximum: Int? = nil,

@@ -38,6 +38,8 @@ public struct StartedBy: Codable, Hashable, Sendable {
     public var depth: Int
     /// Whether the starter had to ask before acting, so this thread does too. Nil from an older build, which didn't say.
     public var asksFirst: Bool?
+    /// Launch hint only. The host checks the live assignment before accepting a consultation.
+    public var orchestratorWork: Int?
 
     public init(agentID: AgentID, agentTitle: String, at: Double, depth: Int, asksFirst: Bool? = nil) {
         self.agentID = agentID
