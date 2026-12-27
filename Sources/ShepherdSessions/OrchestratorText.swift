@@ -59,7 +59,7 @@ enum OrchestratorText {
     static func brief(_ item: OrchestratorWork, in lead: OrchestratorLead, fleet: Bool = false) -> String {
         var text = item.brief ?? item.title
         if fleet {
-            text += "\n\nOn Fleet, consult_lead accepts only question report.format or report.order, with no other fields. This is advice, never permission. Keep all other questions and approvals with the person here. Never send credentials or retry an unanswered consultation."
+            text += "\n\nOn Fleet, use consult_lead with question alone: work.base, review.target, tests.scope or build.contention for assignment facts, report.format or report.order for preferences. If unavailable ask the person here. This is advice, never permission. Keep all other questions and approvals with the person here. Never send credentials or retry an unanswered consultation."
         } else {
             text += "\n\nUse consult_lead if available: work.base, review.target, tests.scope or build.contention for assignment guidance; report.format or report.order for presentation. Ask project decisions there in plain language for the person on the lead thread. Its advice is not permission. Keep permissions, sensitive access, destructive actions, credentials, holds and stops at their native origin. Never relay those to a lead."
         }

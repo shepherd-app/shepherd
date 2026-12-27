@@ -405,12 +405,12 @@ extension FleetDispatch {
             return reply(.failure(Self.workerOwnershipRefusal))
         }
         switch control {
-        case .worker:
+        case .worker, .workerFact:
             return reply(.failure(.init(code: "forbidden", message: "Requires a live worker link.")))
         case .status:
             // Polling must not write the inbound log or mask the next status push.
             if entry.record.state == .running, let agent = entry.record.remoteAgentID, let facts = host.threadFacts(agent) {
-                entry.record.activity = consultations[id] != nil ? "consulting" : Self.activity(facts, worker: entry.record.orchestratorWork != nil)
+                entry.record.activity = consultations[id]?.notice != nil ? "consulting" : Self.activity(facts, worker: entry.record.orchestratorWork != nil)
                 entry.record.lastThreadEventAt = facts.lastThreadEventAt
             }
             reply(.success(entry.record))
@@ -596,7 +596,7 @@ extension FleetDispatch {
             return finishRun(id, entry, facts: host.threadFacts(agentID))
         }
         if status == .working || status == .blocked { entry.startedWorking = true }
-        if consultations[id] != nil { entry.record.activity = "consulting" }
+        if consultations[id]?.notice != nil { entry.record.activity = "consulting" }
         else if let facts = host.threadFacts(agentID) { entry.record.activity = Self.activity(facts, worker: entry.record.orchestratorWork != nil) }
         guard entry != found else { return }
         entry.record.updatedAt = now

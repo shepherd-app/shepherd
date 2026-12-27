@@ -1577,7 +1577,7 @@ final class FleetDispatch: @unchecked Sendable {
             closeRemoteThread(record, reply: reply)
         case .rename:
             renameRemoteThread(record, control: control, reply: reply)
-        case .worker, .commit:
+        case .worker, .workerFact, .commit:
             reply(.failure(.init(code: FleetDispatchCode.invalid, message: "Not available to thread tools.")))
         case .message(let text, let delivery):
             if record.state == .preparing { return reply(.failure(.init(code: "starting", message: "The dispatch is still being prepared."))) }

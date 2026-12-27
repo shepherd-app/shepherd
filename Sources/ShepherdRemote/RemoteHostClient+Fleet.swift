@@ -180,7 +180,7 @@ extension RemoteHostClient {
         let timeout: TimeInterval
         let keepConnectionOnTimeout: Bool
         switch control {
-        case .worker:
+        case .worker, .workerFact:
             throw RemoteHostClientError.rejected(code: "unsupported", message: "Use the scoped worker endpoint.")
         case .close: (timeout, keepConnectionOnTimeout) = (120, true)
         // Give the receiver's 10 s Pi request time to return before the tool's 20 s deadline.
@@ -268,6 +268,19 @@ extension RemoteHostClient {
         return try await workerRequest(call.query, timeout: 4) {
             .fleetDispatchControl(id: $0, dispatchID: call.query.dispatchID, control: .worker(call))
         }
+    }
+
+    public func fleetFact(_ fact: FleetFactRequest) async throws -> FleetFactRequest.Response {
+        let unavailable = RemoteHostClientError.rejected(code: "unsupported", message: "Assignment fact unavailable.")
+        guard supports(.fleetWorker), supports(.workerFacts), fact.fits else { throw unavailable }
+        let dispatch = fact.pin.query.dispatchID
+        let reply = try await request(timeout: 4, keepConnectionOnTimeout: true) {
+            .fleetDispatchControl(id: $0, dispatchID: dispatch, control: .workerFact(fact))
+        }
+        guard case .workerView(_, let view) = reply, view.dispatchID == dispatch, !view.accepted,
+              view.assistantMessages == 0, view.question == nil, let response = view.fact,
+              response.matches(fact) else { throw unavailable }
+        return response
     }
 
     private func workerRequest(_ query: WorkerRequest, timeout: TimeInterval,

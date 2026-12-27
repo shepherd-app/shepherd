@@ -276,10 +276,63 @@ public struct FleetWorkerCall: Codable, Hashable, Sendable {
     }
 }
 
+/// Reverse direction, worker host to original lead. No free text on either leg.
+public struct FleetFactRequest: Codable, Hashable, Sendable {
+    public enum Intent: String, Codable, Sendable {
+        case base = "work.base"
+        case review = "review.target"
+        case scope = "tests.scope"
+        case contention = "build.contention"
+    }
+
+    public let pin: FleetWorkerCall
+    public let address: WorkerConsultation.Address
+    public let intent: Intent
+
+    public init(pin: FleetWorkerCall, address: WorkerConsultation.Address, intent: Intent) {
+        self.pin = pin
+        self.address = address
+        self.intent = intent
+    }
+
+    public var fits: Bool {
+        pin.fits && pin.query.action == .inspect && pin.query.work == address.work
+    }
+
+    public enum Answer: Codable, Hashable, Sendable {
+        case pinnedBase
+        case review(Int)
+        case scope(OrchestratorWork.Kind)
+        case contention(Int)
+        case needsPerson
+    }
+
+    public struct Response: Codable, Hashable, Sendable {
+        public let address: WorkerConsultation.Address
+        public let answer: Answer
+
+        public init(address: WorkerConsultation.Address, answer: Answer) {
+            self.address = address
+            self.answer = answer
+        }
+
+        public func matches(_ request: FleetFactRequest) -> Bool {
+            guard address == request.address else { return false }
+            switch (request.intent, answer) {
+            case (_, .needsPerson), (.base, .pinnedBase), (.scope, .scope): return true
+            case (.review, .review(let target)): return target > 0 && target < address.work
+            case (.contention, .contention(let count)): return count >= 0
+            default: return false
+            }
+        }
+    }
+}
+
 /// `RemoteRequest.fleetDispatchControl`: ask the Mac running a dispatch about it or act on it.
 public enum FleetDispatchControl: Codable, Hashable, Sendable {
     case status
     case worker(FleetWorkerCall)
+    case workerFact(FleetFactRequest)
     /// Stop the thread there.
     case cancel
     /// Close a settled dispatch, keeping its source and saved conversation.
@@ -293,12 +346,13 @@ public enum FleetDispatchControl: Codable, Hashable, Sendable {
     /// Rename the existing thread, even after its run finishes (`fleet.dispatch.rename.v1`).
     case rename(name: String)
 
-    private enum Kind: String, Codable { case status, cancel, close, message, commit, rename, worker }
-    private enum CodingKeys: String, CodingKey { case type, text, delivery, name, worker }
+    private enum Kind: String, Codable { case status, cancel, close, message, commit, rename, worker, workerFact }
+    private enum CodingKeys: String, CodingKey { case type, text, delivery, name, worker, workerFact }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         switch try c.decode(Kind.self, forKey: .type) {
+        case .workerFact: self = .workerFact(try c.decode(FleetFactRequest.self, forKey: .workerFact))
         case .worker: self = .worker(try c.decode(FleetWorkerCall.self, forKey: .worker))
         case .status: self = .status
         case .cancel: self = .cancel
@@ -314,6 +368,9 @@ public enum FleetDispatchControl: Codable, Hashable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         switch self {
+        case .workerFact(let request):
+            try c.encode(Kind.workerFact, forKey: .type)
+            try c.encode(request, forKey: .workerFact)
         case .worker(let request):
             try c.encode(Kind.worker, forKey: .type)
             try c.encode(request, forKey: .worker)

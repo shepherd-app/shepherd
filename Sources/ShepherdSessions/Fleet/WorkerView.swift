@@ -26,6 +26,22 @@ extension FleetDispatch {
         return (link, call)
     }
 
+    /// Reverse lookup from the assigned member, never a viewer command.
+    func answerFact(_ request: FleetFactRequest, from peer: UUID, id: Int) -> RemoteReply {
+        let query = request.pin.query
+        guard request.fits, peer != hostID,
+              capabilities(of: peer)?.contains(RemoteProtocol.workerFactsCapability) == true,
+              outbound[query.dispatchID]?.targetHostID == peer,
+              let (_, current) = workerLink(query), current == request.pin,
+              let lead = host.state().agents.first(where: { $0.id == query.lead })?.orchestrator,
+              let item = lead[query.work], item.placement?.remote?.revision == current.revision else {
+            return .error(id: id, code: "worker_unavailable", message: "Assignment unavailable.")
+        }
+        let answer = ConsultationPolicy.assignmentFact(request.intent, lead: lead, item: item)
+        return .workerView(id: id, view: .init(dispatchID: query.dispatchID,
+            fact: .init(address: request.address, answer: answer)))
+    }
+
     /// Only the inspecting UI connection can exchange this local ticket. Never persist one or
     /// accept an origin address from the UI. A new inspection supersedes that client's prior card.
     struct ViewerTicket {
@@ -141,11 +157,11 @@ extension FleetDispatch {
               thread.session.isAlive else { return reply(unavailable) }
         let pending = consultations[query.dispatchID]
         let live = pending.flatMap { item -> WorkerConsultation? in
-            guard item.lead == query.lead, item.worker == query.worker, item.notice.address.work == query.work,
-                  item.notice.routine != nil, item.thread === thread, item.peer == peer, item.expires > .now,
-                  thread.running, thread.dialogs.isEmpty, item.notice.address.attempt == thread.fleetAttempt,
+            guard let notice = item.notice, item.lead == query.lead, item.worker == query.worker, notice.address.work == query.work,
+                  notice.routine != nil, item.thread === thread, item.peer == peer, item.expires > .now,
+                  thread.running, thread.dialogs.isEmpty, notice.address.attempt == thread.fleetAttempt,
                   entry.record.activity == "consulting" else { return nil }
-            return item.notice
+            return notice
         }
         switch query.action {
         case .inspect:

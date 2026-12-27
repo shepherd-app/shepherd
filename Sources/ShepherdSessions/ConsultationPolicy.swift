@@ -37,29 +37,61 @@ enum ConsultationPolicy {
                   let known = ["main", "master", "nightly", "develop", "origin/main", "origin/master", "origin/nightly", "origin/develop"]
                     .first(where: { $0 == base }) else { return unknown }
             return .fact("Recorded worktree comparison base: \(known). This does not verify a commit.")
-        case "review.target":
-            guard item.kind == .review, let number = item.reviews, let target = lead[number],
-                  target.spaceID == item.spaceID, target.state == .inReview else {
-                return ask("Which work item should this review cover?")
+        case "review.target", "tests.scope", "build.contention":
+            if let intent = FleetFactRequest.Intent(rawValue: request.question),
+               let text = guidance(assignmentFact(intent, lead: lead, item: item), commit: nil) {
+                return .fact(text)
             }
-            return .fact("The assigned review target is W\(number). Review without editing. No commit is verified by this answer.")
-        case "tests.scope":
-            switch item.kind {
-            case .change:
-                return .fact("Change assignment: start with the narrowest checks covering the change. Widen for crossed boundaries. Report actual results and gaps; repository requirements still apply.")
-            case .review:
-                return .fact("Review assignment: check the requested behavior and likely failure cases without editing. Report evidence and unverified gaps.")
-            case .research:
-                return .fact("Research assignment: inspect without changes. Cite file, line or source for each finding; no implementation or pull request.")
-            }
-        case "build.contention":
-            let others = lead.work.filter { $0.id != item.id && $0.spaceID == item.spaceID && $0.state == .working }.count
-            return .fact("Other active assignments in this project on this desk: \(others). This is not a build lock check. Wait in the shared build queue; do not bypass it, cancel other jobs or duplicate builds. Report blockers and unrun checks.")
+            return ask("Which work item should this review cover?")
         case "work.revision":
             return ask("Which exact revision should this worker check? The assignment has no verified commit.")
         case "design.target":
             return ask("Which design target should this worker follow? No target is recorded on the assignment.")
         default: return .human(request)
+        }
+    }
+
+    /// Only typed facts cross a member link. The worktree base on a different Mac
+    /// is not a local branch; both ledgers must agree on the starting commit.
+    static func assignmentFact(_ intent: FleetFactRequest.Intent, lead: OrchestratorLead,
+                               item: OrchestratorWork) -> FleetFactRequest.Answer {
+        switch intent {
+        case .base:
+            guard let commit = item.placement?.remote?.commit, validCommit(commit) else { return .needsPerson }
+            return .pinnedBase
+        case .review:
+            guard item.kind == .review, let number = item.reviews, number > 0, number < item.id,
+                  let target = lead[number], target.spaceID == item.spaceID, target.state == .inReview else { return .needsPerson }
+            return .review(number)
+        case .scope: return .scope(item.kind)
+        case .contention:
+            return .contention(lead.work.count { $0.id != item.id && $0.spaceID == item.spaceID && $0.state == .working })
+        }
+    }
+
+    private static func validCommit(_ value: String) -> Bool {
+        (value.utf8.count == 40 || value.utf8.count == 64) && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    static func guidance(_ answer: FleetFactRequest.Answer, commit: String?) -> String? {
+        switch answer {
+        case .needsPerson: return nil
+        case .pinnedBase:
+            guard let commit, validCommit(commit) else { return nil }
+            return "Recorded Fleet starting commit: \(commit). This does not verify the current checkout or a review head."
+        case .review(let number):
+            return "The assigned review target is W\(number). Review without editing. No commit is verified by this answer."
+        case .scope(let kind):
+            switch kind {
+            case .change:
+                return "Change assignment: start with the narrowest checks covering the change. Widen for crossed boundaries. Report actual results and gaps; repository requirements still apply."
+            case .review:
+                return "Review assignment: check the requested behavior and likely failure cases without editing. Report evidence and unverified gaps."
+            case .research:
+                return "Research assignment: inspect without changes. Cite file, line or source for each finding; no implementation or pull request."
+            }
+        case .contention(let others):
+            return "Other active assignments in this project on this desk: \(others). This is not a build lock check. Wait in the shared build queue; do not bypass it, cancel other jobs or duplicate builds. Report blockers and unrun checks."
         }
     }
 

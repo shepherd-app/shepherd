@@ -28,6 +28,28 @@ struct FleetDispatchWireTests {
         #expect(!encoded.contains("synthetic"))
     }
 
+    @Test func assignmentFactsAreMemberOnlyAndBoundToOneIntent() throws {
+        let query = WorkerRequest(lead: AgentID(), work: 2, dispatchID: UUID(), worker: AgentID())
+        var pin = FleetDispatchRecord(parentHostID: UUID(), parentHostName: "Mac", title: "clientSecret=synthetic",
+                                      task: "", repoKey: "repo", commitSHA: "abc", model: "stub/model-a", thinking: "off", createdAt: 0)
+        pin.workerRevision = 7
+        let call = try #require(FleetWorkerCall(query, record: pin))
+        let address = WorkerConsultation.Address(work: 2, questionID: UUID(), attempt: UUID())
+        let fact = FleetFactRequest(pin: call, address: address, intent: .review)
+        let request = FleetDispatchControl.workerFact(fact)
+        let data = try JSONEncoder().encode(request)
+        #expect(!String(decoding: data, as: UTF8.self).contains("synthetic"))
+        #expect(try JSONDecoder().decode(FleetDispatchControl.self, from: data) == request)
+        let response = FleetFactRequest.Response(address: address, answer: .review(1))
+        #expect(response.matches(fact))
+        #expect(!response.matches(.init(pin: call, address: address, intent: .scope)))
+        #expect(!response.matches(.init(pin: call, address: .init(work: 2, questionID: UUID(), attempt: address.attempt), intent: .review)))
+        let view = WorkerView(dispatchID: query.dispatchID, fact: response)
+        #expect(!view.matches(query))
+        #expect(try JSONDecoder().decode(WorkerView.self, from: JSONEncoder().encode(view)) == view)
+        #expect(!FleetAccess.device.isOffered(RemoteProtocol.workerFactsCapability))
+    }
+
     @Test func workerViewsRoundTrip() throws {
         let query = WorkerRequest(lead: AgentID(rawValue: "lead"), work: 1, dispatchID: UUID(), worker: AgentID(rawValue: "w"),
                                   action: .answer(address: .init(work: 1, questionID: UUID(), attempt: UUID()), option: 0))

@@ -67,10 +67,12 @@ public struct WorkerView: Codable, Hashable, Sendable {
     public let assistantMessages: Int
     public let question: WorkerConsultation?
     public let accepted: Bool
+    /// Member-only; never valid in a viewer reply.
+    public let fact: FleetFactRequest.Response?
 
     /// Check even an authenticated reply before forwarding or rendering anything.
     public func matches(_ query: WorkerRequest) -> Bool {
-        guard dispatchID == query.dispatchID, (0...64).contains(assistantMessages) else { return false }
+        guard fact == nil, dispatchID == query.dispatchID, (0...64).contains(assistantMessages) else { return false }
         switch query.action {
         case .inspect:
             guard !accepted else { return false }
@@ -86,5 +88,14 @@ public struct WorkerView: Codable, Hashable, Sendable {
         self.assistantMessages = assistantMessages
         self.question = question
         self.accepted = accepted
+        fact = nil
+    }
+
+    public init(dispatchID: UUID, fact: FleetFactRequest.Response) {
+        self.dispatchID = dispatchID
+        self.fact = fact
+        assistantMessages = 0
+        question = nil
+        accepted = false
     }
 }

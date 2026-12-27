@@ -7523,13 +7523,15 @@ public final class SessionServer: @unchecked Sendable {
                 let prompt = WorkerConsultation.Prompt(question: question, details: details, options: options ?? [], pictures: pictures ?? [])
                 let reject = ExtensionReply.error(id: id, code: "consultation_unavailable", message: "No routine consultation is available. No permission was granted.")
                 guard !drainingForUpdate, let engine = fleet?.dispatch,
-                      let routine = ConsultationPolicy.Routine(request: prompt),
+                      let intent = FleetDispatch.ConsultationIntent(prompt),
                       let lead = origin.agentID,
                       UUID(uuidString: lead.rawValue) != nil else { reply(reject, to: client); return }
-                engine.beginConsultation(agent, routine: routine, caller: client.workerViewer, request: id) { [weak self, weak client] choice in
+                engine.beginConsultation(agent, intent: intent, caller: client.workerViewer, request: id) { [weak self, weak client] text in
                     guard let self, let client, self.clients[client.fd] === client else { return }
-                    guard let choice, let advice = routine.advice(String(choice + 1)) else { self.reply(reject, to: client); return }
-                    self.reply(.orchestrator(id: id, text: "Routine advice via original lead \(lead.rawValue): option \(choice + 1). \(advice) Not permission or approval."), to: client)
+                    if let text { self.reply(.orchestrator(id: id, text: text), to: client) }
+                    else if case .fact = intent {
+                        self.reply(.error(id: id, code: "needs_person", message: "The original lead cannot verify this assignment fact. Ask the person here. No permission was granted."), to: client)
+                    } else { self.reply(reject, to: client) }
                 }
                 return
             }

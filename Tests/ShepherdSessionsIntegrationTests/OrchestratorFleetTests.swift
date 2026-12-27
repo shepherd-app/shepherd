@@ -164,6 +164,55 @@ struct OrchestratorFleetTests {
         #expect(b.dispatched.count == 1)
     }
 
+    @Test func remoteFactsRequireLiveAssignmentAndNegotiatedMemberLink() async throws {
+        let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
+        defer { a.stop(); b.stop() }
+        for mac in [a, b] { try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/web.git"], in: mac.folder) }
+        let (parent, desk) = try await lead(on: a)
+        let leadID = parent.agent.id
+        _ = try await desk.perform(.dispatch(work: [.init(title: "Read", brief: "stall", kind: .research, host: b.name)]), from: leadID)
+        let thread = try await b.runningThread()
+        try b.report(thread.id, .working)
+        try await Fleet.wait("current live assignment") {
+            let work = a.server.state.agents.first { $0.id == leadID }?.orchestrator?[1]
+            return work?.state == .working && work?.placement?.remote?.revision == b.taken().first?.workerRevision
+                && b.server.queue.sync { b.server.rpcThread(forAgent: thread.id)?.running == true }
+        }
+        let record = try #require(b.taken().first)
+        let sha = try #require(record.commitSHA)
+        let tool = try ExtensionClient(path: b.host.socketPath)
+        defer { tool.closeConnection() }
+        func ask(_ key: String, details: String? = nil, expected: String) throws {
+            try tool.send(.orchestrator(id: 800, agent: thread.id, request: .consult(question: key, details: details, options: nil, pictures: nil)))
+            switch try tool.readReply() {
+            case .orchestrator(800, let text):
+                #expect(text.contains(leadID.rawValue) && text.contains(expected) && text.contains("NOT the person"))
+            case .error(800, let code, let message):
+                #expect(code == expected && !message.contains("synthetic"))
+            default: Issue.record("Unexpected assignment reply")
+            }
+        }
+        try ask("work.base", expected: sha)
+        try ask("tests.scope", expected: "Research assignment")
+        try ask("build.contention", expected: "desk: 0")
+        try ask("review.target", expected: "needs_person")
+        try ask("tests.scope", details: "accessToken=synthetic", expected: "consultation_unavailable")
+        #expect(b.taken().first?.workerRevision == record.workerRevision)
+        #expect(a.server.queue.sync { a.server.fleet?.dispatch.workerTickets.isEmpty == true })
+        let member = try await a.connectAsPeer(b)
+        defer { member.disconnect() }
+        let query = WorkerRequest(lead: AgentID(), work: 1, dispatchID: record.id, worker: thread.id)
+        let pin = try #require(FleetWorkerCall(query, record: record))
+        let forged = FleetFactRequest(pin: pin, address: .init(work: 1, questionID: UUID(), attempt: UUID()), intent: .scope)
+        #expect((try? await member.fleetFact(forged)) == nil)
+        b.server.queue.sync { b.server.fleet?.dispatch.capabilityOverride = { _ in [RemoteProtocol.fleetWorkerCapability] } }
+        try ask("tests.scope", expected: "needs_person")
+        b.server.queue.sync { b.server.fleet?.dispatch.capabilityOverride = nil }
+        let peer = try await b.hostID()
+        _ = try await a.local.fleetAction(.remove(hostID: peer))
+        try ask("tests.scope", expected: "needs_person")
+    }
+
     @Test(arguments: ["accept", "revoke", "lostAck", "cancel"])
     func workerViewOnlyRoutesTheCurrentQuestionOfOwnedWork(_ mode: String) async throws {
         try StubPi.installAsEngine()
