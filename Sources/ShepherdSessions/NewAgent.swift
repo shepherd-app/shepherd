@@ -15,13 +15,21 @@ public struct AgentStartFailure: Error, CustomStringConvertible {
 }
 
 /// What a new agent starts from: New thread (⌘N), a worktree, a design, an automation.
-public struct NewAgentConfig {
+public struct NewAgentConfig: Sendable {
     public var spaceID: SpaceID
     public var workingDirectory: String
     public var reservedAgentID: AgentID?
     public var coordinatorFor: ProjectID?
     public var model: String?
+    /// A caller's fallback (also used for previews), not evidence of an explicit pick.
     public var thinking: ThinkingLevel
+    public var requestedThinking: ThinkingLevel?
+    /// Set for a saved engine/picker identity, including a legacy bare Pi row.
+    public var launchEngine: AgentEngine?
+    /// A stated preference pins only an otherwise unqualified request.
+    public var launchPreference: AgentEngine?
+    /// A known parent's engine breaks ties; it never pins an account.
+    public var launchParent: AgentEngine?
     public var initialPrompt: String?
     /// Go to pi with the opening prompt (the New thread page's attachments).
     public var initialImages: [NativeImage] = []
@@ -76,7 +84,13 @@ public struct NewAgentConfig {
                 openingReferencesPending: Bool = false, initialName: String? = nil, worktreeBranch: String? = nil,
                 worktreeBase: String? = nil, worktreePath: String? = nil, isAutomation: Bool = false,
                 piSessionID: String? = nil, designID: DesignID? = nil, serviceTier: ServiceTier? = nil,
-                automationOrigin: AutomationOrigin? = nil) {
+                automationOrigin: AutomationOrigin? = nil, requestedThinking: ThinkingLevel? = nil,
+                launchEngine: AgentEngine? = nil, launchPreference: AgentEngine? = nil,
+                launchParent: AgentEngine? = nil) {
+        self.launchPreference = launchPreference
+        self.launchParent = launchParent
+        self.requestedThinking = requestedThinking
+        self.launchEngine = launchEngine
         self.spaceID = spaceID
         self.workingDirectory = workingDirectory
         self.reservedAgentID = reservedAgentID
