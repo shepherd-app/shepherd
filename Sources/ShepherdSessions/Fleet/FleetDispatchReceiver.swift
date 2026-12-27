@@ -37,6 +37,9 @@ extension FleetDispatch {
             }
             // Ordinary Fleet retries may reuse a cancelled ID. A worker's Stop is final.
             if known.record.orchestratorWork != nil, known.cancelledBySender { return reply(.success(receipt)) }
+            // A worker with a stop still draining answers its last durable receipt: a repeated
+            // create never restarts it or replaces its failed attempt from under the stop.
+            if known.record.orchestratorWork != nil, known.workerStop != nil { return reply(.success(receipt)) }
             // The sender let that try go and sends the work here again: it starts over. Git work still going for the old one would
             // act on the new one, so this waits for it to end.
             if known.cancelledBySender {
@@ -393,7 +396,8 @@ extension FleetDispatch {
         entry.record.updatedAt = now
         entry.unsent = true
         inbound[id] = entry
-        if !commitLedger(), entry.workerLaunch != nil {
+        // Only the inbound receipt gates a worker launch: a stuck outbound file must not fail it.
+        if !commitLedger(.inbound(id)), entry.workerLaunch != nil {
             return requestWorkerStop(id, reason: .launchFailed)
         }
         pushPending()
@@ -439,7 +443,10 @@ extension FleetDispatch {
         if entry.record.orchestratorWork != nil, control != .status, control != .cancel {
             return reply(.failure(Self.workerOwnershipRefusal))
         }
-        if entry.record.orchestratorWork != nil {
+        // A live worker whose launch never crossed the fence stops as an ordinary dispatch, below: no
+        // fenced launch to prove stopped, no drain to run. Anything fenced, stopping, or settled stays here.
+        if entry.record.orchestratorWork != nil, entry.workerLaunch != nil || entry.workerStop != nil ||
+            control != .cancel || !entry.record.state.isLive {
             guard entry.record.targetHostID == hostID, entry.record.parentAgentID != nil else {
                 return reply(.failure(Self.workerOwnershipRefusal))
             }
@@ -449,8 +456,8 @@ extension FleetDispatch {
             }
             guard entry.workerStop == nil else { return reply(.failure(Self.workerStopPending)) }
             if control == .cancel {
-                guard commitLedger() else { return reply(.failure(Self.workerStopPending)) }
-                return reply(.success(entry.record))
+                // Settled (a live worker drains through the stop above): answer the durable receipt.
+                return replyAfterCommit(id, reply: reply)
             }
         }
         switch control {

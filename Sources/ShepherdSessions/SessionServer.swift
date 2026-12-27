@@ -12317,7 +12317,13 @@ public final class SessionServer: @unchecked Sendable {
         return true
     }
 
-    /// Unlike ordinary best-effort cancel, a worker receipt requires proof of exit.
+    /// Unlike ordinary best-effort cancel, a worker receipt requires its sessions to be
+    /// seen exited. Every signalled session is proven owned first (launch marker, RPC
+    /// session, launch agent): anything else fails closed with the stop still pending.
+    /// The group signal is the session's established teardown, as in `terminateFleetThread`:
+    /// only killing the whole group reaps a session whose pipes unmarked descendants hold.
+    /// The sweep is cleanup for marked escapees outside the group, never proof: detached
+    /// work it cannot see never gates the receipt.
     /// Match the launch marker even before the session has been bound to a pane.
     private func stopFleetWorker(_ launch: FleetDispatch.WorkerLaunch) -> Task<Bool, Never> {
         guard let marker = launch.marker?.uuidString else { return Task { false } }
@@ -12334,13 +12340,21 @@ public final class SessionServer: @unchecked Sendable {
         let sweep = ThreadProcessSweep(markers: [marker], earliestBirth: launch.earliestBirth)
         return Task.detached { [weak self] in
             guard let self else { return false }
+            async let cleanup: ThreadProcessSweep.Report = sweep.run()
             let deadline = ContinuousClock.now + .seconds(4)
-            while await self.enqueueValue({ ids.contains { self.sessions[$0]?.isAlive == true } }) {
-                guard ContinuousClock.now < deadline else { return false }
+            while await self.enqueueValue({ self.sessionsWithMarker(marker) }) {
+                guard ContinuousClock.now < deadline else { _ = await cleanup; return false }
                 try? await Task.sleep(for: .milliseconds(20))
             }
-            return await sweep.run().confirmedEmpty
+            _ = await cleanup
+            return true
         }
+    }
+
+    /// Whether any session recorded with this launch marker is still alive, resolved
+    /// fresh each pass so a session recorded mid-stop is waited on too.
+    private func sessionsWithMarker(_ marker: String) -> Bool {
+        launchEnvironments.contains { $0.value.marker == marker && sessions[$0.key]?.isAlive == true }
     }
 
     /// Cancel stops pi and its owned descendants, not a person's terminals in the same tab.

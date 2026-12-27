@@ -15,11 +15,17 @@ extension FleetDispatch {
     static let workerStopPending = FleetDispatchRefusal(code: "timeout", message: "Worker stop is not yet confirmed.")
 
     func reserveWorker(_ id: UUID, space: Space) -> AgentID? {
-        guard inbound[id]?.workerLaunch == nil, inbound[id]?.workerStop == nil,
-              inbound[id]?.record.state == .preparing else { return nil }
+        guard inbound[id]?.workerLaunch == nil, inbound[id]?.workerStop == nil else { return nil }
+        // The last barrier before createThread, after the asynchronous Git work: still
+        // preparing, nothing cancelled, the checkout unchanged, and that on disk.
+        guard readyToLaunch(id, space: space) else { return nil }
         let agent = AgentID()
         inbound[id]?.workerLaunch = WorkerLaunch(agent: agent)
-        guard readyToLaunchWorker(id, space: space) else { return nil }
+        guard commitLedger(.inbound(id)) else {
+            inbound[id]?.workerLaunch = nil
+            failInbound(id, FleetDispatchCode.hostNotReady, "Cannot commit worker launch")
+            return nil
+        }
         launchingWorkers.insert(agent)
         return agent
     }
@@ -35,11 +41,11 @@ extension FleetDispatch {
               ownsWorker(entry, agent) else { throw Self.workerOwnershipRefusal }
         inbound[id]?.workerLaunch?.marker = marker
         inbound[id]?.workerLaunch?.earliestBirth = UInt64(Date().timeIntervalSince1970)
-        guard commitLedger() else {
+        guard commitLedger(.inbound(id)) else {
             // RPCSession has not been constructed. Do not authorize a second attempt.
             inbound[id]?.workerStop = .launchFailed
             scheduleEvaluation()
-            throw Self.workerWriteRefusal
+            throw Self.writeRefusal
         }
     }
 
@@ -156,8 +162,9 @@ extension FleetDispatch {
             entry.record.failureDetail = entry.record.failureDetail ?? (reason == .interrupted ? "restarted" : "Worker launch could not be confirmed.")
         }
         inbound[id] = entry
-        guard commitLedger(), let saved = inbound[id] else {
+        guard commitLedger(.inbound(id)), let saved = savedInbound[id] else {
             inbound[id] = pending
+            workerReceipts[id] = pending.record
             scheduleEvaluation()
             return reply(.failure(Self.workerStopPending))
         }
