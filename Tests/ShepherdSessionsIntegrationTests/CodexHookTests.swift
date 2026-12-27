@@ -9,18 +9,26 @@ import ShepherdTestSupport
 /// The host runs a Codex thread's Notification hooks from the events its adapter emits (`MuseHookTests`).
 @Suite("Codex notification hooks", .integrationTimeLimit)
 struct CodexHookTests {
+    private static func space(in folder: URL, hooks: [String: Any]) throws -> URL {
+        let space = folder.appendingPathComponent("space")
+        try FileManager.default.createDirectory(at: space.appendingPathComponent(".shepherd"), withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: ["hooks": hooks]).write(to: space.appendingPathComponent(".shepherd/hooks.json"))
+        return space
+    }
+
+    private static func features(_ engine: String, in folder: URL, space: URL, queue: DispatchQueue) -> KestrelFeatures {
+        KestrelFeatures(agentID: AgentID(), sessionID: "test", cwd: space.path, environment: [
+            "SHEPHERD_HARNESS_ENGINE": engine, HooksExtension.environmentKey: folder.appendingPathComponent("support/hooks").path,
+        ], userHome: folder.appendingPathComponent("home").path, stateDirectory: folder, queue: queue)
+    }
+
     @Test func failuresSignInsAndCodexsOwnQuestionsNotify() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("codex-hooks-\(UUID())")
         defer { try? FileManager.default.removeItem(at: folder) }
-        let space = folder.appendingPathComponent("space")
-        try FileManager.default.createDirectory(at: space.appendingPathComponent(".shepherd"), withIntermediateDirectories: true)
-        let hooks: [String: Any] = ["hooks": ["Notification": [["hooks": [["type": "command", "command": "cat >> heard; echo >> heard"]]]]]]
-        try JSONSerialization.data(withJSONObject: hooks).write(to: space.appendingPathComponent(".shepherd/hooks.json"))
+        let space = try Self.space(in: folder, hooks: ["Notification": [["hooks": [["type": "command", "command": "cat >> heard; echo >> heard"]]]]])
 
         let queue = DispatchQueue(label: "codex-hooks")
-        let features = KestrelFeatures(agentID: AgentID(), sessionID: "test", cwd: space.path, environment: [
-            "SHEPHERD_HARNESS_ENGINE": "codex", HooksExtension.environmentKey: folder.appendingPathComponent("support/hooks").path,
-        ], userHome: folder.appendingPathComponent("home").path, stateDirectory: folder, queue: queue)
+        let features = Self.features("codex", in: folder, space: space, queue: queue)
         defer { withExtendedLifetime(features) {} }
         #expect(features.adapterAsks && features.holds == [.input, .settle, .tool] && features.harnessName == "Codex")
         func failed(_ message: String) -> RPCEvent {
@@ -44,15 +52,10 @@ struct CodexHookTests {
     func aHookOnApplyPatchSeesCodexsPatches(_ harness: String, _ matcher: String, _ tool: String, _ allowed: Bool) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("codex-hooks-\(UUID())")
         defer { try? FileManager.default.removeItem(at: folder) }
-        let space = folder.appendingPathComponent("space")
-        try FileManager.default.createDirectory(at: space.appendingPathComponent(".shepherd"), withIntermediateDirectories: true)
-        let hooks: [String: Any] = ["hooks": ["PreToolUse": [["matcher": matcher, "hooks": [["type": "command", "command": "echo no >&2; exit 2"]]]]]]
-        try JSONSerialization.data(withJSONObject: hooks).write(to: space.appendingPathComponent(".shepherd/hooks.json"))
+        let space = try Self.space(in: folder, hooks: ["PreToolUse": [["matcher": matcher, "hooks": [["type": "command", "command": "echo no >&2; exit 2"]]]]])
 
         let queue = DispatchQueue(label: "codex-hooks-patch")
-        let features = KestrelFeatures(agentID: AgentID(), sessionID: "test", cwd: space.path, environment: [
-            "SHEPHERD_HARNESS_ENGINE": harness, HooksExtension.environmentKey: folder.appendingPathComponent("support/hooks").path,
-        ], userHome: folder.appendingPathComponent("home").path, stateDirectory: folder, queue: queue)
+        let features = Self.features(harness, in: folder, space: space, queue: queue)
         defer { withExtendedLifetime(features) {} }
         let answered = Locked<Bool?>(nil)
         queue.sync {
@@ -68,15 +71,10 @@ struct CodexHookTests {
     @Test func aHookThatOutlivesItsThreadSaysNothing() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("codex-hooks-\(UUID())")
         defer { try? FileManager.default.removeItem(at: folder) }
-        let space = folder.appendingPathComponent("space")
-        try FileManager.default.createDirectory(at: space.appendingPathComponent(".shepherd"), withIntermediateDirectories: true)
-        let hooks: [String: Any] = ["hooks": ["Notification": [["hooks": [["type": "command", "command": "echo >> ran", "statusMessage": "Telling you"]]]]]]
-        try JSONSerialization.data(withJSONObject: hooks).write(to: space.appendingPathComponent(".shepherd/hooks.json"))
+        let space = try Self.space(in: folder, hooks: ["Notification": [["hooks": [["type": "command", "command": "echo >> ran", "statusMessage": "Telling you"]]]]])
 
         let queue = DispatchQueue(label: "codex-hooks-gone")
-        var features: KestrelFeatures? = KestrelFeatures(agentID: AgentID(), sessionID: "test", cwd: space.path, environment: [
-            "SHEPHERD_HARNESS_ENGINE": "codex", HooksExtension.environmentKey: folder.appendingPathComponent("support/hooks").path,
-        ], userHome: folder.appendingPathComponent("home").path, stateDirectory: folder, queue: queue)
+        var features: KestrelFeatures? = Self.features("codex", in: folder, space: space, queue: queue)
         // What an answer under way on the queue holds as the last owner of the features lets go.
         let running = try #require(features?.hooks)
         defer { withExtendedLifetime(running) {} }
@@ -114,17 +112,12 @@ struct CodexHookTests {
     @Test func claudesCompactionRunsItsHooks() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("claude-hooks-\(UUID())")
         defer { try? FileManager.default.removeItem(at: folder) }
-        let space = folder.appendingPathComponent("space")
-        try FileManager.default.createDirectory(at: space.appendingPathComponent(".shepherd"), withIntermediateDirectories: true)
         func command(_ line: String) -> [[String: Any]] { [["hooks": [["type": "command", "command": line]]]] }
-        let hooks: [String: Any] = ["hooks": ["PreCompact": command("touch before"), "PostCompact": command("touch after"),
-                                              "SessionStart": command("cat >> started")]]
-        try JSONSerialization.data(withJSONObject: hooks).write(to: space.appendingPathComponent(".shepherd/hooks.json"))
+        let space = try Self.space(in: folder, hooks: ["PreCompact": command("touch before"), "PostCompact": command("touch after"),
+                                                       "SessionStart": command("cat >> started")])
 
         let queue = DispatchQueue(label: "claude-hooks")
-        let features = KestrelFeatures(agentID: AgentID(), sessionID: "test", cwd: space.path, environment: [
-            "SHEPHERD_HARNESS_ENGINE": "claude", HooksExtension.environmentKey: folder.appendingPathComponent("support/hooks").path,
-        ], userHome: folder.appendingPathComponent("home").path, stateDirectory: folder, queue: queue)
+        let features = Self.features("claude", in: folder, space: space, queue: queue)
         defer { withExtendedLifetime(features) {} }
         queue.sync {
             for phase in ["start", "end"] {

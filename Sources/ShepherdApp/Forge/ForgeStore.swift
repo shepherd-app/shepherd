@@ -92,6 +92,8 @@ final class ForgeStore {
     // MARK: The main sidebar
 
     private(set) var sidebar: ForgeSidebar?
+    /// Pin changes answered so far: a sidebar read that one overtook holds the pins from before it.
+    @ObservationIgnored private var pinChanges = 0
 
     init(transport: @escaping Transport) {
         self.transport = transport
@@ -109,9 +111,10 @@ final class ForgeStore {
     // MARK: Loading
 
     /// The page opened: read the repositories (the picker) once, then every repository's lists.
-    /// `opening` (a pin) stands in for the list's first row.
+    /// `opening` (a pin) stands in for the list's first row. The main sidebar reads on its own:
+    /// its searches are slow, and nothing here needs them.
     func start(opening ref: ForgeItemRef? = nil) async {
-        await loadSidebar()
+        Task { await loadSidebar() }
         guard !reposLoaded else { return }
         switch await transport(.repos) {
         case .success(.repos(let found)):
@@ -441,6 +444,7 @@ final class ForgeStore {
         working = false
         switch result {
         case .success(.sidebar(let next)):
+            pinChanges += 1
             sidebar = ForgeSidebar(pins: next.pins, needsYou: sidebar?.needsYou ?? next.needsYou, pinsProblem: next.pinsProblem)
             return true
         case .success:
@@ -461,9 +465,17 @@ final class ForgeStore {
         await perform(.setPinned(ref: ref, title: title, pinned: !isPinned(ref)))
     }
 
-    /// Pins and the Needs you count, for the main sidebar.
+    /// Pins and the Needs you count, for the main sidebar. The host reads the pins as the request
+    /// starts, so an answer a pin change overtook is asked for again, never shown.
     func loadSidebar() async {
-        if case .success(.sidebar(let next)) = await transport(.sidebar) { sidebar = next }
+        while true {
+            let asked = pinChanges
+            guard case .success(.sidebar(let next)) = await transport(.sidebar) else { return }
+            if asked == pinChanges {
+                sidebar = next
+                return
+            }
+        }
     }
 
     // MARK: Deriving

@@ -215,7 +215,7 @@ struct SidebarGroupRow: View {
 
     var body: some View {
         let toggle = { vm.toggleRunGroup(group.foldKey) }
-        SHSidebarAutomationRow(group.name, word: group.word, tone: group.asking > 0 ? .attention : nil, attention: group.asking > 0,
+        SHSidebarAutomationRow(group.name, word: group.word, tone: group.asking > 0 ? .attention : nil,
                                expanded: open, symbol: SHGlyph.threadGroup.symbolName, folds: "threads", toggle: toggle)
             .equatable()
             .sidebarTapRow(action: toggle)
@@ -260,7 +260,7 @@ struct SidebarAutomationRow: View {
         let key = automation.key
         let toggle = { vm.toggleRunGroup(SidebarLists.runGroupKey(key)) }
         SHSidebarAutomationRow(automation.name, word: automation.word, tone: automation.tone, unread: automation.unread,
-                               attention: automation.attention, selected: automation.selected && !automation.pick, expanded: expanded, toggle: toggle)
+                               selected: automation.selected && !automation.pick, expanded: expanded, toggle: toggle)
             .equatable()
             .help(automation.help)
             // A loop's waiting Pick in Needs you opens the pick.

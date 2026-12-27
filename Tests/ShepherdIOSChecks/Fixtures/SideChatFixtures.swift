@@ -111,7 +111,6 @@ extension FixtureCatalog {
         await FixtureCheck.wait("the side chat's answer to draw", seconds: 12) {
             app.threads.store(for: FixtureData.ref(sideChat)).snapshot?.messages.count == 2
         }
-        // The side chat's own composer offers no `/btw` of its own (it is no thread of its own).
         check(TriggerFlowCheck.element("End") != nil, "the side chat shows End")
     }
 

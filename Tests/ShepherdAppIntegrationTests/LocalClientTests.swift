@@ -546,7 +546,7 @@ struct LocalClientTests {
         #expect(NewThreadState.hosts(vm).map(\.name) == ["This Mac"])
         #expect(hosts.connections.isEmpty, "This Mac is no host the UI lists")
         try await eventuallyOnMain("the host to leave its threads' banners to the app") { host.server.localAppConnected }
-        #expect(hosts.pairedConnections.isEmpty)
+        #expect(hosts.connections.isEmpty)
 
         // A send, as the composer sends it.
         try await eventuallyAsync("its pi to serve", timeout: .seconds(20)) {
@@ -622,7 +622,7 @@ struct LocalClientTests {
         }
         let row = try #require(vm.sidebarLists.all.first { $0.id == .local(run) })
         #expect(row.automation == key.automation, "the run's row offers Stop and Run Now")
-        #expect(vm.automationRun(try #require(vm.state.automations.first), agent: vm.automationAgent(try #require(vm.state.automations.first))) != nil)
+        #expect(vm.state.automations.first?.agentID == run && vm.openAutomationRuns[key.automation]?.agentID == run)
 
         // The automation's banner posts here, not on the host, while the app is connected.
         var heard: [String] = []

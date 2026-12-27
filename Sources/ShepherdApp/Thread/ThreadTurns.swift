@@ -405,9 +405,9 @@ struct AgentTurn: View, Equatable {
                 case _ where folded:
                     EmptyView()
                 case .thinking(_, _, _, _, true, _):
-                    itemView(item, planCallID: planCallID)
+                    itemView(item)
                 default:
-                    itemView(item, planCallID: planCallID).shArrival(entering, Self.entrance(item), edge: .bottom)
+                    itemView(item).shArrival(entering, Self.entrance(item), edge: .bottom)
                 }
             }
             // Between tools the turn ends in "Thinking…", which passes from the thread's tail into
@@ -415,7 +415,9 @@ struct AgentTurn: View, Equatable {
             if thinking { liveLine }
             if !live, !presentation.items.isEmpty {
                 Group {
-                    if AppSettings.shared.showsEditedFiles, let changes = cardChanges { changesCard(changes) }
+                    if AppSettings.shared.showsEditedFiles, let changes = cardChanges {
+                        TurnChangesCard(changes: changes, actions: turnActions, review: review)
+                    }
                     // The ProjectLead boards draw no footer under the coordinator's replies (a hidden one still reserves 40pt of the
                     // column); worker threads and every ordinary thread keep theirs.
                     if footer, projectCards == nil, !presentation.endsInError { turnFooter }
@@ -456,7 +458,7 @@ struct AgentTurn: View, Equatable {
         return .content
     }
 
-    @ViewBuilder private func itemView(_ item: NativeTurnPresentation.Item, planCallID: String?) -> some View {
+    @ViewBuilder private func itemView(_ item: NativeTurnPresentation.Item) -> some View {
         switch item {
         case .thinking(let id, _, let blocks, let seconds, let live, let since):
             ThinkingRow(seconds: seconds, blocks: blocks, live: live, since: since, isExpanded: openThinking.contains(id)) {
@@ -468,9 +470,7 @@ struct AgentTurn: View, Equatable {
             Prose(prose: prose, maxWidth: projectCards != nil || workerStyle != nil ? SHLeadMetrics.columnWidth : AppLayout.proseMaxWidth, writingFence: live && prose.endsInOpenFence).equatable()
                 .environment(\.shProseHTML, true)
                 .environment(\.shProsePictures, SHProsePictures(presentation.replyImages))
-        case .activity(_, let bursts):
-            let lines = ActivityLinesView(bursts: bursts, review: review, cards: projectCards, planCallID: planCallID)
-            if !lines.drawsNothing { lines.equatable() }
+        case .activity: EmptyView()
         case .subagents where projectCards != nil:
             // A Project's coordinator delegates through ordinary Project threads, never subagents, and its conversation has no
             // inspector: the record line would be a control that opens nothing. A worker's helpers keep theirs, as in any thread.
@@ -531,10 +531,6 @@ struct AgentTurn: View, Equatable {
         return { subagentActions.inspect(first) }
     }
 
-    private func changesCard(_ changes: NativeTurnChanges) -> some View {
-        TurnChangesCard(changes: changes, actions: turnActions, review: review)
-    }
-
     /// Copy and retry, then "2:44 PM · 3m 12s · 23 tool calls" and "3 subagents" as a link to
     /// the first run.
     /// A folded turn's footer is its time alone: "Worked for" already says how long, and its line opens to the calls.
@@ -549,8 +545,7 @@ struct AgentTurn: View, Equatable {
             link: subagents.count == 0 || subagentActions == nil ? nil : nativeCount(subagents.count, "subagent"),
             onLink: openFirstRun,
             onCopy: presentation.hasCopyText ? {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(presentation.copyText, forType: .string)
+                copyToClipboard(presentation.copyText)
             } : nil,
             onRetry: retry,
             timing: presentation.timing.map(SHResponseTimingModel.init))

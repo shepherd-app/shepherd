@@ -67,7 +67,7 @@ extension MuseBridge {
                 if terminal != "cancelled" {
                     let error = params["error"] as? MuseFrame
                     switch error?["kind"] as? String {
-                    case "authRequired": message["errorMessage"] = "Sign in to Muse Code in Shepherd, then send your message again."
+                    case "authRequired": message["errorMessage"] = sendAuthenticationFailure
                     case "mcpLinkError": message["errorMessage"] = "Muse Code could not connect to an MCP server."
                     case "contextOverflow": message["errorMessage"] = "Muse Code ran out of context. Compact the conversation, then send your message again."
                     default:

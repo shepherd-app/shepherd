@@ -177,7 +177,7 @@ struct SidebarItem: View, Equatable {
         // Tapping a row opens it and engages the list keys on it, as a click focuses a Mac list.
         return Button {
             navigator.engagePadList(row.id)
-            open(row)
+            PadSidebarRowMenu.open(row, hosts: hosts, navigator: navigator)
             // A repeat tap can leave the engagement flag unchanged after the composer took focus.
             if row.selected, !phone { listFocus?.wrappedValue = true }
         } label: {
@@ -204,7 +204,7 @@ struct SidebarItem: View, Equatable {
         // A loop's waiting Pick in Needs you opens the pick.
         return Button { automation.pick ? AutomationsHooks.openPick(key, navigator: navigator) : AutomationsHooks.open(key, navigator: navigator) } label: {
             SHSidebarAutomationRow(automation.name, word: automation.word, tone: automation.tone, unread: automation.unread,
-                                   attention: automation.attention, selected: automation.selected && !automation.pick, expanded: expanded, toggle: toggle)
+                                   selected: automation.selected && !automation.pick, expanded: expanded, toggle: toggle)
                 .equatable()
         }
         .buttonStyle(.plain)
@@ -218,11 +218,9 @@ struct SidebarItem: View, Equatable {
     /// A thread group's row (Thread groups): a tap or its chevron shows or hides its threads; its long press renames or ungroups it.
     private func groupRow(_ group: SidebarThreadGroup, open: Bool) -> some View {
         let toggle = { SidebarThreads.of(hosts).toggleFold(group.foldKey) }
-        let threads = group.rows.compactMap { row -> AgentRef? in
-            if case .remote(let ref) = row.id { AgentRef(host: ref.hostID, agent: ref.agentID) } else { nil }
-        }
+        let threads = group.rows.compactMap(\.threadRef)
         return Button(action: toggle) {
-            SHSidebarAutomationRow(group.name, word: group.word, tone: group.asking > 0 ? .attention : nil, attention: group.asking > 0,
+            SHSidebarAutomationRow(group.name, word: group.word, tone: group.asking > 0 ? .attention : nil,
                                    expanded: open, symbol: SHGlyph.threadGroup.symbolName, folds: "threads", toggle: toggle)
                 .equatable()
         }
@@ -260,19 +258,6 @@ struct SidebarItem: View, Equatable {
             }
         }
     }
-
-    /// A thread opens its screen; a design its canvas.
-    private func open(_ row: SidebarListRow) {
-        if row.section == .designs, let design = PadSidebarRowMenu.design(row.id, hosts: hosts) {
-            PadDesignHooks.open(design, navigator: navigator)
-            return
-        }
-        switch row.id {
-        case .remote(let ref): navigator.open(.thread(AgentRef(host: ref.hostID, agent: ref.agentID)))
-        case .remoteDesign(let ref): PadDesignHooks.open(PadDesignRef(host: ref.hostID, design: ref.designID), navigator: navigator)
-        case .local, .design, .dispatch: break
-        }
-    }
 }
 
 extension SidebarActivityItem {
@@ -287,7 +272,7 @@ extension SidebarActivityItem {
 }
 
 /// A row's long press: a thread's is the Mac's row menu, a design's opens it in a new window.
-private struct PadSidebarRowMenu: View {
+struct PadSidebarRowMenu: View {
     let row: SidebarListRow
     @Environment(MobileHosts.self) private var hosts
 
@@ -296,6 +281,19 @@ private struct PadSidebarRowMenu: View {
             if let design = Self.design(row.id, hosts: hosts) { PadDesignWindowButton(design: design) }
         } else if case .remote(let ref) = row.id {
             ThreadRowMenu(thread: AgentRef(host: ref.hostID, agent: ref.agentID))
+        }
+    }
+
+    /// A row's tap: its design, or its thread.
+    static func open(_ row: SidebarListRow, hosts: MobileHosts, navigator: MobileNavigator) {
+        if row.section == .designs, let design = design(row.id, hosts: hosts) {
+            PadDesignHooks.open(design, navigator: navigator)
+            return
+        }
+        switch row.id {
+        case .remote(let ref): navigator.open(.thread(AgentRef(host: ref.hostID, agent: ref.agentID)))
+        case .remoteDesign(let ref): PadDesignHooks.open(PadDesignRef(host: ref.hostID, design: ref.designID), navigator: navigator)
+        case .local, .design, .dispatch: break
         }
     }
 

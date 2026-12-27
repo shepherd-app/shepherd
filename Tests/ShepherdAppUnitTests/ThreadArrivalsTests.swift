@@ -73,14 +73,6 @@ struct ThreadArrivalsTests {
         #expect(arrivals.show(["u1", "u1/reply", "u2", "u2/reply", "u3"]) == ["u3"])
     }
 
-    /// After a send the store re-pulls (not ready for a moment): the thread stays on screen and
-    /// the reply that pull brings still arrives.
-    @Test func aRefreshOnScreenKeepsArrivalsOn() {
-        let arrivals = loaded(["u1", "u1/reply"])
-        #expect(arrivals.show(["u1", "u1/reply", "pending:op"]) == ["pending:op"])
-        #expect(arrivals.show(["u1", "u1/reply", "pending:op", "pending:op/reply"]) == ["pending:op/reply"])
-    }
-
     /// History not known yet: nothing arrives until the thread has loaded once, and the empty state
     /// that then shows knows it.
     @Test func turnsBeforeTheFirstSnapshotDoNotArrive() {

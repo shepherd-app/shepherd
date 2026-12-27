@@ -60,7 +60,6 @@ public enum SHTerminalMetrics {
     /// The new terminal menu (NewTerminalMenu): as wide as the Changes scope menu, so "<space> on
     /// <host>" fits for a usual space name.
     public static let menuWidth: CGFloat = 340
-    public static let menuTallRowHeight: CGFloat = 36
     public static let menuRadius: CGFloat = 10
 }
 
@@ -578,7 +577,7 @@ public struct SHTerminalSelectionBar: View {
 
 /// The new terminal menu (NewTerminalMenu: + or a right-click on a tab): 290pt, 6pt in, radius
 /// 10, the popover's fill, line and shadow. Its rows are the Changes menus' rows
-/// (`SHChangesMenuRow`), two-line ones at least 36pt, with their chords as keycaps.
+/// (`SHChangesMenuRow`), with their chords as keycaps.
 public struct SHTerminalMenu<Content: View>: View {
     let content: Content
 

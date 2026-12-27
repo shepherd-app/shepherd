@@ -106,7 +106,9 @@ final class KestrelNamer {
     /// The person's first message: the thread's objective, named at once.
     func opening(_ text: String, isGoal: Bool = false) {
         let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !done, !prompt.isEmpty, isGoal || !prompt.hasPrefix("/") else { return }
+        // The composer sends a leading skill chip as /skill:name, not a control command.
+        guard !done, !prompt.isEmpty,
+              isGoal || !prompt.hasPrefix("/") || prompt.contains(#/^\/skill:\S/#) else { return }
         done = true
         opening = prompt
         generate(prompt: prompt, reply: nil, work: []) { [weak self] title in

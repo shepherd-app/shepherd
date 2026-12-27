@@ -3,6 +3,7 @@ import UIKit
 import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdViews
 
 /// One run on iPhone (MobileSubagent board): its name and state as the title, the goal from the
 /// parent, its question while it waits on you, its own transcript following live, and a steer
@@ -151,7 +152,7 @@ struct SubagentRunView: View {
                 follow { follower in
                     follower.userScrolling = phase == .interacting
                     if phase == .idle, old == .interacting || old == .decelerating {
-                        follower.observe(distanceFromBottom: Self.probe(context.geometry).distance, userIntent: true)
+                        follower.observe(distanceFromBottom: NativeScrollProbe(context.geometry).distance, userIntent: true)
                     }
                     return false
                 }
@@ -201,13 +202,7 @@ struct SubagentRunView: View {
     }
 
     private static func reading(_ geometry: ScrollGeometry) -> TailReading {
-        TailReading(probe: probe(geometry), width: geometry.containerSize.width)
-    }
-
-    private static func probe(_ geometry: ScrollGeometry) -> NativeScrollProbe {
-        NativeScrollProbe(content: geometry.contentSize.height, offset: geometry.contentOffset.y,
-                          container: geometry.containerSize.height, insetTop: geometry.contentInsets.top,
-                          insetBottom: geometry.contentInsets.bottom)
+        TailReading(probe: NativeScrollProbe(geometry), width: geometry.containerSize.width)
     }
 
     /// "step 1 of 3 · 62%" beside a live run's goal.

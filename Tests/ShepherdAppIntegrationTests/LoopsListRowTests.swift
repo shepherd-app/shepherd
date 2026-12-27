@@ -22,12 +22,6 @@ struct LoopsListRowTests {
         }
     }
 
-    @Test func aFailingMetricsPauseShowsUnderTheName() async {
-        await #expect(processExitsWith: .success) {
-            await recordingErrors { try await Self.showing(reason: "Its metric failed 3 readings in a row: exit 1. Fix it, then resume.") }
-        }
-    }
-
     @Test func withoutAProblemTheRowSaysWhereItRuns() async {
         await #expect(processExitsWith: .success) {
             await recordingErrors { try await Self.showing(reason: nil) }

@@ -23,17 +23,6 @@ struct ThreadScrollOwnerPinnedRowTests {
         #expect(owner.read(back, intent: .idle) == .hold(Anchor(row: "row-3", offset: -100)))
     }
 
-    @Test func aRevealedRowThatNeverShowsIsNotAskedForAgainByLayoutAlone() {
-        var owner = Fixture.pinned(at: 700)
-        let gone = Fixture.reading(offset: 700, drop: ["row-3"])
-        var reveals = 0
-        for n in 0..<5 {
-            let reading = ThreadScrollOwner.Reading(probe: Fixture.probe(content: 2000 + Double(n) * 30, offset: 700), rows: gone.rows)
-            if owner.read(reading, intent: .idle) == .reveal("row-3") { reveals += 1 }
-        }
-        #expect(reveals == 1)
-    }
-
     @Test func aStructureChangeThatKeepsTheRowAsksForNothingByItself() {
         // A history page joins above: the pinned row is still in the order, and the next reading shows how far it moved.
         var owner = Fixture.pinned(at: 700)

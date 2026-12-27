@@ -18,7 +18,6 @@ public enum SHJumpMetrics {
     // The card is the palette's: 680 wide, 112pt down, a 58pt search row, 46pt rows, a 42pt footer.
     public static let width: CGFloat = SHPaletteMetrics.width
     public static let top: CGFloat = SHPaletteMetrics.top
-    public static let searchHeight: CGFloat = SHPaletteMetrics.searchHeight
     /// A row: 46pt, 10pt in, radius 9, 12pt between its picture and words; the picture 44 by 28 at
     /// radius 5; the name in 14, its line in 12.
     public static let rowHeight: CGFloat = 46
@@ -29,7 +28,6 @@ public enum SHJumpMetrics {
     public static let pictureRadius: CGFloat = 5
     public static let titleSize: CGFloat = 14
     public static let metaSize: CGFloat = 12
-    public static let footerHeight: CGFloat = SHPaletteMetrics.footerHeight
     public static let footerSpacing: CGFloat = SH.Space.xl
     public static let footerTextSize: CGFloat = 12
     /// Rows the card shows before its list scrolls.
@@ -171,15 +169,13 @@ public struct SHJumpCard<Search: View, Results: View, Footer: View>: View {
 
     public var body: some View {
         let M = SHPaletteMetrics.self
-        VStack(spacing: 0) {
+        SHPaletteCard {
             search()
                 .padding(.leading, M.searchLeading)
                 .padding(.trailing, M.searchTrailing)
-                .frame(height: M.searchHeight)
+        } results: {
             results()
-                .padding(.top, M.listTop)
-                .padding(.horizontal, M.listSide)
-                .padding(.bottom, M.listBottom)
+        } footer: {
             footer()
                 .font(.shSans(SHJumpMetrics.footerTextSize))
                 .foregroundStyle(Color.sh.textTertiary)
@@ -189,7 +185,6 @@ public struct SHJumpCard<Search: View, Results: View, Footer: View>: View {
                 .background(Color.sh.bgHover)
                 .overlay(alignment: .top) { SHHairline() }
         }
-        .shPopover(radius: SH.Radius.xxl, line: .sh.lineSubtle)
     }
 }
 

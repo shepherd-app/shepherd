@@ -337,7 +337,7 @@ final class BrowserSession {
 
     func makeTab(source: BrowserTabSource) -> BrowserSession {
         let page = BrowserSession(agentID: agentID, dataStores: dataStores, remote: remote,
-                                  websiteDataStore: websiteDataStore ?? webView?.configuration.websiteDataStore)
+                                  websiteDataStore: websiteDataStore)
         page.tabSource = source
         page.devServers = devServers
         page.onUserInput = onUserInput
@@ -345,7 +345,7 @@ final class BrowserSession {
     }
 
     @ObservationIgnored let dataStores: BrowserDataStores
-    @ObservationIgnored private let websiteDataStore: WKWebsiteDataStore?
+    @ObservationIgnored private let websiteDataStore: WKWebsiteDataStore
     /// A remote thread's page: which host it is on and how its ports are forwarded. Nil for a
     /// local thread's.
     @ObservationIgnored let remote: BrowserRemote?
@@ -1068,7 +1068,6 @@ final class BrowserSession {
         let configuration = supplied ?? WKWebViewConfiguration()
         configuration.userContentController = WKUserContentController()
         configuration.websiteDataStore = websiteDataStore
-            ?? remote.map { dataStores.store(forRemote: $0.ref) } ?? dataStores.store(for: agentID)
         let delegate = Delegate(session: self)
         self.delegate = delegate
         let content = configuration.userContentController

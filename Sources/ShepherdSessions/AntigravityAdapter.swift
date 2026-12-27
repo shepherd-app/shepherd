@@ -56,8 +56,8 @@ public enum AntigravityAdapter {
         }
         process.environment = agyEnvironment
         let bridge = try AntigravityBridge(configuration: configuration,
-                                           host: { try MuseAdapter.write($0, to: hostOutput) },
-                                           server: { try MuseAdapter.write($0, to: agyInput.fileHandleForWriting) },
+                                           host: { try AdapterLines.write($0, to: hostOutput) },
+                                           server: { try AdapterLines.write($0, to: agyInput.fileHandleForWriting) },
                                            stopTimeout: stopTimeout)
         do { try process.run() } catch { throw AntigravityFailure("Couldn't start agy.") }
         let tree = OwnedProcessTree(root: process.processIdentifier)

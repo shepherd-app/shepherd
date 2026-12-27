@@ -110,9 +110,6 @@ final class SidebarThreads {
         report(marks)
     }
 
-    /// A run group's row was pressed.
-    func toggleRunGroup(_ key: AutomationKey) { mutate { $0.toggleRunGroup(key) } }
-
     func isPinned(_ ref: AgentRef) -> Bool { state.isPinned(Self.fleet(ref)) }
 
     func togglePin(_ ref: AgentRef) {

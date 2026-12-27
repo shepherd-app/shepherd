@@ -38,8 +38,6 @@ struct LoopPageModel: Equatable {
     var unit: String?
     /// "−56 ms in 30 days · 112 to go".
     var trend: String?
-    /// "p95 checkout latency" over the journal's chart: the goal's metric, in words.
-    var metricTitle: String?
     var points: [LoopChartPoint] = []
     var targetValue: Double?
     var targetLabel: String?
@@ -124,7 +122,6 @@ struct LoopPageModel: Equatable {
             model.value = values.last.map { LoopWords.number($0.value) }
             model.unit = metric.unit
             model.trend = LoopWords.trend(record?.readings ?? [], metric: metric, now: now)
-            model.metricTitle = spec.goal
             model.points = values.map { LoopChartPoint(x: $0.at, y: $0.value) }
             model.targetValue = metric.target
             model.targetLabel = "target " + LoopWords.metric(metric.target, unit: metric.unit)

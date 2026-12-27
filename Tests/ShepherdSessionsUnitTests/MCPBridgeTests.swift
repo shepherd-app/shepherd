@@ -139,7 +139,12 @@ struct MCPBridgeTests {
                     ] as [String: Any]]
                 case "tools/list":
                     payload = ["jsonrpc": "2.0", "id": id, "result": [
-                        "tools": [["name": "search_docs", "description": "Search docs", "inputSchema": ["type": "object"]]]
+                        "tools": [["name": "search_docs", "description": "Search docs", "inputSchema": [
+                            "type": "object", "required": ["q", "limit"], "additionalProperties": false, "properties": [
+                                "q": ["type": "string", "description": "Words", "minLength": 1],
+                                "limit": ["type": "integer", "maximum": 50, "minimum": 1, "default": 10]
+                            ] as [String: Any]
+                        ] as [String: Any]] as [String: Any]]
                     ]]
                 case "tools/call":
                     payload = ["jsonrpc": "2.0", "id": id, "result": [
@@ -205,6 +210,11 @@ struct MCPBridgeTests {
         let listReply = try #require(collected.first { $0["id"] as? Int == 2 }?["result"] as? [String: Any])
         let tools = try #require(listReply["tools"] as? [[String: Any]])
         #expect(tools.first?["name"] as? String == "search_docs")
+        // A restarted bridge must list the same tools in the same bytes, so the order is written out here.
+        let listed = collector.all().map { String(decoding: $0, as: UTF8.self) }.first { $0.contains("inputSchema") }
+        #expect(listed == #"{"id":2,"jsonrpc":"2.0","result":{"tools":[{"description":"Search docs","inputSchema":{"additionalProperties":false,"#
+            + #""properties":{"limit":{"default":10,"maximum":50,"minimum":1,"type":"integer"},"q":{"description":"Words","minLength":1,"type":"string"}},"#
+            + #""required":["q","limit"],"type":"object"},"name":"search_docs"}]}}"#)
         let callReply = try #require(collected.first { $0["id"] as? Int == 3 }?["result"] as? [String: Any])
         let content = try #require(callReply["content"] as? [[String: Any]])
         #expect(content.first?["text"] as? String == "found 1 doc")

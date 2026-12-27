@@ -100,8 +100,6 @@ struct DesignsPageModel: Equatable {
     var systems: [System] = []
     /// The projects a system can be built from; none leaves "Build one from a repo" disabled.
     var projects: [Project] = []
-    /// The filter matched nothing (there are designs).
-    var noMatch = false
 
     static let columns = 4
     static let systemColumns = 3
@@ -188,7 +186,6 @@ struct DesignsPageModel: Equatable {
         }
         model.systems = cards
         model.projects = spaces.filter { !$0.hidden }.map { Project(id: $0.id, name: $0.name) }
-        model.noMatch = !canvases.isEmpty && matching.isEmpty
         model.importing = importing
         return model
     }
@@ -196,12 +193,9 @@ struct DesignsPageModel: Equatable {
     /// A card's line after its system: its boards, its open comments, and "phone" when its first
     /// board is a phone's ("4 boards · 2 comments", "9 boards · phone").
     static func detail(boards: Int, comments: Int, phone: Bool) -> String {
-        [boardsText(boards), comments == 0 ? nil : comments == 1 ? "1 comment" : "\(comments) comments", phone ? "phone" : nil]
+        [RemoteDesignPresentation.boardsText(boards), comments == 0 ? nil : comments == 1 ? "1 comment" : "\(comments) comments", phone ? "phone" : nil]
             .compactMap { $0 }.joined(separator: " · ")
     }
-
-    /// "1 board", "4 boards".
-    static func boardsText(_ count: Int) -> String { count == 1 ? "1 board" : "\(count) boards" }
 
     /// "1 design", "3 designs".
     static func designsText(_ count: Int) -> String { count == 1 ? "1 design" : "\(count) designs" }

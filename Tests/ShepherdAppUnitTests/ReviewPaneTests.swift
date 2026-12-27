@@ -303,6 +303,137 @@ struct ReviewPaneModelTests {
             return line.text.runs.allSatisfy { $0.foregroundColor == nil }
         }, "stale colors never show on changed content")
     }
+
+    // MARK: Coloring order
+
+    private static func goFiles(_ names: String...) -> [DiffFile] {
+        names.map { name in
+            DiffFile(oldPath: name, newPath: name, displayPath: name, isNew: false, isDeleted: false, isRenamed: false, isBinary: false,
+                     hunks: [DiffHunk(header: "@@ -1,2 +1,2 @@", lines: [
+                        DiffLine(kind: .context, text: "package main", oldLine: 1, newLine: 1, id: 0),
+                        DiffLine(kind: .removed, text: "var \(name.prefix(1)) = 1", oldLine: 2, newLine: nil, id: 1),
+                        DiffLine(kind: .added, text: "var \(name.prefix(1)) = 2", oldLine: nil, newLine: 2, id: 2),
+                     ])])
+        }
+    }
+
+    /// Runs `action` as the next file's colors land, before another file starts.
+    private static func atNextLanding(_ model: ReviewPaneModel, _ action: @escaping @MainActor @Sendable () -> Void) {
+        withObservationTracking { _ = model.highlights } onChange: { MainActor.assumeIsolated { action() } }
+    }
+
+    @Test func filesNobodyAskedForAreColoredInListOrder() async {
+        let model = ReviewSample.model(files: Self.goFiles("a.go", "b.go", "c.go"))
+        await model.highlightFiles(style: .theme)
+        #expect(model.coloringStarts == ["a.go", "b.go", "c.go"])
+    }
+
+    @Test func filesOnScreenAreColoredNextTheNewestFirstAndEveryFileOnce() async {
+        let files = Self.goFiles("a.go", "b.go", "c.go", "d.go", "e.go")
+        let model = ReviewSample.model(files: files)
+        Self.atNextLanding(model) {
+            model.fileAppeared("a.go")
+            model.fileAppeared("d.go")
+            model.fileAppeared("e.go")
+        }
+        await model.highlightFiles(style: .theme)
+        #expect(model.coloringStarts == ["a.go", "e.go", "d.go", "b.go", "c.go"])
+
+        let inOrder = ReviewSample.model(files: files)
+        await inOrder.highlightFiles(style: .theme)
+        #expect(model.highlights.mapValues(\.lines) == inOrder.highlights.mapValues(\.lines), "another order, the same colors")
+        #expect(model.highlights.mapValues(\.words) == inOrder.highlights.mapValues(\.words))
+        await model.highlightFiles(style: .theme)
+        #expect(model.coloringStarts.count == files.count, "a second pass has nothing left to color")
+    }
+
+    @Test func aFileScrolledAwayWaitsBehindTheOnesOnScreen() async {
+        let model = ReviewSample.model(files: Self.goFiles("a.go", "b.go", "c.go", "d.go", "e.go"))
+        Self.atNextLanding(model) {
+            model.fileAppeared("c.go")
+            model.fileAppeared("d.go")
+            model.fileAppeared("e.go")
+            model.fileDisappeared("e.go")
+            model.fileDisappeared("d.go")
+        }
+        await model.highlightFiles(style: .theme)
+        #expect(model.coloringStarts == ["a.go", "c.go", "b.go", "d.go", "e.go"])
+    }
+
+    /// Switching scopes fades one list into the next: the old section leaves after the new one
+    /// arrived, and the file is still on screen.
+    @Test func aFileStaysAskedForWhileAnyOfItsSectionsIsUp() async {
+        let model = ReviewSample.model(files: Self.goFiles("a.go", "b.go", "c.go"))
+        model.fileAppeared("c.go")
+        model.fileAppeared("c.go")
+        model.fileDisappeared("c.go")
+        await model.highlightFiles(style: .theme)
+        #expect(model.coloringStarts == ["c.go", "a.go", "b.go"])
+    }
+
+    @Test func theFileGoneToIsColoredBeforeItsNeighborsButOnlyOnce() async {
+        let model = ReviewSample.model(files: Self.goFiles("a.go", "b.go", "c.go", "d.go"))
+        Self.atNextLanding(model) {
+            model.select("c.go")
+            #expect(model.takeFocusRequest() == "c.go")
+            model.fileAppeared("c.go")
+            model.fileAppeared("d.go")
+        }
+        await model.highlightFiles(style: .theme)
+        #expect(model.coloringStarts == ["a.go", "c.go", "d.go", "b.go"])
+
+        // Scrolled away since, the current file has no claim on the next load.
+        model.fileDisappeared("c.go")
+        model.session.files = Self.goFiles("a.go", "b.go", "c.go", "d.go").map { file in
+            DiffFile(oldPath: file.oldPath, newPath: file.newPath, displayPath: file.displayPath, isNew: false, isDeleted: false,
+                     isRenamed: false, isBinary: false, hunks: [DiffHunk(header: "@@ -1 +1 @@", lines: file.hunks[0].lines)])
+        }
+        await model.highlightFiles(style: .theme)
+        #expect(model.coloringStarts.suffix(4) == ["d.go", "a.go", "b.go", "c.go"])
+    }
+
+    /// Folded files show no code; the docked pane's one file does even when viewed, so it still
+    /// goes before the files off screen.
+    @Test func aFoldedFileOnScreenWaitsBehindTheOpenOnesThere() async {
+        let model = ReviewSample.model(files: Self.goFiles("a.go", "b.go", "c.go"))
+        model.session.viewed = ["c.go"]
+        model.fileAppeared("b.go")
+        model.fileAppeared("c.go")
+        await model.highlightFiles(style: .theme)
+        #expect(model.coloringStarts == ["b.go", "c.go", "a.go"])
+    }
+
+    /// The n and p keys read every file's rows; that asks for no colors.
+    @Test func readingAFilesRowsAsksForNothing() async {
+        let files = Self.goFiles("a.go", "b.go", "c.go")
+        let model = ReviewSample.model(files: files)
+        for file in files { _ = model.changes(in: file) }
+        await model.highlightFiles(style: .theme)
+        #expect(model.coloringStarts == ["a.go", "b.go", "c.go"])
+    }
+
+    @Test func aCancelledPassColorsNothingMore() async {
+        let model = ReviewSample.model(files: Self.goFiles("a.go", "b.go", "c.go"))
+        let pass = Task { await model.highlightFiles(style: .theme) }
+        Self.atNextLanding(model) {
+            model.fileAppeared("c.go")
+            pass.cancel()
+        }
+        await pass.value
+        #expect(model.coloringStarts == ["a.go"] && Set(model.highlights.keys) == ["a.go"])
+    }
+
+    @Test func aReloadStopsTheOldPassAndTheNextOneColorsOnlyWhatIsLeft() async {
+        let files = Self.goFiles("a.go", "b.go", "c.go")
+        let model = ReviewSample.model(files: files)
+        model.fileAppeared("c.go")
+        Self.atNextLanding(model) { model.session.files = files }
+        await model.highlightFiles(style: .theme)
+        #expect(model.coloringStarts == ["c.go"])
+        await model.highlightFiles(style: .theme)
+        #expect(model.coloringStarts == ["c.go", "a.go", "b.go"])
+        #expect(files.allSatisfy { model.highlights[$0.id]?.version == model.session.filesVersion })
+    }
 }
 
 @Suite("Review touched paths")

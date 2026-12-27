@@ -74,7 +74,7 @@ struct CommandNoticeTests {
         _ = try await t.ready()
         try await t.feed(#"{"type":"extension_error","extensionPath":"command:\#(command)","event":"command","error":"Only a working goal can be paused."}"#)
         let row = try #require(notices(try await t.settle("the row") { !notices($0).isEmpty }).first)
-        #expect(row.role == "error" && row.blocks.first?.text == "Only a working goal can be paused.")
+        #expect(row.role == "custom" && row.blocks.first?.text == "Only a working goal can be paused.")
     }
 
     @Test func aToastNobodyAskedForIsStillDropped() async throws {

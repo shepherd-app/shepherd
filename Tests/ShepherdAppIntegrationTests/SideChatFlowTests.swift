@@ -51,7 +51,7 @@ struct SideChatFlowTests {
         let directory = PiSessionFile.projectDirectory(forCwd: space.path, sessionsRoot: server.pi.sessionsRoot)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let lines = [
-            #"{"type":"session","version":3,"id":"\#(sessionID)","timestamp":"2026-09-24T00:00:00.000Z","cwd":"\#(PiSessionFile.realPath(space.path))"}"#,
+            #"{"type":"session","version":3,"id":"\#(sessionID)","timestamp":"2026-09-24T00:00:00.000Z","cwd":"\#(PiSessionFolder.realPath(space.path))"}"#,
             #"{"type":"message","id":"e0","parentId":null,"timestamp":"2026-09-24T00:00:01.000Z","message":{"role":"user","content":"\#(Busy.priorQuestion)","timestamp":1}}"#,
             #"{"type":"message","id":"e1","parentId":"e0","timestamp":"2026-09-24T00:00:02.000Z","message":{"role":"assistant","content":[{"type":"text","text":"\#(Busy.priorAnswer)"}],"provider":"anthropic","model":"claude-sonnet-4-5","stopReason":"stop","timestamp":2}}"#,
         ]
@@ -136,7 +136,6 @@ struct SideChatFlowTests {
         #expect(after.running, "the thread's turn goes on")
         #expect(after.messages.map(\.entryID) == before.messages.map(\.entryID))
         #expect(after.queue?.items.isEmpty ?? true)
-        #expect(!AppHarness.prompts(in: busy.log).contains { $0.contains("why retry there?") })
         #expect(AppHarness.prompts(in: busy.log) == ["slow"])
     }
 

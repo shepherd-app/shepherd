@@ -30,7 +30,7 @@ struct RemoteHostBindingTests {
         let defaults = ScratchDefaults()
         defaults.set(try JSONEncoder().encode([config]), forKey: RemoteHostStore.defaultsKey)
         let store = RemoteHostStore(defaults: defaults, connects: false)
-        #expect(store.hosts.isEmpty && store.notInFleet == [config])
+        #expect(store.allConnections.isEmpty && store.notInFleet == [config])
         #expect(RemoteHostStore(defaults: defaults, connects: false).notInFleet == [config])
         store.dismissNotInFleet(id: config.id)
         #expect(RemoteHostStore(defaults: defaults, connects: false).notInFleet.isEmpty)
@@ -41,29 +41,29 @@ struct RemoteHostBindingTests {
         let defaults = ScratchDefaults()
         let store = RemoteHostStore(defaults: defaults, connects: false)
         store.addHost(name: "Builder", host: "builder.test", port: 7433, token: "fixture", fleetManaged: true)
-        let before = try #require(store.hosts.first)
+        let before = try #require(store.allConnections.first?.config)
         store.updateHost(id: before.id, name: before.name,
                          host: field == "address" ? "replacement.test" : before.host,
                          port: field == "port" ? 7434 : before.port,
                          token: field == "credential" ? "replacement-fixture" : before.token)
-        let after = try #require(store.hosts.first)
+        let after = try #require(store.allConnections.first?.config)
         #expect(after.id == before.id)
         #expect(after.bindingID != before.bindingID)
         let reloaded = RemoteHostStore(defaults: defaults, connects: false)
-        #expect(reloaded.hosts.first?.bindingID == after.bindingID)
+        #expect(reloaded.allConnections.first?.config.bindingID == after.bindingID)
     }
 
     @Test func renamingOrReconnectingAHostPreservesItsBinding() throws {
         let defaults = ScratchDefaults()
         let store = RemoteHostStore(defaults: defaults, connects: false)
         store.addHost(name: "Builder", host: "builder.test", port: 7433, token: "fixture", fleetManaged: true)
-        let original = try #require(store.hosts.first)
+        let original = try #require(store.allConnections.first?.config)
         store.updateHost(id: original.id, name: "Studio", host: original.host,
                          port: original.port, token: original.token)
         store.reconnect(id: original.id)
-        #expect(store.hosts.first?.bindingID == original.bindingID)
+        #expect(store.allConnections.first?.config.bindingID == original.bindingID)
         let reloaded = RemoteHostStore(defaults: defaults, connects: false)
-        #expect(reloaded.hosts.first?.bindingID == original.bindingID)
-        #expect(reloaded.hosts.first?.name == "Studio")
+        #expect(reloaded.allConnections.first?.config.bindingID == original.bindingID)
+        #expect(reloaded.allConnections.first?.config.name == "Studio")
     }
 }

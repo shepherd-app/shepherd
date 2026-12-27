@@ -91,17 +91,7 @@ public enum DesignBoardCheck {
 
     /// Where `needle` (lower-case ASCII) starts in `bytes`.
     static func occurrences(of needle: String, in bytes: [UInt8]) -> [Int] {
-        let needle = Array(needle.utf8)
-        guard let first = needle.first, bytes.count >= needle.count else { return [] }
-        var found: [Int] = []
-        var i = 0
-        let last = bytes.count - needle.count
-        while i <= last {
-            guard let at = bytes[i...last].firstIndex(of: first) else { break }
-            if bytes[at..<(at + needle.count)].elementsEqual(needle) { found.append(at) }
-            i = at + 1
-        }
-        return found
+        DesignBoardEdits.matches(of: Array(needle.utf8), in: bytes, overlapping: true)
     }
 
     /// `<tag` followed by a space, `>` or `/`: a tag, not a word that starts the same.

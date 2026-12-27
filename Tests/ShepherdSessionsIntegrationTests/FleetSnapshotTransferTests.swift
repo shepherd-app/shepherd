@@ -181,7 +181,7 @@ struct FleetSnapshotTransferTests {
         let canonical = PiHome.canonical(b.folder.path)
         try await FleetDispatchTests.wait("the target's spare", timeout: .seconds(60)) { Self.engine(b) { $0.spares.current(repo: canonical) } != nil }
         // 72 MiB over three files, each different, pushed: the target gets the commit from origin and has none of these blobs.
-        for index in 0..<3 { try Self.writeLargeTracked(24, to: "assets/large\(index).bin", in: a.folder, seed: index) }
+        for index in 0..<3 { try Self.writeLarge(24, to: "assets/large\(index).bin", in: a.folder, seed: index) }
         try git(["add", "assets"], in: a.folder)
         try git(["commit", "-qm", "large files"], in: a.folder)
         try git(["push", "-q", "origin", "HEAD"], in: a.folder)
@@ -202,15 +202,6 @@ struct FleetSnapshotTransferTests {
         let id = try #require(a.sent().first?.id)
         let stats = try #require(Self.engine(b) { $0.applyStats[id] } ?? nil)
         #expect(stats.usedSpare && stats.filesWritten == 3 && stats.bytesWritten == 3 * (24 << 20), "stats: \(stats)")
-    }
-
-    /// `megabytes` MiB that compress well and that no other seed's file shares.
-    static func writeLargeTracked(_ megabytes: Int, to path: String, in folder: URL, seed: Int) throws {
-        var bytes = [UInt8](repeating: 0, count: megabytes << 20)
-        for index in 0..<64 { bytes[index] = UInt8(truncatingIfNeeded: seed &* 31 &+ index &+ 1) }
-        let url = folder.appendingPathComponent(path)
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data(bytes).write(to: url)
     }
 
     @Test func aSnapshotAboveTheCapSendsNothingAndOneAboveTheWarningSizeSendsAndSaysSo() async throws {

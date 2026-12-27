@@ -149,10 +149,7 @@ public enum NativeProjectToolActivity {
             }
             return calls.count == 1 ? one(linked ? "Added a space" : "Asked to add a space") : many(linked ? "Added spaces" : "Asked to add spaces")
         case "project_question":
-            if calls.count == 1 {
-                if cancelled(first) { return ("Question cancelled", [first.detail].filter { !$0.isEmpty } + time) }
-                return ("Asked a question", [first.detail].filter { !$0.isEmpty } + time)
-            }
+            if calls.count == 1 { return one(cancelled(first) ? "Question cancelled" : "Asked a question") }
             return many("Asked a question")
         case "project_remember": return calls.count == 1 ? one("Saved a memory") : many("Saved memories")
         case "project_ask_decision": return calls.count == 1 ? one("Asked for a decision") : many("Asked for decisions")

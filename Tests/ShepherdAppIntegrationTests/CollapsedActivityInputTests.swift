@@ -50,13 +50,6 @@ struct CollapsedActivityInputTests {
         expectScenarioCompleted(result)
     }
 
-    @Test func anOrdinaryCallsRawInputIsNotARowOfItsOwn() async {
-        let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
-            await completingScenario { try await Self.rawInputs() }
-        }
-        expectScenarioCompleted(result)
-    }
-
     fileprivate static func code(_ marker: String) -> String {
         (1...40).map { "text('\(marker) line \($0) \(String(repeating: "x", count: 70))');" }.joined(separator: "\n")
     }

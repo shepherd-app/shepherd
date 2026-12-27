@@ -217,26 +217,6 @@ final class AntigravityBridge {
         try host(["type": "skills_changed"])
     }
 
-    /// The skills a message names (`$name` or `/skill:name`, outside code), and its words without them.
-    private func skills(in message: String) throws -> (picked: [MuseSkills.Entry], words: String) {
-        guard message.contains("$") || message.contains("/skill:") else { return ([], message) }
-        let entries = MuseSkills(configuration.skillRoots).entries
-        var picked = [MuseSkills.Entry](), words = "", start = message.startIndex
-        for match in message.matches(of: #/```[\s\S]*?```|`[^`\n]*`|(^|\s)(\$|/skill:)(\S+)/#) {
-            guard let name = match.3.map(String.init) else { continue }
-            guard let entry = entries.first(where: { $0.name == name }) else {
-                if match.2 == "/skill:" { throw AntigravityFailure("The selected skill is no longer available. Remove it or pick another skill.") }
-                continue
-            }
-            words += message[start..<match.range.lowerBound]
-            start = match.range.upperBound
-            if !picked.contains(where: { $0.name == name }) { picked.append(entry) }
-        }
-        guard !picked.isEmpty else { return ([], message) }
-        words += message[start...]
-        return (picked, words.trimmingCharacters(in: .whitespacesAndNewlines))
-    }
-
     @discardableResult
     func request(_ method: String, _ params: AntigravityFrame, reply: @escaping Reply) throws -> Int {
         nextID += 1
@@ -557,8 +537,11 @@ final class AntigravityBridge {
             guard !images.isEmpty || (frame["message"] as? String)?.isEmpty == false else {
                 return try respond(frame, error: "Missing message.")
             }
-            do { _ = try skills(in: frame["message"] as? String ?? "") }
-            catch { return try respond(frame, error: (error as? AntigravityFailure)?.message) }
+            let message = frame["message"] as? String ?? ""
+            if message.contains("$") || message.contains("/skill:") {
+                do { _ = try MuseSkills(configuration.skillRoots).expand(message) }
+                catch { return try respond(frame, error: (error as? MuseFailure)?.message ?? "Could not prepare the selected skill.") }
+            }
         }
         let steering = frame["streamingBehavior"] as? String == "steer"
         // A run waiting on a gate takes nothing; a running one takes a steer alone.
@@ -634,13 +617,9 @@ final class AntigravityBridge {
         }
     }
 
-    private static func contextText(_ rows: [AntigravityFrame]) -> [String] {
-        rows.compactMap { $0["context"] as? Bool == false ? nil : $0["content"] as? String }
-    }
-
     /// Rows the model reads with whatever it is sent next.
     private func keepForModel(_ rows: [AntigravityFrame]) {
-        for text in Self.contextText(rows) {
+        for text in AdapterGates.contextText(rows) {
             nextReport += 1
             reports.append((nextReport, Self.reportHeader + text))
         }
@@ -670,10 +649,13 @@ final class AntigravityBridge {
         texts += due.sorted { $0.key < $1.key }.map { "[Shepherd instructions for this thread]\n" + $0.value }
         texts += dueReports.map { $0.text }
         // A skill removed while its message waited goes as the words typed.
-        let named = (try? skills(in: message)) ?? (picked: [], words: message)
-        texts += named.picked.map { "[Shepherd]\nThe person picked the skill \($0.name). Read \($0.url.path) and follow it." }
+        let expanded = message.contains("$") || message.contains("/skill:")
+            ? (try? MuseSkills(configuration.skillRoots).expand(message)) : nil
+        let picked = expanded?.entries ?? []
+        let words = expanded?.words ?? message
+        texts += picked.map { "[Shepherd]\nThe person picked the skill \($0.name). Read \($0.url.path) and follow it." }
         // Without its skill tokens: agy may read a leading slash as a command of its own.
-        if !named.words.isEmpty { texts.append(named.words) }
+        if !words.isEmpty { texts.append(words) }
         var blocks: [AntigravityFrame] = texts.map { ["type": "text", "text": $0] }
         let images = custom ? [] : frame["images"] as? [AntigravityFrame] ?? []
         for image in images {
@@ -687,6 +669,7 @@ final class AntigravityBridge {
         try request("session/prompt", ["sessionId": history.nativeID ?? "", "prompt": blocks]) { bridge, result, error in
             try bridge.finished(prompt, result: result, error: error)
         }
+        if !answered { try respond(frame) }
         if !running {
             running = true
             owesSettle = false
@@ -696,13 +679,12 @@ final class AntigravityBridge {
             try host(["type": "turn_start"])
         }
         if !custom {
-            let shown: AntigravityFrame = ["role": "user", "content": [["type": "text", "text": message]] + images,
+            let shown: AntigravityFrame = ["role": "user", "content": [["type": "text", "text": expanded?.transcript ?? message]] + images,
                                            "timestamp": timestamp()]
             try history.append(shown)
             try host(["type": "message_start", "message": shown])
             try host(["type": "message_end", "message": shown])
         }
-        if !answered { try respond(frame) }
     }
 
     /// agy answered a prompt. The turn ends when it has answered them all.
@@ -771,7 +753,7 @@ final class AntigravityBridge {
             let timedOut = answer["timedOut"] as? Bool == true
             let rows = timedOut ? [gates.timeoutNote("before the turn ended")] : answer["messages"] as? [AntigravityFrame] ?? []
             try say(rows)
-            let back = Self.contextText(rows.filter { !AdapterGates.isHelperReport($0) }).joined(separator: "\n")
+            let back = AdapterGates.contextText(rows.filter { !AdapterGates.isHelperReport($0) }).joined(separator: "\n")
             if outcome == "completed", answer["continue"] as? Bool == true, !back.isEmpty {
                 lastReason = "end_turn"
                 keepForModel(rows.filter(AdapterGates.isHelperReport))

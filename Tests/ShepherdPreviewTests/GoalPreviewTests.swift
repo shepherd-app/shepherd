@@ -207,7 +207,8 @@ struct GoalPreviewTests {
     }
 
     /// The chip centered above the composer (GoalChip), in every state, alone and over Subagents and Up next.
-    @Test(arguments: [NativeGoalState.ready, .working, .met, .needsYou, .paused], [false, true])
+    /// Over the stack the chip changes only its place, so one state (the longest) is drawn there.
+    @Test(arguments: [(NativeGoalState.ready, false), (.working, false), (.met, false), (.needsYou, false), (.paused, false), (.met, true)])
     func theGoalChipSitsCenteredAboveTheComposerInEveryState(_ state: NativeGoalState, withDock: Bool) async throws {
         var goal = try #require(Self.chipGoals().first { $0.state == state && !$0.isResting })
         if state != .ready { goal.text = "Ledger tests pass and go vet is clean, without changing the consumer package." }

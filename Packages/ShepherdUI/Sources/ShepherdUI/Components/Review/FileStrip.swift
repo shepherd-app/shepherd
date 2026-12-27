@@ -1,20 +1,16 @@
 import SwiftUI
 
-/// The review's files as a horizontally scrolling strip of 26pt chips (FileStrip): a bold status
-/// letter, the filename, and its diff stat. The selected chip has the selected fill and its name
-/// in `textPrimary`; a viewed file's name dims to tertiary with a `done` check; a running dot
-/// marks a file the agent is editing right now.
+/// The review's files as a horizontally scrolling strip of 26pt chips (FileStrip): the
+/// filename and its diff stat. The selected chip has the selected fill and its name in
+/// `textPrimary`; a viewed file's name dims to tertiary; a running dot marks a file the agent is
+/// editing right now.
 /// The selection slides from chip to chip (it cross-fades under Reduce Motion) and the strip
 /// scrolls it into view; with `animatesSelection` false (keyboard navigation) both land at once.
 public struct SHFileStrip: View {
     static let chipHeight: CGFloat = 26
-    #if os(macOS)
     /// The Mac pane's strip (`.gch-strip`): 36pt between two lines, chips 8pt in at radius 7.
     static let chipPadding: CGFloat = SH.Space.m
     static let stripHeight: CGFloat = 36
-    #else
-    static let chipPadding: CGFloat = 9
-    #endif
 
     public struct Item: Identifiable, Equatable, Sendable {
         public let id: String
@@ -79,13 +75,8 @@ public struct SHFileStrip: View {
                                                 removal: .identity))
                     }
                 }
-                #if os(macOS)
                 .padding(.horizontal, SH.Space.m)
                 .frame(height: SHFileStrip.stripHeight)
-                #else
-                .padding(.horizontal, SH.Space.m)
-                .padding(.vertical, SH.Space.s)
-                #endif
                 // Files arriving or leaving (a reload, a revert) move the chips aside.
                 .shAnimation(.list, value: items.map(\.id))
                 .animation(animatesSelection ? SH.Motion.content.animation(reduceMotion: reduceMotion) : nil, value: selection)
@@ -104,13 +95,9 @@ public struct SHFileStrip: View {
                 }
             }
         }
-        #if os(macOS)
         .background(SHPaneSurface.fill)
         .overlay(alignment: .top) { SHHairline() }
         .overlay(alignment: .bottom) { SHHairline() }
-        #else
-        .background(Color.sh.bgBase)
-        #endif
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Changed files")
     }
@@ -149,25 +136,12 @@ private struct SHFileChip: View, Equatable {
     }
 
     @ViewBuilder private func chipContent(_ sh: SHPalette) -> some View {
-        #if os(macOS)
         // The boards' `.gch-sf`: the name in 12.5 (500 selected) and its stat; a viewed file's name dims.
         HStack(spacing: SH.Space.s) {
             Text(item.name).font(.sh(.ui, weight: selected ? .medium : .regular)).foregroundStyle(nameColor(sh)).lineLimit(1)
             if item.showsStat { SHDiffStat(added: item.added, removed: item.removed, font: .sh(.caption, weight: .regular), hidesZero: true) }
             if item.isTouched { SHStatusDot(.running).shTransition(.content) }
         }
-        #else
-        HStack(spacing: SH.Space.s) {
-            Text(item.status.letter).font(.shMono(10.5, .bold)).foregroundStyle(item.status.color)
-            Text(item.name).font(.sh(.mono)).foregroundStyle(nameColor(sh)).lineLimit(1)
-            if item.showsStat { SHDiffStat(added: item.added, removed: item.removed, font: .shMono(10.5)) }
-            if item.isViewed {
-                Image(systemName: "checkmark").font(.system(size: 9, weight: .semibold)).foregroundStyle(sh.done)
-                    .shTransition(.content)
-            }
-            if item.isTouched { SHStatusDot(.running).shTransition(.content) }
-        }
-        #endif
     }
 
     private func nameColor(_ sh: SHPalette) -> Color {

@@ -73,7 +73,8 @@ public struct MainActorExclusiveTrait: SuiteTrait, TestTrait, TestScoping {
             try await withThrowingTaskGroup(of: Void.self) { group in
                 group.addTask {
                     // Returning rather than throwing CancellationError means the test outlasted it.
-                    try await Task.sleep(for: limit)
+                    // Time awake only: a laptop that sleeps partway has not made the test slow.
+                    try await Task.sleep(for: limit, clock: .suspending)
                     Issue.record("Time limit was exceeded: \(limit) after the test got its turn", sourceLocation: sourceLocation)
                 }
                 group.addTask { try await function() }

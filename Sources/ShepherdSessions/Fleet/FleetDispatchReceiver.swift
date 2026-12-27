@@ -63,7 +63,7 @@ extension FleetDispatch {
         }
         // The repo: the spaces here that are this repository, by their origin.
         let matches = host.state().spaces.filter { space in
-            !space.hidden && space.repoKey == create.repoKey && Self.folderExists(space.path)
+            !space.hidden && space.repoKey == create.repoKey && SessionServer.folderExists(space.path)
         }
         let checkouts = Dictionary(grouping: matches) { PiHome.canonical($0.path) }
         guard checkouts.count <= 1 else {
@@ -345,8 +345,7 @@ extension FleetDispatch {
     }
 
     static func folderExists(_ path: String) -> Bool {
-        var isDirectory: ObjCBool = false
-        return FileManager.default.fileExists(atPath: (path as NSString).expandingTildeInPath, isDirectory: &isDirectory) && isDirectory.boolValue
+        SessionServer.folderExists(path)
     }
 
     // MARK: Control

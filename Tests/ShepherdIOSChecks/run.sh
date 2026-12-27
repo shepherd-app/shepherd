@@ -36,7 +36,7 @@ modules_digest() {
 }
 digest=$(modules_digest)
 kept=.build/ios-checks/$digest
-if [ -z "${GITHUB_ENV:-}" ] && [ -d "$kept" ] && cp -c "$kept"/* "$build/"; then
+if [ -z "${GITHUB_ENV:-}" ] && [ -d "$kept" ] && /bin/cp -c "$kept"/* "$build/"; then
 echo "Core, Protocol and Remote are unchanged since they were last compiled"
 else
 for module in ShepherdCore ShepherdProtocol ShepherdRemote; do
@@ -51,7 +51,7 @@ done
 # checkout can clear the folder meanwhile: then nothing is kept, which is no failure.
 if [ -z "${GITHUB_ENV:-}" ] && [ "$(modules_digest)" = "$digest" ]; then
     partial=.build/ios-checks/partial-$$
-    { rm -rf .build/ios-checks && mkdir -p "$partial" && cp -c "$build"/Shepherd*.swift* "$build"/libShepherd*.dylib "$partial/" &&
+    { rm -rf .build/ios-checks && mkdir -p "$partial" && /bin/cp -c "$build"/Shepherd*.swift* "$build"/libShepherd*.dylib "$partial/" &&
         mv "$partial" "$kept"; } || echo "the compiled modules were not kept for the next run"
 fi
 fi
@@ -108,6 +108,9 @@ check project-model-check \
 
 check forge-rows-check \
     App/iOS/Forge/ForgeRows.swift Tests/ShepherdIOSChecks/ForgeRowsCheck.swift
+
+check needs-you-selection-check \
+    App/iOS/Home/NeedsYouSelection.swift Tests/ShepherdIOSChecks/NeedsYouSelectionCheck.swift
 
 check recovery-check \
     App/iOS/Hosts/MobileHosts.swift App/FilesShared/HostTokens.swift \

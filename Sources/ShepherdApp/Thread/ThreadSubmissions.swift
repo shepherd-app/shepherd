@@ -90,28 +90,26 @@ private struct SubmissionRow: View {
                      note: ThreadSubmissions.note(submission.state, restorable: restorable))
                 .equatable()
                 .environment(\.shUserBubbleMetrics, { var metrics = bubbleMetrics; metrics.overlaysCaption = false; return metrics }())
-            if submission.state != .sending {
-                HStack(spacing: SH.Space.s) {
-                    if submission.state == .failed {
-                        Button("Restore to composer", action: restore)
-                            .buttonStyle(.sh(.secondary, size: .s))
-                            .disabled(!restorable)
-                            .shHelp(restorable ? "Put this message back in the composer" : "Clear the composer first")
-                    }
-                    if submission.state == .uncertain, !submission.typed.isEmpty {
-                        // Its words stay reachable without sending anything: copy them, then decide.
-                        Button("Copy text") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(submission.typed, forType: .string)
-                        }
-                        .buttonStyle(.sh(.ghost, size: .s))
-                        .shHelp("Copy the words. Nothing is sent.")
-                    }
-                    Button("Discard", action: discard)
-                        .buttonStyle(.sh(.ghost, size: .s))
-                        .disabled(!discardable)
-                        .shHelp(submission.state == .uncertain ? "Forget it here. Nothing is cancelled on the agent." : "Forget this message")
+            HStack(spacing: SH.Space.s) {
+                if submission.state == .failed {
+                    Button("Restore to composer", action: restore)
+                        .buttonStyle(.sh(.secondary, size: .s))
+                        .disabled(!restorable)
+                        .shHelp(restorable ? "Put this message back in the composer" : "Clear the composer first")
                 }
+                if submission.state == .uncertain, !submission.typed.isEmpty {
+                    // Its words stay reachable without sending anything: copy them, then decide.
+                    Button("Copy text") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(submission.typed, forType: .string)
+                    }
+                    .buttonStyle(.sh(.ghost, size: .s))
+                    .shHelp("Copy the words. Nothing is sent.")
+                }
+                Button("Discard", action: discard)
+                    .buttonStyle(.sh(.ghost, size: .s))
+                    .disabled(!discardable)
+                    .shHelp(submission.state == .uncertain ? "Forget it here. Nothing is cancelled on the agent." : "Forget this message")
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)

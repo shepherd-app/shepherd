@@ -68,13 +68,7 @@ struct InstructionsFileSection: View {
         let model = store.instructions
         let hosts = store.hosts
         SettingsSection(file == .agents ? "Shared across Macs" : "System prompt addendum") {
-            if let problem = model.historyProblem(in: hosts) {
-                SHBanner(.failed, title: problem)
-            } else if let problem = model.problem {
-                SHBanner(.failed, title: problem) {
-                    Button("OK") { model.dismissProblem() }.buttonStyle(.shTouchPill)
-                }
-            }
+            SettingsProblemBanner(standing: model.historyProblem(in: hosts), problem: model.problem) { model.dismissProblem() }
             if model.edited(in: hosts) != nil {
                 SHListCard {
                     Button { navigator.open(.settings(.instructionsFile(file))) } label: {
@@ -209,13 +203,7 @@ private struct InstructionsEditorScreen: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             Group {
-                if let problem = model.historyProblem(in: settingsHosts) {
-                    SHBanner(.failed, title: problem)
-                } else if let problem = model.problem {
-                    SHBanner(.failed, title: problem) {
-                        Button("OK") { model.dismissProblem() }.buttonStyle(.shTouchPill)
-                    }
-                }
+                SettingsProblemBanner(standing: model.historyProblem(in: settingsHosts), problem: model.problem) { model.dismissProblem() }
             }
             .padding(.horizontal, MobileLayout.gutter)
             .padding(.vertical, SH.Space.s)
@@ -284,13 +272,7 @@ private struct InstructionsPadPage: View {
                 .padding(.bottom, SH.Space.s)
             }
         VStack(alignment: .leading, spacing: MobileLayout.instructionsPadSpacing) {
-            if let problem = snapshot?.historyProblem {
-                SHBanner(.failed, title: problem)
-            } else if let problem = model.problem {
-                SHBanner(.failed, title: problem) {
-                    Button("OK") { model.dismissProblem() }.buttonStyle(.shTouchPill)
-                }
-            }
+            SettingsProblemBanner(standing: snapshot?.historyProblem, problem: model.problem) { model.dismissProblem() }
             if let snapshot {
                 editor(model, hosts: hosts, path: snapshot.path(of: file))
                 if !focus.editing {

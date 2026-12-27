@@ -8,11 +8,7 @@ import ShepherdProtocol
 public enum DesignReferencesExtension {
     public static func installedPath() throws -> String {
         let directory = ShepherdPaths.supportDirectory()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try EmbeddedExtensions.install("shepherd-lines.mjs", at: directory.appendingPathComponent("shepherd-lines.mjs"))
-        let url = directory.appendingPathComponent("shepherd-design-refs.ts")
-        try DesignExtension.writeIfChanged(extensionSource, to: url)
-        return url.path
+        return try EmbeddedExtensions.install("shepherd-design-refs.ts", at: directory.appendingPathComponent("shepherd-design-refs.ts")).path
     }
-    public static var extensionSource: String { EmbeddedExtensions.source("shepherd-design-refs.ts") }
 }

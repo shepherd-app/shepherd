@@ -17,7 +17,7 @@ struct DiagnosticsPreviewTests {
             SettingsPage(title: "Advanced") {
                 DiagnosticsSettings(settings: settings, configured: state != "unconfigured", active: state == "active")
             }
-            .padding(AppLayout.settingsWideSides)
+            .padding(40)
             .frame(width: 800, height: 440, alignment: .topLeading)
             .background(Color.sh.bgWindow)
         }

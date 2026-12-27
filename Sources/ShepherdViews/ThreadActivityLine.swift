@@ -132,29 +132,17 @@ private struct ActivityCallDetails: View {
         var inputs: [String: SHActivityCallRow] = [:]
         var texts: [String: String] = [:]
         for call in calls {
-            guard let arguments = call.arguments, !arguments.isEmpty else { continue }
-            var script = false
-            let text: String
-            if call.name == "codemode",
-               let data = arguments.data(using: .utf8),
-               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let code = object["code"] as? String {
-                script = true
-                text = code
-            } else {
-                text = arguments
-            }
-            guard !text.isEmpty else { continue }
             // GXExpanded lists the calls alone: a call's arguments stay one click away (Show Call, or ⌥-click), a script opens in its line.
-            if !script { continue }
+            guard call.name == "codemode", let data = call.arguments?.data(using: .utf8),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let text = object["code"] as? String, !text.isEmpty else { continue }
             let id = "\(call.id):input"
             let lines = text.components(separatedBy: "\n")
             inputs[id] = SHActivityCallRow(
-                id: id, label: script ? "script" : "input", detail: script ? "JavaScript" : call.name,
+                id: id, label: "script", detail: "JavaScript",
                 output: Array(lines.prefix(NativeActivityCall.outputHeadLines)),
                 moreLines: max(0, lines.count - NativeActivityCall.outputHeadLines),
-                // A line holds a stretch's calls, often several of one tool: the detail tells their inputs apart.
-                accessibilityLabel: script ? "\(call.name) script" : "\(call.name) arguments" + (call.detail.isEmpty ? "" : ", \(call.detail)"))
+                accessibilityLabel: "\(call.name) script")
             texts[id] = text
         }
         inputRows = inputs

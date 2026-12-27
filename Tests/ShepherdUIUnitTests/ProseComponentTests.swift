@@ -1,6 +1,9 @@
 import Foundation
 import SwiftUI
 import Testing
+#if os(macOS)
+import AppKit
+#endif
 @testable import ShepherdUI
 
 @Suite("Prose components")
@@ -400,6 +403,132 @@ struct ProseComponentTests {
         #expect(base != Item(item: item, ordered: true, number: 1, depth: 1))
         #expect(base != Item(item: item, ordered: true, number: 1, voice: .thinking))
     }
+
+    @Test func coalescingGroupsContiguousTextBlocksAndSplitsAroundCustomBlocks() {
+        let heading = SHProseBlock.heading(level: 3, text: "F3 — Title")
+        let p1 = SHProseBlock.paragraph("First paragraph.")
+        let p2 = SHProseBlock.paragraph("Second paragraph.")
+        let list = SHProseBlock.list(ordered: false, start: 1, items: [
+            SHProseListItem(text: "Alpha"),
+            SHProseListItem(text: "Beta"),
+        ])
+        let quote = SHProseBlock.quote([.paragraph("Quoted line.")])
+        let code = proseTestFence("let x = 1")
+        let p3 = SHProseBlock.paragraph("After code.")
+
+        let parts = [
+            proseTestPart(0, heading),
+            proseTestPart(1, p1),
+            proseTestPart(2, p2),
+            proseTestPart(3, list),
+            proseTestPart(4, quote),
+            proseTestPart(5, code),
+            proseTestPart(6, p3),
+        ]
+        let segments = SHProseCoalescing.segments(of: parts, hasTaskLinks: false, hasThreadLinks: false)
+        #expect(segments == [
+            .coalesced(id: parts[0].id, blocks: [heading, p1, p2, list, quote]),
+            .single(parts[5]),
+            .single(parts[6]),
+        ])
+    }
+
+    @Test func coalescingKeepsSingleParagraphAsSingleAndCoalescesMultiItemList() {
+        let oneParagraph = [proseTestPart(0, .paragraph("Only one."))]
+        #expect(SHProseCoalescing.segments(of: oneParagraph, hasTaskLinks: false, hasThreadLinks: false) == [
+            .single(oneParagraph[0]),
+        ])
+
+        let list = SHProseBlock.list(ordered: true, start: 1, items: [
+            SHProseListItem(text: "First"),
+            SHProseListItem(text: "Second"),
+        ])
+        let oneList = [proseTestPart(0, list)]
+        #expect(SHProseCoalescing.segments(of: oneList, hasTaskLinks: false, hasThreadLinks: false) == [
+            .coalesced(id: oneList[0].id, blocks: [list]),
+        ])
+    }
+
+    @Test func coalescingSplitsOnTaskCheckboxesAndActiveChipParagraphs() {
+        let taskList = SHProseBlock.list(ordered: false, start: 1, items: [
+            SHProseListItem(text: "Done", task: .done),
+        ])
+        let chipParagraph = SHProseBlock.paragraph(SHProseInline.styled("[Task](shepherd-project-task://p/t)"))
+        let plain = SHProseBlock.paragraph("Plain.")
+        let parts = [proseTestPart(0, plain), proseTestPart(1, chipParagraph), proseTestPart(2, taskList)]
+
+        // With task links active, chipParagraph breaks the run.
+        #expect(SHProseCoalescing.segments(of: parts, hasTaskLinks: true, hasThreadLinks: false) == [
+            .single(parts[0]),
+            .single(parts[1]),
+            .single(parts[2]),
+        ])
+        // Without task links active, chipParagraph is inert text and coalesces with plain.
+        #expect(SHProseCoalescing.segments(of: parts, hasTaskLinks: false, hasThreadLinks: false) == [
+            .coalesced(id: parts[0].id, blocks: [plain, chipParagraph]),
+            .single(parts[2]),
+        ])
+    }
+
+    #if os(macOS)
+    @Test func coalescedProseBuilderCombinesBlocksLinksAndQuoteDepth() {
+        let root = URL(fileURLWithPath: "/tmp/repo", isDirectory: true)
+        let blocks: [SHProseBlock] = [
+            .heading(level: 3, text: "Heading"),
+            .paragraph(SHProseInline.styled("See [plan](PLAN.md) and [web](https://example.com).")),
+            .list(ordered: true, start: 1, items: [SHProseListItem(text: "Item one"), SHProseListItem(text: "Item two")]),
+            .quote([.paragraph("Quoted words")]),
+        ]
+        let env = EnvironmentValues()
+        let palette = SHCoalescedProseBuilder.Palette.resolved(in: env)
+        let withRoot = SHCoalescedProseBuilder.build(blocks, context: .init(
+            voice: .reply, size: .regular, halfLeading: false, nested: false, depth: 0,
+            scale: 1, palette: palette, environment: env, fileRoot: root, fileLinks: nil
+        ))
+
+        let full = withRoot.string
+        #expect(full.contains("Heading\n"))
+        #expect(full.contains("See plan and web.\n"))
+        #expect(full.contains("1.\tItem one\n"))
+        #expect(full.contains("2.\tItem two\n"))
+        #expect(full.hasSuffix("Quoted words"))
+
+        let planRange = (full as NSString).range(of: "plan")
+        #expect(withRoot.attribute(.shLocalFileURL, at: planRange.location, effectiveRange: nil) as? URL
+                == root.appending(path: "PLAN.md").standardizedFileURL)
+        let webRange = (full as NSString).range(of: "web")
+        #expect(withRoot.attribute(.link, at: webRange.location, effectiveRange: nil) as? URL
+                == URL(string: "https://example.com"))
+        let quoteRange = (full as NSString).range(of: "Quoted words")
+        #expect(withRoot.attribute(.shQuoteDepth, at: quoteRange.location, effectiveRange: nil) as? Int == 1)
+        #expect(withRoot.attribute(.shQuoteDepth, at: 0, effectiveRange: nil) == nil)
+
+        // Without fileRoot, local file links stay inert plain text.
+        let withoutRoot = SHCoalescedProseBuilder.build(blocks, context: .init(
+            voice: .reply, size: .regular, halfLeading: false, nested: false, depth: 0,
+            scale: 1, palette: palette, environment: env, fileRoot: nil, fileLinks: nil
+        ))
+        #expect(withoutRoot.attribute(.shLocalFileURL, at: planRange.location, effectiveRange: nil) == nil)
+        #expect(withoutRoot.attribute(.link, at: planRange.location, effectiveRange: nil) == nil)
+    }
+
+    @Test func coalescedProseTextViewCopiesPlainTextOnly() {
+        let view = SHCoalescedProseTextView(frame: .zero)
+        view.textStorage?.setAttributedString(NSAttributedString(string: "Heading\nBody text"))
+        view.setSelectedRange(NSRange(location: 0, length: 17))
+        let types = view.writablePasteboardTypes
+        #expect(!types.isEmpty)
+        #expect(!types.contains(.rtf))
+        #expect(!types.contains(.rtfd))
+        #expect(!types.contains(.html))
+
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        #expect(view.writeSelection(to: pasteboard, types: types))
+        #expect(pasteboard.string(forType: .string) == "Heading\nBody text")
+        #expect(pasteboard.availableType(from: [.rtf, .rtfd, .html]) == nil)
+    }
+    #endif
 }
 
 private func proseTestPart(_ block: Int, _ value: SHProseBlock, stretch: Int = 0) -> SHProsePart {

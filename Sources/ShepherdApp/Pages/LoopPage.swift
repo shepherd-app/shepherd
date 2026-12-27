@@ -286,7 +286,7 @@ struct LoopPage: View {
     @ViewBuilder private var journal: some View {
         if model.metricLine != nil {
             HStack(alignment: .firstTextBaseline, spacing: SH.Space.m) {
-                Text(model.metricTitle ?? model.goal).font(.shSans(SHLoopMetrics.titleSize, .semibold)).foregroundStyle(Color.sh.textPrimary)
+                Text(model.goal).font(.shSans(SHLoopMetrics.titleSize, .semibold)).foregroundStyle(Color.sh.textPrimary)
                     .lineLimit(1)
                 Spacer(minLength: SH.Space.m)
                 choices(LoopPageModel.Range.allCases, selection: $range) { $0.title }

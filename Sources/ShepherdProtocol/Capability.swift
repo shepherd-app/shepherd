@@ -116,6 +116,7 @@ public struct Capability: RawRepresentable, Hashable, Sendable {
     public static let nativeQueue = Capability("native.queue.v1")
     public static let nativeQueueSubagent = Capability("native.queueSubagent.v1")
     public static let nativeReplyImages = Capability("native.replyImages.v1")
+    public static let nativeQuestionPreview = Capability("native.questionPreview.v1")
     public static let nativeRetry = Capability("native.retry.v1")
     public static let nativeServiceTier = Capability("native.serviceTier.v1")
     public static let nativeStartupDialogs = Capability("native.startup-dialogs.v1")

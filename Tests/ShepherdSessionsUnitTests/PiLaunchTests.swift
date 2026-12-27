@@ -174,6 +174,24 @@ struct PiLaunchTests {
         #expect(features.handoff.gated == (gated == true))
     }
 
+    @Test func aLeadingSkillNamesTheThreadButACommandDoesNot() throws {
+        let features = KestrelFeatures(agentID: AgentID(), sessionID: "test", cwd: "/fixture", environment: [
+            "SHEPHERD_HARNESS_ENGINE": "muse", "SHEPHERD_NEEDS_NAME": "1", "SHEPHERD_TEXT_GENERATION_MODELS": "pi:anthropic/mini",
+        ], userHome: "/fixture", stateDirectory: URL(fileURLWithPath: "/fixture"), queue: DispatchQueue(label: "fixture"))
+        let namer = try #require(features.namer)
+        var tasks: [String] = []
+        var names: [String] = []
+        namer.generateExternal = { _, task, finish in tasks.append(task); finish("Fix sidebar badge") }
+        features.onName = { name, _ in names.append(name) }
+        let opening = "/skill:review\nFix a badge"
+        for text in ["/help", opening, "Continue"] {
+            features.handle(kind: "input_gate", id: text, fields: .object(["text": .string(text)]))
+        }
+        #expect(tasks.count == 1)
+        #expect(tasks.first?.contains(opening) == true)
+        #expect(names == ["Fix sidebar badge"])
+    }
+
     @Test func aMuseThreadIsNamedFromItsFirstPrompt() throws {
         let features = KestrelFeatures(agentID: AgentID(), sessionID: "test", cwd: "/fixture", environment: [
             "SHEPHERD_HARNESS_ENGINE": "muse", "SHEPHERD_NEEDS_NAME": "1", "SHEPHERD_TEXT_GENERATION_MODELS": "pi:anthropic/mini",

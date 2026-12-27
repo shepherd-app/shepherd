@@ -2,8 +2,6 @@ import SwiftUI
 import ShepherdUI
 
 extension AppLayout {
-    /// SettingsProjects: rows at least 64pt.
-    static let projectsRowHeight: CGFloat = 64
     static let projectsHostSize: CGFloat = 12.5
     static let projectsPathSize: CGFloat = 11.5
     /// ProjectSettings' form: the retry stepper's ceiling; ProjectAdd's dialog width.

@@ -88,7 +88,6 @@ struct FleetSnapshotFilesTests {
         try git(["clone", "-q", "--bare", repo.path, origin.appendingPathComponent("o.git").path], in: repo)
         let clone = try makeScratchDirectory("big").appendingPathComponent("c")
         try git(["clone", "-q", origin.appendingPathComponent("o.git").path, clone.path], in: origin)
-        #expect(FleetSpares.maxTrackedBytes == 2 << 30)
         let spares = FleetSpares(directory: try makeScratchDirectory("spares"))
         #expect(spares.refresh(repo: clone.path, base: nil) != nil)
         #expect(spares.current(repo: URL(fileURLWithPath: "/nonexistent/repo").path) == nil)

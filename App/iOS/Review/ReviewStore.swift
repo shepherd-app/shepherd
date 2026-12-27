@@ -3,6 +3,7 @@ import ShepherdUI
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdViews
 
 /// One review per agent, kept while the app runs, so leaving the changes and coming back keeps
 /// the scope, comments, viewed marks and folds (as the Mac keeps an open review's session).
@@ -190,8 +191,6 @@ final class ReviewStore {
     /// The file list's rows and the review's totals, derived with each change.
     private(set) var summaries: [ReviewFileSummary] = []
     private(set) var totals = ReviewTotals(files: 0, added: 0, removed: 0, viewed: 0)
-    /// The iPad's file chips, one per row.
-    private(set) var chips: [SHFileStrip.Item] = []
     /// Comments by file, then line, so a line finds its comment without a scan.
     private(set) var commentsByFile: [String: [Int: ReviewComment]] = [:]
     /// Unchanged lines the reader opened, by file (old line numbers), kept across reloads.
@@ -255,6 +254,8 @@ final class ReviewStore {
     typealias PrepareText = @Sendable (DiffFile, ReviewTextPalette, Bool) -> [Int: AttributedString]
     @ObservationIgnored private let prepareText: PrepareText
     @ObservationIgnored private var loadID = UUID()
+    /// `overview` answers the newest load that asked for one: false from when a load asks until its reply is taken.
+    @ObservationIgnored private var overviewIsCurrent = false
     /// The connection and side the files were loaded for; nil once they may be out of date (the
     /// last screen showing them left), so showing the review again loads what is there now.
     @ObservationIgnored private var loadedKey: LoadKey?
@@ -321,6 +322,7 @@ final class ReviewStore {
         entries = []
         list = nil
         overview = nil
+        overviewIsCurrent = false
         clearSelection()
     }
 
@@ -440,11 +442,14 @@ final class ReviewStore {
 
     /// The scope's list, with the overview (the scope menu, the default scope) alongside it. A
     /// review nobody pointed anywhere opens where the host says: Branch for a worktree agent.
-    private func loadChanges(id: UUID, host: MobileHost) async {
+    /// `keepingOverview`: only the diff's options changed, which the overview ignores, so a current one is not asked for again.
+    private func loadChanges(id: UUID, host: MobileHost, keepingOverview: Bool = false) async {
         let agent = host.agent(ref.agent)
         let options = options
         let guess = pickedScope ?? overview?.defaultScope ?? (agent?.worktreeBase != nil ? .branch(base: nil) : .uncommitted)
-        async let overviewReply = try? query(.changesOverview())
+        let asksOverview = !(keepingOverview && overviewIsCurrent)
+        if asksOverview { overviewIsCurrent = false }
+        async let overviewReply = asksOverview ? try? query(.changesOverview()) : nil
         do {
             let list = try await changesList(guess, options: options)
             guard loadID == id else { return }
@@ -462,6 +467,7 @@ final class ReviewStore {
         }
         if case .changesOverview(let overview)? = await overviewReply, loadID == id {
             self.overview = overview
+            overviewIsCurrent = true
             // The host's default differs from the guess: show what it would have opened on.
             if pickedScope == nil, overview.defaultScope.kind != guess.kind, let list = try? await changesList(overview.defaultScope, options: options),
                loadID == id {
@@ -629,7 +635,7 @@ final class ReviewStore {
     /// A changes card's Review: the turn it ended.
     func show(turn id: UUID) { show(.turn(id: id)) }
 
-    private func reloadList() {
+    private func reloadList(keepingOverview: Bool = false) {
         guard let hosts, let host = hosts.host(ref.host) else { return }
         let id = UUID()
         loadID = id
@@ -638,7 +644,7 @@ final class ReviewStore {
         loadCancelled = false
         Task {
             defer { if loadID == id { loading = false } }
-            await loadChanges(id: id, host: host)
+            await loadChanges(id: id, host: host, keepingOverview: keepingOverview)
         }
     }
 
@@ -666,14 +672,14 @@ final class ReviewStore {
         guard options.ignoreWhitespace != on else { return }
         options.ignoreWhitespace = on
         resetFiles()
-        reloadList()
+        reloadList(keepingOverview: true)
     }
 
     func setFullFiles(_ on: Bool) {
         guard options.fullFiles != on else { return }
         options.fullFiles = on
         resetFiles()
-        reloadList()
+        reloadList(keepingOverview: true)
     }
 
     func setWordDiffs(_ on: Bool) {
@@ -1145,9 +1151,6 @@ final class ReviewStore {
         let (rows, totals) = reviewSummaries(listed: entries, comments: comments, viewed: viewed)
         if summaries != rows {
             summaries = rows
-            chips = rows.map {
-                SHFileStrip.Item(id: $0.id, path: $0.path, status: SHFileStatus($0.status), added: $0.added, removed: $0.removed, isViewed: $0.viewed)
-            }
         }
         if self.totals != totals { self.totals = totals }
         let byFile = comments.reduce(into: [String: [Int: ReviewComment]]()) { $0[$1.fileID, default: [:]][$1.lineID] = $1 }
@@ -1275,17 +1278,6 @@ extension SHDiffLineKind {
         case .context: self = .context
         case .added: self = .added
         case .removed: self = .removed
-        }
-    }
-}
-
-extension SHFileStatus {
-    init(_ status: ReviewFileStatus) {
-        switch status {
-        case .modified: self = .modified
-        case .added: self = .added
-        case .deleted: self = .deleted
-        case .renamed: self = .renamed
         }
     }
 }

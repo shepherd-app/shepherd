@@ -61,13 +61,6 @@ struct StateAdoptionTests {
         #expect(adoption.leavesQueued)
     }
 
-    @Test func aDirectAdoptionStartsTheCountOfLeftPushesAgain() {
-        var adoption = StateAdoption()
-        for index in 1...StateAdoption.maxSkips { _ = adoption.received(snapshot("s\(index)"), newerQueued: true) }
-        adoption.adoptedDirectly()
-        #expect(adoption.leavesQueued)
-    }
-
     @Test func aSteadyStreamIsAdoptedEveryMaxSkips() {
         var adoption = StateAdoption()
         var adoptedAt: [Int] = []

@@ -426,8 +426,6 @@ public final class DesignTweakModel {
                 return
             }
         }
-        for path in previewPaths { await host?.endPreview(path) }
-        report("Couldn't keep the tweak: the design kept changing. Try again.")
     }
 
     /// The revision a write names: the canvas's last snapshot, or the host's now.
@@ -690,12 +688,4 @@ public enum DesignTweakProblem: Error, CustomStringConvertible {
         case .elementChanged: "the element changed on its board; select it again"
         }
     }
-}
-
-private extension String {
-    var nonEmpty: String? { isEmpty ? nil : self }
-}
-
-private extension Array {
-    subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
 }

@@ -133,25 +133,25 @@ struct SidePanePreviewTests {
 
     /// The toolbar's pill (side-pane button and •••) stays at the window's top right while the inspector card is open, as GXSubagents
     /// draws it: as far from the window's trailing edge as with no pane at all, at every width, with the sidebar shown or hidden, the
-    /// branch card shown or hidden, and the side pane open under the inspector too.
+    /// branch card shown or hidden, and the side pane open under the inspector too. Every pair of width, sidebar and branch card
+    /// is drawn; all twelve combinations took a minute and a half.
     @Test func theToolbarPillStaysAtTheWindowsTopRightWithTheInspectorOpen() async throws {
-        for width in [AppLayout.windowMinWidth, 1440, 1715] {
-            for sidebar in [true, false] {
-                for branch in [false, true] {
-                    let name = "pill-\(Int(width))\(sidebar ? "" : "-nosidebar")\(branch ? "-branch" : "")"
-                    let rest = try await renderInspectorWindow("\(name)-closed", width: width, sidebar: sidebar, branch: branch, inspector: false)
-                    let open = try await renderInspectorWindow("\(name)-inspector", width: width, sidebar: sidebar, branch: branch)
-                    for (closed, inspected) in zip(rest, open) {
-                        #expect(closed.1 > 0 && closed.1 < 80, "\(name) \(closed.0): the pill is found at the window's right edge, \(closed.1)pt in")
-                        #expect(abs(inspected.1 - closed.1) < 1, "\(name) \(inspected.0): with the inspector open the pill ends \(inspected.1)pt from the window's right edge, not \(closed.1)pt")
-                    }
-                }
+        var closedWithBranch: [(Appearance, CGFloat)] = []
+        for (width, sidebar, branch) in [(AppLayout.windowMinWidth, true, true), (AppLayout.windowMinWidth, false, false),
+                                         (1440, true, false), (1440, false, true), (1715, true, true), (1715, false, false)] {
+            let name = "pill-\(Int(width))\(sidebar ? "" : "-nosidebar")\(branch ? "-branch" : "")"
+            let rest = try await renderInspectorWindow("\(name)-closed", width: width, sidebar: sidebar, branch: branch, inspector: false)
+            let open = try await renderInspectorWindow("\(name)-inspector", width: width, sidebar: sidebar, branch: branch)
+            if width == 1715, branch { closedWithBranch = rest }
+            for (closed, inspected) in zip(rest, open) {
+                #expect(closed.1 > 0 && closed.1 < 80, "\(name) \(closed.0): the pill is found at the window's right edge, \(closed.1)pt in")
+                #expect(abs(inspected.1 - closed.1) < 1, "\(name) \(inspected.0): with the inspector open the pill ends \(inspected.1)pt from the window's right edge, not \(closed.1)pt")
             }
         }
         let sideAlone = try await renderInspectorWindow("pill-1715-sidepane", width: 1715, branch: true, inspector: false, sidePane: true)
         let both = try await renderInspectorWindow("pill-1715-sidepane-inspector", width: 1715, branch: true, sidePane: true)
-        let rest = try await renderInspectorWindow("pill-1715-branch-closed", width: 1715, branch: true, inspector: false)
-        for (alone, inspected, closed) in zip(zip(sideAlone, both), rest).map({ ($0.0.0, $0.0.1, $0.1) }) {
+        #expect(closedWithBranch.count == sideAlone.count && !sideAlone.isEmpty)
+        for (alone, inspected, closed) in zip(zip(sideAlone, both), closedWithBranch).map({ ($0.0.0, $0.0.1, $0.1) }) {
             // With the card alone beside the toolbar, the last column that differs is the card's own (and its lift's), nearer the window's edge
             // than the pill, which stands 8pt in from the edge with no pane (the boards' window padding) and ends left of the card.
             #expect(alone.1 < closed.1, "\(alone.0): the side pane alone ends \(alone.1)pt from the window's right edge, the pill \(closed.1)pt with no pane")

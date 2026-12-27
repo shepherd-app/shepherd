@@ -62,14 +62,10 @@ public enum SHQueueMetrics {
     public static let chipHeight: CGFloat = 22
     public static let chipThumbnail: CGFloat = 16
     public static let chipThumbnailRadius: CGFloat = 3
-    /// The Deleted and Show-more rows start under the number column.
-    public static let secondaryInset: CGFloat = 34
     /// The trash glyph of a Deleted row.
     public static let deletedGlyph: CGFloat = 12
-    /// The edit field: its padding, its lines, and Geist 13 at the board's 1.5 line height.
-    public static let editorPadding = EdgeInsets(top: SH.Space.m, leading: 10, bottom: SH.Space.m, trailing: 10)
+    /// The edit field's most lines.
     public static let editorMaxLines = 6
-    public static let editorLineSpacing: CGFloat = 3
     /// The Send menu (right-click or hold Send while pi works).
     #if os(macOS)
     public static let sendMenuWidth: CGFloat = 250
@@ -81,9 +77,6 @@ public enum SHQueueMetrics {
     #else
     public static let sendMenuRowPadding = EdgeInsets(top: SH.Space.m, leading: 10, bottom: SH.Space.m, trailing: 10)
     #endif
-    public static let sendMenuGlyph: CGFloat = 14
-    /// The glyph and the keys sit this much lower, level with the title.
-    public static let sendMenuTitleInset: CGFloat = 1
     /// Up to this many rows the stack shows them all; past it, the first `longStackShown` and
     /// "Show N more", so the thread keeps its room.
     public static let shortStackLimit = 3
@@ -143,6 +136,7 @@ private struct SHQueueGlyphMark: Shape {
     }
 }
 
+#if os(macOS)
 /// The drag handle of a queued row: six dots in a 2×3 grid, `textTertiary`.
 public struct SHGripGlyph: View {
     public init() {}
@@ -177,7 +171,6 @@ public struct SHQueueNumber: View {
     public init(_ number: Int) { self.number = number }
 
     public var body: some View {
-        #if os(macOS)
         Text("\(number)")
             .font(.sh(.caption))
             .foregroundStyle(.sh.textTertiary)
@@ -186,17 +179,6 @@ public struct SHQueueNumber: View {
             .shComponentAnimation(.content, value: number)
             .frame(width: SHQueueMetrics.macNumberWidth, alignment: .leading)
             .accessibilityHidden(true)
-        #else
-        Text("\(number)")
-            .font(.shMono(10.5))
-            .foregroundStyle(.sh.textSecondary)
-            .monospacedDigit()
-            .shContentTransition(.numeric())
-            .shComponentAnimation(.content, value: number)
-            .frame(width: SHQueueMetrics.numberSize, height: SHQueueMetrics.numberSize)
-            .shBorder(.sh.lineStrong, in: Circle())
-            .accessibilityHidden(true)
-        #endif
     }
 }
 
@@ -204,7 +186,7 @@ public struct SHQueueNumber: View {
 
 /// "Up next" (Queue & steer boards · QueueStack): a card directly above the composer card, in the
 /// same column. A 32pt header (the queue glyph, "Up next", the count, the ••• options, Collapse),
-/// then one row per message with a hairline between. A collapsed stack is its header alone.
+/// then one row per message. A collapsed stack is its header alone.
 /// Past `expandedMaxRows` rows it scrolls inside, so it never takes the thread's room. Rows keep
 /// to the card's rounded corners, but a lifted row floats over the card and past its edges.
 /// Unframed, it draws no card of its own: it is Up next's section of the dock (`SHDockStack`),
@@ -256,50 +238,33 @@ public struct SHQueueStack<Rows: View, Options: View>: View {
                     let pinned = scrolls ? subviews.last : nil
                     VStack(spacing: 0) {
                         if scrolls {
-                            ScrollView { list(subviews.dropLast(), first: subviews.first?.id) }
+                            ScrollView { list(subviews.dropLast()) }
                                 .frame(height: CGFloat(SHQueueMetrics.expandedMaxRows) * SHQueueMetrics.rowHeight)
                         } else {
-                            list(subviews[...], first: subviews.first?.id)
+                            list(subviews[...])
                         }
-                        if let pinned { pinned.overlay(alignment: .top) { if Self.rowRules { SHHairline() } } }
+                        if let pinned { pinned }
                     }
                 }
-                .overlay(alignment: .top) { if Self.rowRules { SHHairline() } }
                 // The rows keep to the card's bottom corners; a lifted row floats past its edges.
                 .clipShape(SHOutsideBottomCorners(radius: framed ? Self.cardRadius : Self.unframedRadius), style: FillStyle(eoFill: true))
                 .shTransition(.disclosure)
             }
         }
-        #if os(macOS)
         .background { if framed { Color.clear.shLift(shape) } }
         .shBorder(framed ? sh.lineSubtle : .clear, radius: Self.cardRadius)
-        #else
-        .background(framed ? sh.bgRaised : .clear, in: shape)
-        .shBorder(framed ? sh.lineStrong : .clear, radius: SH.Radius.m)
-        #endif
         .accessibilityElement(children: .contain)
     }
 
     /// The card's corners: the redesign's 14 on the Mac, whose rows have no rules between them.
-    #if os(macOS)
     private static var cardRadius: CGFloat { SH.Radius.xl }
     /// Unframed, the stack shares a card whose corners are not its own.
     private static var unframedRadius: CGFloat { 0 }
-    private static var rowRules: Bool { false }
-    #else
-    private static var cardRadius: CGFloat { SH.Radius.m }
-    private static var unframedRadius: CGFloat { SH.Radius.m }
-    private static var rowRules: Bool { true }
-    #endif
 
-    /// Rows, a hairline above each but the first, and the drop line under them.
-    private func list(_ rows: SubviewsCollection.SubSequence, first: Subview.ID?) -> some View {
+    /// Rows, and the drop line under them.
+    private func list(_ rows: SubviewsCollection.SubSequence) -> some View {
         VStack(spacing: 0) {
-            ForEach(rows) { subview in
-                subview.overlay(alignment: .top) {
-                    if subview.id != first, Self.rowRules { SHHairline() }
-                }
-            }
+            ForEach(rows) { $0 }
         }
         .background(alignment: .top) {
             if let drop {
@@ -341,19 +306,11 @@ private struct SHQueueHeader<Options: View>: View {
         let sh = Color.sh
         HStack(spacing: SH.Space.m) {
             HStack(spacing: SH.Space.m) {
-                #if os(macOS)
                 // The boards' `.qh`: "Up next" and its count in 12 `textTertiary`, no glyph.
                 Text("Up next").font(.sh(.caption)).foregroundStyle(sh.textTertiary)
                 Text("\(count)").font(.sh(.caption)).foregroundStyle(sh.textTertiary).monospacedDigit()
                     .shContentTransition(.numeric())
                     .shComponentAnimation(.content, value: count)
-                #else
-                SHQueueGlyph().foregroundStyle(sh.textTertiary)
-                Text("Up next").font(.shSans(12, .semibold)).foregroundStyle(sh.textSecondary)
-                Text("\(count)").font(.shMono(11)).foregroundStyle(sh.textTertiary).monospacedDigit()
-                    .shContentTransition(.numeric())
-                    .shComponentAnimation(.content, value: count)
-                #endif
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Up next, \(count) \(count == 1 ? "message" : "messages")")
@@ -378,13 +335,8 @@ private struct SHQueueHeader<Options: View>: View {
             .accessibilityLabel(collapsed ? "Expand the queue" : "Collapse the queue")
         }
         .shComponentAnimation(.content, value: paused != nil)
-        #if os(macOS)
         .padding(.leading, SHQueueMetrics.macHeaderLeading)
         .padding(.trailing, SHQueueMetrics.macHeaderTrailing)
-        #else
-        .padding(.leading, SH.Space.l)
-        .padding(.trailing, SH.Space.s)
-        #endif
         .frame(height: SHQueueMetrics.headerHeight)
     }
 }
@@ -506,9 +458,6 @@ public struct SHQueueRow: View {
         let steering = kind == .steering
         let active = hovering || focused || lifted
         HStack(spacing: Self.gap) {
-            #if !os(macOS)
-            grip(shown: active && !steering && drag != nil)
-            #endif
             ZStack {
                 switch kind {
                 case .queued(let number):
@@ -539,11 +488,7 @@ public struct SHQueueRow: View {
             ZStack(alignment: .trailing) {
                 if steering {
                     HStack(spacing: SH.Space.xs) {
-                        #if os(macOS)
                         Text("Steering").font(.sh(.caption)).foregroundStyle(sh.textTertiary)
-                        #else
-                        SHStatusPill(.running, label: "Steering", symbol: "arrow.turn.down.right")
-                        #endif
                         if let back = actions.back {
                             iconButton("arrow.uturn.backward", "Back to the queue", action: back)
                         }
@@ -587,7 +532,6 @@ public struct SHQueueRow: View {
             .layoutPriority(1)
         }
         .shComponentAnimation(.content, value: kind)
-        #if os(macOS)
         .padding(.horizontal, SHQueueMetrics.macRowPadding)
         .frame(height: SHQueueMetrics.rowHeight)
         .frame(maxWidth: .infinity)
@@ -601,20 +545,6 @@ public struct SHQueueRow: View {
             }
         }
         .padding(.horizontal, SHQueueMetrics.macRowMargin)
-        #else
-        .padding(.leading, SH.Space.m)
-        .padding(.trailing, SH.Space.s)
-        .frame(height: SHQueueMetrics.rowHeight)
-        .frame(maxWidth: .infinity)
-        .background { fill }
-        .overlay {
-            if focused && !lifted {
-                RoundedRectangle(cornerRadius: SH.Radius.s).inset(by: SH.Space.xxs)
-                    .strokeBorder(sh.focusRing, lineWidth: SH.Space.xxs)
-                    .allowsHitTesting(false)
-            }
-        }
-        #endif
         .padding(.leading, lifted ? SHQueueMetrics.liftInset.leading : 0)
         .padding(.trailing, lifted ? -SHQueueMetrics.liftInset.trailing : 0)
         .rotationEffect(.degrees(lifted ? SHQueueMetrics.liftTilt : 0))
@@ -632,42 +562,24 @@ public struct SHQueueRow: View {
                 .shBorder(sh.lineStrong, radius: SH.Radius.m)
                 .shFloatShadow()
         } else {
-            #if os(macOS)
             // The board's `.qr.on`: a steering row sits on the same wash as the pointer's.
             RoundedRectangle(cornerRadius: SHQueueMetrics.macRowRadius)
                 .fill(focused ? sh.bgSelected : hovering || kind == .steering ? sh.bgHover : Color.clear)
                 .shAnimation(.hover, value: hovering)
-            #else
-            Rectangle()
-                .fill(kind == .steering ? sh.runningTint : focused ? sh.bgSelected : hovering ? sh.bgHover : Color.clear)
-                .shAnimation(.hover, value: hovering)
-            #endif
         }
     }
 
     private static var gap: CGFloat {
-        #if os(macOS)
         SHQueueMetrics.macRowGap
-        #else
-        SH.Space.m
-        #endif
     }
 
     /// The glyph that stands for a steering row: `running` blue on touch, quiet on the Mac.
     @MainActor private static var steerColor: Color {
-        #if os(macOS)
         .sh.textSecondary
-        #else
-        .sh.running
-        #endif
     }
 
     private static func numberColumn(steering: Bool) -> CGFloat {
-        #if os(macOS)
         SHQueueMetrics.macNumberWidth
-        #else
-        steering ? SHQueueMetrics.steerGlyph : SHQueueMetrics.numberSize
-        #endif
     }
 
     private var subagentWidth: CGFloat { actions.subagent == nil ? 0 : SHQueueMetrics.actionSize + SH.Space.xxs }
@@ -678,9 +590,7 @@ public struct SHQueueRow: View {
             .shAnimation(.hover, value: shown)
             .frame(width: SHQueueMetrics.gripSize.width, height: SHQueueMetrics.rowHeight)
             .contentShape(Rectangle())
-            #if os(macOS)
             .pointerStyle(drag == nil || kind == .steering ? nil : lifted ? .grabActive : .grabIdle)
-            #endif
             .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
                 .onChanged { value in drag?.changed(value.translation.height) }
                 .onEnded { value in drag?.ended(value.translation.height) },
@@ -702,28 +612,17 @@ public struct SHQueueRow: View {
     }
 
     @MainActor private static var textFont: Font {
-        #if os(macOS)
         .sh(.ui, weight: .regular)
-        #else
-        .shSans(13)
-        #endif
     }
 
     /// Steer now with its words (`secondary`, small): the glyph, then "Steer now" ("Send now" while pi is idle),
     /// its tooltip what it does with its chord.
     private func labelledSteer(_ action: @escaping () -> Void) -> some View {
-        #if os(macOS)
         // The board's pill carries its words alone.
         Button(action: action) { Text(actions.steerLabel) }
             .buttonStyle(SHQueuePillStyle())
             .shHelp(actions.steerHelp ?? actions.steerLabel, shortcut: actions.steerShortcut)
             .accessibilityHint(actions.steerHelp ?? "")
-        #else
-        Button(action: action) { Label(actions.steerLabel, systemImage: "arrow.turn.down.right") }
-            .buttonStyle(.sh(.secondary, size: .s))
-            .shHelp(actions.steerHelp ?? actions.steerLabel, shortcut: actions.steerShortcut)
-            .accessibilityHint(actions.steerHelp ?? "")
-        #endif
     }
 
     /// `help` is what the tooltip says when the name alone would not tell ("Steer now" stops the agent).
@@ -737,7 +636,6 @@ public struct SHQueueRow: View {
     }
 }
 
-#if os(macOS)
 /// The board's `.pill` in a queue row: 24pt, a capsule on `bgRaised` with a `lineSubtle` line, 12pt in
 /// `textPrimary`; the pointer lights it `bgHover`.
 struct SHQueuePillStyle: ButtonStyle {
@@ -768,7 +666,6 @@ private struct SHQueuePill: View {
             .shFocusRing(radius: SHQueueMetrics.macPillHeight / 2)
     }
 }
-#endif
 
 /// A message the editor is open on (Queue & steer boards · QueueItem editing), in its place: its
 /// number, then the text in a field with a lantern line and ring, and Cancel and Save. ↩ saves,
@@ -797,7 +694,6 @@ public struct SHQueueEditor: View {
 
     public var body: some View {
         let sh = Color.sh
-        #if os(macOS)
         // The board's `.qe`: the words in a box on a `textTertiary` line (no number), Cancel and Save under them.
         let box = RoundedRectangle(cornerRadius: SHQueueMetrics.macEditorRadius)
         VStack(alignment: .trailing, spacing: SH.Space.s) {
@@ -834,51 +730,6 @@ public struct SHQueueEditor: View {
         .onChange(of: focused) { _, focused in
             if focused { selection = TextSelection(insertionPoint: text.endIndex) }
         }
-        #else
-        let field = RoundedRectangle(cornerRadius: SH.Radius.s)
-        HStack(alignment: .top, spacing: SH.Space.m) {
-            SHQueueNumber(number)
-            VStack(alignment: .trailing, spacing: SH.Space.m) {
-                TextField(text: $text, selection: $selection, axis: .vertical) { Text("Queued message") }
-                    .lineLimit(1...SHQueueMetrics.editorMaxLines)
-                    .textFieldStyle(.plain)
-                    .font(.shSans(13))
-                    .lineSpacing(SHQueueMetrics.editorLineSpacing)
-                    .foregroundStyle(sh.textPrimary)
-                    .tint(sh.lantern)
-                    .autocorrectionDisabled()
-                    .focused($focused)
-                    .onKeyPress(.return, phases: .down) { press in
-                        if let result = SHReturnKey.lineBreak(for: press) { return result }
-                        if canSave { onSave() }
-                        return .handled
-                    }
-                    .onKeyPress(.escape) { onCancel(); return .handled }
-                    .padding(SHQueueMetrics.editorPadding)
-                    .background(sh.bgRaised, in: field)
-                    .shBorder(sh.lantern, radius: SH.Radius.s)
-                    .background {
-                        RoundedRectangle(cornerRadius: SH.Radius.s + SHComposerMetrics.focusRing)
-                            .inset(by: -SHComposerMetrics.focusRing).fill(sh.lanternTint)
-                    }
-                    .accessibilityLabel("Edit queued message \(number)")
-                HStack(spacing: SH.Space.s) {
-                    Button("Cancel", action: onCancel).buttonStyle(.sh(.ghost, size: .s))
-                    Button("Save", action: onSave).buttonStyle(.sh(.secondary, size: .s)).disabled(!canSave)
-                }
-            }
-        }
-        .padding(.vertical, SH.Space.m)
-        .padding(.leading, SH.Space.xxl)
-        .padding(.trailing, SH.Space.m)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(sh.bgWindow)
-        .onAppear { focused = true }
-        // Taking focus selects the whole field; the caret goes after the text instead.
-        .onChange(of: focused) { _, focused in
-            if focused { selection = TextSelection(insertionPoint: text.endIndex) }
-        }
-        #endif
     }
 }
 
@@ -912,41 +763,24 @@ public struct SHQueueDeletedRow: View {
                 .foregroundStyle(Self.glyphColor)
                 .accessibilityHidden(true)
             Group {
-                #if os(macOS)
                 // The board's `.qr.gone`: the struck words in `textTertiary`, no "Deleted".
                 if let deleted {
                     Text(deleted).strikethrough()
                 } else {
                     Text("Cleared \(cleared) \(cleared == 1 ? "message" : "messages")")
                 }
-                #else
-                if let deleted {
-                    Text("Deleted \(Text(deleted).strikethrough())")
-                } else {
-                    Text("Cleared \(cleared) \(cleared == 1 ? "message" : "messages")")
-                }
-                #endif
             }
-            .font(Self.wordsFont)
+            .font(.sh(.ui, weight: .regular))
             .foregroundStyle(sh.textTertiary)
             .lineLimit(1)
             .truncationMode(.tail)
             .frame(maxWidth: .infinity, alignment: .leading)
-            #if os(macOS)
             // Undo is ink, as the board draws it.
             Button("Undo", action: onUndo).buttonStyle(.plain).font(Self.undoFont).foregroundStyle(sh.textPrimary)
                 .padding(.vertical, SH.Space.xs).contentShape(Rectangle())
-            #else
-            Button("Undo", action: onUndo).buttonStyle(.shLink(font: Self.undoFont))
-            #endif
         }
-        #if os(macOS)
         .padding(.leading, SHQueueMetrics.macRowMargin + SHQueueMetrics.macRowPadding)
         .padding(.trailing, SHQueueMetrics.macRowMargin + SHQueueMetrics.macRowPadding)
-        #else
-        .padding(.leading, SHQueueMetrics.secondaryInset)
-        .padding(.trailing, SH.Space.l)
-        #endif
         .frame(height: SHQueueMetrics.rowHeight)
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
@@ -957,35 +791,15 @@ public struct SHQueueDeletedRow: View {
 
 extension SHQueueDeletedRow {
     fileprivate static var gap: CGFloat {
-        #if os(macOS)
         SHQueueMetrics.macRowGap
-        #else
-        SH.Space.m
-        #endif
     }
 
     @MainActor fileprivate static var glyphColor: Color {
-        #if os(macOS)
         .sh.textSecondary
-        #else
-        .sh.textTertiary
-        #endif
-    }
-
-    @MainActor fileprivate static var wordsFont: Font {
-        #if os(macOS)
-        .sh(.ui, weight: .regular)
-        #else
-        .sh(.ui, weight: .regular)
-        #endif
     }
 
     @MainActor fileprivate static var undoFont: Font {
-        #if os(macOS)
         .sh(.ui, weight: .medium)
-        #else
-        .sh(.ui)
-        #endif
     }
 }
 
@@ -1004,11 +818,7 @@ public struct SHQueueMoreRow: View {
     public var body: some View {
         Button(expanded ? "Show fewer" : "Show \(hidden) more", action: action)
             .buttonStyle(.shLink(font: .shSans(12)))
-            #if os(macOS)
             .padding(.leading, SHQueueMetrics.macRowMargin + SHQueueMetrics.macRowPadding + SHQueueMetrics.macNumberWidth + SHQueueMetrics.macRowGap)
-            #else
-            .padding(.leading, SHQueueMetrics.secondaryInset)
-            #endif
             .frame(maxWidth: .infinity, alignment: .leading)
             .frame(height: SHQueueMetrics.moreRowHeight)
     }
@@ -1062,11 +872,7 @@ public struct SHSendMenu: View {
     }
 
     @MainActor private static var highlight: Color? {
-        #if os(macOS)
         .sh.bgSelected
-        #else
-        nil
-        #endif
     }
 
     public var body: some View {
@@ -1075,36 +881,14 @@ public struct SHSendMenu: View {
             ForEach(Array(options.enumerated()), id: \.element.id) { index, option in
                 SHMenuRow(highlighted: index == selection, alignment: .top, padding: SHQueueMetrics.sendMenuRowPadding,
                           highlight: Self.highlight, action: { onChoose(option) }, onHover: { selection = index }) {
-                    #if !os(macOS)
-                    Group {
-                        switch option.glyph {
-                        case .queue: SHQueueGlyph(size: SHQueueMetrics.sendMenuGlyph)
-                        case .symbol(let name):
-                            Image(systemName: name).font(.system(size: SHQueueMetrics.sendMenuGlyph, weight: .medium))
-                        }
-                    }
-                    .foregroundStyle(sh.textSecondary)
-                    .frame(width: SHQueueMetrics.sendMenuGlyph, height: SHQueueMetrics.sendMenuGlyph)
-                    .padding(.top, SHQueueMetrics.sendMenuTitleInset)
-                    #endif
                     VStack(alignment: .leading, spacing: SH.Space.xxs) {
-                        #if os(macOS)
                         // The boards' `.mi.two`: the words in 14, what they do in 12 `textTertiary`, its keys as plain text.
                         Text(option.title).font(.sh(.ui, weight: .regular)).foregroundStyle(sh.textPrimary)
                         Text(option.detail).font(.sh(.caption)).foregroundStyle(sh.textTertiary)
                             .fixedSize(horizontal: false, vertical: true)
-                        #else
-                        Text(option.title).font(.shSans(13, .medium)).foregroundStyle(sh.textPrimary)
-                        Text(option.detail).shText(.caption).foregroundStyle(sh.textTertiary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        #endif
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    #if os(macOS)
                     if let shortcut = option.shortcut { Text(shortcut).font(.sh(.caption)).foregroundStyle(sh.textTertiary) }
-                    #else
-                    if let shortcut = option.shortcut { SHKeycap(shortcut).padding(.top, SHQueueMetrics.sendMenuTitleInset) }
-                    #endif
                 }
                 .accessibilityLabel("\(option.title), \(option.detail)")
             }
@@ -1125,3 +909,4 @@ public struct SHSendMenu: View {
         .accessibilityLabel("Send")
     }
 }
+#endif

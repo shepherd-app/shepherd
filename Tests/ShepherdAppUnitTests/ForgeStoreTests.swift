@@ -84,20 +84,25 @@ struct ForgeStoreTests {
         #expect(merged.sections.map(\.id) == [.authored, .teamReview, .closed])
     }
 
-    @Test func aPastedLinkOpensItsItemAndOtherWordsSearch() async {
+    @Test(.timeLimit(.minutes(1))) func aPastedLinkOpensItsItemAndOtherWordsSearch() async {
         var seen: [RemoteForgeRequest] = []
+        let sidebarAsked = Signal()
         let store = ForgeStore { request in
             seen.append(request)
             switch request {
             case .repos: return .success(.repos([ForgeRepo(nameWithOwner: Self.repo, path: "/tmp/payments")]))
             case .list(let kind, _, _): return .success(.list(ForgeList(kind: kind, repo: Self.repo, sections: [])))
             case .browse: return .success(.list(Self.list([ForgeSection(id: .results, pullRequests: [Self.pull(7)])])))
-            case .sidebar: return .failure(.signedOut)
+            case .sidebar:
+                sidebarAsked.fire()
+                return .failure(.signedOut)
             case .issue: return .failure(ForgeError(.notFound, "No issue 34."))
             default: return .success(.ok)
             }
         }
         await store.start()
+        // start() leaves the sidebar's read to itself: it is asked before the searches below.
+        await sidebarAsked.wait()
         // Every repository until one is picked.
         #expect(store.repo == nil && store.path(of: Self.repo) == "/tmp/payments")
         #expect(seen.contains(.list(kind: .pullRequest, repo: ForgeList.allRepos, sections: ForgeSectionID.defaults(for: .pullRequest))))
@@ -158,6 +163,81 @@ struct ForgeStoreTests {
         #expect(store.isPinned(ref) && store.sidebar?.needsYou == 3)
     }
 
+    /// The sidebar's searches are slow and nothing on the page needs them: a first open lists
+    /// without its answer.
+    @Test(.timeLimit(.minutes(1))) func openingThePageDoesntWaitForTheSidebar() async {
+        let host = StubHost()
+        host.sidebarHold = Signal()
+        let store = ForgeStore { await host.answer($0) }
+        await store.start()
+        #expect(store.reposLoaded && store.items.contains { $0.id == "pullRequest:acme/payments#31" })
+        #expect(store.pullRequest?.ref.number == 31, "the first row is open")
+        #expect(store.sidebar == nil, "the sidebar's answer is still held")
+        host.sidebarHold?.fire()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func openingAPinDoesntWaitForTheSidebar() async {
+        let host = StubHost()
+        let store = ForgeStore { await host.answer($0) }
+        await store.start()
+        await store.loadSidebar()
+        #expect(store.pullRequest?.ref.number == 31 && store.sidebar?.needsYou == 1)
+        host.sidebarHold = Signal()
+        host.needsYou = 2
+        let pin = ForgeItemRef(kind: .pullRequest, repo: Self.repo, number: 30)
+        await store.start(opening: pin)
+        await store.open(pin)
+        #expect(store.pullRequest?.ref == pin)
+        #expect(store.sidebar?.needsYou == 1, "the sidebar's answer is still held")
+        host.sidebarHold?.fire()
+    }
+
+    /// The host reads the pins as the request starts: an answer from before a pin is asked for again.
+    @Test(.timeLimit(.minutes(1))) func aPinMadeDuringASidebarReadOutlivesTheOldAnswer() async {
+        let host = StubHost()
+        let hold = Signal()
+        host.sidebarHold = hold
+        let store = ForgeStore { await host.answer($0) }
+        let ref = ForgeItemRef(kind: .pullRequest, repo: Self.repo, number: 31)
+        let read = Task { await store.loadSidebar() }
+        await host.sidebarAsked.wait()
+        #expect(await store.perform(.setPinned(ref: ref, title: "PR", pinned: true)))
+        host.sidebarHold = nil
+        hold.fire()
+        await read.value
+        #expect(store.isPinned(ref), "the old answer had no pins")
+        #expect(host.sidebarReads == 2 && store.sidebar?.needsYou == 1)
+    }
+
+    /// A pin sent before the sidebar is read and answered while it is, whichever answers first.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func aPinOnItsWayWhenASidebarReadStartsStays(sidebarFirst: Bool) async {
+        let host = StubHost()
+        let (sidebarHold, pinHold) = (Signal(), Signal())
+        host.sidebarHold = sidebarHold
+        host.pinHold = pinHold
+        let store = ForgeStore { await host.answer($0) }
+        let ref = ForgeItemRef(kind: .pullRequest, repo: Self.repo, number: 31)
+        let pin = Task { await store.perform(.setPinned(ref: ref, title: "PR", pinned: true)) }
+        await host.pinAsked.wait()
+        let read = Task { await store.loadSidebar() }
+        await host.sidebarAsked.wait()
+        host.sidebarHold = nil
+        if sidebarFirst {
+            sidebarHold.fire()
+            await read.value
+            pinHold.fire()
+            #expect(await pin.value)
+        } else {
+            pinHold.fire()
+            #expect(await pin.value)
+            sidebarHold.fire()
+            await read.value
+        }
+        #expect(store.isPinned(ref) && store.sidebar?.needsYou == 1)
+        #expect(host.sidebarReads == (sidebarFirst ? 1 : 2), "only an answer the pin overtook is asked for again")
+    }
+
     @Test func damagedPinsKeepTheirNoteAndTheNeedsYouCountThroughARefusedChange() async {
         let ref = ForgeItemRef(kind: .pullRequest, repo: Self.repo, number: 31)
         let note = "Pinned items can't be read."
@@ -213,4 +293,54 @@ struct ForgeStoreTests {
         #expect(SidebarLists().items(collapsed: [.pinned], showsProjects: false, forgePins: [pin]) == [.header(.pinned, count: 1, collapsed: true)])
     }
 
+}
+
+/// Fires once; waiting ends then, or when the test is cancelled (its time limit), so a wait that
+/// never ends fails instead of hanging.
+@MainActor
+private final class Signal {
+    private let stream: AsyncStream<Void>
+    private let continuation: AsyncStream<Void>.Continuation
+
+    init() { (stream, continuation) = AsyncStream.makeStream() }
+
+    func fire() { continuation.finish() }
+    func wait() async { for await _ in stream {} }
+}
+
+/// A host with two open pull requests. Like `ForgeService`, it reads the pins as a sidebar request
+/// starts; `sidebarHold` and `pinHold` hold the answers of requests made while they are set.
+@MainActor
+private final class StubHost {
+    var pins: [ForgePinnedItem] = []
+    var needsYou = 1
+    var sidebarHold: Signal?
+    var pinHold: Signal?
+    let sidebarAsked = Signal()
+    let pinAsked = Signal()
+    private(set) var sidebarReads = 0
+
+    func answer(_ request: RemoteForgeRequest) async -> Result<RemoteForgeResult, ForgeError> {
+        switch request {
+        case .repos: return .success(.repos([ForgeRepo(nameWithOwner: ForgeStoreTests.repo, path: "/tmp/payments")]))
+        case .list(.pullRequest, _, _):
+            return .success(.list(ForgeStoreTests.list([ForgeSection(id: .authored, pullRequests: [ForgeStoreTests.pull(31), ForgeStoreTests.pull(30)])])))
+        case .list(let kind, let repo, _): return .success(.list(ForgeList(kind: kind, repo: repo, sections: [])))
+        case .pullRequest(let ref): return .success(.pullRequest(PullRequestDetail(summary: ForgeStoreTests.pull(ref.number), createdAt: ForgeStoreTests.now, body: "")))
+        case .sidebar:
+            sidebarReads += 1
+            let answer = ForgeSidebar(pins: pins, needsYou: needsYou)
+            sidebarAsked.fire()
+            await sidebarHold?.wait()
+            return .success(.sidebar(answer))
+        case .setPinned(let ref, let title, let pinned):
+            // Held before the change is saved: a sidebar read meanwhile finds the old pins.
+            pinAsked.fire()
+            await pinHold?.wait()
+            pins.removeAll { $0.pin.ref == ref }
+            if pinned { pins.insert(ForgePinnedItem(pin: ForgePin(ref: ref, title: title, pinnedAt: ForgeStoreTests.now)), at: 0) }
+            return .success(.sidebar(ForgeSidebar(pins: pins, needsYou: 0)))
+        default: return .failure(.ghMissing)
+        }
+    }
 }

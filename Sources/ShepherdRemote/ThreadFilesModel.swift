@@ -22,6 +22,13 @@ public final class ThreadFilesModel {
         public let kind: Kind
         public let size: Int64?
         public let error: String?
+
+        public var accessibility: String {
+            switch kind {
+            case .folder(let expanded, _): "\(name), folder, \(expanded ? "open" : "closed")"
+            case .file, .note: name
+            }
+        }
     }
 
     public enum Content: Equatable, Sendable {

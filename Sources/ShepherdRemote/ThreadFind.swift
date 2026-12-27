@@ -101,11 +101,12 @@ public final class ThreadFind {
     /// The turns of `rows` (oldest first) whose words hold `query`, newest first, each with the first of its messages that does.
     public static func matches(of query: String, in rows: [NativeThreadRow]) -> [Match] {
         guard !query.isEmpty else { return [] }
+        let needle = TranscriptSearch.Needle(query)
         var found: [Match] = []
         for row in rows.reversed() {
             let said = row.turn.messages.first { message in
                 let texts = message.blocks.compactMap { $0.kind == .text ? $0.text : nil }
-                return TranscriptSearch.said(role: message.role, texts: texts).contains { TranscriptSearch.range(of: query, in: $0) != nil }
+                return TranscriptSearch.said(role: message.role, texts: texts).contains(where: needle.isIn)
             }
             if let said { found.append(Match(rowID: row.id, entryID: said.entryID)) }
         }

@@ -55,16 +55,11 @@ extension PreviewTests {
         vm.advanceQueuedReview(for: .local(old.id))
         #expect(vm.selectedSidebarRow == .local(new.id))
         #expect(vm.isRightPaneOpen)
-        #expect(vm.reviewQueueCount == 1)
+        #expect(vm.supervisionQueues.review.count == 1)
         try await Preview.render("supervision-changes", size: CGSize(width: 1300, height: 780), ready: {
             vm.reviewSessions.values.contains { $0.agentID == new.id && !$0.files.isEmpty && !$0.isLoading }
         }) {
             RootView(vm: vm)
-        }
-
-        vm.settingsSection = .keyboard
-        try await Preview.render("supervision-keyboard", size: CGSize(width: 1280, height: 900)) {
-            SettingsView(vm: vm)
         }
     }
 }

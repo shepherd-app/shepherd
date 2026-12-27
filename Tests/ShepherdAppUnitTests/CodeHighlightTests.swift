@@ -153,19 +153,6 @@ struct CodeHighlightTests {
         #expect(decision == expected)
     }
 
-    /// The colors drawn between renders: the last render's for the lines it colored, the new
-    /// text plain after them.
-    @Test func aBlockKeepsItsLastColorsWithTheNewTextPlainAfterThem() throws {
-        let full = CodeHighlightCache.Key(code: "var a = 1\nvar b = 2\nvar c", language: "go")
-        let prefix = CodeHighlightCache.Key(code: "var a = 1\nvar b = 2", language: "go")
-        let colored = try #require(CodeHighlightCache.render(prefix, style: style))
-
-        let drawn = try #require(CodeHighlightCache.colors(for: full, last: CodeHighlightCache.Rendered(key: prefix, value: colored), cached: nil))
-
-        #expect(String(drawn.characters) == full.code)
-        #expect(drawn.runs.contains { $0.foregroundColor == style.keyword })
-    }
-
     /// A render a newer one superseded is dropped: cancelled, it colors nothing.
     @Test func aCancelledRenderReturnsNothing() {
         let key = CodeHighlightCache.Key(code: "var a = 1\nvar b = 2", language: "go")

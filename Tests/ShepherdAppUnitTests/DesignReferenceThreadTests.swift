@@ -299,9 +299,9 @@ struct DesignReferenceThreadTests {
     @Test func aChipsWordsComeFromWhatTheHostKept() {
         let record = DesignReferenceRecord(ref: "x", design: "Checkout funnel dashboard", board: "A.dc.html", boardTitle: "A · Funnel first",
                                            element: Self.card.description, elementLabel: "Checkout funnel", revision: 23)
-        #expect(DesignReferenceChips.crumbs(record) == ["Checkout funnel dashboard", "A · Funnel first", "“Checkout funnel”"])
+        #expect(DesignReferencePresentation.crumbs(record) == ["Checkout funnel dashboard", "A · Funnel first", "“Checkout funnel”"])
         let page = DesignReferenceRecord(ref: "shepherd-design-ref://local/checkout?page=funnel@23", design: "Checkout", page: "funnel", pageTitle: "Checkout flow")
-        #expect(DesignReferenceChips.crumbs(page) == ["Checkout", "Page · Checkout flow"])
+        #expect(DesignReferencePresentation.crumbs(page) == ["Checkout", "Page · Checkout flow"])
         #expect(DesignReferenceChips.crumbs(label: "Checkout › A · Funnel first › button “Pay”") == ["Checkout", "A · Funnel first", "button “Pay”"])
         #expect(DesignReferenceChips.state(.current) == .current)
         #expect(DesignReferenceChips.state(.updatedSince(latest: 26, changes: [])) == .updated("updated since, now v26"))

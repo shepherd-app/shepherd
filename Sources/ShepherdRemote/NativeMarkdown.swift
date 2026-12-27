@@ -603,8 +603,7 @@ private struct MarkdownFence {
         if c == "`", info.contains("`") { return nil }
         character = c
         count = run
-        let word = info.split(separator: " ").first.map(String.init)
-        language = word?.isEmpty == false ? word : nil
+        language = info.split(separator: " ").first.map(String.init)
     }
 
     func closes(_ trimmed: String) -> Bool {

@@ -72,7 +72,7 @@ struct ForgeLayoutTests {
                     let nodes = AccessibilityNode.all(under: window.host)
                     // A native menu button names itself by its tooltip.
                     // The repository, Refresh and Open on GitHub are in the field's Filter (IssueSidebarA3).
-                    let filter = nodes.first { $0.role == ControlRole.menuButton && help($0) == "Filter, repository and refresh" }
+                    let filter = nodes.first { $0.role == ControlRole.menuButton && $0.help == "Filter, repository and refresh" }
                     #expect(filter?.isEnabled == true, "Filter is an enabled menu button at \(place))")
                     // Pull requests have no New issue; Issues do.
                     #expect(!ControlPress.controls(in: window.host).contains { $0.label == "New issue" }, "no New issue on pull requests at \(place)")
@@ -180,7 +180,7 @@ struct ForgeLayoutTests {
         let roles = ControlRole.actionable.union(["AXTextField", "AXStaticText"])
         for node in AccessibilityNode.all(under: window.host) where roles.contains(node.role ?? "") && !node.frame.isEmpty {
             let frame = node.frame
-            let name = node.label ?? node.value ?? help(node) ?? node.role ?? "element"
+            let name = node.label ?? node.value ?? node.help ?? node.role ?? "element"
             #expect(frame.minX >= bounds.minX - 1 && frame.maxX <= bounds.maxX + 1,
                     "\(name) overflows \(place) horizontally: \(frame), bounds \(bounds)", sourceLocation: sourceLocation)
             // Screen coordinates rise upward: a header control cut off at the top reaches past maxY.
@@ -190,12 +190,6 @@ struct ForgeLayoutTests {
                         "\(name) is cut off in \(place): \(frame), bounds \(bounds)", sourceLocation: sourceLocation)
             }
         }
-    }
-
-    private static func help(_ node: AccessibilityNode) -> String? {
-        let selector = NSSelectorFromString("accessibilityHelp")
-        guard node.object.responds(to: selector) else { return nil }
-        return node.object.perform(selector)?.takeUnretainedValue() as? String
     }
 
     private static func emptyStore(repo: String, path: String) -> ForgeStore {

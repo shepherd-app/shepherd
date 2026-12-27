@@ -301,6 +301,8 @@ public final class RemoteHostClient: @unchecked Sendable {
     static let localHandshakeTimeout: TimeInterval = 60
     /// How long a `slowRequest` waits before asking the host whether it is still there.
     static let probeDelay: TimeInterval = 2
+    /// How long a host may take over usage, which can mean gigabytes of conversations on a cold disk.
+    static let usageTimeout: TimeInterval = 120
     /// Tests only: scales the waits, so a test of a slow reply needn't take as long as one.
     var timeScale: Double = 1
     private static let maxQueuedWriteBytes = 8 * 1024 * 1024
@@ -591,7 +593,7 @@ public final class RemoteHostClient: @unchecked Sendable {
     public func listModels(retryFailed: Bool) async throws -> ModelListing {
         // The host asks each harness, which starts a process and may reach a provider.
         let reply = try await slowRequest(timeout: 50) { .listModels(id: $0, retryFailed: retryFailed ? true : nil) }
-        guard case .models(_, let models, let defaultModel, let withoutThinking, let thinkingLevels, let serviceTiers, let contexts, let withoutImages, let newThreadModels, let enabledHarnesses, let failedHarnesses, let names) = reply else {
+        guard case .models(_, let models, let defaultModel, let withoutThinking, let thinkingLevels, let serviceTiers, let contexts, let withoutImages, let newThreadModels, let enabledHarnesses, let failedHarnesses, let names, let museEmptyReason) = reply else {
             if case .error(_, let code, let message) = reply {
                 throw RemoteHostClientError.rejected(code: code, message: message)
             }
@@ -600,7 +602,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         let listing = ModelListing(models: models, defaultModel: defaultModel, withoutThinking: withoutThinking,
                                    thinkingLevels: thinkingLevels, serviceTiers: serviceTiers, contexts: contexts, withoutImages: withoutImages,
                                    newThreadModels: newThreadModels, enabledHarnesses: enabledHarnesses, failedHarnesses: failedHarnesses,
-                                   names: names)
+                                   names: names, museEmptyReason: museEmptyReason)
         // Surfaces that hold only an id (a saved default, a run's model) name it from here.
         if names != nil { await MainActor.run { ModelNames.shared.learn(listing) } }
         return listing
@@ -854,6 +856,8 @@ public final class RemoteHostClient: @unchecked Sendable {
             capabilities.contains(RemoteProtocol.nativeImagesCapability) ? nil : "Update Shepherd on the host to see this thread's images."
         case .setServiceTier:
             capabilities.contains(RemoteProtocol.nativeServiceTierCapability) ? nil : "Update Shepherd on the host to change its speed."
+        case .questionPreview:
+            capabilities.contains(RemoteProtocol.nativeQuestionPreviewCapability) ? nil : "Update Shepherd on the host to enlarge question pictures."
         case .stopBackgroundTask, .backgroundOutput:
             capabilities.contains(RemoteProtocol.nativeBackgroundTasksCapability) ? nil : "Update Shepherd on the host to control background tasks."
         case .send where !request.images.isEmpty:
@@ -879,6 +883,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         let before = value.supportedActions
         for (capability, action) in [(RemoteProtocol.checkpointRecoveryCapability, "checkpointRecovery"), (RemoteProtocol.nativeRetryCapability, "retry"), (RemoteProtocol.nativeInterruptCapability, "interrupt"),
                                      (RemoteProtocol.nativeServiceTierCapability, "setServiceTier"), (RemoteProtocol.nativeGoalCapability, "goal"),
+                                     (RemoteProtocol.nativeQuestionPreviewCapability, "questionPreview"),
                                      (RemoteProtocol.nativeImagesCapability, "images"), (RemoteProtocol.nativeReplyImagesCapability, "replyImages"),
                                      (RemoteProtocol.nativeQueueSubagentCapability, "queueSubagent"), (RemoteProtocol.nativeBackgroundTasksCapability, "backgroundTasks"),
                                      (RemoteProtocol.designReferencesCapability, "designReferences")]
@@ -1053,7 +1058,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         }
         let cancellable: Bool
         switch query {
-        case .search, .changesOverview, .changesList, .changesFile, .changesBranches, .changesPatch: cancellable = true
+        case .search, .files, .changesOverview, .changesList, .changesFile, .changesBranches, .changesPatch: cancellable = true
         case .changesWriteBegan: cancellable = true // The app gives up waiting for it rather than hold a Save.
         default: cancellable = false // Undo, Redo and Revert must still await their outcome.
         }
@@ -1069,7 +1074,7 @@ public final class RemoteHostClient: @unchecked Sendable {
     /// `cancellable`). Everything with an operation id is a mutation whose outcome must be heard.
     static func isRead(_ request: NativeThreadRequest) -> Bool {
         switch request {
-        case .snapshot, .transcriptSnapshot, .subagentTranscript, .image, .backgroundOutput: true
+        case .snapshot, .transcriptSnapshot, .subagentTranscript, .image, .questionPreview, .backgroundOutput: true
         default: false
         }
     }
@@ -1289,7 +1294,12 @@ public final class RemoteHostClient: @unchecked Sendable {
         guard supports(.usageDashboard) else {
             throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to see its usage.")
         }
-        let reply = try await self.request { .usage(id: $0, request: request) }
+        // A host's first read since it started goes through every conversation it holds; setting a price is quick.
+        let reply = if case .dashboard = request {
+            try await slowRequest(timeout: Self.usageTimeout) { .usage(id: $0, request: request) }
+        } else {
+            try await self.request { .usage(id: $0, request: request) }
+        }
         switch reply {
         case .usage(_, let result): return result
         case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
@@ -1472,7 +1482,14 @@ public final class RemoteHostClient: @unchecked Sendable {
         }
         let prepared = try await Self.preparingImages(request)
         let reply: RemoteReply
-        do { reply = try await self.request({ .logicalProjectRuntime(id: $0, request: prepared) }) }
+        do {
+            // A Project's usage reads its conversations, as the Usage page does.
+            if case .action(_, _, .usage) = request {
+                reply = try await slowRequest(timeout: Self.usageTimeout) { .logicalProjectRuntime(id: $0, request: prepared) }
+            } else {
+                reply = try await self.request({ .logicalProjectRuntime(id: $0, request: prepared) })
+            }
+        }
         catch RemoteHostClientError.timeout {
             throw RemoteHostClientError.outcomeUnknown(message: "Project request timed out. Refresh before acting; do not automatically retry.")
         } catch RemoteHostClientError.disconnected {
@@ -1986,7 +2003,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         case .fleetDigest(let id, _), .nativeThread(let id, _), .nativeThreadDelta(let id, _), .uploadResult(let id, _), .creationOptions(let id, _), .agentResult(let id, _), .helloOk(let id, _, _, _, _),
              .fleetIdentity(let id, _, _, _, _), .fleetPaired(let id, _, _, _), .fleetResult(let id, _), .fleetSyncReply(let id, _), .fleetRepoManifestAck(let id, _), .fleetSnapshotAck(let id, _), .fleetDevices(let id, _), .fleetPressureSample(let id, _, _), .fleetCheckReport(let id, _), .fleetDispatchAccepted(let id, _), .fleetDispatchState(let id, _), .ok(let id), .paneOpened(let id, _),
              .state(let id, _), .attached(let id, _),
-             .dirListing(let id, _, _, _), .models(let id, _, _, _, _, _, _, _, _, _, _, _),
+             .dirListing(let id, _, _, _), .models(let id, _, _, _, _, _, _, _, _, _, _, _, _),
              .spaceAdded(let id, _), .agentCreated(let id, _), .automationResult(let id, _), .forgeResult(let id, _), .instructions(let id, _),
              .suggestions(let id, _), .dictation(let id, _), .usage(let id, _), .hostSettings(let id, _), .hostInventory(let id, _), .hostUpdate(let id, _), .skills(let id, _), .hooks(let id, _), .projects(let id, _), .logicalProjects(let id, _), .logicalProjectRuntime(let id, _), .projectExecution(let id, _), .design(let id, _),
              .browserClaimed(let id, _),

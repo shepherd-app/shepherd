@@ -1,4 +1,3 @@
-import CryptoKit
 import Darwin
 import Foundation
 import os
@@ -147,13 +146,7 @@ struct FleetSnapshotSender {
             let fields = record[..<tab].split(separator: " ")
             guard fields.count == 3, let id = FleetGitBlobID(hex: String(fields[2])) else { continue }
             let path = String(record[record.index(after: tab)...])
-            switch fields[0] {
-            case "100644": out.append((path, FleetTreeEntry(kind: .file, gitID: id)))
-            case "100755": out.append((path, FleetTreeEntry(kind: .executable, gitID: id)))
-            case "120000": out.append((path, FleetTreeEntry(kind: .symlink, gitID: id)))
-            case "160000": out.append((path, FleetTreeEntry(kind: .file, gitID: id, isSubmodule: true)))
-            default: continue
-            }
+            if let entry = FleetTreeEntry(gitMode: fields[0], id: id) { out.append((path, entry)) }
         }
         return out
     }
@@ -310,5 +303,18 @@ final class FleetTrackedTrees: @unchecked Sendable {
     /// Starts listing `commit` beside whatever comes next (a dispatch that has pinned a commit is about to ask for it).
     func prefetch(root: String, commit: String) {
         DispatchQueue.global(qos: .userInitiated).async { _ = self.load(root: root, commit: commit) }
+    }
+}
+
+extension FleetTreeEntry {
+    /// An entry as git lists it; nil for a mode git trees don't use.
+    init?(gitMode: Substring, id: FleetGitBlobID) {
+        switch gitMode {
+        case "100644": self.init(kind: .file, gitID: id)
+        case "100755": self.init(kind: .executable, gitID: id)
+        case "120000": self.init(kind: .symlink, gitID: id)
+        case "160000": self.init(kind: .file, gitID: id, isSubmodule: true)
+        default: return nil
+        }
     }
 }

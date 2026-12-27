@@ -259,7 +259,8 @@ final class FixtureHost: @unchecked Sendable {
             return [.models(id: id, models: data.models, defaultModel: data.defaultModel ?? data.models.first, withoutThinking: data.withoutThinking,
                             thinkingLevels: data.thinkingLevels, serviceTiers: data.serviceTiers, contexts: data.contexts,
                             withoutImages: data.withoutImages, newThreadModels: data.newThreadModels,
-                            enabledHarnesses: data.enabledHarnesses, failedHarnesses: data.failedHarnesses, names: data.names)]
+                            enabledHarnesses: data.enabledHarnesses, failedHarnesses: data.failedHarnesses, names: data.names,
+                            museEmptyReason: data.museEmptyReason)]
         case .fleetRead(let id) where data.fleet != nil:
             note("fleetRead")
             return [.fleetResult(id: id, result: FleetResult(snapshot: data.fleet!))]
@@ -325,7 +326,7 @@ final class FixtureHost: @unchecked Sendable {
         switch request {
         case .nativeThread(let id, _, let command):
             switch command {
-            case .snapshot, .transcriptSnapshot, .subagentTranscript, .image, .backgroundOutput: return nil
+            case .snapshot, .transcriptSnapshot, .subagentTranscript, .image, .questionPreview, .backgroundOutput: return nil
             default:
                 mutation("nativeThread." + Self.kind(command))
                 return [.nativeThread(id: id, result: .failure(code: "fixture", message: refused))]

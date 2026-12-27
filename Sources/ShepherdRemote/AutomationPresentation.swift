@@ -484,17 +484,11 @@ public struct AutomationsModel: Equatable, Sendable {
     /// "Today 02:00", "Yesterday 02:00", else the stamp.
     static func dayTime(_ date: Date, now: Date, timeZone: TimeZone, locale: Locale) -> String {
         let calendar = gregorian(timeZone)
-        if calendar.isDate(date, inSameDayAs: now) { return "Today " + clock(date, timeZone: timeZone) }
+        if calendar.isDate(date, inSameDayAs: now) { return "Today " + InstructionsPresentation.clock(date, timeZone: timeZone) }
         if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) {
-            return "Yesterday " + clock(date, timeZone: timeZone)
+            return "Yesterday " + InstructionsPresentation.clock(date, timeZone: timeZone)
         }
         return stamp(date, timeZone: timeZone, locale: locale)
-    }
-
-    /// "02:00", on a 24-hour clock like the boards.
-    static func clock(_ date: Date, timeZone: TimeZone) -> String {
-        let parts = gregorian(timeZone).dateComponents([.hour, .minute], from: date)
-        return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
     }
 
     static func gregorian(_ timeZone: TimeZone) -> Calendar {
@@ -522,6 +516,6 @@ public extension String {
     var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }
 
-fileprivate extension String {
+extension String {
     var lowercasedFirst: String { prefix(1).lowercased() + dropFirst() }
 }

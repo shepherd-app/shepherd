@@ -436,15 +436,6 @@ public struct SHThinking: View {
         live = false
     }
 
-    /// Finished thinking as plain text: a paragraph per blank-line-separated run, with no
-    /// Markdown read. An empty `text` draws the plain line.
-    public init(_ title: String, text: String, isExpanded: Binding<Bool>, spokenTitle: String? = nil) {
-        let paragraphs = text.components(separatedBy: "\n\n")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        self.init(title, blocks: paragraphs.map { .paragraph(AttributedString($0)) }, isExpanded: isExpanded, spokenTitle: spokenTitle)
-    }
-
     private init(since: Date?, blocks: [SHProseBlock] = [], isExpanded: Binding<Bool> = .constant(false)) {
         title = "Thinking…"
         spokenTitle = "Thinking"
@@ -454,12 +445,9 @@ public struct SHThinking: View {
         self.since = since
     }
 
-    /// pi thinking between tools: its thinking streaming, or nothing yet to show for it.
-    public static func live() -> SHThinking { SHThinking(since: nil) }
-
     /// The model thinking now, since `since` (its clock; nil draws none). With `blocks`, the
     /// summary the provider has shared so far, it is a disclosure: "Thinking… · 30s".
-    public static func live(since: Date?, blocks: [SHProseBlock] = [], isExpanded: Binding<Bool> = .constant(false)) -> SHThinking {
+    public static func live(since: Date? = nil, blocks: [SHProseBlock] = [], isExpanded: Binding<Bool> = .constant(false)) -> SHThinking {
         SHThinking(since: since, blocks: blocks, isExpanded: isExpanded)
     }
 

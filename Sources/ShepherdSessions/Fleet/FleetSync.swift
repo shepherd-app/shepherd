@@ -387,16 +387,10 @@ final class FleetSync: @unchecked Sendable {
             let theirsRaw = try await session.client.fleetSyncState(batch.request)
             let tookNothing = await queue.run { () -> Bool in
                 guard self.sessions[session.peer] === session else { return false }
-                if batch.synth {
-                    session.peerSynth = Self.merged(session.peerSynth, theirsRaw)
-                    let real = self.realVector(fromSynth: theirsRaw, peer: session.peer, synth: true)
-                    session.peerVector = Self.merged(session.peerVector, real)
-                    self.store.noteAck(session.peer, real)
-                } else {
-                    session.peerSynth = Self.merged(session.peerSynth, theirsRaw)
-                    session.peerVector = Self.merged(session.peerVector, theirsRaw)
-                    self.store.noteAck(session.peer, theirsRaw)
-                }
+                session.peerSynth = Self.merged(session.peerSynth, theirsRaw)
+                let real = self.realVector(fromSynth: theirsRaw, peer: session.peer, synth: batch.synth)
+                session.peerVector = Self.merged(session.peerVector, real)
+                self.store.noteAck(session.peer, real)
                 self.maybeCompact()
                 let held = batch.synth ? session.peerSynth : session.peerVector
                 return batch.ops.allSatisfy { held[$0.mac] < $0.seq }
@@ -603,8 +597,8 @@ final class FleetSync: @unchecked Sendable {
     // MARK: Serving a peer (server queue)
 
     /// Answers a sync request that arrived from `peer` on a connection authenticated as it.
-    func serve(_ request: FleetSyncRequest, from peer: UUID) -> Result<FleetSyncReply, FleetSyncRefusal> {
-        guard !stopped else { return .failure(FleetSyncRefusal(code: FleetProtocol.Code.off, message: "Fleet is off.")) }
+    func serve(_ request: FleetSyncRequest, from peer: UUID) -> Result<FleetSyncReply, FleetDispatchRefusal> {
+        guard !stopped else { return .failure(FleetDispatchRefusal(code: FleetProtocol.Code.off, message: "Fleet is off.")) }
         switch request {
         case .hello(let vector, let fresh):
             // A Mac about to start pi: what pi here rewrote a moment ago (a refreshed token the watcher hasn't
@@ -630,7 +624,7 @@ final class FleetSync: @unchecked Sendable {
             return receiveSnapshotChunk(base: chunkBase, ops: ops, final: final, from: peer)
         case .blob(let hash, let offset):
             guard let chunk = store.blobChunk(hash, offset: offset, length: FleetSyncProtocol.blobChunkBytes) else {
-                return .failure(FleetSyncRefusal(code: FleetSyncProtocol.Code.notFound, message: "That blob isn't here."))
+                return .failure(FleetDispatchRefusal(code: FleetSyncProtocol.Code.notFound, message: "That blob isn't here."))
             }
             return .success(.blob(hash: hash, offset: offset, total: chunk.total, data: chunk.data))
         }
@@ -638,8 +632,8 @@ final class FleetSync: @unchecked Sendable {
 
     /// One chunk of a peer's snapshot. Chunks are held whole until `final`: a link that drops
     /// mid-snapshot installs nothing, and the peer sends it again from the next hello.
-    private func receiveSnapshotChunk(base: FleetVersionVector, ops: [FleetOp], final: Bool, from peer: UUID) -> Result<FleetSyncReply, FleetSyncRefusal> {
-        let invalid = { FleetSyncRefusal(code: FleetSyncProtocol.Code.invalid, message: "That snapshot chunk isn't valid.") }
+    private func receiveSnapshotChunk(base: FleetVersionVector, ops: [FleetOp], final: Bool, from peer: UUID) -> Result<FleetSyncReply, FleetDispatchRefusal> {
+        let invalid = { FleetDispatchRefusal(code: FleetSyncProtocol.Code.invalid, message: "That snapshot chunk isn't valid.") }
         // A renumbered peer holds synth-numbered ops; a real fold's seqs cannot land in its log.
         guard synthMappings[peer] == nil else { return .failure(invalid()) }
         guard ops.count <= FleetSyncProtocol.maxBatchOps,
@@ -731,7 +725,3 @@ final class FleetSync: @unchecked Sendable {
 }
 
 /// A sync request this Mac refuses, for the error reply.
-struct FleetSyncRefusal: Error, Equatable {
-    var code: String
-    var message: String
-}
