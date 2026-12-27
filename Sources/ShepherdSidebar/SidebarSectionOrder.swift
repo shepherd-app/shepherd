@@ -93,7 +93,18 @@ public struct SidebarSectionDrop: Equatable, Sendable {
     /// section counts for its middle, so a long Recents is dropped under without scrolling to its end.
     public static func plan(_ section: SidebarActivitySection, at y: CGFloat, shown: [SidebarActivitySection],
                             tops: [SidebarActivitySection: CGFloat], visible: ClosedRange<CGFloat>) -> SidebarSectionDrop? {
-        guard let first = shown.firstIndex(where: { tops[$0] != nil }), let from = shown.firstIndex(of: section) else { return nil }
+        guard visible.lowerBound < visible.upperBound, section != .needsYou,
+              let from = shown.firstIndex(of: section),
+              let first = shown.firstIndex(where: { tops[$0] != nil }),
+              let lastBuilt = shown.lastIndex(where: { tops[$0] != nil }) else { return nil }
+        // Lazy headers can be absent at either end. A gap or inverted frames inside the measured
+        // run mean layout is still changing; there is no reliable boundary to offer yet.
+        for index in first..<lastBuilt {
+            guard let a = tops[shown[index]], let b = tops[shown[index + 1]], a < b else { return nil }
+        }
+        // Hit-test inside the viewport even while resting beyond an edge for auto-scroll.
+        // Otherwise every unseen section at that edge has the same midpoint and gets skipped.
+        let y = min(max(y, visible.lowerBound), visible.upperBound.nextDown)
         func clamped(_ y: CGFloat) -> CGFloat { min(max(y, visible.lowerBound), visible.upperBound) }
         /// A header that isn't built is off screen: above it all before the first built one, else below.
         func top(_ index: Int) -> CGFloat {

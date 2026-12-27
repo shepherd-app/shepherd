@@ -95,6 +95,24 @@ struct SidebarSectionOrderTests {
         #expect(plan(.recents, 200, tops: [:]) == nil)
     }
 
+    @Test func theEdgeStopsAtTheFirstUnseenSectionUntilScrolling() {
+        let sections: [SidebarActivitySection] = [.projects, .working, .done, .pinned, .recents]
+        for measured: [SidebarActivitySection: CGFloat] in [
+            [.projects: 0, .working: 100],
+            [.projects: 0, .working: 100, .done: 400, .pinned: 500, .recents: 600],
+        ] {
+            for y: CGFloat in [399, 400, 900] {
+                let drop = SidebarSectionDrop.plan(.projects, at: y, shown: sections, tops: measured, visible: 0...400)
+                #expect(drop == SidebarSectionDrop(landing: .before(.done), line: 400))
+                #expect(SidebarSectionDrop.plan(.working, at: y, shown: sections, tops: measured, visible: 0...400) == nil)
+            }
+        }
+        let scrolled: [SidebarActivitySection: CGFloat] = [.done: 400, .pinned: 500]
+        #expect(SidebarSectionDrop.plan(.recents, at: 350, shown: sections, tops: scrolled, visible: 400...800)
+            == SidebarSectionDrop(landing: .before(.done), line: 400))
+        #expect(plan(.designs, 600) == SidebarSectionDrop(landing: .after(.recents), line: 500))
+    }
+
     // MARK: Drag
 
     @MainActor private func drag() -> SidebarSectionDrag {
@@ -132,6 +150,57 @@ struct SidebarSectionOrderTests {
         drag.update(.working, at: CGPoint(x: 50, y: 20))
         drag.setShown([.needsYou, .designs, .recents])
         #expect(drag.section == nil && drag.finish() == nil, "its last thread finished while it was dragged")
+    }
+
+    @Test @MainActor func releaseBeyondTheEdgeDoesNotCrossUnseenOrHiddenSections() throws {
+        let drag = SidebarSectionDrag()
+        drag.setShown([.projects, .working, .done, .recents])
+        drag.setVisible(CGRect(x: 0, y: 0, width: 232, height: 400))
+        drag.setTop(.projects, 0)
+        drag.setTop(.working, 100)
+        drag.update(.projects, at: CGPoint(x: 50, y: 450))
+        #expect(drag.revealing == .done)
+        let landing = try #require(drag.finish())
+        #expect(SidebarSectionOrder().moving(.projects, to: landing).sections.suffix(5) == [.working, .projects, .done, .pinned, .recents])
+    }
+
+    @Test @MainActor func completionRelayoutUnderAStationaryPointerCancelsTheOldMove() {
+        let drag = SidebarSectionDrag()
+        drag.setShown([.projects, .working, .done, .recents])
+        drag.setVisible(CGRect(x: 0, y: 0, width: 232, height: 400))
+        drag.setTop(.projects, 0)
+        drag.setTop(.working, 80)
+        drag.setTop(.done, 200)
+        drag.setTop(.recents, 300)
+        drag.update(.recents, at: CGPoint(x: 50, y: 210))
+        #expect(drag.drop == SidebarSectionDrop(landing: .before(.done), line: 200))
+        drag.setShown([.projects, .done, .recents])
+        drag.setTop(.working, nil)
+        drag.setTop(.done, 80)
+        drag.setTop(.recents, 260)
+        #expect(drag.drop == nil)
+        #expect(drag.finish() == nil, "already after Done; don't move across hidden Pinned")
+    }
+
+    @Test @MainActor func stationaryDropTracksHeadersVisibilityAndViewport() {
+        let drag = drag()
+        drag.update(.recents, at: CGPoint(x: 50, y: 130))
+        #expect(drag.drop?.landing == .before(.working))
+        drag.setTop(.working, 150)
+        #expect(drag.drop == SidebarSectionDrop(landing: .before(.working), line: 150))
+        drag.setShown([.needsYou, .working, .recents])
+        #expect(drag.drop?.landing == .before(.working))
+        drag.setVisible(CGRect(x: 0, y: 0, width: 10, height: 500))
+        #expect(drag.drop == nil)
+        drag.setVisible(CGRect(x: 0, y: 0, width: 232, height: 500))
+        #expect(drag.finish() == .before(.working))
+        drag.setShown(shown)
+        drag.setTop(.designs, 100)
+        drag.update(.recents, at: CGPoint(x: 50, y: 110))
+        drag.setShown([.needsYou, .working, .recents])
+        #expect(drag.drop?.landing == .before(.working))
+        drag.setTop(.working, nil)
+        #expect(drag.drop == nil && drag.finish() == nil, "missing interior header during layout")
     }
 
     /// Every section folded on a tall iPad: letting go at the lower edge of the last header is already under it.

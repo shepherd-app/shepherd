@@ -38,8 +38,10 @@ public final class SidebarSectionDrag {
     public init() {}
 
     func setTop(_ section: SidebarActivitySection, _ y: CGFloat?, height: CGFloat = 0) {
-        tops[section] = y
         heights[section] = height
+        guard tops[section] != y else { return }
+        tops[section] = y
+        if self.section != nil { move(to: pointer) }
     }
 
     /// The movable section whose header is at `y`.
@@ -57,17 +59,20 @@ public final class SidebarSectionDrag {
     }
 
     func setVisible(_ rect: CGRect) {
+        guard rect != visible else { return }
         let scrolled = rect.minY - visible.minY
         visible = rect
         // The pointer rests while the list moves under it.
-        if section != nil, scrolled != 0 { move(to: CGPoint(x: pointer.x, y: pointer.y + scrolled)) }
+        if section != nil { move(to: CGPoint(x: pointer.x, y: pointer.y + scrolled)) }
     }
 
     /// The headers the list shows. A drag whose section goes away (its last thread left) ends with nothing changed.
     func setShown(_ sections: [SidebarActivitySection]) {
         guard shown != sections else { return }
         shown = sections
-        if let section, !sections.contains(section) { end() }
+        guard let section else { return }
+        guard sections.contains(section) else { return end() }
+        move(to: pointer)
     }
 
     #if os(macOS)
@@ -119,14 +124,17 @@ public final class SidebarSectionDrag {
     }
 
     private func move(to point: CGPoint) {
-        guard let section else { return }
         if pointer != point { pointer = point }
-        let inside = point.x >= visible.minX - Self.slack && point.x <= visible.maxX + Self.slack
-        let next = inside && visible.height > 0
-            ? SidebarSectionDrop.plan(section, at: point.y, shown: shown, tops: tops, visible: visible.minY...visible.maxY) : nil
+        let (next, past) = targets()
         if drop != next { drop = next }
-        let past = inside ? pastEdge(point.y) : nil
         if revealing != past { revealing = past }
+    }
+
+    private func targets() -> (drop: SidebarSectionDrop?, reveal: SidebarActivitySection?) {
+        guard let section, !visible.isEmpty,
+              pointer.x >= visible.minX - Self.slack, pointer.x <= visible.maxX + Self.slack else { return (nil, nil) }
+        let next = SidebarSectionDrop.plan(section, at: pointer.y, shown: shown, tops: tops, visible: visible.minY...visible.maxY)
+        return (next, pastEdge(pointer.y))
     }
 
     /// The nearest header off screen past the edge `y` is at.
@@ -143,7 +151,8 @@ public final class SidebarSectionDrag {
 
     /// The pointer was let go: where the section lands, nil when nothing changes.
     public func finish() -> SidebarSectionOrder.Landing? {
-        let landing = cancelled ? nil : drop?.landing
+        // Never commit a different boundary from the one indicated.
+        let landing = !cancelled && targets().drop == drop ? drop?.landing : nil
         end()
         return landing
     }

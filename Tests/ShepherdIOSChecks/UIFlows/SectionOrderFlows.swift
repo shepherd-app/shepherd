@@ -73,7 +73,15 @@ final class SectionOrderFlows: FlowCase {
             }
             assertShown(custom, "let go off the sidebar, nothing changes")
         }
-        step("scroll-drag-to-end", watching: []) { drag("Loops", to: over(shown.last!, 0.95)) }
+        // Recents moved to the top, so Done is last. On a short Duo the lazy stack may end
+        // at Working until we scroll; dropping there must not skip the unseen Done.
+        if !header("Done").exists || !header("Done").isHittable {
+            step("scroll-reveal-done", watching: []) {
+                over("Projects", 0.5).press(forDuration: 0.05, thenDragTo: over("Recents", 0.5))
+            }
+        }
+        XCTAssertTrue(header("Done").isHittable)
+        step("scroll-drag-to-end", watching: []) { drag("Loops", to: over("Done", 0.95)) }
         XCTAssertEqual(shown.last, "Loops")
         let last = shown
         open(order: "keep")
