@@ -223,6 +223,9 @@
       "childCommandResult": [
         "{\"error\":\"Child is not running\",\"id\":2,\"type\":\"childCommandResult\"}\n"
       ],
+      "childFast": [
+        "{\"agentID\":\"a1\",\"cwd\":\"/fixture\",\"id\":76,\"model\":\"codex:openai/gpt-fixture\",\"prompt\":\"Inspect\",\"sessionID\":\"session\",\"type\":\"childFast\"}\n"
+      ],
       "childScope": [
         "{\"agentID\":\"a1\",\"id\":77,\"sessionID\":\"session\",\"type\":\"childScope\",\"userTimestamp\":1234}\n"
       ],
