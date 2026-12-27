@@ -2,7 +2,7 @@ import Foundation
 import ShepherdCore
 
 /// Codex's side of one thread: frames in from the host and from `codex app-server`, frames out to both. No I/O of its
-/// own beyond the thread's two files, and time comes from `now`.
+/// own beyond the thread's files, and time comes from `now`.
 ///
 /// Codex's `turn/start` steers a running turn, so none is sent while a turn or a compaction runs: a prompt that arrives
 /// then waits here, and the host's request is answered only when Codex has accepted it.
@@ -245,20 +245,42 @@ final class CodexBridge: ToolHookAdapter {
         try host(reply)
     }
 
+    // JSONSerialization bridges booleans and integral doubles to Int too.
+    private static func integer(_ value: Any?) -> Int? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              ["s", "i", "l", "q", "Q"].contains(String(cString: number.objCType)) else { return nil }
+        return number as? Int
+    }
+
+    /// Only an empty ThreadInjectItemsResponse or an unambiguous pre-work
+    /// size refusal can advance the handoff. Never infer refusal from prose.
+    private static func injectionReceipt(_ frame: CodexFrame) -> Bool {
+        guard frame["jsonrpc"] == nil || frame["jsonrpc"] as? String == "2.0",
+              Set(frame.keys).isSubset(of: ["id", "jsonrpc", "result", "error"]) else { return false }
+        if let result = frame["result"] {
+            return frame["error"] == nil && (result as? CodexFrame)?.isEmpty == true
+        }
+        guard let error = frame["error"] as? CodexFrame, error.count == 3,
+              integer(error["code"]) == -32600, error["message"] is String,
+              let data = error["data"] as? CodexFrame, data.count == 1 else { return false }
+        return data["codexErrorInfo"] as? String == "contextWindowExceeded"
+            || data["input_error_code"] as? String == "input_too_large"
+    }
+
     func receiveServer(_ frame: CodexFrame) throws {
-        guard let method = frame["method"] as? String else {
-            guard let id = frame["id"] as? Int, let request = pending.removeValue(forKey: id) else { return }
-            if request.injection {
-                // ThreadInjectItemsResponse is an empty object. A malformed envelope
-                // proves neither acceptance nor a pre-work rejection. Leave the fence
-                // and durable input in place; never turn an absent result into success.
-                let error = frame["error"] as? CodexFrame
-                let accepted = frame["error"] == nil && (frame["result"] as? CodexFrame)?.isEmpty == true
-                let rejected = frame["result"] == nil && error?["code"] is Int && error?["message"] is String
-                guard accepted || rejected else {
-                    throw CodexFailure("Codex didn't confirm the handoff. The conversation is saved. Retry the thread.")
+        let id = Self.integer(frame["id"])
+        guard let method = frame["method"] as? String, frame["result"] == nil, frame["error"] == nil else {
+            // Retire even an unaddressable malformed reply while opening. A
+            // later success must not undo an ambiguous outcome.
+            if let injection = pending.first(where: { $0.value.injection }),
+               id == nil || id == injection.key {
+                pending[injection.key] = nil
+                guard id == injection.key, Self.injectionReceipt(frame) else {
+                    throw CodexFailure("Codex didn't confirm the handoff. The conversation is saved.")
                 }
+                return try injection.value.reply(self, [:], (frame["error"] as? CodexFrame).map(CodexError.init))
             }
+            guard let id, let request = pending.removeValue(forKey: id) else { return }
             if let error = frame["error"] as? CodexFrame { return try request.reply(self, [:], CodexError(error)) }
             return try request.reply(self, frame["result"] as? CodexFrame ?? [:], nil)
         }
@@ -387,6 +409,9 @@ final class CodexBridge: ToolHookAdapter {
 
     private func open(_ destination: CodexConversation, replacing: CodexFrame?, lost: Bool, hooks: [String]?, retryQuote: String? = nil) throws {
         let binding = destination.binding
+        guard binding.injecting != true || binding.unread?.isEmpty != false else {
+            throw CodexFailure("Codex didn't confirm delivery of earlier messages. They are saved and won't be resent automatically.")
+        }
         // A thread that may or may not have taken the earlier conversation is not trusted with it.
         let resume = lost || retryQuote != nil || binding.injecting == true ? nil : binding.threadID
         var servers: CodexFrame = configuration.mcpServers.mapValues { server in
@@ -524,7 +549,8 @@ final class CodexBridge: ToolHookAdapter {
         let item: CodexFrame = ["type": "message", "role": "user", "content": content]
         try request("thread/inject_items", ["threadId": thread, "items": [item]], limit: Self.openLimit) { bridge, _, error in
             guard error == nil else {
-                // Injection precedes serving and cannot have run the person's turn.
+                // Only a validated pre-work refusal reaches this callback.
+                try destination.update { $0.injecting = nil }
                 if retryQuote == nil, error?.problem == .contextFull || error?.problem == .inputTooLarge,
                    let quote = try? (protected
                        ? destination.protectedQuote(smallerThan: handover.utf8.count)
@@ -905,7 +931,7 @@ final class CodexBridge: ToolHookAdapter {
         let opening = over.first { !$0.steers }
         if let opening, !opening.isReport {
             let message = CodexBinding.Message(id: opening.id, text: opening.text, images: opening.images,
-                                               archiveStart: conversation.transcript.lines.count)
+                                               archiveStart: conversation.transcript.lines.count, archiveID: UUID().uuidString)
             try conversation.update { $0.unread = ($0.unread ?? []) + [message] }
         }
         return opening

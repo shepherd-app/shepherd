@@ -65,6 +65,8 @@ struct CodexBinding: Codable, Equatable {
         let images: [Image]
         /// First possible archive row, so a later identical prompt cannot be mistaken for this one.
         var archiveStart: Int?
+        /// Unlike host command IDs, this never repeats across adapter launches.
+        var archiveID: String?
     }
 
     static func digest(_ text: String) -> String {
@@ -72,7 +74,22 @@ struct CodexBinding: Codable, Equatable {
     }
 }
 
-/// One thread's conversation as the Codex adapter keeps it: the portable transcript and the binding.
+/// Independent of the disposable native thread. Write first, even on consumption
+/// (an empty queue is a receipt). A torn pair must never resurrect a stale copy.
+private struct CodexUnreadQueue: Codable, Equatable {
+    let messages: [CodexBinding.Message]
+    let injecting: Bool
+
+    init(_ binding: CodexBinding) {
+        messages = binding.unread ?? []
+        injecting = !messages.isEmpty && binding.injecting == true
+    }
+
+    static func file(for binding: URL) -> URL {
+        binding.deletingPathExtension().appendingPathExtension("unread.json")
+    }
+}
+
 final class CodexConversation {
     let transcript: AdapterTranscript
     private(set) var binding = CodexBinding()
@@ -81,13 +98,16 @@ final class CodexConversation {
     init(home: URL, session: String, seed: URL?) throws {
         transcript = try AdapterTranscript(home: home, session: session)
         file = transcript.directory.appendingPathComponent(session + ".codex.json")
-        if FileManager.default.fileExists(atPath: file.path) {
-            guard let saved = try? JSONDecoder().decode(CodexBinding.self, from: Data(contentsOf: file)) else {
-                throw CodexFailure("Invalid Codex session binding.")
+        binding = try Self.load(file)
+        transcript.fallbackBudget = binding.fallbackContextBytes
+        if binding.unread?.isEmpty == false {
+            // Validate before adopting new rows: a later identical message is
+            // not proof that the original opening was archived.
+            _ = try unreadIndices(in: transcript.lines)
+            if !FileManager.default.fileExists(atPath: CodexUnreadQueue.file(for: file).path) {
+                try saveQueue() // Legacy binding, before it can be discarded.
             }
-            binding = saved
-            binding.threadID = HarnessHistory.nativeID(saved.threadID)
-            transcript.fallbackBudget = saved.fallbackContextBytes
+            if seed != nil && binding.injecting == true { throw Self.invalid }
         }
         if let seed {
             let addition: AdapterTranscript.Addition?
@@ -131,27 +151,7 @@ final class CodexConversation {
             clean.removeValue(forKey: "unreadOpening")
             return clean
         }
-        // Older bindings lack offsets. Match their most recent occurrences in order.
-        var end = rows.count
-        var indices = [Int]()
-        for message in unread.reversed() {
-            let matches: (Int) -> Bool = { index in
-                let row = rows[index]
-                guard row["role"] as? String == "user" else { return false }
-                let blocks = row["content"] as? [CodexFrame]
-                return (blocks?.first?["text"] as? String ?? row["content"] as? String) == message.text
-            }
-            let index: Int?
-            if let start = message.archiveStart {
-                guard start >= 0, start < end else { throw failure }
-                index = (start..<end).first(where: matches)
-            } else {
-                index = (0..<end).last(where: matches)
-            }
-            guard let index else { throw failure }
-            indices.append(index)
-            end = index
-        }
+        let indices = try unreadIndices(in: transcript.lines)
         for index in indices { rows[index]["unreadOpening"] = true }
         rows.removeAll { HarnessHistory.isNote($0) || HarnessHistory.isPrivateSummary($0) }
         guard let context = HarnessHistory.handover(["messages": rows], after: nil)?.context else { throw failure }
@@ -189,6 +189,65 @@ final class CodexConversation {
         return quote
     }
 
+    private static var invalid: CodexFailure {
+        CodexFailure("Codex couldn't verify the saved conversation. The original files were retained.")
+    }
+
+    static func load(_ file: URL) throws -> CodexBinding {
+        let exists = FileManager.default.fileExists(atPath: file.path)
+        let queue = CodexUnreadQueue.file(for: file)
+        var binding = CodexBinding()
+        if exists {
+            guard let saved = try? JSONDecoder().decode(CodexBinding.self, from: Data(contentsOf: file)) else {
+                throw invalid
+            }
+            binding = saved
+            binding.threadID = HarnessHistory.nativeID(saved.threadID)
+        }
+        if FileManager.default.fileExists(atPath: queue.path) {
+            guard let saved = try? JSONDecoder().decode(CodexUnreadQueue.self, from: Data(contentsOf: queue)),
+                  !exists || CodexUnreadQueue(binding) == saved else { throw invalid }
+            if !exists, !saved.messages.isEmpty {
+                binding.unread = saved.messages
+                binding.injecting = saved.injecting ? true : nil
+            }
+        }
+        return binding
+    }
+
+    private func unreadIndices(in lines: [Data]) throws -> [Int] {
+        var end = lines.count
+        var indices = [Int]()
+        for message in (binding.unread ?? []).reversed() {
+            let start = message.archiveStart ?? 0
+            guard start >= 0, start < end else { throw Self.invalid }
+            var found: Int?
+            for index in start..<end {
+                guard let row = try JSONSerialization.jsonObject(with: lines[index]) as? CodexFrame else { throw Self.invalid }
+                guard row["role"] as? String == "user" else { continue }
+                let blocks = row["content"] as? [CodexFrame] ?? []
+                let text = blocks.first?["text"] as? String ?? row["content"] as? String
+                let images = blocks.filter { $0["type"] as? String == "image" }
+                if row["codexOpeningID"] as? String == message.archiveID,
+                   text?.utf8.elementsEqual(message.text.utf8) == true,
+                   images.count == message.images.count,
+                   zip(images, message.images).allSatisfy({ block, image in
+                       block["mimeType"] as? String == image.mimeType && block["data"] as? String == image.data
+                   }) {
+                    guard found == nil else { throw Self.invalid }
+                    found = index
+                }
+                // Offsets point at the next user row. Older data without
+                // offsets must have a unique match, never a text-only guess.
+                if message.archiveStart != nil { break }
+            }
+            guard let found else { throw Self.invalid }
+            indices.append(found)
+            end = found
+        }
+        return indices
+    }
+
     func update(_ change: (inout CodexBinding) -> Void) throws {
         var next = binding
         change(&next)
@@ -197,7 +256,15 @@ final class CodexConversation {
         try save()
     }
 
+    private func saveQueue() throws {
+        let queue = CodexUnreadQueue.file(for: file)
+        if binding.unread?.isEmpty == false || FileManager.default.fileExists(atPath: queue.path) {
+            try AdapterTranscript.save(JSONEncoder().encode(CodexUnreadQueue(binding)), at: queue)
+        }
+    }
+
     private func save() throws {
+        try saveQueue()
         try AdapterTranscript.save(JSONEncoder().encode(binding), at: file)
     }
 }

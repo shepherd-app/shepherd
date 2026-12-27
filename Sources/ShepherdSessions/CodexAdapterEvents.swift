@@ -264,7 +264,15 @@ extension CodexBridge {
         let message: CodexFrame = ["role": "user", "content": blocks, "timestamp": timestamp]
         try closeStream(stop: "stop")
         try host(["type": "message_start", "message": message])
-        try finish(message)
+        if let opening = conversation.binding.unread?.last, opening.id == submission.id,
+           let identity = opening.archiveID, !submission.steers {
+            var archived = message
+            archived["codexOpeningID"] = identity
+            try conversation.transcript.append(archived)
+            try host(["type": "message_end", "message": message])
+        } else {
+            try finish(message)
+        }
     }
 
     private static func block(_ text: String, reasoning: Bool) -> CodexFrame {

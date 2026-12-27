@@ -56,9 +56,8 @@ struct CodexHarness: AgentHarness {
     var takesHistoryAsText: Bool { true }
     func pendingHandover(sessionID: String) -> (bytes: Int, refused: Bool, startsOver: Bool) {
         let file = home.appendingPathComponent("sessions/\(sessionID).codex.json")
-        guard FileManager.default.fileExists(atPath: file.path) else { return (0, false, true) }
         do {
-            let binding = try JSONDecoder().decode(CodexBinding.self, from: Data(contentsOf: file))
+            let binding = try CodexConversation.load(file)
             let bytes = try binding.unreadQuote.utf8.count + binding.attachmentBytes + (binding.pending?.utf8.count ?? 0)
             return (bytes, false, !binding.canResume)
         } catch {

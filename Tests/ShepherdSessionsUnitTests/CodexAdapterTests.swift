@@ -808,6 +808,13 @@ struct CodexAdapterTests {
         let sizes = HarnessHistory.handoverSizes(seed: data, held: archive)
         let tailSize = try JSONSerialization.data(withJSONObject: [tail]).count
         #expect(sizes.new == tailSize)
+        if !reject {
+            let harness = CodexHarness(home: fixture.directory)
+            let before = harness.pendingHandover(sessionID: "thread")
+            try FileManager.default.removeItem(at: history.transcript.directory.appendingPathComponent("thread.codex.json"))
+            let restored = harness.pendingHandover(sessionID: "thread")
+            #expect(restored.startsOver && restored.bytes == before.bytes && restored.bytes > 0)
+        }
         let transfer: HarnessHistory.Transfer = reject ? .delta(5744) : .whole(5744)
         try transfer.prepare(data).write(to: file)
         let bridge = try fixture.bridge(env)
@@ -834,6 +841,63 @@ struct CodexAdapterTests {
         try fixture.send(bridge, "continue", id: "next")
         #expect(try fixture.input() == ["continue"])
         #expect(try Data(contentsOf: history.transcript.file).starts(with: archive))
+    }
+
+    @Test func unreadRecoveryRequiresTheOriginalArchiveIdentity() throws {
+        let fixture = Fixture()
+        try fixture.lose(try fixture.open())
+        let directory = fixture.directory.appendingPathComponent("sessions")
+        let binding = directory.appendingPathComponent("thread.codex.json")
+        let queue = directory.appendingPathComponent("thread.codex.unread.json")
+        let transcript = directory.appendingPathComponent("thread.harness-transcript")
+        let saved = try Data(contentsOf: queue)
+        try FileManager.default.removeItem(at: binding)
+        let rows = try Data(contentsOf: transcript).split(separator: 10)
+        var copied = try #require(try JSONSerialization.jsonObject(with: rows[0]) as? CodexFrame)
+        copied["codexOpeningID"] = "another"
+        let changed = try JSONSerialization.data(withJSONObject: copied) + Data([10])
+        try changed.write(to: transcript)
+        #expect(throws: CodexFailure.self) { _ = try fixture.bridge() }
+        #expect(try Data(contentsOf: queue) == saved)
+        #expect(try Data(contentsOf: transcript) == changed)
+        #expect(!FileManager.default.fileExists(atPath: binding.path))
+    }
+
+    @Test func injectionReceiptsUseStrictJSONTypesAndFenceAmbiguousDelivery() throws {
+        let invalid = [
+            #"{"id":ID,"method":false,"result":{}}"#,
+            #"{"id":ID,"method":"unexpected","result":{}}"#,
+            #"{"id":ID,"params":{},"result":{}}"#,
+            #"{"id":ID,"jsonrpc":false,"result":{}}"#,
+            #"{"id":ID,"result":{},"error":null}"#,
+            #"{"id":ID.0,"result":{}}"#, #"{"id":ID.5,"result":{}}"#,
+            #"{"id":"ID","result":{}}"#, #"{"id":true,"result":{}}"#, #"{"id":false,"result":{}}"#,
+            #"{"id":ID,"error":{"code":false,"message":"no","data":{"codexErrorInfo":"contextWindowExceeded"}}}"#,
+            #"{"id":ID,"error":{"code":-32600.0,"message":"no","data":{"codexErrorInfo":"contextWindowExceeded"}}}"#,
+            #"{"id":ID,"error":{"code":-32600.1,"message":"no","data":{"codexErrorInfo":"contextWindowExceeded"}}}"#,
+            #"{"id":ID,"error":{"code":-32600,"message":"no","data":{"codexErrorInfo":"contextWindowExceeded","accepted":true}}}"#
+        ]
+        for json in invalid {
+            let fixture = Fixture()
+            try fixture.lose(try fixture.open())
+            let file = fixture.directory.appendingPathComponent("later.json")
+            let row: CodexFrame = ["role": "assistant", "content": String(repeating: "z", count: 5000),
+                                   "timestamp": 3_000_000_000_000.0]
+            try JSONSerialization.data(withJSONObject: ["messages": [row]]).write(to: file)
+            let env = ["SHEPHERD_CODEX_SEED": file.path]
+            let bridge = try fixture.resume(env)
+            let id = try #require(fixture.requests("thread/inject_items").last?["id"] as? Int)
+            let data = Data(json.replacingOccurrences(of: "ID", with: String(id)).utf8)
+            let frame = try #require(try JSONSerialization.jsonObject(with: data) as? CodexFrame)
+            let queue = fixture.directory.appendingPathComponent("sessions/thread.codex.unread.json")
+            let before = try Data(contentsOf: queue)
+            #expect(throws: CodexFailure.self) { try bridge.receiveServer(frame) }
+            try bridge.receiveServer(["id": id, "result": [:]])
+            try FileManager.default.removeItem(at: fixture.directory.appendingPathComponent("sessions/thread.codex.json"))
+            #expect(throws: CodexFailure.self) { _ = try fixture.bridge(env) }
+            #expect(try Data(contentsOf: queue) == before)
+            #expect(handovers(fixture).count == 1 && fixture.requests("thread/start").count == 1)
+        }
     }
 
     @Test func onlyAnExplicitInjectionReceiptConsumesPendingAndUnread() throws {
