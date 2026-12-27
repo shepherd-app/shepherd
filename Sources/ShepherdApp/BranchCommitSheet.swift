@@ -30,7 +30,7 @@ struct BranchCommitSheet: View {
     /// (the push would need force, which Shepherd never does).
     static func pushProblem(_ form: Form, amend: Bool) -> String? {
         if form.info.pushRemote == nil { return "This checkout has no remote to push to." }
-        return amendedPushNote(form, amend: amend)
+        return amendedPushNote(form, amend: amend) ?? BranchGit.pushUnavailable
     }
 
     /// Under Amend: why it turns Commit & push off.
@@ -233,24 +233,20 @@ struct BranchCommitSheet: View {
     }
 
     private func commit(push: Bool) {
-        guard let current = form, problem == nil else { return }
+        guard !push, let current = form, problem == nil else { return }
         running = true
         error = nil
         let paths = current.info.files.filter { current.selected.contains($0.id) }.flatMap(\.paths)
         let message = reviewCommitMessageText(title: current.title, body: current.details)
-        let (cwd, amend, branch, id) = (current.info.repository, amend, current.info.branch, agentID)
+        let (cwd, amend, id) = (current.info.repository, amend, agentID)
         Task {
             // Its hooks can rewrite files under a turn running here.
             let end = await vm.personWriteBegan(id)
             do {
                 defer { end?() }
-                let commit = try await Task.detached { try BranchGit.commit(cwd: cwd, paths: paths, message: message, amend: amend) }.value
+                _ = try await Task.detached { try BranchGit.commit(cwd: cwd, paths: paths, message: message, amend: amend) }.value
                 vm.branchSheet = nil
-                if push, let branch {
-                    vm.branchGit(id, "Committed \(commit), but couldn’t push \(branch)") { try BranchGit.push(cwd: cwd, branch: branch) }
-                } else {
-                    vm.readCheckoutOnHost(id)
-                }
+                vm.readCheckoutOnHost(id)
             } catch {
                 self.error = ActionError.describe(error)
                 running = false

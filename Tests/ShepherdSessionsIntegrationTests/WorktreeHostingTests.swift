@@ -254,6 +254,27 @@ struct WorktreeHostingTests {
         #expect(try git(["rev-parse", "HEAD"], in: tree) == head)
     }
 
+    @Test func remoteUpdateRejectsCustomFetchBeforeWriting() async throws {
+        let hosted = try await host()
+        defer { hosted.stop() }
+        let checkout = try GitWorktree.add(repo: hosted.repo.path, branch: "agent/fix-login")
+        let tree = URL(fileURLWithPath: checkout)
+        let id = try await addAgent("fix-login", cwd: checkout, in: hosted, branch: "agent/fix-login")
+        let head = try git(["rev-parse", "HEAD"], in: tree)
+        try git(["branch", "victim"], in: tree)
+        try commit("changed\n", to: "README.md", message: "main moves", in: hosted.repo)
+        try git(["remote", "add", "origin", hosted.repo.path], in: tree)
+        try git(["config", "remote.origin.fetch", "+refs/heads/main:refs/heads/victim"], in: tree)
+        let fetchHead = try git(["rev-parse", "--path-format=absolute", "--git-path", "FETCH_HEAD"], in: tree)
+            .trimmingCharacters(in: .newlines)
+        await #expect(throws: (any Error).self) {
+            _ = try await hosted.client.agentQuery(agentID: id, query: .branchUpdate(base: "main", rebase: true))
+        }
+        #expect(!FileManager.default.fileExists(atPath: fetchHead))
+        #expect(try git(["rev-parse", "victim"], in: tree) == head)
+        #expect(try git(["rev-parse", "HEAD"], in: tree) == head)
+    }
+
     /// A device stops waiting long before the Mac's own Update would, so the host's limit for it is shorter.
     @Test func aDevicesUpdateStopsAtItsOwnShorterLimit() async throws {
         let hosted = try await host()

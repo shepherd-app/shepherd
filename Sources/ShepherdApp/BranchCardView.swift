@@ -352,7 +352,7 @@ struct BranchCardView<Subagents: View>: View {
         Button("Switch Branch…") { perform(.pickBranch) }
         Divider()
         Button("Commit…") { perform(.commit) }
-        Button(Self.pushTitle(git?.ahead ?? 0)) { perform(.push) }.disabled(git == nil || git?.ahead == 0 || pushing != nil)
+        Button(Self.pushTitle(git?.ahead ?? 0)) { perform(.push) }.disabled(true).help(BranchGit.pushUnavailable)
         Button("Update from \(git?.base ?? "Base")") { perform(.update) }.disabled(git?.base == nil)
         Divider()
         Button("New Branch from Here…") { perform(.newBranch) }

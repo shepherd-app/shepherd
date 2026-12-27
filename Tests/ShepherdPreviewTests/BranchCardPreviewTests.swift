@@ -204,7 +204,7 @@ struct BranchCardPreviewTests {
         defer { workspace.stop() }
         let (origin, clone) = try clone()
         defer { for url in [origin, clone] { try? FileManager.default.removeItem(at: url) } }
-        try BranchGit.push(cwd: clone.path, branch: "agent/refund-events")
+        try git(["push", "-qu", "origin", "refs/heads/agent/refund-events"], in: clone)
         let outbox = (1...30).map { "line \($0)" }.joined(separator: "\n") + "\n"
         try git(["commit", "-q", "--allow-empty", "-m", "Emit refund events from the ledger outbox"], in: clone)
         for (file, text) in [("ledger/outbox.go", outbox), ("ledger/codec.go", "codec\n"), ("ledger/refund.go", "refund\n"),
@@ -221,7 +221,7 @@ struct BranchCardPreviewTests {
         try await Preview.render("branch-commit", size: CGSize(width: AppLayout.branchCommitSheetWidth, height: 500)) {
             BranchCommitSheet(vm: workspace.vm, agentID: AgentID(), cwd: clone.path, staged: form)
         }
-        try BranchGit.push(cwd: clone.path, branch: "agent/refund-events")
+        try git(["push", "-qu", "origin", "refs/heads/agent/refund-events"], in: clone)
         var pushed = form
         pushed.pushedTo = BranchGit.pushedTo(cwd: clone.path)
         #expect(pushed.pushedTo == "origin/agent/refund-events")

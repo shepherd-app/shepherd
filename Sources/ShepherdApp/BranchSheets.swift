@@ -16,6 +16,7 @@ struct BranchUpdateSheet: View {
     let cwd: String
     /// Set by previews: the sheet opens there and runs no git.
     var staged: Stage?
+    @State private var confirmation: BranchGit.UpdateConfirmation?
     @State private var resolvedBase: String?
     private var base: String { resolvedBase ?? recordedBase ?? "main" }
 
@@ -117,28 +118,31 @@ struct BranchUpdateSheet: View {
 
     private func read() async {
         let (cwd, recorded) = (cwd, recordedBase)
-        let (conflict, base, behind, fetched) = await Task.detached { () -> (BranchGit.Conflict?, String?, Int, Bool?) in
+        let (conflict, base, behind, fetched, snapshot) = await Task.detached { () -> (BranchGit.Conflict?, String?, Int, Bool?, BranchGit.UpdateConfirmation?) in
             let base = recorded ?? BranchCardGitReader.read(cwd: cwd, base: nil).base
-            if let conflict = BranchGit.conflict(cwd: cwd) { return (conflict, base, 0, nil) }
+            if let conflict = BranchGit.conflict(cwd: cwd) { return (conflict, base, 0, nil, nil) }
             var fetched: Bool? = true
-            if let base, !GitWorktree.fetch(repo: cwd, branch: base) {
+            if let base, (try? BranchGit.fetchBase(cwd: cwd, base: base)) == nil {
                 fetched = BranchGit.hasOriginRef(cwd: cwd, base: base) ? false : nil
             }
-            return (nil, base, BranchCardGitReader.read(cwd: cwd, base: base).behind, fetched)
+            let snapshot = base.flatMap { try? BranchGit.confirmUpdate(cwd: cwd, base: $0) }
+            return (nil, base, BranchCardGitReader.read(cwd: cwd, base: base).behind, fetched, snapshot)
         }.value
+        confirmation = snapshot
         resolvedBase = base
         if conflict == nil, base == nil { stage = .failed("This checkout has no base to update from: origin has no default branch."); return }
         stage = conflict.map(Stage.conflict) ?? .ready(behind: behind, fetched: fetched)
     }
 
     private func update() {
+        guard let confirmation else { stage = .failed("Can’t verify this branch and base. Refresh before updating."); return }
         stage = .running
-        let (cwd, base, rebase) = (cwd, base, rebase)
+        let (cwd, base, rebase, branch) = (cwd, base, rebase, branch)
         Task {
             let end = await vm.personWriteBegan(agentID)
             defer { end?() }
             do {
-                switch try await Task.detached(operation: { try BranchGit.update(cwd: cwd, base: base, rebase: rebase) }).value {
+                switch try await Task.detached(operation: { try BranchGit.update(cwd: cwd, base: base, rebase: rebase, expectedBranch: branch, confirmation: confirmation) }).value {
                 case .done: vm.branchSheet = nil
                 case .conflict(let conflict): stage = .conflict(conflict)
                 }
