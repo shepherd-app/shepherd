@@ -264,7 +264,9 @@ const idSchema = Type.String({ minLength: 1, maxLength: 80 });
 // SHEPHERD_* variables a helper gets. `inherited` are the user's enabled extensions, `relay` the
 // design tools its bridge proxies to the parent (relaySpecs).
 export function childLaunch({ run, bridge, inherited = [], parentEnv = process.env, relay = [] }) {
-  if (run.speed === "fast" && !["codex", "kestrel"].includes(run.engine)) throw Error("Fast requires Kestrel OpenAI or Codex.");
+  // Only Codex routes carry account binding the host can verify: every other Fast, including Kestrel, is excluded
+  // fail-closed before any launch. Omitted and standard speeds still flow everywhere.
+  if (run.speed === "fast" && run.engine !== "codex") throw Error("Fast requires Codex.");
   if (run.engine === "claude") return claudeChildLaunch(run, parentEnv);
   if (run.engine === "muse") return museChildLaunch(run, parentEnv);
   if (run.engine === "codex") return codexChildLaunch(run, parentEnv);
@@ -517,10 +519,9 @@ export function kestrelChildLaunch({ run, parentEnv = process.env, setup = kestr
     "--session-dir", run.dir, "--session-id", "session", "--cwd", run.cwd, "--max-turns", "100000",
     "--child", "--tools", [...run.tools, ...own].join(","),
     run.systemPromptMode === "replace" ? "--system-prompt-file" : "--append-system-prompt-file", promptFile];
-  if (run.speed === "fast") {
-    if (!["openai", "openai-api"].includes(model.provider)) throw Error("Fast isn't supported on this provider.");
-    args.push("--speed", "fast");
-  }
+  // Kestrel reports no account identity the host could check: its Fast is excluded fail-closed, however the model
+  // is offered. The childLaunch guard above already refuses it; this keeps a direct call from carrying it.
+  if (run.speed === "fast") throw Error("Fast isn't supported on this helper harness.");
   if (run.thinking && run.thinking !== "off") args.push("--thinking", run.thinking);
   if (run.seed) args.push("--seed-messages", run.seed);
   if (run.skills?.length) {
@@ -1148,7 +1149,9 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
   // Only this launch consumes the reply. A stored speed requests a fresh check on resume.
   async function authorizeFast(engine, model, cwd, prompt, signal) {
     signal?.throwIfAborted();
-    if (!["codex", "kestrel"].includes(engine) || !model.startsWith(engine + ":")) throw Error("Fast requires Kestrel OpenAI or Codex. Do not retry.");
+    // Only Codex routes carry account binding the host can verify: Kestrel Fast is excluded fail-closed before the
+    // host is asked, so no listing or approval can authorize it.
+    if (engine !== "codex" || !model.startsWith(engine + ":")) throw Error("Fast requires a listed Codex model offering Fast. Do not retry.");
     const socket = control, sessionID = owner;
     if (!socket || socket.destroyed) throw Error("Fast helper authorization unavailable. Do not retry.");
     const id = ++scopeSequence;
@@ -2057,7 +2060,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     agent: Type.Optional(Type.String({ minLength: 1, maxLength: 80, description: "Profile: scout, reviewer, planner, worker (default), or one from shepherd_child_agents. Labels go in name." })),
     name: Type.Optional(Type.String({ minLength: 1, maxLength: 80, description: "Label, e.g. card-network-rules." })), context: Type.Optional(StringEnum(["fresh", "fork"])),
     cwd: Type.Optional(Type.String({ maxLength: 4096 })), model: Type.Optional(Type.String({ maxLength: 256 })),
-    speed: Type.Optional(StringEnum(["standard", "fast"], { description: "Fast costs more; listed Kestrel OpenAI or Codex only, requires host approval. Never retry a refusal." })),
+    speed: Type.Optional(StringEnum(["standard", "fast"], { description: "Fast costs more; listed Codex only, requires host approval. Never retry a refusal." })),
     thinking: Type.Optional(StringEnum(thinkingLevels)) };
   const startParameters = Type.Object(startFields);
   const startSchema = Type.Object({ ...startFields, role: Type.Optional(idSchema) }, { additionalProperties: false });

@@ -159,12 +159,13 @@ extension HostChildren {
 
     // MARK: - Starting a helper
 
-    /// A resume is new work. Persist only the request, never an approval.
+    /// A resume is new work. Persist only the request, never an approval. Only Codex routes carry account binding
+    /// the host can verify (`SpawnSpeed`): every Kestrel Fast route is excluded fail-closed before the host is asked.
     func authorizeSpeed(_ speed: ServiceTier?, engine: AgentEngine, model: String, cwd: String, message: String,
                         cancellation: ToolCallCancellation?) throws {
         guard speed == .fast else { return }
-        guard engine == .codex || engine == .kestrel, AgentEngine.parse(model).engine == engine else {
-            throw Failure("Fast requires a Kestrel OpenAI or Codex model. Do not retry.")
+        guard engine == .codex, AgentEngine.parse(model).engine == engine else {
+            throw Failure("Fast requires a listed Codex model offering Fast. Do not retry.")
         }
         try host.authorizeFast(model, cwd, message, cancellation)
         try cancellation?.check()

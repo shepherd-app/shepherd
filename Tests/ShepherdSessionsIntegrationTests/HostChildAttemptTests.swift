@@ -42,6 +42,12 @@ struct HostChildAttemptTests {
         #expect(throws: HostChildren.Failure.self) {
             try runtime.authorizeSpeed(.fast, engine: .codex, model: model, cwd: "/", message: task, cancellation: nil)
         }
+        // Every Kestrel Fast route is excluded fail-closed before the host is asked, however offered.
+        for kestrel in ["kestrel:openai-codex/gpt-fixture", "kestrel:anthropic/fixture"] {
+            #expect(throws: HostChildren.Failure.self) {
+                try runtime.authorizeSpeed(.fast, engine: .kestrel, model: kestrel, cwd: "/", message: task, cancellation: nil)
+            }
+        }
         #expect(runtime.runs.isEmpty)
     }
 

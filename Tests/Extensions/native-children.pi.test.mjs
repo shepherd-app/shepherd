@@ -1423,11 +1423,14 @@ test("a helper on Kestrel starts Kestrel's child mode with the profile's tools, 
       SHEPHERD_KESTREL_CHILD: JSON.stringify(setup) };
     const { command, args, env } = mod.childLaunch({ run, bridge: source, parentEnv });
     assert.equal(command, "/bin/shepherd");
-    assert.throws(() => mod.childLaunch({ run: { ...run, speed: "fast" }, parentEnv }), /Fast isn't supported/);
-    for (const speed of ["fast", "standard", undefined]) {
+    // Every Kestrel Fast route is excluded fail-closed: no account binding the host could verify, however offered.
+    for (const model of ["kestrel:fixture/fixture", "kestrel:openai-codex/gpt-5"]) {
+      assert.throws(() => mod.childLaunch({ run: { ...run, model, speed: "fast" }, parentEnv }), /Fast requires Codex/);
+      assert.throws(() => mod.kestrelChildLaunch({ run: { ...run, model, speed: "fast" }, parentEnv }), /Fast isn't supported/);
+    }
+    for (const speed of ["standard", undefined]) {
       const actual = mod.childLaunch({ run: { ...run, model: "kestrel:openai-codex/gpt-5", speed }, parentEnv }).args;
-      assert.equal(actual.includes("--speed"), speed === "fast");
-      if (speed === "fast") assert.equal(actual[actual.indexOf("--speed") + 1], "fast");
+      assert.equal(actual.includes("--speed"), false);
       assert.equal(actual[actual.indexOf("--model") + 1], "gpt-5");
       assert.equal(actual[actual.indexOf("--thinking") + 1], "high");
     }

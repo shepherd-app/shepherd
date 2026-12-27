@@ -207,7 +207,7 @@
             "type" : "string"
           },
           "speed" : {
-            "description" : "standard (normal) or fast (higher cost, supported Kestrel OpenAI and Codex models only). Omit for the user's new-thread default. Request fast only if explicitly asked; never infer it from your own speed.",
+            "description" : "standard (normal) or fast (higher cost, supported Codex models only). Omit for the user's new-thread default. Request fast only if explicitly asked; never infer it from your own speed.",
             "enum" : [
               "standard",
               "fast"
@@ -3280,7 +3280,7 @@
       }
     },
     {
-      "description" : "Start an owned background helper. Optional speed: standard or fast (higher cost; listed Kestrel OpenAI or Codex only, requires host approval). Never retry a refusal. Explicit call overrides profile, then Shepherd defaults, then parent model/thinking. Fresh or fork context; tools intersect the parent allowlist. Cwd is not a sandbox. Progress stays in the child record. A child never reaches the user: when it is blocked it asks you (needsReply, in a notice and result with a questionID): answer it yourself if you can with shepherd_child_resume and that questionID, else ask the user in your own reply and pass their answer down. Result reads consume pending notices. For dependent work use delivery:continue and end your turn; completion resumes you. Do not poll child_result. No nested delegation or automatic worktrees.",
+      "description" : "Start an owned background helper. Optional speed: standard or fast (higher cost; listed Codex only, requires host approval). Never retry a refusal. Explicit call overrides profile, then Shepherd defaults, then parent model/thinking. Fresh or fork context; tools intersect the parent allowlist. Cwd is not a sandbox. Progress stays in the child record. A child never reaches the user: when it is blocked it asks you (needsReply, in a notice and result with a questionID): answer it yourself if you can with shepherd_child_resume and that questionID, else ask the user in your own reply and pass their answer down. Result reads consume pending notices. For dependent work use delivery:continue and end your turn; completion resumes you. Do not poll child_result. No nested delegation or automatic worktrees.",
       "name" : "shepherd_child_start",
       "parameters" : {
         "properties" : {

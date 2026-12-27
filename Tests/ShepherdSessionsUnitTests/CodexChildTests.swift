@@ -66,7 +66,7 @@ struct CodexChildTests {
         }
     }
 
-    @Test func kestrelHelperSpeedDoesNotChangeThinkingOrLeak() throws {
+    @Test func kestrelHelperFastIsExcludedFailClosedHoweverOffered() throws {
         let dir = try makeScratchDirectory("kestrel-speed")
         defer { try? FileManager.default.removeItem(at: dir) }
         let launcher = ChildLauncher(kestrel: KestrelEngine(command: ["/fixture/kestrel"], home: dir),
@@ -75,17 +75,22 @@ struct CodexChildTests {
         run.engine = .kestrel
         run.model = "openai-codex/gpt-fixture"
         run.inheritProjectContext = false
-        for speed: ServiceTier? in [.fast, .standard, nil] {
+        // Omitted and standard speeds still flow without a tier flag and without changing thinking or tools.
+        for speed: ServiceTier? in [.standard, nil] {
             run.speed = speed
             let line = try launcher.command(run).argv.joined(separator: " ").replacingOccurrences(of: "'", with: "")
             #expect(line.contains("--model gpt-fixture"))
             #expect(line.contains("--thinking low"))
-            #expect(line.contains("--speed fast") == (speed == .fast))
+            #expect(!line.contains("--speed fast"))
             #expect(!line.contains("bash,edit"))
         }
-        run.speed = .fast
-        run.model = "anthropic/fixture"
-        #expect(throws: ChildLauncher.Unavailable.self) { try launcher.command(run) }
+        // Every Kestrel Fast route is excluded fail-closed: no account binding the host could verify, so no
+        // provider check can authorize it.
+        for model in ["openai-codex/gpt-fixture", "anthropic/fixture"] {
+            run.speed = .fast
+            run.model = model
+            #expect(throws: ChildLauncher.Unavailable.self) { try launcher.command(run) }
+        }
     }
 
     @Test func transcriptIsScopedToTheRun() {

@@ -88,7 +88,9 @@ struct ChildLauncher: Sendable {
     }
 
     func command(_ run: Run) throws -> Command {
-        if run.speed == .fast && run.engine != .kestrel && run.engine != .codex {
+        // Only Codex routes carry account binding the host can verify: every other Fast, including Kestrel, is
+        // excluded fail-closed before any launch. Omitted and standard speeds still flow everywhere.
+        if run.speed == .fast && run.engine != .codex {
             throw Unavailable(description: "Fast isn't supported on this helper harness.")
         }
         switch run.engine {
@@ -275,9 +277,10 @@ struct ChildLauncher: Sendable {
                                        "--session-dir", run.dir.path, "--session-id", "session", "--cwd", run.cwd, "--max-turns", "100000",
                                        "--child", "--tools", (run.tools + Self.own(run.tools)).joined(separator: ","),
                                        run.systemPromptMode == "replace" ? "--system-prompt-file" : "--append-system-prompt-file", promptFile.path]
+        // Kestrel reports no account identity the host could check: its Fast is excluded fail-closed, however the
+        // model is offered. The command() guard above already refuses it; this keeps a direct call from carrying it.
         if run.speed == .fast {
-            guard KestrelLaunch.speedProviders.contains(model.provider) else { throw Unavailable(description: "Fast isn't supported on this provider.") }
-            words += ["--speed", "fast"]
+            throw Unavailable(description: "Fast isn't supported on this helper harness.")
         }
         if run.thinking != "off" { words += ["--thinking", run.thinking] }
         if let seed = run.seed { words += ["--seed-messages", seed.path] }
