@@ -45,6 +45,9 @@ final class FleetPressure: @unchecked Sendable {
     private let hardware: FleetReadiness.Hardware
     /// The models this Mac's pi can start, asked when a report is made (blocking: pi may be run); nil makes reports that don't say.
     private let models: (@Sendable () -> [String]?)?
+    /// What this Mac can start now, from a check of each harness (`SessionServer.fleetLaunchOffer`): takes the place of `models`, and an
+    /// empty answer is reported as one (nothing starts here), not left unsaid.
+    private let offer: (@Sendable () async -> FleetReadiness.Offer?)?
     private let interval: TimeInterval
     /// Where Check reads its facts; nil is a host that makes no Check report (tests that don't look at it).
     private let checkSources: FleetCheck.Sources?
@@ -83,8 +86,10 @@ final class FleetPressure: @unchecked Sendable {
          localFacts: @escaping @Sendable () -> FleetLocalFacts = { FleetLocalFacts() },
          probe: @escaping FleetReadiness.Probe = FleetReadiness.systemProbe,
          hardware: @escaping FleetReadiness.Hardware = FleetReadiness.systemHardware,
-         interval: TimeInterval = FleetPressure.defaultInterval, check: FleetCheck.Sources? = nil, models: (@Sendable () -> [String]?)? = nil) {
+         interval: TimeInterval = FleetPressure.defaultInterval, check: FleetCheck.Sources? = nil, models: (@Sendable () -> [String]?)? = nil,
+         offer: (@Sendable () async -> FleetReadiness.Offer?)? = nil) {
         self.models = models
+        self.offer = offer
         self.checkSources = check
         self.queue = queue
         self.clock = clock
@@ -184,7 +189,9 @@ final class FleetPressure: @unchecked Sendable {
         makingReport = true
         let now = clock()
         // A catalog pi couldn't give is asked for again as often: until it is, no model is refused here.
-        let unsure = localReadiness?.missing.isEmpty == false || (models != nil && localReadiness?.models == nil)
+        // A harness whose models couldn't be verified is looked at again as often: until it is, it is neither offered nor refused.
+        let unsure = localReadiness?.missing.isEmpty == false || ((models != nil || offer != nil) && localReadiness?.models == nil)
+            || localReadiness?.unverifiedHarnesses?.isEmpty == false
         let recheck = unsure && readinessAt.map { now.timeIntervalSince($0) >= Self.missingRecheckInterval } == true
         let known = (key: readinessKey, at: readinessAt)
         Task { [weak self] in
@@ -199,9 +206,16 @@ final class FleetPressure: @unchecked Sendable {
         let repos = Set(facts.spaces.map(\.name)).sorted()
         let key = FleetReadiness.key(commands: commands, repos: repos, repoKeys: facts.repoKeys, modelsKey: facts.modelsKey)
         guard force || key != known.key || known.at.map({ now.timeIntervalSince($0) > Self.readinessLifetime }) != false else { return (nil, key) }
-        let listed: [String]? = if let models { await Task.detached(priority: .utility) { models() }.value } else { nil }
+        let offered: FleetReadiness.Offer?
+        if let offer {
+            offered = await offer()
+        } else if let models {
+            offered = await Task.detached(priority: .utility) { models() }.value.flatMap { $0.isEmpty ? nil : FleetReadiness.Offer(models: $0) }
+        } else {
+            offered = nil
+        }
         return (await FleetReadiness.report(commands: commands, needsXcode: FleetReadiness.needsXcode(spaces: facts.spaces),
-                                            spaces: facts.spaces, repoKeys: facts.repoKeys, models: listed.flatMap { $0.isEmpty ? nil : $0 },
+                                            spaces: facts.spaces, repoKeys: facts.repoKeys, models: offered?.models, unverified: offered?.unverified ?? [],
                                             probe: probe, hardware: hardware), key)
     }
 
@@ -389,7 +403,8 @@ final class FleetPressure: @unchecked Sendable {
             repos: report.repos.prefix(reportLimits.repos).map(line), repoKeys: report.repoKeys.prefix(reportLimits.repos).map(line),
             noXcode: report.noXcode,
             // A model id is matched whole, so it is cut only far beyond any real one.
-            models: report.models.map { $0.prefix(reportLimits.models).map { String($0.filter { !$0.isNewline }.prefix(400)) } })
+            models: report.models.map { $0.prefix(reportLimits.models).map { String($0.filter { !$0.isNewline }.prefix(400)) } },
+            unverifiedHarnesses: report.unverifiedHarnesses.map { $0.prefix(reportLimits.limits).map(line) })
     }
 
     // MARK: Provider limits

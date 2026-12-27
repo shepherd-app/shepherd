@@ -49,4 +49,50 @@ struct FleetDispatchResultTests {
         #expect(FleetDispatch.closeCheckoutReport(1).contains("including 1 uncommitted file in the checkout;"))
         #expect(FleetDispatch.closeCheckoutReport(nil).hasSuffix("Could not check the checkout for uncommitted work."))
     }
+
+    /// The Mac that was to run a thread refused its model: the sender hears a code it already draws and a few words of its own,
+    /// never a probe's text, and never the code of a worktree that failed.
+    @Test func aModelTheReceivingMacCannotStartIsSaidAsThatAndNothingElse() {
+        typealias Problem = LaunchInventory.Problem
+        for problem in [Problem.unavailable, .noModels] {
+            let refusal = FleetDispatch.launchRefusal(problem, model: "codex:openai/gpt-y")
+            #expect(refusal.code == FleetDispatchCode.modelMissing && refusal.detail == "codex:openai/gpt-y")
+        }
+        let notReady: [(Problem, String)] = [
+            (.disabled, "codex is switched off there"), (.notInstalled, "codex isn't installed there"), (.unknownHarness, "codex isn't installed there"),
+            (.incompatible, "codex can't run this kind of thread"), (.checking, "its sign-in couldn't be verified"),
+            (.ambiguous, "several harnesses offer the model"), (.unsupportedThinking, "the model's reasoning level"),
+            (.unknownThinking, "the model's reasoning level"), (.invalidModel, "the model needs provider/model"),
+            (.conflictingHarness, "the model needs provider/model"),
+        ]
+        for (problem, detail) in notReady {
+            let refusal = FleetDispatch.launchRefusal(problem, model: "codex:openai/gpt-y")
+            #expect(refusal.code == FleetDispatchCode.hostNotReady && refusal.detail == detail)
+            #expect(refusal.detail.count <= 40, "short enough for the sent row's few words")
+        }
+        #expect(FleetDispatch.launchRefusal(.disabled, model: "openai/gpt-y").detail == "its harness is switched off there")
+        #expect(FleetDispatch.launchRefusal(.unavailable, model: nil).detail == "for it")
+    }
+
+    /// What a Mac tells the fleet it can start is its launch inventory and nothing else: pi's models bare and another harness's led by
+    /// its id, a harness that couldn't be read named as unverified, and one that is off, missing or signed out not there at all.
+    @Test func aMacOffersOnlyWhatItsHarnessesConfirmedAndNamesTheOnesItCouldNotRead() {
+        let inventory = LaunchInventory(
+            choices: [.init(engine: .pi, model: "anthropic/claude-x", levels: nil), .init(engine: .kestrel, model: "openai/gpt-y", levels: [.off]),
+                      .init(engine: .codex, model: "openai/gpt-z", levels: nil), .init(engine: .pi, model: "anthropic/claude-x", levels: nil)],
+            problems: [.codex: .checking, .claude: .disabled, .antigravity: .noModels, .muse: .notInstalled])
+        let offer = FleetReadiness.Offer(inventory)
+        #expect(offer.models == ["anthropic/claude-x", "kestrel:openai/gpt-y"], "a harness with a problem offers nothing, and a row is said once")
+        #expect(offer.unverified == ["codex"], "only a check that couldn't be made is unknown: off, missing and signed out are known")
+        #expect(FleetReadiness.Offer(LaunchInventory(choices: [], problems: [.pi: .noModels])) == FleetReadiness.Offer(models: []))
+    }
+
+    @Test func aMovedThreadIsStartedOnTheHarnessItRanOn() {
+        func handoff(_ model: String?, _ engine: AgentEngine?) -> FleetMoveHandoff {
+            FleetMoveHandoff(agentID: AgentID(rawValue: "a"), sessionID: "s", name: "n", nameIsFinal: true, model: model, movedAt: 1, engine: engine)
+        }
+        #expect(FleetDispatch.movedModel(handoff("anthropic/claude-x", nil)) == "pi:anthropic/claude-x", "never left bare for another harness to take")
+        #expect(FleetDispatch.movedModel(handoff("anthropic/claude-x", .kestrel)) == "kestrel:anthropic/claude-x")
+        #expect(FleetDispatch.movedModel(handoff(nil, nil)) == nil && FleetDispatch.movedModel(handoff("", .kestrel)) == "kestrel:")
+    }
 }

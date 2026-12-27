@@ -12,6 +12,31 @@ struct FleetMoveRefused: Error, CustomStringConvertible {
 }
 
 extension SessionServer {
+    /// The thread Fleet starts here for a dispatch, or takes from a move (`FleetDispatchHost.createThread`): made as a client's is
+    /// (`startRequestedAgent`), so its model is resolved against what this host can start now and nothing stands in for one it can't.
+    /// The answer says which of three things happened: a thread whose engine is starting (with that start's own updates), a thread
+    /// that keeps its place with no engine (and why), or no thread at all (and the check that refused it, when one did).
+    @MainActor
+    func startFleetThread(_ request: RemoteCreateAgentRequest) async -> Result<FleetStartedThread, FleetStartFailure> {
+        guard let hosting = fleetThreadHosting else { return .failure(FleetStartFailure(message: "This Mac can't start threads right now.")) }
+        do {
+            if let moved = request.moved {
+                return .success(FleetStartedThread(agentID: try await adoptMovedThread(request, moved, hosting: hosting)))
+            }
+            let receipt = try await startRequestedAgentWithReceipt(request, hosting: hosting)
+            return .success(FleetStartedThread(agentID: receipt.agentID, startup: receipt.updates, sessionID: receipt.sessionID))
+        } catch {
+            let failure = error as? AgentStartFailure
+            let message = failure?.message ?? (error as? RemoteCreateAgentError)?.message ?? String(describing: error)
+            // The thread was added before its engine was refused: it is here, waiting for Retry, not lost with the failure.
+            if failure?.launchProblem == nil, let dispatch = request.dispatchedFrom?.dispatchID,
+               let kept = state.agents.first(where: { $0.dispatchedFrom?.dispatchID == dispatch && $0.movedTo == nil }) {
+                return .success(FleetStartedThread(agentID: kept.id, refused: message))
+            }
+            return .failure(FleetStartFailure(message: message, problem: failure?.launchProblem))
+        }
+    }
+
     /// A client's `RemoteAgentAction.moveToMac`: asks the fleet's engine and answers once the move is accepted (or refused with the reason).
     func moveThreadToMac(_ request: FleetMoveRequest) async throws {
         let refusal: FleetDispatchRefusal? = await withCheckedContinuation { continuation in
@@ -119,8 +144,17 @@ extension SessionServer {
             await startThreadPi(agentID, hosting: hosting)
             return agentID
         }
-        var config = NewAgentConfig(spaceID: space.id, workingDirectory: cwd, model: request.model ?? defaults.model,
-                                    thinking: request.thinking ?? defaults.thinking, initialPrompt: nil, serviceTier: request.serviceTier)
+        // A thread that named no model takes this host's default only on its own harness: the conversation just installed is pi's.
+        let ownDefault = defaults.model.map(AgentEngine.parseLaunch).flatMap { $0.engine == nil || $0.engine == .pi ? "pi:" + $0.model : nil }
+        // Nor does one that named no reasoning level take this host's default at a model that doesn't offer it, which would refuse the
+        // thread after its sender gave it up: it takes a level its model has here.
+        var thinking = request.thinking ?? defaults.thinking
+        if request.thinking == nil, let asked = request.model ?? ownDefault,
+           let levels = try? await resolveLaunch(asked).choice.levels, !levels.contains(thinking) {
+            thinking = levels.contains(.off) ? .off : levels.first ?? thinking
+        }
+        var config = NewAgentConfig(spaceID: space.id, workingDirectory: cwd, model: request.model ?? ownDefault,
+                                    thinking: thinking, initialPrompt: nil, serviceTier: request.serviceTier)
         config.reservedAgentID = agentID
         config.initialName = request.name
         config.piSessionID = request.piSessionID

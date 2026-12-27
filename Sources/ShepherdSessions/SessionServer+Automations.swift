@@ -129,7 +129,7 @@ extension SessionServer {
                 resolved = try await resolveLaunch(config.model, engine: piConversation ? .pi : nil,
                                                    thinking: config.thinking, for: config)
             } catch {
-                throw AgentStartFailure(message: error.localizedDescription)
+                throw AgentStartFailure(message: error.localizedDescription, launchProblem: error as? LaunchInventory.Problem)
             }
             config.model = resolved.choice.model
             engine = resolved.choice.engine

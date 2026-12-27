@@ -75,6 +75,7 @@ extension SessionServer {
                                           spaceModel: spaceModel)))
             }
         }
+        fleetThreadHosting = hosting
         onRemoteCreateAgent = { [weak self] request, completion in
             StartTimeline.mark("thread.request")
             Task { @MainActor in
@@ -240,6 +241,13 @@ extension SessionServer {
     @MainActor
     func startRequestedAgent(_ request: RemoteCreateAgentRequest, hosting: ThreadHosting) async throws -> AgentID {
         if let moved = request.moved { return try await adoptMovedThread(request, moved, hosting: hosting) }
+        return try await startRequestedAgentWithReceipt(request, hosting: hosting).agentID
+    }
+
+    /// `startRequestedAgent` for a thread that isn't a moved one, with what that start of its engine goes on to do
+    /// (`startNewAgentWithReceipt`).
+    @MainActor
+    func startRequestedAgentWithReceipt(_ request: RemoteCreateAgentRequest, hosting: ThreadHosting) async throws -> AgentStartupReceipt {
         let defaults = hosting.defaults()
         var spaceID = request.spaceID, cwd = request.cwd
         var makeCheckout: (@Sendable () async throws -> String)?
@@ -340,8 +348,8 @@ extension SessionServer {
                 if picked == nil { try await self.setAgentWorktree(id, base: base) }
             }
         }
-        return try await startNewAgent(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp,
-                                       prepare: prepare)
+        return try await startNewAgentWithReceipt(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp,
+                                                  prepare: prepare)
     }
 
     /// A client's action on one of its threads.

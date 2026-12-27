@@ -7,9 +7,12 @@ public struct AgentStartFailure: Error, CustomStringConvertible {
     public let message: String
     /// What a thread that keeps its place with this shows (`SessionServer.keepRefusedStart`).
     public let kind: NativeStartProblem.Kind
-    public init(message: String, kind: NativeStartProblem.Kind = .refused) {
+    /// This host's own check refused the model that was asked for, before any thread was made (`SessionServer.resolveLaunch`).
+    public let launchProblem: LaunchInventory.Problem?
+    public init(message: String, kind: NativeStartProblem.Kind = .refused, launchProblem: LaunchInventory.Problem? = nil) {
         self.message = message
         self.kind = kind
+        self.launchProblem = launchProblem
     }
     public var description: String { message }
 }

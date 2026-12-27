@@ -141,7 +141,14 @@ extension SessionServer {
         await launchInventory(for: config, engine: nil, provider: nil)
     }
 
-    private func launchInventory(for config: NewAgentConfig?, engine: AgentEngine?, provider: String?) async -> LaunchInventory {
+    /// The whole inventory but for `skipping`: harnesses the caller will not have looked at (Fleet's report, which never starts a
+    /// managed harness's first look).
+    func launchInventory(skipping: Set<AgentEngine>) async -> LaunchInventory {
+        await launchInventory(for: nil, engine: nil, provider: nil, skipping: skipping)
+    }
+
+    private func launchInventory(for config: NewAgentConfig?, engine: AgentEngine?, provider: String?,
+                                 skipping: Set<AgentEngine> = []) async -> LaunchInventory {
         var sources: [LaunchSource] = []
         if engine == nil || engine == .pi {
             sources.append(harnessOffer.launchSource(.pi, compatible: true, read: { [pi] in
@@ -151,7 +158,7 @@ extension SessionServer {
                 return try pi.catalog.launchListing()
             }))
         }
-        for harness in harnesses.values where engine == nil || engine == harness.id {
+        for harness in harnesses.values where (engine == nil || engine == harness.id) && !skipping.contains(harness.id) {
             if engine == nil, let provider, harness.launchProviders?.contains(provider) == false { continue }
             let compatible = config.map(harness.runs) ?? true
             var source = harnessOffer.launchSource(harness.id, compatible: compatible, read: {

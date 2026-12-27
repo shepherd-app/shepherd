@@ -40,13 +40,19 @@ public struct FleetReadinessReport: Codable, Hashable, Sendable {
     /// Xcode isn't installed, whether or not a project here needs it (`missing` names it only when one does): a dispatch of a
     /// repository with an Xcode project is refused there. False from an older Mac, which `missing` speaks for.
     public var noXcode: Bool
-    /// The models (`provider/model`) this Mac's pi can start now, from its own catalog: a thread on any other model isn't placed here,
-    /// since its pi would refuse it. Nil when the Mac doesn't say (an older build, or pi couldn't be asked): nothing is refused for it.
+    /// The models this Mac can start a new thread on now, from a check of each harness made for the report (`LaunchInventory`): pi's as
+    /// `provider/model`, another harness's led by its id (`kestrel:provider/model`). Never a remembered or default row. A thread on any
+    /// other model isn't placed here. Empty when it checked and nothing starts. Nil when the Mac doesn't say (an older build): nothing is
+    /// refused for it.
     public var models: [String]?
+    /// The harnesses (`AgentEngine.rawValue`) whose models this Mac couldn't verify when it made `models` (a sign-in it couldn't read, a
+    /// listing that failed): none of theirs is listed, and none is known missing. Nil from an older Mac, and when all were verified.
+    public var unverifiedHarnesses: [String]?
 
     public init(model: String = "Mac", chip: String = "", missing: [FleetMissingTool] = [], repos: [String] = [], repoKeys: [String] = [],
-                noXcode: Bool = false, models: [String]? = nil) {
+                noXcode: Bool = false, models: [String]? = nil, unverifiedHarnesses: [String]? = nil) {
         self.models = models
+        self.unverifiedHarnesses = unverifiedHarnesses
         self.model = model
         self.chip = chip
         self.missing = missing
@@ -55,7 +61,7 @@ public struct FleetReadinessReport: Codable, Hashable, Sendable {
         self.noXcode = noXcode
     }
 
-    private enum CodingKeys: String, CodingKey { case model, chip, missing, repos, repoKeys, noXcode, models }
+    private enum CodingKeys: String, CodingKey { case model, chip, missing, repos, repoKeys, noXcode, models, unverifiedHarnesses }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -66,6 +72,7 @@ public struct FleetReadinessReport: Codable, Hashable, Sendable {
         repoKeys = try c.decodeIfPresent([String].self, forKey: .repoKeys) ?? []
         noXcode = try c.decodeIfPresent(Bool.self, forKey: .noXcode) ?? false
         models = try c.decodeIfPresent([String].self, forKey: .models)
+        unverifiedHarnesses = try c.decodeIfPresent([String].self, forKey: .unverifiedHarnesses)
     }
 
     /// What this Mac lacks, as placement weighs it: git and Xcode decide where work goes for the dispatches that need them, and an
