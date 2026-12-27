@@ -35,12 +35,34 @@ struct HarnessModelPickerTests {
         #expect(ClientHostConfig.Page.accounts(for: .claude) == .claude)
     }
 
+    @Test func olderHostEmptyMuseRailHasNoSignInGlyphOrAccessibilityHint() throws {
+        let wire = Data(#"{"models":[],"newThreadModels":[],"enabledHarnesses":["muse"]}"#.utf8)
+        let listing = try JSONDecoder().decode(ModelListing.self, from: wire)
+        let picker = Picker(listing: listing.forNewThreads)
+        for query in ["", "spark"] {
+            let item = try #require(picker.rail(query: query).first { $0.tab == .harness(.muse) })
+            #expect(!item.signIn)
+        }
+    }
+
     @Test func museAppearsOnlyWhenOfferedAndKeepsItsModelIdentity() {
         #expect(!picker.tabs.contains(.harness(.muse)))
         var remote = ModelListing(models: [], defaultModel: nil, newThreadModels: [], enabledHarnesses: ["muse"])
+        let unknown = Picker(listing: remote.forNewThreads)
+        #expect(unknown.rail().map(\.title) == ["Recent", "Muse Code"])
+        #expect(unknown.rail().last?.signIn == false)
+        #expect(unknown.emptyWords(.muse).title == "No Muse Code models available")
+        remote.museEmptyReason = .rejected
+        let refused = Picker(listing: remote.forNewThreads)
+        #expect(refused.emptyWords(.muse).title == "Meta rejected the credential")
+        #expect(refused.rail().last?.signIn == false)
+        remote.museEmptyReason = .loggedOut
         let empty = Picker(listing: remote.forNewThreads)
-        #expect(empty.rail().map(\.title) == ["Recent", "Muse Code"])
         #expect(empty.rail().last?.signIn == true)
+        #expect(empty.emptyWords(.muse).title == "Nothing signed in for Muse Code")
+        remote.museEmptyReason = nil
+        let unread = Picker(entries: [], on: [.init(.muse)], failed: [.muse])
+        #expect(unread.failedToLoad(.muse) && unread.rail().last?.signIn == false)
         let id = "muse:meta/fixture"
         remote.newThreadModels = [id]
         let offered = Picker(listing: remote.forNewThreads)

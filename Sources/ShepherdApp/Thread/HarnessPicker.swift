@@ -216,10 +216,11 @@ final class HarnessPickerState {
         }
         if case .harness(let engine) = tab, !picker.offersModels(engine) {
             let name = picker.name(of: engine)
+            let words = picker.emptyWords(engine)
             empty = picker.failedToLoad(engine)
                 ? SHHarnessEmpty(title: name, message: HarnessModelPicker.failedMessage, action: HarnessModelPicker.retryTitle, retries: true,
                                  busy: retrying, keepsSettings: current.map { AgentEngine.parse($0).engine } == engine)
-                : SHHarnessEmpty(title: HarnessModelPicker.emptyTitle(name), message: HarnessModelPicker.emptyMessage(engine, name: name),
+                : SHHarnessEmpty(title: words.title, message: words.message,
                                  action: HarnessModelPicker.settingsTitle(name))
             signIn = nil
         } else {

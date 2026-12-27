@@ -201,7 +201,9 @@ struct HarnessAccountSettings: View {
             ForEach(subscriptions) { row in
                 let detail = isMuse ? muse.subscription(row) : (row.isSignedIn ? HostInventoryPresentation.subscriptionUsage(row) ?? row.detail ?? "Signed in" : row.detail ?? "Not signed in")
                 SubscriptionSettingsRow(name: isMuse ? "Meta" : row.name, detail: detail, problem: row.problem) {
-                    if row.isSignedIn {
+                    if isMuse && row.auth == .checkFailed {
+                        retryMuse(on: host)
+                    } else if row.isSignedIn {
                         remove(row, on: host)
                     } else {
                         Button(isMuse ? "Sign in with Meta" : engine == .kestrel && row.id == "openai" ? "Sign in with ChatGPT" : "Sign in") { selected = row }
@@ -215,7 +217,9 @@ struct HarnessAccountSettings: View {
         SettingsGroup(title: "API keys") {
             ForEach(keys.filter { isMuse || $0.isSignedIn }) { row in
                 SettingsRow(title: isMuse ? "Meta" : row.name, subtitle: isMuse ? MuseAccount.key(row) : row.auth == .environment ? row.detail.map { "From " + $0 } : row.detail, problem: row.problem) {
-                    if !row.isSignedIn {
+                    if isMuse && row.auth == .checkFailed {
+                        retryMuse(on: host)
+                    } else if !row.isSignedIn {
                         Button("Add API key") { selected = row }.buttonStyle(.sh(.bold, size: .s))
                     } else if row.auth == .environment {
                         Text("Environment").foregroundStyle(Color.sh.textSecondary)
@@ -230,6 +234,13 @@ struct HarnessAccountSettings: View {
                 }
             }
         }
+    }
+
+    private func retryMuse(on host: SettingsHost?) -> some View {
+        Button("Try again") {
+            if let host { Task { await config.refresh(.muse, on: host) } }
+        }
+        .buttonStyle(.sh(.secondary, size: .s))
     }
 
     private func remove(_ row: HostProviderStatus, on host: SettingsHost?) -> some View {

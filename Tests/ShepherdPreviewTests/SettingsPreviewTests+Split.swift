@@ -35,6 +35,13 @@ extension SettingsPreviewTests {
     @Test func museSubscription() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
+        try await Preview.render("settings-muse-check-failed", size: CGSize(width: 740, height: AppLayout.settingsModalHeight)) {
+            HarnessAccountSettings(vm: workspace.vm, engine: .muse, preview: [
+                .init(id: "meta", name: "Meta", badge: "Subscription", auth: .checkFailed,
+                      problem: "Couldn’t access Muse Code accounts. Update Muse Code on the host and try again."),
+                .init(id: "meta-api", name: "Meta", badge: "API key", auth: .apiKey)
+            ])
+        }
         let now = Date().timeIntervalSince1970
         for signedIn in [false, true] {
             var row = HostProviderStatus(id: "meta", name: "Meta", badge: "Subscription", auth: signedIn ? .signedIn : .notSignedIn)
