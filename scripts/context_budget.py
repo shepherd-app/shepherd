@@ -260,15 +260,19 @@ def find_pi(explicit: str | None) -> str:
                      "(the harness runs pi's dist/bundle/cli.js)")
 
 
-def run_capture(pi: str, api: str, scenarios: list[str] | None = None) -> dict:
-    command = ["node", HARNESS, "--pi", pi, "--api", api]
-    if scenarios:
-        command += ["--scenario", ",".join(scenarios)]
-    proc = subprocess.run(command, capture_output=True, text=True, timeout=600)
+def harness(arguments: list[str], timeout: int, what: str) -> dict:
+    proc = subprocess.run(["node", HARNESS, *arguments], capture_output=True, text=True, timeout=timeout)
     if proc.returncode != 0:
         sys.stderr.write(proc.stderr[-4000:])
-        raise SystemExit(f"context_budget: the capture failed (exit {proc.returncode})")
+        raise SystemExit(f"context_budget: the {what} failed (exit {proc.returncode})")
     return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+def run_capture(pi: str, api: str, scenarios: list[str] | None = None) -> dict:
+    command = ["--pi", pi, "--api", api]
+    if scenarios:
+        command += ["--scenario", ",".join(scenarios)]
+    return harness(command, 600, "capture")
 
 
 def measure(capture: dict) -> dict:
@@ -327,11 +331,7 @@ AUTO_COMPACT_AT = WINDOW - 16_384
 
 
 def run_simulation(pi: str, turns: int) -> dict:
-    proc = subprocess.run(["node", HARNESS, "--pi", pi, "--simulate", "--turns", str(turns)], capture_output=True, text=True, timeout=1800)
-    if proc.returncode != 0:
-        sys.stderr.write(proc.stderr[-4000:])
-        raise SystemExit(f"context_budget: the simulation failed (exit {proc.returncode})")
-    return json.loads(proc.stdout.strip().splitlines()[-1])
+    return harness(["--pi", pi, "--simulate", "--turns", str(turns)], 1800, "simulation")
 
 
 def simulation_table(result: dict) -> str:
@@ -358,12 +358,7 @@ def simulation_table(result: dict) -> str:
 
 
 def run_deferral_simulation(pi: str, turns: int, load_at: int) -> dict:
-    proc = subprocess.run(["node", HARNESS, "--pi", pi, "--simulate-defer", "--turns", str(turns), "--load-at", str(load_at)],
-                          capture_output=True, text=True, timeout=1800)
-    if proc.returncode != 0:
-        sys.stderr.write(proc.stderr[-4000:])
-        raise SystemExit(f"context_budget: the simulation failed (exit {proc.returncode})")
-    return json.loads(proc.stdout.strip().splitlines()[-1])
+    return harness(["--pi", pi, "--simulate-defer", "--turns", str(turns), "--load-at", str(load_at)], 1800, "simulation")
 
 
 def deferral_table(result: dict) -> str:

@@ -51,7 +51,7 @@ struct ModelCatalog: Sendable {
         listing.thinkingLevels = levels
         let levels = NativeModelChoices.thinkingLevels(listing, hostTakesAllLevels: hostTakesAllLevels)
         models = entries.map {
-            Model(id: $0.id, provider: $0.provider, title: $0.name ?? nativeModelShortName($0.id), name: $0.name, context: $0.context,
+            Model(id: $0.id, provider: $0.provider, title: $0.name ?? NativeModelChoices.shortName($0.id), name: $0.name, context: $0.context,
                   reasoning: $0.reasoning, thinking: $0.reasoning && levels[$0.id] == [] ? nil : NativeThinkingLevel.line(levels[$0.id] ?? []),
                   levels: levels[$0.id] ?? [],
                   key: ($0.id + ($0.name.map { " " + $0 } ?? "")).lowercased(),
@@ -75,14 +75,14 @@ struct ModelCatalog: Sendable {
     /// A model's short name with its harness ("kestrel:gpt-6"; pi's bare): what two of one harness's providers can share.
     private static func nameKey(_ id: String) -> String {
         let (engine, model) = AgentEngine.parse(id)
-        return engine.qualified(nativeModelShortName(model))
+        return engine.qualified(NativeModelChoices.shortName(model))
     }
 
     /// The row's title where no provider header says which it is: the model's name, else the short id, or the whole id
     /// when another provider offers the same short id.
     func title(_ id: String) -> String {
         if let name = model(id)?.name { return name }
-        return isAmbiguous(id) ? id : nativeModelShortName(id)
+        return isAmbiguous(id) ? id : NativeModelChoices.shortName(id)
     }
 
     /// The picker's list for `query`: Recent (the `recent` ids that match, or all of them for no
@@ -114,7 +114,7 @@ struct ModelCatalog: Sendable {
             }
             // One the catalog lacks still shows, unless it is another harness's: this list offers pi's.
             return words.isEmpty && AgentEngine.parse(id).engine == .pi
-                ? SHModelOption(id: id, title: nativeModelShortName(id), subtitle: subtitle(id, catalog: nil), isCurrent: id == current,
+                ? SHModelOption(id: id, title: NativeModelChoices.shortName(id), subtitle: subtitle(id, catalog: nil), isCurrent: id == current,
                                currentLevel: id == current ? currentTitle : nil)
                 : nil
         }

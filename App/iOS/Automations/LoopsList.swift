@@ -44,40 +44,8 @@ struct LoopsList: View {
                     SettingsRow("Today’s digest", subtitle: digest, chevron: false)
                 }
             }
-            if !goals.isEmpty {
-                VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
-                    SettingsCaption("Goals", tone: pad ? .quiet : .loud, count: goals.count)
-                        .padding(.horizontal, captionInset)
-                    if pad {
-                        let lined = ruled(goals)
-                        LazyVStack(spacing: SH.Space.xxs) {
-                            ForEach(goals) { row in
-                                goalRow(row, selected: row.key == chosen).clipShape(RoundedRectangle(cornerRadius: SH.Radius.l))
-                                    .overlay(alignment: .top) { if lined.contains(row.key) { padRule } }
-                            }
-                        }
-                    } else {
-                        SHLazyListCard(goals) { row in goalRow(row, selected: false) }
-                    }
-                }
-            }
-            if !runs.isEmpty {
-                VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
-                    SettingsCaption("Runs", tone: pad ? .quiet : .loud, count: runs.count)
-                        .padding(.horizontal, captionInset)
-                    if pad {
-                        let lined = ruled(runs)
-                        LazyVStack(spacing: SH.Space.xxs) {
-                            ForEach(runs) { row in
-                                runRow(row, selected: row.key == chosen).clipShape(RoundedRectangle(cornerRadius: SH.Radius.l))
-                                    .overlay(alignment: .top) { if lined.contains(row.key) { padRule } }
-                            }
-                        }
-                    } else {
-                        SHLazyListCard(runs) { row in runRow(row, selected: false) }
-                    }
-                }
-            }
+            if !goals.isEmpty { section("Goals", goals, row: goalRow) }
+            if !runs.isEmpty { section("Runs", runs, row: runRow) }
             if !store.pauseAllHosts.isEmpty {
                 SettingsFootnote("Pause all triggers on a host from ···. Schedules, GitHub and slips start nothing while it’s on.")
                     .padding(.horizontal, captionInset)
@@ -85,6 +53,26 @@ struct LoopsList: View {
             ForEach(store.readOnlyNotes, id: \.self) { note in
                 SettingsFootnote(note)
                     .padding(.horizontal, captionInset)
+            }
+        }
+    }
+
+    private func section<Row: View>(_ title: String, _ rows: [AutomationListRow],
+                                    row: @escaping (AutomationListRow, Bool) -> Row) -> some View {
+        let pad = chosen != nil
+        return VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
+            SettingsCaption(title, tone: pad ? .quiet : .loud, count: rows.count)
+                .padding(.horizontal, captionInset)
+            if pad {
+                let lined = ruled(rows)
+                LazyVStack(spacing: SH.Space.xxs) {
+                    ForEach(rows) { item in
+                        row(item, item.key == chosen).clipShape(RoundedRectangle(cornerRadius: SH.Radius.l))
+                            .overlay(alignment: .top) { if lined.contains(item.key) { padRule } }
+                    }
+                }
+            } else {
+                SHLazyListCard(rows) { row($0, false) }
             }
         }
     }
@@ -101,7 +89,7 @@ struct LoopsList: View {
         SHHairline().padding(.horizontal, MobileLayout.settingsRowInset)
     }
 
-    private func goalRow(_ row: AutomationListRow, selected: Bool) -> some View {
+    private func goalRow(_ row: AutomationListRow, _ selected: Bool) -> some View {
         let line = store.saved(row.key)?.loop.map { LoopGoalLine.make($0, record: store.loops[row.key]) }
             ?? LoopGoalLine(goal: "")
         return LoopGoalRow(row: row, line: line, isOn: store.isOn(row), busy: store.busy.contains(row.key), selected: selected,
@@ -109,7 +97,7 @@ struct LoopsList: View {
             .equatable()
     }
 
-    private func runRow(_ row: AutomationListRow, selected: Bool) -> some View {
+    private func runRow(_ row: AutomationListRow, _ selected: Bool) -> some View {
         AutomationAllRow(row: row, isOn: store.isOn(row), busy: store.busy.contains(row.key), selected: selected,
                          toggle: { store.setEnabled(row.key, $0) }, open: { open(row.key) })
             .equatable()
@@ -191,18 +179,8 @@ struct LoopGoalRow: View, Equatable {
             .buttonStyle(.plain)
             .accessibilityElement(children: .combine)
             .accessibilityLabel([row.name, line.goalNow, line.last ?? ""].filter { !$0.isEmpty }.joined(separator: ", "))
-            if row.abilities.toggle {
-                Toggle(row.name, isOn: Binding(get: { isOn }, set: toggle))
-                    .toggleStyle(.shTouchSwitch)
-                    .labelsHidden()
-                    .disabled(busy)
-            }
+            AutomationRowToggle(row: row, isOn: isOn, busy: busy, toggle: toggle)
         }
-        .padding(.horizontal, MobileLayout.settingsRowInset)
-        .padding(.vertical, MobileLayout.settingsRowPadding)
-        .frame(maxWidth: .infinity, minHeight: MobileLayout.settingsRowHeight, alignment: .leading)
-        .background(selected ? sh.bgSelected : .clear)
-        .accessibilityElement(children: .contain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .automationRowFrame(selected: selected)
     }
 }

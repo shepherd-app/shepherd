@@ -37,8 +37,7 @@ final class ToolHookChannel {
 
     /// The shell command a harness runs as its hook.
     func command(_ executable: URL) -> String {
-        func quoted(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: #"'\''"#) + "'" }
-        return "\(quoted(executable.path)) \(ShepherdToolHook.argument) \(quoted(path))"
+        return "\(shellQuoted(executable.path)) \(ShepherdToolHook.argument) \(shellQuoted(path))"
     }
 
     /// `fd` of `descriptors` is readable. `receive` gets what a hook was handed; `closed` one that left before its answer.

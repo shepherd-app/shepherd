@@ -143,8 +143,8 @@ public struct FleetWherePicker: Equatable, Sendable {
         if repoKey == nil {
             footnote = "\(repoName) isn't a git repository with commits, so no other Mac can find it."
         } else if !with.isEmpty {
-            footnote = "\(repoName) is checked out on \(FleetDispatchPresentation.joined(with))."
-            if !without.isEmpty { footnote! += " \(FleetDispatchPresentation.joined(without)) would clone it first." }
+            footnote = "\(repoName) is checked out on \(nativeJoinedList(with))."
+            if !without.isEmpty { footnote! += " \(nativeJoinedList(without)) would clone it first." }
         }
 
         // The chosen place.

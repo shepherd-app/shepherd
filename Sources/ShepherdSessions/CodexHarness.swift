@@ -71,10 +71,7 @@ struct CodexHarness: AgentHarness {
     /// Whether a codex that threads can run on is installed; nil until the first look at one finishes.
     var installed: Bool? { discovery.snapshot.map { $0.reason == nil } }
 
-    struct Problem: LocalizedError, CustomStringConvertible {
-        let description: String
-        var errorDescription: String? { description }
-    }
+    typealias Problem = HarnessProblem
 
     func runs(_ config: NewAgentConfig) -> Bool { true }
 

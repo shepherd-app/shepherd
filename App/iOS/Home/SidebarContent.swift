@@ -169,7 +169,7 @@ struct SidebarContent: View {
         case .open:
             guard let row = padCursorRow(rows) else { return }
             navigator.padListEngaged = false
-            openPadRow(row)
+            PadSidebarRowMenu.open(row, hosts: hosts, navigator: navigator)
         case .focusFilter:
             navigator.padListEngaged = false
             SearchHooks.open(navigator: navigator)
@@ -193,11 +193,7 @@ struct SidebarContent: View {
         return rows.first { $0.id == selectedID } ?? rows.first
     }
 
-    private func padCursorThread(_ rows: [SidebarListRow]) -> AgentRef? {
-        guard let row = padCursorRow(rows), row.section != .designs,
-              case .remote(let ref) = row.id else { return nil }
-        return AgentRef(host: ref.hostID, agent: ref.agentID)
-    }
+    private func padCursorThread(_ rows: [SidebarListRow]) -> AgentRef? { padCursorRow(rows)?.threadRef }
 
     private func movePadCursor(_ delta: Int, rows: [SidebarListRow], items: [SidebarActivityItem]) {
         let ids = rows.map(\.id)
@@ -207,28 +203,6 @@ struct SidebarContent: View {
         navigator.padListEngaged = true
         // Not animated: a held key moves faster than a scroll settles.
         reveal?(items.scrollID(of: ids[next]))
-    }
-
-    /// A cursor row opens as its tap would (`SidebarItem.open`).
-    private func openPadRow(_ row: SidebarListRow) {
-        if row.section == .designs, let design = padDesignRef(row) {
-            PadDesignHooks.open(design, navigator: navigator)
-            return
-        }
-        switch row.id {
-        case .remote(let ref): navigator.open(.thread(AgentRef(host: ref.hostID, agent: ref.agentID)))
-        case .remoteDesign(let ref): PadDesignHooks.open(PadDesignRef(host: ref.hostID, design: ref.designID), navigator: navigator)
-        case .local, .design, .dispatch: break
-        }
-    }
-
-    private func padDesignRef(_ row: SidebarListRow) -> PadDesignRef? {
-        switch row.id {
-        case .remote(let ref):
-            hosts.host(ref.hostID)?.agent(ref.agentID)?.designID.map { PadDesignRef(host: ref.hostID, design: $0) }
-        case .remoteDesign(let ref): PadDesignRef(host: ref.hostID, design: ref.designID)
-        case .local, .design, .dispatch: nil
-        }
     }
 
     private func open(_ row: SidebarDerivation.Destination) {

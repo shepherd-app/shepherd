@@ -169,7 +169,7 @@ struct DesignSystemPageModel: Equatable {
         }
         let using = designs.filter { !$0.buildsSystem && $0.systemNamespace == info.namespace }
             .sorted { $0.lastActiveAt > $1.lastActiveAt }
-        model.boards = using.map { BoardsRow(id: $0.id, name: $0.name, detail: DesignsPageModel.boardsText($0.boardCount ?? 0), count: $0.boardCount ?? 0) }
+        model.boards = using.map { BoardsRow(id: $0.id, name: $0.name, detail: RemoteDesignPresentation.boardsText($0.boardCount ?? 0), count: $0.boardCount ?? 0) }
         if let read {
             model.reference = DesignSystemReference.make(title: info.title, namespace: info.namespace, tokens: read.tokens,
                                                          designs: model.boards)

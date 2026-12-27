@@ -126,7 +126,7 @@ public enum LoopMetrics {
     /// Reads `metric` in `directory` with the person's login shell. `ghPath` names `gh` when it
     /// isn't on their PATH.
     public static func read(_ metric: LoopMetricSpec, directory: String, ghPath: String? = nil) async throws(Failure) -> Double {
-        let gh = ghPath.map { "'\($0.replacingOccurrences(of: "'", with: "'\\''"))'" } ?? "gh"
+        let gh = ghPath.map(shellQuoted) ?? "gh"
         switch metric.source {
         case .command(let command):
             let output = try await run(command, arguments: [], directory: directory)

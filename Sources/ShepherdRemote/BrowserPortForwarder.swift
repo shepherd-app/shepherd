@@ -309,9 +309,7 @@ public final class BrowserPortForwarder: @unchecked Sendable {
             guard let hub else {
                 lock.unlock()
                 // No connection to the host now: the page's connection resets, an ordinary load error.
-                var linger = linger(l_onoff: 1, l_linger: 0)
-                _ = setsockopt(fd, SOL_SOCKET, SO_LINGER, &linger, socklen_t(MemoryLayout<linger>.size))
-                Darwin.close(fd)
+                BrowserTunnelHub.reset(fd)
                 continue
             }
             if !listener.bridged.contains(where: { $0.hub === hub && $0.agent == agent }) { listener.bridged.append((hub, agent)) }

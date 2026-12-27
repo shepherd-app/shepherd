@@ -40,7 +40,7 @@ public enum MCPPiConfig {
         var problems: [String: String] = [:]
         var taken: [String: String] = [:]
         for entry in document.servers {
-            let key = normalized(entry.name)
+            let key = KestrelMCP.namespace(entry.name)
             if !isPiName(entry.name) {
                 problems[entry.name] = "pi’s MCP names a server with letters, digits, - and _ only."
                 continue
@@ -67,9 +67,6 @@ public enum MCPPiConfig {
     public static func isPiName(_ name: String) -> Bool {
         !name.isEmpty && name.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_") }
     }
-
-    /// Names that differ only by `-` and `_` are one server to pi.
-    private static func normalized(_ name: String) -> String { name.replacingOccurrences(of: "-", with: "_") }
 
     // MARK: Secrets
 
@@ -252,17 +249,8 @@ public enum MCPPiConfig {
             // `${…}` in the command line is expanded by the shell that starts the server.
             var needsShell = false
             func word(_ text: String) -> String {
-                guard text.contains("${") else { return text }
-                var out = ""
-                for part in parts(of: text) {
-                    switch part {
-                    case .literal(let literal): out += literal
-                    case .reference(.variable(let name)): out += "${\(name)}"; needsShell = true
-                    case .reference(.keychain(let server, let name)): out += "${\(table.variable(server: server, name: name))}"; needsShell = true
-                    case .reference(.shell(let body)): out += "${\(body)}"; needsShell = true
-                    }
-                }
-                return out
+                if parts(of: text).contains(where: { if case .reference = $0 { true } else { false } }) { needsShell = true }
+                return mapValue(text, table: &table)
             }
             let mappedCommand = word(command)
             let mappedArgs = entry.args.map(word)
@@ -310,7 +298,7 @@ public enum MCPPiConfig {
         return ["-f", "-c", "\(enter)a=(\(list)); \(unset); exec \"${a[@]}\""]
     }
 
-    static func expandingHome(_ word: String, home: String) -> String {
+    public static func expandingHome(_ word: String, home: String) -> String {
         if word == "~" { return home }
         return word.hasPrefix("~/") ? home + word.dropFirst() : word
     }
@@ -324,9 +312,9 @@ public enum MCPPiConfig {
                 if pieces.isEmpty, literal == "~" || literal.hasPrefix("~/") {
                     pieces.append("\"${HOME}\"")
                     let rest = literal.dropFirst()
-                    if !rest.isEmpty { pieces.append(singleQuoted(String(rest))) }
+                    if !rest.isEmpty { pieces.append(shellQuoted(String(rest))) }
                 } else {
-                    pieces.append(singleQuoted(literal))
+                    pieces.append(shellQuoted(literal))
                 }
             case .reference(.variable(let name)): pieces.append("\"${\(name)}\"")
             case .reference(.keychain): pieces.append("''")
@@ -334,9 +322,5 @@ public enum MCPPiConfig {
             }
         }
         return pieces.isEmpty ? "''" : pieces.joined()
-    }
-
-    private static func singleQuoted(_ text: String) -> String {
-        "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 }

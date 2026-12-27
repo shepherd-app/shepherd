@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 import os
 import ShepherdCore
+import ShepherdProtocol
 import ShepherdRemote
 
 /// A warm, persisted index of one checkout's files (slice 4b): for each, its content hash, git's blob id for the
@@ -109,9 +110,7 @@ final class FleetContentIndex: @unchecked Sendable {
 
     /// The path with every link resolved, as FSEvents reports it (`/private/var/...`, which `URL.resolvingSymlinksInPath` shortens to `/var/...`).
     static func realPath(_ path: String) -> String {
-        guard let resolved = realpath(path, nil) else { return URL(fileURLWithPath: path).standardizedFileURL.path }
-        defer { free(resolved) }
-        return String(cString: resolved)
+        ThreadFileSystem.canonicalRealpath(path) ?? URL(fileURLWithPath: path).standardizedFileURL.path
     }
 
     /// Whether `root` is a folder of a git checkout: it exists, and it or a folder above it holds `.git` (a folder, or a worktree's
@@ -323,11 +322,6 @@ final class FleetContentIndex: @unchecked Sendable {
 
     private func absolute(_ relative: String) -> String { relative.isEmpty ? root : root + "/" + relative }
 
-    private static func split(_ path: String) -> (parent: String, name: String) {
-        guard let slash = path.lastIndex(of: "/") else { return ("", path) }
-        return (String(path[..<slash]), String(path[path.index(after: slash)...]))
-    }
-
     private func relative(_ path: String) -> String? {
         if path == root { return "" }
         return path.hasPrefix(root + "/") ? String(path.dropFirst(root.count + 1)) : nil
@@ -390,12 +384,12 @@ final class FleetContentIndex: @unchecked Sendable {
             }
         }
         for (name, _) in tree.names(in: path) ?? [:] where !seen.contains(name) { removePath(path.isEmpty ? name : path + "/" + name) }
-        for key in excluded.keys where Self.split(key).parent == path && !seen.contains(Self.split(key).name) { excluded[key] = nil }
+        for key in excluded.keys where FleetMerkleTree.split(key).parent == path && !seen.contains(FleetMerkleTree.split(key).name) { excluded[key] = nil }
         return true
     }
 
     private func exclusion(ofDirectory path: String) -> FleetExclusions.Reason? {
-        let location = absolute(path), parent = absolute(Self.split(path).parent)
+        let location = absolute(path), parent = absolute(FleetMerkleTree.split(path).parent)
         return exclusions.reason(forDirectory: path, probe: .init(
             inside: { access(location + "/" + $0, F_OK) == 0 },
             beside: { access(parent + "/" + $0, F_OK) == 0 }))
@@ -475,7 +469,7 @@ final class FleetContentIndex: @unchecked Sendable {
 
     /// Removes a file, or a directory and everything under it, from the index.
     private func removePath(_ path: String) {
-        let (parent, name) = Self.split(path)
+        let (parent, name) = FleetMerkleTree.split(path)
         if let node = tree.names(in: parent)?[name] {
             if node.kind == .directory { removeEntries(under: path) } else { dropEntry(path) }
             tree.remove(path)
@@ -549,7 +543,7 @@ final class FleetContentIndex: @unchecked Sendable {
             if event.idsWrapped || event.dropped || event.rootChanged || event.isMount { rescanAll = true; lostEvents += 1; continue }
             guard let path = relative(event.path) else { continue }
             if event.mustScan { deep.insert(path); continue }
-            let (parent, name) = Self.split(path)
+            let (parent, name) = FleetMerkleTree.split(path)
             if path.isEmpty { continue }
             if path.split(separator: "/").contains(".git") { continue }
             if FleetExclusions.markers.contains(name), event.flags & UInt32(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRemoved | kFSEventStreamEventFlagItemRenamed) != 0 {

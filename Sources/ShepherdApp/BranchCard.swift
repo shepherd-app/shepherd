@@ -5,6 +5,8 @@ import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSessions
 import ShepherdUI
+import ShepherdSidebar
+import ShepherdViews
 
 // The thread's branch card (BranchCard, BranchCardMenu boards): where the agent works, read when
 // the card opens (git's status and GitHub's pull request). Its menu runs the branch changes in
@@ -192,7 +194,7 @@ extension ShepherdViewModel {
         case .showChanges: openRemoteReview(ref, path: nil)
         case .copyBranch:
             guard let branch = remoteBranchCard(ref)?.branch else { return }
-            ShepherdViewModel.copyToPasteboard(branch)
+            copyToClipboard(branch)
         case .select(let other): selectSidebarRow(.remote(RemoteAgentRef(hostID: ref.hostID, agentID: other)))
         default: break
         }
@@ -239,7 +241,7 @@ extension ShepherdViewModel {
         case .commit: branchSheet = .commit(id)
         case .copyBranch:
             guard let branch = branchCard(id)?.branch else { return }
-            ShepherdViewModel.copyToPasteboard(branch)
+            copyToClipboard(branch)
         case .showInFinder:
             guard let directory = checkoutDirectory(of: id) else { return }
             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: (directory as NSString).expandingTildeInPath)])

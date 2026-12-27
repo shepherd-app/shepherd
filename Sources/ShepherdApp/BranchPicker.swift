@@ -3,6 +3,7 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdUI
+import ShepherdSessions
 
 /// A checkout's branches as the Branch picker lists them (BranchPicker board).
 struct BranchPickerList: Equatable {

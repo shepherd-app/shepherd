@@ -119,7 +119,7 @@ enum DesignJump {
             }
             let rows = sorted.map { item in
                 DesignJumpItem(kind: .design(item.id), section: .designs, title: item.name,
-                               meta: "\(DesignsPageModel.boardsText(item.boardCount ?? 0)) · edited \(SuggestionsPresentation.when(item.lastActiveAt / 1000, now: now))",
+                               meta: "\(RemoteDesignPresentation.boardsText(item.boardCount ?? 0)) · edited \(SuggestionsPresentation.when(item.lastActiveAt / 1000, now: now))",
                                tag: item.id == design ? "this design" : nil)
             }
             return ranked(rows, query: query)

@@ -994,11 +994,7 @@ final class RemoteHostStore {
 
     /// Stops or resumes an Orchestrator on the Mac it runs on.
     func orchestrator(_ target: RemoteAgentRef, stopped: Bool) async throws {
-        guard let connection = allConnections.first(where: { $0.id == target.hostID }),
-              connection.phase == .connected, let client = connection.client else {
-            throw RemoteHostClientError.disconnected
-        }
-        try await client.orchestrators(stopped ? .stop(target.agentID) : .resume(target.agentID))
+        try await client(target.hostID, connected: true).orchestrators(stopped ? .stop(target.agentID) : .resume(target.agentID))
     }
 
     /// Manage one of a host's automations, or read its runs.

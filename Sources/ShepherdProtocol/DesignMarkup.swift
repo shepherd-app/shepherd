@@ -98,10 +98,7 @@ public enum DesignMarkupFence {
 
     /// The fence ahead of the message, then a blank line.
     public static func fenced(_ markup: DesignMarkup, nonce: String = DesignViewRecord.nonce()) -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let json = (try? encoder.encode(markup)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
-        return "\(preamble)\n" + NonceFence.wrap(json, tag: "design-markup", nonce: nonce) + "\n"
+        return "\(preamble)\n" + NonceFence.wrap(NonceFence.json(markup), tag: "design-markup", nonce: nonce) + "\n"
     }
 
     /// `text` starts with a markup fence.
@@ -150,10 +147,7 @@ public struct DesignMarkupProposals: Codable, Hashable, Sendable {
 
     /// The block a `markup_propose` result ends with: the proposals' JSON between markers.
     public var block: String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let json = (try? encoder.encode(self)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
-        return "\(Self.open)\n\(json)\n\(Self.close)"
+        return "\(Self.open)\n\(NonceFence.json(self))\n\(Self.close)"
     }
 
     /// The proposals in a `markup_propose` result's text, or nil when it holds none. Each must

@@ -542,19 +542,10 @@ private struct TemplateBuilder {
         }
 
         switch name {
-        case "li":
+        case "li", "dd", "dt":
+            let closed = name == "li" ? ["li"] : ["dd", "dt"]
             for node in stack.reversed() {
-                if !node.foreign, node.name == "li" {
-                    generateImpliedEndTags(except: "li")
-                    popUntil(["li"])
-                    break
-                }
-                if !node.foreign, Self.special.contains(node.name), !["address", "div", "p"].contains(node.name) { break }
-            }
-            closeP()
-        case "dd", "dt":
-            for node in stack.reversed() {
-                if !node.foreign, node.name == "dd" || node.name == "dt" {
+                if !node.foreign, closed.contains(node.name) {
                     generateImpliedEndTags(except: node.name)
                     popUntil([node.name])
                     break

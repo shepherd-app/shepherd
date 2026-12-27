@@ -12,11 +12,11 @@ import ShepherdProtocol
         var files: [String: String]
 
         var infos: [RemoteDesignFileInfo] {
-            files.map { RemoteDesignFileInfo(path: $0.key, sha256: RemoteDesignCache.sha256(Data($0.value.utf8)), size: $0.value.utf8.count) }
+            files.map { RemoteDesignFileInfo(path: $0.key, sha256: FleetSyncProtocol.hash(Data($0.value.utf8)), size: $0.value.utf8.count) }
         }
 
         func read(_ sha: String) -> Data? {
-            files.values.first { RemoteDesignCache.sha256(Data($0.utf8)) == sha }.map { Data($0.utf8) }
+            files.values.first { FleetSyncProtocol.hash(Data($0.utf8)) == sha }.map { Data($0.utf8) }
         }
 
         func digests(_ boards: [String]) -> [String: String] {
@@ -25,7 +25,7 @@ import ShepherdProtocol
         }
 
         func key(_ board: String, _ digests: [String: String]) -> BoardPictureKey {
-            BoardPictureKey(content: RemoteDesignCache.sha256(Data(files[board]!.utf8)), dependencies: digests[board] ?? "?",
+            BoardPictureKey(content: FleetSyncProtocol.hash(Data(files[board]!.utf8)), dependencies: digests[board] ?? "?",
                             board: CGSize(width: 1280, height: 800), width: 160, scale: 2, renderer: "1")
         }
     }

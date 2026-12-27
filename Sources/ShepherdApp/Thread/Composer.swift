@@ -1966,16 +1966,10 @@ final class SlashMatchCache {
     }
 }
 
-/// "provider/model" → "model".
-func nativeModelShortName(_ model: String) -> String {
-    guard let slash = model.firstIndex(of: "/") else { return model }
-    return String(model[model.index(after: slash)...])
-}
-
 /// The narrow composer's model name: the short name without a trailing release date, so a
 /// long id keeps the model ("claude-sonnet-4") rather than its date.
 func nativeModelCompactName(_ model: String) -> String {
-    var name = nativeModelShortName(model)
+    var name = NativeModelChoices.shortName(model)
     if let dash = name.lastIndex(of: "-"), name.distance(from: dash, to: name.endIndex) == 9,
        name[name.index(after: dash)...].allSatisfy({ $0.isASCII && $0.isNumber }) {
         name = String(name[..<dash])

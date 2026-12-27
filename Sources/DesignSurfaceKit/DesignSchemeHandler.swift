@@ -88,40 +88,25 @@ final class DesignSchemeHandler: NSObject, WKURLSchemeHandler {
 
     /// What a request is answered with, from wherever the surface's files come from.
     nonisolated static func body(_ route: DesignRoute, files: Files, assets: AssetIndex? = nil) async -> Body? {
-        guard case .source(let source) = files else { return read(route, files: files, assets: assets) }
+        if case .folder(let folder) = files { return read(route, folder: folder, assets: assets) }
         switch route {
         case .runtime:
             return runtime
         case .project(let segments):
             let path = segments.joined(separator: "/")
-            guard let data = await source.projectFile(path), data.count <= maxFileBytes else { return nil }
+            let data: Data? = switch files {
+            case .source(let source): await source.projectFile(path)
+            case .memory(let files): files[path]
+            case .folder: nil
+            }
+            guard let data, data.count <= maxFileBytes else { return nil }
             return Body(data: data, type: DesignSandbox.contentType(forExtension: (path as NSString).pathExtension))
         case .blob(let id):
-            guard let blob = await source.blob(id), blob.data.count <= maxFileBytes,
+            guard case .source(let source) = files, let blob = await source.blob(id), blob.data.count <= maxFileBytes,
                   blob.name == id || blob.name.hasPrefix(id + ".") else { return nil }
             return Body(data: blob.data, type: DesignSandbox.contentType(forExtension: (blob.name as NSString).pathExtension))
         case .refused:
             return nil
-        }
-    }
-
-    nonisolated static func read(_ route: DesignRoute, files: Files, assets: AssetIndex? = nil) -> Body? {
-        switch files {
-        case .folder(let folder):
-            return read(route, folder: folder, assets: assets)
-        case .source:
-            return nil
-        case .memory(let files):
-            switch route {
-            case .runtime:
-                return runtime
-            case .project(let segments):
-                let path = segments.joined(separator: "/")
-                guard let data = files[path], data.count <= maxFileBytes else { return nil }
-                return Body(data: data, type: DesignSandbox.contentType(forExtension: (path as NSString).pathExtension))
-            case .blob, .refused:
-                return nil
-            }
         }
     }
 

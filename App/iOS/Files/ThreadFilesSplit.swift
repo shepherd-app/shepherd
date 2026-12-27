@@ -162,19 +162,12 @@ struct ThreadFilePadRow: View, Equatable {
         }
         .buttonStyle(.plain)
         .disabled(row.kind == .note)
-        .accessibilityLabel(accessibility)
+        .accessibilityLabel(row.accessibility)
     }
 
     private var icon: String {
         if case .folder = row.kind { return "folder" }
         return "doc"
-    }
-
-    private var accessibility: String {
-        switch row.kind {
-        case .folder(let expanded, _): "\(row.name), folder, \(expanded ? "open" : "closed")"
-        case .file, .note: row.name
-        }
     }
 }
 
