@@ -183,6 +183,55 @@ struct OrchestratorPlacementTests {
         #expect(stopped.updates.isEmpty && stopped[1]?.state == .stopped)
     }
 
+    @Test func abandonedFollowUpRestoresTheSettledReceiptForRetry() throws {
+        var lead = try claimed()
+        var result = FleetDispatchRecord(id: remote.dispatchID, parentHostID: UUID(), parentHostName: "sender",
+            targetHostID: remote.hostID, state: .done, title: "Ship", task: "Run", repoKey: remote.repoKey,
+            commitSHA: remote.commit, resultText: "old", createdAt: 0)
+        result.remoteAgentID = AgentID()
+        result.workerRevision = 3
+        result.orchestratorWork = 1
+        lead.observeRemote(1, dispatch: remote.dispatchID, record: result, at: now)
+        let prior = try #require(lead[1]?.placement?.remote)
+        let operation = UUID()
+        try lead.claimFollowUp(1, after: prior, callID: "second", operation: operation, at: now)
+        #expect(lead[1]?.placement?.remote?.result == nil)
+        lead.abandonFollowUp(1, operation: operation, restoring: prior, at: now)
+        #expect(lead[1]?.placement?.remote == prior && lead[1]?.state == .inReview)
+        // A retry with a new call ID claims again from the restored receipt.
+        try lead.claimFollowUp(1, after: prior, callID: "third", operation: UUID(), at: now)
+        #expect(lead[1]?.placement?.remote?.result == nil)
+        // Abandoning a different operation leaves the new claim alone.
+        lead.abandonFollowUp(1, operation: operation, restoring: prior, at: now)
+        #expect(lead[1]?.placement?.remote?.turn != operation)
+    }
+
+    @Test func rescuedFollowUpChainsFromTheLedgerSettlement() throws {
+        var lead = try claimed()
+        var result = FleetDispatchRecord(id: remote.dispatchID, parentHostID: UUID(), parentHostName: "sender",
+            targetHostID: remote.hostID, state: .done, title: "Ship", task: "Run", repoKey: remote.repoKey,
+            commitSHA: remote.commit, resultText: "old", createdAt: 0)
+        let agent = AgentID()
+        result.remoteAgentID = agent
+        result.workerRevision = 3
+        result.orchestratorWork = 1
+        lead.observeRemote(1, dispatch: remote.dispatchID, record: result, at: now)
+        let prior = try #require(lead[1]?.placement?.remote)
+        let stuckOperation = UUID()
+        try lead.claimFollowUp(1, after: prior, callID: "second", operation: stuckOperation, at: now)
+        let stuck = try #require(lead[1]?.placement?.remote)
+        // The ledger never saw the claim: rescue to its settled receipt.
+        let rescuedOptional = lead.rescueUnsubmittedFollowUp(1, stuck: stuck, settledTurn: nil,
+            settledRevision: 3, settledResult: "old", settledAgent: agent, settledBranch: nil, at: now)
+        let rescued = try #require(rescuedOptional)
+        #expect(rescued.turn == nil && rescued.result == "old" && lead[1]?.state == .inReview)
+        #expect(rescued.followUpCalls?["second"] == stuckOperation, "abandoned call stays fenced")
+        // Rescuing a settled row is a no-op.
+        #expect(lead.rescueUnsubmittedFollowUp(1, stuck: rescued, settledTurn: nil, settledRevision: 3,
+            settledResult: "old", settledAgent: agent, settledBranch: nil, at: now) == nil)
+        try lead.claimFollowUp(1, after: rescued, callID: "third", operation: UUID(), at: now)
+    }
+
     @Test func olderWaitingWorkStaysLocal() throws {
         var lead = OrchestratorLead()
         try lead.add(.init(title: "Old", brief: "Run", spaceID: SpaceID()), at: now)

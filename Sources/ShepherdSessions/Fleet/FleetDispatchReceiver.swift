@@ -678,6 +678,35 @@ extension FleetDispatch {
                 finishRun(id, entry, facts: facts)
             }
         }
+        // A coordinated follow-up whose run settled while the handoff was read has no
+        // settlement callback coming. Take up only a run this operation started; an
+        // unconsumed turn was held at load and a still-running turn settles normally.
+        for (id, found) in inbound where found.record.state == .running && found.record.workerTurn != nil
+            && found.expectsResult && found.startedWorking && (only == nil || found.record.remoteAgentID == only) {
+            guard let agent = found.record.remoteAgentID, let facts = host.threadFacts(agent) else { continue }
+            guard facts.waitingOnHelpers != true else { continue }
+            guard facts.stopProblem == nil else {
+                inbound[id]?.record.state = .heldRestart
+                inbound[id]?.record.updatedAt = now
+                inbound[id]?.expectsResult = false
+                inbound[id]?.unsent = true
+                save()
+                pushPending()
+                continue
+            }
+            guard facts.status == .done, facts.served else { continue }
+            let text = host.threadResult(agent) ?? ""
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                inbound[id]?.record.state = .heldRestart
+                inbound[id]?.record.updatedAt = now
+                inbound[id]?.expectsResult = false
+                inbound[id]?.unsent = true
+                save()
+                pushPending()
+                continue
+            }
+            finishRun(id, found, facts: facts, turnText: text)
+        }
     }
 
     /// The thread settled: read its last message and its branch, keep them on the record, and push them.

@@ -71,6 +71,40 @@ extension OrchestratorLead {
         return true
     }
 
+    /// Undo a claim whose ledger submit failed. Restores the settled receipt so the
+    /// lead can retry, with the same call ID or a new one; the abandoned
+    /// operation never reached the ledger, so no duplicate can follow.
+    public mutating func abandonFollowUp(_ id: Int, operation: UUID, restoring prior: OrchestratorRemote, at now: Date) {
+        guard let i = work.firstIndex(where: { $0.id == id }),
+              let current = work[i].placement?.remote, current.turn == operation, current.result == nil,
+              current.dispatchID == prior.dispatchID else { return }
+        work[i].placement = .fleet(prior)
+        let state: OrchestratorWork.State = work[i].kind == .change ? .inReview : .done
+        work[i].set(state, OrchestratorWork.firstLine(prior.result ?? ""), at: now)
+    }
+
+    /// A crash between the desk claim and the ledger submit leaves a turn the
+    /// ledger never saw. Reset to the ledger's settled receipt so a retried send
+    /// chains from what actually ran. The abandoned operation was never submitted.
+    public mutating func rescueUnsubmittedFollowUp(_ id: Int, stuck: OrchestratorRemote,
+                                                   settledTurn: UUID?, settledRevision: UInt64?,
+                                                   settledResult: String?, settledAgent: AgentID?,
+                                                   settledBranch: String?, at now: Date) -> OrchestratorRemote? {
+        guard let i = work.firstIndex(where: { $0.id == id }),
+              work[i].placement?.remote == stuck, stuck.result == nil, stuck.turn != nil,
+              let settledResult, !settledResult.isEmpty else { return nil }
+        var remote = stuck
+        remote.turn = settledTurn
+        remote.revision = settledRevision
+        remote.result = String(settledResult.suffix(OrchestratorUpdate.textLimit))
+        if let settledAgent { remote.agentID = settledAgent }
+        if let settledBranch { remote.branch = settledBranch }
+        work[i].placement = .fleet(remote)
+        let state: OrchestratorWork.State = work[i].kind == .change ? .inReview : .done
+        work[i].set(state, OrchestratorWork.firstLine(settledResult), at: now)
+        return remote
+    }
+
     /// Compare the exact result the lead saw. A concurrent send, Stop, or a replay of an
     /// earlier tool invocation cannot claim another run, even after a restart.
     public mutating func claimFollowUp(_ id: Int, after prior: OrchestratorRemote, callID: String,

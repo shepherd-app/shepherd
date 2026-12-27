@@ -475,13 +475,26 @@ final class FleetDispatch: @unchecked Sendable {
         // A deletion can commit to the workspace before its dispatch callback is saved.
         // A sleeping harness still has a thread; never infer deletion from process liveness.
         for (id, entry) in inbound where entry.record.orchestratorWork != nil && entry.record.state == .running {
-            if !tookOver, entry.record.workerTurn != nil {
-                // Never attribute subsequent conversation history to an interrupted operation.
-                inbound[id]?.record.state = .heldRestart
-                inbound[id]?.expectsResult = false
-                inbound[id]?.unsent = true
-                changed = true
-                continue
+            if entry.record.workerTurn != nil {
+                if !tookOver {
+                    // Never attribute subsequent conversation history to an interrupted operation.
+                    inbound[id]?.record.state = .heldRestart
+                    inbound[id]?.expectsResult = false
+                    inbound[id]?.unsent = true
+                    changed = true
+                    continue
+                }
+                if !entry.startedWorking {
+                    // Accepted but never consumed across the handoff. The send may have
+                    // been lost and the prompt text is unavailable for retry; hold for
+                    // a person to verify rather than waiting on a run that never starts.
+                    inbound[id]?.record.state = .heldRestart
+                    inbound[id]?.record.updatedAt = now
+                    inbound[id]?.expectsResult = false
+                    inbound[id]?.unsent = true
+                    changed = true
+                    continue
+                }
             }
             guard let agent = entry.record.remoteAgentID, host.threadFacts(agent) == nil else { continue }
             inbound[id]?.record.state = .failed

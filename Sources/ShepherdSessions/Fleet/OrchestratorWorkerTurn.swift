@@ -5,25 +5,62 @@ import ShepherdRemote
 
 extension OrchestratorDesk {
     func followUp(_ parent: AgentID, work: Int, remote: OrchestratorRemote, text: String, callID: String?) async throws -> String {
-        guard let callID, let thread = remote.agentID, let revision = remote.revision,
+        guard let callID, !callID.isEmpty,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               text.utf8.count <= FleetDispatchProtocol.maxTaskBytes else {
             throw OrchestratorRefusal("A remote follow-up needs a tool call ID, a settled worker and a nonempty message up to 64 KiB.")
         }
-        let turn = FleetWorkerTurn(operation: UUID(), previous: remote.turn, revision: revision,
+        var prior = remote
+        // A crash between the desk claim and the ledger submit leaves an unmatched
+        // turn. The operation never reached the ledger, so a retried send rescues
+        // the desk to the ledger's settled receipt and chains from what ran.
+        if prior.result == nil, prior.turn != nil {
+            let stuck = prior
+            let settled = await server.queue.run { [server] in server.fleet?.dispatch.record(stuck.dispatchID) }
+            if let settled, settled.workerTurn != stuck.turn,
+               [.done, .delivering].contains(settled.state), settled.resultText != nil {
+                let rescued = try await change(parent) { lead, now in
+                    lead.rescueUnsubmittedFollowUp(work, stuck: stuck, settledTurn: settled.workerTurn,
+                                                   settledRevision: settled.workerRevision, settledResult: settled.resultText,
+                                                   settledAgent: settled.remoteAgentID, settledBranch: settled.branch, at: now)
+                }
+                guard let rescued else {
+                    throw OrchestratorRefusal("W\(work) has no settled result for this follow-up or the call was already submitted.")
+                }
+                prior = rescued
+            }
+        }
+        guard let thread = prior.agentID, let revision = prior.revision else {
+            throw OrchestratorRefusal("A remote follow-up needs a tool call ID, a settled worker and a nonempty message up to 64 KiB.")
+        }
+        let settledPrior = prior
+        let turn = FleetWorkerTurn(operation: UUID(), previous: settledPrior.turn, revision: revision,
                                    parent: parent, work: work, thread: thread, text: text)
         try await server.queue.runThrowing { [server] in
             guard let engine = server.fleet?.dispatch else { throw OrchestratorRefusal("Fleet unavailable.") }
-            _ = try engine.followUpRecord(turn, remote: remote)
+            _ = try engine.followUpRecord(turn, remote: settledPrior)
         }
         try await change(parent) { lead, now in
-            try lead.claimFollowUp(work, after: remote, callID: callID, operation: turn.operation, at: now)
+            try lead.claimFollowUp(work, after: settledPrior, callID: callID, operation: turn.operation, at: now)
         }
-        // A crash between these commits leaves the W checking an unmatched turn, never
-        // eligible to start or resend. No prompt text is stored for replay.
-        try await server.queue.runThrowing { [server] in
-            guard let engine = server.fleet?.dispatch else { throw OrchestratorRefusal("Fleet unavailable.") }
-            try engine.submitFollowUp(turn, remote: remote)
+        do {
+            try await server.queue.runThrowing { [server] in
+                guard let engine = server.fleet?.dispatch else { throw OrchestratorRefusal("Fleet unavailable.") }
+                try engine.submitFollowUp(turn, remote: settledPrior)
+            }
+        } catch {
+            // Roll back only when the ledger never advanced. Once the turn is
+            // committed, delivery probes own it and the desk must stay claimed so
+            // their fence (or the receiver's receipt) settles this operation.
+            let advanced = await server.queue.run { [server] in
+                server.fleet?.dispatch.record(settledPrior.dispatchID)?.workerTurn == turn.operation
+            }
+            if !advanced {
+                try? await change(parent) { lead, now in
+                    lead.abandonFollowUp(work, operation: turn.operation, restoring: settledPrior, at: now)
+                }
+            }
+            throw error
         }
         return "Submitted follow-up to W\(work). Delivery is being checked; do not resend."
     }
@@ -55,15 +92,19 @@ extension FleetDispatch {
     }
 
     func submitFollowUp(_ turn: FleetWorkerTurn, remote: OrchestratorRemote) throws {
-        var record = try followUpRecord(turn, remote: remote)
-        let id = record.id
+        let settled = try followUpRecord(turn, remote: remote)
+        let id = settled.id
         guard let item = host.state().agents.first(where: { $0.id == turn.parent })?.orchestrator?[turn.work],
               item.followsRemote, let claim = item.placement?.remote, claim.dispatchID == id,
               claim.turn == turn.operation, claim.stopRequested != true else { throw Self.workerOwnershipRefusal }
+        var record = settled
         record.pendingWorkerPrevious = turn.previous
         record.beginWorkerTurn(turn.operation, at: now)
         outbound[id] = record
-        guard commitLedger(.outbound(id)) else { throw Self.writeRefusal }
+        guard commitLedger(.outbound(id)) else {
+            outbound[id] = settled
+            throw Self.writeRefusal
+        }
         scheduleEvaluation()
         sending.insert(id)
         let sent = askThread(on: remote.hostID, id, .workerTurn(turn)) { [weak self] answer in
@@ -220,9 +261,17 @@ extension FleetDispatch {
 
     func workerSettled(_ agent: AgentID, assistant: NativeThreadMessage?) {
         guard let (id, entry) = activeWorkerTurn(agent), entry.startedWorking else { return }
+        let facts = host.threadFacts(agent)
+        // A turn that ends waiting on helpers has no final answer yet. Its helpers
+        // resume it; reporting now would send a partial result as the follow-up.
+        guard facts?.waitingOnHelpers != true else { return }
+        // An unexpected stop leaves no trustworthy answer. Hold for a person to
+        // verify rather than reporting whatever text happens to be last.
+        guard facts?.stopProblem == nil else { return holdWorkerTurn(id) }
+        guard facts?.served == true else { return holdWorkerTurn(id) }
         let text = assistant?.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n") ?? ""
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return holdWorkerTurn(id) }
-        finishRun(id, entry, facts: host.threadFacts(agent), turnText: text)
+        finishRun(id, entry, facts: facts, turnText: text)
     }
 }
 

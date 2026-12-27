@@ -332,4 +332,112 @@ struct FleetLedgerTests {
         }
         #expect(failed.current)
     }
+
+    private func workerTurnInbound(operation: UUID, thread: AgentID) -> FleetDispatchRecord {
+        var worker = record()
+        worker.orchestratorWork = 1
+        worker.parentAgentID = AgentID()
+        worker.remoteAgentID = thread
+        worker.workerTurn = operation
+        worker.workerRevision = 2
+        worker.state = .running
+        return worker
+    }
+
+    private func settledMessage(_ text: String) -> NativeThreadMessage {
+        NativeThreadMessage(entryID: "a", role: "assistant", blocks: [NativeThreadBlock(kind: .text, text: text)])
+    }
+
+    @Test func workerSettleWaitsOnHelpersAndHoldsUntrustworthyAnswers() throws {
+        let dir = try makeScratchDirectory("ledger")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fleet = engine(dir)
+        let thread = AgentID()
+        let operation = UUID()
+        fleet.host.threadFacts = { _ in FleetThreadFacts(status: .done, waitingOn: nil, lastThreadEventAt: nil,
+            completedAt: nil, worktree: nil, failure: nil, stopProblem: nil, served: true, waitingOnHelpers: true) }
+        fleet.inbound[operation] = .init(record: workerTurnInbound(operation: operation, thread: thread))
+        fleet.inbound[operation]?.startedWorking = true
+        fleet.workerSettled(thread, assistant: settledMessage("Partial"))
+        #expect(fleet.inbound[operation]?.record.state == .running)
+        #expect(fleet.inbound[operation]?.expectsResult == true)
+        fleet.host.threadFacts = { _ in FleetThreadFacts(status: .done, waitingOn: nil, lastThreadEventAt: nil,
+            completedAt: nil, worktree: nil, failure: nil, stopProblem: NativeStartProblem(kind: .stopped, lines: ["died"]),
+            served: true, waitingOnHelpers: false) }
+        fleet.workerSettled(thread, assistant: settledMessage("Last words"))
+        #expect(fleet.inbound[operation]?.record.state == .heldRestart)
+        #expect(fleet.inbound[operation]?.expectsResult == false)
+    }
+
+    @Test func workerSettleHoldsWhenUnservedOrEmpty() throws {
+        let dir = try makeScratchDirectory("ledger")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fleet = engine(dir)
+        let thread = AgentID()
+        let operation = UUID()
+        fleet.host.threadFacts = { _ in FleetThreadFacts(status: .done, waitingOn: nil, lastThreadEventAt: nil,
+            completedAt: nil, worktree: nil, failure: nil, stopProblem: nil, served: false, waitingOnHelpers: false) }
+        fleet.inbound[operation] = .init(record: workerTurnInbound(operation: operation, thread: thread))
+        fleet.inbound[operation]?.startedWorking = true
+        fleet.workerSettled(thread, assistant: settledMessage("Answer"))
+        #expect(fleet.inbound[operation]?.record.state == .heldRestart)
+        let empty = UUID()
+        fleet.host.threadFacts = { _ in FleetThreadFacts(status: .done, waitingOn: nil, lastThreadEventAt: nil,
+            completedAt: nil, worktree: nil, failure: nil, stopProblem: nil, served: true, waitingOnHelpers: false) }
+        fleet.inbound[empty] = .init(record: workerTurnInbound(operation: empty, thread: thread))
+        fleet.inbound[empty]?.startedWorking = true
+        fleet.workerSettled(thread, assistant: settledMessage("   "))
+        #expect(fleet.inbound[empty]?.record.state == .heldRestart)
+    }
+
+    @Test func takeoverHoldsUnconsumedTurnsAndKeepsWorkingOnes() throws {
+        let dir = try makeScratchDirectory("ledger")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fleet = engine(dir)
+        let idle = AgentID()
+        let busy = AgentID()
+        let quiet = workerTurnInbound(operation: UUID(), thread: idle)
+        let loud = workerTurnInbound(operation: UUID(), thread: busy)
+        fleet.inbound[quiet.id] = .init(record: quiet)
+        var running = FleetDispatch.Inbound(record: loud)
+        running.startedWorking = true
+        fleet.inbound[loud.id] = running
+        fleet.save()
+        let adopted = engine(dir)
+        adopted.host.threadFacts = { _ in FleetThreadFacts(status: .working, waitingOn: nil, lastThreadEventAt: nil,
+            completedAt: nil, worktree: nil, failure: nil, stopProblem: nil, served: true, waitingOnHelpers: false) }
+        adopted.load(tookOver: true)
+        #expect(adopted.inbound[quiet.id]?.record.state == .heldRestart)
+        #expect(adopted.inbound[quiet.id]?.expectsResult == false)
+        #expect(adopted.inbound[loud.id]?.record.state == .running)
+        #expect(adopted.inbound[loud.id]?.expectsResult == true)
+    }
+
+    @Test func takeoverTakesUpRunsThatSettledDuringHandoff() throws {
+        let dir = try makeScratchDirectory("ledger")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fleet = engine(dir)
+        let thread = AgentID()
+        let operation = UUID()
+        var entry = FleetDispatch.Inbound(record: workerTurnInbound(operation: operation, thread: thread))
+        entry.startedWorking = true
+        fleet.inbound[operation] = entry
+        fleet.host.threadFacts = { _ in FleetThreadFacts(status: .done, waitingOn: nil, lastThreadEventAt: nil,
+            completedAt: 2, worktree: nil, failure: nil, stopProblem: nil, served: true, waitingOnHelpers: false) }
+        fleet.host.threadResult = { _ in "Handoff answer" }
+        fleet.takeUpEndedRuns()
+        #expect(fleet.inbound[operation]?.expectsResult == false)
+        #expect(fleet.inbound[operation]?.record.state != .heldRestart)
+        let helpers = UUID()
+        let helperThread = AgentID()
+        var waiting = FleetDispatch.Inbound(record: workerTurnInbound(operation: helpers, thread: helperThread))
+        waiting.startedWorking = true
+        fleet.inbound[helpers] = waiting
+        fleet.host.threadFacts = { agent in FleetThreadFacts(status: .done, waitingOn: nil, lastThreadEventAt: nil,
+            completedAt: 2, worktree: nil, failure: nil, stopProblem: nil, served: true,
+            waitingOnHelpers: agent == helperThread) }
+        fleet.takeUpEndedRuns(of: helperThread)
+        #expect(fleet.inbound[helpers]?.record.state == .running)
+        #expect(fleet.inbound[helpers]?.expectsResult == true)
+    }
 }
