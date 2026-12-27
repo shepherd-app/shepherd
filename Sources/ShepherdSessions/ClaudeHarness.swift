@@ -35,6 +35,13 @@ public struct ClaudeHarness: AgentHarness {
     public func listingFailed(_ error: any Error) -> Bool { true }
     public var retriesFailedListing: Bool { true }
 
+    func launchModels() throws -> ModelListing {
+        guard let executable else { throw LaunchInventory.Problem.notInstalled }
+        let account = ClaudeAccount(executable: executable, root: home)
+        guard try account.signedIn() else { throw LaunchInventory.Problem.noModels }
+        return Self.listing(try account.reportedModels())
+    }
+
     public func models() throws -> ModelListing { try models { _ in } }
 
     /// Never waits for Claude Code to download the account's catalog: `revised` is given it, and later ones.
@@ -55,7 +62,7 @@ public struct ClaudeHarness: AgentHarness {
     static func listing(_ models: [ClaudeAccount.Model]) -> ModelListing {
         let ids = models.map { "anthropic/" + $0.id }
         return ModelListing(models: ids, defaultModel: ids.first,
-                            withoutThinking: models.filter(\.effortLevels.isEmpty).map { "anthropic/" + $0.id },
+                            withoutThinking: models.filter { $0.effortKnown && $0.effortLevels.isEmpty }.map { "anthropic/" + $0.id },
                             thinkingLevels: Dictionary(models.filter { !$0.effortLevels.isEmpty }.map { ("anthropic/" + $0.id, ["off"] + $0.effortLevels) },
                                                        uniquingKeysWith: { first, _ in first }),
                             serviceTiers: tiers(models), withoutImages: [], names: ModelListing.names(models.map { ("anthropic/" + $0.id, $0.name) }))
@@ -82,6 +89,12 @@ public struct ClaudeHarness: AgentHarness {
         let (hit, generation) = Self.listed.withLock { ($0.kept, $0.generation) }
         if let hit, hit.key == key, hit.at.timeIntervalSinceNow > -600 { return hit.models }
         let account = ClaudeAccount(executable: executable, root: home)
+        if try account.hasKey() {
+            let models = try account.reportedModels()
+            Self.keep(models, key: key, generation: generation)
+            Self.saveEffortModels(models, root: home)
+            return models
+        }
         let (models, downloading) = try account.availableModels()
         guard !models.isEmpty else { throw AgentStartFailure(message: "Claude Code listed no models.") }
         if !downloading { Self.keep(models, key: key, generation: generation) }

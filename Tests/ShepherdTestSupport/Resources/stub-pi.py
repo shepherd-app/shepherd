@@ -668,8 +668,10 @@ def script_turn(prompt, script):
             emit({"type": "extension_ui_request", "id": "uuid-script", "method": "select", **item["ask"]})
             STATE["messageCount"] = len(MESSAGES)
             return
-        if "text" in item:
-            message = {"role": "assistant", "content": [{"type": "text", "text": item["text"]}], "stopReason": "stop", "timestamp": now_ms()}
+        if "text" in item or "turnError" in item:
+            message = {"role": "assistant", "content": [{"type": "text", "text": item.get("text", "")}], "stopReason": "stop", "timestamp": now_ms()}
+            if "turnError" in item:
+                message.update(stopReason="error", errorMessage=item["turnError"])
             emit({"type": "message_start", "message": dict(message, content=[])})
             message_end(message)
             new.append(message)
@@ -1929,7 +1931,13 @@ for raw in sys.stdin.buffer:
                 respond(cmd, t, data=STATE["model"])
     elif t == "get_available_models":
         respond(cmd, t, data={"models": [
+            # ScratchServer.standInModels: the host now checks the live RPC catalog before launch.
+            {"provider": "stub", "id": "model-a", "contextWindow": 200000, "reasoning": True},
+            {"provider": "stub", "id": "model-b", "contextWindow": 200000, "reasoning": True},
             {"provider": "anthropic", "id": "claude-opus-4-5", "api": "anthropic-messages", "contextWindow": 200000, "reasoning": True},
+            # Legacy peer IDs and the dual-harness scripted endpoint.
+            {"provider": "anthropic", "id": "claude-fable-5-1", "reasoning": True},
+            {"provider": "fixture", "id": "fixture", "reasoning": True},
             # "Your pi" fixture's default model: the first launch resolves it against this catalog.
             {"provider": "anthropic", "id": "claude-fixture-4", "api": "anthropic-messages", "contextWindow": 200000, "reasoning": True},
             {"provider": "openai", "id": "gpt-5", "api": "openai-responses", "contextWindow": 400000, "reasoning": True,
@@ -2047,6 +2055,12 @@ for raw in sys.stdin.buffer:
             emit({"type": "message_end", "message": final})
             emit({"type": "agent_end", "messages": [final], "willRetry": False})
             emit({"type": "agent_settled"})
+            continue
+        if message == "scripted-rewrite" and os.environ.get("STUB_PI_REWRITE"):
+            RUN["active"] = True
+            respond(cmd, t, data={"disposition": "started"})
+            emit({"type": "agent_start"})
+            emit({"type": "message_start", "message": user_message("expanded", [], now_ms())})
             continue
         if message == "late-start":
             def late_start():

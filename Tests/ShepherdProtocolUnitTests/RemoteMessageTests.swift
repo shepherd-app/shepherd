@@ -1301,6 +1301,7 @@ struct RemoteReplyTests {
     static let additionalWireSamples: [RemoteReply] = {
         var samples = S.agentResults.map { RemoteReply.agentResult(id: 1, result: $0) }
         samples += S.automationResults.map { .automationResult(id: 1, result: $0) }
+        samples += ProjectAutomationWireTests.startupReplies
         samples += S.hooksResults.map { .hooks(id: 1, result: $0) }
         samples += S.skillsResults.map { .skills(id: 1, result: $0) }
         samples += S.inventoryResults.map { .hostInventory(id: 1, result: $0) }
