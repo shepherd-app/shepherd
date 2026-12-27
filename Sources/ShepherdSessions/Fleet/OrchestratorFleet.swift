@@ -98,7 +98,7 @@ extension FleetDispatch {
         guard let owner = record.parentAgentID, orchestratorReservations.removeValue(forKey: id) == record.targetHostID, outbound[id] == nil else { return }
         outbound[id] = record
         pins[id] = flight.pin
-        guard commitLedger() else {
+        guard commitLedger(.outbound) else {
             outbound[id]?.state = .failed
             outbound[id]?.failure = FleetDispatchCode.snapshotFailed
             outbound[id]?.failureDetail = "Could not save the Fleet dispatch. Nothing was sent."

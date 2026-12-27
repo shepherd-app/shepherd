@@ -56,7 +56,7 @@ extension FleetDispatch {
         guard let entry = inbound[id], entry.record.state == .preparing, !entry.cancelledBySender,
               !stopped, host.state().spaces.contains(where: {
                   $0.id == space.id && $0.path == space.path && !$0.hidden && !$0.holdsThreads && $0.repoKey == entry.record.repoKey
-              }), commitLedger() else {
+              }), commitLedger(.inbound) else {
             failInbound(id, FleetDispatchCode.hostNotReady, "Cannot commit worker launch or checkout changed")
             return false
         }

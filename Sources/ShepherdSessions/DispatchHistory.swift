@@ -11,10 +11,18 @@ final class DispatchHistory {
     private var db: OpaquePointer?
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
-    init(in directory: URL, create: Bool) throws {
+    static func pathExists(_ url: URL) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) == 0
+    }
+
+    convenience init(in directory: URL, create: Bool) throws {
         guard let parent = realpath(directory.path, nil) else { throw Self.unavailable }
         defer { free(parent) }
-        let path = String(cString: parent) + "/" + Self.file
+        try self.init(atPath: String(cString: parent) + "/" + Self.file, create: create)
+    }
+
+    private init(atPath path: String, create: Bool) throws {
         let fd = open(path, O_RDWR | O_NOFOLLOW | O_CLOEXEC | (create ? O_CREAT : 0), 0o600)
         guard fd >= 0 else { throw Self.unavailable }
         var info = stat()
@@ -25,13 +33,61 @@ final class DispatchHistory {
               sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, nil) == SQLITE_OK else {
             throw Self.unavailable
         }
+        sqlite3_busy_timeout(db, 2_000)
         try sql("PRAGMA synchronous=FULL; PRAGMA cache_size=-256;")
         if create {
             try sql("CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, first INTEGER NOT NULL, end INTEGER NOT NULL) WITHOUT ROWID")
         }
     }
 
-    deinit { sqlite3_close(db) }
+    private func closeHandle() {
+        guard let handle = db else { return }
+        db = nil
+        sqlite3_close(handle)
+    }
+
+    /// Publishes the initial receiver index atomically after committing its first rows so
+    /// an interrupted bootstrap never leaves a 0-byte or schema-less database at the final path.
+    /// If an empty or unindexed database already exists, appends to it directly.
+    static func archiveWorkersBootstrap(in directory: URL, ids: [UUID]) throws {
+        guard !ids.isEmpty else { return }
+        guard let parent = realpath(directory.path, nil) else { throw Self.unavailable }
+        defer { free(parent) }
+        let parentPath = String(cString: parent)
+        let finalPath = parentPath + "/" + Self.file
+        var info = stat()
+        if lstat(finalPath, &info) == 0 {
+            let existing = try DispatchHistory(atPath: finalPath, create: false)
+            try existing.archive(ids.lazy.map { ($0.uuidString, 0..<0) })
+            existing.closeHandle()
+            return
+        }
+        guard errno == ENOENT else { throw Self.unavailable }
+        let tempPath = parentPath + "/.\(Self.file).\(UUID().uuidString).tmp"
+        let fd = open(tempPath, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw Self.unavailable }
+        close(fd)
+        var unlinked = false
+        defer { if !unlinked { _ = unlink(tempPath) } }
+        let staged = try DispatchHistory(atPath: tempPath, create: true)
+        do {
+            try staged.archive(ids.lazy.map { ($0.uuidString, 0..<0) })
+        } catch {
+            staged.closeHandle()
+            throw error
+        }
+        staged.closeHandle()
+        guard link(tempPath, finalPath) == 0 else { throw Self.unavailable }
+        _ = unlink(tempPath)
+        unlinked = true
+        let dirFD = open(parentPath, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        if dirFD >= 0 {
+            _ = fsync(dirFD)
+            close(dirFD)
+        }
+    }
+
+    deinit { closeHandle() }
 
     private func sql(_ text: String) throws {
         guard sqlite3_exec(db, text, nil, nil, nil) == SQLITE_OK else { throw Self.unavailable }
