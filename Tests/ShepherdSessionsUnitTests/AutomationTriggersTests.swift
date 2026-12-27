@@ -27,6 +27,7 @@ struct AutomationTriggersTests {
         var liveDelay: TimeInterval = 0
         var thread: AutomationTriggers.ThreadState = .idle
         var refusal: String?
+        var editDuringLookup = false
         var editOnStart = false
         var attempts = 0
         var failStarts = 0
@@ -98,7 +99,10 @@ struct AutomationTriggersTests {
                     return w.live[id] ?? []
                 }
             },
-            threadState: { _ in world.with { $0.thread } },
+            threadState: { _ in world.with { w in
+                if w.editDuringLookup { w.automations[0].destination = .newThread }
+                return w.thread
+            } },
             start: { automation, events in
                 try world.with { w in
                     if let hold = w.hold { throw AutomationTriggers.SourceError(hold, permanent: false) }
@@ -1269,6 +1273,24 @@ struct AutomationTriggersTests {
 
     /// A thread destination gets every waiting firing in one message, waits while the thread
     /// works, and pauses when the thread is gone.
+    @Test func staleGoneCannotPauseReplacement() async {
+        let world = World()
+        var automation = Self.loop()
+        automation.destination = .thread(AgentID())
+        world.automations = [automation]
+        let engine = await Self.engine(world)
+        await engine.tick()
+        world.advance(61)
+        world.thread = .gone
+        world.editDuringLookup = true
+        world.items = [Self.labeled(1, at: world.now.addingTimeInterval(-5))]
+        await engine.tick()
+        #expect(world.started.isEmpty && world.notes.isEmpty)
+        #expect(await engine.status(of: world.automations[0]).state != .paused)
+        await engine.tick()
+        #expect(world.started.count == 1)
+    }
+
     @Test func threadDestination() async {
         let world = World()
         var automation = Self.loop()

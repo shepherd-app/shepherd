@@ -386,6 +386,68 @@ struct AutomationHostingTests {
                    trigger: .schedule(AutomationSchedule(rrule: "FREQ=DAILY")), destination: .thread(agentID))
     }
 
+    @Test func rollbackKeepsFetchedBranchRegisteredUntilMerged() async throws {
+        let repo = try makeScratchRepo()
+        try git(["commit", "--allow-empty", "-qm", "ahead"], in: repo)
+        try git(["branch", "ahead"], in: repo)
+        try git(["switch", "-c", "primary", "HEAD~1"], in: repo)
+        try git(["fetch", repo.path, "ahead:refs/remotes/origin/main"], in: repo)
+        let storage = WorktreeStorage()
+        let created = try await storage.addLoopCheckout(repo: repo.path, branch: "loop/ahead", from: "origin/main")
+        await #expect(throws: (any Error).self) {
+            try await storage.rollbackLoopCheckout(created) { ShepherdState() }
+        }
+        #expect(try git(["worktree", "list", "--porcelain"], in: repo).contains("branch refs/heads/loop/ahead"))
+        #expect(try git(["rev-parse", "loop/ahead"], in: repo) == git(["rev-parse", "origin/main"], in: repo))
+        try git(["merge", "--ff-only", "origin/main"], in: repo)
+        try await storage.rollbackLoopCheckout(created) { ShepherdState() }
+        #expect(try git(["branch", "--list", "loop/ahead"], in: repo).isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: created.path))
+    }
+
+    @Test(arguments: ["boundary", "delete", "clear"])
+    func queuedAutomationAtNativeBoundary(action: String) async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h)
+        _ = try await pi.ready()
+        serve(h)
+        let reporter = try ExtensionClient(path: h.socketPath)
+        defer { reporter.closeConnection() }
+        try reporter.send(.helloAgent(agentID: pi.agent.id))
+        let config = ["agentID": pi.agent.id.rawValue, "socket": h.socketPath]
+        try JSONEncoder().encode(config).write(to: h.dir.appendingPathComponent("native-queue-boundary.json"))
+        func deliver(_ text: String) async throws -> AutomationID {
+            var spec = sender(to: pi.agent.id, in: h.dir)
+            spec.prompt = text
+            try await h.server.addAutomation(spec)
+            try await h.server.startTriggeredRun(spec, events: [])
+            guard case .message(let id, _, _) = try reporter.readReply() else { throw AgentStartFailure(message: "No message") }
+            try reporter.send(.peerMessageReceived(agentID: pi.agent.id, deliveryID: id))
+            return spec.id
+        }
+        let first = try await deliver("tools:1 first")
+        _ = try await pi.snapshot { $0.running && $0.provisional.contains { $0.toolCallID != nil } }
+        let second = try await deliver("tools:1 second")
+        let pending = try #require(await h.server.automationRuns(second).last?.deliveryID)
+        let queued = try await pi.snapshot { $0.queue?.items.contains { $0.id == pending } == true }
+        if action != "boundary" {
+            let result = try await pi.queue(action == "clear" ? .clear : .delete(id: pending), from: queued)
+            #expect(result.wasAccepted)
+            let removed = try #require(await h.server.automationRuns(second).last)
+            #expect(removed.endedAt != nil && removed.result == .stopped && removed.startup?.delivery == .notSent)
+            #expect(await h.server.automationRuns(first).last?.endedAt == nil)
+        }
+        pi.finishTool(1)
+        if action == "boundary" {
+            _ = try await pi.waitForStdin("prompt", count: 2)
+            #expect(FileManager.default.fileExists(atPath: h.dir.appendingPathComponent("native-queue-boundary-replies.jsonl").path))
+            #expect(await h.server.automationRuns(first).last?.result == .finished)
+            #expect(await h.server.automationRuns(second).last?.endedAt == nil)
+            pi.finishTool(2)
+        }
+    }
+
     @Test(arguments: [false, true])
     func existingThreadSettlesOnlyItsConsumedDelivery(viaExtension: Bool) async throws {
         let h = try ScratchServer.fresh()

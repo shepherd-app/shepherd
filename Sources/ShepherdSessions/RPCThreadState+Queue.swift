@@ -590,6 +590,7 @@ extension RPCThreadState {
         if !removed.isEmpty { parentInputWithdrawn() }
         let due = Date().addingTimeInterval(deletedPayloadWindow)
         for var entry in removed {
+            onQueuedMessageRemoved?(entry.item.entry.id)
             if !entry.item.designPayloads.isEmpty { entry.item.holdUntil = due }
             deleted.append(entry)
         }
@@ -719,7 +720,14 @@ extension RPCThreadState {
         let queued = items.filter { $0.entry.state == .queued }
         // Commands and templates retain their existing settled-run semantics.
         guard let first = queued.first, commands || !first.promptText.hasPrefix("/") else { completion(); return }
-        deliver(count: NativeQueueRules.batchCount(queued, mode: effectiveMode), delivery: .steer,
+        // Pi can consume steering before agent_end, sharing the previous
+        // outcome. Automation tasks need their own settled run, not a steer.
+        let count = NativeQueueRules.batchCount(queued, mode: effectiveMode)
+        guard !queued.prefix(count).contains(where: { isAutomationDelivery?($0.entry.id) == true }) else {
+            completion()
+            return
+        }
+        deliver(count: count, delivery: .steer,
                 expiresAt: expiresAt, completion: completion)
     }
 

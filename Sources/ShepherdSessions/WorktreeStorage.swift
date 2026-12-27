@@ -320,7 +320,10 @@ extension WorktreeStorage {
               try git(path, ["status", "--porcelain=v1", "--ignored=matching", "--untracked-files=all",
                              "--ignore-submodules=none", "-z"]).isEmpty,
               loopIdentity(path) == identity, !inUse(path, state()) else { throw unavailable }
-        // Git gets the final say on locks, changes and unmerged branches. Never force.
+        // branch -d checks the primary HEAD (--no-track). If the fetched base
+        // is ahead, keep the registered pair for inspection rather than strand
+        // an unmerged branch. Git still checks at deletion time.
+        _ = try git(checkout.repo, ["merge-base", "--is-ancestor", checkout.commit, "HEAD"])
         _ = try git(checkout.repo, ["worktree", "remove", "--", path])
         if try git(checkout.repo, ["rev-parse", "--verify", "refs/heads/" + checkout.branch])
             .trimmingCharacters(in: .newlines) == checkout.commit {

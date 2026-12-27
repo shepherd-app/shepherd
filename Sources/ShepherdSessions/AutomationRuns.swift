@@ -301,6 +301,11 @@ final class AutomationRunLog: @unchecked Sendable {
             switch status {
             case .consumed:
                 run.startup = AutomationStartup(.working)
+            case .withdrawn:
+                guard run.startup?.phase == .pending else { return false }
+                run.startup = AutomationStartup(phase: .cancelled, delivery: .notSent)
+                run.result = .stopped
+                run.endedAt = now.timeIntervalSince1970
             case .refused(let message):
                 guard run.startup?.phase == .pending else { return false }
                 run.startup = AutomationStartup(.failed(message))
@@ -322,8 +327,15 @@ final class AutomationRunLog: @unchecked Sendable {
         }
     }
 
+    func pendingDelivery(_ operation: UUID, agentID: AgentID) -> Bool {
+        runs.values.contains { list in
+            list.contains { $0.deliveryID == operation && $0.agentID == agentID && $0.endedAt == nil }
+        }
+    }
+
     enum DeliveryEvent {
         case consumed
+        case withdrawn
         case refused(String)
         case settled(TurnFailure?, stopped: Bool)
     }

@@ -347,7 +347,13 @@ extension SessionServer {
         } catch {
             // A throw precedes opening delivery. A failed receipt, on the other
             // hand, can still have a live process and must keep the checkout.
-            if let checkout { await rollbackLoopCheckout(checkout) }
+            if let checkout, !(await rollbackLoopCheckout(checkout)) {
+                let prior = error as? AgentStartFailure
+                var failure = AgentStartFailure(message: "Cleanup required: inspect branch \(branch) and checkout \(checkout.path). \(error)",
+                                                kind: prior?.kind ?? .refused)
+                failure.automationAdmission = prior?.automationAdmission
+                throw failure
+            }
             throw error
         }
         let id = receipt.agentID
@@ -360,7 +366,7 @@ extension SessionServer {
     }
 
     @MainActor
-    private func rollbackLoopCheckout(_ checkout: WorktreeStorage.LoopCheckout) async {
+    private func rollbackLoopCheckout(_ checkout: WorktreeStorage.LoopCheckout) async -> Bool {
         let path = PiHome.canonical(checkout.path)
         let queries = storageQueries ?? WorktreeQueries(server: self)
         do {
@@ -369,8 +375,10 @@ extension SessionServer {
             queries.busy.insert(path)
             defer { queries.busy.remove(path) }
             try await worktreeStorage.rollbackLoopCheckout(checkout) { self.state }
+            return true
         } catch {
             ShepherdLog.warning("Loop checkout rollback refused; inspect \(path) before retrying.")
+            return false
         }
     }
 

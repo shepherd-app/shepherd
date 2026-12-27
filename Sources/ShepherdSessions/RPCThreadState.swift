@@ -171,6 +171,9 @@ final class RPCThreadState {
     /// The held messages while their recovery checkpoints stage, before `dispatch` or the queue adds their rows: the first
     /// snapshot still shows them (#449).
     private var stagingOpenings: [QueueItem] = []
+    private var sendingOpenings = Set<UUID>()
+    var isAutomationDelivery: ((UUID) -> Bool)?
+    var onQueuedMessageRemoved: ((UUID) -> Void)?
     /// The held messages while they wait for a recovery save slot: only memory would have them otherwise.
     var openingsAwaitingSave: [QueueItem] { awaitingSaveRetry ? stagingOpenings : [] }
     /// A message the host already took was refused its recovery save and is tried again shortly (`retryAfterSaveRefusal`).
@@ -2402,12 +2405,16 @@ final class RPCThreadState {
     /// not go. What a person sent meanwhile stays.
     func withdrawOpeningPrompt(id: UUID) {
         if startup?.openingID == id { startup?.finish(.cancelled) }
+        sendingOpenings.remove(id)
         openingPrompts.removeAll { $0.entry.id == id }
         if stagingOpenings.contains(where: { $0.entry.id == id }) {
             stagingOpenings.removeAll { $0.entry.id == id }
             // The retry callback for the removed opening will no longer drive
             // the remaining, human-authored messages.
             if awaitingSaveRetry { queueStagedOpenings(notice: nil) }
+        }
+        if recoveryPreparations.values.contains(where: { $0.operation == id }) {
+            _ = cancelExecutionPrompt(id)
         }
         items.removeAll { $0.entry.id == id && $0.entry.state == .queued }
         commit()
@@ -2509,8 +2516,16 @@ final class RPCThreadState {
         }
         pushRunArmed = true
         pushAwaitingStart = !running
+        sendingOpenings.insert(id)
         send(id: id, text: item.entry.text, delivery: .followUp, images: item.images, alone: item.goesAlone, context: item.context,
              designPayloads: item.designPayloads, elements: item.entry.elements) { [weak self] result in
+            // A withdrawn opening no longer owns a retry, even if cancellation
+            // synchronously completes a pending checkpoint with false.
+            guard self?.sendingOpenings.remove(id) != nil else {
+                self?.queueStagedOpenings(notice: nil)
+                self?.commit()
+                return
+            }
             if case .failure("persist_failed", _) = result, let self, self.generation == generation, self.session.isAlive {
                 self.sendOpeningLater(item, attempt: attempt, then: next)
                 return

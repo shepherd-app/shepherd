@@ -12914,6 +12914,14 @@ public final class SessionServer: @unchecked Sendable {
                 if let operation { server.projectPromptStarted(agentID: agentID, deliveryID: operation) }
                 server.executionUserStarted(agentID: agentID, session: thread.piSessionID, generation: thread.generation, operation: operation, entryID: entry)
             }
+            thread.isAutomationDelivery = { [weak serverWeak] operation in
+                guard let server = serverWeak, let agent = server.agentID(forSession: sid) else { return false }
+                return server.runLog.pendingDelivery(operation, agentID: agent)
+            }
+            thread.onQueuedMessageRemoved = { [weak serverWeak] operation in
+                guard let server = serverWeak, let agent = server.agentID(forSession: sid) else { return }
+                server.runLog.delivery(operation, agentID: agent, status: .withdrawn)
+            }
             thread.onUnconsumedDispatchRetired = { [weak serverWeak, weak thread] deliveryID in
                 thread?.startup?.retired(deliveryID)
                 guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid),

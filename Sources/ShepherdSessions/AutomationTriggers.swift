@@ -839,7 +839,11 @@ public actor AutomationTriggers {
         let held = await host.holdReason(automation)
         var threadState: ThreadState = .idle
         if case .thread(let agentID) = automation.destination { threadState = await host.threadState(agentID) }
-        guard var record = file.records[id], record.pausedReason == nil else { return }
+        // Destination and model edits preserve polling cursors, but invalidate
+        // the lookup just as they invalidate a claim.
+        guard await host.automations().contains(automation), !file.allPaused,
+              var record = file.records[id], record.pausedReason == nil,
+              record.fingerprint == Self.fingerprint(automation) else { return }
         record.heldReason = held
         guard held == nil else {
             file.records[id] = record
@@ -911,7 +915,7 @@ public actor AutomationTriggers {
             // Configuration can change while the preceding group starts. Equality
             // includes picks and prompt, unlike the polling cursor fingerprint.
             guard await host.automations().contains(automation), var claim = file.records[id],
-                  claim.pausedReason == nil, !file.allPaused else { return }
+                  claim.fingerprint == Self.fingerprint(automation), claim.pausedReason == nil, !file.allPaused else { return }
             let group = candidates.filter { claim.pending.contains($0) }
             guard !group.isEmpty else { continue }
             claim.pending.removeAll { group.contains($0) }
