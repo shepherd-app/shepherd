@@ -1634,7 +1634,7 @@ final class FleetDispatch: @unchecked Sendable {
             // A local Stop changes state but not the last accepted receiver revision.
             // Even an exact echo cannot acknowledge a new cancellation.
             if !receipt.state.isLive, let revision = receipt.workerRevision, revision > (record.workerRevision ?? 0),
-               matchesWorker(receipt, record), let hash = Self.receiptHash(receipt) {
+               workerReceipt(receipt, record) == .accept, let hash = Self.receiptHash(receipt) {
                 settled.workerRevision = revision
                 settled.workerReceiptHash = hash
                 confirmed = true
@@ -1910,7 +1910,7 @@ final class FleetDispatch: @unchecked Sendable {
     }
 
     func noteWorkerProbe(_ result: Result<FleetDispatchRecord, Error>, for current: FleetDispatchRecord) {
-        if case .success(let receipt) = result, matchesWorker(receipt, current) {
+        if case .success(let receipt) = result, workerReceipt(receipt, current).canMerge {
             workerRetries[current.id] = nil
         } else {
             workerRetries[current.id, default: WorkerBackoff()].failed(at: now)

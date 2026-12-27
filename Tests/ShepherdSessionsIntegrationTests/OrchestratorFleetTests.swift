@@ -184,6 +184,11 @@ struct OrchestratorFleetTests {
             engine.outbound[id] = nil
             engine.load()
             #expect(engine.record(id) == preparing)
+            #expect(engine.workerReceipt(delayed, preparing) == .stale)
+            engine.noteWorkerProbe(.success(delayed), for: preparing)
+            #expect(engine.workerRetries[id]?.ready(at: engine.now) == false)
+            engine.noteWorkerProbe(.success(receipt), for: preparing)
+            #expect(engine.workerRetries[id] == nil)
             engine.created(id, .success(delayed), completion: nil)
             #expect(engine.record(id) == preparing)
             #expect(try Data(contentsOf: ledger) == bytes)
@@ -427,7 +432,7 @@ struct OrchestratorFleetTests {
             answer.workerReceiptHash = nil
             answer.cancelPending = nil
             answer.workerRevision = (pending.workerRevision ?? 0) + 1
-            try #require(engine.matchesWorker(answer, pending))
+            try #require(engine.workerReceipt(answer, pending) == .accept)
             engine.workerCancelAnswered(sent.id, on: target, .success(answer))
             #expect(engine.record(sent.id) == pending, "v1 cannot confirm Stop")
             let absent = RemoteHostClientError.rejected(code: FleetDispatchProtocol.Code.cancelAbsent, message: "Absent")
@@ -435,6 +440,14 @@ struct OrchestratorFleetTests {
             #expect(engine.record(sent.id) == pending, "v1 cannot confirm absence")
             engine.capabilityOverride = nil
             try #require(engine.supportsWorkerReceipts(target))
+            var incomplete = answer
+            incomplete.state = .done
+            incomplete.workerStarted = true
+            incomplete.resultText = "Finished"
+            incomplete.resultBranchFacts = nil
+            try #require(engine.workerReceipt(incomplete, pending) == .missingBranchFacts)
+            engine.workerCancelAnswered(sent.id, on: target, .success(incomplete))
+            #expect(engine.record(sent.id) == pending, "an incomplete outcome cannot confirm Stop")
             var bare = answer
             bare.workerRevision = nil
             engine.workerCancelAnswered(sent.id, on: target, .success(bare))
@@ -443,7 +456,7 @@ struct OrchestratorFleetTests {
                 var stale = answer
                 stale.state = state
                 stale.workerRevision = pending.workerRevision
-                #expect(!engine.matchesWorker(stale, pending))
+                #expect(engine.workerReceipt(stale, pending) == .reject)
                 #expect(!engine.changed(stale, from: target))
                 engine.workerCancelAnswered(sent.id, on: target, .success(stale))
                 #expect(engine.record(sent.id)?.cancelPending == true)
@@ -475,7 +488,7 @@ struct OrchestratorFleetTests {
             engine.load()
             let settled = try #require(engine.record(sent.id))
             #expect(settled.workerReceiptHash == FleetDispatch.receiptHash(stopped))
-            #expect(engine.matchesWorker(stopped, settled))
+            #expect(engine.workerReceipt(stopped, settled) == .accept)
             var conflict = stopped
             conflict.state = .failed
             #expect(!engine.changed(conflict, from: target))
