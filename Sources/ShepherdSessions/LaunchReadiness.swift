@@ -40,7 +40,7 @@ final class LaunchProbes: @unchecked Sendable {
 struct LaunchSource: Sendable {
     typealias Problem = LaunchInventory.Problem
     let engine: AgentEngine
-    let read: @Sendable () throws -> ModelListing
+    var read: (@Sendable () throws -> ModelListing)? = nil
     var accepts: @Sendable (String) -> Bool = { _ in true }
 
     var providers: Set<String>?
@@ -68,7 +68,7 @@ struct LaunchSource: Sendable {
             guard key.catalog != nil else { return reply(.failure(.checking), nil) }
         }
         guard host.launchProbes.join(key, reply: { [key] in reply($0, key) }) else { return }
-        host.launchProbes.finish(key, with: probe())
+        host.launchProbes.finish(key, with: probe(expected: key.catalog))
     }
 
     /// Check at assembly, not when an individual probe finishes: another harness can
@@ -80,9 +80,16 @@ struct LaunchSource: Sendable {
             && (engine != .pi || key.catalog == (piForLaunch ?? host.piCatalog).launchIdentity)
     }
 
-    func probe() -> Result<[LaunchInventory.Choice], Problem> {
+    func probe(expected: PiModelCatalog.LaunchIdentity? = nil) -> Result<[LaunchInventory.Choice], Problem> {
         do {
-            let listing = try read()
+            let listing: ModelListing
+            if let piForLaunch {
+                guard let expected else { return .failure(.checking) }
+                listing = try piForLaunch.launchListing(expected: expected)
+            } else {
+                guard let read else { return .failure(.checking) }
+                listing = try read()
+            }
             guard listing.failedHarnesses?.contains(engine.rawValue) != true else { return .failure(.checking) }
             let plain = Set(listing.withoutThinking ?? [])
             var seen = Set<String>()
@@ -218,8 +225,7 @@ extension SessionServer {
     private func launchInventory(for config: NewAgentConfig?, engine: AgentEngine?, provider: String?) async -> LaunchInventory {
         var sources: [LaunchSource] = []
         if engine == nil || engine == .pi {
-            sources.append(LaunchSource(engine: .pi, read: { [pi] in try pi.catalog.launchListing() },
-                                        host: harnessOffer, piForLaunch: pi.catalog, executable: pi.engine.command.first ?? ""))
+            sources.append(LaunchSource(engine: .pi, host: harnessOffer, piForLaunch: pi.catalog, executable: pi.engine.command.first ?? ""))
         }
         for harness in harnesses.values where engine == nil || engine == harness.id {
             if engine == nil, let provider, harness.launchProviders?.contains(provider) == false { continue }

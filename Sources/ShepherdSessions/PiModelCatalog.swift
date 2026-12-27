@@ -45,6 +45,7 @@ public final class PiModelCatalog: @unchecked Sendable {
     /// Shepherd's pi home, whose launcher answers and whose models.json answers when pi can't.
     public let files: PiHome
     /// Readies the home before pi is asked; false when no pi may start there.
+    private let rpc: (@Sendable () -> String?)?
     private let ready: @Sendable () -> Bool
     private let metadata: @Sendable (URL) throws -> FileIdentity?
     private let timeout: TimeInterval
@@ -64,7 +65,9 @@ public final class PiModelCatalog: @unchecked Sendable {
 
     init(home: PiHome, timeout: TimeInterval, environment: [String: String] = ProcessInfo.processInfo.environment,
          metadata: @escaping @Sendable (URL) throws -> FileIdentity? = FileIdentity.read,
+         rpc: (@Sendable () -> String?)? = nil,
          ready: @escaping @Sendable () -> Bool) {
+        self.rpc = rpc
         self.metadata = metadata
         files = home
         self.timeout = timeout
@@ -163,6 +166,7 @@ public final class PiModelCatalog: @unchecked Sendable {
     }
 
     private func ask() -> String? {
+        if let rpc { return rpc() }
         let line = PiLaunch.listModels(home: files)
         // Both commands are synchronous in the pinned engine and flush before EOF shuts pi down.
         // The state identifies pi's automatic default when settings don't pin one. No prompt runs.
@@ -234,12 +238,13 @@ public final class PiModelCatalog: @unchecked Sendable {
 
     /// Only a successful get_available_models for the current home. Neither configured rows
     /// nor a debug table establish provider readiness. Never use the automatic default.
-    func launchListing() throws -> ModelListing {
+    func launchListing(expected: LaunchIdentity) throws -> ModelListing {
         loading.lock()
         defer { loading.unlock() }
-        guard available else { throw LaunchInventory.Problem.checking }
-        guard let key = launchIdentity, let output = ask(),
-              let current = Self.availableEntries(output), key == launchIdentity else {
+        // A different account can appear while waiting for loading and disappear
+        // before assembly. Both sides of the RPC must match the prepared flight.
+        guard available, expected == launchIdentity, let output = ask(),
+              expected == launchIdentity, let current = Self.availableEntries(output) else {
             throw LaunchInventory.Problem.checking
         }
         return ModelListing(entries: current, defaultModel: nil)

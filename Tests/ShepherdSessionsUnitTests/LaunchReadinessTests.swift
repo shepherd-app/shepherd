@@ -122,12 +122,25 @@ struct LaunchReadinessTests {
         let settings = setup.files.settings
         if scenario == "update" { try Data("{}".utf8).write(to: settings) }
         let fail = OSAllocatedUnfairLock(initialState: scenario == "metadataError")
+        let duringRPC = OSAllocatedUnfairLock(initialState: Optional<@Sendable () -> Void>.none)
         let duringPreparation = OSAllocatedUnfairLock(initialState: Optional<@Sendable () -> Void>.none)
         let catalog = PiModelCatalog(home: setup.files, timeout: 1, environment: [:], metadata: { url in
             if url.lastPathComponent == "models.json", fail.withLock({ $0 }) {
                 throw POSIXError(.EIO)
             }
             return try PiModelCatalog.FileIdentity.read(url)
+        }, rpc: {
+            #expect(scenario != "metadataError" && scenario != "invalidateWhilePreparing")
+            #expect(FileManager.default.fileExists(atPath: settings.path))
+            switch scenario {
+            case "replace":
+                do { try Data("{}".utf8).write(to: settings, options: .atomic) }
+                catch { Issue.record(error) }
+            case "invalidate": duringRPC.withLock { $0?() }
+            case "lateMetadataError": fail.withLock { $0 = true }
+            default: break
+            }
+            return Self.piReply
         }, ready: {
             do {
                 try Data(#"{"fixture":true}"#.utf8).write(to: settings, options: .atomic)
@@ -138,22 +151,75 @@ struct LaunchReadinessTests {
         if scenario == "invalidateWhilePreparing" {
             duringPreparation.withLock { $0 = { [weak catalog] in catalog?.invalidate() } }
         }
-        let source = LaunchSource(engine: .pi, read: {
-            #expect(scenario != "metadataError" && scenario != "invalidateWhilePreparing")
-            #expect(FileManager.default.fileExists(atPath: settings.path))
-            switch scenario {
-            case "replace": try Data("{}".utf8).write(to: settings, options: .atomic)
-            case "invalidate": catalog.invalidate()
-            case "lateMetadataError": fail.withLock { $0 = true }
-            default: break
-            }
-            return ModelListing(models: ["local/x"], defaultModel: nil)
-        }, host: HarnessOffer(pi: setup), piForLaunch: catalog)
+        if scenario == "invalidate" {
+            duringRPC.withLock { $0 = { [weak catalog] in catalog?.invalidate() } }
+        }
+        let source = LaunchSource(engine: .pi, host: HarnessOffer(pi: setup), piForLaunch: catalog)
         let result = await LaunchSource.inventory([source])
         if scenario == "create" || scenario == "update" {
             #expect(try result.resolve("pi:local/x").choice.engine == .pi)
         } else {
             #expect(result.choices.isEmpty && result.problems[.pi] == .checking)
+        }
+    }
+
+    private static let piReply = #"{"type":"response","id":"shepherd-models","command":"get_available_models","success":true,"data":{"models":[{"provider":"local","id":"x","reasoning":true}]}}"#
+
+    @Test(arguments: [true, false])
+    func transientPiAccountFailsBothWaiters(beforeRPC: Bool) async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let setup = PiSetup(engine: .missing(app: home), home: home, userHome: home.path)
+        let models = home.appendingPathComponent("models.json")
+        let offer = HarnessOffer(pi: setup)
+        let local = AgentEngine(rawValue: "local")
+        _ = offer.set(["local": true])
+        let other = Gate(offer, local)
+        defer { other.release() }
+        let calls = OSAllocatedUnfairLock(initialState: 0)
+        let unblock = DispatchSemaphore(value: 0)
+        defer { unblock.signal() }
+        let catalog = PiModelCatalog(home: setup.files, timeout: 1, environment: [:], rpc: {
+            let call = calls.withLock { $0 += 1; return $0 }
+            if call == 1 {
+                #expect(unblock.wait(timeout: .now() + 10) == .success)
+            } else if !beforeRPC {
+                do { try Data("{}".utf8).write(to: models) }
+                catch { Issue.record(error) }
+            }
+            return Self.piReply
+        }, ready: { true })
+        let prepared = try #require(catalog.prepareLaunch())
+        let key = LaunchProbes.Key(engine: .pi, revision: offer.revision(of: .pi), runtime: nil, catalog: prepared)
+        let source = LaunchSource(engine: .pi, host: offer, piForLaunch: catalog)
+        let deadline = ContinuousClock.now + .seconds(5)
+        func waitUntil(_ done: () -> Bool) async throws {
+            while !done() {
+                try #require(ContinuousClock.now < deadline)
+                await Task.yield()
+            }
+        }
+
+        // An unrelated listing owns loading until both inventories join the prepared flight.
+        DispatchQueue.global().async { _ = try? catalog.launchListing(expected: prepared) }
+        try await waitUntil { calls.withLock { $0 == 1 } }
+        let tasks = (0..<2).map { _ in Task { await LaunchSource.inventory([source, other.source]) } }
+        try await other.waitForCallers(2)
+        try await waitUntil { offer.launchProbes.waiterCount(key) == 2 }
+        if beforeRPC { try Data("{}".utf8).write(to: models) }
+        unblock.signal()
+        try await waitUntil { offer.launchProbes.waiterCount(key) == 0 }
+        #expect(calls.withLock { $0 } == (beforeRPC ? 1 : 2))
+
+        // Restore the original identity before either inventory can assemble.
+        try FileManager.default.removeItem(at: models)
+        #expect(catalog.launchIdentity == prepared)
+        other.release()
+        for task in tasks {
+            let result = await task.value
+            #expect(result.choices.map(\.engine) == [local])
+            #expect(result.problems[.pi] == .checking)
         }
     }
 
