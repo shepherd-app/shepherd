@@ -373,10 +373,11 @@ struct LaunchReadinessTests {
             let reply = RemoteReply.models(id: 1, models: picker.models, defaultModel: picker.defaultModel,
                                            withoutThinking: picker.withoutThinking, thinkingLevels: picker.thinkingLevels)
             let decoded = try JSONDecoder().decode(RemoteReply.self, from: JSONEncoder().encode(reply))
-            guard case let .models(_, ids, preferred, plain, levels, _, _, _, _, _, _, _) = decoded else {
+            guard case let .models(_, ids, preferred, plain, levels, _, _, _, _, _, _, _, reason) = decoded else {
                 Issue.record("Expected catalog"); return
             }
-            let remote = ModelListing(models: ids, defaultModel: preferred, withoutThinking: plain, thinkingLevels: levels)
+            #expect(reason == nil, "Missing effort metadata is not a Muse account failure")
+            let remote = ModelListing(models: ids, defaultModel: preferred, withoutThinking: plain, thinkingLevels: levels, museEmptyReason: reason)
             #expect(ids.count == listing.models.count && ids.count >= 4)
             for id in ids {
                 let expected: [ThinkingLevel]? = switch id.split(separator: "/").last {

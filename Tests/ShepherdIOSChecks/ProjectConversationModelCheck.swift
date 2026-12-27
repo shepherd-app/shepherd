@@ -27,6 +27,11 @@ struct ProjectConversationModelCheck {
         let running = ProjectConversationModel.picker(unavailable, lead: nil, current: spark)
         precondition(running.listing.models == [spark] && running.models.failedBeside(.muse))
         precondition(running.models.rail().last?.signIn == false && unavailable.forNewThreads.models.isEmpty)
+        var signedOut = unavailable
+        signedOut.failedHarnesses = nil
+        signedOut.museEmptyReason = .loggedOut
+        let logout = ProjectConversationModel.picker(signedOut, lead: nil, current: spark)
+        precondition(logout.listing.models.isEmpty && logout.models.rail().last?.signIn == true)
         let legacy = ModelListing(models: [first], defaultModel: first)
         precondition(ProjectConversationModel.picker(legacy, lead: nil).listing == legacy)
         precondition(ProjectConversationModel.engine(agent: nil, saved: other) == .kestrel)
