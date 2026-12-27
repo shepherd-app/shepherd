@@ -754,6 +754,8 @@ final class RPCThreadState {
     /// The engine started a run (true) or settled (false). pi's status extension reports the same over the socket;
     /// an engine with no extensions (Kestrel) has only this.
     var onRunState: ((Bool) -> Void)?
+    /// Only deliveries consumed since the last agent_settled own its outcome.
+    var automationTurnIDs = Set<UUID>()
     /// The engine took a new model or a new thinking level: the one it now runs with. Not for a replayed operation,
     /// which changes nothing.
     var onSettingChanged: ((_ model: String?, _ thinking: String?) -> Void)?
@@ -2343,6 +2345,13 @@ final class RPCThreadState {
     func withdrawOpeningPrompt(id: UUID) {
         if startup?.openingID == id { startup?.finish(.cancelled) }
         openingPrompts.removeAll { $0.entry.id == id }
+        if stagingOpenings.contains(where: { $0.entry.id == id }) {
+            stagingOpenings.removeAll { $0.entry.id == id }
+            // The retry callback for the removed opening will no longer drive
+            // the remaining, human-authored messages.
+            if awaitingSaveRetry { queueStagedOpenings(notice: nil) }
+        }
+        items.removeAll { $0.entry.id == id && $0.entry.state == .queued }
         commit()
     }
 
@@ -4704,6 +4713,7 @@ extension RPCThreadState {
         var backgroundTasks: [RPCBackgroundTask]?
         var movesTo: String?
         var turnSequence: Int?
+        var automationTurnIDs: Set<UUID>?
         var actualTurnSettled: Bool?
         /// The suggested prompt, and the turn it was asked for: the next build shows it and asks for no other.
         var suggestedPrompt: String?
@@ -4815,6 +4825,7 @@ extension RPCThreadState {
         out.backgroundTasks = backgroundTasks
         out.movesTo = movesTo
         out.turnSequence = turnSequence
+        out.automationTurnIDs = automationTurnIDs.isEmpty ? nil : automationTurnIDs
         out.actualTurnSettled = actualTurnSettled
         out.suggestedPrompt = suggestedPrompt
         // An answer still on its way ends with this build: the next asks again.
@@ -4905,6 +4916,7 @@ extension RPCThreadState {
         runningTools = saved.runningTools ?? []
         runningCommands = saved.runningCommands ?? []
         turnSequence = saved.turnSequence ?? 0
+        automationTurnIDs = saved.automationTurnIDs ?? []
         actualTurnSettled = saved.actualTurnSettled ?? false
         suggestedPrompt = saved.suggestedPrompt
         suggestedTurn = saved.suggestedTurn ?? 0

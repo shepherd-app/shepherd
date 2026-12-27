@@ -3,6 +3,52 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 
+extension AgentStartFailure {
+    static func missingAutomationFolder(_ message: String) -> Self {
+        var failure = Self(message: message, kind: .folderMissing)
+        failure.automationAdmission = AutomationStartup(phase: .admissionFailed, delivery: .notSent, recovery: .locateFolder)
+        return failure
+    }
+
+    static func admission(_ problem: LaunchInventory.Problem, config: NewAgentConfig) -> Self {
+        var failure = Self(message: problem.localizedDescription)
+        guard config.isAutomation else { return failure }
+        let target: AutomationStartup.Recovery? = switch problem {
+        case .disabled: .enableHarness
+        case .notInstalled: .installHarness
+        case .unknownThinking, .unsupportedThinking: .editThinking
+        case .invalidModel, .conflictingHarness, .unknownHarness, .incompatible, .ambiguous, .unavailable: .editModel
+        case .checking, .noModels: nil // Neither proves that a sign-in will help.
+        }
+        failure.automationAdmission = AutomationStartup(phase: .admissionFailed, delivery: .notSent, recovery: target,
+                                                      engine: config.launchEngine ?? config.model.flatMap { AgentEngine.parseLaunch($0).engine })
+        return failure
+    }
+}
+
+extension AutomationStartup {
+    /// A failed receipt is not evidence of exit or non-delivery.
+    init(_ status: AgentStartupReceipt.Status, problem: NativeStartProblem.Kind? = nil, engine: AgentEngine? = nil) {
+        let phase: Phase = switch status {
+        case .pending: .pending
+        case .needsInput: .needsInput
+        case .ready: .ready
+        case .working: .active
+        case .handled: .handled
+        case .failed: .failed
+        case .cancelled: .cancelled
+        }
+        let recovery: Recovery? = switch problem {
+        case .notSignedIn: .signIn
+        case .engineMissing, .harnessMissing: .installHarness
+        case .folderMissing: .locateFolder
+        default: nil
+        }
+        self.init(phase: phase, delivery: phase == .active || phase == .handled ? .confirmed : .uncertain,
+                  recovery: phase == .failed ? recovery : nil, engine: engine)
+    }
+}
+
 /// The runs of each automation, kept by the server so a remote client can read how the last
 /// ones went after their agents are gone (`automation-runs.json` in the support directory,
 /// newest `limit` per automation). A run opens when an automation gains an agent and closes
@@ -108,7 +154,8 @@ final class AutomationRunLog: @unchecked Sendable {
     /// Records what moved between two committed states: runs that started (an automation
     /// gained an agent), ended (it lost one), or changed state, and forgets the runs of removed
     /// automations. Saves when anything changed.
-    func record(from old: ShepherdState, to new: ShepherdState, now: Date = Date()) {
+    func record(from old: ShepherdState, to new: ShepherdState, now: Date = Date(),
+                failure: (Agent) -> String? = { $0.lastFailure }) {
         guard !old.automations.isEmpty || !new.automations.isEmpty else { return }
         let time = now.timeIntervalSince1970
         let before = Dictionary(old.automations.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -136,15 +183,15 @@ final class AutomationRunLog: @unchecked Sendable {
                     if let agentID = automation.agentID {
                         let status = agents[agentID]?.status ?? .idle
                         list.append(Self.following(AutomationRun(startedAt: time, result: .running, agentID: agentID),
-                                                   status: status, at: time))
+                                                   status: status, at: time, failure: agents[agentID].flatMap(failure)))
                     }
                 } else if let agentID = automation.agentID,
                           let index = list.lastIndex(where: { $0.agentID == agentID && $0.endedAt == nil }),
-                          let status = agents[agentID]?.status {
-                    list[index] = Self.following(list[index], status: status, at: time)
+                          let agent = agents[agentID], agent.status != oldAgents[agentID]?.status {
+                    list[index] = Self.following(list[index], status: agent.status, at: time, failure: failure(agent))
                 }
                 list = Self.recordTriggered(automation, list: list, before: oldAgents, agents: agents,
-                                            triggered: triggered[automation.id] ?? [], projects: new.projects, at: time)
+                                            triggered: triggered[automation.id] ?? [], projects: new.projects, at: time, failure: failure)
                 next[automation.id] = Array(list.suffix(Self.limit))
             }
             let kept = Set(new.automations.map(\.id))
@@ -160,7 +207,7 @@ final class AutomationRunLog: @unchecked Sendable {
     /// turn unread when it settles or asks.
     private static func recordTriggered(_ automation: Automation, list: [AutomationRun], before: [AgentID: Agent],
                                         agents: [AgentID: Agent], triggered: [Agent], projects: [Project],
-                                        at time: Double) -> [AutomationRun] {
+                                        at time: Double, failure: (Agent) -> String?) -> [AutomationRun] {
         var list = list
         // A Project automation's run is a Project task: it follows the task, whose worker may not exist yet.
         let tasks = automation.projectID.map { id in
@@ -192,15 +239,24 @@ final class AutomationRunLog: @unchecked Sendable {
                 continue
             }
             let previous = list[index]
-            var run = following(previous, status: agent.status, at: time)
-            // A turn that ended in an error (the model refused, a sign-in expired) is a failed run, not a finished one.
-            if run.result == .finished, let failure = agent.lastFailure {
-                run.result = .failed
-                run.failure = String(failure.prefix(500))
+            guard before[agentID]?.status != agent.status else { continue }
+            if previous.deliveryID != nil {
+                // Generic completion is for the thread, not a queued operation.
+                // Only a consumed message owns this turn's question.
+                if previous.startup?.phase == .active {
+                    if agent.status == .blocked {
+                        list[index].result = .needsYou
+                        list[index].unread = true
+                    } else if agent.status == .working {
+                        list[index].result = .running
+                    }
+                }
+                continue
             }
+            var run = following(previous, status: agent.status, at: time, failure: failure(agent))
             if run.result != previous.result, run.result == .finished || run.result == .needsYou || run.result == .failed { run.unread = true }
             // A run delivered to an existing thread ends with that thread's turn; the thread stays.
-            if agent.automationOrigin?.automationID != automation.id, run.result == .finished {
+            if agent.automationOrigin?.automationID != automation.id, run.result == .finished || run.result == .failed {
                 run.endedAt = time
             }
             list[index] = run
@@ -211,19 +267,110 @@ final class AutomationRunLog: @unchecked Sendable {
             list.append(following(AutomationRun(startedAt: time, result: .running, agentID: agent.id,
                                                 trigger: origin?.trigger, triggerURL: origin?.triggerURL,
                                                 cycleID: origin?.loopStep?.cycleID, step: origin?.loopStep?.step),
-                                  status: agent.status, at: time))
+                                  status: agent.status, at: time, failure: failure(agent)))
         }
         return list
     }
 
     /// A run delivered to an existing thread (a `.thread` destination) opens here; it closes when
     /// the thread's turn settles.
-    func openThreadRun(_ automationID: AutomationID, agentID: AgentID, trigger: String?, triggerURL: String?, now: Date = Date()) {
+    func openThreadRun(_ automationID: AutomationID, agentID: AgentID, trigger: String?, triggerURL: String?, now: Date = Date(), runID: UUID? = nil) {
         mutate { next in
             var list = next[automationID] ?? []
-            list.append(AutomationRun(startedAt: now.timeIntervalSince1970, result: .running, agentID: agentID,
-                                      trigger: trigger, triggerURL: triggerURL))
+            var run = AutomationRun(id: runID ?? UUID(), startedAt: now.timeIntervalSince1970, result: .running, agentID: agentID,
+                                    trigger: trigger, triggerURL: triggerURL)
+            run.deliveryID = runID
+            if runID != nil { run.startup = AutomationStartup(phase: .pending) }
+            list.append(run)
             next[automationID] = Array(list.suffix(Self.limit))
+            return true
+        }
+    }
+
+    /// An admitted follow-up goes alone. Associate the exact operation with the
+    /// consuming RPC turn, even when several automations target the same agent.
+    @discardableResult
+    func delivery(_ operation: UUID, agentID: AgentID, status: DeliveryEvent, now: Date = Date()) -> Bool {
+        guard let id = runs.first(where: { $0.value.contains { $0.deliveryID == operation && $0.agentID == agentID } })?.key else {
+            return false
+        }
+        return mutate { next in
+            guard var list = next[id],
+                  let i = list.firstIndex(where: { $0.agentID == agentID && $0.deliveryID == operation && $0.endedAt == nil }) else { return false }
+            var run = list[i]
+            switch status {
+            case .consumed:
+                run.startup = AutomationStartup(.working)
+            case .refused(let message):
+                guard run.startup?.phase == .pending else { return false }
+                run.startup = AutomationStartup(.failed(message))
+                run.result = .failed
+                run.failure = String(message.prefix(500))
+                run.unread = true
+                run.endedAt = now.timeIntervalSince1970
+            case .settled(let failure, let stopped):
+                guard run.startup?.phase == .active else { return false }
+                run.result = stopped ? .stopped : failure == nil ? .finished : .failed
+                run.failure = failure.map { String(($0.message ?? "The turn failed.").prefix(500)) }
+                run.unread = !stopped
+                run.endedAt = now.timeIntervalSince1970
+                if !stopped { run.settledAt = run.endedAt }
+            }
+            list[i] = run
+            next[id] = list
+            return true
+        }
+    }
+
+    enum DeliveryEvent {
+        case consumed
+        case refused(String)
+        case settled(TurnFailure?, stopped: Bool)
+    }
+
+    /// A buffered receipt can arrive after a fast turn, exit or restart.
+    func startup(_ status: AgentStartupReceipt.Status, automationID: AutomationID, agentID: AgentID,
+                 current: AgentStatus, now: Date = Date(), runID: UUID? = nil, evidence: AutomationStartup? = nil,
+                 completesCommand: Bool = false) {
+        mutate { next in
+            guard var list = next[automationID],
+                  let index = list.lastIndex(where: { $0.agentID == agentID && (runID == nil || runID == $0.id) }) else { return false }
+            var run = list[index]
+            let info = evidence ?? AutomationStartup(status)
+            // Exit or a fast turn can win the queue race. Preserve the result and
+            // attach late evidence only; never reopen a closed or settled attempt.
+            guard run.startup?.delivery != .confirmed, run.startup?.phase != .failed,
+                  run.startup?.phase != .cancelled, run.result != .interrupted else { return false }
+            if run.endedAt != nil || run.settledAt != nil {
+                guard info.delivery == .confirmed || (run.result == .failed && info.phase == .failed) else { return false }
+                next[automationID]?[index].startup = info
+                return true
+            }
+            run.startup = info
+            switch status {
+            case .failed(let reason):
+                run.failure = String(reason.prefix(500))
+                run.result = .failed
+                run.endedAt = now.timeIntervalSince1970
+                run.unread = true
+            case .cancelled:
+                run.result = .stopped
+                run.endedAt = now.timeIntervalSince1970
+            case .needsInput:
+                run.result = .needsYou
+                run.unread = true
+            case .handled:
+                if completesCommand {
+                    run.result = .finished
+                    run.settledAt = now.timeIntervalSince1970
+                    run.unread = true
+                }
+            case .pending, .ready, .working:
+                if current != .blocked { run.result = .running }
+            }
+            guard run != list[index] else { return false }
+            list[index] = run
+            next[automationID] = list
             return true
         }
     }
@@ -254,12 +401,12 @@ final class AutomationRunLog: @unchecked Sendable {
     }
 
     /// A run that never started (its thread or worktree couldn't be made).
-    func recordFailure(_ automationID: AutomationID, trigger: String?, triggerURL: String?, message: String, now: Date = Date()) {
+    func recordFailure(_ automationID: AutomationID, trigger: String?, triggerURL: String?, message: String, now: Date = Date(), startup: AutomationStartup? = nil) {
         let time = now.timeIntervalSince1970
         mutate { next in
             var list = next[automationID] ?? []
             list.append(AutomationRun(startedAt: time, endedAt: time, result: .failed, trigger: trigger, triggerURL: triggerURL,
-                                      unread: true, failure: String(message.prefix(500))))
+                                      unread: true, failure: String(message.prefix(500)), startup: startup))
             next[automationID] = Array(list.suffix(Self.limit))
             return true
         }
@@ -328,13 +475,20 @@ final class AutomationRunLog: @unchecked Sendable {
     }
 
     /// An open run following its agent's status.
-    static func following(_ run: AutomationRun, status: AgentStatus, at time: Double) -> AutomationRun {
+    static func following(_ run: AutomationRun, status: AgentStatus, at time: Double, failure: String? = nil) -> AutomationRun {
+        guard run.result != .failed else { return run }
         var run = run
         switch status {
         case .working: run.result = .running
         case .blocked: run.result = .needsYou
         case .done:
-            run.result = .finished
+            if let failure {
+                run.result = .failed
+                run.failure = String(failure.prefix(500))
+                run.unread = true
+            } else {
+                run.result = .finished
+            }
             if run.settledAt == nil { run.settledAt = time }
         case .idle:
             // pi starting reports idle before its first turn; after one, idle is still finished.
@@ -349,6 +503,7 @@ final class AutomationRunLog: @unchecked Sendable {
         var run = run
         run.endedAt = time
         run.agentID = nil
+        if run.result == .failed { return run }
         if let result {
             run.result = result
         } else {

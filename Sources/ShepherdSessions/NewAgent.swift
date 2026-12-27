@@ -7,6 +7,8 @@ public struct AgentStartFailure: Error, CustomStringConvertible {
     public let message: String
     /// What a thread that keeps its place with this shows (`SessionServer.keepRefusedStart`).
     public let kind: NativeStartProblem.Kind
+    /// Set only by unattended admission, before any opening could be delivered.
+    var automationAdmission: AutomationStartup?
     public init(message: String, kind: NativeStartProblem.Kind = .refused) {
         self.message = message
         self.kind = kind

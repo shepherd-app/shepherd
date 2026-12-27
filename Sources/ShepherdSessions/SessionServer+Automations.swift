@@ -26,8 +26,8 @@ public struct AutomationHosting {
     }
 
     public var defaults: @MainActor () -> Defaults
-    /// Starts a run's agent; returns it once its pi is spawned.
-    public var startAgent: @MainActor (NewAgentConfig) async throws -> AgentID
+    /// Returns the bound attempt. Its opening belongs to the session, not the trigger clock.
+    public var startAgent: @MainActor (NewAgentConfig) async throws -> AgentStartupReceipt
     /// Deletes a run's agent and waits for it.
     public var deleteAgent: @MainActor (AgentID) async throws -> Void
     /// Stop: deletes a run's agent without waiting.
@@ -44,13 +44,25 @@ public struct AutomationHosting {
     public var mcpEnvironment: @MainActor () -> [String: String]? = { [:] }
 
     public init(defaults: @escaping @MainActor () -> Defaults,
-                startAgent: @escaping @MainActor (NewAgentConfig) async throws -> AgentID,
+                startAgent: @escaping @MainActor (NewAgentConfig) async throws -> AgentStartupReceipt,
                 deleteAgent: @escaping @MainActor (AgentID) async throws -> Void,
                 stopRun: @escaping @MainActor (AgentID) -> Void) {
         self.defaults = defaults
         self.startAgent = startAgent
         self.deleteAgent = deleteAgent
         self.stopRun = stopRun
+    }
+}
+
+extension Automation {
+    /// Stored picker IDs predate qualified Pi IDs. Preserve their harness; nil means
+    /// inherit the saved pick, not permission to choose another provider or harness.
+    func launchConfig(spaceID: SpaceID, cwd: String, prompt: String, defaults: AutomationHosting.Defaults,
+                      stepModel: String? = nil, stepThinking: ThinkingLevel? = nil) -> NewAgentConfig {
+        let pick = (stepModel ?? model ?? defaults.model).map(AgentEngine.parse)
+        return NewAgentConfig(spaceID: spaceID, workingDirectory: cwd, model: pick?.model,
+                              thinking: defaults.thinking, initialPrompt: prompt, isAutomation: true,
+                              serviceTier: serviceTier, requestedThinking: stepThinking ?? thinking, launchEngine: pick?.engine)
     }
 }
 
@@ -64,7 +76,7 @@ extension SessionServer {
         AutomationHosting(
             defaults: defaults,
             startAgent: { [unowned self] config in
-                try await self.startNewAgent(config, launch: launch(), defaultServiceTier: defaults().serviceTier, mcp: mcp)
+                try await self.startNewAgentWithReceipt(config, launch: launch(), defaultServiceTier: defaults().serviceTier, mcp: mcp)
             },
             deleteAgent: { [unowned self] id in try await self.deleteAgent(id) },
             stopRun: { [unowned self] id in
@@ -95,7 +107,9 @@ extension SessionServer {
             throw AgentStartFailure(message: "space no longer exists")
         }
         guard prepare != nil || Self.folderExists(config.workingDirectory) else {
-            throw AgentStartFailure(message: "\(config.workingDirectory) is missing")
+            let message = "\(config.workingDirectory) is missing"
+            if config.isAutomation { throw AgentStartFailure.missingAutomationFolder(message) }
+            throw AgentStartFailure(message: message)
         }
         let id = config.reservedAgentID ?? AgentID()
         guard creatingAgents.insert(id).inserted else { throw AgentStartFailure(message: "Thread is already starting.") }
@@ -123,7 +137,7 @@ extension SessionServer {
             spawn.mcp = mcp
             let opening = OpeningPrompt(config.initialPrompt, images: config.initialImages, agentID: id)
             let (updates, events) = AsyncStream<AgentStartupReceipt.Status>.makeStream(bufferingPolicy: .bufferingNewest(16))
-            spawn.startup = AgentStartup(opening: opening, events: events, waitsForBinding: true)
+            spawn.startup = AgentStartup(opening: opening, events: events, waitsForBinding: true, withdrawFailedOpening: config.isAutomation)
             spawn.stillWanted = { [weak self] in
                 !Task.isCancelled && self?.state.agents.contains(where: { $0.id == id && $0.tabID == tab.id }) == true
             }
@@ -140,10 +154,75 @@ extension SessionServer {
             // A throw means the caller still owns the unsent opening. Never
             // leave a second, empty Retry target beside its next creation.
             if let started { killSession(started) }
+            // A triggered thread opens its log entry when added. Fail it before
+            // rollback detaches the agent; the trigger must not add a second run.
+            var recorded: RecordedAutomationFailure?
+            if config.isAutomation, let origin = config.automationOrigin, !(error is CancellationError) {
+                let reason = String(describing: error)
+                let recovery = AutomationStartup(.failed(reason), problem: (error as? AgentStartFailure)?.kind).recovery
+                let startup = AutomationStartup(phase: .failed, delivery: .notSent, recovery: recovery, engine: engine)
+                recorded = await enqueueValue {
+                    let automation = origin.automationID
+                    guard self.runLog.runs[automation]?.contains(where: { $0.agentID == id }) == true else { return nil }
+                    self.runLog.startup(.failed(reason), automationID: automation, agentID: id, current: .idle, evidence: startup)
+                    if let step = origin.loopStep {
+                        _ = try? self.applyLoopEvent(automation, cycleID: step.cycleID, .startup(id, startup, failure: reason))
+                    }
+                    return RecordedAutomationFailure(description: reason, startup: startup)
+                }
+            }
             if state.agents.contains(where: { $0.id == id && $0.tabID == tab.id }) {
                 try await deleteAgent(id)
             }
+            if let recorded { throw recorded }
             throw error
+        }
+    }
+
+    /// Observe only after the run is linked. Buffered updates include a failure before
+    /// binding. Never wait on a person here, or send an opening a second time.
+    func followAutomationStartup(_ receipt: AgentStartupReceipt, automation: Automation) {
+        Task { [weak self] in
+            for await status in receipt.updates {
+                guard let self else { return }
+                await self.enqueueValue {
+                    let id = receipt.agentID
+                    guard let agent = self.automationAgent(for: receipt) else { return }
+                    if case .failed = status, agent.automationOrigin?.eventID != nil,
+                       self.runLog.runs(for: automation.id, in: self.store.state).contains(where: {
+                           $0.agentID == id && $0.settledAt == nil && ($0.endedAt == nil || $0.result == .failed)
+                       }) {
+                        Task { await self.automationTriggers.startupFailed(automation) }
+                    }
+                    let evidence = AutomationStartup(status, problem: self.startProblem(of: receipt.sessionID)?.kind,
+                                                     engine: agent.engine ?? .pi)
+                    let thread = self.rpcThread(forAgent: id)
+                    let completes = status == .handled && agent.status != .working && agent.status != .blocked
+                        && thread?.running != true && thread?.goal?.isActive != true && !self.isWaitingOnHelpers(id)
+                    self.runLog.startup(status, automationID: automation.id, agentID: id, current: agent.status,
+                                        evidence: evidence, completesCommand: completes)
+                    // Retry step starts a fresh thread. Before failing the step,
+                    // remove only its unread opening from both sides of exit;
+                    // a later thread Retry must still deliver the person's notes.
+                    if let opening = receipt.openingID {
+                        switch status {
+                        case .failed, .cancelled:
+                            self.withdrawKeptPrompt(agentID: id, id: opening)
+                            thread?.withdrawOpeningPrompt(id: opening)
+                        default: break
+                        }
+                    }
+                    guard let ref = agent.automationOrigin?.loopStep else { return }
+                    let failure: String? = switch status {
+                    case .failed(let reason): reason
+                    case .cancelled: "Startup cancelled"
+                    default: nil
+                    }
+                    let event = LoopCycles.Event.startup(id, evidence, failure: failure, blocked: agent.status == .blocked)
+                    self.applyStepEvents(completes ? [event, .settled(id)] : [event],
+                                         agentID: id, automationID: automation.id, ref: ref)
+                }
+            }
         }
     }
 
@@ -181,7 +260,14 @@ extension SessionServer {
             threadState: { agentID in server?.triggerThreadState(agentID) ?? .gone },
             start: { automation, events in
                 guard let server else { throw AgentStartFailure(message: "Shepherd is shutting down") }
-                try await server.startTriggeredRun(automation, events: events)
+                do {
+                    try await server.startTriggeredRun(automation, events: events)
+                } catch let failure as AgentStartFailure {
+                    guard let startup = failure.automationAdmission else { throw failure }
+                    await server.recordAutomationFailure(automation.id, trigger: events.first?.summary, triggerURL: events.first?.url,
+                                                         message: failure.message, startup: startup)
+                    throw RecordedAutomationFailure(description: failure.message, startup: startup)
+                }
             },
             recordFailure: { id, event, message in
                 await server?.recordAutomationFailure(id, trigger: event?.summary, triggerURL: event?.url, message: message)
@@ -223,7 +309,10 @@ extension SessionServer {
         for automation in pending {
             do { try await startAutomation(automation.id) } catch {
                 ShepherdLog.warning("automation \(automation.name) failed to start: \(error)")
-                await recordLaunchFailure(automation.id, error: error)
+                // Admission failures are already recorded by Run now.
+                if (error as? AgentStartFailure)?.automationAdmission == nil {
+                    await recordLaunchFailure(automation.id, error: error)
+                }
             }
         }
     }
@@ -351,6 +440,19 @@ extension SessionServer {
     /// A settled one is replaced once the new run exists (its run stays in the log).
     @MainActor
     public func startAutomation(_ id: AutomationID) async throws {
+        do {
+            try await startAutomationRun(id)
+        } catch let error as AgentStartFailure {
+            if let startup = error.automationAdmission, state.automations.contains(where: { $0.id == id }) {
+                await recordAutomationFailure(id, trigger: nil, triggerURL: nil, message: error.message, startup: startup)
+                automationHosting?.triggersChanged()
+            }
+            throw error
+        }
+    }
+
+    @MainActor
+    private func startAutomationRun(_ id: AutomationID) async throws {
         guard let previous = state.automations.first(where: { $0.id == id }) else {
             throw AgentStartFailure(message: "loop no longer exists")
         }
@@ -395,10 +497,9 @@ extension SessionServer {
         let spaceID = try await automationsSpaceID()
         guard !cancelledAutomationRuns.contains(id), state.automations.contains(where: { $0.id == id }) else { return }
 
-        let defaults = hosting.defaults()
-        let config = NewAgentConfig(spaceID: spaceID, workingDirectory: cwd, model: defaults.model, thinking: defaults.thinking,
-                                    initialPrompt: automation.prompt, isAutomation: true)
-        let agentID = try await hosting.startAgent(config)
+        let config = automation.launchConfig(spaceID: spaceID, cwd: cwd, prompt: automation.prompt, defaults: hosting.defaults())
+        let receipt = try await hosting.startAgent(config)
+        let agentID = receipt.agentID
         do {
             // Wear the automation's name; it was chosen deliberately.
             try? await renameAgent(agentID, to: automation.name)
@@ -409,6 +510,7 @@ extension SessionServer {
             }
             updated.agentID = agentID
             try await updateAutomation(updated)
+            followAutomationStartup(receipt, automation: automation)
             hosting.stateChanged()
             // Stop can arrive while the link is awaiting the server too.
             if cancelledAutomationRuns.contains(id) {
@@ -539,13 +641,25 @@ extension SessionServer {
                 }
             }
             try requireThread()
-            await startThreadForAutomation(agentID)
-            try requireThread()
-            guard await pushMessage(toAgent: agentID, text: prompt, delivery: .task) else {
+            guard await startThreadForAutomation(agentID) else {
                 throw AgentStartFailure(message: "The loop's thread isn't running")
             }
-            await openAutomationThreadRun(automation.id, agentID: agentID, trigger: AutomationRunText.summary(events),
-                                          triggerURL: events.count == 1 ? events[0].url : nil)
+            try requireThread()
+            // A fast turn can finish before pushMessage returns. Register first
+            // and close only this delivery if the destination refuses it.
+            let runID = UUID()
+            await enqueueValue {
+                self.runLog.openThreadRun(automation.id, agentID: agentID, trigger: AutomationRunText.summary(events),
+                                          triggerURL: events.count == 1 ? events[0].url : nil, runID: runID)
+            }
+            guard await pushMessage(toAgent: agentID, text: prompt, delivery: .task, automationDelivery: runID) else {
+                let reason = "The loop's thread didn't accept its message"
+                await enqueueValue {
+                    self.runLog.startup(.failed(reason), automationID: automation.id, agentID: agentID,
+                                        current: .idle, runID: runID)
+                }
+                throw RecordedAutomationFailure(description: reason)
+            }
             hosting.triggersChanged()
             return
         }

@@ -30,6 +30,7 @@ struct AgentStartup: Sendable {
     let events: AsyncStream<AgentStartupReceipt.Status>.Continuation
     var timeout: TimeInterval = 60
     var waitsForBinding = false
+    var withdrawFailedOpening = false
     /// The old session still owns this prompt until the new pane binding commits.
     var transferredOpeningID: UUID?
 }
@@ -41,6 +42,7 @@ extension RPCThreadState {
         let openingID: UUID?
         private let events: AsyncStream<AgentStartupReceipt.Status>.Continuation
         private let timeout: TimeInterval
+        private let withdrawFailedOpening: Bool
         private var deadline = UUID()
         private var waiting = false
         private var served = false
@@ -51,6 +53,7 @@ extension RPCThreadState {
             openingID = launch.opening?.operationID ?? launch.transferredOpeningID
             events = launch.events
             timeout = launch.timeout
+            withdrawFailedOpening = launch.withdrawFailedOpening
             self.thread = thread
             events.yield(.pending)
             arm()
@@ -119,6 +122,11 @@ extension RPCThreadState {
         func finish(_ status: AgentStartupReceipt.Status) {
             guard let thread, thread.startup === self else { return }
             thread.startup = nil
+            // Make the withdrawal atomic with failure. A queue resume can race the
+            // receipt observer; only the originating unattended message is ours.
+            if withdrawFailedOpening, let openingID, case .failed = status {
+                thread.withdrawOpeningPrompt(id: openingID)
+            }
             events.yield(status)
             events.finish()
         }
