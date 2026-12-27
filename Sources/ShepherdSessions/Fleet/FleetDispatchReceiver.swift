@@ -418,6 +418,18 @@ extension FleetDispatch {
         guard var entry = savedInbound[id], entry.record.parentHostID == sender else {
             return reply(.failure(.init(code: FleetDispatchProtocol.Code.unknownDispatch, message: "That Mac has no such dispatch.")))
         }
+        // Replay only a published receipt, including while a later write is dirty.
+        if case .messageOnce(let sequence, let text, let delivery) = control, entry.record.orchestratorWork == nil,
+           let last = entry.record.messageReceipt, sequence <= last.sequence {
+            guard sequence == last.sequence, last.digest == Self.messageDigest(text, delivery) else {
+                return reply(.failure(.init(code: "message_conflict", message: "Stale or mismatched message operation.")))
+            }
+            switch last.phase {
+            case .pending: return reply(.failure(Self.messageUnknown))
+            case .accepted: return reply(.success(entry.record))
+            case .refused: return reply(.failure(Self.messageRefused))
+            }
+        }
         if control != .status {
             guard let current = inbound[id], current.record.parentHostID == sender else {
                 return reply(.failure(Self.writeRefusal))
@@ -439,6 +451,9 @@ extension FleetDispatch {
         case .commit:
             commitInbound(id, from: sender, reply: reply)
         case .close:
+            guard entry.record.messageReceipt?.phase != .pending, entry.legacyMessagePending != true else {
+                return reply(.failure(Self.messageUnknown))
+            }
             closeInbound(id, entry, reply: reply)
         case .rename(let name):
             if entry.record.state == .preparing { return reply(.failure(.init(code: "starting", message: "The dispatch is still being prepared."))) }
@@ -494,23 +509,55 @@ extension FleetDispatch {
             clones[id]?.cancel()
             if let agent = entry.record.remoteAgentID { host.terminateThread(agent) }
             reply(.success(receipt.record))
-        case .message(let text, let delivery):
+        case .message(let text, let delivery), .messageOnce(_, let text, let delivery):
             if entry.record.state == .preparing { return reply(.failure(.init(code: "starting", message: "The dispatch is still being prepared."))) }
             guard !closingThreads.contains(id), entry.record.closeReport == nil,
                   let agent = entry.record.remoteAgentID, [.running, .delivering, .done].contains(entry.record.state),
                   let before = host.threadFacts(agent) else {
                 return reply(.failure(.init(code: "not_running", message: "That dispatch has no thread to message (it is \(entry.record.state.rawValue)).")))
             }
+            let previous = entry
+            let sequence: UInt64?
+            guard entry.legacyMessagePending != true else { return reply(.failure(Self.messageUnknown)) }
+            if case .messageOnce(let number, _, _) = control {
+                guard number > 0, entry.record.kind == .agentDispatch, entry.record.messageReceipt?.phase != .pending else {
+                    return reply(.failure(Self.messageUnknown))
+                }
+                sequence = number
+                entry.record.messageReceipt = .init(sequence: number, digest: Self.messageDigest(text, delivery))
+            } else {
+                sequence = nil
+                entry.legacyMessagePending = true
+            }
+            // Admission doesn't spend the previous result. A crash here cannot tell us
+            // whether the harness took the input, so never deliver a pending ID again.
+            inbound[id] = entry
+            guard commitLedger(.inbound(id)) else {
+                inbound[id] = previous
+                return reply(.failure(Self.writeRefusal))
+            }
             let message = host.messageThread
             Task.detached { [weak self] in
                 let sent = await message(agent, text, delivery == .steer ? .steer : .followUp)
                 self?.queue.async {
-                    guard let self, var entry = self.inbound[id] else { return }
-                    guard !self.closingThreads.contains(id), entry.record.state != .cancelled, sent != .refused else {
-                        return reply(.failure(.init(code: "not_running", message: "The thread didn't take the message.")))
+                    guard let self, var entry = self.inbound[id], entry.record.remoteAgentID == agent,
+                          sequence.map({ entry.record.messageReceipt?.sequence == $0 }) ?? (entry.legacyMessagePending == true)
+                    else { return reply(.failure(Self.messageUnknown)) }
+                    if sequence == nil { entry.legacyMessagePending = nil }
+                    guard entry.record.state != .cancelled, entry.record.state != .failed else {
+                        return reply(.failure(Self.messageUnknown))
                     }
-                    if sent == .starting {
-                        return reply(.failure(.init(code: "starting", message: "The thread is still starting. Send it again in a moment.")))
+                    guard sent == .accepted else {
+                        if sequence != nil { entry.record.messageReceipt?.phase = .refused }
+                        self.inbound[id] = entry
+                        guard self.commitLedger(.inbound(id)) else { return reply(.failure(Self.messageUnknown)) }
+                        return reply(.failure(sent == .starting
+                            ? .init(code: "starting", message: "The thread is still starting. Send it again in a moment.")
+                            : Self.messageRefused))
+                    }
+                    if let sequence {
+                        entry.record.messageReceipt?.phase = .accepted
+                        entry.record.messageRun = sequence
                     }
                     // A finished dispatch starts a new run on the same thread, and that run's end is a new result.
                     entry.record.state = .running
@@ -528,7 +575,11 @@ extension FleetDispatch {
                     self.inbound[id] = entry
                     // Publish the running acknowledgement before a very short
                     // follow-up can replace it with its terminal receipt.
-                    self.replyAfterCommit(id, reply: reply)
+                    if self.commitLedger(.inbound(id)) {
+                        reply(.success(entry.record))
+                    } else {
+                        reply(.failure(Self.messageUnknown))
+                    }
                     if let problem = current?.stopProblem, !settled {
                         return self.failStoppedRun(id, entry, problem: problem)
                     }
@@ -775,7 +826,7 @@ extension FleetDispatch {
                 pushing.insert(id)
                 Task {
                     do {
-                        if record.orchestratorWork == nil, record.state == .delivering, let text = record.resultText {
+                        if record.orchestratorWork == nil, record.messageRun == nil, record.state == .delivering, let text = record.resultText {
                             try await link.fleetDispatchResult(id, text: text, branchFacts: record.resultBranchFacts, loopReport: record.loopReport)
                         } else {
                             try await link.fleetDispatchChanged(record)
@@ -792,7 +843,7 @@ extension FleetDispatch {
 
     /// A push to this very Mac (a dispatch that stayed here): the sender side takes it as a peer's.
     private func receivePush(_ record: FleetDispatchRecord, from peer: UUID) -> Bool {
-        if record.orchestratorWork == nil, record.state == .delivering, let text = record.resultText {
+        if record.orchestratorWork == nil, record.messageRun == nil, record.state == .delivering, let text = record.resultText {
             return result(record.id, text: text, facts: record.resultBranchFacts, loopReport: record.loopReport, from: peer)
         }
         return changed(record, from: peer)

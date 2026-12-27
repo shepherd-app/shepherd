@@ -325,6 +325,27 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
     public var title: String
     /// The receiving Mac increments this on each confirmed rename. Older status pushes cannot restore a previous title.
     public var titleRevision: UInt64?
+
+    /// A per-dispatch high-water mark. The digest binds a retry to its payload;
+    /// identical messages in distinct operations have different sequence numbers.
+    public struct MessageReceipt: Codable, Hashable, Sendable {
+        public enum Phase: String, Codable, Sendable { case pending, accepted, refused }
+        public let sequence: UInt64
+        public let digest: Data
+        public var phase: Phase
+
+        public init(sequence: UInt64, digest: Data, phase: Phase = .pending) {
+            self.sequence = sequence
+            self.digest = digest
+            self.phase = phase
+        }
+    }
+    public var messageReceipt: MessageReceipt?
+    /// Sender only. Extension request numbers change on retry; tool call IDs do not.
+    public var pendingMessageCall: UUID?
+    public var acceptedMessageCalls: [String: Data]?
+    /// The accepted operation whose run/result this record describes, even during another admission.
+    public var messageRun: UInt64?
     /// The sender gave `title` (else it is the task's first line, so a thread other than the sender must not be shown it). False from an older
     /// build, whose titles are all treated as the task's.
     public var titleGiven: Bool
@@ -467,6 +488,7 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case id, kind, parentAgentID, parentHostID, parentHostName, parentTitle, targetHostID, targetHostName, requestedHost, state
         case failure, failureDetail, title, titleGiven, titleRevision, task, repoKey, commitSHA, subdir, branch, model, thinking, reasonCodes, without, remoteAgentID
+        case messageReceipt, messageRun, pendingMessageCall, acceptedMessageCalls
         case workerRevision, workerStarted, workerBundle, checkingDelivery, activity, lastThreadEventAt, resultText, resultBranchFacts, createdAt, updatedAt, hostRunningDispatches, closeReport, comparisonBranch
         case snapshotBytes, snapshotProgress, snapshotFiles, sendWarning, fileMillis
         case spaceID, origin, clone, start, fixes, move, movedOn, limitProvider, parentDepth, designReferences, orchestratorWork, loopStep, loopReport, cancelPending
@@ -490,6 +512,10 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
         failureDetail = try c.decodeIfPresent(String.self, forKey: .failureDetail)
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         titleGiven = try c.decodeIfPresent(Bool.self, forKey: .titleGiven) ?? false
+        pendingMessageCall = try c.decodeIfPresent(UUID.self, forKey: .pendingMessageCall)
+        acceptedMessageCalls = try c.decodeIfPresent([String: Data].self, forKey: .acceptedMessageCalls)
+        messageReceipt = try c.decodeIfPresent(MessageReceipt.self, forKey: .messageReceipt)
+        messageRun = try c.decodeIfPresent(UInt64.self, forKey: .messageRun)
         titleRevision = try c.decodeIfPresent(UInt64.self, forKey: .titleRevision)
         task = try c.decodeIfPresent(String.self, forKey: .task) ?? ""
         repoKey = try c.decodeIfPresent(String.self, forKey: .repoKey) ?? ""
@@ -551,6 +577,10 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
         try c.encodeIfPresent(failureDetail, forKey: .failureDetail)
         try c.encode(title, forKey: .title)
         if titleGiven { try c.encode(titleGiven, forKey: .titleGiven) }
+        try c.encodeIfPresent(pendingMessageCall, forKey: .pendingMessageCall)
+        try c.encodeIfPresent(acceptedMessageCalls, forKey: .acceptedMessageCalls)
+        try c.encodeIfPresent(messageReceipt, forKey: .messageReceipt)
+        try c.encodeIfPresent(messageRun, forKey: .messageRun)
         try c.encodeIfPresent(titleRevision, forKey: .titleRevision)
         try c.encode(task, forKey: .task)
         try c.encode(repoKey, forKey: .repoKey)
@@ -599,6 +629,9 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
     /// state, places and reasons, never the text.
     public var summary: FleetDispatchRecord {
         var copy = self
+        copy.pendingMessageCall = nil
+        copy.acceptedMessageCalls = nil
+        copy.messageReceipt = nil
         copy.task = ""
         copy.resultText = nil
         return copy

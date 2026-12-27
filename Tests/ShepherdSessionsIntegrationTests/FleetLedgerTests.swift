@@ -24,6 +24,195 @@ struct FleetLedgerTests {
                             state: .running, title: "Check", task: "Check", repoKey: "repo", createdAt: 1)
     }
 
+    private func messageEngine(_ dir: URL, calls: Locked<Int>) -> FleetDispatch {
+        let fleet = engine(dir)
+        fleet.stop() // Suppress timers and pushes: replies can be dropped deterministically.
+        fleet.load()
+        fleet.host.threadFacts = { _ in .init(status: .done, completedAt: 1) }
+        fleet.host.messageThread = { _, _, _ in
+            calls.withValue { $0 += 1 }
+            return .accepted
+        }
+        return fleet
+    }
+
+    private func message(_ fleet: FleetDispatch, _ item: FleetDispatchRecord, _ control: FleetDispatchControl,
+                         receiver: Bool = false, operationID: UUID? = nil) async -> Result<FleetDispatchRecord, FleetDispatchRefusal> {
+        await withCheckedContinuation { continuation in
+            let answer: (Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void = { continuation.resume(returning: $0) }
+            if receiver {
+                fleet.control(item.id, control, from: host, reply: answer)
+            } else {
+                fleet.agentControl(from: item.parentAgentID!, key: item.id.uuidString, control, operationID: operationID, reply: answer)
+            }
+        }
+    }
+
+    private func finishedMessageRecord() -> FleetDispatchRecord {
+        var item = record()
+        item.parentAgentID = AgentID()
+        item.remoteAgentID = AgentID()
+        item.targetHostID = host
+        item.state = .done
+        item.resultText = "previous"
+        return item
+    }
+
+    @Test(arguments: ["sender", "receiver", "accepted"])
+    func ordinaryMessageWriteFailure(_ boundary: String) async throws {
+        let dir = try makeScratchDirectory("message-ledger")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let calls = Locked(0)
+        let fleet = messageEngine(dir, calls: calls)
+        let item = finishedMessageRecord()
+        let id = item.id
+        fleet.inbound[id] = .init(record: item)
+        fleet.outbound[id] = item
+        try #require(fleet.commitLedger())
+        fleet.writeLedger = { data, url in
+            let file = boundary == "sender" ? FleetDispatch.outboundFile : FleetDispatch.inboundFile
+            if url.lastPathComponent == file, boundary != "accepted" || calls.current > 0 { return false }
+            return FleetStore.write(data, to: url)
+        }
+        let send = FleetDispatchControl.message(text: "Again", delivery: .followUp)
+        let response = await message(fleet, item, send)
+        guard case .failure(let problem) = response else { Issue.record("Unpublished success"); return }
+        let accepted = boundary == "accepted"
+        #expect(problem == (accepted ? FleetDispatch.messageUnknown : FleetDispatch.writeRefusal))
+        #expect(calls.current == (accepted ? 1 : 0))
+        let restarted = messageEngine(dir, calls: calls)
+        #expect(restarted.record(id)?.resultText == "previous")
+        #expect(restarted.savedInbound[id]?.record.resultText == "previous")
+        if accepted {
+            #expect(restarted.savedInbound[id]?.record.messageReceipt?.phase == .pending)
+            for command in [send, .status] {
+                guard case .failure(let unknown) = await message(restarted, item, command) else {
+                    Issue.record("Uncertain admission claimed success"); return
+                }
+                #expect(unknown == FleetDispatch.messageUnknown)
+            }
+            #expect(calls.current == 1)
+            #expect(restarted.record(id)?.resultText == "previous")
+        }
+    }
+
+    @Test func ordinaryMessageLostAckRestartAndIdenticalNewSend() async throws {
+        let dir = try makeScratchDirectory("message-restart")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let calls = Locked(0)
+        let fleet = messageEngine(dir, calls: calls)
+        let parent = Fixture.agent(in: Fixture.space(path: dir.path)).agent
+        var item = finishedMessageRecord()
+        item.parentAgentID = parent.id
+        let id = item.id
+        fleet.inbound[id] = .init(record: item)
+        fleet.outbound[id] = item
+        let call = UUID()
+        fleet.outbound[id]?.pendingMessageCall = call
+        fleet.outbound[id]?.messageReceipt = .init(sequence: 1, digest: FleetDispatch.messageDigest("Again", .steer))
+        try #require(fleet.commitLedger())
+        let first = FleetDispatchControl.messageOnce(sequence: 1, text: "Again", delivery: .steer)
+        let ack = try await message(fleet, item, first, receiver: true).get()
+        #expect(ack.messageRun == 1)
+        #expect(fleet.record(id)?.resultText == "previous") // No ack or push delivered.
+        let restarted = messageEngine(dir, calls: calls)
+        restarted.host.state = { ShepherdState(agents: [parent]) }
+        let replay = try await message(restarted, item, first, receiver: true).get()
+        #expect(replay == ack)
+        #expect(calls.current == 1)
+        var terminal = ack
+        terminal.state = .done
+        terminal.resultText = "new answer"
+        restarted.inbound[id]?.record = terminal
+        try #require(restarted.commitLedger())
+        let reconciled = try await message(restarted, item, .status).get()
+        #expect(reconciled.resultText == "new answer")
+        #expect(reconciled.messageRun == 1)
+        #expect(restarted.changed(ack, from: host))
+        #expect(restarted.record(id)?.resultText == "new answer")
+        let send = FleetDispatchControl.message(text: "Again", delivery: .steer)
+        let retry = try await message(restarted, item, send, operationID: call).get()
+        #expect(retry.messageRun == 1)
+        #expect(calls.current == 1)
+        let next = try await message(restarted, item, send, operationID: UUID()).get()
+        #expect(next.messageRun == 2)
+        #expect(calls.current == 2)
+        #expect(!restarted.changed(terminal, from: host))
+        #expect(!restarted.result(id, text: "stale", facts: nil, from: host))
+        #expect(restarted.record(id)?.resultText == nil)
+        _ = await message(restarted, item, first, receiver: true)
+        let again = messageEngine(dir, calls: calls)
+        _ = try await message(again, item, send, operationID: call).get()
+        #expect(calls.current == 2)
+    }
+
+    @Test func ordinaryMessageAfterAcceptanceRecoversByPushWithoutReplay() async throws {
+        let (a, b, _) = try await FleetDispatchTests.pair(isolatedPi: true, loopbackOnly: true)
+        defer { a.stop(); b.stop() }
+        let parent = try await a.parent()
+        try parent.hello()
+        let info = try parent.info(try await parent.dispatch(host: b.name))
+        let thread = try await b.runningThread()
+        try b.report(thread.id, .working)
+        try await FleetDispatchTests.wait("opening work") { b.taken().first?.activity == "working" }
+        try b.report(thread.id, .done)
+        _ = try #require(await parent.nextMessage())
+        try await FleetDispatchTests.wait("opening result") { a.sent().first?.state == .done && b.taken().first?.state == .done }
+
+        let calls = Locked(0)
+        await b.server.queue.run {
+            guard let dispatch = b.server.fleet?.dispatch else { return }
+            dispatch.host.messageThread = { _, _, _ in
+                calls.withValue { $0 += 1 }
+                return .accepted
+            }
+            dispatch.writeLedger = { data, url in
+                if calls.current > 0, url.lastPathComponent == FleetDispatch.inboundFile { return false }
+                return FleetStore.write(data, to: url)
+            }
+        }
+        let operation = UUID()
+        func send() async throws -> ExtensionReply {
+            try await parent.call {
+                .fleetDispatchMessage(id: $0, agentID: parent.agent.id, dispatchID: info.dispatchID,
+                                      text: "Again", delivery: .followUp, operationID: operation)
+            }
+        }
+        guard case .error(_, "unreachable", _) = try await send() else {
+            Issue.record("Expected uncertain delivery"); return
+        }
+        #expect(a.sent().first?.messageReceipt?.phase == .pending)
+        #expect(a.sent().first?.resultText != nil)
+        try b.report(thread.id, .working)
+        try await FleetDispatchTests.wait("follow-up work") { b.taken().first?.activity == "working" }
+        try b.report(thread.id, .done)
+        try await FleetDispatchTests.wait("unpublished result") { b.taken().first?.state == .delivering }
+        await b.server.queue.run {
+            b.server.fleet?.dispatch.writeLedger = FleetStore.write
+            b.server.fleet?.dispatch.pushPending()
+        }
+        _ = try #require(await parent.nextMessage())
+        try await FleetDispatchTests.wait("tagged result") { a.sent().first?.state == .done && a.sent().first?.messageRun == 1 }
+        _ = try parent.info(try await send())
+        #expect(calls.current == 1)
+    }
+
+    @Test func ordinaryMessageRequiresReceiverCapability() async throws {
+        let dir = try makeScratchDirectory("message-version")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let calls = Locked(0)
+        let fleet = messageEngine(dir, calls: calls)
+        var item = finishedMessageRecord()
+        item.targetHostID = peer
+        fleet.outbound[item.id] = item
+        fleet.capabilityOverride = { _ in [RemoteProtocol.fleetDispatchCapability] }
+        let outcome = await message(fleet, item, .message(text: "Again", delivery: .followUp))
+        guard case .failure(let refusal) = outcome else { Issue.record("Legacy send succeeded"); return }
+        #expect(refusal.code == "unsupported")
+        #expect(fleet.outbound[item.id] == item)
+        #expect(calls.current == 0)
+    }
+
     @Test func failedNewPinIsolatedFromRunningLoopAndInboundAcrossRestart() throws {
         let dir = try makeScratchDirectory("ledger")
         defer { try? FileManager.default.removeItem(at: dir) }

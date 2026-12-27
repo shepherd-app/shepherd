@@ -139,7 +139,7 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
     /// `fleet_read` and `fleet_wait`: where a dispatch this thread sent stands. Answered with `ExtensionReply.fleetDispatch`.
     case fleetDispatchStatus(id: Int, agentID: AgentID, dispatchID: String)
     /// `fleet_send`: follow up or steer a dispatched thread. Answered with `ExtensionReply.fleetDispatch`.
-    case fleetDispatchMessage(id: Int, agentID: AgentID, dispatchID: String, text: String, delivery: FleetMessageDelivery)
+    case fleetDispatchMessage(id: Int, agentID: AgentID, dispatchID: String, text: String, delivery: FleetMessageDelivery, operationID: UUID? = nil)
     /// `fleet_cancel`: stop a dispatched thread. Answered with `ExtensionReply.fleetDispatch`.
     case fleetDispatchCancel(id: Int, agentID: AgentID, dispatchID: String)
     case fleetDispatchClose(id: Int, agentID: AgentID, dispatchID: String)
@@ -323,7 +323,7 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
         case paneID, axis, cwd, relativeTo, command, text, submit, reference
         case title, body
         case prompt, enabled, start, deleteAfterRun, settings, automationID, targetAgentID, targetAgentIDs, request, requestID, result, delivery, spaceID, deliveryID
-        case model, thinking, host, dispatchID, task, place, branch
+        case model, thinking, host, dispatchID, operationID, task, place, branch
         case error
         case line, reason, file
         case designID, path, source, baseRevision, changes, commentID, edits, tokens, query, options
@@ -568,7 +568,8 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
         case .fleetDispatchMessage:
             self = .fleetDispatchMessage(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID),
                                          dispatchID: try c.decode(String.self, forKey: .dispatchID), text: try c.decode(String.self, forKey: .text),
-                                         delivery: (try? c.decodeIfPresent(FleetMessageDelivery.self, forKey: .delivery)) ?? .followUp)
+                                         delivery: (try? c.decodeIfPresent(FleetMessageDelivery.self, forKey: .delivery)) ?? .followUp,
+                                         operationID: try c.decodeIfPresent(UUID.self, forKey: .operationID))
         case .fleetDispatchCancel:
             self = .fleetDispatchCancel(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID),
                                         dispatchID: try c.decode(String.self, forKey: .dispatchID))
@@ -1074,7 +1075,8 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
             try c.encode(id, forKey: .id)
             try c.encode(agentID, forKey: .agentID)
             try c.encode(dispatchID, forKey: .dispatchID)
-        case .fleetDispatchMessage(let id, let agentID, let dispatchID, let text, let delivery):
+        case .fleetDispatchMessage(let id, let agentID, let dispatchID, let text, let delivery, let operationID):
+            try c.encodeIfPresent(operationID, forKey: .operationID)
             try c.encode(Kind.fleetDispatchMessage, forKey: .type)
             try c.encode(id, forKey: .id)
             try c.encode(agentID, forKey: .agentID)
