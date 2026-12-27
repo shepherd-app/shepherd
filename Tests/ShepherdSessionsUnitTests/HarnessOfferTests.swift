@@ -71,6 +71,14 @@ struct HarnessOfferTests {
         harness.listed = nil
         let expired = offer.offer(of: harness, refreshing: true, clock: { now })
         #expect(expired.failed && expired.listing.museEmptyReason == nil)
+        offer.retryFailed([harness])
+        harness.listed = ModelListing(models: ["meta/saved"], defaultModel: nil, failedHarnesses: ["muse"])
+        let discovered = offer.offer(of: harness, clock: { now })
+        #expect(discovered.failed && discovered.listing.models == ["meta/saved"])
+        offer.retryFailed([harness])
+        harness.listed = ModelListing(models: ["meta/current"], defaultModel: nil)
+        let recovered = offer.offer(of: harness, clock: { now })
+        #expect(!recovered.failed && recovered.listing.models == ["meta/current"])
     }
 
     @Test func aFailedListingKeepsTheLastOneAndAsksAgainSoon() {

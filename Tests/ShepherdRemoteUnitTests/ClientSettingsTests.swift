@@ -133,7 +133,11 @@ final class FakeConfigClient: SettingsClient, @unchecked Sendable {
     /// The harnesses the host's settings list.
     var harnesses: [HostSettings.Harness] = []
     var codexRows: [HostProviderStatus] = []
-    func hostSettings(_ request: RemoteHostSettingsRequest) async throws -> HostSettings { HostSettings(harnesses: harnesses) }
+    var beforeSettings: (@Sendable () async throws -> Void)?
+    func hostSettings(_ request: RemoteHostSettingsRequest) async throws -> HostSettings {
+        try await beforeSettings?()
+        return HostSettings(harnesses: harnesses)
+    }
     func instructions(_ request: RemoteInstructionsRequest) async throws -> InstructionsSnapshot { InstructionsSnapshot(directory: "~") }
     func suggestions(_ request: RemoteSuggestionsRequest) async throws -> SuggestionsSnapshot { SuggestionsSnapshot() }
     func listModels() async throws -> ModelListing {

@@ -41,7 +41,10 @@ struct MuseModelListingTests {
             while IFS= read -r line; do
               case "$line" in
                 *'"method":"initialize"'*) reply 1 '{"experimentalApi":true}' ;;
-                *'"method":"account/read"'*) reply 2 "{\"state\":\"$(cat "$here/account")\"}" ;;
+                *'"method":"account/read"'*)
+                  if [ -f "$here/unreadable" ]; then
+                    echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"private fixture"}}'
+                  else reply 2 "{\"state\":\"$(cat "$here/account")\"}"; fi ;;
                 *'"method":"model/list"'*)
                   asked=$((asked + 1))
                   echo ask >> "$here/asks"
@@ -77,14 +80,6 @@ struct MuseModelListingTests {
         }
     }
 
-    @Test(arguments: ["accountLogin", "envKey", "apiKey"])
-    func aSignedInMuseListsItsModels(account: String) throws {
-        let muse = try StubMuse()
-        try muse.says(account: account)
-        try muse.lists("fixture-large")
-        #expect(try muse.catalog().models == ["meta/fixture-large"])
-    }
-
     @Test func malformedAccountReplyThenRecovery() throws {
         let muse = try StubMuse()
         let accounts = MuseAccounts(home: muse.home, executable: { muse.binary }, readKey: { nil }, writeKey: { _ in })
@@ -99,14 +94,57 @@ struct MuseModelListingTests {
         #expect(accounts.inventory()[0].auth == .signedIn)
     }
 
-    @Test func unreadableAccountCannotExposeASavedCatalog() throws {
+    @Test func discoveryWithoutConfirmationPreservesModelsButCannotAuthorizeLaunch() throws {
         let muse = try StubMuse()
         try muse.says(account: "unknown")
         try muse.lists("saved")
-        #expect(throws: MuseHarness.Problem.self) { try muse.catalog() }
+        var environment = MuseHarness.environment(home: muse.home, inherited: ["HOME": muse.dir.path])
+        func ready() throws -> ModelListing {
+            try MuseHarness.catalog(binary: muse.binary, home: muse.home, environment: environment, forLaunch: true)
+        }
+        #expect(throws: MuseHarness.Problem.self) { try ready() }
         #expect(muse.count("asks") == 0)
+        let discovery = try muse.catalog()
+        #expect(discovery.models == ["meta/saved"] && discovery.failedHarnesses == ["muse"])
+        #expect(discovery.museEmptyReason == nil)
+        let failure = muse.dir.appendingPathComponent("unreadable")
+        try Data().write(to: failure)
+        let unread = try muse.catalog()
+        #expect(unread.models == ["meta/saved"] && unread.failedHarnesses == ["muse"])
+        #expect(throws: MuseHarness.Problem.self) { try ready() }
+        try FileManager.default.removeItem(at: failure)
         try muse.says(account: "accountLogin")
-        #expect(try muse.catalog().models == ["meta/saved"])
+        #expect(try ready().failedHarnesses == nil)
+        environment["META_API_KEY"] = "synthetic"
+        #expect(throws: MuseHarness.Problem.self) { try ready() }
+        try muse.says(account: "envKey")
+        #expect(try ready().models == ["meta/saved"])
+        try muse.says(account: "loggedOut")
+        #expect(try ready().models.isEmpty)
+    }
+
+    @Test(arguments: ["accountLogin", "envKey", "apiKey"])
+    func aSignedInMuseListsItsModels(account: String) throws {
+        let muse = try StubMuse()
+        try muse.says(account: account)
+        try muse.lists("fixture-large")
+        #expect(try muse.catalog().models == ["meta/fixture-large"])
+    }
+
+    @Test func launchRequiresTheSelectedMuseAccountButDiscoveryCanStillList() throws {
+        let muse = try StubMuse()
+        try muse.lists("fixture-large")
+        let environment = MuseHarness.environment(home: muse.home, inherited: ["HOME": muse.dir.path])
+        func launch() throws -> ModelListing {
+            try MuseHarness.catalog(binary: muse.binary, home: muse.home, environment: environment, forLaunch: true)
+        }
+        for account in ["unknown", "envKey"] {
+            try muse.says(account: account)
+            #expect(try muse.catalog().models == ["meta/fixture-large"])
+            #expect(throws: MuseHarness.Problem.self) { try launch() }
+        }
+        try muse.says(account: "accountLogin")
+        #expect(try launch().models == ["meta/fixture-large"])
     }
 
     @Test func aSignedOutMuseListsNoneWithoutBeingAskedForThem() throws {

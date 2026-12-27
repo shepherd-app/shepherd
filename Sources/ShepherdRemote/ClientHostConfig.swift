@@ -164,8 +164,19 @@ public final class ClientHostConfig {
     @ObservationIgnored private var ahead: [UUID: (task: Task<Void, Never>, again: (SettingsHost, Bool)?)] = [:]
 
     private func readAccounts(of host: SettingsHost, pi: Bool) async {
-        guard let client = host.client, let harnesses = try? await client.hostSettings(.fetch).harnesses else { return }
+        guard let client = host.client else { return }
+        // Fence the settings preflight too: a page refresh or account change may
+        // already have supplied a newer Muse answer by the time this fails.
+        let preflight = UUID()
+        if accountRead[.muse]?[host.id] == nil { accountRead[.muse, default: [:]][host.id] = preflight }
+        let harnesses = try? await client.hostSettings(.fetch).harnesses
+        let ownsMuse = accountRead[.muse]?[host.id] == preflight
+        if ownsMuse { accountRead[.muse]?[host.id] = nil }
         guard !Task.isCancelled, !forgotten.contains(host.id) else { return }
+        guard let harnesses else {
+            if ownsMuse { museCheckFailed(on: host.id) }
+            return
+        }
         heardHarnesses?(host.id, harnesses)
         for harness in harnesses where harness.on && harness.installed != false {
             guard !Task.isCancelled else { return }
@@ -183,16 +194,19 @@ public final class ClientHostConfig {
             guard !Task.isCancelled, accountRead[page]?[host.id] == readID else { continue }
             accountRead[page]?[host.id] = nil
             guard case .providers(let rows)? = result else {
-                if page == .muse, let previous = muse[host.id] {
-                    // The page may already be open. Leave a retry, not a permanent loader.
-                    accounts[page]?[host.id] = previous.map {
-                        HostProviderStatus(id: $0.id, name: $0.name, badge: $0.badge,
-                                           auth: .checkFailed, problem: "Couldn’t check Muse Code accounts. Try again.")
-                    }
-                }
+                if page == .muse { museCheckFailed(on: host.id) }
                 continue
             }
             if page == .providers { setProviders(rows, on: host) } else { updateAccounts(rows, page: page, on: host) }
+        }
+    }
+
+    // The page may already be open. Keep a retry, not a stale login, usage or key.
+    private func museCheckFailed(on host: UUID) {
+        guard let previous = muse[host] else { return }
+        accounts[.muse]?[host] = previous.map {
+            HostProviderStatus(id: $0.id, name: $0.name, badge: $0.badge,
+                               auth: .checkFailed, problem: "Couldn’t check Muse Code accounts. Try again.")
         }
     }
 

@@ -125,6 +125,35 @@ struct AccountListingCacheTests {
         return (client, SettingsHost(id: UUID(), name: "Studio", client: client, capabilities: Self.served))
     }
 
+    @Test func failedSettingsPreflightInvalidatesMuseUnlessANewerPageReadWon() async throws {
+        let (client, host) = host([("muse", true, true)])
+        let config = ClientHostConfig()
+        var row = HostProviderStatus(id: "meta", name: "Meta", badge: "Subscription", auth: .signedIn,
+                                     detail: "Fixture", usage: [.init(name: "Week", usedPercent: 15)])
+        row.usageObservedAt = 123
+        client.museRows = [row]
+        await config.readAccountsAhead(on: host)?.value
+        #expect(config.muse[host.id] == [row])
+        client.beforeSettings = { throw RemoteHostClientError.timeout }
+        await config.readAccountsAhead(on: host)?.value
+        let failed = try #require(config.muse[host.id]?.first)
+        #expect(failed.auth == .checkFailed && !failed.isSignedIn && failed.problem != nil)
+        #expect(failed.usage == nil && failed.usageObservedAt == nil && failed.detail == nil)
+
+        let gate = SettingsRequestGate()
+        client.beforeSettings = {
+            await gate.hold()
+            throw RemoteHostClientError.timeout
+        }
+        let older = config.readAccountsAhead(on: host)
+        await gate.waitUntilHeld()
+        await config.refresh(.muse, on: host)
+        await gate.release()
+        await older?.value
+        #expect(config.muse[host.id] == [row])
+        #expect(client.configRequests.isEmpty)
+    }
+
     @Test func museRequiresALiveCheckAndCanRecoverWithoutSigningIn() async throws {
         let root = try makeScratchDirectory("muse-cache")
         defer { try? FileManager.default.removeItem(at: root) }

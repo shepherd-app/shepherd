@@ -462,9 +462,11 @@ final class HarnessOffer: @unchecked Sendable {
         let listing: ModelListing, lifetime: TimeInterval, failed: Bool, answered: Bool
         do {
             listing = try harness.models { [weak self] in self?.revise(harness, to: $0, runtime: runtime, version: request) }
-            lifetime = 60
-            failed = false
-            answered = true
+            // Muse discovery may return saved rows alongside an inconclusive
+            // account check. Show the rows with retry, not as a fresh answer.
+            failed = listing.failedHarnesses?.contains(harness.id.rawValue) == true
+            lifetime = failed ? 10 : 60
+            answered = !failed
         } catch {
             ShepherdLog.warning("\(harness.name) didn't list its models: \(error)")
             // The list from before the host started stands in too, but never for a harness that is signed out, or since an account change.

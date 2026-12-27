@@ -35,6 +35,16 @@ struct HarnessModelPickerTests {
         #expect(ClientHostConfig.Page.accounts(for: .claude) == .claude)
     }
 
+    @Test func olderHostEmptyMuseRailHasNoSignInGlyphOrAccessibilityHint() throws {
+        let wire = Data(#"{"models":[],"newThreadModels":[],"enabledHarnesses":["muse"]}"#.utf8)
+        let listing = try JSONDecoder().decode(ModelListing.self, from: wire)
+        let picker = Picker(listing: listing.forNewThreads)
+        for query in ["", "spark"] {
+            let item = try #require(picker.rail(query: query).first { $0.tab == .harness(.muse) })
+            #expect(!item.signIn)
+        }
+    }
+
     @Test func museAppearsOnlyWhenOfferedAndKeepsItsModelIdentity() {
         #expect(!picker.tabs.contains(.harness(.muse)))
         var remote = ModelListing(models: [], defaultModel: nil, newThreadModels: [], enabledHarnesses: ["muse"])
