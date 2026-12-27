@@ -215,10 +215,28 @@ struct NativeStartRestartTests {
         NativeStartBanner(store: store, offered: true, connected: true, host: "orbit")
     }
 
+    @Test func identityWithoutTheDraftCannotAuthorizeRetry() async {
+        var problem = NativeStartProblem(kind: .exited, cause: .init(reason: .exited, harness: "pi", model: "stub/a"), holdsMessage: true)
+        let id = UUID()
+        problem.heldOpening = HeldOpening(sessionID: SessionID(), operationID: id, revision: UUID(), operations: [id], imageCounts: [0])
+        let (store, _, task) = await stopped(problem)
+        defer { task.cancel() }
+        await NativeStartRestart.perform(.retry, store: store, offered: true, connected: true) { _ in
+            Issue.record("Sent an opening without the reviewed draft")
+        }
+        guard case .failed = store.startRestart else { Issue.record("Missing review refusal"); return }
+    }
+
     @Test func pickingDoesNotSubmitAndRetryNamesOnlyTheLastChoice() async {
         var problem = NativeStartProblem(kind: .exited, cause: .init(reason: .exited, harness: "pi", model: "stub/a"), holdsMessage: true)
-        problem.heldOpening = HeldOpening(sessionID: SessionID(), operationID: UUID())
-        let (store, host, task) = await stopped(problem)
+        let id = UUID()
+        problem.heldOpening = HeldOpening(sessionID: SessionID(), operationID: id, revision: UUID(), operations: [id], imageCounts: [0])
+        var snapshot = F.snapshot(generation: "start-problem", actions: [], messages: [])
+        snapshot.startProblem = problem
+        snapshot.provisional = [.pendingSend(operationID: id, text: "held", images: 0, timestamp: 1)]
+        let host = FakeHost(snapshot)
+        let store = manualStore()
+        let task = await start(store, host)
         defer { task.cancel() }
         store.stageStartModel("stub/b")
         store.stageStartModel("kestrel:stub/c")

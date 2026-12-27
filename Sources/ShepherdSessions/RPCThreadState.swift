@@ -156,6 +156,7 @@ final class RPCThreadState {
     var onStartupEnded: ((AgentStartupReceipt.Status) -> Void)?
     var onStartupExpired: (() -> Void)?
     var onStartupStopped: (() -> Void)?
+    var onStartupMismatch: (() -> Void)?
     /// Installed by SessionServer: called once, on the session queue, when the thread first
     /// serves (pi has answered `get_state` and `get_messages`).
     var onServable: (() -> Void)?
@@ -175,8 +176,13 @@ final class RPCThreadState {
     /// The held messages while their recovery checkpoints stage, before `dispatch` or the queue adds their rows: the first
     /// snapshot still shows them (#449).
     private var stagingOpenings: [QueueItem] = []
-    /// The held messages while they wait for a recovery save slot: only memory would have them otherwise.
-    var openingsAwaitingSave: [QueueItem] { awaitingSaveRetry ? stagingOpenings : [] }
+    /// Keep every follower durable while its predecessors are admitted, even
+    /// before the first save attempt. Ownership moves at the write-ahead commit.
+    var openingsAwaitingSave: [QueueItem] { stagingOpenings }
+
+    func openingTracked(_ id: UUID) {
+        stagingOpenings.removeAll { $0.entry.id == id }
+    }
     /// A message the host already took was refused its recovery save and is tried again shortly (`retryAfterSaveRefusal`).
     /// Nothing else goes to pi meanwhile (`piBusy`).
     var awaitingSaveRetry = false
@@ -184,7 +190,8 @@ final class RPCThreadState {
     var drainSaveRefusals = 0
     /// Requests get a snapshot rather than `native_starting`.
     private var startupTerminated = false
-    var isServable: Bool { !startupTerminated && !awaitingStartupBinding && hasBooted }
+    private var bootComplete: Bool { !startupTerminated && !awaitingStartupBinding && hasBooted }
+    var isServable: Bool { bootComplete && startup?.matches(model: model, thinking: thinking) != false }
     private var hasBooted: Bool { piSessionID != nil && !historyPending && !originsPending }
     var awaitingStartupBinding = false
     /// Everything but its pane's binding is there (for tests).
@@ -2395,8 +2402,17 @@ final class RPCThreadState {
     }
 
     private func announceIfServable() {
-        guard isServable, !announcedServable else { return }
+        guard bootComplete, !announcedServable else { return }
         announcedServable = true
+        // Inventory is not proof of the route the child actually opened. Do not
+        // drain, publish readiness or take the first item out of the hold on drift.
+        if let startup, !startup.matches(model: model, thinking: thinking) {
+            startupTerminated = true
+            onStartupMismatch?()
+            startup.finish(.failed("The harness did not confirm the selected model and thinking level."))
+            session.kill()
+            return
+        }
         if let startup {
             guard session.isAlive, piSessionID?.isEmpty == false, !historyUnread else {
                 startup.finish(.failed("Could not verify the harness session and history."))
@@ -2432,14 +2448,21 @@ final class RPCThreadState {
 
     /// Takes over a message the thread's stopped harness never read. Its crash copy, saved while that one started, is the
     /// same message: left there, it would keep this one from going until it was restored, and be restored beside it.
-    func takeOver(_ item: QueueItem) {
+    func takeOver(_ incoming: [QueueItem]) {
+        guard !incoming.isEmpty else { return }
+        let ids = Set(incoming.map(\.entry.id))
         if var saved = recoveryAtLaunch {
-            saved.pending.removeAll { $0.entry.id == item.entry.id }
-            saved.items.removeAll { $0.entry.id == item.entry.id }
+            saved.pending.removeAll { ids.contains($0.entry.id) }
+            saved.items.removeAll { ids.contains($0.entry.id) }
             let holdsWork = saved.active || !saved.pending.isEmpty || !saved.items.isEmpty || saved.operationID != nil || saved.question != nil
             recoveryAtLaunch = holdsWork ? saved : nil
         }
-        hold(item)
+        if isServable {
+            for item in incoming { hold(item) }
+        } else {
+            openingPrompts += incoming.filter { item in !openingPrompts.contains { $0.entry.id == item.entry.id } }
+            commit()
+        }
     }
 
     /// Holds `item` until the thread serves (once per id), or sends it now when it does.
@@ -2489,6 +2512,10 @@ final class RPCThreadState {
         }
         guard workAdmission() else {
             completion(.failure(code: "host_updating", message: "Host update in progress."))
+            return true
+        }
+        guard !startupTerminated, !openingPrompts.contains(where: { $0.entry.id == operationID }) else {
+            completion(.failure(code: "operation_conflict", message: "Refresh the thread before sending."))
             return true
         }
         let accepted = NativeThreadResult.accepted(operationID: operationID)
@@ -2543,6 +2570,7 @@ final class RPCThreadState {
             prepareRecovery(candidate, operation: id) { [weak self] saved in
                 guard let self, self.session.isAlive, self.stagingOpenings.contains(where: { $0.entry.id == id }) else { return }
                 guard saved else { self.sendOpeningLater(item, attempt: attempt, then: next); return }
+                self.openingTracked(id)
                 self.deliverOpeningPrompt(item, attempt: attempt, fenced: true, then: next)
             }
             return

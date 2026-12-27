@@ -994,6 +994,7 @@
         "{\"action\":{\"startTerminal\":{\"paneID\":\"p\"}},\"agentID\":\"agent\",\"id\":1,\"type\":\"agentAction\"}\n",
         "{\"action\":{\"openTerminal\":{\"command\":\"pnpm dev\",\"cwd\":\"/host/repo/apps/web\"}},\"agentID\":\"agent\",\"id\":1,\"type\":\"agentAction\"}\n",
         "{\"action\":{\"restartPi\":{\"newConversation\":true}},\"agentID\":\"agent\",\"id\":1,\"type\":\"agentAction\"}\n",
+        "{\"action\":{\"restartPi\":{\"model\":\"pi:stub/model-a\",\"newConversation\":false,\"retry\":{\"imageCounts\":[1],\"operationID\":\"00000000-0000-0000-0000-00000000000A\",\"operations\":[\"00000000-0000-0000-0000-00000000000A\"],\"revision\":\"00000000-0000-0000-0000-00000000000A\",\"sessionID\":\"session\"}}},\"agentID\":\"agent\",\"id\":1,\"type\":\"agentAction\"}\n",
         "{\"action\":{\"restartPi\":{\"model\":\"anthropic/claude-x\",\"newConversation\":false}},\"agentID\":\"agent\",\"id\":1,\"type\":\"agentAction\"}\n",
         "{\"action\":{\"markSeen\":{\"upTo\":1760000000123}},\"agentID\":\"agent\",\"id\":1,\"type\":\"agentAction\"}\n",
         "{\"action\":{\"mutePushes\":{\"_0\":true}},\"agentID\":\"agent\",\"id\":1,\"type\":\"agentAction\"}\n",
@@ -1704,7 +1705,8 @@
         "{\"id\":6,\"thread\":{\"agentID\":\"agent\"},\"type\":\"startThread\"}\n",
         "{\"id\":6,\"thread\":{\"agentID\":\"agent\",\"cwd\":\"/tmp/acme-web-worktrees/fix\",\"initialPrompt\":\"fix it\",\"model\":\"anthropic/claude-4\",\"name\":\"Fix it (fork)\",\"piSessionID\":\"sess-1\",\"serviceTier\":\"fast\",\"spaceID\":\"space\",\"thinking\":\"high\",\"worktreeBase\":\"main\",\"worktreeBranch\":\"agent/fix\",\"worktreePath\":\"/tmp/acme-web-worktrees/fix\"},\"type\":\"startThread\"}\n",
         "{\"id\":6,\"thread\":{\"agentID\":\"agent\",\"cwd\":\"/tmp/acme-web\",\"spaceID\":\"space\",\"worktreeBranch\":\"origin/fix\",\"worktreeBranchExists\":true},\"type\":\"startThread\"}\n",
-        "{\"id\":7,\"thread\":{\"agentID\":\"agent\",\"model\":\"pi:anthropic/claude-4\",\"spaceID\":\"space\",\"thinking\":\"high\",\"thinkingPicked\":true},\"type\":\"startThread\"}\n"
+        "{\"id\":7,\"thread\":{\"agentID\":\"agent\",\"model\":\"pi:anthropic/claude-4\",\"spaceID\":\"space\",\"thinking\":\"high\",\"thinkingPicked\":true},\"type\":\"startThread\"}\n",
+        "{\"id\":8,\"thread\":{\"agentID\":\"agent\",\"initialPrompt\":\"draft\",\"localOpeningReceipt\":\"00000000-0000-0000-0000-00000000000A\",\"spaceID\":\"space\"},\"type\":\"startThread\"}\n"
       ],
       "stateFetch": [
         "{\"id\":3,\"type\":\"stateFetch\"}\n"

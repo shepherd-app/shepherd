@@ -809,6 +809,8 @@ public struct RemoteThreadStart: Codable, Hashable, Sendable {
     public var worktreeBranchExists: Bool?
     /// As `RemoteRequest.createAgent`'s.
     public var thinkingPicked: Bool?
+    /// Unique per local submission, independent of the reserved agent ID.
+    public var localOpeningReceipt: UUID?
 
     public init(spaceID: SpaceID?, cwd: String? = nil, model: String? = nil, thinking: ThinkingLevel? = nil, serviceTier: ServiceTier? = nil,
                 initialPrompt: String? = nil, initialImages: [NativeImage]? = nil, name: String? = nil, piSessionID: String? = nil,

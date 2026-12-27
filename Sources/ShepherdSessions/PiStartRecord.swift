@@ -17,6 +17,7 @@ struct PiStartRecord {
         case byPerson
         /// It wasn't ready, or didn't take its thread's first message, in time.
         case timedOut
+        case routeMismatch
     }
 
     /// The pi session this pi was launched to resume; nil for a fresh one, or when the user chose
@@ -90,6 +91,7 @@ struct PiStartRecord {
         case .requested: nil
         // Said for a client that reads no `cause`.
         case .byPerson: NativeStartProblem(kind: .refused, lines: ["Stopped before it started."])
+        case .routeMismatch: NativeStartProblem(kind: .refused, lines: ["The harness did not confirm the selected model and thinking level."])
         case .timedOut: NativeStartProblem(kind: .refused, lines: ["It took too long to start, so Shepherd stopped it."])
         case nil where ready:
             NativeStartProblem(kind: .stopped, exitCode: exitCode, signal: signal, lines: lastWords(before: exit))
@@ -214,6 +216,7 @@ extension NativeStartProblem {
         let reason: NativeStartCause.Reason? = switch (stop, kind) {
         case (.byPerson, _): .stoppedByPerson
         case (.timedOut, _): .timedOut
+        case (.routeMismatch, _): .routeMismatch
         case (_, .exited): .exited
         case (_, .notSignedIn): lines.contains(where: PiStartRecord.modelNotFound) ? nil : .signedOut
         default: nil

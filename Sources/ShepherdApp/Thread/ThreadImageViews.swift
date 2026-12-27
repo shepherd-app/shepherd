@@ -147,7 +147,7 @@ struct SentImages: View {
         .padding(.top, -SHThreadImageMetrics.sentInset.top).padding(.horizontal, -SHThreadImageMetrics.sentInset.side)
         .frame(maxWidth: .infinity, alignment: .trailing)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(refs.count) image\(refs.count == 1 ? "" : "s") you sent")
+        .accessibilityLabel("\(refs.count) image\(refs.count == 1 ? "" : "s") · \(origin)")
     }
 }
 

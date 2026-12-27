@@ -52,6 +52,22 @@ public enum NativeStartRestart {
             store.restartRefused("Refresh this thread on an updated host before retrying its message.")
             return
         }
+        if let held {
+            let rows = store.displayedMessages.filter { $0.status == NativeThreadMessage.heldStatus }
+            guard held.revision != nil, let operations = held.operations, operations.first == held.operationID,
+                  let counts = held.imageCounts, counts.count == rows.count,
+                  rows.compactMap(\.operationID) == operations else {
+                store.restartRefused("Refresh the thread to review every unsent message before Retry.")
+                return
+            }
+            for (row, count) in zip(rows, counts) {
+                let refs = row.blocks.compactMap(\.image)
+                guard refs.count == count, refs.allSatisfy({ store.images.reviewedImage($0.id) }) else {
+                    store.restartRefused("Wait for each attachment to load and review it before Retry.")
+                    return
+                }
+            }
+        }
         let picked = store.stagedStartModel ?? (held == nil ? nil : problem.cause?.listedModel)
         let route = picked.map { id in
             let choice = AgentEngine.parse(id)
@@ -221,7 +237,7 @@ extension NativeStartProblem {
             case .off: return [.turnOn(engine), .retry, .chooseModel]
             case .notInstalled: return (installs ? [.install(engine)] : []) + [.retry, .chooseModel]
             case .modelGone: return [.chooseModel, .retry]
-            case .timedOut, .exited, .unreadable, .stoppedByPerson: return [.retry, .chooseModel]
+            case .timedOut, .exited, .unreadable, .stoppedByPerson, .routeMismatch: return [.retry, .chooseModel]
             }
         }
         switch kind {
@@ -285,6 +301,8 @@ extension NativeStartProblem {
             return say("Couldn’t start: \(name) no longer offers \(model)", "Nothing was picked in its place.", saved)
         case .unreadable:
             return say("Couldn’t start: \(name) didn’t answer", "Its models on \(host) couldn’t be read.", saved)
+        case .routeMismatch:
+            return say("Couldn’t verify the selected model and thinking level", "Nothing was sent.", saved)
         case .stoppedByPerson:
             return say("Stopped before it started", "You stopped it while \(name) was starting.", saved)
         }

@@ -32,6 +32,8 @@ struct AgentStartup: Sendable {
     var waitsForBinding = false
     /// The old session still owns this prompt until the new pane binding commits.
     var transferredOpeningID: UUID?
+    var approvedModel: String?
+    var approvedThinking: String?
 }
 
 extension RPCThreadState {
@@ -41,6 +43,18 @@ extension RPCThreadState {
         let openingID: UUID?
         private let events: AsyncStream<AgentStartupReceipt.Status>.Continuation
         private let timeout: TimeInterval
+        private let verifiesRoute: Bool
+        private let approvedModel: String?
+        private let approvedThinking: String?
+
+        func verifiesOpening(_ operation: UUID) -> Bool {
+            verifiesRoute && openingID == operation && approvedModel != nil
+        }
+
+        func matches(model: String?, thinking: String?) -> Bool {
+            !verifiesRoute || (approvedModel != nil && model == approvedModel &&
+                               (approvedThinking == nil || thinking == approvedThinking))
+        }
         private var deadline = UUID()
         private var waiting = false
         private var served = false
@@ -49,6 +63,9 @@ extension RPCThreadState {
 
         init(_ launch: AgentStartup, thread: RPCThreadState) {
             openingID = launch.opening?.operationID ?? launch.transferredOpeningID
+            verifiesRoute = launch.transferredOpeningID != nil
+            approvedModel = launch.approvedModel
+            approvedThinking = launch.approvedThinking
             events = launch.events
             timeout = launch.timeout
             self.thread = thread

@@ -106,7 +106,16 @@ extension SessionServer {
         if engine != .pi { agent.engine = engine }
         // From its first push: lists never show it idle or at work before its harness is up.
         agent.startPhase = .starting
-        try await addAgent(agent, withTab: tab)
+        let opening = OpeningPrompt(config.initialPrompt, images: config.initialImages, agentID: id)
+        if let receipt = config.localOpeningReceipt, let opening {
+            guard !config.isAutomation, config.coordinatorFor == nil, config.designID == nil else {
+                throw AgentStartFailure(message: "This kind of thread cannot claim a local draft.")
+            }
+            agent.localOpeningReceipt = receipt
+            try await addWithLocalOpening(agent, tab: tab, opening: opening)
+        } else {
+            try await addAgent(agent, withTab: tab)
+        }
         StartTimeline.mark("thread.added", id.rawValue)
         var started: SessionID?
         do {
@@ -123,7 +132,6 @@ extension SessionServer {
             var spawn = AgentSpawn(agent: agent, cwd: AgentLaunch.resolvedCwd(pane.cwd), settings: launch)
             spawn.isAutomation = config.isAutomation
             spawn.mcp = mcp
-            let opening = OpeningPrompt(config.initialPrompt, images: config.initialImages, agentID: id)
             let (updates, events) = AsyncStream<AgentStartupReceipt.Status>.makeStream(bufferingPolicy: .bufferingNewest(16))
             spawn.startup = AgentStartup(opening: opening, events: events, waitsForBinding: true)
             spawn.stillWanted = { [weak self] in

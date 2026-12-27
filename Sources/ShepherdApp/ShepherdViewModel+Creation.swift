@@ -213,12 +213,14 @@ extension ShepherdViewModel {
         let empty = PiSessionPreview.empty(sessionID: "", model: config.model ?? PiConfig.defaultModel(in: pi.home),
                                            thinking: config.thinking.rawValue)
         threadStores.store(for: id).preview(opening.map { $0.preview(empty) } ?? empty)
-        let start = RemoteThreadStart(
+        var start = RemoteThreadStart(
             spaceID: space?.id, cwd: space == nil ? nil : config.workingDirectory, model: config.model, thinking: config.thinking,
             serviceTier: config.serviceTier, initialPrompt: config.initialPrompt, initialImages: config.initialImages,
             name: config.initialName, piSessionID: config.piSessionID, agentID: id,
             worktreeBranch: config.worktreeBranch, worktreeBase: config.worktreeBase, worktreePath: config.worktreePath,
             worktreeBranchExists: config.worktreeBranchExists ? true : nil, thinkingPicked: config.requestedThinking == nil ? nil : true)
+        let receipt = opening == nil || config.orchestrator ? nil : UUID()
+        start.localOpeningReceipt = receipt
         let show = { @MainActor [weak self] in
             guard let self else { return }
             if selectAfter {
@@ -234,7 +236,10 @@ extension ShepherdViewModel {
         // shows then, not at the reply. ponytail: polls for the push; a push waiter if this shows.
         let onPush = Task { @MainActor [weak self] in
             while !Task.isCancelled, let self {
-                if state.agents.contains(where: { $0.id == id }) { show(); return true }
+                if state.agents.contains(where: { $0.id == id && (receipt == nil || $0.localOpeningReceipt == receipt) }) {
+                    show()
+                    return true
+                }
                 try? await Task.sleep(for: .milliseconds(20))
             }
             return false
@@ -257,7 +262,7 @@ extension ShepherdViewModel {
                         // Never send the create again. Wait for this ID to settle on this Mac.
                         while true {
                             if let client = try? remoteHosts.thisMacHost(),
-                               let created = try? await client.localStartResult(id) {
+                               let created = try? await client.localStartResult(id, receipt: receipt) {
                                 guard created else { throw error }
                                 break
                             }

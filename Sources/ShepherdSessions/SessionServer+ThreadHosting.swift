@@ -263,6 +263,7 @@ extension SessionServer {
         config.initialName = request.name
         config.piSessionID = request.piSessionID
         config.reservedAgentID = request.agentID
+        config.localOpeningReceipt = request.localOpeningReceipt
         if let path = request.worktreePath, let branch = request.worktreeBranch {
             // An existing checkout (an imported worktree): it must be the space's repository's, on `branch`.
             let identity = try await Task.detached { try GitWorktree.identity(at: path) }.value
@@ -385,7 +386,7 @@ extension SessionServer {
             let stale = RemoteCreateAgentError("Refresh the thread and choose Retry for its current message.")
             if let retry {
                 guard !newConversation, let model, thread.sessionID == retry.sessionID,
-                      await heldOpening(sessionID: retry.sessionID) == retry.operationID,
+                      await enqueueValue({ self.canRetry(retry, agent: agentID) }),
                       let agent = state.agents.first(where: { $0.id == agentID }) else { throw stale }
                 let target = AgentEngine.parse(model).engine
                 if target != (agent.engine ?? .pi) {

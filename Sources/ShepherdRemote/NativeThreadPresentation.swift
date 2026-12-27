@@ -227,7 +227,8 @@ public func nativeUserBubbles(_ message: NativeThreadMessage) -> [NativeUserBubb
     let sending = message.status == NativeThreadMessage.sendingStatus
     if message.status == NativeThreadMessage.heldStatus {
         return [NativeUserBubble(id: message.entryID, text: message.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n"),
-                                 sentAt: nil, images: message.blocks.count { $0.kind == .unsupportedImage }, pending: true)]
+                                 sentAt: nil, images: message.blocks.count { $0.kind == .unsupportedImage }, pending: true,
+                                 elements: message.browserElements ?? [], imageRefs: message.blocks.compactMap(\.image))]
     }
     let pending = message.status == "pending" || message.status == "queued" || sending
     let references = message.designReferences ?? []

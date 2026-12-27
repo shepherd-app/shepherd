@@ -928,7 +928,8 @@ struct RemoteRequestTests {
         .renameTerminal(paneID: PaneID(rawValue: "p"), title: "logs"), .renameTerminal(paneID: PaneID(rawValue: "p"), title: nil),
         .killTerminalProcess(paneID: PaneID(rawValue: "p")), .startTerminal(paneID: PaneID(rawValue: "p")),
         .openTerminal(cwd: "/host/repo/apps/web", command: "pnpm dev"), .restartPi(newConversation: true),
-        .restartPi(newConversation: false, model: "pi:stub/model-a", retry: HeldOpening(sessionID: SessionID(), operationID: UUID())),
+        .restartPi(newConversation: false, model: "pi:stub/model-a",
+                   retry: HeldOpening(sessionID: S.session, operationID: S.op, revision: S.op, operations: [S.op], imageCounts: [1])),
         .restartPi(newConversation: false, model: "anthropic/claude-x"), .markSeen(upTo: 1_760_000_000_123), .mutePushes(true), .mutePushes(false), .readCheckout,
         .moveToMac(FleetMoveRequest(moveID: S.op, agentID: AgentID(rawValue: "a"), host: "Mac mini", when: .whenDone)),
         .startSideChat(question: "why retry there?"),
@@ -939,6 +940,9 @@ struct RemoteRequestTests {
     // Add nested round-trip cases here so the same messages are pinned by WireCodecTests.
     static let additionalWireSamples: [RemoteRequest] = {
         var samples = S.agentQueries.map { RemoteRequest.agentQuery(id: 1, agentID: S.agent, query: $0) }
+        var local = RemoteThreadStart(spaceID: S.space, initialPrompt: "draft", agentID: S.agent)
+        local.localOpeningReceipt = S.op
+        samples.append(.startThread(id: 8, thread: local))
         samples += agentActions.map { .agentAction(id: 1, agentID: S.agent, action: $0) }
         samples += S.hostSettingChanges.map { .hostSettings(id: 1, request: .change($0)) }
         samples += S.configRequests.map { .hostConfig(id: 1, request: $0) }

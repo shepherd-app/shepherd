@@ -266,6 +266,9 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
     /// Where a thread that has not run yet stands: its harness is starting, or couldn't start. Live, never saved. Nil once it
     /// has served, and from older hosts.
     public var startPhase: AgentStartPhase?
+    /// Opaque correlation only, never authority. Published with the agent only
+    /// after its exact local opening (including attachments) is durable.
+    public var localOpeningReceipt: UUID?
     /// Its harness is starting, and asks nothing meanwhile.
     public var isStarting: Bool { startPhase == .starting && status != .blocked }
     /// The question its thread asks, kept for a harness that still has it after a restart (Muse Code), so the thread
@@ -417,7 +420,7 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, spaceID, tabID, paneID, status, model, thinkingLevel, nameIsFinal
-        case piSessionID, worktreeBranch, worktreeOriginalBranch, reviewTarget, worktreeBase, worktreePath, lastActiveAt, waitingOn, waitingReason, harnessStopped, startPhase, keptQuestion, checkout, designID, coordinatorFor, projectWorkerFor, executionFor, runtime
+        case piSessionID, worktreeBranch, worktreeOriginalBranch, reviewTarget, worktreeBase, worktreePath, lastActiveAt, waitingOn, waitingReason, harnessStopped, startPhase, localOpeningReceipt, keptQuestion, checkout, designID, coordinatorFor, projectWorkerFor, executionFor, runtime
         case designGrants, serviceTier, goalState, goalWaitingOn, lastFailure, automationOrigin, completedAt, seenCompletedAt, pushMuted, dispatchedFrom, startedBy, movedTo, movedFrom, sideChatOf, group, engine, orchestrator
     }
 
@@ -450,6 +453,7 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
         waitingReason = try c.decodeIfPresent(String.self, forKey: .waitingReason)
         harnessStopped = try c.decodeIfPresent(Bool.self, forKey: .harnessStopped)
         // A phase a newer host names is none here.
+        localOpeningReceipt = try c.decodeIfPresent(UUID.self, forKey: .localOpeningReceipt)
         startPhase = try c.decodeIfPresent(String.self, forKey: .startPhase).flatMap(AgentStartPhase.init(rawValue:))
         keptQuestion = try c.decodeIfPresent(String.self, forKey: .keptQuestion)
         // Absent before the header's branch chip, and from hosts that don't read it.
@@ -506,6 +510,7 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
         try c.encodeIfPresent(waitingOn, forKey: .waitingOn)
         try c.encodeIfPresent(waitingReason, forKey: .waitingReason)
         try c.encodeIfPresent(harnessStopped, forKey: .harnessStopped)
+        try c.encodeIfPresent(localOpeningReceipt, forKey: .localOpeningReceipt)
         try c.encodeIfPresent(startPhase, forKey: .startPhase)
         try c.encodeIfPresent(keptQuestion, forKey: .keptQuestion)
         try c.encodeIfPresent(checkout, forKey: .checkout)

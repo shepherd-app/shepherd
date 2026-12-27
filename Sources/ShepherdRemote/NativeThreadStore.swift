@@ -1739,6 +1739,7 @@ public final class NativeThreadStore {
         self.owner = owner
         let run = epoch
         self.request = request
+        images.beginReview(nil)
         images.configure(sessionID: snapshot?.piSessionID, fetch: request)
         images.askAgain()
         if let preview, snapshot == nil {
@@ -2337,21 +2338,30 @@ public final class NativeThreadStore {
                 // A host that reads pi's session file for a stopped thread (`nativeThreadPreviewCapability`)
                 // sends its history with the problem. Nothing is woken: pi stopped, and Retry starts it. A
                 // store that drew pi's own history keeps it (`preview`).
-                if let id = value.startProblem?.heldOpening?.operationID,
-                   let index = value.provisional.firstIndex(where: { $0.operationID == id && $0.status == "pending" }) {
-                    value.provisional[index].status = NativeThreadMessage.heldStatus
+                let operations = Set(value.startProblem?.heldOpening?.operations ?? [])
+                if !operations.isEmpty {
+                    for index in value.provisional.indices where value.provisional[index].status == "pending" {
+                        if let id = value.provisional[index].operationID, operations.contains(id) {
+                            value.provisional[index].status = NativeThreadMessage.heldStatus
+                        }
+                    }
+                    images.configure(sessionID: value.piSessionID, fetch: request)
+                    images.beginReview(value.startProblem?.heldOpening?.revision)
                 }
                 if value.isPreview, value != snapshot { preview(value) }
-                if let id = value.startProblem?.heldOpening?.operationID,
-                   let row = value.provisional.first(where: { $0.operationID == id && $0.status == NativeThreadMessage.heldStatus }) {
-                    // Keep any already-loaded history. Replace an optimistic echo or
-                    // startup row by operation, never by matching the user's words.
+                if !operations.isEmpty {
+                    // Preserve already-loaded history while replacing every optimistic
+                    // echo with its host-owned draft, in the exact order to be retried.
+                    let rows = value.provisional.filter { $0.status == NativeThreadMessage.heldStatus }
                     var current = snapshot ?? value
-                    current.provisional.removeAll { $0.operationID == id || $0.entryID == row.entryID }
-                    if !messages.contains(where: { $0.operationID == id }) { current.provisional.append(row) }
-                    let echoed = pending.contains { $0.operationID == id || $0.entryID == row.entryID }
-                    if echoed { pending.removeAll { $0.operationID == id || $0.entryID == row.entryID } }
-                    if current != snapshot || echoed {
+                    let landed = Set(messages.compactMap(\.operationID))
+                    current.provisional.removeAll { row in
+                        row.status == NativeThreadMessage.heldStatus || row.operationID.map(operations.contains) == true
+                    }
+                    current.provisional += rows.filter { $0.operationID.map(landed.contains) != true }
+                    let echoes = pending.count
+                    pending.removeAll { $0.operationID.map(operations.contains) == true }
+                    if current != snapshot || echoes != pending.count {
                         snapshot = current
                         derive()
                     }
@@ -2628,7 +2638,10 @@ public final class NativeThreadStore {
     private static func isLiveStatus(_ status: String?) -> Bool { status == "running" || status == "streaming" }
 
     private func clearStartProblem() {
-        if startProblem != nil { startProblem = nil }
+        if startProblem != nil {
+            images.beginReview(nil)
+            startProblem = nil
+        }
         if case .failed? = startRestart { startRestart = nil }
     }
 

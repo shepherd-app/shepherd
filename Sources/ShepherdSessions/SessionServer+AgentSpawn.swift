@@ -84,7 +84,8 @@ extension SessionServer {
         if spawn.problem == nil, !Self.folderExists(pane.cwd) { spawn.problem = PiHomeProblem("folder missing: \(pane.cwd)") }
         if let bound = pane.sessionID, await sessionInfo(sessionID: bound)?.isAlive == true { return nil }
         if let bound = pane.sessionID, let opening = await heldOpening(sessionID: bound) {
-            guard spawn.retry == HeldOpening(sessionID: bound, operationID: opening),
+            guard let retry = spawn.retry, retry.sessionID == bound, retry.operationID == opening,
+                  await enqueueValue({ self.canRetry(retry, agent: agentID) }),
                   let route = spawn.retryRoute else { return nil }
             do {
                 let resolved = try await checkRetry(agent, model: route)
@@ -102,6 +103,8 @@ extension SessionServer {
                 let (_, events) = AsyncStream<AgentStartupReceipt.Status>.makeStream(bufferingPolicy: .bufferingNewest(1))
                 spawn.startup = AgentStartup(opening: nil, events: events, waitsForBinding: true, transferredOpeningID: opening)
             }
+            spawn.startup?.approvedModel = spawn.agent.model
+            spawn.startup?.approvedThinking = spawn.agent.thinkingLevel?.rawValue
         } else if spawn.retry != nil { return nil }
         // Read just before pi spawns: the pane still holds the agent, and nothing bound it meanwhile.
         let wanted = spawn.stillWanted

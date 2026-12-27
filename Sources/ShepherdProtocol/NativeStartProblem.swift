@@ -6,7 +6,17 @@ public struct HeldOpening: Codable, Hashable, Sendable {
     public let sessionID: SessionID
     public let operationID: UUID
 
-    public init(sessionID: SessionID, operationID: UUID) {
+    /// Rotated whenever the held set changes. Absent from older hosts, which
+    /// cannot authorize a complete reviewed set.
+    public let revision: UUID?
+    public let operations: [UUID]?
+    public let imageCounts: [Int]?
+
+    public init(sessionID: SessionID, operationID: UUID, revision: UUID? = nil,
+                operations: [UUID]? = nil, imageCounts: [Int]? = nil) {
+        self.revision = revision
+        self.operations = operations
+        self.imageCounts = imageCounts
         self.sessionID = sessionID
         self.operationID = operationID
     }
@@ -111,6 +121,7 @@ public struct NativeStartCause: Codable, Hashable, Sendable {
         case unreadable
         /// The person stopped it while it was starting.
         case stoppedByPerson
+        case routeMismatch
     }
 
     public var reason: Reason

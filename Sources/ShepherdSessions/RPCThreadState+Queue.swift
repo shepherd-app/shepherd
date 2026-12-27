@@ -300,6 +300,7 @@ extension RPCThreadState {
         recoveryAtLaunch = nil
         if delivery == .interrupt { interruptGoal() }
         let resumes = fromPerson || items.isEmpty
+        openingTracked(id)
         items.append(item)
         if resumesMoved { resumeForHandOff() }
         if delivery == .interrupt {
@@ -818,6 +819,7 @@ extension RPCThreadState {
             return
         }
         items.removeAll { item in batch.contains { $0.entry.id == item.entry.id } }
+        openingTracked(id)
         dispatches.append(dispatched)
         if expectsMessage {
             var row = NativeThreadMessage.pendingSend(operationID: id, text: text, images: images.count,

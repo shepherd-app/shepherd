@@ -635,12 +635,15 @@ public final class RemoteHostClient: @unchecked Sendable {
 
     /// Starts a thread on the background host as this Mac's own app does (`startThread`).
     /// Read-only reconciliation after losing a create reply. nil while the host still owns provisioning.
-    public func localStartResult(_ agent: AgentID) async throws -> Bool? {
+    public func localStartResult(_ agent: AgentID, receipt: UUID?) async throws -> Bool? {
         guard isLocal else { throw RemoteHostClientError.disconnected }
         let reply = try await request(cancellable: true) { .stateFetch(id: $0) }
         guard case .state(_, let state) = reply else { throw Self.unexpected(reply, "Unexpected state reply") }
         if state.pendingLocalStarts?.contains(agent) == true { return nil }
-        return state.agents.contains { $0.id == agent }
+        guard let row = state.agents.first(where: { $0.id == agent }) else { return false }
+        // Older hosts cannot prove which input a provisional row owns.
+        if let receipt, row.localOpeningReceipt != receipt { return nil }
+        return true
     }
 
     public func startThread(_ thread: RemoteThreadStart) async throws -> AgentID {
