@@ -1063,13 +1063,13 @@ struct RemoteReplyTests {
     static func caseName(_ reply: RemoteReply) -> String {
         switch reply {
         case .nativeThreadChanged, .nativeThreadDelta, .fleetDigest, .nativeThread, .uploadResult, .creationOptions, .helloOk, .agentResult, .ok, .paneOpened, .error,
-             .state, .stateChanged, .attached, .output, .sessionExited, .dirListing, .models, .spaceAdded,
+             .state, .stateChanged, .stateDelta, .attached, .output, .sessionExited, .dirListing, .models, .spaceAdded,
              .agentCreated, .automationResult, .forgeResult, .instructions, .suggestions, .dictation, .usage, .hostSettings, .hostInventory, .hostUpdate, .skills, .hooks, .projects, .logicalProjects, .projectExecution, .projectExecutionChanged, .design, .designChanged, .designSystemsChanged, .fleetViewChanged,
              .logicalProjectRuntime, .capabilitiesChanged, .tunnel, .browserClaimed, .browserDrive, .designRelay, .agentNotify, .appRelay, .settingsChanged, .fleetIdentity, .fleetPaired, .fleetResult, .fleetSyncReply, .fleetRepoManifestAck, .fleetSnapshotAck, .fleetDevices, .fleetPressureSample, .fleetCheckReport, .fleetDispatchAccepted, .fleetDispatchState, .fleetPeerCall, .toolFinished, .threadNotice, .agentStartProblem, .automationsChanged, .automationNotify, .designNotesChanged, .designGitChanged, .designImportProgress, .hostConfig, .apps, .appsChanged, .pullRequestLinks, .agentChildrenChanged:
             return Wire.caseName(reply)
         }
     }
-    static let caseCount = 73
+    static let caseCount = 74
 
     static let samples: [RemoteReply] = [
         .nativeThreadDelta(id: 99, delta: NativeThreadDeltaTests.sample),
@@ -1131,6 +1131,8 @@ struct RemoteReplyTests {
         .error(id: 2, code: "unauthorized", message: "bad token"),
         .state(id: 3, state: S.state),
         .stateChanged(state: ShepherdState()),
+        .stateDelta(base: 0, sequence: 1, delta: ShepherdStateDelta(from: ShepherdState(), to: S.state)),
+        .stateDelta(base: 4, sequence: 5, delta: ShepherdStateDelta(from: S.state, to: ShepherdState())),
         .attached(id: 5, attachment: RemoteAttachment(sessionID: S.session, cols: 80, rows: 24, viewportGeneration: 2)),
         .output(sessionID: S.session, data: Data("screen bytes \u{1B}[31m".utf8)),
         .sessionExited(sessionID: S.session, code: 0),
@@ -1741,7 +1743,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.automationsCapability,
             RemoteProtocol.terminalActivityCapability,
             RemoteProtocol.reviewCommitCapability,
-            RemoteProtocol.thinkingLevelsCapability,
+            RemoteProtocol.thinkingLevelsCapability, RemoteProtocol.stateDeltaCapability,
             RemoteProtocol.changesCapability,
             RemoteProtocol.nativeContextCapability,
             RemoteProtocol.createAgentImagesCapability, RemoteProtocol.createAgentNoSpaceCapability,
@@ -1757,7 +1759,8 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.checkpointRecoveryCapability,
             RemoteProtocol.nativeQueueSubagentCapability, RemoteProtocol.nativeInterruptCapability, RemoteProtocol.browserTunnelCapability, RemoteProtocol.browserDriveCapability,
             RemoteProtocol.browserTabsCapability,
-            RemoteProtocol.nativeServiceTierCapability, RemoteProtocol.nativeImagesCapability, RemoteProtocol.nativeReplyImagesCapability, RemoteProtocol.nativeQuestionPreviewCapability, RemoteProtocol.nativeBackgroundTasksCapability,
+            RemoteProtocol.nativeServiceTierCapability, RemoteProtocol.nativeImagesCapability, RemoteProtocol.nativeReplyImagesCapability,
+            RemoteProtocol.nativeQuestionPreviewCapability, RemoteProtocol.nativeBackgroundTasksCapability,
             RemoteProtocol.createAgentServiceTierCapability, RemoteProtocol.createAgentIDCapability,
             RemoteProtocol.nativeGoalCapability, RemoteProtocol.goalExperimentCapability, RemoteProtocol.projectsExperimentCapability, RemoteProtocol.orchestratorsExperimentCapability,
             RemoteProtocol.designToolExperimentCapability,
@@ -1798,6 +1801,8 @@ struct RemoteProtocolConstantTests {
         #expect(RemoteProtocol.nativeThreadRevisionsCapability == "native.revisions.v1")
         #expect(RemoteProtocol.nativeFleetDigestCapability == "native.fleetDigest.v1")
         #expect(RemoteProtocol.nativeThreadDeltaCapability == "native.thread.delta.v1")
+        #expect(RemoteProtocol.stateDeltaCapability == "state.delta.v1")
+        #expect(RemoteProtocol.clientCapabilities.contains(RemoteProtocol.stateDeltaCapability))
         #expect(RemoteProtocol.fleetCapability == "fleet.v1")
         #expect(RemoteProtocol.fleetPressureCapability == "fleet.pressure.v1")
         #expect(RemoteProtocol.fleetCheckCapability == "fleet.check.v1")

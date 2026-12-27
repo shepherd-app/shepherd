@@ -24,6 +24,15 @@
 - Clients check host-offered capabilities (`Capability.swift`) before sending and hide/disable/fallback on older hosts. Hosts enforce only what `MessageSpec` or the route checks.
 - Hosts push new message kinds only to clients that advertised decoding support in `hello`.
 - New wire fields must be optional or decode with defaults. `capabilitiesChanged` re-offers capabilities when experiments toggle.
+- **State deltas:** a client that lists `state.delta.v1` is pushed `stateDelta`, what changed since the
+  last frame that carried the workspace, in place of `stateChanged`; any other gets the whole workspace.
+  A whole one on the connection (a `state` reply or `stateChanged`) is sequence 0 and each delta is one
+  more. A client that does not hold a delta's `base` drops it and asks `stateFetch`, again and again (1 s to 15 s apart) until a
+  whole one arrives, since no other push may come. The host makes each
+  client's own view first and keeps and diffs only that, so a delta never holds what its whole state would
+  leave out. A new `ShepherdState` property needs one in `ShepherdStateDelta`. A connected client goes on
+  past the frame cap this way; `stateFetch` is still refused `too_large` there, so a
+  new one can't load, and one that lost its base shows its last workspace until the host's fits again.
 - Checklist for adding a message/capability: [rules.md](rules.md#contracts).
 
 ## Server and client behavior
