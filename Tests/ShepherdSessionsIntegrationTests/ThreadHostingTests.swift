@@ -15,8 +15,8 @@ import ShepherdTestSupport
 @MainActor
 struct ThreadHostingTests {
     private func host(threadsStartThreads: Bool = false, worktreeBaseMode: WorktreeBaseMode = .head,
-                      fetch: Bool = false) throws -> (ScratchServer, path: String, token: String) {
-        let h = try ScratchServer.fresh()
+                      fetch: Bool = false, pi: PiSetup = .app) throws -> (ScratchServer, path: String, token: String) {
+        let h = try ScratchServer(pi: pi)
         h.server.serveStubThreads(threadsStartThreads: threadsStartThreads, worktreeBaseMode: worktreeBaseMode, worktreeFetchBeforeCreate: fetch)
         let path = h.dir.appendingPathComponent("h.sock").path
         let tokenURL = h.dir.appendingPathComponent("remote-token")
@@ -191,11 +191,19 @@ struct ThreadHostingTests {
         try await eventuallyOnMain("the next completion in the Mac's Done") { done(&macSidebar, macState.current) == [finished] }
     }
 
+    /// These peer requests probe Pi's current account. A different host
+    /// changing the shared test home's settings invalidates an in-flight probe.
+    private func peerHost() throws -> ScratchServer {
+        try StubPi.installAsEngine()
+        let dir = try makeScratchDirectory("peer-launch")
+        let pi = PiSetup(engine: PiSetup.app.engine, home: dir.appendingPathComponent("pi"), userHome: dir.path)
+        return try host(pi: pi).0
+    }
+
     /// An agent's agent_* tools on the background host: list its peers, spawn one, delete one.
     /// Before the host served peers they all answered `agent peers unavailable (unsupported)`.
     @Test func anAgentListsSpawnsAndDeletesPeersOnTheHost() async throws {
-        try StubPi.installAsEngine()
-        let (h, _, _) = try host()
+        let h = try peerHost()
         defer { h.stop() }
         let space = Space(name: "acme-web", path: h.dir.path)
         try await h.server.addSpace(space)
@@ -217,8 +225,9 @@ struct ThreadHostingTests {
 
         try caller.send(.spawnAgent(id: 2, agentID: lead.id, cwd: space.path, prompt: "Check the build",
                                     model: "claude-fable-5-1", thinking: "low"))
-        guard case .agents(2, let spawned, _) = try await caller.reply(), let id = spawned.first?.id else {
-            Issue.record("agent_spawn not served"); return
+        let reply = try await caller.reply()
+        guard case .agents(2, let spawned, _) = reply, let id = spawned.first?.id else {
+            Issue.record("agent_spawn not served: \(reply)"); return
         }
         let created = h.server.state.agents.first { $0.id == id }
         #expect(created?.spaceID == space.id)
@@ -237,8 +246,7 @@ struct ThreadHostingTests {
     /// agent_spawn may name a harness that is on: its model is checked against the harness's own list, an empty one takes its
     /// first, and one that is off, missing, or doesn't offer the model is refused with what is on. The new thread is told which are on.
     @Test func agentSpawnStartsOnAHarnessThatIsOnAndRefusesOneThatIsOff() async throws {
-        try StubPi.installAsEngine()
-        let (h, _, _) = try host()
+        let h = try peerHost()
         defer { h.stop() }
         h.server.harnesses = [.kestrel: SpawnHarness()]
         let space = Space(name: "acme-web", path: h.dir.path)

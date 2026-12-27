@@ -427,19 +427,26 @@ struct NewThreadPage: View {
     private func controlChips(short: Bool) -> some View {
         let levels = draft.thinkingLevels(vm)
         let tiers = draft.serviceTiers(vm)
-        let label = draft.selectedHarness.map { HarnessModelPicker.name(of: $0) + ", " + AgentEngine.parse(draft.model).model } ?? "default model"
+        let readiness = draft.readiness(vm)
+        let choosing = readiness.map { !$0.keepsChoice } ?? false
+        let label = choosing ? NewThreadReadiness.pickModel : draft.selectedHarness.map { HarnessModelPicker.name(of: $0) + ", " + AgentEngine.parse(draft.model).model } ?? "default model"
         let summary = ModelSettingsSummary(model: AgentEngine.parse(draft.model).model, thinking: draft.thinkingLevel(vm).rawValue, thinkingOffered: !levels.isEmpty,
                                            speed: draft.serviceTier, speedOffered: tiers.count > 1, shortenedName: short,
                                            qualified: draft.catalog?.isAmbiguous(draft.model) ?? false,
                                            displayName: ModelNames.shared.name(of: draft.model))
         return Button { openModels() } label: {
-            SHModelSettingsLabel(model: summary.name, thinking: summary.thinking, fast: summary.fast, harnessID: draft.selectedHarness?.rawValue)
+            if choosing {
+                SHModelSettingsLabel(model: NewThreadReadiness.Action.chooseModel.title)
+            } else {
+                SHModelSettingsLabel(model: summary.name, thinking: summary.thinking, fast: summary.fast, harnessID: draft.selectedHarness?.rawValue,
+                                     warning: readiness != nil)
+            }
         }
         .buttonStyle(.shComposerChip(active: menu == .settings))
         .background { ComposerMenuRegion(dismissal: dismissal) }
-        .help("Model settings: \(label)")
-        .accessibilityLabel("Model settings: \(draft.model.isEmpty ? "default model" : ModelNames.shared.name(of: draft.model) ?? draft.model)")
-        .accessibilityValue(summary.value)
+        .help(readiness?.card?.title ?? "Model settings: \(label)")
+        .accessibilityLabel("Model settings: \(choosing ? "none chosen" : draft.model.isEmpty ? "default model" : ModelNames.shared.name(of: draft.model) ?? draft.model)")
+        .accessibilityValue(readiness?.card?.title ?? summary.value)
     }
 
     // MARK: Menus
@@ -521,10 +528,10 @@ struct NewThreadPage: View {
                               }, openSettings: { engine in
                                   menu = nil
                                   vm.openHarnessSettings(engine, hostID: draft.place?.host ?? draft.pickedMac(vm)?.id)
-                              }, close: { menu = nil; composing = true }, retry: {
+                              }, close: { menu = nil; composing = true }, act: act, retry: {
                                   await vm.retryFailedModels(hostID: draft.place?.host ?? draft.pickedMac(vm)?.id)
                                   await draft.refreshModels(vm)
-                                  picker.update(draft.harnessPicker, current: draft.model)
+                                  picker.update(draft.shownPicker(vm), current: draft.model)
                               })
                     // The rail can change during insertion. Comparing the same mutable
                     // picker reference can replay the opening tab when the animation ends.
@@ -535,13 +542,13 @@ struct NewThreadPage: View {
         .background { ComposerMenuRegion(dismissal: dismissal) }
         .pickerPlacement(pickerRoom)
         .shAnimation(.overlay, value: menu == .settings)
-        .onChange(of: draft.harnessPicker) { _, models in
+        .onChange(of: draft.shownPicker(vm)) { _, models in
             if menu == .settings { picker.update(models, current: draft.model) }
         }
         .onAppear {
             // A live overlay can remount during layout. Only previews bypass openModels().
             if let previewPicker, menu == .settings {
-                picker.open(draft.harnessPicker, recent: RecentModels.load().map(\.id), current: draft.model)
+                picker.open(draft.shownPicker(vm), recent: RecentModels.load().map(\.id), current: draft.model)
                 if let tab = previewPicker.tab { picker.choose(tab: tab) }
                 if !previewPicker.query.isEmpty { picker.query = previewPicker.query }
             }
@@ -758,15 +765,44 @@ struct NewThreadPage: View {
         }
     }
 
+    /// What a button of the picker's notice does. Those that fix a harness open its page in Settings; the draft waits here.
+    private func act(_ action: NewThreadReadiness.Action) {
+        let host = draft.place?.host
+        switch action {
+        case .setUpHarnesses:
+            menu = nil
+            vm.openHarnessSettings(draft.listing?.enabledHarnesses?.first.map { AgentEngine(rawValue: $0) } ?? .pi, hostID: host)
+        case .signIn(let engine, _), .turnOn(let engine), .install(let engine):
+            menu = nil
+            vm.openHarnessSettings(engine, hostID: host)
+        case .use(let model):
+            RecentModels.record(model, thread: nil)
+            draft.setModel(model)
+            menu = nil
+            composing = true
+        case .chooseModel, .chooseThinking: break
+        case .tryAgain:
+            Task {
+                await vm.retryFailedModels(hostID: host)
+                await draft.refreshModels(vm)
+                picker.update(draft.shownPicker(vm), current: draft.model)
+            }
+        }
+    }
+
     /// The chip, or Choose Model… (⌘M): the picker opens on the current model's harness, its search taking the keyboard.
     private func openModels() {
         guard menu != .settings else { menu = nil; return }
         if commandQuery != nil { dismissedQuery = draft.prompt }
-        picker.open(draft.harnessPicker, recent: RecentModels.load().map(\.id), current: draft.model)
+        picker.open(draft.shownPicker(vm), recent: RecentModels.load().map(\.id), current: draft.model)
+        if let engine = draft.setupHarnessShown {
+            draft.setupHarnessShown = nil
+            picker.choose(tab: HarnessPickerState.id(.harness(engine)))
+        }
         menu = .settings
         Task {
             await draft.refreshModels(vm)
-            picker.update(draft.harnessPicker, current: draft.model)
+            picker.update(draft.shownPicker(vm), current: draft.model)
         }
     }
 }

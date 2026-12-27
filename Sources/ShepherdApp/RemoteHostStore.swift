@@ -1154,7 +1154,8 @@ final class RemoteHostStore {
         worktreeFetchFirst: Bool? = nil,
         initialImages: [NativeImage] = [],
         serviceTier: ServiceTier? = nil,
-        agentID: AgentID? = nil
+        agentID: AgentID? = nil,
+        thinkingPicked: Bool = false
     ) async throws -> AgentID {
         return try await client(hostID).createAgent(
             spaceID: spaceID,
@@ -1167,7 +1168,8 @@ final class RemoteHostStore {
             worktreeFetchFirst: worktreeFetchFirst,
             initialImages: initialImages,
             serviceTier: serviceTier,
-            agentID: agentID
+            agentID: agentID,
+            thinkingPicked: thinkingPicked
         )
     }
 

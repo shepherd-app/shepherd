@@ -497,7 +497,9 @@ struct KestrelThreadTests {
     /// A ChatGPT model's speed is Kestrel's own: the thread offers it, a change reaches the engine and the record, and the
     /// next start keeps it. Pi's speed file is never written. Nothing is sent to a model, so no account is used.
     @Test func aChatGPTModelsSpeedIsKestrelsOwnAndAFixtureModelHasNone() async throws {
-        let kestrel = try await KestrelHost.launch()
+        let kestrel = try await KestrelHost.launch(listedModels: """
+            {"version":1,"models":[{"provider":"fixture","id":"fixture"},{"provider":"openai","id":"fixture","serviceTiers":["standard","fast"]}]}
+            """)
         defer { kestrel.stop() }
         let server = kestrel.host.server
         let plain = try await kestrel.startThread()
@@ -544,6 +546,8 @@ struct KestrelThreadTests {
         let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }
         let server = kestrel.host.server
+        try StubPi.installAsEngine()
+        server.setHarnesses([:])
         let id = try await server.startNewAgent(kestrel.config(model: "fixture/fixture"), launch: AgentLaunchSettings(), defaultServiceTier: .standard)
         #expect(server.state.agents.first { $0.id == id }?.engine == nil)
 
@@ -581,7 +585,7 @@ struct KestrelThreadTests {
         do {
             _ = try await kestrel.host.server.startNewAgent(config, launch: AgentLaunchSettings(), defaultServiceTier: .standard)
         } catch let error as AgentStartFailure { failure = error }
-        #expect(failure?.message == "Kestrel can't run this kind of thread yet. Pick a Pi model.")
+        #expect(failure?.message == "Kestrel can't run this kind of thread. Choose a compatible harness.")
         #expect(kestrel.host.server.state.agents.isEmpty)
     }
 
@@ -602,7 +606,17 @@ struct KestrelThreadTests {
     @Test func aModelKestrelCannotRunKeepsTheThreadWithTheReason() async throws {
         let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }
-        let thread = try await kestrel.startThread(model: "kestrel:github-copilot/some-model")
+        await #expect(throws: AgentStartFailure.self) {
+            try await kestrel.startThread(model: "kestrel:github-copilot/some-model")
+        }
+        #expect(kestrel.host.server.state.agents.isEmpty)
+        // An already saved thread with the same unsupported model must still
+        // keep its place and present the adapter's original explanation.
+        let config = kestrel.config(model: "github-copilot/some-model")
+        var (agent, tab, _) = config.thread(id: AgentID(), in: kestrel.host.server.state, defaultServiceTier: .standard)
+        agent.engine = .kestrel
+        try await kestrel.host.server.addAgent(agent, withTab: tab)
+        let thread = try await kestrel.respawn(agent)
         let problem = try await thread.snapshot("why it can't start") { $0.startProblem != nil }
         #expect(problem.startProblem?.lines.contains { $0.contains("Kestrel can't use github-copilot models yet") } == true)
     }
@@ -646,7 +660,8 @@ struct KestrelHost {
         let (provider, input, port) = (scripted.process, scripted.input, scripted.port)
 
         var command = [try #require(binary, "shepherd-kestrel-engine was not built beside the tests").path]
-        if let listedModels {
+        do {
+            let listedModels = listedModels ?? #"{"version":1,"models":[{"provider":"fixture","id":"fixture","images":true}]}"#
             let script = directory.appendingPathComponent("kestrel-engine")
             try """
                 #!/bin/sh
@@ -667,6 +682,7 @@ struct KestrelHost {
                               "HOME": directory.appendingPathComponent("home", isDirectory: true).path].merging(environment) { $1 }
         let host = try ScratchServer(dir: directory, modelCatalog: { catalog }, pi: pi)
         host.server.harnesses[.kestrel] = KestrelHarness(engine)
+        host.server.setHarnesses(["kestrel": true])
         try await host.server.addSpace(Space(name: "kestrel", path: project.path))
         return KestrelHost(host: host, engine: engine, project: project, provider: provider, providerInput: input)
     }

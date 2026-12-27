@@ -86,13 +86,16 @@ struct AgentStartProblemTests {
         #expect(store.messages.map(\.entryID) == ["user:1733234567890", "assistant:1733234567891"],
                 "the thread keeps its history")
         #expect(vm.state.agents.contains { $0.id == id } && server.state.agents.contains { $0.id == id })
+        // The row follows the host's batched state, which can land just after the reason.
+        try await eventuallyOnMain("the row in Needs you") { vm.sidebarLists.needsYou.contains { $0.id == .local(id) } }
         if c.kind == .notSignedIn {
             // AgentNotSignedIn: it waits for a sign-in, in Needs you.
             let row = try #require(vm.sidebarLists.needsYou.first { $0.id == .local(id) })
             #expect(row.leading == .dot(.attention) && row.accessory == .reason("sign in"))
         } else {
-            let row = try #require(vm.sidebarLists.recents.first { $0.id == .local(id) })
-            #expect(row.leading == .dot(.failed) && row.accessory == .text("can't start", tone: .failed))
+            // It waits on the person too: its thread says why and offers Retry.
+            let row = try #require(vm.sidebarLists.needsYou.first { $0.id == .local(id) })
+            #expect(row.leading == .dot(.attention) && row.accessory == .reason("can't start"))
         }
         // A stopped agent's pane never starts pi again on its own.
         #expect(launches() == 1)

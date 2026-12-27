@@ -334,6 +334,8 @@ struct NativeStartRestartTests {
     @Test(arguments: NativeStartProblem.Kind.allCases)
     func theThreadHeaderSaysStoppedOnlyForOneThatHadServed(kind: NativeStartProblem.Kind) {
         #expect(NativeStartProblem(kind: kind).statusLabel == (kind == .stopped ? "Stopped" : "Can't start"))
+        let cause = NativeStartCause(reason: .timedOut, harness: "kestrel", model: "openai/gpt-6")
+        #expect(NativeStartProblem(kind: kind, cause: cause).statusLabel == "Can't start", "it never served")
     }
 }
 

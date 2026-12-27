@@ -48,7 +48,16 @@ public struct NativeStartProblem: Codable, Hashable, Sendable {
     /// A message sent to this stopped thread starts it again and goes to it; nil when only Retry starts it.
     public var resumesOnSend: Bool?
 
-    public init(kind: Kind, exitCode: Int32? = nil, signal: Int32? = nil, lines: [String] = [], resumesOnSend: Bool? = nil) {
+    /// What stopped a start, on which harness and model, for a client that says it in its own words. nil from an older host,
+    /// and for a harness that served before it stopped: `kind` and `lines` then say it.
+    public var cause: NativeStartCause?
+    /// The thread's first message was never read, and the host holds it for Retry. nil when it holds none.
+    public var holdsMessage: Bool?
+
+    public init(kind: Kind, exitCode: Int32? = nil, signal: Int32? = nil, lines: [String] = [], resumesOnSend: Bool? = nil,
+                cause: NativeStartCause? = nil, holdsMessage: Bool? = nil) {
+        self.cause = cause
+        self.holdsMessage = holdsMessage
         self.kind = kind
         self.exitCode = exitCode
         self.signal = signal
@@ -56,7 +65,7 @@ public struct NativeStartProblem: Codable, Hashable, Sendable {
         self.resumesOnSend = resumesOnSend
     }
 
-    private enum CodingKeys: String, CodingKey { case kind, exitCode, signal, lines, resumesOnSend }
+    private enum CodingKeys: String, CodingKey { case kind, exitCode, signal, lines, resumesOnSend, cause, holdsMessage }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -65,5 +74,40 @@ public struct NativeStartProblem: Codable, Hashable, Sendable {
         signal = try? c.decodeIfPresent(Int32.self, forKey: .signal)
         lines = (try? c.decodeIfPresent([String].self, forKey: .lines)) ?? []
         resumesOnSend = try? c.decodeIfPresent(Bool.self, forKey: .resumesOnSend)
+        // A reason a newer host names leaves `kind` and `lines` to say it.
+        cause = try? c.decodeIfPresent(NativeStartCause.self, forKey: .cause)
+        holdsMessage = try? c.decodeIfPresent(Bool.self, forKey: .holdsMessage)
+    }
+}
+
+/// What stopped a thread's start, as facts a client words itself (`NativeStartProblem.cause`).
+public struct NativeStartCause: Codable, Hashable, Sendable {
+    public enum Reason: String, Codable, Hashable, Sendable, CaseIterable {
+        /// It wasn't ready in time, so Shepherd stopped it.
+        case timedOut
+        /// It ended before it was ready.
+        case exited
+        case signedOut
+        /// Switched off in Settings.
+        case off
+        case notInstalled
+        /// It no longer offers the thread's model.
+        case modelGone
+        /// Its models couldn't be read, so nothing says the thread's can run.
+        case unreadable
+        /// The person stopped it while it was starting.
+        case stoppedByPerson
+    }
+
+    public var reason: Reason
+    /// `AgentEngine.rawValue`.
+    public var harness: String
+    /// "provider/id", as the harness names it.
+    public var model: String?
+
+    public init(reason: Reason, harness: String, model: String? = nil) {
+        self.reason = reason
+        self.harness = harness
+        self.model = model
     }
 }

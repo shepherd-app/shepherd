@@ -454,7 +454,7 @@ private struct TreeBuilder {
             }
             guard let project else { continue }
             let notSignedIn = source.notSignedIn.contains(agent.id)
-            let waiting = agent.status == .blocked || notSignedIn
+            let waiting = agent.status == .blocked || notSignedIn || (agent.startPhase == .cantStart && automation == nil)
             let run = automation.flatMap { source.openRuns[$0.id] }.flatMap { $0.agentID == agent.id ? $0 : nil }
             let live = automation != nil && AutomationRow.isLive(agent, run: run)
             var row = SidebarDerivation.localRow(agent, automation: automation, run: run, needsYou: waiting,
@@ -516,7 +516,7 @@ private struct TreeBuilder {
                 iconSpace = space.id
             }
             guard let project else { continue }
-            let waiting = !host.offline && agent.status == .blocked
+            let waiting = !host.offline && (agent.status == .blocked || (agent.startPhase == .cantStart && automation == nil))
             var row = SidebarDerivation.remoteRow(agent, host: host, automation: automation != nil, needsYou: waiting)
             row.context = .init(space: projects[project]?.name, engine: (agent.engine ?? .pi).rawValue,
                                 icon: state.sidebarIcons?[iconSpace.rawValue])

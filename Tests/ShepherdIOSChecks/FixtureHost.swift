@@ -256,7 +256,7 @@ final class FixtureHost: @unchecked Sendable {
                             thinkingLevels: data.thinkingLevels, serviceTiers: data.serviceTiers, contexts: data.contexts,
                             withoutImages: data.withoutImages, newThreadModels: data.newThreadModels,
                             enabledHarnesses: data.enabledHarnesses, failedHarnesses: data.failedHarnesses, names: data.names,
-                            museEmptyReason: data.museEmptyReason)]
+                            museEmptyReason: data.museEmptyReason, harnessProblems: data.harnessProblems)]
         case .fleetRead(let id) where data.fleet != nil:
             note("fleetRead")
             return [.fleetResult(id: id, result: FleetResult(snapshot: data.fleet!))]
@@ -331,7 +331,7 @@ final class FixtureHost: @unchecked Sendable {
             // A host's form reads its update status; Check and Install stay mutations.
             return [.hostUpdate(id: id, status: HostUpdateStatus(version: "0.4.2", build: "1201", channel: "nightly", phase: .upToDate))]
         case .attach(let id, _, _, _, _), .paste(let id, _, _, _), .openPane(let id, _, _, _), .closePane(let id, _, _),
-             .resizePaneSplit(let id, _, _, _), .addSpace(let id, _), .createAgent(let id, _, _, _, _, _, _, _, _, _, _, _),
+             .resizePaneSplit(let id, _, _, _), .addSpace(let id, _), .createAgent(let id, _, _, _, _, _, _, _, _, _, _, _, _),
              .agentAction(let id, _, _), .upload(let id, _), .hostUpdate(let id, _),
              .hostUpdateGate(let id, _), .spaceAction(let id, _, _), .spaceLifecycle(let id, _, _), .spaceIcon(let id, _, _), .startThread(let id, _), .focusThread(let id, _, _),
              .projectExecutors(let id, _):
