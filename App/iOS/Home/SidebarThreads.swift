@@ -18,6 +18,7 @@ final class SidebarThreads {
 
     static let pinsKey = "shepherd.ios.sidebar.pinned"
     static let collapsedKey = "shepherd.ios.sidebar.collapsedSections"
+    static let sectionOrderKey = "shepherd.ios.sidebar.sectionOrder"
     static let foldsKey = "shepherd.ios.sidebar.openFolds"
 
     /// The sections folded to their header (their raw names) and the sent-thread and run-group chevrons opened, as the Mac keeps them
@@ -25,6 +26,9 @@ final class SidebarThreads {
     /// rows read them (`SidebarListing.swift`).
     private(set) var collapsedSections: Set<String>
     private(set) var openFolds: Set<String>
+    /// The order the person gave the sections (their raw names), nil for the standard one: this device's, one for both of iPhone Duo's
+    /// displays. `SidebarSectionOrder` reads it.
+    private(set) var sectionOrder: [String]?
     /// The Projects section's "Show archived (N)" is open. Session-only, as the Mac's (`showsArchivedProjects`).
     var showsArchivedProjects = false
     /// What the shared sidebar's rows keep between redraws, and the chevrons a selected thread opens.
@@ -47,6 +51,7 @@ final class SidebarThreads {
         state = FleetSidebarState(pins: saved)
         collapsedSections = Set(defaults.stringArray(forKey: Self.collapsedKey) ?? [])
         openFolds = Set(defaults.stringArray(forKey: Self.foldsKey) ?? [])
+        sectionOrder = defaults.stringArray(forKey: Self.sectionOrderKey)
         track()
     }
 
@@ -87,6 +92,12 @@ final class SidebarThreads {
     func toggleSection(_ section: String) {
         if collapsedSections.contains(section) { collapsedSections.remove(section) } else { collapsedSections.insert(section) }
         defaults.set(collapsedSections.sorted(), forKey: Self.collapsedKey)
+    }
+
+    /// The sections were reordered, or (nil) put back in the standard order.
+    func setSectionOrder(_ order: [String]?) {
+        sectionOrder = order
+        defaults.set(order, forKey: Self.sectionOrderKey)
     }
 
     /// A sender's or an automation's chevron: show or hide what is under it.

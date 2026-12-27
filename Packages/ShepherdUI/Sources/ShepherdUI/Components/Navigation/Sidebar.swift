@@ -125,6 +125,8 @@ public enum SHSidebarMetrics {
     public static let sentLeading: CGFloat = 26
     /// GXSidebarSent: the child's text begins 23pt beyond its parent's text.
     public static let branchIndent: CGFloat = 23
+    /// A section's header and rows while the header is dragged to another place.
+    public static let draggedSectionOpacity: Double = 0.55
     /// The trailing reason a Needs you row shows ("retention?") is cut to this many characters.
     public static let reasonLength = 14
 

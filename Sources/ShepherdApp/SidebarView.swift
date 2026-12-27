@@ -96,7 +96,8 @@ private struct SidebarListsView: View {
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 0) {
                     switch vm.sidebarStyle {
-                    case .activity: SidebarActivityList(vm: vm)
+                    case .activity:
+                        SidebarActivityList(vm: vm) { proxy.scrollTo(AnyHashable($0)) }
                     case .projects:
                         SidebarProjectsList(vm: vm)
                     }
@@ -137,20 +138,27 @@ private struct SidebarListsView: View {
 /// Status groups and Designs in one flat lazy stack; folded groups retain only their header.
 private struct SidebarActivityList: View {
     var vm: ShepherdViewModel
+    /// Scrolls to a section's header.
+    let reveal: (String) -> Void
 
     var body: some View {
+        let drag = vm.sidebarSectionDrag
         let items = vm.sidebarActivityItems
+        let shown = items.shownSections
+        let order = vm.sidebarSectionOrder
+        let lifted = drag.section.map(items.ids(in:)) ?? []
         LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(items) { item in
-                SidebarItemView(vm: vm, item: item)
+                SidebarItemView(vm: vm, item: item, moves: item.section.map { .all(for: $0, shown: shown, order: order) } ?? [], drag: drag)
                     .equatable()
+                    .opacity(lifted.contains(item.id) ? SHSidebarMetrics.draggedSectionOpacity : 1)
                     .shTransition(.list)
             }
         }
         // Rows arriving, leaving, and moving up animate; the key is the rows' ids, never the rows.
         .shAnimation(.list, value: items.map(\.id))
+        .sidebarSectionDragArea(drag, items: items, reveal: reveal) { vm.moveSidebarSection($0, to: $1) }
     }
-
 }
 
 /// One element, a single view whatever it shows (a lazy stack's fast path), redrawn only when
@@ -158,8 +166,13 @@ private struct SidebarActivityList: View {
 private struct SidebarItemView: View, Equatable {
     var vm: ShepherdViewModel
     let item: SidebarActivityItem
+    /// A section header's moves; empty for a row, and for Needs you.
+    let moves: [SidebarSectionMove]
+    let drag: SidebarSectionDrag
 
-    static func == (a: SidebarItemView, b: SidebarItemView) -> Bool { a.vm === b.vm && a.item == b.item }
+    static func == (a: SidebarItemView, b: SidebarItemView) -> Bool {
+        a.vm === b.vm && a.item == b.item && a.moves == b.moves && a.drag === b.drag
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -170,7 +183,11 @@ private struct SidebarItemView: View, Equatable {
                                        toggle: { vm.toggleActivitySection(section) },
                                        markAllSeen: section == .done ? { vm.markAllSidebarDoneSeen() } : nil,
                                        chip: section == .projects ? ("New project", { vm.showNewProject() })
-                                           : section == .orchestrators && vm.orchestratorsAvailable ? ("New Orchestrator", { vm.newOrchestrator() }) : nil)
+                                           : section == .orchestrators && vm.orchestratorsAvailable ? ("New Orchestrator", { vm.newOrchestrator() }) : nil,
+                                       namedActions: moves.accessibilityActions(vm.applySidebarSectionMove))
+                    .sidebarSectionHeader(section, count: count, moves: moves, drag: drag, apply: vm.applySidebarSectionMove) {
+                        vm.moveSidebarSection($0, to: $1)
+                    }
             case .project(let project):
                 LogicalProjectSidebarRow(vm: vm, project: project)
             case .archivedProjects(let count, let shown):

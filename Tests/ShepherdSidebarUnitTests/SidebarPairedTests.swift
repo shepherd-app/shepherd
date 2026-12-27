@@ -68,7 +68,7 @@ struct SidebarPairedTests {
             agent("idle", at: 1), asking, agent("running", .working, at: 4), agent("finished", .done, at: 3),
         ]))
         let result = lists([host])
-        #expect(result.sections.map(\.section) == [.designs, .orchestrators, .automations, .needsYou, .working, .done, .pinned, .recents])
+        #expect(result.sections.map(\.section) == [.needsYou, .designs, .automations, .projects, .orchestrators, .working, .done, .pinned, .recents])
         #expect(result.needsYou.map(\.title) == ["asks"])
         #expect(result.working.map(\.title) == ["running"])
         #expect(result.done.map(\.title) == ["finished"])
@@ -110,7 +110,7 @@ struct SidebarPairedTests {
         }
         let paired = lists([SidebarSource.Host(id: studio, name: "Studio", state: state)])
         let mac = SidebarDerivation.lists(SidebarSource(local: state))
-        #expect(headers(paired) == [.projects, .automations, .working, .recents])
+        #expect(headers(paired) == [.automations, .projects, .working, .recents])
         #expect(headers(paired) == headers(mac))
         let items = paired.presented(selected: nil, shortcuts: false).items(collapsed: [], projects: [row], archivedProjectsShown: false)
         #expect(items.contains(.project(row)), "each Project is a row of its own, not a Projects destination")

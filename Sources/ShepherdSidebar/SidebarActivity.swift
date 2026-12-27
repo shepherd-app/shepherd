@@ -16,6 +16,9 @@ public enum SidebarActivitySection: String, CaseIterable, Hashable, Sendable {
     /// Thread groups (Settings ▸ Experiments ▸ Thread groups): a row per group, its threads under it.
     case groups
 
+    /// Its header's identity in the list, to scroll to.
+    public var headerID: String { "header.\(rawValue)" }
+
     public var title: String {
         switch self {
         case .pinned: "Pinned"
@@ -57,9 +60,14 @@ public enum SidebarActivityItem: Identifiable, Equatable {
     /// A thread group's row in Groups or Pinned; its threads follow while it is open.
     case group(SidebarThreadGroup, open: Bool)
 
+    /// The section a header is for; nil for a row.
+    public var section: SidebarActivitySection? {
+        if case .header(let section, _, _) = self { section } else { nil }
+    }
+
     public var id: AnyHashable {
         switch self {
-        case .header(let section, _, _): AnyHashable("header.\(section.rawValue)")
+        case .header(let section, _, _): AnyHashable(section.headerID)
         case .row(let row):
             row.groupMember ? AnyHashable(GroupRowID(row: row.id)) : row.fleetNested ? AnyHashable(SentRowID(row: row.id)) : AnyHashable(row.id)
         // A loop's waiting Pick in Needs you is a second row for the same automation.
@@ -74,6 +82,21 @@ public enum SidebarActivityItem: Identifiable, Equatable {
 }
 
 extension [SidebarActivityItem] {
+    /// The sections with a header, in order.
+    public var shownSections: [SidebarActivitySection] {
+        compactMap(\.section)
+    }
+
+    /// The identities of what a section lists, its header's among them.
+    public func ids(in section: SidebarActivitySection) -> Set<AnyHashable> {
+        var ids = Set<AnyHashable>(), inside = false
+        for item in self {
+            if let next = item.section { inside = next == section }
+            if inside { ids.insert(item.id) }
+        }
+        return ids
+    }
+
     /// What to scroll to for a thread: the list's identity of its first row, which for a nested or grouped row isn't the
     /// thread's own id.
     public func scrollID(of row: SidebarRowID) -> AnyHashable {
@@ -84,22 +107,26 @@ extension [SidebarActivityItem] {
 }
 
 extension SidebarLists {
-    /// The user's order: Designs, Projects, Orchestrators, Automations, Needs you, Working, Done, Pinned, Recents.
-    /// Pinned is opt-in and follows Done. Projects are not thread rows; `items` places them right after
-    /// Designs, so thread status, attention and pins never move them. Automations' rows are its run threads, which
-    /// `items` folds under `automationRows`.
+    /// Needs you, then the rest in this device's order (`SidebarSectionOrder`). Projects are not thread rows, so theirs are empty here and
+    /// `items` draws them in their place. Automations' rows are its run threads, which `items` folds under `automationRows`.
     public var sections: [(section: SidebarActivitySection, rows: [SidebarListRow])] {
-        // Groups is listed only while there are any (Thread groups on), so the order is the one it always was without them.
-        [(.designs, designs), (.orchestrators, orchestrators), (.automations, automations), (.needsYou, needsYou)] + (groups.isEmpty ? [] : [(.groups, groups.flatMap(\.rows))])
-            + [(.working, working), (.done, done), (.pinned, pinned + pinnedGroups.flatMap(\.rows)), (.recents, recents)]
+        // Groups is listed only while there are any (Thread groups on).
+        ([.needsYou] + order.sections).filter { $0 != .groups || !groups.isEmpty }.map { ($0, rows(of: $0)) }
     }
 
-    /// The phone's Home: the same sections with the threads first, in the Mac's order among themselves, then Designs, Projects and
-    /// Automations, which are its tabs, then Recents, which has no end.
-    private var threadsFirstSections: [(section: SidebarActivitySection, rows: [SidebarListRow])] {
-        let places: Set<SidebarActivitySection> = [.designs, .automations]
-        return sections.filter { !places.contains($0.section) && $0.section != .recents } + sections.filter { places.contains($0.section) }
-            + sections.filter { $0.section == .recents }
+    private func rows(of section: SidebarActivitySection) -> [SidebarListRow] {
+        switch section {
+        case .needsYou: needsYou
+        case .designs: designs
+        case .automations: automations
+        case .projects: []
+        case .orchestrators: orchestrators
+        case .groups: groups.flatMap(\.rows)
+        case .working: working
+        case .done: done
+        case .pinned: pinned + pinnedGroups.flatMap(\.rows)
+        case .recents: recents
+        }
     }
 
     /// `openRunGroups` holds the open automations' keys (`runGroupKey`); a closed one's runs aren't visible.
@@ -120,11 +147,11 @@ extension SidebarLists {
 
     /// `selectedAutomation`: the automation the Automations page shows, marked on its row. `showsProjects` false (Projects off, or no
     /// paired Mac serves them) leaves out that section. The Mac's sidebar and the touch sidebars (iPhone, iPhone Duo, iPad) both list these
-    /// items, so the two have the same sections in the same order; `threadsFirst` (the phone's Home) moves only the places below them.
+    /// items, so all have the same sections, each device in its own order.
     public func items(collapsed: Set<SidebarActivitySection>, openRunGroups: Set<String> = [], projects: [SidebarLogicalProject] = [],
                showsProjects: Bool = true, showsOrchestrators: Bool = false, archivedProjectsShown: Bool? = nil,
-               selectedAutomation: AutomationKey? = nil, forgePins: [SidebarForgePin] = [], forgePinsProblem: String? = nil,
-               threadsFirst: Bool = false) -> [SidebarActivityItem] {
+               selectedAutomation: AutomationKey? = nil, forgePins: [SidebarForgePin] = [],
+               forgePinsProblem: String? = nil) -> [SidebarActivityItem] {
         func block(_ section: SidebarActivitySection, _ rows: [SidebarListRow]) -> [SidebarActivityItem] {
             guard !rows.isEmpty else { return [] }
             let folded = collapsed.contains(section)
@@ -132,7 +159,12 @@ extension SidebarLists {
             return [.header(section, count: rows.count { !$0.fleetNested }, collapsed: folded)] + (folded ? [] : rows.map(SidebarActivityItem.row))
         }
         var items: [SidebarActivityItem] = []
-        for (section, rows) in threadsFirst ? threadsFirstSections : sections {
+        for (section, rows) in sections {
+            // Whether or not there are any: the header and its New project chip are the way to make the first one.
+            if section == .projects {
+                if showsProjects { items += projectBlock(projects, collapsed: collapsed, archivedShown: archivedProjectsShown) }
+                continue
+            }
             if section == .automations {
                 items += automationBlock(collapsed: collapsed, openRunGroups: openRunGroups, selected: selectedAutomation)
                 continue
@@ -166,9 +198,6 @@ extension SidebarLists {
                 continue
             }
             items += block(section, rows)
-            // Projects follow Designs and sit above every thread group, whether or not there are any: the header and its
-            // New project chip are the way to make the first one.
-            if section == .designs, showsProjects { items += projectBlock(projects, collapsed: collapsed, archivedShown: archivedProjectsShown) }
         }
         return items
     }

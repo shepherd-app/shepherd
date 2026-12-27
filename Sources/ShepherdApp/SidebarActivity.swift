@@ -80,6 +80,17 @@ extension ShepherdViewModel {
         }
     }
 
+    /// A header was dropped on another place among the sections.
+    func moveSidebarSection(_ section: SidebarActivitySection, to landing: SidebarSectionOrder.Landing) {
+        sidebarSectionOrder = sidebarSectionOrder.moving(section, to: landing)
+    }
+
+    func applySidebarSectionMove(_ move: SidebarSectionMove) {
+        if let order = move.result { sidebarSectionOrder = order }
+    }
+
+    func resetSidebarSectionOrder() { sidebarSectionOrder = SidebarSectionOrder() }
+
     /// Selecting a sender, or a thread it sent, shows what it sent (Activity: the Spaces tree folds none).
     func openSentFoldsHoldingSelection() {
         guard let selected = selectedSidebarRow else { return }

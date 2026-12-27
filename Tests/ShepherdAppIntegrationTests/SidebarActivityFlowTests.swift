@@ -99,6 +99,31 @@ struct SidebarActivityFlowTests {
         #expect(vm.sidebarWalkRows.map(\.id) == [.local(done.agent.id)])
     }
 
+    /// The order is this Mac app's own: a relaunch reads it back, ⌘1–9 follow it, and a saved order that names Needs you can't lower it.
+    @Test func theSectionOrderSurvivesARelaunchAndResets() async throws {
+        let app = try AppHarness()
+        defer { app.stop() }
+        let space = Fixture.space("workspace", path: app.dir.path)
+        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [
+            Fixture.agent("idle", in: space), Fixture.agent("done", in: space, order: 1, status: .done),
+        ]))
+        func relaunched() -> ShepherdViewModel {
+            ShepherdViewModel(pi: app.server.pi, settings: app.settings, keybindings: app.keybindings, themeManager: app.themeManager,
+                              remoteHosts: app.remoteHosts, sidebarDefaults: app.defaults, themeInstaller: { _ in })
+        }
+        #expect(vm.sidebarShortcutRows.map(\.title) == ["done", "idle"])
+        vm.moveSidebarSection(.recents, to: .before(.done))
+        #expect(vm.sidebarShortcutRows.map(\.title) == ["idle", "done"])
+        #expect(vm.sidebarActivityItems.shownSections == [.recents, .done])
+        #expect(relaunched().sidebarSectionOrder == vm.sidebarSectionOrder)
+        vm.resetSidebarSectionOrder()
+        #expect(app.defaults.object(forKey: ShepherdViewModel.sidebarSectionOrderKey) == nil)
+        // Another build's order: it names Needs you and a section this one doesn't know.
+        let recentsFirst = ["recents", "needsYou", "later"] + SidebarSectionOrder.standard.map(\.rawValue).filter { $0 != "recents" }
+        app.defaults.set(recentsFirst, forKey: ShepherdViewModel.sidebarSectionOrderKey)
+        #expect(relaunched().sidebarLists.sections.prefix(2).map(\.section) == [.needsYou, .recents])
+    }
+
     @Test func deletingASpaceBehindAPageKeepsThePageAndDoesNotReadTheFallbackThread() async throws {
         let app = try AppHarness()
         defer { app.stop() }
@@ -473,6 +498,92 @@ struct SidebarActivityFlowTests {
         #expect(vm.sidebarActivityTail[id] == nil && vm.sidebarActivityFlush == nil && vm.agentLives[id] == nil, "a deleted agent keeps no wait")
     }
 
+    /// Real mouse events on the real window: a header drags to another place, a click still folds it, Escape and letting go beside the
+    /// sidebar change nothing, and Needs you neither moves nor lets anything above it.
+    @Test func sectionHeadersDragWithTheMouse() async {
+        await #expect(processExitsWith: .success) {
+            await recordingErrors { try await Self.dragSections() }
+        }
+    }
+
+    private static func dragSections() async throws {
+        AccessibilityNode.enable()
+        let app = try AppHarness()
+        defer { app.stop() }
+        let space = Fixture.space("workspace", path: app.dir.path)
+        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [
+            Fixture.agent("asking", in: space, status: .blocked), Fixture.agent("done", in: space, order: 1, status: .done),
+            Fixture.agent("idle", in: space, order: 2),
+        ]))
+        vm.settings.projectsEnabled = true
+        let window = OffscreenWindow(size: CGSize(width: 232, height: 650), dark: true, SidebarView(vm: vm).shDensity(.standard))
+        defer { window.close() }
+        /// The middle of a header's title, in window coordinates.
+        func header(_ section: SidebarActivitySection) -> CGPoint? {
+            window.layout()
+            guard let frame = window.controls().first(where: { $0.role == ControlRole.button && $0.label?.hasPrefix("\(section.title), ") == true })?.frame,
+                  !frame.isEmpty else { return nil }
+            let rect = window.window.convertFromScreen(frame)
+            return CGPoint(x: rect.minX + 30, y: rect.midY)
+        }
+        func laidOut(_ sections: [SidebarActivitySection]) async throws {
+            try await eventuallyOnMain("the headers to be laid out as \(sections.map(\.title))") {
+                let tops = sections.compactMap { header($0)?.y }
+                return tops.count == sections.count && tops == tops.sorted(by: >)
+            }
+        }
+        let pointer = PointerDrag(window: window.window)
+        func move(from: CGPoint, to: CGPoint) async throws {
+            try pointer.press(at: from)
+            for step in 1...6 {
+                try pointer.move(to: CGPoint(x: from.x + (to.x - from.x) * CGFloat(step) / 6, y: from.y + (to.y - from.y) * CGFloat(step) / 6))
+                window.layout()
+                await Task.yield()
+            }
+        }
+        func escape() -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.window.windowNumber, context: nil,
+                             characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!
+        }
+        let drag = vm.sidebarSectionDrag
+        try await laidOut([.needsYou, .projects, .done, .recents])
+
+        // Recents onto Needs you lands right under it.
+        let top = try #require(header(.needsYou))
+        try await move(from: try #require(header(.recents)), to: top)
+        #expect(drag.section == .recents && drag.drop?.landing == .before(.projects))
+        try pointer.release(at: top)
+        try await laidOut([.needsYou, .recents, .projects, .done])
+        #expect(vm.collapsedActivitySections.isEmpty, "a drag is not a click")
+        let custom = vm.sidebarSectionOrder
+
+        // Escape, with the button still down.
+        try await move(from: try #require(header(.done)), to: top)
+        #expect(drag.section == .done)
+        let focused = vm.listFocused
+        #expect(vm.handleNavigationKeyDown(escape()))
+        #expect(drag.section == nil && vm.listFocused == focused, "Escape ends the drag and does nothing else")
+        try pointer.move(to: top)
+        try pointer.release(at: top)
+        // Beside the sidebar.
+        let away = CGPoint(x: 400, y: top.y)
+        try await move(from: try #require(header(.done)), to: away)
+        #expect(drag.section == .done && drag.drop == nil)
+        try pointer.release(at: away)
+        // Needs you itself.
+        let bottom = try #require(header(.done))
+        try await move(from: top, to: bottom)
+        #expect(drag.section == nil)
+        try pointer.release(at: bottom)
+        #expect(vm.sidebarSectionOrder == custom && drag.section == nil)
+        try await laidOut([.needsYou, .recents, .projects, .done])
+
+        let done = try #require(header(.done))
+        try pointer.press(at: done)
+        try pointer.release(at: done)
+        try await eventuallyOnMain("a click folds Done") { vm.collapsedActivitySections == [.done] }
+    }
+
     @Test func disclosuresAndMarkAllSeenTakeRealAccessibilityPresses() async {
         await #expect(processExitsWith: .success) {
             await recordingErrors {
@@ -509,26 +620,26 @@ struct SidebarActivityFlowTests {
         let window = OffscreenWindow(size: CGSize(width: 232, height: 650), dark: true, SidebarView(vm: vm).shDensity(density))
         defer { window.close() }
         vm.settings.projectsEnabled = true
-        // Projects sit right under Designs and above Needs you, Working, Done and Pinned, drawn in that order from the real window.
+        // Needs you leads, then the standard order, drawn that way in the real window.
         func header(_ label: String) -> Control? {
             let matches = window.controls().filter { $0.role == ControlRole.button && $0.label == label }
             guard matches.count == 1, matches[0].isEnabled, !matches[0].frame.isEmpty else { return nil }
             return matches[0]
         }
         // Accessibility frames are in screen coordinates, where y grows upward: the higher row has the larger y.
-        let labels = ["Designs, 1, expanded", "Projects, 0, expanded", "Needs you, 1, expanded", "Working, 1, expanded", "Done, 1, expanded", "Pinned, 1, expanded"]
+        let labels = ["Needs you, 1, expanded", "Designs, 1, expanded", "Projects, 0, expanded", "Working, 1, expanded", "Done, 1, expanded", "Pinned, 1, expanded"]
         try await eventuallyOnMain("the expanded headers are laid out in order") {
             let tops = labels.compactMap { header($0)?.frame.maxY }
             return tops.count == labels.count && tops == tops.sorted(by: >)
         }
-        // Its header is a real control: it folds and opens the group, and the folded group still sits above the threads.
+        // Its header is a real control: it folds and opens the group, and the folded group keeps its place.
         let projects = try #require(header("Projects, 0, expanded"))
         #expect(projects.frame.height >= HitArea.desktop.minimum)
         try window.press(try #require(projects.label))
         #expect(vm.collapsedActivitySections.contains(.projects))
-        try await eventuallyOnMain("the folded Projects header is laid out above Needs you") {
-            guard let projects = header("Projects, 0, collapsed"), let needsYou = header("Needs you, 1, expanded") else { return false }
-            return projects.frame.maxY > needsYou.frame.maxY
+        try await eventuallyOnMain("the folded Projects header is laid out above Working") {
+            guard let projects = header("Projects, 0, collapsed"), let working = header("Working, 1, expanded") else { return false }
+            return projects.frame.maxY > working.frame.maxY
         }
         try window.press("Projects, 0, collapsed")
         #expect(!vm.collapsedActivitySections.contains(.projects))
