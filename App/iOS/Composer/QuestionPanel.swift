@@ -110,7 +110,7 @@ struct QuestionPanel: View {
         }
         .fullScreenCover(isPresented: Binding(get: { looking != nil }, set: { if !$0 { looking = nil } })) {
             if let shown = looking {
-                SHQuestionPictureViewer(question: prompt.question, options: pictureOptions, pictures: drawnPictures,
+                SHQuestionPictureViewer(question: prompt.foldedQuestion, options: pictureOptions, pictures: drawnPictures,
                                         looking: Binding(get: { shown }, set: { looking = $0 }),
                                         pick: { number in
                                             pick(number)

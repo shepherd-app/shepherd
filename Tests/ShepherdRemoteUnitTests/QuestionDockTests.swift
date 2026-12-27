@@ -45,6 +45,43 @@ struct QuestionDockTests {
         #expect(worker.questionCount(visible: 1) == 1)
     }
 
+    // MARK: Folded lead decisions
+
+    /// A lead decision folded to one line (the hidden dock, the picture closer's title) keeps its work
+    /// number there, where no source row carries it; the expanded headline stays stripped, so the work
+    /// is never said twice.
+    @Test func aFoldedLeadDecisionKeepsItsWorkNumber() {
+        let address = WorkerConsultation.Address(work: 14, questionID: UUID(), attempt: UUID())
+        func prompt(_ title: String, pictures: [NativeQuestionPicture]? = nil) -> NativeQuestionPrompt {
+            var dialog = NativeThreadDialog(id: "q", kind: .input, title: title, options: ["Keep it", "Drop it"],
+                                            placeholder: "Say anything", pictures: pictures)
+            dialog.consultation = .init(address: address, leadID: .init(), workerID: .init(),
+                                        workTitle: "Duo split", surface: .leadDecision)
+            return NativeQuestionPrompt(dialog: dialog)
+        }
+        let folded = prompt("W14 · Keep the old view?")
+        #expect(folded.question == "Keep the old view?")
+        #expect(folded.foldedQuestion == "W14 · Keep the old view?")
+        let pictured = prompt("W14 · Keep the old view?", pictures: [NativeQuestionPicture(option: 1)])
+        #expect(pictured.hasPictures)
+        #expect(pictured.foldedQuestion == "W14 · Keep the old view?", "the picture closer's title keeps the work too")
+        let bare = prompt("Keep the old view?")
+        #expect(bare.question == "Keep the old view?")
+        #expect(bare.foldedQuestion == "W14 · Keep the old view?", "the number comes from the work, not the title's text")
+        let doubled = prompt("W14 · W14 · Keep the old view?")
+        #expect(doubled.foldedQuestion == "W14 · Keep the old view?", "never prefixed twice")
+    }
+
+    @Test func foldingChangesNothingWithoutALeadDecision() {
+        let ordinary = NativeQuestionPrompt(dialog: NativeThreadDialog(id: "q", kind: .input, title: "Which store?"))
+        #expect(ordinary.foldedQuestion == "Which store?")
+        var dialog = NativeThreadDialog(id: "q", kind: .input, title: "W14 · Keep the old view?")
+        dialog.consultation = .init(address: .init(work: 14, questionID: UUID(), attempt: UUID()),
+                                    leadID: .init(), workerID: .init(), workTitle: "Duo split", surface: .workerOverride)
+        let worker = NativeQuestionPrompt(dialog: dialog)
+        #expect(worker.foldedQuestion == "W14 · Keep the old view?", "a worker question is never stripped, so never re-prefixed")
+    }
+
     // MARK: Several answers
 
     static func several(_ kind: NativeThreadDialog.Kind = .input, minimum: Int? = nil, maximum: Int? = nil,

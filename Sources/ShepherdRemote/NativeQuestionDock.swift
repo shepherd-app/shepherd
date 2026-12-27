@@ -44,6 +44,13 @@ public struct NativeQuestionPrompt: Equatable, Sendable {
     public var leadDecision: WorkerConsultation.Dock? {
         consultation?.surface == .leadDecision ? consultation : nil
     }
+    /// The question where it folds to one line — the hidden dock and the picture closer's title —
+    /// where no source row carries the work: a lead decision keeps its `W<n> · ` prefix there.
+    public var foldedQuestion: String {
+        guard let dock = leadDecision else { return question }
+        let prefix = "W\(dock.address.work) · "
+        return question.hasPrefix(prefix) ? question : prefix + question
+    }
     /// The title's first paragraph, on one line: the headline.
     public var question: String
     /// The rest of the title after its first blank line, folded under the question as Details;

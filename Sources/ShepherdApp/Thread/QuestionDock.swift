@@ -68,7 +68,7 @@ struct QuestionDock: View {
         // hiding and showing keep the key monitor watching.
         ZStack(alignment: .bottom) {
             if hidden {
-                SHQuestionDockHidden(question: prompt.question, keys: hints) { setHidden(false) }
+                SHQuestionDockHidden(question: prompt.foldedQuestion, keys: hints) { setHidden(false) }
                     .shTransition(.content)
             } else {
                 // A question that cannot be answered here says why, and its answers stand down.
