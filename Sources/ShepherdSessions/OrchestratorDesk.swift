@@ -161,7 +161,10 @@ final class OrchestratorDesk {
                 throw OrchestratorRefusal("W\(work)'s pull request #\(item.pullRequest?.number ?? 0) is not merged. Merge it, or finish it as stopped or needs_you.")
             }
             try await change(id) { lead, now in try lead.settle(work, state, note: note, at: now) }
-            if state != .needsYou, let thread = item.threadID { server.stopThread(thread); await close(thread, of: id) }
+            if state != .needsYou, let thread = item.threadID {
+                if state == .stopped { server.stopThread(thread) }
+                await close(thread, of: id)
+            }
             pump(id)
             return "W\(work) is \(OrchestratorText.word(state))."
         case .setFallbacks(let models):
@@ -361,7 +364,7 @@ final class OrchestratorDesk {
     private func close(_ agent: AgentID, of id: AgentID) async {
         guard let current = lead(id), let work = current.work(of: agent), current.finishedThreads.contains(agent),
               let item = server.state.agents.first(where: { $0.id == agent }), item.status != .working, item.status != .blocked else { return }
-        var retirement = OrchestratorRetirement(owner: id, work: work, agent: item)
+        var retirement = AutomaticRetirement(owner: id, work: work, agent: item)
         do {
             if let path = item.worktreePath {
                 guard let branch = item.worktreeOriginalBranch ?? item.worktreeBranch, !branch.isEmpty,
@@ -369,7 +372,7 @@ final class OrchestratorDesk {
                 let head = server.pullRequestLinks?.links[agent]?.headRefOid ?? ""
                 do {
                     retirement.checkout = try await Task.detached {
-                        try GitWorktree.AutomaticClose(repo: repo, path: path, branch: branch, pushedHead: head)
+                        try GitWorktree.AutomaticClose(repo: repo, path: path, branch: branch, pushedHead: head, policy: .orchestrator)
                     }.value
                 } catch {
                     let reason = error.localizedDescription
@@ -380,7 +383,7 @@ final class OrchestratorDesk {
                     return
                 }
             }
-            try await server.retireOrchestratorThread(retirement)
+            try await server.retireAutomatically(retirement)
             await note(id) { lead, now in lead.threadGone(agent, at: now) }
         } catch {
             ShepherdLog.warning("orchestrator \(id): kept \(agent): \(error)")

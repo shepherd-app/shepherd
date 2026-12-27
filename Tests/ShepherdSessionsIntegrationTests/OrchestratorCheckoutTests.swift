@@ -6,9 +6,30 @@ import ShepherdTestSupport
 
 @Suite(.integrationTimeLimit)
 struct OrchestratorCheckoutTests {
+    @Test func liveQueueCannotRetireWhenPausedUnreadOrWorking() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let pi = try await PiAgent.launch(on: host)
+        _ = try await pi.ready()
+        try await eventually("idle thread") { try await pi.thread { $0.canRetireAutomatically } }
+        try await pi.thread { thread in
+            thread.paused = true
+            #expect(!thread.canRetireAutomatically)
+            thread.paused = false
+            thread.historyUnread = true
+            #expect(!thread.canRetireAutomatically)
+            thread.historyUnread = false
+            thread.items = [.init(entry: .init(id: UUID(), text: "queued", sentAt: 1), images: [])]
+            #expect(!thread.canRetireAutomatically)
+            thread.items = []
+            thread.handle(.agentStart)
+            #expect(!thread.canRetireAutomatically)
+        }
+    }
+
     /// Only the repository and linked checkout created below are ever handed to Git.
     /// Change the checkout after the desk's preflight but before server retirement.
-    @Test(arguments: ["edit", "commit", "alsoKept", "ignored", "unchanged"])
+    @Test(arguments: ["edit", "commit", "alsoKept", "ignored", "unchanged", "wrongBranch", "assume-unchanged", "skip-worktree", "occupant", "pending", "nestedChat"])
     func automaticCloseKeepsTheOriginalBaseline(kind: String) async throws {
         let repo = try makeScratchRepo(files: ["README.md": "initial", ".gitignore": "ignored.txt\n"])
         defer { try? FileManager.default.removeItem(at: repo) }
@@ -32,16 +53,63 @@ struct OrchestratorCheckoutTests {
         try lead.settle(id, .done, note: "Done", at: now)
         owner.agent.orchestrator = lead
         try await host.seed(Fixture.workspace([owner, worker], space: space))
-        let proof = try GitWorktree.AutomaticClose(repo: repo.path, path: path.path, branch: "worker", pushedHead: "")
-        let retirement = OrchestratorRetirement(owner: owner.agent.id, work: try #require(lead[id]),
+        func capture() throws -> GitWorktree.AutomaticClose {
+            try GitWorktree.AutomaticClose(repo: repo.path, path: path.path, branch: "worker", pushedHead: "", policy: .orchestrator)
+        }
+        if kind == "assume-unchanged" || kind == "skip-worktree" {
+            try git(["update-index", "--" + kind, "README.md"], in: path)
+            let hidden = path.appendingPathComponent("README.md")
+            try "hidden".write(to: hidden, atomically: true, encoding: .utf8)
+            #expect(try git(["status", "--porcelain"], in: path).isEmpty)
+            #expect(throws: GitWorktree.Failure.self) { try capture() }
+            #expect(try String(contentsOf: hidden, encoding: .utf8) == "hidden")
+            return
+        }
+        let proof = try capture()
+        let retirement = AutomaticRetirement(owner: owner.agent.id, work: try #require(lead[id]),
                                                 agent: worker.agent, checkout: proof)
         if kind == "unchanged" {
-            try await host.server.retireOrchestratorThread(retirement)
+            try await host.server.retireAutomatically(retirement)
             #expect(!host.server.state.agents.contains { $0.id == worker.agent.id })
             #expect(!FileManager.default.fileExists(atPath: path.path))
             return
         }
 
+        if kind == "occupant" || kind == "pending" || kind == "nestedChat" {
+            if kind == "occupant" {
+                let fork = Fixture.agent(in: space)
+                var tab = fork.tab
+                tab.layout = tab.layout.updatingLeaf(try #require(fork.agent.paneID)) {
+                    $0.cwd = path.appendingPathComponent("subfolder").path
+                }
+                try await host.server.addAgent(fork.agent, withTab: tab)
+            } else {
+                var target = worker.agent.id
+                if kind == "nestedChat" {
+                    for _ in 0..<2 {
+                        var chat = Fixture.agent(in: space)
+                        chat.agent.sideChatOf = target
+                        try await host.server.addAgent(chat.agent, withTab: chat.tab)
+                        target = chat.agent.id
+                    }
+                }
+                let input = RPCThreadState.QueueItem(entry: .init(id: UUID(), text: "unread", sentAt: 1), images: [])
+                let recovery = AgentRecoveryStore(directory: host.dir.appendingPathComponent("agent-recovery"))
+                try recovery.save(.init(sessionID: "offline", active: false, items: [], pending: [input],
+                                        paused: true, mode: .oneAtATime), for: target)
+            }
+            await #expect(throws: (any Error).self) { try await host.server.retireAutomatically(retirement) }
+            #expect(host.server.state.agents.count == (kind == "occupant" ? 3 : kind == "nestedChat" ? 4 : 2))
+            #expect(FileManager.default.fileExists(atPath: path.path))
+            return
+        }
+        if kind == "wrongBranch" {
+            try git(["switch", "-c", "other"], in: path)
+            await #expect(throws: OrchestratorRefusal.self) { try await host.server.retireAutomatically(retirement) }
+            #expect(host.server.state.agents.contains { $0.id == worker.agent.id })
+            #expect(try GitWorktree.identity(at: path.path).branch == "other")
+            return
+        }
         let file = path.appendingPathComponent(kind == "ignored" ? "ignored.txt" : "README.md")
         try "new work".write(to: file, atomically: true, encoding: .utf8)
         if kind == "commit" || kind == "alsoKept" {
@@ -52,10 +120,10 @@ struct OrchestratorCheckoutTests {
                 #expect(try OrchestratorDesk.closeBlocker(worktree: path.path, branch: "worker", pushedHead: "") == nil)
             }
         }
-        await #expect(throws: OrchestratorRefusal.self) { try await host.server.retireOrchestratorThread(retirement) }
+        await #expect(throws: OrchestratorRefusal.self) { try await host.server.retireAutomatically(retirement) }
         #expect(host.server.state.agents.contains { $0.id == worker.agent.id })
         // A race after thread retirement must also fail at the final removal gate.
-        #expect(throws: GitWorktree.Failure.self) { try proof.remove() }
+        await #expect(throws: GitWorktree.Failure.self) { try await proof.remove(verifyUnused: {}) }
         #expect(try String(contentsOf: file, encoding: .utf8) == "new work")
     }
 }

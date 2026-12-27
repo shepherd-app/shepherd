@@ -544,16 +544,20 @@ public enum GitWorktree {
         }
     }
 
-    /// Automatic Orchestrator cleanup is not a user's confirmation to discard files.
+    /// Automatic cleanup is not a user's confirmation to discard files.
     /// Capture BEFORE checking safety; never adopt a later checkout as the baseline.
     struct AutomaticClose: Sendable {
         let repo: String
         let path: String
         let branch: String
         let pushedHead: String
+        enum Policy: Sendable { case orchestrator, mergedPullRequest }
+        let policy: Policy
         private let fingerprint: String
 
-        init(repo: String, path: String, branch: String, pushedHead: String) throws {
+        init(repo: String, path: String, branch: String, pushedHead: String, policy: Policy) throws {
+            guard !branch.isEmpty, path.hasPrefix("/") else { throw Failure(message: "Unknown checkout identity.") }
+            self.policy = policy
             self.repo = repo
             self.path = path
             self.branch = branch
@@ -565,21 +569,36 @@ public enum GitWorktree {
 
         func validate() throws {
             try verifyIdentity(worktree: path, repo: repo, branch: branch)
-            if let reason = try OrchestratorDesk.closeBlocker(worktree: path, branch: branch, pushedHead: pushedHead) {
-                throw Failure(message: reason)
+            let root = try run(["-C", path, "rev-parse", "--show-toplevel"]).trimmingCharacters(in: .newlines)
+            guard PiHome.canonical(root) == PiHome.canonical(path) else { throw Failure(message: "Not a checkout root.") }
+            // A stable fingerprint can include dirty files hidden from status. Only
+            // ordinary cached entries (H) are eligible: -v lowercases assume-unchanged,
+            // and skip-worktree entries are S/s, including sparse checkouts.
+            let entries = try run(["-C", path, "ls-files", "-v", "-z"])
+            guard entries.split(separator: "\0").allSatisfy({ $0.hasPrefix("H ") }) else {
+                throw Failure(message: "Cannot verify hidden or nonstandard index entries.")
             }
-            // git worktree remove can discard ignored files even without --force.
-            guard try run(["-C", path, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]).isEmpty,
+            let reason = switch policy {
+            case .orchestrator: try OrchestratorDesk.closeBlocker(worktree: path, branch: branch, pushedHead: pushedHead)
+            case .mergedPullRequest: try GitWorktree.closeBlocker(worktree: path, pushedHead: pushedHead)
+            }
+            if let reason { throw Failure(message: reason) }
+            // Git can hide untracked files by configuration, and worktree remove
+            // can discard ignored files even without --force.
+            guard try run(["-C", path, "status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=none"]).isEmpty,
+                  try run(["-C", path, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]).isEmpty,
                   try deletionFingerprint(worktree: path) == fingerprint else {
                 throw Failure(message: "Checkout changed or contains ignored files.")
             }
         }
 
-        func remove() throws {
+        func remove(verifyUnused: @MainActor @Sendable () async throws -> Void) async throws -> String? {
             try validate()
+            try await verifyUnused()
             try run(["-C", repo, "worktree", "remove", path])
             // Let Git decline branch deletion when it cannot prove the merge.
-            _ = try? run(["-C", repo, "branch", "-d", "--", branch])
+            do { try run(["-C", repo, "branch", "-d", "--", branch]); return nil }
+            catch { return branch }
         }
     }
 

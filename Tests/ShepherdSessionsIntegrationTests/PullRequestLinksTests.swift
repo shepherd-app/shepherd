@@ -2,7 +2,7 @@ import Foundation
 import Testing
 import ShepherdCore
 import ShepherdProtocol
-import ShepherdSessions
+@testable import ShepherdSessions
 import ShepherdTestSupport
 
 /// Close threads when their pull request merges, kept by the server with no app
@@ -149,6 +149,63 @@ struct PullRequestLinksTests {
         case .switchOff: #expect(links.closeNotes[setup.agentID] == nil)
         case .shared: #expect(links.closeNotes[setup.agentID] == "another thread uses its checkout")
         }
+    }
+
+    /// Hook the ID-only host callback after closeTarget, without replacing its actual removal logic.
+    @Test(arguments: ["edit", "commit", "ignored", "fork", "starting", "terminal", "offline", "corrupt", "afterRetirement"])
+    func automaticMergeRechecksItsOriginalProofAndOccupants(_ change: String) async throws {
+        let setup = try await Setup()
+        defer { setup.stop() }
+        let server = setup.h.server, path = URL(fileURLWithPath: setup.path)
+        let terminal = Tab(spaceID: setup.h.server.state.spaces.first?.id, order: 1,
+                           layout: .leaf(LeafPane(cwd: setup.path)))
+        var extra: [Tab] = []
+        let queries = server.serveAgentQueries(.init(defaults: { .init(generateDescription: false) },
+                                                     deleteAgent: { _, _ in Issue.record("Manual removal invoked") },
+                                                     tabs: {
+            if change == "afterRetirement", !server.state.agents.contains(where: { $0.id == setup.agentID }) {
+                return [terminal]
+            }
+            return extra
+        }))
+        defer { queries.hosting = nil }
+        var hosting = server.headlessPullRequestHosting(closeOnMerge: { true })
+        hosting.lookup = { _ in
+            ThreadPullRequest(ref: Self.ref, state: setup.pullState, headRefName: Self.branch, headRefOid: setup.headRefOid)
+        }
+        let remove = hosting.removeWorktreeAgent
+        var reached = false
+        hosting.removeWorktreeAgent = { id in
+            reached = true
+            switch change {
+            case "edit", "commit":
+                try "later".write(to: path.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+                if change == "commit" { try git(["commit", "-am", "later"], in: path) }
+            case "ignored":
+                try "ignored.txt\n".write(to: setup.repo.appendingPathComponent(".git/info/exclude"), atomically: true, encoding: .utf8)
+                try "ignored work".write(to: path.appendingPathComponent("ignored.txt"), atomically: true, encoding: .utf8)
+            case "fork": _ = try await self.addSharing(setup)
+            case "starting": queries.starting[UUID()] = setup.path
+            case "terminal": extra = [terminal]
+            case "offline", "corrupt":
+                let store = AgentRecoveryStore(directory: setup.h.dir.appendingPathComponent("agent-recovery"))
+                let row = RPCThreadState.QueueItem(entry: .init(id: UUID(), text: "unread", sentAt: 1), images: [])
+                try store.save(.init(sessionID: "test", active: false, items: [row], pending: [],
+                                     paused: true, mode: .oneAtATime), for: id)
+                if change == "corrupt" { try Data("{".utf8).write(to: store.file(for: id)) }
+            default: break
+            }
+            return try await remove(id)
+        }
+        let links = server.servePullRequestLinks(hosting)
+        await merge(setup, links)
+        #expect(reached)
+        #expect(server.state.agents.contains { $0.id == setup.agentID } == (change != "afterRetirement"))
+        #expect(FileManager.default.fileExists(atPath: setup.path))
+        #expect(try setup.branches().contains(Self.branch))
+        #expect(!setup.deletedOnGitHub)
+        #expect(links.closeNotes[setup.agentID] != nil)
+        #expect(queries.busy.isEmpty)
     }
 
     /// A lookup that failed (waking, offline) is not "no pull request".

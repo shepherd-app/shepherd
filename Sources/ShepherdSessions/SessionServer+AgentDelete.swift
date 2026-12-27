@@ -1,31 +1,76 @@
 import Foundation
 import ShepherdCore
+import ShepherdProtocol
 
-/// Snapshot the exact settled attempt before starting either asynchronous checkout check.
-struct OrchestratorRetirement: Sendable {
-    let owner: AgentID
-    let work: OrchestratorWork
+/// The exact thread and checkout accepted by the desk or the PR observer.
+struct AutomaticRetirement: Sendable {
+    var owner: AgentID?
+    var work: OrchestratorWork?
     let agent: Agent
     var checkout: GitWorktree.AutomaticClose?
 
-    func matches(_ current: Agent, lead: OrchestratorLead?) -> Bool {
-        current.id == agent.id && current.spaceID == agent.spaceID && current.tabID == agent.tabID && current.paneID == agent.paneID
-            && current.worktreePath == checkout?.path && current.worktreePath == agent.worktreePath && current.worktreeBranch == agent.worktreeBranch
-            && current.worktreeOriginalBranch == agent.worktreeOriginalBranch
-            && current.status != .working && current.status != .blocked && current.waitingOn == nil
-            && current.keptQuestion == nil && lead?.work(of: current.id) == work
-            && lead?.finishedThreads.contains(current.id) == true
+    func matches(_ current: Agent, state: ShepherdState) -> Bool {
+        guard current.id == agent.id, current.spaceID == agent.spaceID, current.tabID == agent.tabID,
+              current.paneID == agent.paneID, current.effectivePiSessionID == agent.effectivePiSessionID,
+              current.lastActiveAt == agent.lastActiveAt, current.worktreePath == agent.worktreePath,
+              current.worktreeBranch == agent.worktreeBranch, current.worktreeOriginalBranch == agent.worktreeOriginalBranch,
+              current.status != .working, current.status != .blocked, current.waitingOn == nil,
+              current.keptQuestion == nil, current.goalWaitingOn == nil, current.harnessStopped != true,
+              current.goalState == nil || current.goalState == NativeGoalState.met.rawValue || current.goalState == NativeGoalState.ready.rawValue,
+              current.movedTo == nil, current.sideChatOf == nil,
+              // Never recursively delete side chats on an automatic path. Keeping any
+              // direct child also protects its entire subtree, including offline queues.
+              !state.agents.contains(where: { $0.sideChatOf == current.id }),
+              !state.tabs.contains(where: { $0.inspectorFor == current.id }),
+              let tab = state.tabs.first(where: { $0.id == current.tabID }),
+              tab.layout.leaves.count == 1, tab.layout.firstLeaf.id == current.paneID else { return false }
+        if let checkout {
+            guard state.spaces.first(where: { $0.id == current.spaceID })?.path == checkout.repo,
+                  current.worktreeBranch == checkout.branch,
+                  (current.worktreeOriginalBranch ?? checkout.branch) == checkout.branch,
+                  current.worktreePath.map({ $0 == checkout.path }) ?? true else { return false }
+        } else if current.worktreeBranch != nil || current.worktreePath != nil { return false }
+        if let owner, let work {
+            guard let lead = state.agents.first(where: { $0.id == owner })?.orchestrator else { return false }
+            return lead.work(of: current.id) == work && lead.finishedThreads.contains(current.id)
+        }
+        // A PR observer must not bypass an Orchestrator's assignment checks.
+        return checkout?.policy == .mergedPullRequest && !state.agents.contains { $0.orchestrator?.work(of: current.id) != nil }
+    }
+}
+
+extension RPCThreadState {
+    var canRetireAutomatically: Bool {
+        canRecoverCheckpoint() && canCheckpointForHostUpdate && canMoveSpace && !piBusy
+            && !paused && !stopRequested && goal?.state != .paused
+            && !inputOutcomeUnknown && !recoveryHeld && !recoveryWritePending
+            && recoveryDispatchID == nil && !childResultPending && !handOffBegan
     }
 }
 
 extension SessionServer {
     /// Separate from confirmed deletion: no force, no replacement fingerprint.
     @MainActor
-    func retireOrchestratorThread(_ retirement: OrchestratorRetirement) async throws {
+    @discardableResult
+    func retireAutomatically(_ retirement: AutomaticRetirement,
+                             authorized: @MainActor () -> Bool = { true }) async throws -> String? {
         let agent = retirement.agent
-        let sessions = state.tabs.filter { $0.id == agent.tabID }.flatMap { $0.layout.leaves.compactMap(\.sessionID) }
-        try await deleteAgent(agent.id, retirement: retirement)
-        guard let checkout = retirement.checkout else { return }
+        let path = retirement.checkout.map { URL(fileURLWithPath: $0.path).resolvingSymlinksInPath().standardized.path }
+        let queries = storageQueries
+        if let path {
+            try queries?.verifyCheckoutAvailable(path)
+            queries?.busy.insert(path)
+        }
+        defer { if let path { queries?.busy.remove(path) } }
+        let revision = try await checkAutomaticRetirement(retirement)
+        guard authorized() else { throw OrchestratorRefusal("Automatic close no longer authorized.") }
+        let checked = state
+        if let path { try verifyWorktreeUnused(path, except: agent.id) }
+        guard let current = checked.agents.first(where: { $0.id == agent.id }),
+              retirement.matches(current, state: checked) else { throw OrchestratorRefusal("The assignment changed. Thread kept.") }
+        let sessions = checked.tabs.filter { $0.id == agent.tabID }.flatMap { $0.layout.leaves.compactMap(\.sessionID) }
+        try await deleteAgent(agent.id, retirement: retirement, revision: revision, checkedTabs: checked.tabs)
+        guard let checkout = retirement.checkout else { return nil }
         let deadline = ContinuousClock.now + .seconds(10)
         for session in sessions {
             while await sessionInfo(sessionID: session)?.isAlive == true {
@@ -33,7 +78,13 @@ extension SessionServer {
                 try await Task.sleep(for: .milliseconds(50))
             }
         }
-        try await Task.detached { try checkout.remove() }.value
+        return try await Task.detached { [self] in
+            try await checkout.remove {
+                try await self.verifyNoCheckoutSessions(checkout.path)
+                // The owner is retired. Even a new occupant reusing its ID must count.
+                try self.verifyWorktreeUnused(checkout.path, except: AgentID())
+            }
+        }.value
     }
 
     /// Deletes a worktree agent and removes its checkout and local branch. The checkout is checked
