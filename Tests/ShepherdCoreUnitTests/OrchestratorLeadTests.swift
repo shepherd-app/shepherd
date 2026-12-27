@@ -38,6 +38,28 @@ import Testing
         #expect(restored[3]?.thinking == .high)
     }
 
+    @Test func unknownPersistedSpeedDoesNotDropTheLead() throws {
+        var (lead, _) = try inReview()
+        var known = draft("Known")
+        known.speed = .standard
+        var future = draft("Future")
+        future.speed = .fast
+        try lead.add(known, at: now)
+        try lead.add(future, at: now)
+        var agent = Agent(name: "lead", spaceID: space, tabID: TabID())
+        agent.orchestrator = lead
+        let encoded = try JSONEncoder().encode(agent)
+        let json = try #require(String(data: encoded, encoding: .utf8))
+        let mutated = json.replacingOccurrences(of: #""speed":"fast""#, with: #""speed":"turbo""#)
+        #expect(mutated != json)
+        let restored = try JSONDecoder().decode(Agent.self, from: Data(mutated.utf8))
+        let restoredLead = try #require(restored.orchestrator)
+        #expect(restoredLead.work.count == 3)
+        #expect(restoredLead[1]?.speed == nil)
+        #expect(restoredLead[2]?.speed == .standard)
+        #expect(restoredLead[3]?.speed == nil)
+    }
+
     @Test func independentWorkAllStartsTogether() throws {
         var lead = OrchestratorLead()
         for index in 1...100 { try lead.add(draft("Piece \(index)"), at: now) }

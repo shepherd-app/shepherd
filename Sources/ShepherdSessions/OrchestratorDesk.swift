@@ -27,15 +27,20 @@ final class OrchestratorDesk {
     /// Told to go on after this host's start. Once each.
     private var continued: Set<AgentID> = []
     /// Only for the first pump of a newly accepted batch. Never a property of persisted work.
-    private struct Approval: Equatable {
+    private struct Approval: Equatable, Sendable {
         let cwd: String
-        let prompt: String
         let base: String?
+        let reviewTitle: String?
+        let reviewBranch: String?
+        let reviewPullURL: String?
 
         init(_ item: OrchestratorWork, in lead: OrchestratorLead, cwd: String) {
             self.cwd = cwd
-            prompt = OrchestratorText.brief(item, in: lead)
             base = lead.base(of: item)
+            let target = item.reviews.flatMap { lead[$0] }
+            reviewTitle = target?.title
+            reviewBranch = target?.branch
+            reviewPullURL = target?.pullRequest?.url
         }
     }
     private var approvals: [AgentID: [OrchestratorWork: Approval]] = [:]
@@ -167,25 +172,50 @@ final class OrchestratorDesk {
             let asked = ready
             preview = current
             let proposed = pinned ? try preview.dispatch(asked, at: Date()) : []
-            var confirmed: [Int: Approval] = [:]
-            for number in proposed {
+            var expectedScopes: [Int: (spaceID: SpaceID, scope: Approval, needsApproval: Bool)] = [:]
+            for (offset, number) in proposed.enumerated() {
                 guard let item = preview[number], item.speed == .fast else { continue }
                 guard let model = item.model, let space = state.spaces.first(where: { $0.id == item.spaceID }) else {
                     throw OrchestratorRefusal("Missing Fast assignment model or project.")
                 }
                 let scope = Approval(item, in: preview, cwd: space.path)
+                let prompt = OrchestratorText.brief(item, in: preview)
                 let defaults = hosting.defaults()
-                try await server.confirmFastSpawn(model: model, sender: id, cwd: scope.cwd, prompt: scope.prompt, defaults: { defaults })
-                if defaults.serviceTier != .fast, preview.blocker(of: item) == nil { confirmed[number] = scope }
+                try await server.confirmFastSpawn(model: model, sender: id, cwd: scope.cwd, prompt: prompt, defaults: { defaults })
+                expectedScopes[offset] = (item.spaceID, scope, defaults.serviceTier != .fast && preview.blocker(of: item) == nil)
             }
-            let made = try await change(id) { lead, now in
-                guard !lead.stopped, !pinned || lead == current else {
+            for (_, expected) in expectedScopes {
+                guard let liveSpace = server.state.spaces.first(where: { $0.id == expected.spaceID }),
+                      liveSpace.path == expected.scope.cwd else {
                     throw OrchestratorRefusal("Work changed during dispatch. Check status before dispatching again.")
                 }
-                return try lead.dispatch(asked, at: now).compactMap { lead[$0] }
             }
-            for item in made {
-                if let scope = confirmed[item.id] { approvals[id, default: [:]][item] = scope }
+            let checkedScopes = expectedScopes
+            let (made, approved) = try await change(id) { lead, now -> ([OrchestratorWork], [(OrchestratorWork, Approval)]) in
+                guard !lead.stopped else {
+                    throw OrchestratorRefusal("The person stopped this work. Wait for them to write to you.")
+                }
+                var next = lead
+                let numbers = try next.dispatch(asked, at: now)
+                let items = numbers.compactMap { next[$0] }
+                guard items.count == asked.count else {
+                    throw OrchestratorRefusal("Work changed during dispatch. Check status before dispatching again.")
+                }
+                var carry: [(OrchestratorWork, Approval)] = []
+                for (offset, expected) in checkedScopes {
+                    let item = items[offset]
+                    guard Approval(item, in: next, cwd: expected.scope.cwd) == expected.scope else {
+                        throw OrchestratorRefusal("Work changed during dispatch. Check status before dispatching again.")
+                    }
+                    if expected.needsApproval, next.blocker(of: item) == nil {
+                        carry.append((item, expected.scope))
+                    }
+                }
+                lead = next
+                return (items, carry)
+            }
+            for (item, scope) in approved {
+                approvals[id, default: [:]][item] = scope
             }
             pump(id)
             return "Dispatched " + made.map { item in
@@ -197,7 +227,12 @@ final class OrchestratorDesk {
             guard let item = current[work] else { throw OrchestratorRefusal("There is no W\(work).") }
             guard let thread = item.threadID else { throw OrchestratorRefusal("W\(work) has no thread to write to. Dispatch new work instead.") }
             let name = server.state.agents.first { $0.id == id }?.name ?? "Orchestrator"
-            guard await deliver(AgentMessageFraming.framed(from: name, text), to: thread) else {
+            switch await deliver(AgentMessageFraming.framed(from: name, text), to: thread) {
+            case .sent:
+                break
+            case .refused(let reason):
+                throw OrchestratorRefusal("W\(work): \(reason)")
+            case .unavailable:
                 throw OrchestratorRefusal("W\(work)'s thread could not be started, so it did not get this. Try again in a moment, or dispatch new work from its branch.")
             }
             try await change(id) { lead, now in try lead.resumed(work, at: now) }
@@ -217,11 +252,26 @@ final class OrchestratorDesk {
             pump(id)
             return "W\(work) is \(OrchestratorText.word(state))."
         case .setFallbacks(let models):
-            let known = Set(server.modelListing().models)
-            if let unknown = models.first(where: { !known.contains($0) }) { throw OrchestratorRefusal("\(unknown) is not an available model.") }
-            try await change(id) { lead, _ in lead.fallbackModels = models }
-            return models.isEmpty ? "Work waits when its provider is limited." : "When a provider is limited, work moves to \(models.joined(separator: ", then "))."
+            let available = await availableFallbackModels(for: models)
+            let normalized = try ProviderLimit.validatedFallbacks(models, available: available)
+            try await change(id) { lead, _ in lead.fallbackModels = normalized }
+            return normalized.isEmpty ? "Work waits when its provider is limited." : "When a provider is limited, work moves to \(normalized.joined(separator: ", then "))."
         }
+    }
+
+    /// All models currently offered across enabled harnesses (`SessionServer.offeredModels().forNewThreads.models`),
+    /// fetched off the main actor and server queue because asking a harness may start a process.
+    private func availableFallbackModels(for models: [String]) async -> Set<String> {
+        guard !models.isEmpty else { return [] }
+        let server = self.server
+        let asked = Set(models.map { AgentEngine.parse($0).engine })
+        let codex = asked.contains(.codex) ? server.harnessOffer.codex : nil
+        let antigravity = asked.contains(.antigravity) ? server.harnessOffer.antigravity : nil
+        return await Task.detached(priority: .userInitiated) {
+            codex?.refresh()
+            antigravity?.refresh()
+            return Set(server.offeredModels().forNewThreads.models)
+        }.value
     }
 
     /// The Space `named` (its name or folder), or the lead's own.
@@ -305,6 +355,7 @@ final class OrchestratorDesk {
             let defaults = hosting.defaults()
             let model = item.model ?? sender.model.map { (sender.engine ?? .pi).qualified($0) } ?? defaults.model
             let scope = Approval(item, in: current, cwd: space.path)
+            let prompt = OrchestratorText.brief(item, in: current)
             if item.speed == .fast {
                 guard let pinned = item.model else { throw OrchestratorRefusal("Fast requires a pinned model.") }
                 if approval == scope {
@@ -312,15 +363,15 @@ final class OrchestratorDesk {
                 } else {
                     // Waiting, retry and restart carry intent, not a previous answer.
                     _ = try await server.authorizeSpawnSpeed(.fast, model: pinned, sender: id, cwd: space.path,
-                                                             prompt: scope.prompt, defaults: hosting.defaults)
+                                                             prompt: prompt, defaults: hosting.defaults)
                 }
                 guard let live = lead(id), !live.stopped, live[item.id]?.threadID == thread,
                       server.state.spaces.contains(where: { $0.id == item.spaceID && $0.path == space.path }),
-                      live.base(of: item) == scope.base else { throw OrchestratorRefusal("Fast assignment changed before launch.") }
+                      Approval(item, in: live, cwd: space.path) == scope else { throw OrchestratorRefusal("Fast assignment changed before launch.") }
             }
             var request = RemoteCreateAgentRequest(spaceID: space.id, cwd: space.path, model: model,
                                                    thinking: item.thinking ?? defaults.thinking,
-                                                   initialPrompt: scope.prompt)
+                                                   initialPrompt: prompt)
             request.serviceTier = item.speed
             request.name = item.title
             request.agentID = thread
@@ -395,26 +446,39 @@ final class OrchestratorDesk {
             tell(id)
             return true
         }
-        let now = item.model.map(ProviderLimit.provider)
-        guard let next = current.fallbackModels.first(where: { ProviderLimit.provider($0) != now }) else {
+        let currentModel = server.state.agents.first { $0.id == agent }.flatMap { thread in
+            thread.model.flatMap { $0.isEmpty ? nil : (thread.engine ?? .pi).qualified($0) }
+        } ?? item.model
+        let limited = currentModel.map(ProviderLimit.provider)
+        let otherProvider = current.fallbackModels.filter { ProviderLimit.provider($0) != limited }
+        let candidates: [String]
+        if otherProvider.isEmpty {
+            candidates = []
+        } else {
+            let available = await availableFallbackModels(for: otherProvider)
+            candidates = ProviderLimit.fallbacks(from: current.fallbackModels, off: currentModel, available: available)
+        }
+        guard !candidates.isEmpty else {
             await note(id) { lead, now in lead.needsPerson(agent, "Its provider's limit was reached. Tell the Orchestrator which other model it may use, or continue it once the limit resets", tellLead: true, at: now) }
             tell(id)
             return true
         }
-        do {
-            try await server.setThreadModel(agent, to: next)
-            guard await deliver(OrchestratorText.moved(to: next), to: agent) else { return false }
-        } catch {
-            ShepherdLog.warning("orchestrator \(id): \(agent) could not move to \(next): \(error)")
-            return false
+        for next in candidates {
+            do {
+                try await server.setThreadModel(agent, to: next)
+                guard await deliver(OrchestratorText.moved(to: next), to: agent).delivered else { return false }
+                await note(id) { lead, date in
+                    guard let index = lead.work.firstIndex(where: { $0.threadID == agent }) else { return }
+                    lead.work[index].model = next
+                    lead.work[index].detail = "Moved to \(next): the other provider's limit was reached"
+                    lead.work[index].updatedAt = date
+                }
+                return true
+            } catch {
+                ShepherdLog.warning("orchestrator \(id): \(agent) could not move to \(next): \(error)")
+            }
         }
-        await note(id) { lead, date in
-            guard let index = lead.work.firstIndex(where: { $0.threadID == agent }) else { return }
-            lead.work[index].model = next
-            lead.work[index].detail = "Moved to \(next): the other provider's limit was reached"
-            lead.work[index].updatedAt = date
-        }
-        return true
+        return false
     }
 
     /// GitHub's word on a worker's pull request, from `PullRequestLinks`.
@@ -465,23 +529,38 @@ final class OrchestratorDesk {
         }
     }
 
+    private enum DeliveryResult {
+        case sent
+        case refused(String)
+        case unavailable
+
+        var delivered: Bool {
+            if case .sent = self { return true }
+            return false
+        }
+    }
+
     /// Writes to a thread, starting its agent first when none runs: after a restart a resting thread has none until someone opens it.
-    private func deliver(_ text: String, to id: AgentID) async -> Bool {
-        guard let agent = server.state.agents.first(where: { $0.id == id }) else { return false }
+    private func deliver(_ text: String, to id: AgentID) async -> DeliveryResult {
+        guard let agent = server.state.agents.first(where: { $0.id == id }) else { return .unavailable }
         let work = leadID(of: id).flatMap { lead($0)?.work(of: id) }
-        guard SpawnSpeed.allowsDelivery(to: agent, requested: work?.speed, model: work?.model) else { return false }
-        if await server.pushMessage(toAgent: id, text: text) { return true }
+        if let refusal = SpawnSpeed.deliveryRefusal(to: agent, requested: work?.speed, model: work?.model) {
+            return .refused(refusal)
+        }
+        if await server.pushMessage(toAgent: id, text: text) { return .sent }
         let session = server.state.tabs.first { $0.id == agent.tabID }?.layout.leaf(withID: agent.paneID ?? PaneID())?.sessionID
         let runs = if let session { await server.sessionInfo(sessionID: session)?.isAlive == true } else { false }
         if !runs { await server.startThreadPi(id, hosting: hosting) }
         // Its extensions connect a moment after it starts. Under the tools' own 30 seconds.
         for _ in 0..<50 {
-            guard let live = server.state.agents.first(where: { $0.id == id }),
-                  SpawnSpeed.allowsDelivery(to: live, requested: work?.speed, model: work?.model) else { return false }
-            if await server.pushMessage(toAgent: id, text: text) { return true }
+            guard let live = server.state.agents.first(where: { $0.id == id }) else { return .unavailable }
+            if let refusal = SpawnSpeed.deliveryRefusal(to: live, requested: work?.speed, model: work?.model) {
+                return .refused(refusal)
+            }
+            if await server.pushMessage(toAgent: id, text: text) { return .sent }
             try? await Task.sleep(for: .milliseconds(500))
         }
-        return false
+        return .unavailable
     }
 
     // MARK: Waking the lead
@@ -493,7 +572,7 @@ final class OrchestratorDesk {
         let sent = current.updates
         Task {
             defer { telling.remove(id) }
-            guard await deliver(OrchestratorText.updates(sent, in: current), to: id) else { return }
+            guard await deliver(OrchestratorText.updates(sent, in: current), to: id).delivered else { return }
             // Only what was sent goes: something newer may have arrived since.
             await note(id) { lead, _ in lead.updates.removeAll { sent.contains($0) } }
         }
@@ -529,8 +608,11 @@ final class OrchestratorDesk {
         await withTaskGroup(of: Void.self) { group in
             for thread in threads {
                 group.addTask { @MainActor in
-                    // One that couldn't be reached is tried again next tick.
-                    if await self.deliver(OrchestratorText.interrupted, to: thread) { self.continued.insert(thread) }
+                    // One that couldn't be reached is tried again next tick; a deterministic policy refusal is not retried.
+                    switch await self.deliver(OrchestratorText.interrupted, to: thread) {
+                    case .sent, .refused: self.continued.insert(thread)
+                    case .unavailable: break
+                    }
                 }
             }
         }
@@ -575,8 +657,39 @@ enum ProviderLimit {
         message.range(of: #"rate.?limit|usage.?limit|quota|too many requests|\b429\b"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
-    /// "anthropic" of "kestrel:anthropic/claude".
+    /// "anthropic" of "kestrel:anthropic/claude" or "meta" of "muse:meta/muse-spark-1.3".
     static func provider(_ model: String) -> String {
-        AgentEngine.parse(model).model.split(separator: "/").first.map(String.init) ?? model
+        let bare = AgentEngine.parse(model).model
+        return (bare.split(separator: "/").first.map(String.init) ?? bare).lowercased()
+    }
+
+    /// Canonicalizes `"pi:provider/id"` to `"provider/id"` while preserving non-Pi harness prefixes.
+    static func canonical(_ model: String) -> String {
+        let parsed = AgentEngine.parse(model)
+        return parsed.engine.qualified(parsed.model)
+    }
+
+    /// Validates approved fallback models against the offered multi-harness catalog.
+    static func validatedFallbacks(_ models: [String], available: Set<String>) throws(OrchestratorRefusal) -> [String] {
+        var normalized: [String] = []
+        for model in models {
+            let candidate = canonical(model)
+            guard available.contains(candidate) else {
+                throw OrchestratorRefusal("\(model) is not an available model.")
+            }
+            normalized.append(candidate)
+        }
+        return normalized
+    }
+
+    /// Eligible fallback models in preference order: available and on a different provider from `currentModel`.
+    static func fallbacks(from candidates: [String], off currentModel: String?, available: Set<String>) -> [String] {
+        let limited = currentModel.map(provider)
+        var seen = Set<String>()
+        return candidates.compactMap { candidate in
+            let normalized = canonical(candidate)
+            guard available.contains(normalized), provider(normalized) != limited, seen.insert(normalized).inserted else { return nil }
+            return normalized
+        }
     }
 }

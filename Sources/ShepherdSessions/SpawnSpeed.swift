@@ -6,12 +6,21 @@ import ShepherdProtocol
 /// longer offered, while Kestrel reports no account identity the host could check and a Kestrel launch carries no record
 /// of this authorization, so every Kestrel Fast route is excluded fail-closed.
 enum SpawnSpeed {
-    /// A follow-up uses the thread as it is. Never reapply the original request, or transfer it
-    /// to a different model or an unbound route. A person turning Fast off on the worker is always respected.
+    /// A follow-up uses the thread as it is. Never carry an explicit Fast assignment onto a different
+    /// model or an unbound route. A person turning Fast on or off on the worker is always respected.
+    static func deliveryRefusal(to agent: Agent, requested: ServiceTier?, model: String?) -> String? {
+        guard agent.serviceTier == .fast, requested == .fast else { return nil }
+        guard agent.engine == .codex, let actual = agent.model,
+              AgentEngine.codex.qualified(actual) == model,
+              actual.hasPrefix("openai/"),
+              ServiceTierSupport.tiers(for: .init(provider: "openai", id: String(actual.dropFirst("openai/".count)))).contains(.fast) else {
+            return "This Fast worker is no longer on its approved Codex model, so Shepherd will not send follow-up work on Fast. Turn Fast off on that thread or dispatch new work."
+        }
+        return nil
+    }
+
     static func allowsDelivery(to agent: Agent, requested: ServiceTier?, model: String?) -> Bool {
-        guard agent.serviceTier == .fast, let requested else { return true }
-        guard requested == .fast, agent.engine == .codex, let actual = agent.model else { return false }
-        return AgentEngine.codex.qualified(actual) == model
+        deliveryRefusal(to: agent, requested: requested, model: model) == nil
     }
 
     static func supportsFast(engine: AgentEngine, model: String, listing: ModelListing) -> Bool {

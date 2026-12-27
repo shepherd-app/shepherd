@@ -162,6 +162,13 @@ extension SessionServer {
                     case .success(let resolved): if let resolved { request.model = resolved }
                     case .failure(let refusal): respond(.failed(code: "harness_refused", message: refusal.message)); return
                     }
+                    // A space's own startup model applies when neither the call nor the global default names one, as a
+                    // client's new thread resolves it (`startRequestedAgent`): authorize the speed for the model that will
+                    // actually run, instead of refusing a Fast the space's Codex default supports.
+                    if request.model == nil, defaults.model == nil, let spacePath,
+                       let startup = await projects.startupModel(for: spacePath) {
+                        request.model = startup
+                    }
                     do {
                         request.serviceTier = try await authorizeSpawnSpeed(speed, model: request.model,
                                                                           sender: sender.id, cwd: expanded, prompt: prompt,

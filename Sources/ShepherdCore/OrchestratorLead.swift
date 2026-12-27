@@ -436,7 +436,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         branch = try c.decodeIfPresent(String.self, forKey: .branch)
         model = try c.decodeIfPresent(String.self, forKey: .model)
         thinking = try? c.decodeIfPresent(ThinkingLevel.self, forKey: .thinking)
-        speed = try c.decodeIfPresent(ServiceTier.self, forKey: .speed)
+        speed = try? c.decodeIfPresent(ServiceTier.self, forKey: .speed)
         after = try c.decodeIfPresent([Int].self, forKey: .after) ?? []
         reviews = try c.decodeIfPresent(Int.self, forKey: .reviews)
         reviewRounds = try c.decodeIfPresent(Int.self, forKey: .reviewRounds) ?? 0

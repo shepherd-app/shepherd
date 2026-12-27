@@ -29,8 +29,8 @@ final class HarnessSwitchPending {
     var startsToCompact = false
     /// The person picked the thread's own harness again before its engine stopped.
     var calledOff = false
-    /// The new harness is given the whole conversation, for a new session of its own.
-    var whole = false
+    /// How the receiving model reads the conversation, independent of transcript storage.
+    var transfer = HarnessHistory.Transfer.unmeasured
 
     func wait(project: Bool, _ reply: @escaping (NativeThreadResult) -> Void) {
         waiters.append((project, reply))
@@ -422,7 +422,7 @@ extension SessionServer {
         var thinking: ThinkingLevel?
         var projectPick: ProjectModelPick?
         var restart = false
-        var whole = false
+        var transfer = HarnessHistory.Transfer.unmeasured
         var checkpoint: AgentRecoveryStore.Checkpoint?
         /// The goal that was working as the engine stopped, to be resumed on the next one.
         var goal: NativeGoal?
@@ -438,7 +438,7 @@ extension SessionServer {
     private func performHarnessSwitch(_ agentID: AgentID, operationID: UUID, midTurn: Bool) async {
         switchingHarness[agentID] = operationID
         defer { if switchingHarness[agentID] == operationID { switchingHarness[agentID] = nil } }
-        if let problem = await compactForHandOff(agentID) {
+        if let problem = await compactForHandOff(agentID, midTurn: midTurn) {
             await enqueueValue { self.stayOnHarness(agentID, operationID: operationID, problem: problem) }
             return
         }
@@ -486,7 +486,11 @@ extension SessionServer {
             await enqueueValue {
                 if plan.restart {
                 } else if let thread = self.rpcThread(forAgent: agentID) {
-                    thread.recordHarnessSwitch(mark)
+                    let note: String?
+                    if case .digest = plan.transfer {
+                        note = "\(name) will use local excerpts to fit its context window. The full history is still here."
+                    } else { note = nil }
+                    thread.recordHarnessSwitch(mark, preparation: note)
                 } else {
                     self.originStore.update(sessionID: plan.agent.effectivePiSessionID, change: .harnessSwitch(mark), generation: 0) { _ in }
                 }
@@ -525,10 +529,10 @@ extension SessionServer {
         thread.drainIfReady()
     }
 
-    /// Compacts a conversation too long for the harness it moves to, on the one it is on. Nil when it fits, by then or
-    /// already, else why the thread can't move.
+    /// Prefer native compaction when safe. Otherwise prepare local excerpts for the
+    /// destination only. The source thread and checkpoint remain authoritative until stop.
     @MainActor
-    private func compactForHandOff(_ agentID: AgentID) async -> String? {
+    private func compactForHandOff(_ agentID: AgentID, midTurn: Bool) async -> String? {
         struct Move {
             var from: AgentEngine, target: any AgentHarness, model: String, agent: Agent, cwd: String, runs: Bool
         }
@@ -545,28 +549,31 @@ extension SessionServer {
         }) else { return nil }
         let sessionID = move.agent.effectivePiSessionID, root = pi.sessionsRoot, offer = harnessOffer, limits = handoverLimit
         let source = move.from == .pi ? nil : harnesses[move.from]
-        /// Whether it fits as it stands, and whether only all of it anew does.
-        func fits() async -> (fits: Bool, whole: Bool) {
+        func measure() async -> HarnessHistory.Transfer {
             await Task.detached(priority: .userInitiated) {
                 let seed = source != nil ? source?.transcript(sessionID: sessionID, cwd: move.cwd).flatMap(HarnessHistory.seed(transcript:))
                     : PiSessionFile.file(sessionID: sessionID, cwd: move.cwd, sessionsRoot: root)
                         .flatMap { try? Data(contentsOf: $0) }.flatMap(HarnessHistory.seed(piSession:))
-                guard let seed else { return (true, false) }
+                guard let seed else { return HarnessHistory.Transfer.unmeasured }
                 let held = move.target.transcript(sessionID: sessionID, cwd: move.cwd).flatMap { try? Data(contentsOf: $0) }
                 let sizes = HarnessHistory.handoverSizes(seed: seed, held: held)
                 let waiting = move.target.pendingHandover(sessionID: sessionID)
-                // Smaller than any window: no need to ask what this one is.
-                if !waiting.refused, !waiting.startsOver, sizes.new + waiting.bytes <= limits(nil) / 4 { return (true, false) }
-                let listed = offer.models(of: move.target).contexts?[move.model].flatMap(KestrelLaunch.window)
-                // A model that refused its last turn has less room than its window says.
-                let limit = limits(move.model.hasSuffix("[1m]") ? 1_000_000 : listed) / (waiting.refused ? 2 : 1)
-                if !waiting.refused, !waiting.startsOver, sizes.new + waiting.bytes <= limit { return (true, false) }
-                return (sizes.whole <= limit, true)
+                // Claude's catalog carries no windows. Use what its own CLI has
+                // reported, without starting it just to size a handoff.
+                let window: Int?
+                if let claude = move.target as? ClaudeHarness {
+                    window = claude.handoffWindow(model: move.model)
+                } else {
+                    window = offer.models(of: move.target).contexts?[move.model].flatMap(KestrelLaunch.window)
+                }
+                let limit = limits(move.model.hasSuffix("[1m]") ? 1_000_000 : window)
+                return .choose(sizes: sizes, waiting: waiting, limit: limit)
             }.value
         }
-        func settle(_ found: (fits: Bool, whole: Bool)) async -> Bool {
-            await enqueueValue { self.harnessSwitches[agentID]?.whole = found.whole }
-            return found.fits
+        func prepare() async -> HarnessHistory.Transfer {
+            let transfer = await measure()
+            await enqueueValue { self.harnessSwitches[agentID]?.transfer = transfer }
+            return transfer
         }
         // Compacting takes a model call, longer than a client waits. The thread shows it, and says if the move fails.
         func answerClients() async {
@@ -582,19 +589,23 @@ extension SessionServer {
         let deadline = ContinuousClock.now + .seconds(600)
         while await enqueueValue({ self.rpcThread(forAgent: agentID).map { $0.session.isAlive && $0.compactingRun != nil } ?? false }),
               ContinuousClock.now < deadline {
+            guard await enqueueValue({ self.harnessSwitches[agentID]?.calledOff == false }) else { return nil }
             await answerClients()
             try? await Task.sleep(for: .milliseconds(200))
         }
-        if await settle(fits()) { return nil }
+        guard ContinuousClock.now < deadline else { return "Compaction timed out. Retry after it finishes." }
+        guard case .digest = await prepare() else { return nil }
+        guard await enqueueValue({ self.harnessSwitches[agentID]?.calledOff == false }) else { return nil }
         let name = move.target.name, from = harnessName(move.from)
-        guard move.from == .pi || move.from == .kestrel else {
-            return "the conversation is too long for \(name), and \(from) can't compact it for another harness. Switch to Pi or Kestrel first, then to \(name)."
-        }
+        // A parked turn is not idle: a compact command would interrupt it.
+        // A local handoff answers on service like a short one, not before a failed
+        // destination has been restored or its previous failure notice has gone.
+        guard !midTurn, move.from == .pi || move.from == .kestrel else { return nil }
         await answerClients()
         if !move.runs {
             // Starting it here would run what it was stopped with, on the harness the person is leaving.
             if let saved = await enqueueValue({ self.handOffCheckpoint(for: agentID) }), saved.active || (!saved.paused && !saved.items.isEmpty) {
-                return "the conversation is too long for \(name), and this thread has unfinished work. Let it finish, then switch again."
+                return nil // Use local excerpts rather than starting unfinished work.
             }
             await enqueueValue { self.harnessSwitches[agentID]?.startsToCompact = true }
             let started = await startForHandOff(agentID, model: move.from == .pi ? nil : move.agent.model)
@@ -606,6 +617,7 @@ extension SessionServer {
         ShepherdLog.info("agent \(agentID) compacts on \(from) before it moves to \(name)")
         let problem = await withCheckedContinuation { (done: CheckedContinuation<String?, Never>) in
             queue.async {
+                guard self.harnessSwitches[agentID]?.calledOff == false else { return done.resume(returning: nil) }
                 guard let thread = self.rpcThread(forAgent: agentID), thread.session.isAlive else { return done.resume(returning: "\(from) stopped.") }
                 thread.heldForHandOff = true
                 thread.handOffBegan = true
@@ -615,7 +627,8 @@ extension SessionServer {
             }
         }
         if let problem { return "the conversation is too long for \(name), and compacting it failed. \(problem)" }
-        return await settle(fits()) ? nil : "the conversation is still too long for \(name) after compacting it."
+        _ = await prepare() // A native summary plus its retained tail can still exceed the destination window.
+        return nil
     }
 
     /// Server queue: saves what the move takes along (the turn, if it was running, and the queue) and stops the old engine,
@@ -637,7 +650,7 @@ extension SessionServer {
         handingOff.insert(agentID)
         var plan = HandOffPlan(agent: agent, cwd: AgentLaunch.resolvedCwd(leaf.cwd), sessionID: leaf.sessionID, wasRunning: false,
                                from: agent.engine ?? .pi, target: pending.target, model: pending.model,
-                               previousModel: agent.model, thinking: agent.thinkingLevel, projectPick: pending.projectPick, restart: pending.restart, whole: pending.whole,
+                               previousModel: agent.model, thinking: agent.thinkingLevel, projectPick: pending.projectPick, restart: pending.restart, transfer: pending.transfer,
                                checkpoint: handOffCheckpoint(for: agentID),
                                at: Self.nowMilliseconds())
         if let sessionID = leaf.sessionID, let (session, thread) = rpcSession(sessionID), session.isAlive {
@@ -724,7 +737,7 @@ extension SessionServer {
         // Kestrel's model, taking pi's conversation, is told Kestrel's tool names (pi's are told theirs by its status
         // extension, which sees Kestrel's turns in the session).
         let note = plan.from == .pi && target == .kestrel ? HarnessHistory.kestrelNote(readOnly: plan.agent.sideChatOf != nil) : nil
-        let from = plan.from, whole = plan.whole
+        let from = plan.from, transfer = plan.transfer
         let goalFile = KestrelGoal.file(stateDirectory: kestrelStateDirectory, sessionID: sessionID)
         // A harness without goals has none to give, and keeps none.
         let givesGoal = from == .pi || harnesses[from]?.keepsGoals == true
@@ -748,7 +761,10 @@ extension SessionServer {
                 seed = PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
                     .flatMap { try? Data(contentsOf: $0) }.flatMap(HarnessHistory.seed(piSession:))
             }
-            if whole { seed = seed.map(HarnessHistory.whole) }
+            if seed == nil, transfer != .unmeasured {
+                throw HarnessHistory.Failure(description: "Could not reread the conversation. Retry the switch.")
+            }
+            seed = try seed.map(transfer.prepare)
             try carryGoal()
             return try seed.map { seed in
                 try HarnessHistory.writeSeed(note.map { HarnessHistory.withNote(seed, text: $0) } ?? seed, directory: seeds, sessionID: sessionID)
