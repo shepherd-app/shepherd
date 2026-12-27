@@ -149,12 +149,13 @@ extension SessionServer {
         // A thread that named no model takes this host's default only on its own harness: the conversation just installed is pi's.
         let ownDefault = defaults.model.map(AgentEngine.parseLaunch).flatMap { $0.engine == nil || $0.engine == .pi ? "pi:" + $0.model : nil }
         // The level it had is what it was left at, not a new choice: it is fitted to its model here (`admittedLaunch`), never a
-        // reason to refuse the thread after its sender gave it up.
+        // reason to refuse the thread after its sender gave it up. One that had none keeps none: this host's default isn't its level.
         let thinking = request.thinking ?? defaults.thinking
         var config = NewAgentConfig(spaceID: space.id, workingDirectory: cwd, model: request.model ?? ownDefault,
                                     thinking: thinking, initialPrompt: nil, serviceTier: request.serviceTier)
         // The harness it ran on is a saved choice, a bare model's pi included: no other harness that lists the model takes it.
         config.launchEngine = engine
+        config.leavesThinkingUnset = request.thinking == nil
         config.reservedAgentID = agentID
         config.initialName = request.name
         config.piSessionID = request.piSessionID
@@ -196,7 +197,8 @@ extension SessionServer {
                     state.agents[index].model = named.model.isEmpty ? state.agents[index].model : named.model
                     state.agents[index].engine = named.engine == .pi ? nil : named.engine
                 }
-                state.agents[index].thinkingLevel = request.thinking ?? state.agents[index].thinkingLevel
+                // As it arrives, a missing level included: the level this copy had when it left is not the thread's any more.
+                state.agents[index].thinkingLevel = request.thinking
                 state.agents[index].serviceTier = request.serviceTier ?? state.agents[index].serviceTier
                 state.agents[index].piSessionID = request.piSessionID
                 state.agents[index].worktreeBranch = branch

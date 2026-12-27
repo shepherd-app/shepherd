@@ -580,6 +580,11 @@ struct FleetMoveTests {
         let tab = try #require(Self.copy(of: agent.id, on: a)).tabID
         let out = try await Self.move(agent.id, from: a, to: "Mac mini")
         try await Self.finish(out.id, from: a)
+        // It had no reasoning level, and takes none from the Mac mini's default. The copy it left is given a stale one.
+        #expect(try #require(Self.copy(of: agent.id, on: b)).thinkingLevel == nil)
+        var stale = try #require(Self.copy(of: agent.id, on: a))
+        stale.thinkingLevel = .high
+        try await a.server.updateAgent(stale)
         // The Mac mini works on it: an edit and a commit there.
         let there = URL(fileURLWithPath: try #require(Self.copy(of: agent.id, on: b)?.worktreePath))
         try FleetSnapshotTransferTests.write("# worked on the Mac mini\n", to: "docs/mini.md", in: there)
@@ -593,6 +598,7 @@ struct FleetMoveTests {
         // Alive again on the Mac it first left: the same agent and tab, no tombstone; the other Mac holds the tombstone now.
         let home = try #require(Self.copy(of: agent.id, on: a))
         #expect(home.movedTo == nil && home.tabID == tab && home.movedFrom?.hostName == "Mac mini")
+        #expect(home.thinkingLevel == nil, "the level its old copy had is not revived")
         #expect(Self.copy(of: agent.id, on: b)?.movedTo?.hostName == "MacBook Pro")
         // The worktree it comes back in is what it was on the Mac mini, on a branch of the same name (the old worktree still holds the name,
         // which is left as it is, so the branch carries a short suffix).
