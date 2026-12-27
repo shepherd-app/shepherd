@@ -1,18 +1,23 @@
 import SwiftUI
+import ShepherdUI
 
-/// A sender's chevron as a named VoiceOver action: the row is one element, so its button isn't reachable on its own.
+extension SidebarListRow {
+    @MainActor public func disclosure(toggle: @escaping (String) -> Void) -> SHSidebarRow.Fold? {
+        fold.map { fold in SHSidebarRow.Fold(open: fold.open) { toggle(fold.key) } }
+    }
+}
+
+/// Install the chevron and its named VoiceOver action outside the primary row control.
 public struct SentFoldAction: ViewModifier {
-    private let fold: SidebarFold?
-    private let toggle: @MainActor (String) -> Void
+    private let fold: SHSidebarRow.Fold?
 
-    public init(fold: SidebarFold?, toggle: @escaping @MainActor (String) -> Void) {
+    public init(fold: SHSidebarRow.Fold?) {
         self.fold = fold
-        self.toggle = toggle
     }
 
     public func body(content: Content) -> some View {
         if let fold {
-            content.accessibilityAction(named: fold.open ? "Hide threads it started" : "Show threads it started") { toggle(fold.key) }
+            content.modifier(fold)
         } else {
             content
         }

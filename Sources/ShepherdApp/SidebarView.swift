@@ -187,19 +187,23 @@ private struct SidebarItemView: View, Equatable {
             case .group(let group, let open):
                 SidebarGroupRow(vm: vm, group: group, open: open)
             case .row(let row):
+                let fold = row.disclosure(toggle: vm.toggleRunGroup)
                 // A run under its automation's row sits a level in (`nested`), as in the space tree.
                 SHSidebarRow(row.title, leading: row.leading, selected: row.selected, dimmed: row.offline,
                              accessory: accessory(row), hasGoal: row.hasGoal, nested: row.foldedUnder != nil || row.groupMember,
                              badge: row.pullRequest, elbow: row.fleetNested, subtitle: row.displayedSubtitle,
-                             fold: row.fold.map { fold in SHSidebarRow.Fold(open: fold.open) { vm.toggleRunGroup(fold.key) } },
+                             fold: fold,
                              unseen: row.section == .done, context: row.context, continuesBranch: row.continuesBranch,
                              childHost: row.childHost, groupMember: row.groupMember, showsBranch: row.showsBranch)
                     .help(row.help)
-                    .sidebarTapRow { vm.clickSidebarRow(row.id) }
+                    .sidebarTapRow {
+                        row.activate(isCurrent: vm.selectedSidebarRow == row.id,
+                                     select: { vm.clickSidebarRow(row.id) }, toggle: vm.toggleRunGroup)
+                    }
                     .accessibilityLabel(row.accessibilityLabel)
                     .accessibilityValue(row.contextDescription)
                     .accessibilityAddTraits(row.selected ? .isSelected : [])
-                    .modifier(SentFoldAction(fold: row.fold) { vm.toggleRunGroup($0) })
+                    .modifier(SentFoldAction(fold: fold))
                     .contextMenu { SidebarRowMenu(vm: vm, row: row) }
                     .threadDraggable(row.id)
             }
