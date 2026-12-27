@@ -65,6 +65,26 @@ struct PiResume: Sendable {
 
     var current: Bool { PiSessionFile.isOwnFile(file) && FileStamp(file) == stamp }
 
+    private static func hasHistory(_ blocks: [RPCContentBlock]) -> Bool {
+        blocks.contains { block in
+            switch block {
+            case .text(let text), .thinking(let text):
+                return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            case .toolCall(_, let name, _):
+                return !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            case .image(let mimeType, let data, let ref):
+                if let ref { return ThreadImages.named(mimeType: mimeType, ref: ref) != nil }
+                let mime = mimeType.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard mime.hasPrefix("image/"), mime.count > "image/".count,
+                      mime.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+                      let decoded = Data(base64Encoded: data), !decoded.isEmpty else { return false }
+                return true
+            case .unknown:
+                return false
+            }
+        }
+    }
+
     static func capture(session: String, cwd: String, root: URL) -> Self? {
         guard PiSessionFile.writableProjectDirectory(forCwd: cwd, sessionsRoot: root) != nil,
               let file = PiSessionFile.file(sessionID: session, cwd: cwd, sessionsRoot: root),
@@ -90,18 +110,21 @@ struct PiResume: Sendable {
                 let runtime: Bool
                 switch entry.type {
                 case "model_change":
-                    runtime = entry.provider?.isEmpty == false && entry.modelId?.isEmpty == false
+                    runtime = entry.provider?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                        && entry.modelId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
                 case "thinking_level_change":
                     runtime = entry.thinkingLevel.flatMap(ThinkingLevel.init(rawValue:)) != nil
                 case "message":
-                    runtime = entry.message.map { !$0.role.isEmpty && !$0.content.isEmpty } ?? false
+                    runtime = entry.message.map {
+                        !$0.role.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && hasHistory($0.content)
+                    } ?? false
                 case "compaction", "branch_summary":
-                    runtime = entry.summary?.isEmpty == false
+                    runtime = entry.summary?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
                 case "custom_message":
-                    runtime = entry.content?.blocks.isEmpty == false
+                    runtime = entry.content.map { hasHistory($0.blocks) } ?? false
                 default: continue
                 }
-                return runtime && proof.current ? proof : nil
+                if runtime { return proof.current ? proof : nil }
             }
         }
         return nil
@@ -337,6 +360,11 @@ extension SessionServer {
                 config.model = parsed?.model.isEmpty == false ? parsed?.model : nil
                 return Admission(config: config, engine: .pi, key: nil, resume: transcript)
             }
+        }
+        // A reserved agent ID also keys brand-new sessions. Only a supplied
+        // conversation ID requires history, even with a usable model.
+        if config.piSessionID != nil, engine == nil || engine == .pi {
+            throw AgentStartFailure(message: "The original Pi conversation is missing or has no usable history.")
         }
         let required = engine ?? config.launchPreference
         let bare = parsed?.model ?? ""

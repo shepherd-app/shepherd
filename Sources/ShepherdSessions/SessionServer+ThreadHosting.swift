@@ -253,8 +253,13 @@ extension SessionServer {
         if startupModel == nil, request.piSessionID == nil, !request.standalone {
             startupModel = await projects.startupModel(for: space.path)
         }
+        // A default for a different harness must not reroute a Pi resume.
+        let defaultEngine = defaults.model.flatMap { AgentEngine.parseLaunch($0).engine } ?? .pi
+        if startupModel == nil, request.piSessionID == nil || defaultEngine == .pi {
+            startupModel = defaults.model
+        }
         var config = NewAgentConfig(spaceID: spaceID, workingDirectory: cwd ?? space.path,
-                                    model: startupModel ?? defaults.model, thinking: request.thinking ?? defaults.thinking,
+                                    model: startupModel, thinking: request.thinking ?? defaults.thinking,
                                     initialPrompt: request.initialPrompt, initialImages: request.initialImages,
                                     serviceTier: request.serviceTier)
         config.initialName = request.name
