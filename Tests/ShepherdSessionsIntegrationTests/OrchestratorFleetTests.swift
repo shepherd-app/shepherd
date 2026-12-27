@@ -104,6 +104,117 @@ struct OrchestratorFleetTests {
         await mac.server.queue.run { mac.server.fleet?.dispatch.writeLedger = FleetStore.write }
     }
 
+    @Test(arguments: [false, true])
+    func scopedFollowUpRunsOnceOrHoldsAcrossRestart(interrupt: Bool) async throws {
+        let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
+        defer { a.stop(); b.stop() }
+        for mac in [a, b] { try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/web.git"], in: mac.folder) }
+        let (parent, desk) = try await lead(on: a)
+        let owner = parent.agent.id
+        _ = try await desk.perform(.dispatch(work: [.init(title: "Read", brief: "Inspect", kind: .research, host: b.name)]), from: owner)
+        let thread = try await b.runningThread()
+        try await Fleet.wait("initial native turn") {
+            b.server.queue.sync { b.server.rpcThread(forAgent: thread.id)?.actualTurnSettled == true }
+        }
+        try b.report(thread.id, .working)
+        try await Fleet.wait("initial work") { b.taken().first?.workerStarted == true }
+        try b.report(thread.id, .done)
+        _ = try #require(await parent.nextMessage())
+        try await Fleet.wait("initial result") { a.sent().first?.state == .done && b.taken().first?.state == .done }
+        let first = try #require(a.sent().first)
+        let target = try #require(first.targetHostID)
+        let call = OrchestratorCall.send(work: 1, text: "Follow up", callID: "follow-1")
+        a.settings.withValue { $0.fleetThreadsCanSend = false }
+        a.server.fleetHostSettingsChanged(a.settings.current)
+        await #expect(throws: OrchestratorRefusal.self) { try await desk.perform(call, from: owner) }
+        a.settings.withValue { $0.fleetThreadsCanSend = true }
+        a.server.fleetHostSettingsChanged(a.settings.current)
+        await a.server.queue.run { a.server.fleet?.dispatch.capabilityOverride = { _ in [] } }
+        await #expect(throws: OrchestratorRefusal.self) { try await desk.perform(call, from: owner) }
+        await a.server.queue.run { a.server.fleet?.dispatch.capabilityOverride = nil }
+        #expect(a.sent().first == first)
+
+        let prompts = Locked<[String]>([])
+        try await b.server.queue.runThrowing {
+            let engine = try #require(b.server.fleet?.dispatch)
+            let send = engine.host.sendWorkerTurn
+            engine.host.sendWorkerTurn = { turn, text, authorized, reply in
+                prompts.withValue { $0.append(text) }
+                if interrupt { reply(true) } else { send(turn, text, authorized, reply) }
+            }
+        }
+        let one = Task { @MainActor in try? await desk.perform(call, from: owner) }
+        let two = Task { @MainActor in try? await desk.perform(.send(work: 1, text: "Competing", callID: "follow-2"), from: owner) }
+        let results = await [one.value, two.value]
+        #expect(results.compactMap { $0 }.count == 1)
+        try await Fleet.wait("one scoped prompt") { prompts.current.count == 1 }
+        #expect(prompts.current[0].contains("an agent, not the user"))
+        let operation = try #require(a.sent().first?.workerTurn)
+        let replay = FleetWorkerTurn(operation: operation, previous: nil, revision: try #require(first.workerRevision),
+                                     parent: owner, work: 1, thread: thread.id, text: results[0] == nil ? "Competing" : "Follow up")
+        if interrupt {
+            // Forget the answer on A and reload both ledgers at the uncertain boundary.
+            try await a.server.queue.runThrowing {
+                let engine = try #require(a.server.fleet?.dispatch)
+                engine.outbound[first.id]?.workerRevision = first.workerRevision
+                engine.outbound[first.id]?.checkingDelivery = true
+                try #require(engine.commitLedger())
+                engine.outbound.removeAll()
+                engine.load()
+                engine.reconcile()
+            }
+            try await b.server.queue.runThrowing {
+                let engine = try #require(b.server.fleet?.dispatch)
+                engine.inbound.removeAll()
+                engine.load()
+                engine.pushPending()
+            }
+            try await Fleet.wait("held follow-up") {
+                a.sent().first?.state == .heldRestart && desk.lead(owner)?[1]?.placement?.remote?.uncertain == true
+            }
+            #expect(desk.lead(owner)?[1]?.placement?.remote?.result == nil)
+        } else {
+            try await Fleet.wait("scoped result") { a.sent().first?.state == .done && b.taken().first?.state == .done }
+            #expect(desk.lead(owner)?[1]?.placement?.remote?.turn == operation)
+            #expect(desk.lead(owner)?[1]?.placement?.remote?.result?.contains("Hello") == true)
+        }
+        try await b.server.queue.runThrowing {
+            let engine = try #require(b.server.fleet?.dispatch)
+            var answer: FleetDispatchRecord?
+            engine.control(first.id, .workerTurn(replay), from: first.parentHostID) { answer = try? $0.get() }
+            #expect(answer?.workerTurn == operation)
+            var denied = false
+            engine.control(first.id, .message(text: "bypass", delivery: .followUp), from: first.parentHostID) {
+                if case .failure = $0 { denied = true }
+            }
+            #expect(denied)
+            let peers = engine.peers
+            engine.peers = { [] }
+            defer { engine.peers = peers }
+            var revoked = false
+            engine.control(first.id, .workerTurn(replay), from: first.parentHostID) {
+                if case .failure = $0 { revoked = true }
+            }
+            #expect(revoked)
+        }
+        try await a.server.queue.runThrowing {
+            let engine = try #require(a.server.fleet?.dispatch)
+            var stale = first
+            stale.workerRevision = 9999
+            #expect(!engine.changed(stale, from: target))
+            #expect(engine.record(first.id)?.workerTurn == operation)
+        }
+        await #expect(throws: OrchestratorRefusal.self) {
+            try await desk.perform(.send(work: 1, text: replay.text, callID: results[0] == nil ? "follow-2" : "follow-1"), from: owner)
+        }
+        #expect(prompts.current.count == 1 && b.dispatched.count == 1)
+        if interrupt {
+            try await desk.stop(owner)
+            try await Fleet.wait("stop of held turn") { b.taken().first?.state == .cancelled }
+            #expect(desk.lead(owner)?[1]?.state == .stopped)
+        }
+    }
+
     @Test func workerRejectsGenericControlsAndForgedPushes() async throws {
         let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
         defer { a.stop(); b.stop() }

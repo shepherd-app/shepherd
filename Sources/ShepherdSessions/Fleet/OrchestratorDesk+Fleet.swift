@@ -107,9 +107,10 @@ extension OrchestratorDesk {
                 lead.observeRemote(item.id, dispatch: dispatch, record: record, at: now)
             }) == true else { return }
         }
-        if record?.state == .delivering, lead(parent)?[item.id]?.placement?.remote?.result != nil {
+        if let record, record.state == .delivering, let remote = lead(parent)?[item.id]?.placement?.remote,
+           remote.result != nil, remote.turn == record.workerTurn, remote.revision == record.workerRevision {
             await server.queue.run { [server] in
-                guard let engine = server.fleet?.dispatch, engine.record(dispatch)?.state == .delivering else { return }
+                guard let engine = server.fleet?.dispatch, engine.record(dispatch) == record else { return }
                 engine.outbound[dispatch]?.state = .done
                 engine.save()
             }

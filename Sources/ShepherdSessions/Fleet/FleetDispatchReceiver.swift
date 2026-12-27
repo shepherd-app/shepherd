@@ -407,10 +407,15 @@ extension FleetDispatch {
         guard var entry = inbound[id], entry.record.parentHostID == sender else {
             return reply(.failure(.init(code: FleetDispatchProtocol.Code.unknownDispatch, message: "That Mac has no such dispatch.")))
         }
-        if entry.record.orchestratorWork != nil, control != .status, control != .cancel {
-            return reply(.failure(Self.workerOwnershipRefusal))
+        if entry.record.orchestratorWork != nil {
+            switch control {
+            case .status, .cancel, .workerTurn: break
+            default: return reply(.failure(Self.workerOwnershipRefusal))
+            }
         }
         switch control {
+        case .workerTurn(let turn):
+            receiveWorkerTurn(turn, entry: entry, reply: reply)
         case .status:
             // Polling must not write the inbound log or mask the next status push.
             // A worker status must echo the stamped payload, not sample new data at the same revision.
@@ -605,6 +610,8 @@ extension FleetDispatch {
     func agentStatusChanged(_ agentID: AgentID, _ status: AgentStatus) {
         moveAgentStatusChanged(agentID, status)
         guard let (id, found) = inbound.first(where: { $0.value.record.remoteAgentID == agentID && $0.value.record.state == .running }) else { return }
+        // Scoped turns use native consumption + settlement, not unscoped status reports.
+        guard found.record.workerTurn == nil else { return }
         var entry = found
         if status == .done, entry.expectsResult, entry.startedWorking {
             return finishRun(id, entry, facts: host.threadFacts(agentID))
@@ -625,7 +632,7 @@ extension FleetDispatch {
     func takeUpEndedRuns(of only: AgentID? = nil) {
         guard !stopped else { return }
         for (id, found) in inbound where found.record.state == .running && found.record.kind != .move && found.record.movedOn == nil
-            && (only == nil || found.record.remoteAgentID == only) {
+            && found.record.workerTurn == nil && (only == nil || found.record.remoteAgentID == only) {
             guard let agent = found.record.remoteAgentID, liveMove(of: agent) == nil, let facts = host.threadFacts(agent) else { continue }
             var entry = found
             // Only a result or a move that was cut off leaves a running dispatch expecting nothing.
@@ -641,7 +648,7 @@ extension FleetDispatch {
     }
 
     /// The thread settled: read its last message and its branch, keep them on the record, and push them.
-    private func finishRun(_ id: UUID, _ found: Inbound, facts: FleetThreadFacts?) {
+    func finishRun(_ id: UUID, _ found: Inbound, facts: FleetThreadFacts?, turnText: String? = nil) {
         // A loop step waiting on its helpers may still report: `endHelperHold` comes back to it. One that has reported is over,
         // whatever its helpers do.
         if found.record.kind == .loopStep, facts?.waitingOnHelpers == true, found.record.loopReport?.answersStep != true { return }
@@ -651,7 +658,7 @@ extension FleetDispatch {
         let token = UUID()
         entry.finishingRun = token
         inbound[id] = entry
-        let text = entry.record.remoteAgentID.flatMap(host.threadResult) ?? ""
+        let text = turnText ?? entry.record.remoteAgentID.flatMap(host.threadResult) ?? ""
         let worktree = facts?.worktree ?? entry.worktree
         let branch = entry.record.branch
         let assignedOnly = entry.record.orchestratorWork != nil

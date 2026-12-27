@@ -155,11 +155,11 @@ final class OrchestratorDesk {
                 "W\(item.id) \(item.title)" + (item.after.isEmpty ? "" : " (after " + item.after.map { "W\($0)" }.joined(separator: ", ") + ")")
             }.joined(separator: "; ")
                 + ". You will be told when each finishes. Don't poll: end your turn unless you have more to dispatch or tell the person."
-        case .send(let work, let text):
+        case .send(let work, let text, let callID):
             guard !current.stopped else { throw OrchestratorRefusal("The person stopped this work. Wait for them to write to you.") }
             guard let item = current[work] else { throw OrchestratorRefusal("There is no W\(work).") }
             if let remote = item.placement?.remote {
-                throw OrchestratorRefusal("W\(work) is on \(remote.name). This host cannot send follow-ups to remote workers yet.")
+                return try await followUp(id, work: work, remote: remote, text: text, callID: callID)
             }
             guard let thread = item.threadID else { throw OrchestratorRefusal("W\(work) has no thread to write to. Dispatch new work instead.") }
             let name = server.state.agents.first { $0.id == id }?.name ?? "Orchestrator"

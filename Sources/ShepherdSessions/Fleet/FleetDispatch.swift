@@ -91,6 +91,8 @@ struct FleetDispatchHost: @unchecked Sendable {
     var stopThread: @Sendable (AgentID) -> Void = { _ in }
     var terminateThread: @Sendable (AgentID) -> Void = { _ in }
     var closeThread: @Sendable (AgentID, UUID) async throws -> FleetCloseProcesses = { _, _ in .init(sessionsStopped: false, sweep: nil) }
+    /// On the server queue; never queue a follow-up behind unrelated input.
+    var sendWorkerTurn: (FleetWorkerTurn, String, @escaping () -> Bool, @escaping (Bool) -> Void) -> Void = { _, _, _, reply in reply(false) }
     enum MessageResult { case accepted, starting, refused }
     /// Tries the native send once. A starting thread has accepted nothing.
     var messageThread: @Sendable (AgentID, String, NativeThreadDelivery) async -> MessageResult = { _, _, _ in .refused }
@@ -185,6 +187,7 @@ final class FleetDispatch: @unchecked Sendable {
         var madeRef = false
         /// The sender let this try go (`cancel`): a later create of the same dispatch is a new one.
         var cancelledBySender = false
+        var workerOperations: Set<UUID>?
     }
 
     let queue: DispatchQueue
@@ -464,6 +467,14 @@ final class FleetDispatch: @unchecked Sendable {
         // A deletion can commit to the workspace before its dispatch callback is saved.
         // A sleeping harness still has a thread; never infer deletion from process liveness.
         for (id, entry) in inbound where entry.record.orchestratorWork != nil && entry.record.state == .running {
+            if !tookOver, entry.record.workerTurn != nil {
+                // Never attribute subsequent conversation history to an interrupted operation.
+                inbound[id]?.record.state = .heldRestart
+                inbound[id]?.expectsResult = false
+                inbound[id]?.unsent = true
+                changed = true
+                continue
+            }
             guard let agent = entry.record.remoteAgentID, host.threadFacts(agent) == nil else { continue }
             inbound[id]?.record.state = .failed
             inbound[id]?.record.failure = FleetDispatchCode.peerGone
@@ -699,7 +710,7 @@ final class FleetDispatch: @unchecked Sendable {
         let waiting = outbound.values.sorted { $0.createdAt < $1.createdAt }
         for record in waiting {
             switch record.state {
-            case .running where workerRetries[record.id] != nil,
+            case .running where record.checkingDelivery == true || workerRetries[record.id] != nil,
                  .preparing where record.checkingDelivery == true || workerRetries[record.id] != nil:
                 probeDelivery(record)
             case .waitingRoom:
@@ -1320,7 +1331,8 @@ final class FleetDispatch: @unchecked Sendable {
             record.workerReceiptHash = hash
             record.workerRevision = theirs.workerRevision
             record.workerStarted = theirs.workerStarted
-            record.checkingDelivery = nil
+            record.checkingDelivery = record.workerTurn == nil ? nil : theirs.checkingDelivery
+            if record.workerTurn != nil, theirs.state == .heldRestart { record.state = .heldRestart }
             if [.done, .delivering].contains(theirs.state), let text = theirs.resultText {
                 record.resultText = String(text.prefix(FleetDispatchProtocol.maxResultBytes))
                 record.resultBranchFacts = theirs.resultBranchFacts
@@ -1666,6 +1678,8 @@ final class FleetDispatch: @unchecked Sendable {
             closeRemoteThread(record, reply: reply)
         case .rename:
             renameRemoteThread(record, control: control, reply: reply)
+        case .workerTurn:
+            reply(.failure(Self.workerOwnershipRefusal))
         case .commit:
             reply(.failure(.init(code: FleetDispatchCode.invalid, message: "A thread's tools don't hand a move over.")))
         case .message(let text, let delivery):
@@ -1882,7 +1896,7 @@ final class FleetDispatch: @unchecked Sendable {
                 guard let self else { return }
                 self.deliveryProbes.remove(id)
                 guard !self.stopped, let current = self.outbound[id],
-                      current.state == record.state, current.checkingDelivery == record.checkingDelivery else { return }
+                      current.workerTurn == record.workerTurn, current.state == record.state, current.checkingDelivery == record.checkingDelivery else { return }
                 if record.orchestratorWork != nil {
                     self.noteWorkerProbe(result, for: current)
                 } else if current.checkingDelivery != true { return }
@@ -1925,7 +1939,7 @@ final class FleetDispatch: @unchecked Sendable {
         case .failure(let error):
             guard case RemoteHostClientError.rejected(let code, _) = error, code == FleetDispatchProtocol.Code.unknownDispatch else { return }
             record.checkingDelivery = nil
-            if record.state == .running {
+            if record.state == .running, record.workerTurn == nil {
                 record.state = .failed
                 record.failure = FleetDispatchCode.peerGone
                 if record.orchestratorWork != nil { record.failureDetail = "The receiver no longer has this worker." }

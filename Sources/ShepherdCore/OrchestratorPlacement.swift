@@ -25,6 +25,8 @@ public struct OrchestratorRemote: Codable, Hashable, Sendable {
     /// same as nil: older stopped rows predate this field and still need reconciliation.
     public var stopRequested: Bool?
     public var revision: UInt64?
+    public var turn: UUID?
+    public var followUpCalls: [String: UUID]?
     /// Distinguishes interrupted delivery from a user-set needsYou outcome.
     public var uncertain: Bool?
 
@@ -69,6 +71,27 @@ extension OrchestratorLead {
         return true
     }
 
+    /// Compare the exact result the lead saw. A concurrent send, Stop, or a replay of an
+    /// earlier tool invocation cannot claim another run, even after a restart.
+    public mutating func claimFollowUp(_ id: Int, after prior: OrchestratorRemote, callID: String,
+                                       operation: UUID, at now: Date) throws {
+        guard !stopped, let i = work.firstIndex(where: { $0.id == id }),
+              [.done, .inReview].contains(work[i].state), work[i].placement?.remote == prior,
+              prior.stopRequested == nil, prior.uncertain != true, prior.result != nil,
+              prior.agentID != nil, prior.revision != nil, !callID.isEmpty, callID.utf8.count <= 1024,
+              prior.followUpCalls?[callID] == nil else {
+            throw OrchestratorRefusal("W\(id) has no settled result for this follow-up or the call was already submitted.")
+        }
+        var remote = prior
+        remote.turn = operation
+        remote.result = nil
+        if remote.followUpCalls == nil { remote.followUpCalls = [:] }
+        remote.followUpCalls?[callID] = operation
+        work[i].placement = .fleet(remote)
+        work[i].set(.waiting, "Checking follow-up delivery; not resending", at: now)
+        updates.removeAll { $0.work == id }
+    }
+
     /// State, receipt and lead news commit together. A replay after a save or restart cannot recreate
     /// an update even when the lead already consumed it. Remote branch names are not local Git refs.
     @discardableResult
@@ -80,7 +103,7 @@ extension OrchestratorLead {
             work[i].set(.waiting, "Checking delivery; no receipt, not resending", at: now)
             return true
         }
-        guard record.id == dispatch, record.orchestratorWork == id, record.targetHostID == remote.hostID,
+        guard record.id == dispatch, record.workerTurn == remote.turn, record.orchestratorWork == id, record.targetHostID == remote.hostID,
               record.repoKey == remote.repoKey, record.commitSHA == remote.commit,
               remote.agentID == nil || remote.agentID == record.remoteAgentID,
               (record.workerRevision ?? 0) >= (remote.revision ?? 0) else { return false }

@@ -43,6 +43,12 @@ async function launch(t, on, reply = request => ({ type: 'orchestrator', id: req
   return { calls, tools, hooks, used };
 }
 
+test('a follow-up carries the harness call identity', async t => {
+  const { calls, tools } = await launch(t, '1');
+  await tools.get('orchestrator_send').execute('again', { work: 1, text: 'Check' });
+  assert.deepEqual(calls[0].request, { send: { work: 1, text: 'Check', callID: 'again' } });
+});
+
 test('an ordinary thread gets nothing', async t => {
   const { tools, hooks } = await launch(t, '');
   assert.equal(tools.size + hooks.size, 0);

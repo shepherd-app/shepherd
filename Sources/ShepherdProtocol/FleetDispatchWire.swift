@@ -251,6 +251,27 @@ public enum FleetMessageDelivery: String, Codable, Hashable, Sendable {
     case followUp, steer
 }
 
+/// Bound to the enclosing dispatch and authenticated parent Mac. Never downgrade to message.
+public struct FleetWorkerTurn: Codable, Hashable, Sendable {
+    public let operation: UUID
+    public let previous: UUID?
+    public let revision: UInt64
+    public let parent: AgentID
+    public let work: Int
+    public let thread: AgentID
+    public let text: String
+
+    public init(operation: UUID, previous: UUID?, revision: UInt64, parent: AgentID, work: Int, thread: AgentID, text: String) {
+        self.operation = operation
+        self.previous = previous
+        self.revision = revision
+        self.parent = parent
+        self.work = work
+        self.thread = thread
+        self.text = text
+    }
+}
+
 /// `RemoteRequest.fleetDispatchControl`: ask the Mac running a dispatch about it or act on it.
 public enum FleetDispatchControl: Codable, Hashable, Sendable {
     case status
@@ -260,6 +281,7 @@ public enum FleetDispatchControl: Codable, Hashable, Sendable {
     case close
     /// Send the thread a message. A finished dispatch starts a new run on the same thread.
     case message(text: String, delivery: FleetMessageDelivery)
+    case workerTurn(FleetWorkerTurn)
     /// A move: the sender has written its tombstone, and the thread starts here now. Repeating it answers the same record
     /// (`fleet.move.v1`; only ever sent to a Mac that offers it).
     case commit
@@ -267,12 +289,13 @@ public enum FleetDispatchControl: Codable, Hashable, Sendable {
     /// Rename the existing thread, even after its run finishes (`fleet.dispatch.rename.v1`).
     case rename(name: String)
 
-    private enum Kind: String, Codable { case status, cancel, close, message, commit, rename }
-    private enum CodingKeys: String, CodingKey { case type, text, delivery, name }
+    private enum Kind: String, Codable { case status, cancel, close, message, commit, rename, workerTurn }
+    private enum CodingKeys: String, CodingKey { case type, text, delivery, name, turn }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         switch try c.decode(Kind.self, forKey: .type) {
+        case .workerTurn: self = .workerTurn(try c.decode(FleetWorkerTurn.self, forKey: .turn))
         case .status: self = .status
         case .cancel: self = .cancel
         case .close: self = .close
@@ -287,6 +310,9 @@ public enum FleetDispatchControl: Codable, Hashable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         switch self {
+        case .workerTurn(let turn):
+            try c.encode(Kind.workerTurn, forKey: .type)
+            try c.encode(turn, forKey: .turn)
         case .status: try c.encode(Kind.status, forKey: .type)
         case .cancel: try c.encode(Kind.cancel, forKey: .type)
         case .close: try c.encode(Kind.close, forKey: .type)

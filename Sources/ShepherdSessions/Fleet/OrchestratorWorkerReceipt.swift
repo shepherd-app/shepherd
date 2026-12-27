@@ -49,6 +49,7 @@ extension FleetDispatch {
               ours.comparisonBranch == theirs.comparisonBranch, ours.branch == nil || ours.branch == theirs.branch,
               ours.model == theirs.model, ours.thinking == theirs.thinking, theirs.movedOn == nil,
               ours.remoteAgentID == nil || ours.remoteAgentID == theirs.remoteAgentID,
+              ours.workerTurn == theirs.workerTurn,
               theirs.workerReceiptHash == nil, let revision = theirs.workerRevision else { return false }
 
         // Zero is only the stateless capacity refusal, never a receiver ledger revision.
@@ -65,6 +66,10 @@ extension FleetDispatch {
         }
 
         let result = theirs.state == .delivering || theirs.state == .done
+        if ours.workerTurn != nil {
+            guard [.running, .delivering, .done, .heldRestart, .failed, .cancelled].contains(theirs.state),
+                  !result || theirs.workerStarted == true else { return false }
+        }
         guard result == (theirs.resultText != nil), result || theirs.resultBranchFacts == nil,
               theirs.resultBranchFacts == nil || theirs.resultBranchFacts?.branch == theirs.branch,
               theirs.state == .failed || (theirs.failure == nil && theirs.failureDetail == nil),
@@ -72,6 +77,8 @@ extension FleetDispatch {
               theirs.remoteAgentID != nil || theirs.workerStarted != true,
               theirs.remoteAgentID == nil || theirs.branch?.isEmpty == false else { return false }
         switch theirs.state {
+        case .heldRestart:
+            return ours.workerTurn != nil && theirs.remoteAgentID != nil
         case .preparing:
             return ours.state == .preparing && theirs.remoteAgentID == nil
         case .running, .delivering, .done:

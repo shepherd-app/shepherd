@@ -36,6 +36,42 @@ struct OrchestratorPlacementTests {
         #expect(lead.updates.isEmpty)
     }
 
+    @Test func followUpClaimsOnlyItsResultAndFencesReplaysAndStops() throws {
+        var lead = try claimed()
+        var result = FleetDispatchRecord(id: remote.dispatchID, parentHostID: UUID(), parentHostName: "sender",
+            targetHostID: remote.hostID, state: .done, title: "Ship", task: "Run", repoKey: remote.repoKey,
+            commitSHA: remote.commit, resultText: "old", createdAt: 0)
+        result.remoteAgentID = AgentID()
+        result.workerRevision = 3
+        result.orchestratorWork = 1
+        lead.observeRemote(1, dispatch: remote.dispatchID, record: result, at: now)
+        let prior = try #require(lead[1]?.placement?.remote)
+        let operation = UUID()
+        try lead.claimFollowUp(1, after: prior, callID: "second", operation: operation, at: now)
+        #expect(lead.startable.isEmpty && lead.updates.isEmpty)
+        #expect(throws: OrchestratorRefusal.self) {
+            try lead.claimFollowUp(1, after: prior, callID: "third", operation: UUID(), at: now)
+        }
+        lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        result.workerRevision = 100
+        let acceptedOld = lead.observeRemote(1, dispatch: remote.dispatchID, record: result, at: now)
+        #expect(!acceptedOld)
+        #expect(lead[1]?.placement?.remote?.result == nil)
+        result.workerTurn = operation
+        result.workerRevision = 5
+        result.resultText = "new"
+        lead.observeRemote(1, dispatch: remote.dispatchID, record: result, at: now)
+        let current = try #require(lead[1]?.placement?.remote)
+        #expect(current.result == "new" && lead.updates.count == 1)
+        #expect(throws: OrchestratorRefusal.self) {
+            try lead.claimFollowUp(1, after: current, callID: "second", operation: UUID(), at: now)
+        }
+        try lead.settle(1, .stopped, note: "Stop", at: now)
+        #expect(throws: OrchestratorRefusal.self) {
+            try lead.claimFollowUp(1, after: current, callID: "third", operation: UUID(), at: now)
+        }
+    }
+
     @Test func explicitFinishPersistsStopIntentButHeldRestartDoesNot() throws {
         var lead = try claimed()
         var held = FleetDispatchRecord(id: remote.dispatchID, parentHostID: UUID(), parentHostName: "sender",
