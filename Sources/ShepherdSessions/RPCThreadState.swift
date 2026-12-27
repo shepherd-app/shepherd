@@ -977,6 +977,14 @@ final class RPCThreadState {
             && goal?.isActive != true && goalCommand == nil && pendingGoalPolicy == nil && !pendingGoalDisable
     }
 
+    /// Strict quiescence check for retiring a settled Fleet orchestrator worker thread.
+    var canRetireWorker: Bool {
+        canMoveSpace && canRestartEngine && !childResultPending && !stopRequested && !recoveryHeld
+            && recoveryAtLaunch == nil && recoveryPending == nil && !recoveryWaiting
+            && startingQueueChild == nil && unknownQueueChildren.isEmpty
+            && bootstrapFailure == nil && !inputOutcomeUnknown
+    }
+
     func refreshSkillsIfIdle() {
         guard skillsNeedRefresh, session.isAlive, skillRefreshFailures < 3, !skillRefreshInFlight,
               piSessionID != nil, !running, !inputActive, compactingRun == nil else { return }
