@@ -28,6 +28,8 @@ extension FleetDispatch {
             if known.record.orchestratorWork != nil || create.orchestratorWork != nil {
                 guard known.record.orchestratorWork == create.orchestratorWork, known.record.parentAgentID == create.from.agentID,
                       known.record.repoKey == create.repoKey, known.record.commitSHA == create.commitSHA,
+                      known.record.kind == create.kind, known.record.subdir == create.subdir, create.branch == nil,
+                      known.record.comparisonBranch == create.comparisonBranch,
                       known.record.model == create.model, known.record.thinking == create.thinking,
                       known.record.task == create.task else {
                     return reply(.failure(Self.refusal(FleetDispatchCode.invalid, "Worker identity changed.")))
@@ -411,7 +413,9 @@ extension FleetDispatch {
         switch control {
         case .status:
             // Polling must not write the inbound log or mask the next status push.
-            if entry.record.state == .running, let agent = entry.record.remoteAgentID, let facts = host.threadFacts(agent) {
+            // A worker status must echo the stamped payload, not sample new data at the same revision.
+            if entry.record.orchestratorWork == nil, entry.record.state == .running,
+               let agent = entry.record.remoteAgentID, let facts = host.threadFacts(agent) {
                 entry.record.activity = Self.activity(facts)
                 entry.record.lastThreadEventAt = facts.lastThreadEventAt
             }
@@ -464,6 +468,12 @@ extension FleetDispatch {
             if entry.record.kind == .move, entry.record.move?.stage == .starting { return reply(.success(entry.record)) }
             if entry.record.kind == .move { discardStaged(entry) }
             entry.record.state = .cancelled
+            if entry.record.orchestratorWork != nil {
+                // Stop can win while a result is awaiting delivery. A cancelled v2
+                // receipt cannot carry the superseded result.
+                entry.record.resultText = nil
+                entry.record.resultBranchFacts = nil
+            }
             entry.record.updatedAt = now
             entry.expectsResult = false
             entry.unsent = false
@@ -644,12 +654,13 @@ extension FleetDispatch {
         let text = entry.record.remoteAgentID.flatMap(host.threadResult) ?? ""
         let worktree = facts?.worktree ?? entry.worktree
         let branch = entry.record.branch
+        let assignedOnly = entry.record.orchestratorWork != nil
         let start = entry.record.commitSHA
         let comparison = entry.record.comparisonBranch ?? entry.record.start?.base.flatMap { base in
             base.hasPrefix("origin/") ? String(base.dropFirst("origin/".count)) : nil
         }
         Task.detached { [weak self] in
-            let summary = branch.map { FleetDispatchGit.branchFacts(worktree: worktree, branch: $0, start: start, comparison: comparison) }
+            let summary = branch.map { FleetDispatchGit.branchFacts(worktree: worktree, branch: $0, start: start, comparison: comparison, assignedOnly: assignedOnly) }
             self?.queue.async {
                 guard let self, var entry = self.inbound[id], entry.record.state == .running, entry.finishingRun == token else { return }
                 entry.finishingRun = nil
@@ -703,8 +714,15 @@ extension FleetDispatch {
         moveAgentRemoved(agentID)
         guard let (id, found) = inbound.first(where: { $0.value.record.remoteAgentID == agentID && $0.value.record.state.isLive }) else { return }
         var entry = found
-        entry.record.state = .cancelled
-        if entry.record.orchestratorWork != nil { entry.record.failureDetail = "The remote thread was deleted." }
+        if entry.record.orchestratorWork != nil {
+            entry.record.state = .failed
+            entry.record.failure = FleetDispatchCode.peerGone
+            entry.record.failureDetail = "The remote thread was deleted."
+            entry.record.resultText = nil
+            entry.record.resultBranchFacts = nil
+        } else {
+            entry.record.state = .cancelled
+        }
         entry.record.updatedAt = now
         entry.expectsResult = false
         entry.unsent = true

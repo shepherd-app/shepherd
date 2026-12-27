@@ -1219,7 +1219,7 @@ final class FleetDispatch: @unchecked Sendable {
         }
         switch result {
         case .success(let theirs):
-            guard matchesWorker(theirs, record) else {
+            guard matchesWorker(theirs, record, createReply: true) else {
                 // A mismatched acknowledgement proves neither acceptance nor refusal.
                 roomWaits[id] = nil
                 record.checkingDelivery = true
@@ -1302,14 +1302,16 @@ final class FleetDispatch: @unchecked Sendable {
     /// Takes what the target says into the sender's record. A finished sender record never moves back.
     func merge(_ theirs: FleetDispatchRecord, into record: inout FleetDispatchRecord) {
         guard matchesWorker(theirs, record) else { return }
-        mergeTitle(theirs, into: &record)
-        if record.checkingDelivery == true, [.running, .failed, .cancelled].contains(theirs.state) {
-            record.checkingDelivery = nil
+        if record.orchestratorWork != nil {
+            // Never apply even a title or activity from a replay or a late report.
+            guard record.workerRevision != theirs.workerRevision, record.state.isLive, record.state != .delivering else { return }
+        } else {
+            mergeTitle(theirs, into: &record)
+            if record.checkingDelivery == true, [.running, .failed, .cancelled].contains(theirs.state) {
+                record.checkingDelivery = nil
+            }
         }
         guard record.state.isLive else { return }
-        if record.orchestratorWork != nil, record.state == .delivering { return }
-        // A late terminal or running receipt can resolve uncertainty, never restart preparation.
-        if record.orchestratorWork != nil, record.state == .heldRestart, theirs.state == .preparing { return }
         if record.kind == .move { return mergeMove(theirs, into: &record) }
         // A failed clone told a second time (the push and the answer to a status question both bring it) is the same attempt, already
         // answered: the repository is on its way, and a clone from it never says this.
@@ -1317,6 +1319,8 @@ final class FleetDispatch: @unchecked Sendable {
         if theirs.state == .failed, [FleetDispatchCode.cloneFailed, FleetDispatchCode.commitUnreachable].contains(theirs.failure ?? ""),
            record.state != .preparing || awaitingRepository.contains(record.id) { return }
         if record.orchestratorWork != nil {
+            guard let hash = Self.receiptHash(theirs) else { return }
+            record.workerReceiptHash = hash
             record.workerRevision = theirs.workerRevision
             record.workerStarted = theirs.workerStarted
             record.checkingDelivery = nil
@@ -1330,7 +1334,11 @@ final class FleetDispatch: @unchecked Sendable {
         }
         record.remoteAgentID = theirs.remoteAgentID ?? record.remoteAgentID
         record.branch = theirs.branch ?? record.branch
-        record.activity = theirs.activity ?? record.activity
+        if record.orchestratorWork == nil {
+            record.activity = theirs.activity ?? record.activity
+        } else {
+            record.activity = record.state == .delivering ? nil : theirs.activity
+        }
         record.targetHostName = record.targetHostName ?? theirs.targetHostName
         // Where a clone on the target stands, while it is cloning.
         record.clone = theirs.state == .preparing ? theirs.clone : nil
@@ -1370,7 +1378,6 @@ final class FleetDispatch: @unchecked Sendable {
             record.failureDetail = theirs.failureDetail
         case .cancelled:
             record.state = .cancelled
-            if record.orchestratorWork != nil { record.failureDetail = theirs.failureDetail }
             record.activity = nil
         default: break
         }
@@ -1568,7 +1575,7 @@ final class FleetDispatch: @unchecked Sendable {
             return
         }
         guard workerRetries[id]?.ready(at: now) != false else { return }
-        if worker != nil, capabilities(of: target)?.contains(RemoteProtocol.fleetDispatchOrchestratorCapability) != true { return }
+        if worker != nil, !supportsWorkerReceipts(target) { return }
         let cancel = FleetCancel(id: id, host: target)
         guard !cancelling.contains(cancel), let link = client(target) else { return }
         cancelling.insert(cancel)
@@ -1607,15 +1614,26 @@ final class FleetDispatch: @unchecked Sendable {
 
     func workerCancelAnswered(_ id: UUID, on target: UUID, _ answer: Result<FleetDispatchRecord, Error>) {
         guard pendingCancel(id) == target, let record = outbound[id], record.orchestratorWork != nil else { return }
+        var settled = record
         let confirmed: Bool
         switch answer {
-        case .success(let receipt): confirmed = matchesWorker(receipt, record, confirmingStop: true)
+        case .success(let receipt):
+            // A local Stop changes state but not the last accepted receiver revision.
+            // Even an exact echo cannot acknowledge a new cancellation.
+            if !receipt.state.isLive, let revision = receipt.workerRevision, revision > (record.workerRevision ?? 0),
+               matchesWorker(receipt, record), let hash = Self.receiptHash(receipt) {
+                settled.workerRevision = revision
+                settled.workerReceiptHash = hash
+                confirmed = true
+            } else {
+                confirmed = false
+            }
         case .failure(RemoteHostClientError.rejected(let code, _)): confirmed = code == FleetDispatchProtocol.Code.cancelAbsent
         default: confirmed = false
         }
-        if confirmed, capabilities(of: target)?.contains(RemoteProtocol.fleetDispatchOrchestratorCapability) == true {
-            outbound[id]?.cancelPending = nil
-            if case .success(let receipt) = answer { outbound[id]?.workerRevision = receipt.workerRevision }
+        if confirmed, supportsWorkerReceipts(target) {
+            settled.cancelPending = nil
+            outbound[id] = settled
             if commitLedger() { return }
             outbound[id] = record
         }

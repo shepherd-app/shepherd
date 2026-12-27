@@ -11,7 +11,7 @@ import ShepherdTestKit
 @MainActor
 struct OrchestratorFleetTests {
     typealias Fleet = FleetDispatchTests
-    static let model = "stub/model-a"
+    nonisolated static let model = "stub/model-a"
 
     func lead(on mac: Fleet.Mac) async throws -> (Fleet.Parent, OrchestratorDesk) {
         let parent = try await mac.parent()
@@ -59,10 +59,10 @@ struct OrchestratorFleetTests {
         let message = try #require(await parent.nextMessage())
         #expect(message.text.contains("W1") && message.text.contains("finished a turn"))
         try await Fleet.wait("acknowledgement") { work()?.state == .done && a.sent().first?.state == .done }
+        let finished = try #require(b.taken().first)
         try await a.server.queue.runThrowing {
             let engine = try #require(a.server.fleet?.dispatch)
             // Replayed result and a create answer arriving after completion must both be inert.
-            let finished = try #require(engine.record(record.id))
             #expect(engine.changed(finished, from: target))
             #expect(!engine.result(record.id, text: "second", facts: nil, from: target))
             engine.created(record.id, .failure(RemoteHostClientError.disconnected), completion: nil)
@@ -71,6 +71,9 @@ struct OrchestratorFleetTests {
         await desk.workerChanged(id, receipt.dispatchID)
         let repeated = await parent.nextMessage(timeout: .milliseconds(200))
         #expect(repeated == nil)
+        let done = try #require(a.sent().first)
+        #expect(done.workerReceiptHash != nil && done.resultBranchFacts?.branch == thread.worktreeBranch)
+        #expect(done.remoteAgentID == thread.id && done.branch == thread.worktreeBranch)
         #expect(b.dispatched.count == 1 && a.sent().count == 1)
     }
 
@@ -263,6 +266,85 @@ struct OrchestratorFleetTests {
         try await Fleet.wait("coordinated cancellation") { b.taken().first?.state == .cancelled }
     }
 
+    @Test func workerReceiptIsAtomicAndExactAcrossLedgerRoundTrip() async throws {
+        let (a, b, origin) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true)
+        defer { a.stop(); b.stop() }
+        let peer = try await b.hostID()
+        try await a.server.queue.runThrowing {
+            let engine = try #require(a.server.fleet?.dispatch)
+            var receipt = FleetDispatchRecord(parentAgentID: AgentID(), parentHostID: engine.hostID, parentHostName: a.name,
+                targetHostID: peer, state: .preparing, title: "W1", task: "Read", repoKey: Fleet.repoKey,
+                commitSHA: origin.sha, model: Self.model, thinking: "off", createdAt: 1)
+            receipt.orchestratorWork = 1
+            let id = receipt.id
+            engine.outbound[id] = receipt
+            func reject(_ bad: FleetDispatchRecord, from sender: UUID) {
+                let before = engine.record(id)
+                #expect(!engine.changed(bad, from: sender))
+                #expect(engine.record(id) == before)
+            }
+            reject(receipt, from: peer)
+            receipt.workerRevision = 0
+            reject(receipt, from: peer)
+            receipt.workerRevision = 1
+            receipt.workerStarted = false
+            receipt.branch = "fleet/read"
+            receipt.remoteAgentID = AgentID()
+            reject(receipt, from: peer)
+            receipt.remoteAgentID = nil
+            reject(receipt, from: UUID())
+            #expect(engine.changed(receipt, from: peer))
+            receipt.workerRevision = 2
+            receipt.remoteAgentID = AgentID()
+            receipt.state = .running
+            receipt.activity = "Reading"
+            #expect(engine.changed(receipt, from: peer))
+            let saved = try Data(contentsOf: engine.directory.appendingPathComponent(FleetDispatch.outboundFile))
+            let restored = try #require(JSONDecoder().decode([FleetDispatchRecord].self, from: saved).first)
+            engine.outbound[id]?.workerReceiptHash = nil
+            reject(receipt, from: peer) // A legacy projection cannot prove equal-revision identity.
+            engine.outbound[id] = restored
+            #expect(engine.changed(receipt, from: peer))
+            #expect(engine.record(id) == restored)
+            let conflicts: [(inout FleetDispatchRecord) -> Void] = [
+                { $0.title = "changed"; $0.titleRevision = 5 }, { $0.activity = "changed" },
+                { $0.updatedAt += 1 }, { $0.failureDetail = "changed" }, { $0.workerStarted = true },
+                { $0.resultBranchFacts = .init(branch: "fleet/read") }
+            ]
+            for conflict in conflicts {
+                var bad = receipt
+                conflict(&bad)
+                reject(bad, from: peer)
+            }
+            receipt.workerRevision = 3
+            receipt.workerStarted = true
+            receipt.state = .delivering
+            receipt.resultText = "Finished"
+            receipt.activity = nil
+            receipt.resultBranchFacts = .init(branch: "fleet/read")
+            let swaps: [(inout FleetDispatchRecord) -> Void] = [
+                { $0.branch = nil }, { $0.branch = "other"; $0.resultBranchFacts = .init(branch: "other") },
+                { $0.resultBranchFacts = .init(branch: "other") }, { $0.remoteAgentID = AgentID() },
+                { $0.remoteAgentID = nil }, { $0.workerRevision = 1 }, { $0.workerRevision = nil }
+            ]
+            for swap in swaps {
+                var bad = receipt
+                bad.titleRevision = 5
+                bad.title = "Do not merge"
+                swap(&bad)
+                reject(bad, from: peer)
+            }
+            #expect(engine.changed(receipt, from: peer))
+            let accepted = try #require(engine.record(id))
+            #expect(accepted.resultText == "Finished" && accepted.resultBranchFacts == receipt.resultBranchFacts)
+            engine.outbound[id]?.state = .done
+            #expect(engine.changed(receipt, from: peer))
+            #expect(engine.record(id)?.state == .done)
+            receipt.resultBranchFacts?.ahead = 42
+            reject(receipt, from: peer)
+        }
+    }
+
     @Test func interruptedCleanBundleResumesByHashWithoutEdits() async throws {
         let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
         defer { a.stop(); b.stop() }
@@ -402,12 +484,14 @@ struct OrchestratorFleetTests {
         let target = try #require(sent.targetHostID)
         try await a.server.queue.runThrowing {
             let engine = try #require(a.server.fleet?.dispatch)
-            engine.capabilityOverride = { _ in [] }
+            engine.capabilityOverride = { _ in [RemoteProtocol.fleetDispatchOrchestratorCapability] }
             var bad = sent
+            bad.workerReceiptHash = nil
             bad.repoKey = "other"
             engine.noteWorkerProbe(.success(bad), for: sent)
             #expect(engine.workerRetries[sent.id]?.ready(at: engine.now) == false)
             bad = sent
+            bad.workerReceiptHash = nil
             bad.workerRevision = 0
             engine.noteWorkerProbe(.success(bad), for: sent)
             #expect(engine.workerRetries[sent.id]?.delay == 6)
@@ -421,21 +505,34 @@ struct OrchestratorFleetTests {
             try #require(pending.cancelPending == true)
             #expect(engine.cancelling.isEmpty)
             var answer = pending
+            answer.workerReceiptHash = nil
             answer.cancelPending = nil
             answer.workerRevision = (pending.workerRevision ?? 0) + 1
+            try #require(engine.matchesWorker(answer, pending))
             engine.workerCancelAnswered(sent.id, on: target, .success(answer))
-            #expect(engine.record(sent.id)?.cancelPending == true, "No worker capability")
+            #expect(engine.record(sent.id) == pending, "v1 cannot confirm Stop")
             engine.capabilityOverride = nil
+            try #require(engine.supportsWorkerReceipts(target))
+            var bare = answer
+            bare.workerRevision = nil
+            engine.workerCancelAnswered(sent.id, on: target, .success(bare))
+            #expect(engine.record(sent.id) == pending, "bare state is not a receipt")
             for state in [FleetDispatchState.cancelled, .failed] {
                 var stale = answer
                 stale.state = state
                 stale.workerRevision = pending.workerRevision
+                #expect(!engine.matchesWorker(stale, pending))
+                #expect(!engine.changed(stale, from: target))
                 engine.workerCancelAnswered(sent.id, on: target, .success(stale))
                 #expect(engine.record(sent.id)?.cancelPending == true)
             }
             engine.workerCancelAnswered(sent.id, on: target, .failure(RemoteHostClientError.rejected(
                 code: FleetDispatchProtocol.Code.unknownDispatch, message: "Unknown")))
             #expect(engine.record(sent.id)?.cancelPending == true)
+            var swapped = answer
+            swapped.task = "other"
+            engine.workerCancelAnswered(sent.id, on: target, .success(swapped))
+            #expect(engine.record(sent.id) == pending)
             engine.writeLedger = { _, _ in false }
             engine.workerCancelAnswered(sent.id, on: target, .success(answer))
             #expect(engine.record(sent.id) == pending)
@@ -448,8 +545,17 @@ struct OrchestratorFleetTests {
         try await Fleet.wait("receiver and desk confirmed") {
             b.taken().first?.state == .cancelled && desk.lead(owner)?[1]?.awaitsRemoteStop == false
         }
+        let stopped = try #require(b.taken().first)
         try await a.server.queue.runThrowing {
             let engine = try #require(a.server.fleet?.dispatch)
+            engine.load()
+            let settled = try #require(engine.record(sent.id))
+            #expect(settled.workerReceiptHash == FleetDispatch.receiptHash(stopped))
+            #expect(engine.matchesWorker(stopped, settled))
+            var conflict = stopped
+            conflict.state = .failed
+            #expect(!engine.changed(conflict, from: target))
+            #expect(engine.record(sent.id) == settled)
             for n in 1...FleetDispatch.keptFinished {
                 let later = FleetDispatchRecord(parentHostID: sent.parentHostID, parentHostName: a.name, state: .done,
                     title: "Later", task: "Done", repoKey: sent.repoKey, createdAt: engine.now + Double(n))
@@ -559,7 +665,19 @@ struct OrchestratorFleetTests {
         #expect(eligible())
         a.server.queue.sync { a.server.fleet?.dispatch.capabilityOverride = { _ in [] } }
         #expect(!eligible())
+        let (parent, desk) = try await lead(on: a)
+        a.server.queue.sync {
+            a.server.fleet?.dispatch.capabilityOverride = { _ in [RemoteProtocol.fleetDispatchOrchestratorCapability] }
+        }
+        #expect(!eligible())
+        for name in [b.name, target.uuidString] {
+            await #expect(throws: OrchestratorRefusal.self) {
+                try await desk.perform(.dispatch(work: [.init(title: "Old", brief: "stall", host: name)]), from: parent.agent.id)
+            }
+        }
+        #expect(a.sent().isEmpty && b.taken().isEmpty)
         a.server.queue.sync { a.server.fleet?.dispatch.capabilityOverride = nil }
+        #expect(eligible())
         a.clock.advance(FleetRoom.staleAfter + 1)
         #expect(!eligible())
     }

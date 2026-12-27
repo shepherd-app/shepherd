@@ -54,7 +54,7 @@ extension SessionServer {
 
         guard item.followsRemote, remote.stopRequested != true, remote.agentID == nil,
               record.workerUnsent == true, record.checkingDelivery != true, record.remoteAgentID == nil,
-              record.workerRevision == nil, record.cancelPending != true,
+              record.workerRevision == nil, record.workerReceiptHash == nil, record.cancelPending != true,
               [.heldRestart, .waitingWake, .waitingRoom, .heldLimit].contains(record.state),
               !engine.sending.contains(id), !engine.creating.contains(id), !engine.placing.contains(id),
               !engine.transferring.contains(id), engine.pins[id]?.sha == remote.commit,
