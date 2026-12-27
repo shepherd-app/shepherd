@@ -159,8 +159,6 @@ struct SubagentTrayTests {
 
     // MARK: When it shows
 
-    private static func turns(_ ids: [String]) -> [String] { ids }
-
     /// The newest spawn group shows while any run is live, and once all finished until your
     /// next message.
     @Test func theTrayStaysUntilYourNextMessage() {

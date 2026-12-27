@@ -352,6 +352,12 @@ class SwiftBuildActionTests(unittest.TestCase):
             root = Path(directory).resolve()
             # A credential-bearing config outside .build must never be read.
             (root / "config").write_text('[credential]\n helper = ' + secret)
+            def check(passes):
+                result = subprocess.run([sys.executable, "-c", script], cwd=root,
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode == 0, passes, result.stdout + result.stderr)
+                self.assertNotIn(secret, result.stdout + result.stderr)
+
             for location in ("repositories/bare/config", "checkouts/public/.git/config",
                              "checkouts/public/.git/config.worktree"):
                 path = root / ".build" / location
@@ -359,19 +365,13 @@ class SwiftBuildActionTests(unittest.TestCase):
                 for case, (text, passes) in enumerate(cases):
                     with self.subTest(location=location, case=case):
                         path.write_text(text)
-                        result = subprocess.run([sys.executable, "-c", script], cwd=root,
-                                                capture_output=True, text=True, timeout=5)
-                        self.assertEqual(result.returncode == 0, passes, result.stdout + result.stderr)
-                        self.assertNotIn(secret, result.stdout + result.stderr)
+                        check(passes)
                 path.unlink()
             # Public dependency plugins share source directories through ordinary symlinks.
             plugins = root / ".build" / "checkouts" / "public" / "Plugins"
             (plugins / "Shared").mkdir(parents=True)
             (plugins / "Generator").symlink_to("Shared", target_is_directory=True)
-            result = subprocess.run([sys.executable, "-c", script], cwd=root,
-                                    capture_output=True, text=True, timeout=5)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertNotIn(secret, result.stdout + result.stderr)
+            check(True)
             # Submodule gitdir files may refer to inspected metadata inside this build root.
             module = root / ".build" / "repositories" / "submodule"
             module.mkdir()
@@ -385,39 +385,24 @@ class SwiftBuildActionTests(unittest.TestCase):
                                    (str(root / secret), False), (str(alias), False)):
                 with self.subTest(gitdir=passes, absolute=os.path.isabs(target)):
                     indirect.write_text("gitdir: " + target + "\n")
-                    result = subprocess.run([sys.executable, "-c", script], cwd=root,
-                                            capture_output=True, text=True, timeout=5)
-                    self.assertEqual(result.returncode == 0, passes, result.stdout + result.stderr)
-                    self.assertNotIn(secret, result.stdout + result.stderr)
+                    check(passes)
             indirect.unlink()
             path = root / ".build" / "repositories" / secret / "config"
             path.parent.mkdir()
             path.write_bytes(b"\xff")
-            result = subprocess.run([sys.executable, "-c", script], cwd=root,
-                                    capture_output=True, text=True, timeout=5)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertNotIn(secret, result.stdout + result.stderr)
+            check(False)
             path.unlink()
             path.symlink_to(root / "config")
-            result = subprocess.run([sys.executable, "-c", script], cwd=root,
-                                    capture_output=True, text=True, timeout=5)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertNotIn(secret, result.stdout + result.stderr)
+            check(False)
             path.unlink()
             path.parent.rmdir()
             path.parent.symlink_to(root, target_is_directory=True)
-            result = subprocess.run([sys.executable, "-c", script], cwd=root,
-                                    capture_output=True, text=True, timeout=5)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertNotIn(secret, result.stdout + result.stderr)
+            check(False)
             path.parent.unlink()
             metadata = root / ".build" / "checkouts" / "public" / ".git"
             metadata.rmdir()
             metadata.symlink_to(root, target_is_directory=True)
-            result = subprocess.run([sys.executable, "-c", script], cwd=root,
-                                    capture_output=True, text=True, timeout=5)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertNotIn(secret, result.stdout + result.stderr)
+            check(False)
 
 
 if __name__ == "__main__":

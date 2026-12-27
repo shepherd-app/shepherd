@@ -599,7 +599,6 @@ class StageTests(unittest.TestCase):
                 if succeeds:
                     files = pi_engine.package_files(path, ("**",))
                     self.assertEqual(files, {"dist/index.js": b"same"})
-                    self.assertNotIn("./dist/index.js", files)
                 else:
                     with self.assertRaisesRegex(pi_engine.EngineError, "conflicting duplicate"):
                         pi_engine.package_files(path, ("**",))

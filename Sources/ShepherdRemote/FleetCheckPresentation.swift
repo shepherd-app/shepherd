@@ -558,8 +558,8 @@ public enum FleetCheckPresentation {
             return install(tool, version: item.want, packageManager: packageManager, mac: mac)
         case .command:
             guard let program = item.tool, !program.isEmpty else { return nil }
-            if let known = FleetCheckProgram(program) {
-                return install(known.tool, version: nil, packageManager: packageManager, mac: mac)
+            if let tool = Self.programTools[program] {
+                return install(tool, version: nil, packageManager: packageManager, mac: mac)
             }
             switch packageManager {
             case "nix": return ("nix profile install nixpkgs#\(program)", "\(mac) installs tools with nix, so the command uses it. The package may be named differently.")
@@ -572,20 +572,14 @@ public enum FleetCheckPresentation {
     }
 
     /// A program's own installer, for a Mac with neither nix nor Homebrew; and a name a package manager knows it by.
-    struct FleetCheckProgram {
-        var tool: FleetRepoNeed.Tool
-        init?(_ command: String) {
-            switch command {
-            case "npx", "node": tool = .node
-            case "pnpm": tool = .pnpm
-            case "yarn": tool = .yarn
-            case "python3", "python": tool = .python
-            case "cargo": tool = .cargo
-            case "go": tool = .go
-            default: return nil
-            }
-        }
-    }
+    private static let programTools: [String: FleetRepoNeed.Tool] = [
+        "npx": .node, "node": .node,
+        "pnpm": .pnpm,
+        "yarn": .yarn,
+        "python3": .python, "python": .python,
+        "cargo": .cargo,
+        "go": .go,
+    ]
 
     static func install(_ tool: FleetRepoNeed.Tool, version: String?, packageManager: String, mac: String) -> (command: String, note: String)? {
         let major = version.flatMap { $0.split(separator: ".").first.map(String.init) }

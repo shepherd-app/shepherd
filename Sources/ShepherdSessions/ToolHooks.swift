@@ -237,7 +237,7 @@ extension ToolHookAdapter {
         case "PostToolUse" where gates.results && read == nil:
             try answer(.json(event, ["additionalContext": "Shepherd's hooks can't tell which files this patch changes, so its result wasn't reviewed."]))
         case "PreToolUse" where gates.tool:
-            try askBefore(key, calls[...], tool: tool, callID: callID, original: arguments, changed: nil, answer: answer)
+            try askBefore(key, calls[...], tool: tool, callID: callID, changed: nil, answer: answer)
         case "PostToolUse" where gates.results, "PostToolUseFailure" where gates.results:
             let failed = event == "PostToolUseFailure"
             var content = Self.text(input[failed ? "error" : "tool_response"])
@@ -290,7 +290,7 @@ extension ToolHookAdapter {
     }
 
     private func askBefore(_ key: String, _ calls: ArraySlice<ToolHookHarness.Call>, tool: String, callID: String,
-                           original: [String: Any], changed: [String: Any]?,
+                           changed: [String: Any]?,
                            answer: @escaping (ToolHookAnswer) throws -> Void) throws {
         guard let call = calls.first else {
             guard let changed else { return try answer(ToolHookAnswer()) }
@@ -317,7 +317,7 @@ extension ToolHookAdapter {
                 }
                 changed = input
             }
-            try askBefore(key, calls.dropFirst(), tool: tool, callID: callID, original: original, changed: changed, answer: answer)
+            try askBefore(key, calls.dropFirst(), tool: tool, callID: callID, changed: changed, answer: answer)
         }
     }
 
