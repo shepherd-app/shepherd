@@ -267,6 +267,17 @@ struct BoundedCommandTests {
         #expect(ContinuousClock.now - start < .seconds(10))
     }
 
+    @Test func aSettlingExchangeKeepsItsFullWindowPastTheCommandDeadline() throws {
+        // The deadline bounds the wait for the answer; what the leader says while settling
+        // afterwards is still evidence, even past the deadline.
+        let result = try BoundedCommand.run(["/bin/sh", "-c", #"read -r line; echo reply; sleep 2; echo trailing"#],
+                                            directoryFD: nil, environment: [:], input: Data("go\n".utf8),
+                                            timeout: 1, outputLimit: 1024, exchange: { _ in nil }, settle: 10,
+                                            strictExchange: true)
+        #expect(result.status == 0)
+        #expect(String(data: result.output, encoding: .utf8)?.contains("trailing") == true)
+    }
+
     /// Its own process: descriptors and their limit belong to the whole process.
     @Test func everyWayARunEndsClosesItsDescriptorsAndNoSpareOneIsNeeded() async {
         let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {

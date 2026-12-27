@@ -47,7 +47,18 @@ struct MuseAccountTests {
             printf '%s\n%s\n%s\n' "$baseline" "$challenge" "$grant"
             exit 0
         fi
-        if test -f read-error-and-result || { test -f verify-error-and-result && test -f signed-in; }; then
+        if test -f split-frames; then
+            # One reply in two writes: chunk splitting must not fail a legitimate read.
+            printf '%s' '{"jsonrpc":"2.0","id":2,"result":{"credentialRequired":true,"sta'
+            sleep 0.2
+            printf '%s\n' 'te":"'"$state"'"}}'
+        elif test -f read-late-conflict || { test -f verify-late-conflict && test -f signed-in; }; then
+            # A second, conflicting answer after the first one: never the account's state.
+            echo '{"jsonrpc":"2.0","id":2,"result":{"credentialRequired":true,"state":"'"$state"'"}}'
+            sleep 0.3
+            if test "$state" = accountLogin; then conflict=loggedOut; else conflict=accountLogin; fi
+            echo '{"jsonrpc":"2.0","id":2,"result":{"credentialRequired":true,"state":"'"$conflict"'"}}'
+        elif test -f read-error-and-result || { test -f verify-error-and-result && test -f signed-in; }; then
             echo '{"jsonrpc":"2.0","id":2,"result":{"credentialRequired":true,"state":"'"$state"'"},"error":{"code":-32000,"message":"fixture"}}'
         elif test -f reply-params; then
             echo '{"jsonrpc":"2.0","id":2,"params":{},"result":{"state":"accountLogin"}}'
@@ -66,7 +77,7 @@ struct MuseAccountTests {
             echo '{"jsonrpc":"2.0","id":3,"result":{"verificationUrl":"https://dev.meta.ai/device","userCode":"ABCD-1234"}}'
             echo login >> logins
             if test -f wait; then read -r request; exit 6; fi
-            if test -f double || test -f after-eof || test -f buffered || test -f duplicate || test -f escaped; then
+            if test -f double || test -f after-eof || test -f buffered || test -f duplicate || test -f escaped || test -f truncated-grant || test -f outcome-wrongtype || test -f completion-noparams; then
                 save
                 if test -f double; then
                     printf '%s\n%s\n' "$grant" "$denial"
@@ -81,6 +92,13 @@ struct MuseAccountTests {
                     printf '%s\n' '"method":"account/loginCompleted","params":{"outcome":"denied"}}'
                 elif test -f duplicate; then
                     printf '%s\n' '{"jsonrpc":"2.0","method":"account/loginCompleted","params":{"outcome":"granted","outcome":"denied"}}'
+                elif test -f truncated-grant; then
+                    # Announced but never finished: a partial grant confirms nothing.
+                    printf '%s' "$grant"
+                elif test -f outcome-wrongtype; then
+                    printf '%s\n' '{"jsonrpc":"2.0","method":"account/loginCompleted","params":{"outcome":7}}'
+                elif test -f completion-noparams; then
+                    printf '%s\n' '{"jsonrpc":"2.0","method":"account/loginCompleted"}'
                 else
                     printf '%s\n' '{"jsonrpc":"2.0","method":"account/loginCompleted","params":{"outcome":"granted","out\u0063ome":"denied"}}'
                 fi
@@ -116,7 +134,14 @@ struct MuseAccountTests {
             fi
             save
             rmdir busy 2>/dev/null || true
-            echo '{"jsonrpc":"2.0","method":"account/loginCompleted","params":{"outcome":"granted"}}' ;;
+            if test -f split-frames; then
+                # One grant in two writes: chunk splitting must not fail a legitimate login.
+                printf '%s' '{"jsonrpc":"2.0","method":"account/loginCom'
+                sleep 0.2
+                printf '%s\n' 'pleted","params":{"outcome":"granted"}}'
+            else
+                echo '{"jsonrpc":"2.0","method":"account/loginCompleted","params":{"outcome":"granted"}}'
+            fi ;;
           *'"account/logout"'*)
             mkdir busy 2>/dev/null || touch overlap
             mv signed-in signed-out
@@ -191,6 +216,28 @@ struct MuseAccountTests {
         }
     }
 
+    @Test func aConflictingReplyAfterTheReadBackIsNotAVerifiedGrant() async throws {
+        var limits = MuseAccounts.Limits()
+        limits.readSettle = 10
+        try await signIn(["verify-late-conflict"], limits: limits) { home, store, ended in
+            #expect(ended.phase == .failed && ended.message?.contains("can’t read the account") == true)
+            #expect(exists("signed-in", in: home))
+            try FileManager.default.removeItem(at: home.appendingPathComponent("verify-late-conflict"))
+            #expect(await store.inventory().first?.auth == .signedIn)
+            #expect(lines("logins", in: home) == 1 && !exists("signed-out", in: home))
+        }
+    }
+
+    @Test func repliesSplitAcrossWritesStillCompleteALogin() async throws {
+        try await signIn(["split-frames"]) { home, store, ended in
+            #expect(ended.phase == .done)
+            #expect(exists("signed-in", in: home))
+            // The account before the sign-in, the login's own read, the fresh one that verified it, and this one.
+            #expect(await store.inventory().map(\.auth) == [.signedIn, .notSignedIn])
+            #expect(lines("reads", in: home) == 4)
+        }
+    }
+
     /// An account already signed in reads as signed in whether or not the new grant was saved.
     @Test func signingInAgainCannotBeVerifiedByChangesToSavedData() async throws {
         func expectUnverified(_ ended: HostSignInProgress) {
@@ -239,7 +286,8 @@ struct MuseAccountTests {
     }
 
     @Test func conflictingCompletionsFailEvenAcrossGracefulShutdown() async throws {
-        for marker in ["double", "after-eof", "buffered", "duplicate", "escaped"] {
+        for marker in ["double", "after-eof", "buffered", "duplicate", "escaped", "truncated-grant", "outcome-wrongtype",
+                       "completion-noparams"] {
             try await signIn([marker]) { home, store, ended in
                 #expect(ended.phase == .failed, "\(marker)")
                 #expect(lines("reads", in: home) == 2 && !exists("signed-out", in: home))
@@ -269,10 +317,13 @@ struct MuseAccountTests {
         }
         let home = try makeScratchDirectory("muse-replies")
         defer { try? FileManager.default.removeItem(at: home) }
-        let accounts = try fixture(home)
+        var replyLimits = MuseAccounts.Limits()
+        replyLimits.readSettle = 10
+        let accounts = try fixture(home, limits: replyLimits)
         try Data().write(to: home.appendingPathComponent("signed-in"))
         #expect(accounts.inventory().first?.auth == .signedIn && accounts.inventory().first?.problem == nil)
-        for marker in ["read-error-and-result", "read-malformed", "read-stateless", "reply-method", "reply-params"] {
+        for marker in ["read-error-and-result", "read-malformed", "read-stateless", "reply-method", "reply-params",
+                       "read-late-conflict"] {
             let file = home.appendingPathComponent(marker)
             try Data().write(to: file)
             let row = accounts.inventory().first

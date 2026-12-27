@@ -60,10 +60,12 @@ public enum BoundedCommand {
                     // the deadline may be noticed.
                     idle: Int32 = 20,
                     didSpawn: (@Sendable (pid_t) -> Void)? = nil,
-                    // Opt-in, for an exchange that asked the command to save something: once the
-                    // exchange ends, close stdin and give the leader this long to exit by itself
-                    // before the usual kill. Not interrupted by cancellation, which could cut a
-                    // write short; still inside `timeout`. The status is 0 if it did not exit in time.
+                    // Opt-in, for an exchange that asked the command to save something, or that must
+                    // see everything the command said before its answer counts: once the exchange
+                    // ends, close stdin and give the leader this long to exit by itself before the
+                    // usual kill. Not interrupted by cancellation, which could cut a write short,
+                    // and not cut short by `timeout`: the deadline bounds the wait for the answer,
+                    // the settle window bounds what follows it. The status is 0 if it did not exit in time.
                     settle: TimeInterval = 0,
                     // Lockstep RPC only: stdout must follow a fully written request. Retain
                     // bounded trailing output during settle so the caller can validate it.
@@ -165,7 +167,30 @@ public enum BoundedCommand {
         }
         while true {
             if let settleBy {
-                if DispatchTime.now().uptimeNanoseconds >= settleBy { return Result(output: output, errors: errors, status: 0) }
+                if DispatchTime.now().uptimeNanoseconds >= settleBy {
+                    // The bound ends here, but what the leader already said is evidence: drain
+                    // whatever is already in the pipes, without waiting, so the caller validates
+                    // every byte from before the bound however the last poll lined up with it.
+                    for i in [0, 1] {
+                        guard i == 0 ? outputOpen : errorsOpen else { continue }
+                        let fd = i == 0 ? outputFD : errorFD
+                        while true {
+                            let count = Darwin.read(fd, &buffer, buffer.count)
+                            if count > 0 {
+                                if i == 0 {
+                                    guard count <= outputLimit - output.count else { throw Failure.outputTooLarge }
+                                    output.append(contentsOf: buffer.prefix(count))
+                                } else {
+                                    errors.append(contentsOf: buffer.prefix(count))
+                                    if errors.count > 64 << 10 { errors = errors.suffix(64 << 10) }
+                                }
+                            } else if count == 0 || errno != EINTR {
+                                break
+                            }
+                        }
+                    }
+                    return Result(output: output, errors: errors, status: 0)
+                }
             } else {
                 try Task.checkCancellation()
                 if let streamInput {
@@ -219,7 +244,7 @@ public enum BoundedCommand {
                         if let exchange {
                             guard let next = try exchange(Data(buffer.prefix(count))) else {
                                 guard settle > 0 else { return Result(output: output, errors: errors, status: 0) }
-                                settleBy = min(deadline, DispatchTime.now().uptimeNanoseconds + UInt64(settle * 1_000_000_000))
+                                settleBy = DispatchTime.now().uptimeNanoseconds + UInt64(settle * 1_000_000_000)
                                 if inputOpen { Darwin.close(inputFD); pipes[0][1] = -1; inputOpen = false }
                                 continue
                             }

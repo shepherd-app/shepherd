@@ -12,9 +12,12 @@ public struct MuseAccounts: Sendable {
     private let writeKey: @Sendable (String?) throws -> Void
     private let limits: Limits
 
-    /// Seconds. `settle` is how long Muse gets to finish saving and exit by itself after a change.
+    /// Seconds. `loginSettle`/`logoutSettle` is how long Muse gets to finish saving and exit by
+    /// itself after a change. `readSettle` drains what else the process says after its answer so a
+    /// late conflicting reply cannot pass for an account state on timing alone.
     package struct Limits: Sendable {
-        package var read: TimeInterval = 12, login: TimeInterval = 300, loginSettle: TimeInterval = 5, logoutSettle: TimeInterval = 2
+        package var read: TimeInterval = 12, login: TimeInterval = 300, loginSettle: TimeInterval = 5, logoutSettle: TimeInterval = 2,
+            readSettle: TimeInterval = 2
         package init() {}
     }
 
@@ -298,7 +301,7 @@ public struct MuseAccounts: Sendable {
                     if !outgoing.isEmpty && !buffer.isEmpty { throw Self.unsupported }
                 }
                 return outgoing
-            }, settle: operation == .login ? limits.loginSettle : operation == .logout ? limits.logoutSettle : 0,
+            }, settle: operation == .login ? limits.loginSettle : operation == .logout ? limits.logoutSettle : limits.readSettle,
                strictExchange: true)
 
             // The terminal frame can share a read with another frame, or the child
