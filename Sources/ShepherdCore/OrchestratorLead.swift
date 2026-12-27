@@ -59,8 +59,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
 
     public func work(of thread: AgentID) -> OrchestratorWork? { work.first { $0.threadID == thread } }
 
-    /// Working threads and ones waiting for a turn: what Stop acts on.
-    public var isBusy: Bool { work.contains { [.waiting, .working].contains($0.state) } }
+    public var isBusy: Bool { work.contains(where: \.canStop) }
 
     // MARK: The lead's calls
 
@@ -350,7 +349,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         stopped = true
         updates.removeAll()
         var threads: [AgentID] = []
-        for index in work.indices where [.waiting, .working].contains(work[index].state) || work[index].followsRemote {
+        for index in work.indices where work[index].canStop {
             // One still being made has nothing to stop: `started` refuses it, and a resume starts it afresh.
             if work[index].brief != nil { work[index].threadID = nil } else if let thread = work[index].threadID { threads.append(thread) }
             work[index].set(.stopped, Self.stoppedByPerson, at: now)
