@@ -709,7 +709,7 @@ struct FleetMoveTests {
                 == "Switch this \(name) thread to Pi before moving it to another Mac.")
     }
 
-    @Test(arguments: ["image", "legacy", "tool", "thinking"])
+    @Test(arguments: ["image", "imageRef", "legacy", "priorMove", "tool", "thinking", "opaqueThinking"])
     func movedRuntimeHistorySurvivesTheDividerAndReopen(_ shape: String) async throws {
         let (a, b, _) = try await Self.pair()
         defer { a.stop(); b.stop() }
@@ -723,11 +723,19 @@ struct FleetMoveTests {
         switch shape {
         case "image":
             history = #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":[{"type":"image","mimeType":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}]}}"#
+        case "imageRef":
+            history = #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":[{"type":"image","mimeType":"image/png","sha256":"2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae","byteCount":68,"width":1,"height":1}]}}"#
         case "legacy":
             history = #"{"type":"message","id":"m","message":{"role":"user","content":"the original request"}}"# + "\n"
                 + #"{"type":"thinking_level_change","id":"level","thinkingLevel":"high"}"#
+        case "priorMove":
+            history = #"{"type":"message","id":"m","message":{"role":"user","content":"the original request"}}"# + "\n"
+                + #"{"type":"thinking_level_change","id":"level","thinkingLevel":"high"}"# + "\n"
+                + #"{"type":"custom_message","id":"mv1","parentId":"level","customType":"shepherd.move","content":[{"type":"text","text":"Moved earlier"}],"display":true}"#
         case "tool":
             history = #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"toolCall","id":"a","name":"read","arguments":{}}]}}"#
+        case "opaqueThinking":
+            history = #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"","thinkingSignature":"{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[],\"encrypted_content\":\"gAAAAB\"}"}]}}"#
         default:
             history = #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"consider alternatives"}]}}"#
         }
@@ -740,7 +748,7 @@ struct FleetMoveTests {
         let file = try #require(PiSessionFile.file(sessionID: moved.effectivePiSessionID, cwd: cwd, sessionsRoot: b.server.pi.sessionsRoot))
         let path = PiSessionPreview.walk(try Data(contentsOf: file).split(separator: 10)).path
         #expect(path.first?.id == "m" && path.last?.customType == "shepherd.move")
-        if shape == "legacy" {
+        if shape == "legacy" || shape == "priorMove" {
             #expect(path.map(\.id).prefix(2) == ["m", "level"])
             #expect(PiSessionFile.transcript(file: file) == "user: the original request")
         }
@@ -769,7 +777,12 @@ struct FleetMoveTests {
         #"{"type":"message","id":"x","message":{"role":"user","content":[{"type":"image","mimeType":"image/png"}]}}"#,
         #"{"type":"message","id":"x","message":{"role":"user","content":[{"type":"image","data":"YQ=="}]}}"#,
         #"{"type":"message","id":"x","message":{"role":"user","content":[{"type":"image","mimeType":"image/png","data":"invalid!"}]}}"#,
+        #"{"type":"message","id":"x","message":{"role":"user","content":[{"type":"image","mimeType":"image/png","data":"YQ=="}]}}"#,
+        #"{"type":"message","id":"x","message":{"role":"user","content":[{"type":"image","mimeType":"image/jpeg","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}]}}"#,
         #"{"type":"message","id":"x","message":{"role":"assistant","content":[{"type":"thinking","thinking":"  "}]}}"#,
+        #"{"type":"message","id":"x","message":{"role":"assistant","content":[{"type":"thinking","thinking":"","thinkingSignature":"reasoning_content"}]}}"#,
+        #"{"type":"message","id":"x","message":{"role":"assistant","content":[{"type":"thinking","thinking":"","thinkingSignature":"{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[]}"}]}}"#,
+        #"{"type":"message","id":"x","message":{"role":"assistant","content":[{"type":"thinking","thinking":"[Reasoning redacted]","redacted":true}]}}"#,
         #"{"type":"message","id":"x","message":{"role":"assistant","content":[{"type":"toolCall","id":"a","name":"read"}]}}"#,
         #"{"type":"message","id":"x","message":{"role":"assistant","content":[{"type":"unknown","text":"not text"}]}}"#,
         #"{"type":"custom_message","id":"x","customType":"shepherd.move","content":"moved"}"#,
@@ -777,7 +790,10 @@ struct FleetMoveTests {
             + #"{"type":"message","id":"hidden","parentId":"root","message":{"role":"user","content":"not on this branch"}}"# + "\n"
             + #"{"type":"thinking_level_change","id":"leaf","parentId":"root","thinkingLevel":"high"}"#,
         #"{"type":"message","id":"hidden","parentId":null,"message":{"role":"user","content":"another root"}}"# + "\n"
-            + #"{"type":"thinking_level_change","id":"leaf","parentId":null,"thinkingLevel":"high"}"#
+            + #"{"type":"thinking_level_change","id":"leaf","parentId":null,"thinkingLevel":"high"}"#,
+        #"{"type":"message","id":"hidden","parentId":null,"message":{"role":"user","content":"another root"}}"# + "\n"
+            + #"{"type":"thinking_level_change","id":"leaf","parentId":null,"thinkingLevel":"high"}"# + "\n"
+            + #"{"type":"custom_message","id":"mv1","parentId":null,"customType":"shepherd.move","content":[{"type":"text","text":"Moved"}],"display":true}"#
     ]
 
     @Test(arguments: nonHistory)
