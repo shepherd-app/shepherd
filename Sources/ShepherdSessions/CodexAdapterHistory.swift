@@ -18,6 +18,7 @@ struct CodexBinding: Codable, Equatable {
     var unread: [Message]?
 
     var fallbackContextBytes: Int?
+    var canResume: Bool { HarnessHistory.nativeID(threadID) != nil && injecting != true }
 
     /// The exact same serialized input is measured by the host and injected by the bridge.
     var unreadRows: [CodexFrame] {
@@ -85,11 +86,12 @@ final class CodexConversation {
                 throw CodexFailure("Invalid Codex session binding.")
             }
             binding = saved
+            binding.threadID = HarnessHistory.nativeID(saved.threadID)
             transcript.fallbackBudget = saved.fallbackContextBytes
         }
         if let seed {
             let addition: AdapterTranscript.Addition?
-            do { addition = try transcript.addition(from: seed) }
+            do { addition = try transcript.addition(from: seed, canResume: binding.canResume) }
             catch is AdapterTranscript.InvalidSeed { throw CodexFailure("Invalid Codex handoff.") }
             let saved = binding
             binding.fallbackContextBytes = transcript.fallbackBudget
@@ -153,12 +155,16 @@ final class CodexConversation {
         for index in indices { rows[index]["unreadOpening"] = true }
         rows.removeAll { HarnessHistory.isNote($0) || HarnessHistory.isPrivateSummary($0) }
         guard let context = HarnessHistory.handover(["messages": rows], after: nil)?.context else { throw failure }
-        var runs = [[CodexFrame]()]
+        // Compaction drops a prefix of the marked user rows, never their durable
+        // binding entries. Restore that prefix before the summary. Retained markers
+        // still separate history runs but are never themselves quoted or digested.
+        let retained = context.filter { $0["unreadOpening"] as? Bool == true }.count
+        var runs = Array(repeating: [CodexFrame](), count: unread.count + 1)
+        var runIndex = unread.count - retained
         for row in context {
-            if row["unreadOpening"] as? Bool == true { runs.append([]) }
-            else { runs[runs.count - 1].append(row) }
+            if row["unreadOpening"] as? Bool == true { runIndex += 1 }
+            else { runs[runIndex].append(row) }
         }
-        guard runs.count == unread.count + 1 else { throw failure }
         var remaining = available - exact.utf8.count
         var result = [CodexFrame]()
         if rejected != nil { remaining = min(remaining, 24_000, max(1024, remaining / 3)) }

@@ -49,7 +49,7 @@ public struct ClaudeHarness: AgentHarness {
     public var continuesInterruptedTurns: Bool { false }
     public var takesHistoryAsText: Bool { true }
     public func pendingHandover(sessionID: String) -> (bytes: Int, refused: Bool, startsOver: Bool) {
-        HarnessHistory.pending("context", in: directory(sessionID)?.appendingPathComponent("native.json"))
+        HarnessHistory.pending("context", nativeKey: "id", in: directory(sessionID)?.appendingPathComponent("native.json"))
     }
 
     func handoffWindow(model: String) -> Int? {

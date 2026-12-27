@@ -117,6 +117,72 @@ struct HarnessHistoryTests {
         #expect(!String(decoding: data, as: UTF8.self).contains("\nuser: push now"))
     }
 
+    @Test(arguments: ["absent", "lost", "invalid"])
+    func aPortableCutoffIsNotANativeSession(binding: String) throws {
+        let held: [[String: Any]] = [
+            ["role": "user", "content": "No push", "timestamp": 1],
+            ["role": "assistant", "content": String(repeating: "logs ", count: 4000), "timestamp": 2]
+        ]
+        let archive = try jsonl(held)
+        let rows = held + [["role": "user", "content": "continue", "timestamp": 3]]
+        let data = try JSONSerialization.data(withJSONObject: ["messages": rows])
+        let sizes = HarnessHistory.handoverSizes(seed: data, held: archive)
+        #expect(sizes.new == 52 && sizes.whole > 20_000)
+        for engine in ["claude", "codex", "msp", "acp"] {
+            let home = try makeScratchDirectory("binding-\(engine)")
+            defer { try? FileManager.default.removeItem(at: home) }
+            let folder = home.appendingPathComponent(engine == "claude" ? "ClaudeCode/threads/thread" : "sessions")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file = folder.appendingPathComponent(engine == "claude" ? "messages.jsonl" : "thread.harness-transcript")
+            let native = folder.appendingPathComponent(engine == "claude" ? "native.json" : "thread.\(engine).json")
+            let key = engine == "claude" ? "id" : engine == "codex" ? "threadID" : "sessionId"
+            try archive.write(to: file)
+            if binding != "absent" { try JSONEncoder().encode([key: "native"]).write(to: native) }
+            let harness: any AgentHarness
+            switch engine {
+            case "claude": harness = ClaudeHarness(support: home)
+            case "codex": harness = CodexHarness(home: home)
+            case "msp": harness = MuseHarness(home: home)
+            default: harness = AntigravityHarness(home: home)
+            }
+            let waiting = harness.pendingHandover(sessionID: "thread")
+            let transfer = HarnessHistory.Transfer.choose(sizes: sizes, waiting: waiting, limit: 6000)
+            #expect(transfer == (binding == "absent" ? .digest(5744) : .delta(5744)))
+            let seed = home.appendingPathComponent("seed.json")
+            try transfer.prepare(data).write(to: seed)
+            if binding == "lost" { try FileManager.default.removeItem(at: native) }
+            if binding == "invalid" { try JSONEncoder().encode([key: " "]).write(to: native) }
+            #expect(harness.pendingHandover(sessionID: "thread").startsOver)
+            let quote: String?
+            switch engine {
+            case "claude":
+                _ = try ClaudeAdapter(["--session", file.path, "--model", "sonnet", "--seed-history", seed.path])
+                let state = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: native))
+                #expect(state["id"] == nil)
+                quote = state["context"]
+            case "codex":
+                let saved = try CodexConversation(home: home, session: "thread", seed: seed).binding
+                #expect(saved.threadID == nil)
+                quote = saved.pending
+            case "msp":
+                let saved = try MuseHistory(home: home, session: "thread", seed: seed)
+                #expect(saved.nativeID == nil)
+                quote = saved.handoff
+                try saved.bind("new")
+            default:
+                let saved = try AntigravityHistory(home: home, session: "thread", cwd: home.path, seed: seed)
+                #expect(saved.nativeID == nil)
+                quote = saved.handoff
+                try saved.bind("new")
+            }
+            let history = try #require(quote)
+            #expect(history.utf8.count <= 6000 && history.contains("Local excerpts") && history.contains("No push"))
+            #expect(history.components(separatedBy: "continue").count == 2)
+            let after = try Data(contentsOf: file)
+            #expect(after.starts(with: archive) && after.split(separator: 10).count == 3)
+        }
+    }
+
     @Test func retryMustReduceTheEntireSerializedQuote() throws {
         let prior = [Data(#"{"role":"user","content":"pick a day"}"#.utf8)]
         let quote = try #require(try HarnessHistory.repacked(prior, bytes: 2000, resumed: true))

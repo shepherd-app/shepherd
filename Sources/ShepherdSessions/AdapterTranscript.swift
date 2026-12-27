@@ -36,12 +36,11 @@ final class AdapterTranscript {
     var exists: Bool { FileManager.default.fileExists(atPath: file.path) }
 
     /// `markingResults` goes on each tool result kept here, and not into what the model is given.
-    func addition(from seed: URL, markingResults: [String: Any] = [:]) throws -> Addition? {
+    func addition(from seed: URL, canResume: Bool = false, markingResults: [String: Any] = [:]) throws -> Addition? {
         guard let document = try JSONSerialization.jsonObject(with: Data(contentsOf: seed)) as? [String: Any],
               document["messages"] is [[String: Any]] else { throw InvalidSeed() }
         fallbackBudget = document[HarnessHistory.fallbackKey] as? Int ?? fallbackBudget
-        let last = try lines.last.map { try JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-        guard let handover = HarnessHistory.handover(document, after: last.map { $0?["timestamp"] as? Double ?? -1 }) else { return nil }
+        guard let handover = try HarnessHistory.adopting(document, lines: lines, canResume: canResume) else { return nil }
         let additions = handover.messages.map {
             $0["role"] as? String == "toolResult" ? $0.merging(markingResults) { saved, _ in saved } : $0
         }

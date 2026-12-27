@@ -181,7 +181,7 @@ final class ClaudeAdapter: @unchecked Sendable {
         }
         if FileManager.default.fileExists(atPath: binding.path) {
             let state = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: binding))
-            nativeID = state["id"]
+            nativeID = HarnessHistory.nativeID(state["id"])
             context = state["context"]
             refused = state["refused"] != nil
             remembers = state["memory"] != nil
@@ -194,10 +194,9 @@ final class ClaudeAdapter: @unchecked Sendable {
         if let path = args["--seed-history"] {
             guard var seed = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as? Frame,
                   let messages = seed["messages"] as? [Frame] else { throw CocoaError(.fileReadCorruptFile) }
-            let last = try history.last.map { try JSONSerialization.jsonObject(with: $0) as? Frame }
             // A Pi parent forks directly into the adapter, without HostChildren's portable-history conversion.
             if args["--helper"] != nil { seed["messages"] = messages.map(HarnessHistory.readable) }
-            if let handover = HarnessHistory.handover(seed, after: last.map { $0?["timestamp"] as? Double ?? -1 }) {
+            if let handover = try HarnessHistory.adopting(seed, lines: history, canResume: nativeID != nil && !refused) {
                 if handover.whole { (nativeID, context, refused, counted) = (nil, nil, false, nil) }
                 let data = try JSONSerialization.data(withJSONObject: handover.context, options: .withoutEscapingSlashes)
                 // Earlier turns of this same thread, answered by another harness. Say so, or Claude

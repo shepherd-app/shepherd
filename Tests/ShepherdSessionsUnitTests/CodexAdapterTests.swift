@@ -785,6 +785,85 @@ struct CodexAdapterTests {
         #expect(archive.starts(with: held) && String(decoding: archive, as: UTF8.self).contains(later))
     }
 
+    @Test(arguments: [false, true])
+    func unreadOpeningsSurviveInterveningCompactionAndRejection(reject: Bool) throws {
+        let fixture = Fixture()
+        try fixture.lose(try fixture.open())
+        let history = try CodexConversation(home: fixture.directory, session: "thread", seed: nil)
+        try history.transcript.append(["role": "compactionSummary", "summary": "compact-history",
+                                       "keptMessages": 0, "timestamp": 2_000_000_000_001.0])
+        fixture.time.addTimeInterval(1) // The next opening follows the summary on the archive clock.
+        let resumed = try fixture.resume()
+        try resumed.receiveHost(["type": "prompt", "id": "another", "message": "second-unread",
+                                 "images": [["type": "image", "mimeType": "image/png", "data": "AQ=="]]])
+        try fixture.begin(resumed, turn: "another")
+        try resumed.disconnected("gone")
+        let archive = try Data(contentsOf: history.transcript.file)
+        let rows = try archive.split(separator: 10).map { try #require(try JSONSerialization.jsonObject(with: $0) as? CodexFrame) }
+        let tail: CodexFrame = ["role": "assistant", "content": "later-history " + String(repeating: "z", count: 3000),
+                                "timestamp": 3_000_000_000_000.0]
+        let data = try JSONSerialization.data(withJSONObject: ["messages": rows + [tail]])
+        let env = try seed(fixture)
+        let file = URL(fileURLWithPath: try #require(env["SHEPHERD_CODEX_SEED"]))
+        let sizes = HarnessHistory.handoverSizes(seed: data, held: archive)
+        let tailSize = try JSONSerialization.data(withJSONObject: [tail]).count
+        #expect(sizes.new == tailSize)
+        let transfer: HarnessHistory.Transfer = reject ? .delta(5744) : .whole(5744)
+        try transfer.prepare(data).write(to: file)
+        let bridge = try fixture.bridge(env)
+        try fixture.greet(bridge)
+        try fixture.answer(bridge, reject ? "thread/resume" : "thread/start", Fixture.opened("native"))
+        if reject {
+            let original = try #require(handovers(fixture).last)
+            try fixture.refuse(bridge, "thread/inject_items", "too long", data: ["codexErrorInfo": "contextWindowExceeded"])
+            try fixture.answer(bridge, "thread/start", Fixture.opened("new"))
+            let retry = try #require(handovers(fixture).last)
+            #expect(retry.utf8.count < original.utf8.count)
+        }
+        let quote = try #require(handovers(fixture).last)
+        let parts = ["first", "compact-history", "second-unread", "later-history"]
+        let offsets = try parts.map { part in
+            #expect(quote.components(separatedBy: part).count == 2)
+            return try #require(quote.range(of: part)).lowerBound
+        }
+        #expect(offsets == offsets.sorted() && quote.utf8.count < 6000)
+        let items = try #require(try fixture.params("thread/inject_items")["items"] as? [CodexFrame])
+        let content = try #require(items.first?["content"] as? [CodexFrame])
+        #expect(content.compactMap { $0["image_url"] as? String } == ["data:image/png;base64,AA==", "data:image/png;base64,AQ=="])
+        try fixture.answer(bridge, "thread/inject_items", [:])
+        try fixture.send(bridge, "continue", id: "next")
+        #expect(try fixture.input() == ["continue"])
+        #expect(try Data(contentsOf: history.transcript.file).starts(with: archive))
+    }
+
+    @Test func onlyAnExplicitInjectionReceiptConsumesPendingAndUnread() throws {
+        let refusal: CodexFrame = ["code": -32600, "message": "too long", "data": ["codexErrorInfo": "contextWindowExceeded"]]
+        let replies: [CodexFrame] = [[:], ["result": NSNull()], ["result": false], ["result": "ok"],
+                                     ["result": ["accepted": false]], ["result": [:], "error": refusal],
+                                     ["result": [:], "error": "failed"], ["error": ["data": ["codexErrorInfo": "contextWindowExceeded"]]],
+                                     ["error": ["code": -32603, "message": "uncertain"]]]
+        for var reply in replies {
+            let fixture = Fixture()
+            try fixture.lose(try fixture.open())
+            let file = fixture.directory.appendingPathComponent("later.json")
+            let row: CodexFrame = ["role": "assistant", "content": "later " + String(repeating: "z", count: 3000),
+                                   "timestamp": 3_000_000_000_000.0]
+            try JSONSerialization.data(withJSONObject: ["messages": [row]]).write(to: file)
+            let bridge = try fixture.resume(["SHEPHERD_CODEX_SEED": file.path])
+            let id = try #require(fixture.requests("thread/inject_items").last?["id"] as? Int)
+            reply["id"] = id
+            let before = try CodexConversation(home: fixture.directory, session: "thread", seed: nil).binding
+            #expect(before.pending != nil && before.unread?.first?.text == "first" && before.injecting == true)
+            #expect(throws: CodexFailure.self) { try bridge.receiveServer(reply) }
+            // A late duplicate cannot change the outcome or trigger a new injection.
+            try bridge.receiveServer(["id": id, "result": [:]])
+            let after = try CodexConversation(home: fixture.directory, session: "thread", seed: nil).binding
+            #expect(after == before)
+            #expect(handovers(fixture).count == 1 && fixture.requests("thread/start").count == 1)
+            #expect(CodexHarness(home: fixture.directory).pendingHandover(sessionID: "thread").startsOver)
+        }
+    }
+
     @Test func impossibleUnreadHandoffKeepsBothOpeningsAndAttachments() throws {
         let fixture = Fixture()
         let first = try fixture.open()

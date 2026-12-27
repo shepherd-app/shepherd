@@ -11,6 +11,7 @@ final class CodexBridge: ToolHookAdapter {
     typealias Reply = (CodexBridge, CodexFrame, CodexError?) throws -> Void
 
     private struct Pending {
+        let injection: Bool
         let deadline: Date
         let expired: (CodexBridge) throws -> Void
         let reply: Reply
@@ -229,7 +230,7 @@ final class CodexBridge: ToolHookAdapter {
                          expired: @escaping (CodexBridge) throws -> Void = { _ in throw CodexFailure(.timedOut) },
                          reply: @escaping Reply) throws {
         nextID += 1
-        pending[nextID] = Pending(deadline: now().addingTimeInterval(limit), expired: expired, reply: reply)
+        pending[nextID] = Pending(injection: method == "thread/inject_items", deadline: now().addingTimeInterval(limit), expired: expired, reply: reply)
         // Codex refuses a request with no `params`, so an empty one is sent too.
         try server(["id": nextID, "method": method, "params": params])
     }
@@ -247,6 +248,17 @@ final class CodexBridge: ToolHookAdapter {
     func receiveServer(_ frame: CodexFrame) throws {
         guard let method = frame["method"] as? String else {
             guard let id = frame["id"] as? Int, let request = pending.removeValue(forKey: id) else { return }
+            if request.injection {
+                // ThreadInjectItemsResponse is an empty object. A malformed envelope
+                // proves neither acceptance nor a pre-work rejection. Leave the fence
+                // and durable input in place; never turn an absent result into success.
+                let error = frame["error"] as? CodexFrame
+                let accepted = frame["error"] == nil && (frame["result"] as? CodexFrame)?.isEmpty == true
+                let rejected = frame["result"] == nil && error?["code"] is Int && error?["message"] is String
+                guard accepted || rejected else {
+                    throw CodexFailure("Codex didn't confirm the handoff. The conversation is saved. Retry the thread.")
+                }
+            }
             if let error = frame["error"] as? CodexFrame { return try request.reply(self, [:], CodexError(error)) }
             return try request.reply(self, frame["result"] as? CodexFrame ?? [:], nil)
         }
@@ -498,13 +510,16 @@ final class CodexBridge: ToolHookAdapter {
                              replacing: replacing, notices: notices)
         }
         guard let handover else {
+            guard binding.pending == nil, resumed || !protected else {
+                throw CodexFailure("Codex couldn't reconstruct the pending handoff. Retry the thread.")
+            }
             try destination.update {
                 if !resumed { $0 = CodexBinding(threadID: thread, seeded: $0.seeded, fallbackContextBytes: $0.fallbackContextBytes) }
             }
             return try finish(self)
         }
-        // A new thread is bound only once it holds the conversation; an existing one is marked first.
-        if resumed { try destination.update { $0.injecting = true } }
+        // Never resume a thread whose injection may have arrived without confirmation.
+        try destination.update { $0.injecting = true }
         let content: [CodexFrame] = [["type": "input_text", "text": handover]] + binding.attachments
         let item: CodexFrame = ["type": "message", "role": "user", "content": content]
         try request("thread/inject_items", ["threadId": thread, "items": [item]], limit: Self.openLimit) { bridge, _, error in
