@@ -63,7 +63,7 @@ final class MuseBridge: ToolHookAdapter {
     var queued: [(turn: String, command: String, text: String)] = []
     var stats: MuseFrame = [:]
     var capabilities: [String] = []
-    private var pending: [Int: Reply] = [:]
+    private var pending: [Int: (method: String, reply: Reply)] = [:]
     private var nextID = 0
     private var ready = false
     private var waiting: [MuseFrame] = []
@@ -110,7 +110,7 @@ final class MuseBridge: ToolHookAdapter {
 
     func request(_ method: String, _ params: MuseFrame, reply: @escaping Reply) throws {
         nextID += 1
-        pending[nextID] = reply
+        pending[nextID] = (method, reply)
         var frame: MuseFrame = ["jsonrpc": "2.0", "id": nextID, "method": method]
         if !params.isEmpty { frame["params"] = params }
         try server(frame)
@@ -330,15 +330,24 @@ final class MuseBridge: ToolHookAdapter {
         }
     }
 
+    /// An MSP authRequired on a send isn't account/read: neither logout nor the
+    /// underlying reason is known. Point at the billing lane this adapter used.
+    var sendAuthenticationFailure: String {
+        let access = configuration.subscription ? "Meta subscription" : "saved Meta key"
+        return "Muse Code couldn’t authenticate this request. Check your \(access) in Settings ▸ Muse Code, then send your message again."
+    }
+
     func receiveServer(_ frame: MuseFrame) throws {
         guard let method = frame["method"] as? String else {
-            guard let id = frame["id"] as? Int, let reply = pending.removeValue(forKey: id) else { return }
+            guard let id = frame["id"] as? Int, let (method, reply) = pending.removeValue(forKey: id) else { return }
             let error = frame["error"] as? MuseFrame
             let result = frame["result"] as? MuseFrame
             let failure: String?
             // Do not proxy arbitrary error.data or diagnostics: invalid MCP configuration
             // can include credentials. Branch on the stable category, not server prose.
             switch (error?["data"] as? MuseFrame)?["kind"] as? String {
+            case "authRequired" where method == "turn/start" || method == "turn/steer":
+                failure = sendAuthenticationFailure
             case "inputTooLarge": failure = "The message is too large for Muse Code. Shorten it or remove an attachment."
             case "backpressured", "overloaded": failure = "Muse Code is busy. Try again shortly."
             case "sessionInUse": failure = "This Muse Code session is already open."

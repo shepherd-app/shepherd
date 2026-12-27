@@ -447,11 +447,14 @@ struct MuseAdapterTests {
         let fixture = Fixture()
         let bridge = try fixture.open()
         try bridge.event("turn/started", ["turnId": "t"])
-        try bridge.event("turn/completed", ["turnId": "t", "terminal": "failed", "error": ["kind": kind] as MuseFrame])
+        let error: MuseFrame = ["kind": kind, "message": "private diagnostic: authRequired, 401"]
+        try bridge.event("turn/completed", ["turnId": "t", "terminal": "failed", "error": error])
         let ending = try #require(fixture.host.first { $0["type"] as? String == "agent_end" })
         let message = try #require((ending["messages"] as? [MuseFrame])?.first?["errorMessage"] as? String)
         #expect(message.contains("send your message again") || message.contains("Send your message again"), "\(message)")
         #expect(!message.lowercased().contains("retry"), "\(message)")
+        #expect(!message.contains("private diagnostic"))
+        #expect(message.contains("couldn’t authenticate") == (kind == "authRequired"))
     }
 
     @Test func skillActivityStaysBeforeTheFinalReplyInLiveAndSavedHistory() throws {
@@ -604,6 +607,64 @@ struct MuseAdapterTests {
         }
     }
 
+    @Test func authRequiredOnAccountReadIsAnUnsuccessfulProbeNotASendFailure() throws {
+        let fixture = Fixture()
+        var env = fixture.environment
+        env["SHEPHERD_MUSE_REQUIRE_LOGIN"] = "1"
+        let bridge = try MuseBridge(configuration: MuseConfiguration(environment: env, cwd: "/fixture"),
+                                    host: { _ in }, server: { fixture.server.append($0) })
+        try bridge.initialize()
+        try bridge.receiveServer(["id": 1, "result": ["schema": ["version": 1], "sessionDurability": "durable",
+                                                      "experimentalApi": true] as MuseFrame])
+        let probe = try #require(fixture.server.last)
+        #expect(probe["method"] as? String == "account/read")
+        let id = try #require(probe["id"] as? Int)
+        do {
+            try bridge.receiveServer(["id": id, "error": ["data": ["kind": "authRequired"], "message": "private"] as MuseFrame])
+            Issue.record("A failed probe must not start the session")
+        } catch let error as MuseFailure {
+            #expect(error.message == "Couldn’t check the Muse Code account. Try again.")
+        }
+        #expect(!fixture.server.contains { $0["method"] as? String == "session/start" })
+    }
+
+    @Test(arguments: [false, true])
+    func authenticationRequiredWhileSendingIsNotLogout(key: Bool) throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open(key ? ["META_API_KEY": "fixture-key"] : [:])
+        let expected = key
+            ? "Muse Code couldn’t authenticate this request. Check your saved Meta key in Settings ▸ Muse Code, then send your message again."
+            : "Muse Code couldn’t authenticate this request. Check your Meta subscription in Settings ▸ Muse Code, then send your message again."
+        let refusal: MuseFrame = ["data": ["kind": "authRequired"], "message": "private diagnostic"]
+        func send(_ id: String, steer: Bool = false) throws -> Int {
+            try bridge.receiveHost(["type": "prompt", "message": "fixture", "id": id,
+                                    "streamingBehavior": steer ? "steer" : "followUp"])
+            let request = try #require(fixture.server.last)
+            #expect(request["method"] as? String == (steer ? "turn/steer" : "turn/start"))
+            return try #require(request["id"] as? Int)
+        }
+
+        let first = try send("first")
+        try bridge.receiveServer(["id": first, "error": refusal])
+        #expect(fixture.host.last?["success"] as? Bool == false && fixture.host.last?["error"] as? String == expected)
+        #expect(bridge.turn == nil && bridge.submissions.isEmpty)
+
+        let second = try send("second")
+        try bridge.receiveServer(["id": second, "result": ["turnId": "active"]])
+        try bridge.event("turn/started", ["turnId": "active"])
+        let steer = try send("steer", steer: true)
+        try bridge.receiveServer(["id": steer, "error": refusal])
+        #expect(fixture.host.last?["error"] as? String == expected && bridge.turn == "active")
+        let error: MuseFrame = ["kind": "authRequired", "message": "private diagnostic"]
+        try bridge.event("turn/completed", ["turnId": "old", "terminal": "failed", "error": error])
+        #expect(bridge.turn == "active")
+        try bridge.event("turn/completed", ["turnId": "active", "terminal": "failed", "error": error])
+        let end = try #require(fixture.host.last { $0["type"] as? String == "agent_end" })
+        #expect((end["messages"] as? [MuseFrame])?.last?["errorMessage"] as? String == expected)
+        #expect(bridge.turn == nil && bridge.model == "spark")
+        #expect(!fixture.server.contains { ($0["method"] as? String)?.hasPrefix("account/") == true })
+    }
+
     @Test func failedPromptDoesNotLeakDiagnosticsOrSwitchModels() throws {
         let fixture = Fixture()
         let bridge = try fixture.open()
@@ -617,11 +678,12 @@ struct MuseAdapterTests {
         try bridge.event("turn/completed", ["turnId": "t", "terminal": "failed", "error": ["kind": "authRequired"]])
         let message = fixture.host.compactMap { $0["message"] as? MuseFrame }.last
         #expect(message?["stopReason"] as? String == "error")
-        #expect((message?["errorMessage"] as? String)?.contains("Sign in") == true)
+        let expected = "Muse Code couldn’t authenticate this request. Check your Meta subscription in Settings ▸ Muse Code, then send your message again."
+        #expect(message?["errorMessage"] as? String == expected)
         let end = try #require(fixture.host.first { $0["type"] as? String == "agent_end" })
         guard case .agentEnd(let failed, _) = try JSONDecoder().decode(RPCEvent.self, from: JSONSerialization.data(withJSONObject: end))
         else { Issue.record("Expected agent_end"); return }
-        #expect(failed.last?.stopReason == "error" && failed.last?.errorMessage?.contains("Sign in") == true)
+        #expect(failed.last?.stopReason == "error" && failed.last?.errorMessage == expected)
         #expect(fixture.host.last?["type"] as? String == "agent_settled")
     }
 
