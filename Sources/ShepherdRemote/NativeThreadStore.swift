@@ -1780,7 +1780,7 @@ public final class NativeThreadStore {
     public func preview(_ value: NativeThreadSnapshot) {
         guard !ready, snapshot == nil || previewing || snapshot?.initializing == true else { return }
         var value = value
-        if let current = snapshot, current.initializing == true {
+        if let current = snapshot, current.initializing == true, value.startProblem == nil {
             value.piSessionID = current.piSessionID
             value.generation = current.generation
             value.revision = current.revision
@@ -2333,11 +2333,29 @@ public final class NativeThreadStore {
             let applying = Self.signposter.beginInterval("Thread refresh", id: Self.signposter.makeSignpostID())
             defer { Self.signposter.endInterval("Thread refresh", applying) }
             switch result {
-            case .snapshot(let value) where value.startProblem != nil:
+            case .snapshot(var value) where value.startProblem != nil:
                 // A host that reads pi's session file for a stopped thread (`nativeThreadPreviewCapability`)
                 // sends its history with the problem. Nothing is woken: pi stopped, and Retry starts it. A
                 // store that drew pi's own history keeps it (`preview`).
-                if value.isPreview { preview(value) }
+                if let id = value.startProblem?.heldOpening?.operationID,
+                   let index = value.provisional.firstIndex(where: { $0.operationID == id && $0.status == "pending" }) {
+                    value.provisional[index].status = NativeThreadMessage.heldStatus
+                }
+                if value.isPreview, value != snapshot { preview(value) }
+                if let id = value.startProblem?.heldOpening?.operationID,
+                   let row = value.provisional.first(where: { $0.operationID == id && $0.status == NativeThreadMessage.heldStatus }) {
+                    // Keep any already-loaded history. Replace an optimistic echo or
+                    // startup row by operation, never by matching the user's words.
+                    var current = snapshot ?? value
+                    current.provisional.removeAll { $0.operationID == id || $0.entryID == row.entryID }
+                    if !messages.contains(where: { $0.operationID == id }) { current.provisional.append(row) }
+                    let echoed = pending.contains { $0.operationID == id || $0.entryID == row.entryID }
+                    if echoed { pending.removeAll { $0.operationID == id || $0.entryID == row.entryID } }
+                    if current != snapshot || echoed {
+                        snapshot = current
+                        derive()
+                    }
+                }
                 noteStartProblem(value.startProblem!)
             case .snapshot(let value) where value.isPreview:
                 // pi's session file, served without starting pi (`nativeThreadPreviewCapability`):

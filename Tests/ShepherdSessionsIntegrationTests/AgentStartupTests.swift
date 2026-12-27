@@ -408,6 +408,67 @@ struct AgentStartupTests {
         #expect(pi.stdin("prompt").filter { $0["message"] as? String == expected }.count == 1)
     }
 
+    @Test @MainActor func freshClientSeesOneUnsentOpeningAfterFailedStartAndColdRestart() async throws {
+        let original = try isolatedHost()
+        defer { original.stop() }
+        let space = Space(name: "scratch", path: original.dir.path)
+        try await original.server.addSpace(space)
+        let text = "tools:0 inspect the attachment"
+        let image = NativeImage(mimeType: "image/png", data: Data([1, 2, 3]), name: "/private/secret-name.png")
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_EXIT": "1"]
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: space.path,
+                                    model: "pi:stub/model-a", thinking: .low, initialPrompt: text, initialImages: [image])
+        let receipt = try await original.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
+        let id = receipt.agentID
+        let failed = try await problem(original, id)
+        let operation = try #require(receipt.openingID)
+        let copy = try makeScratchDirectory("failed")
+        for name in ["state.json", "agent-recovery"] {
+            try FileManager.default.copyItem(at: original.dir.appendingPathComponent(name), to: copy.appendingPathComponent(name))
+        }
+        let setup = PiSetup(engine: PiSetup.app.engine, home: copy.appendingPathComponent("pi"), userHome: copy.path)
+        let cold = try ScratchServer(dir: copy, pi: setup)
+        defer { cold.stop() }
+        for host in [original, cold] {
+            let server = host.server
+            let threads = hosting { AgentLaunchSettings() }
+            server.serveThreads(threads)
+            let path = host.dir.appendingPathComponent("h.sock").path
+            let tokenURL = host.dir.appendingPathComponent("remote-token")
+            try server.startLocalListener(path: path, tokenURL: tokenURL)
+            let client = RemoteHostClient(localSocket: path)
+            defer { client.disconnect() }
+            let token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+            _ = try await client.connect(host: "", port: 0, token: token, clientName: "Shepherd")
+            let store = NativeThreadStore()
+            let poll = Task { await store.run { try await client.nativeThread(agentID: id, request: $0) } }
+            defer { poll.cancel() }
+            try await eventuallyOnMain("fresh store receives the held opening") { store.startProblem != nil }
+            await store.refresh(fresh: true)
+            #expect(store.messages.isEmpty && store.displayedMessages.count == 1)
+            let row = try #require(store.displayedMessages.first)
+            #expect(row.operationID == operation && row.blocks.first?.text == text)
+            let attachment = try #require(row.blocks.last)
+            #expect(attachment.kind == .unsupportedImage && attachment.mimeType == image.mimeType)
+            #expect(attachment.byteCount == image.data.count && attachment.imageID == nil)
+            #expect(!attachment.text.contains("secret-name"))
+            let turn = try #require(store.turns.last)
+            #expect(turn.sendingNote == "Not sent · Waiting for Retry")
+            #expect(turn.bubbles.first?.pending == true && turn.bubbles.first?.sentAt == nil)
+            #expect(store.startProblem?.cause == failed.cause)
+            #expect(store.startProblem?.exitCode == 1)
+            if host.dir == copy { #expect(store.startProblem?.lines.isEmpty == true) }
+            #expect(store.startProblem?.heldOpening?.operationID == operation)
+            #expect(server.state.agents.first?.startPhase == .cantStart)
+            #expect(await server.agentsNeedingStartupRecovery().isEmpty)
+            await #expect(throws: RemoteHostClientError.self) {
+                try await client.agentAction(agentID: id, action: .restartPi(newConversation: false))
+            }
+            #expect(try await problem(host, id).heldOpening == store.startProblem?.heldOpening)
+        }
+    }
+
     @Test @MainActor func onlyRetryCanMoveAHeldOpeningToAnotherHarness() async throws {
         let host = try isolatedHost()
         defer { host.stop() }

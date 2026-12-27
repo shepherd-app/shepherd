@@ -3390,6 +3390,28 @@ public final class SessionServer: @unchecked Sendable {
         restoreUnreadOpenings()
     }
 
+    /// Record a reason only alongside the same never-dispatched items. A refusal,
+    /// including an exit before binding, cannot turn an uncertain send back into a draft.
+    private func rememberOpeningFailure(_ session: SessionID, agent: AgentID) {
+        guard let kept = keptStarts[session], !kept.openingPrompts.isEmpty, let problem = kept.problem,
+              allowsAgentRecovery(agent), let index = recoveryAgentIndex(agent) else { return }
+        let conversation = store.state.agents[index].effectivePiSessionID
+        let thread = sessions[session]?.thread
+        do {
+            var saved = try agentRecovery.checkpoint(for: agent)
+            if saved == nil, let thread, allowsAgentRecovery(agent, thread: thread) {
+                saved = thread.recoveryCheckpoint(sessionID: conversation)
+            }
+            guard var checkpoint = saved, checkpoint.sessionID == conversation,
+                  checkpoint.unreadOpenings == kept.openingPrompts.map(\.entry.id) else { return }
+            // Never persist stderr, account diagnostics or a reusable process identity.
+            checkpoint.openingProblem = NativeStartProblem(kind: problem.kind, exitCode: problem.exitCode,
+                signal: problem.signal, cause: problem.cause, holdsMessage: true)
+            try agentRecovery.save(checkpoint, for: agent, force: true)
+            thread?.recoveryHeld = true
+        } catch { ShepherdLog.warning("Could not save the failed start's reason") }
+    }
+
     /// Only complete, session-matching, never-dispatched checkpoints become failed
     /// starts. Give them fresh pane identities so pre-crash Retry requests are stale.
     private func restoreUnreadOpenings() {
@@ -3740,6 +3762,7 @@ public final class SessionServer: @unchecked Sendable {
         startupDialogs: Bool = true,
         previews: Bool = false,
         previewLevel: Bool = true,
+        includeHeldOpening: Bool = true,
         stalls: Bool = false,
         readsGoalReady: Bool = true,
         transportAuthorization: @escaping () -> Bool = { true },
@@ -3818,7 +3841,9 @@ public final class SessionServer: @unchecked Sendable {
         if let sessionID = leaf.sessionID, let kept = keptStarts[sessionID], sessions[sessionID]?.isAlive != true {
             if !kept.retrying, var problem = kept.problem {
                 if let opening = kept.openingPrompts.first {
-                    problem.heldOpening = HeldOpening(sessionID: sessionID, operationID: opening.entry.id)
+                    if includeHeldOpening {
+                        problem.heldOpening = HeldOpening(sessionID: sessionID, operationID: opening.entry.id)
+                    }
                     problem.holdsMessage = true
                     problem.resumesOnSend = nil
                     if problem.cause == nil, problem.kind != .folderMissing {
@@ -3837,13 +3862,33 @@ public final class SessionServer: @unchecked Sendable {
                     hopToMain { [weak self] in self?.onNativeThreadDemand?(agentID) }
                     completion(.result(.accepted(operationID: operationID)))
                 } else if case .snapshot = request {
+                    // A file preview is asynchronous. Recheck both the reader and the held
+                    // operation before projecting any unsent text. Never copy the image bytes,
+                    // local filenames or hidden prompt context into history or a digest.
+                    let identity = problem.heldOpening
+                    let present: (NativeOutcome) -> Void = { [weak self] outcome in
+                        guard let identity, case .result(.snapshot(var snapshot)) = outcome else { return completion(outcome) }
+                        guard let self, transportAuthorization(), self.canRetry(identity, agent: agentID),
+                              let item = self.keptStarts[sessionID]?.openingPrompts.first else {
+                            return completion(.failure(code: "stale_session", message: "Refresh the thread before acting."))
+                        }
+                        let operation = identity.operationID
+                        if !snapshot.messages.contains(where: { $0.operationID == operation }) {
+                            var row = NativeThreadMessage.pendingSend(operationID: operation, text: item.entry.text,
+                                                                      images: 0, timestamp: item.entry.sentAt)
+                            row.blocks += item.images.map {
+                                NativeThreadBlock(kind: .unsupportedImage, text: "[Image]", mimeType: $0.mimeType, byteCount: $0.data.count)
+                            }
+                            snapshot.provisional.removeAll { $0.operationID == operation || $0.entryID == row.entryID }
+                            snapshot.provisional.append(row)
+                        }
+                        completion(.result(.snapshot(value: snapshot)))
+                    }
                     if previews {
-                        // A viewer that reads session files gets the conversation under the problem, so a
-                        // fresh store does not draw an empty thread.
                         servePreviewSnapshot(agent: agent, cwd: leaf.cwd, startProblem: problem, findsLevel: previewLevel,
-                                               completion: completion)
+                                             completion: present)
                     } else {
-                        completion(.result(.snapshot(value: Self.startProblemSnapshot(problem, piSessionID: agent.effectivePiSessionID))))
+                        present(.result(.snapshot(value: Self.startProblemSnapshot(problem, piSessionID: agent.effectivePiSessionID))))
                     }
                 } else {
                     unavailable(problem.kind == .stopped ? "The agent stopped. Retry to start it again." : "The agent stopped before it started.")
@@ -4058,12 +4103,6 @@ public final class SessionServer: @unchecked Sendable {
         let root = pi.sessionsRoot
         let origins = originStore
         let model = agent.model, thinking = agent.thinkingLevel?.rawValue
-        let held = startProblem?.heldOpening.flatMap { identity -> NativeThreadMessage? in
-            guard let item = keptStarts[identity.sessionID]?.openingPrompts.first,
-                  item.entry.id == identity.operationID else { return nil }
-            return .pendingSend(operationID: item.entry.id, text: item.entry.text,
-                                images: item.images.count, timestamp: item.entry.sentAt)
-        }
         // Another harness's thread is read from its own files (`KestrelSessionFile`).
         let harness = agent.engine.flatMap { harnesses[$0] }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -4078,7 +4117,6 @@ public final class SessionServer: @unchecked Sendable {
             snapshot.preview = true
             snapshot.supportedActions = []
             snapshot.startProblem = startProblem
-            if let held { snapshot.provisional = [held] }
             self?.queue.async { completion(.result(.snapshot(value: snapshot))) }
         }
     }
@@ -4844,7 +4882,7 @@ public final class SessionServer: @unchecked Sendable {
                 && live?.generation == session?.generation
             let request = NativeThreadRequest.snapshot(afterRevision: matchesLive ? revision : nil)
             dispatchNativeThread(agentID: agentID, request: request, requestBytes: line.count,
-                                 olderClient: false, startupDialogs: true, previews: true, previewLevel: false) { [weak self, weak client] outcome in
+                                 olderClient: false, startupDialogs: true, previews: true, previewLevel: false, includeHeldOpening: false) { [weak self, weak client] outcome in
                 guard let self, let client else { return }
                 client.digestReads -= 1
                 guard self.clients[client.fd] === client else { return }
@@ -8691,6 +8729,7 @@ public final class SessionServer: @unchecked Sendable {
                 guard !silentOnly || kept.problem == nil || kept.retrying else { return nil }
                 problem.holdsMessage = kept.openingPrompts.isEmpty ? nil : true
                 self.keptStarts[sessionID] = KeptStart(problem: problem, openingPrompts: kept.openingPrompts)
+                self.rememberOpeningFailure(sessionID, agent: agentID)
                 self.announceStartPhase(.cantStart, agentID: agentID)
                 self.recordAgentFailure(agentID: agentID, self.failureTitle(problem, agent: agentID))
                 self.sendToLocalApps(.agentStartProblem(agentID: agentID, problem: problem))
@@ -10101,6 +10140,7 @@ public final class SessionServer: @unchecked Sendable {
                 if let owner = self.store.state.agents.first(where: { $0.id == expected.2 }) {
                     self.keptStarts[sessionID]?.problem?.cause?.harness = (owner.engine ?? .pi).rawValue
                     self.keptStarts[sessionID]?.problem?.cause?.model = owner.model
+                    self.rememberOpeningFailure(sessionID, agent: owner.id)
                 }
             }
             if let sessionID { self.sessions[sessionID]?.thread?.startupBound() }
@@ -13629,15 +13669,7 @@ public final class SessionServer: @unchecked Sendable {
                                              holdsMessage: thread?.unreadOpeningPrompts.isEmpty == false)
             }
             keptStarts[sessionID] = KeptStart(problem: problem, openingPrompts: thread?.unreadOpeningPrompts ?? [])
-            if let problem, let agent, let thread, !thread.unreadOpeningPrompts.isEmpty,
-               allowsAgentRecovery(agent, thread: thread), let owner = store.state.agents.first(where: { $0.id == agent }),
-               var checkpoint = thread.recoveryCheckpoint(sessionID: owner.effectivePiSessionID), checkpoint.unreadOpenings != nil {
-                checkpoint.openingProblem = problem
-                do {
-                    try agentRecovery.save(checkpoint, for: agent, force: true)
-                    thread.recoveryHeld = true
-                } catch { ShepherdLog.warning("Could not save the failed start's reason") }
-            }
+            if let agent { rememberOpeningFailure(sessionID, agent: agent) }
             // A stop Shepherd asked for is followed by what it stopped it for.
             if let agent { announceStartPhase(problem.flatMap { $0.kind == .stopped ? nil : .cantStart }, agentID: agent) }
             if let problem, problem.kind == .stopped, let agent {
