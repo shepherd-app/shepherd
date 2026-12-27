@@ -60,29 +60,29 @@ extension FleetDispatch {
         guard let item = host.state().agents.first(where: { $0.id == turn.parent })?.orchestrator?[turn.work],
               item.followsRemote, let claim = item.placement?.remote, claim.dispatchID == id,
               claim.turn == turn.operation, claim.stopRequested != true else { throw Self.workerOwnershipRefusal }
+        record.pendingWorkerPrevious = turn.previous
         record.beginWorkerTurn(turn.operation, at: now)
         outbound[id] = record
         guard commitLedger() else { throw Self.workerWriteRefusal }
         scheduleEvaluation()
-        guard askThread(on: remote.hostID, id, .workerTurn(turn), then: { [weak self] answer in
+        sending.insert(id)
+        let sent = askThread(on: remote.hostID, id, .workerTurn(turn)) { [weak self] answer in
             self?.queue.async {
-                guard let self, !self.stopped, let current = self.outbound[id],
+                guard let self else { return }
+                self.sending.remove(id)
+                guard !self.stopped, let current = self.outbound[id],
                       current.workerTurn == turn.operation, current.state == .running else { return }
-                switch answer {
-                case .success(let receipt):
-                    guard receipt.id == id else { return }
+                // A refusal can follow native acceptance. Only a durable receipt (or a
+                // text-free fence at the receiver) settles an uncertain operation.
+                if case .success(let receipt) = answer, receipt.id == id {
                     _ = self.changed(receipt, from: remote.hostID)
-                case .failure(RemoteHostClientError.rejected(let code, let reason)) where !Self.transportCodes.contains(code):
-                    guard current.checkingDelivery == true, current.workerRevision == turn.revision else { return }
-                    self.outbound[id]?.state = .failed
-                    self.outbound[id]?.checkingDelivery = nil
-                    self.outbound[id]?.failure = code
-                    self.outbound[id]?.failureDetail = String(reason.prefix(300))
-                    self.save()
-                case .failure: break // Lost answer: status probes only.
                 }
             }
-        }) else { throw OrchestratorRefusal("Worker disconnected. Check delivery; do not resend.") }
+        }
+        if !sent {
+            sending.remove(id)
+            throw OrchestratorRefusal("Worker disconnected. Check delivery; do not resend.")
+        }
     }
 
     func receiveWorkerTurn(_ turn: FleetWorkerTurn, entry: Inbound,
@@ -90,23 +90,33 @@ extension FleetDispatch {
         let record = entry.record, id = record.id
         guard !stopped, record.kind == .agentDispatch, record.targetHostID == hostID,
               record.parentAgentID == turn.parent, record.orchestratorWork == turn.work,
-              record.remoteAgentID == turn.thread, !entry.cancelledBySender,
-              supportsTurns(record.parentHostID), record.closeReport == nil, record.movedOn == nil,
-              !closingThreads.contains(id), turn.text.utf8.count <= FleetDispatchProtocol.maxTaskBytes,
-              !turn.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+              record.remoteAgentID == turn.thread, supportsTurns(record.parentHostID),
+              record.closeReport == nil, record.movedOn == nil, !closingThreads.contains(id),
+              turn.text.utf8.count <= FleetDispatchProtocol.maxTaskBytes,
+              turn.resolution == nil ? !turn.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : turn.text.isEmpty else {
             return reply(.failure(Self.workerOwnershipRefusal))
         }
-        if record.workerTurn == turn.operation { return reply(.success(record)) }
+        if record.workerTurn == turn.operation {
+            if turn.resolution == .stop {
+                return control(id, .cancel, from: record.parentHostID, reply: reply)
+            }
+            return replyWorkerTurn(id, operation: turn.operation, reply: reply)
+        }
+        guard !entry.cancelledBySender else { return reply(.failure(Self.workerOwnershipRefusal)) }
         // The receiver can already have acknowledged delivery (and advanced its
         // revision). The predecessor operation, not the peer's clock, names the result.
         guard record.workerTurn == turn.previous, entry.workerOperations?.contains(turn.operation) != true,
               let revision = record.workerRevision, turn.revision > 0, turn.revision <= revision,
-              [.done, .delivering].contains(record.state), record.resultText != nil,
-              let agent = host.state().agents.first(where: { $0.id == turn.thread }),
-              let origin = agent.dispatchedFrom, origin.dispatchID == id, origin.hostID == record.parentHostID,
-              origin.agentID == turn.parent, agent.movedTo == nil, [.idle, .done].contains(agent.status),
-              let facts = host.threadFacts(turn.thread), facts.served, facts.stopProblem == nil, !facts.waitingOnHelpers else {
+              [.done, .delivering].contains(record.state), record.resultText != nil else {
             return reply(.failure(Self.workerOwnershipRefusal))
+        }
+        if turn.resolution == nil {
+            guard let agent = host.state().agents.first(where: { $0.id == turn.thread }),
+                  let origin = agent.dispatchedFrom, origin.dispatchID == id, origin.hostID == record.parentHostID,
+                  origin.agentID == turn.parent, agent.movedTo == nil, [.idle, .done].contains(agent.status),
+                  let facts = host.threadFacts(turn.thread), facts.served, facts.stopProblem == nil, !facts.waitingOnHelpers else {
+                return reply(.failure(Self.workerOwnershipRefusal))
+            }
         }
         var next = entry
         if next.workerOperations == nil { next.workerOperations = [] }
@@ -117,10 +127,28 @@ extension FleetDispatch {
         next.finishingRun = nil
         next.acceptedAt = now
         next.unsent = true
+        if let resolution = turn.resolution {
+            // Serialized with acceptance. Persist a tombstone before replying so even
+            // a delayed original command cannot start after this negative receipt.
+            next.record.checkingDelivery = nil
+            next.expectsResult = false
+            if resolution == .stop {
+                next.cancelledBySender = true
+                next.record.state = .cancelled
+            } else {
+                next.record.state = .failed
+                next.record.failure = FleetDispatchCode.refused
+                next.record.failureDetail = "The worker did not receive this follow-up."
+            }
+        }
         inbound[id] = next
-        guard commitLedger() else {
+        guard commitWorkerTurn(id) else {
             inbound[id] = entry
+            workerReceipts[id] = entry.record
             return reply(.failure(Self.workerWriteRefusal))
+        }
+        if turn.resolution != nil {
+            return replyWorkerTurn(id, operation: turn.operation, reply: reply)
         }
         let text = AgentMessageFraming.framed(from: record.parentTitle, turn.text)
         host.sendWorkerTurn(turn, text, { [weak self] in
@@ -133,8 +161,33 @@ extension FleetDispatch {
             if !accepted, current.record.state == .running, !current.startedWorking {
                 self.holdWorkerTurn(id)
             }
-            reply(.success(self.inbound[id]?.record ?? current.record))
+            self.replyWorkerTurn(id, operation: turn.operation, reply: reply)
         }
+    }
+
+    private func replyWorkerTurn(_ id: UUID, operation: UUID,
+                                 reply: (Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void) {
+        guard let receipt = savedWorkerTurn(id), receipt.workerTurn == operation else {
+            return reply(.failure(Self.workerWriteRefusal))
+        }
+        reply(.success(receipt))
+    }
+
+    func workerTurnStopped(_ agent: AgentID) {
+        guard let (id, _) = activeWorkerTurn(agent) else { return }
+        inbound[id]?.record.state = .cancelled
+        inbound[id]?.record.checkingDelivery = nil
+        inbound[id]?.record.updatedAt = now
+        inbound[id]?.expectsResult = false
+        inbound[id]?.unsent = true
+        save()
+        pushPending()
+    }
+
+    func workerRetired(_ agent: AgentID, operation: UUID) {
+        guard let (id, entry) = activeWorkerTurn(agent), !entry.startedWorking,
+              entry.record.workerTurn == operation else { return }
+        holdWorkerTurn(id)
     }
 
     private func holdWorkerTurn(_ id: UUID) {
@@ -168,7 +221,19 @@ extension FleetDispatch {
     func workerSettled(_ agent: AgentID, assistant: NativeThreadMessage?) {
         guard let (id, entry) = activeWorkerTurn(agent), entry.startedWorking else { return }
         let text = assistant?.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n") ?? ""
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return holdWorkerTurn(id) }
         finishRun(id, entry, facts: host.threadFacts(agent), turnText: text)
+    }
+}
+
+extension FleetDispatchRecord {
+    func resolveWorkerTurn(_ resolution: FleetWorkerTurn.Resolution) -> FleetDispatchControl? {
+        guard let operation = workerTurn, workerReceiptHash == nil, let revision = workerRevision,
+              let parent = parentAgentID, let work = orchestratorWork, let thread = remoteAgentID else { return nil }
+        var fence = FleetWorkerTurn(operation: operation, previous: pendingWorkerPrevious, revision: revision,
+                                    parent: parent, work: work, thread: thread, text: "")
+        fence.resolution = resolution
+        return .workerTurn(fence)
     }
 }
 

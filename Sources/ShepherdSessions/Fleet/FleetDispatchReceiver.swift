@@ -417,6 +417,10 @@ extension FleetDispatch {
         case .workerTurn(let turn):
             receiveWorkerTurn(turn, entry: entry, reply: reply)
         case .status:
+            if entry.record.workerTurn != nil {
+                guard let receipt = savedWorkerTurn(id) else { return reply(.failure(Self.workerWriteRefusal)) }
+                return reply(.success(receipt))
+            }
             // Polling must not write the inbound log or mask the next status push.
             // A worker status must echo the stamped payload, not sample new data at the same revision.
             if entry.record.orchestratorWork == nil, entry.record.state == .running,
@@ -744,8 +748,11 @@ extension FleetDispatch {
     /// now goes when the link is back (`linkChanged`).
     func pushPending() {
         guard !stopped else { return }
+        if inbound.contains(where: { id, entry in
+            entry.record.workerTurn != nil && entry.unsent && savedWorkerTurn(id) != entry.record
+        }) { save() }
         for (id, entry) in inbound where entry.unsent || entry.record.state == .delivering {
-            guard !pushing.contains(id) else { continue }
+            guard !pushing.contains(id), entry.record.workerTurn == nil || savedWorkerTurn(id) == entry.record else { continue }
             let sender = entry.record.parentHostID
             let record = entry.record
             let finish: @Sendable (Bool) -> Void = { [weak self] delivered in

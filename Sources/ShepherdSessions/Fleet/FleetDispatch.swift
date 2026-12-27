@@ -408,6 +408,7 @@ final class FleetDispatch: @unchecked Sendable {
             let saved = try JSONDecoder().decode([Inbound].self, from: data)
             inbound = Dictionary(saved.map { ($0.record.id, $0) }) { first, _ in first }
             inboundLedger = .ready
+            savedTurnReceipts = inbound.mapValues(\.record)
         } catch CocoaError.fileReadNoSuchFile where inboundLedger == .fresh && inbound.isEmpty {
             // First use. A missing file is not an affirmative absence receipt.
         } catch {
@@ -507,6 +508,17 @@ final class FleetDispatch: @unchecked Sendable {
 
     func save() { _ = commitLedger() }
 
+    // A follow-up can cross the native boundary only after this file committed.
+    // An unrelated outbound failure cannot roll that inbound claim back.
+    private var savedTurnReceipts: [UUID: FleetDispatchRecord] = [:]
+
+    func savedWorkerTurn(_ id: UUID) -> FleetDispatchRecord? { savedTurnReceipts[id] }
+
+    func commitWorkerTurn(_ id: UUID) -> Bool {
+        save()
+        return inbound[id] != nil && savedWorkerTurn(id) == inbound[id]?.record
+    }
+
     /// A worker cannot cross a network or launch boundary until its receipt is on disk.
     /// Write the private pin before publishing the outbound record which references it.
     func commitLedger() -> Bool {
@@ -524,11 +536,16 @@ final class FleetDispatch: @unchecked Sendable {
         guard write(Dictionary(uniqueKeysWithValues: pins.map { ($0.key.uuidString, $0.value) }), Self.pinsFile),
               write(Dictionary(uniqueKeysWithValues: owedCancels.map { ($0.key.uuidString, $0.value) }), Self.cancelsFile),
               write(Dictionary(uniqueKeysWithValues: leftBehind.map { ($0.key.uuidString, $0.value) }), Self.leftFile),
-              write(taken, Self.inboundFile), write(sent, Self.outboundFile) else {
+              write(taken, Self.inboundFile) else {
             ShepherdLog.warning("Fleet could not persist the dispatch ledger")
             return false
         }
         inboundLedger = .ready
+        savedTurnReceipts = inbound.mapValues(\.record)
+        guard write(sent, Self.outboundFile) else {
+            ShepherdLog.warning("Fleet could not persist the outbound ledger")
+            return false
+        }
         notifyFixesEnded()
         updateReserved()
         notifyLoopSteps()
@@ -1328,6 +1345,7 @@ final class FleetDispatch: @unchecked Sendable {
            record.state != .preparing || awaitingRepository.contains(record.id) { return }
         if record.orchestratorWork != nil {
             guard let hash = Self.receiptHash(theirs) else { return }
+            record.pendingWorkerPrevious = nil
             record.workerReceiptHash = hash
             record.workerRevision = theirs.workerRevision
             record.workerStarted = theirs.workerStarted
@@ -1586,10 +1604,11 @@ final class FleetDispatch: @unchecked Sendable {
         if worker != nil, !supportsWorkerReceipts(target) { return }
         let cancel = FleetCancel(id: id, host: target)
         guard !cancelling.contains(cancel), let link = client(target) else { return }
+        let command = worker?.resolveWorkerTurn(.stop) ?? .cancel
         cancelling.insert(cancel)
         Task { [weak self] in
             let answer: Result<FleetDispatchRecord, Error>
-            do { answer = .success(try await link.fleetDispatchControl(id, .cancel)) }
+            do { answer = .success(try await link.fleetDispatchControl(id, command)) }
             catch { answer = .failure(error) }
             self?.queue.async {
                 guard let self else { return }
@@ -1631,6 +1650,7 @@ final class FleetDispatch: @unchecked Sendable {
             if !receipt.state.isLive, let revision = receipt.workerRevision, revision > (record.workerRevision ?? 0),
                matchesWorker(receipt, record), let hash = Self.receiptHash(receipt) {
                 settled.workerRevision = revision
+                settled.pendingWorkerPrevious = nil
                 settled.workerReceiptHash = hash
                 confirmed = true
             } else {
@@ -1891,7 +1911,8 @@ final class FleetDispatch: @unchecked Sendable {
         let id = record.id
         guard let target = record.targetHostID, isConnected(target), !sending.contains(id),
               workerRetries[id]?.ready(at: now) != false, deliveryProbes.insert(id).inserted else { return }
-        let sent = askThread(on: target, id, .status) { [weak self] result in
+        let command = record.resolveWorkerTurn(.check) ?? .status
+        let sent = askThread(on: target, id, command) { [weak self] result in
             self?.queue.async {
                 guard let self else { return }
                 self.deliveryProbes.remove(id)

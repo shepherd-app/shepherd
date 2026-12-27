@@ -49,7 +49,7 @@ extension FleetDispatch {
               ours.comparisonBranch == theirs.comparisonBranch, ours.branch == nil || ours.branch == theirs.branch,
               ours.model == theirs.model, ours.thinking == theirs.thinking, theirs.movedOn == nil,
               ours.remoteAgentID == nil || ours.remoteAgentID == theirs.remoteAgentID,
-              ours.workerTurn == theirs.workerTurn,
+              ours.workerTurn == theirs.workerTurn, theirs.pendingWorkerPrevious == nil,
               theirs.workerReceiptHash == nil, let revision = theirs.workerRevision else { return false }
 
         // Zero is only the stateless capacity refusal, never a receiver ledger revision.

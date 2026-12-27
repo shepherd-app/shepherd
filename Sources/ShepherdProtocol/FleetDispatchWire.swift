@@ -254,6 +254,9 @@ public enum FleetMessageDelivery: String, Codable, Hashable, Sendable {
 /// Bound to the enclosing dispatch and authenticated parent Mac. Never downgrade to message.
 public struct FleetWorkerTurn: Codable, Hashable, Sendable {
     public let operation: UUID
+    public enum Resolution: String, Codable, Sendable { case check, stop }
+    /// A text-free fence. If delivery lost the race, retire this operation without sending.
+    public var resolution: Resolution?
     public let previous: UUID?
     public let revision: UInt64
     public let parent: AgentID

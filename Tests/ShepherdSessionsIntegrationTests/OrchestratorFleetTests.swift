@@ -216,6 +216,113 @@ struct OrchestratorFleetTests {
         }
     }
 
+    @Test(arguments: ["lost", "lost-stop", "native-stop", "retire", "write"])
+    func followUpFaults(_ fault: String) async throws {
+        let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
+        defer { a.stop(); b.stop() }
+        for mac in [a, b] { try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/web.git"], in: mac.folder) }
+        let (parent, desk) = try await lead(on: a)
+        let owner = parent.agent.id
+        _ = try await desk.perform(.dispatch(work: [.init(title: "Read", brief: "Inspect", kind: .research, host: b.name)]), from: owner)
+        let thread = try await b.runningThread()
+        try await Fleet.wait("initial native turn") {
+            b.server.queue.sync { b.server.rpcThread(forAgent: thread.id)?.actualTurnSettled == true }
+        }
+        try b.report(thread.id, .working)
+        try await Fleet.wait("initial work") { b.taken().first?.workerStarted == true }
+        try b.report(thread.id, .done)
+        _ = try #require(await parent.nextMessage())
+        try await Fleet.wait("initial result") { a.sent().first?.state == .done && b.taken().first?.state == .done }
+        let first = try #require(a.sent().first)
+        let lost = fault.hasPrefix("lost")
+        let sends = Locked(0)
+        let reached = Locked(false)
+        try await b.server.queue.runThrowing {
+            let engine = try #require(b.server.fleet?.dispatch)
+            if lost {
+                // The request reaches the other end of a broken link before admission.
+                engine.capabilityOverride = { _ in reached.withValue { $0 = true }; return [] }
+            }
+            if fault == "write" {
+                // Outbound failure on B cannot undo B's durable inbound claim.
+                engine.writeLedger = { data, url in
+                    url.lastPathComponent != FleetDispatch.outboundFile && FleetStore.write(data, to: url)
+                }
+            }
+            engine.host.sendWorkerTurn = { [weak engine] turn, _, _, reply in
+                sends.withValue { $0 += 1 }
+                if fault == "write" {
+                    engine?.writeLedger = { data, url in
+                        url.lastPathComponent != FleetDispatch.inboundFile && FleetStore.write(data, to: url)
+                    }
+                    engine?.workerConsumed(turn.thread, operation: turn.operation)
+                    engine?.workerTurnStopped(turn.thread)
+                }
+                reply(true)
+            }
+        }
+        _ = try await desk.perform(.send(work: 1, text: "Again", callID: "fault"), from: owner)
+        let operation = try #require(a.sent().first?.workerTurn)
+        let command = FleetDispatchControl.workerTurn(.init(operation: operation, previous: nil,
+            revision: try #require(first.workerRevision), parent: owner, work: 1, thread: thread.id, text: "Again"))
+        if lost {
+            try await Fleet.wait("no acceptance") {
+                reached.current && a.server.queue.sync { a.server.fleet?.dispatch.sending.contains(first.id) == false }
+            }
+            #expect(a.sent().first?.checkingDelivery == true && b.taken().first?.workerTurn == nil)
+            await b.server.queue.run { b.server.fleet?.dispatch.capabilityOverride = nil }
+            if fault == "lost-stop" { try await desk.stop(owner) }
+            try await a.server.queue.runThrowing {
+                let engine = try #require(a.server.fleet?.dispatch)
+                engine.outbound.removeAll()
+                engine.load()
+                engine.linkChanged()
+            }
+            let expected: FleetDispatchState = fault == "lost" ? .failed : .cancelled
+            try await Fleet.wait("durable negative fence") {
+                a.sent().first?.state == expected && a.sent().first?.cancelPending != true && b.taken().first?.state == expected
+            }
+            try await b.server.queue.runThrowing {
+                let engine = try #require(b.server.fleet?.dispatch)
+                engine.load()
+                var receipt: FleetDispatchRecord?
+                engine.control(first.id, command, from: first.parentHostID) { receipt = try? $0.get() }
+                #expect(receipt?.workerTurn == operation && receipt?.state == expected)
+            }
+            #expect(sends.current == 0)
+        } else {
+            try await Fleet.wait("accepted once") { sends.current == 1 && a.sent().first?.workerReceiptHash != nil }
+            #expect(a.sent().first?.state == .running)
+            try await b.server.queue.runThrowing {
+                let engine = try #require(b.server.fleet?.dispatch)
+                let native = try #require(b.server.rpcThread(forAgent: thread.id))
+                switch fault {
+                case "native-stop":
+                    engine.workerConsumed(thread.id, operation: operation)
+                    native.stop(explicit: true) { _ in }
+                    engine.workerSettled(thread.id, assistant: native.lastTurnAssistant)
+                case "retire":
+                    native.onUnconsumedDispatchRetired?(UUID())
+                    #expect(engine.inbound[first.id]?.record.state == .running)
+                    native.onUnconsumedDispatchRetired?(operation)
+                default:
+                    #expect(engine.inbound[first.id]?.record.state == .cancelled)
+                    for control in [FleetDispatchControl.status, command] {
+                        var receipt: FleetDispatchRecord?
+                        engine.control(first.id, control, from: first.parentHostID) { receipt = try? $0.get() }
+                        #expect(receipt?.state == .running && receipt?.workerStarted == false)
+                    }
+                    engine.writeLedger = FleetStore.write
+                    engine.pushPending()
+                }
+            }
+            let expected: FleetDispatchState = fault == "retire" ? .heldRestart : .cancelled
+            try await Fleet.wait("terminal without result") { a.sent().first?.state == expected }
+            #expect(sends.current == 1)
+        }
+        #expect(a.sent().first?.resultText == nil && desk.lead(owner)?[1]?.placement?.remote?.result == nil)
+    }
+
     @Test func workerRejectsGenericControlsAndForgedPushes() async throws {
         let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
         defer { a.stop(); b.stop() }
