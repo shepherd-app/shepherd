@@ -4,8 +4,7 @@ import ShepherdProtocol
 import ShepherdRemote
 
 /// What Shepherd brought over from the user's own pi: saved in Shepherd's pi home
-/// (`.shepherd-imports.json`). Once it says `copied` (or can't be read), the first copy never
-/// runs again on its own; Settings ▸ Pi ▸ From your pi copies again on request.
+/// (`.shepherd-imports.json`).
 public struct YourPiImportState: Codable, Equatable, Sendable {
     /// 2: instructions, skills, prompts, themes and extensions are copied into the home. A state
     /// of version 1 (they were read in place) gets them copied once at the next launch.

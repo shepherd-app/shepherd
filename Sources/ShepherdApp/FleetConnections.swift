@@ -69,17 +69,17 @@ final class FleetConnections {
     func sync(_ snapshot: FleetSnapshot) async {
         guard snapshot.enabled else { return }
         func connection(of peer: FleetPeerStatus) -> RemoteHostStore.Connection? {
-            hosts.pairedConnections.first { $0.id == peer.hostID || $0.fleetID == peer.hostID }
-                ?? hosts.pairedConnections.first { $0.config.host == peer.host && $0.config.port == peer.port }
+            hosts.connections.first { $0.id == peer.hostID || $0.fleetID == peer.hostID }
+                ?? hosts.connections.first { $0.config.host == peer.host && $0.config.port == peer.port }
         }
         var members = hosts.fleetMembers
-        for held in hosts.pairedConnections where members.contains(held.id) && !snapshot.peers.contains(where: { connection(of: $0) === held }) {
+        for held in hosts.connections where members.contains(held.id) && !snapshot.peers.contains(where: { connection(of: $0) === held }) {
             hosts.removeHost(id: held.id)
             members.remove(held.id)
         }
         defer { if members != hosts.fleetMembers { hosts.fleetMembers = members } }
         var owed = false
-        var token = hosts.pairedConnections.first { $0.config.ownToken && !$0.tokenRefused }?.config.token
+        var token = hosts.connections.first { $0.config.ownToken && !$0.tokenRefused }?.config.token
         for peer in snapshot.peers where peer.kind == .mac {
             guard let host = peer.host, let port = peer.port else { continue }
             let held = connection(of: peer)

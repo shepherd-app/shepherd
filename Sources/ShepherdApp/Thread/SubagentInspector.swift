@@ -162,7 +162,7 @@ private struct SubagentRunInspector: View {
     }
 
     private static func role(_ run: ChildRun?) -> String {
-        run.map { SubagentPresentation.names($0).name } ?? "subagent"
+        run.map { nativeRunNames($0).name } ?? "subagent"
     }
 
     /// Restarts the transcript follow when the run, the pane's visibility, or a re-run changes.
@@ -193,7 +193,7 @@ private struct SubagentRunInspector: View {
         let role = Self.role(run)
         let subtitle = run.map { SubagentPresentation.inspectorSubtitle($0) }
         let detail = run.map { run in
-            let (meta, accent) = SubagentPresentation.inspectorMeta(run, names: ModelNames.shared.lookup)
+            let (meta, accent) = nativeRunInspectorMeta(run, names: ModelNames.shared.lookup)
             return [meta + (accent.map { meta.isEmpty ? $0 : " · \($0)" } ?? ""), SubagentPresentation.goalNote(run),
                     position.flatMap { siblings.count > 1 ? "\($0 + 1) of \(siblings.count)" : nil }]
                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
@@ -427,7 +427,7 @@ struct InspectorTranscript: View, Equatable {
         self.readout = readout
         terminal = run?.isTerminal == true
         listed = run != nil
-        taskName = run.map { SubagentPresentation.names($0).name }
+        taskName = run.map { nativeRunNames($0).name }
         live = run.flatMap(nativeRunLive)
     }
 

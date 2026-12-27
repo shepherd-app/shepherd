@@ -118,7 +118,7 @@ struct DesignSharedPiecesFlowTests {
     @Test func aPieceSaysHowManyBoardsUseItAndAUseOffersGoToSourceNotTweak() async throws {
         let app = try AppHarness()
         defer { app.stop() }
-        let (_, window, design, screen, host) = try await openCanvas(app)
+        let (_, window, _, screen, host) = try await openCanvas(app)
         defer { window.close() }
         await screen.refresh()
         #expect(screen.usage.usedIn(Self.cardPath) == 2)
@@ -152,7 +152,6 @@ struct DesignSharedPiecesFlowTests {
         #expect(screen.selectedWhole == [Self.cardPath] && screen.selectedElements.isEmpty)
         let center = screen.viewport.canvas(CGPoint(x: screen.canvasSize.width / 2, y: screen.canvasSize.height / 2))
         #expect(abs(center.x - 100) < 1 && abs(center.y - 430) < 1, "the piece's frame is in the middle of the view")
-        _ = design
     }
 
     @Test func anElementThatIsNoUseOfAPieceKeepsItsTweakControlsAndOffersNoGoToSource() async throws {

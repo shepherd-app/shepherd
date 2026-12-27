@@ -120,16 +120,12 @@ final class ThreadStores {
         // The text is the draft, saved as the draft, before its kept copy goes.
         store.draft = record.typed
         defaults.set(record.typed, forKey: NativeDraftKey.text(host: ref.host, agent: ref.agent))
-        dropRecovered(id, for: ref)
+        discardRecovered(id, for: ref)
         return record
     }
 
     /// Lets go of an earlier launch's kept send: this device's copy only; the host hears nothing.
     func discardRecovered(_ id: UUID, for ref: AgentRef) {
-        dropRecovered(id, for: ref)
-    }
-
-    private func dropRecovered(_ id: UUID, for ref: AgentRef) {
         let rest = (recovered[ref] ?? []).filter { $0.id != id }
         recovered[ref] = rest.isEmpty ? nil : rest
         save(ref)

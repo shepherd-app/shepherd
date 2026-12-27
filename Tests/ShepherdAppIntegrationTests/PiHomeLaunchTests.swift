@@ -33,7 +33,7 @@ struct PiHomeLaunchTests {
         let home = app.server.pi.files
 
         // The launcher's line: pi in the agent's folder, its sessions in Shepherd's home.
-        #expect(launch.cwd == PiSessionFile.realPath(app.dir.path), "the startup files' cd / never moved pi")
+        #expect(launch.cwd == PiSessionFolder.realPath(app.dir.path), "the startup files' cd / never moved pi")
         let sessionDir = try #require(launch.argv.firstIndex(of: "--session-dir").map { launch.argv[$0 + 1] })
         #expect(sessionDir == home.sessionDirectory(forCwd: app.dir.path).path)
         #expect(launch.argv.starts(with: ["--mode", "rpc"]) && launch.argv.contains("--model"))
@@ -134,7 +134,7 @@ struct PiHomeLaunchTests {
     /// A session file as pi writes one: its header and two entries.
     static func history(_ sessionID: String, cwd: String) -> String {
         [
-            #"{"type":"session","version":3,"id":"\#(sessionID)","timestamp":"2026-09-20T00:00:00.000Z","cwd":"\#(PiSessionFile.realPath(cwd))"}"#,
+            #"{"type":"session","version":3,"id":"\#(sessionID)","timestamp":"2026-09-20T00:00:00.000Z","cwd":"\#(PiSessionFolder.realPath(cwd))"}"#,
             #"{"type":"message","id":"e0","parentId":null,"timestamp":"2026-09-20T00:00:01.000Z","message":{"role":"user","content":"Hello!","timestamp":1}}"#,
             #"{"type":"message","id":"e1","parentId":"e0","timestamp":"2026-09-20T00:00:02.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Hi."}],"stopReason":"stop","timestamp":2}}"#,
         ].joined(separator: "\n") + "\n"

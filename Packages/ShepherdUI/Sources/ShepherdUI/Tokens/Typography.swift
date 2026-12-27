@@ -276,7 +276,7 @@ extension Font {
 
     /// The system face at `points`: fixed on the Mac (our text scale already sets the size), and
     /// scaled with Dynamic Type like `style`'s text style on iOS. `ThemeStore` rebuilds the ramp
-    /// when the preferred size changes; one-off sizes read `typeRamp` so they follow it.
+    /// when the preferred size changes; one-off sizes read `contentSizeRevision` so they follow it.
     static func shSystem(_ points: CGFloat, weight: Font.Weight, mono: Bool, style: SHTextStyle) -> Font {
         #if os(macOS)
         return .system(size: points, weight: weight, design: mono ? .monospaced : .default)

@@ -338,7 +338,6 @@ enum ChildProfiles {
                 for j in 1...max(b.count, 1) where b.count > 0 {
                     next.append(min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1)))
                 }
-                if b.isEmpty { next = [i] }
                 row = next
             }
             return a.isEmpty ? b.count : row[b.count]

@@ -44,7 +44,6 @@ public enum SHDiffMetrics {
     public static let codeLeading: CGFloat = barWidth + numberWidth * 2 + signWidth
     /// Where a split side's code starts.
     public static let splitCodeLeading: CGFloat = barWidth + numberWidth
-    /// Notices ("Binary file") and comments.
     /// A unified comment sits 12 past the code's start (`.gch-note.gch-u`); a split one 12 into its half.
     public static let annotationLeading: CGFloat = barWidth + numberWidth * 2 + signWidth + SH.Space.l
     public static let splitAnnotationLeading: CGFloat = SH.Space.l
@@ -53,7 +52,6 @@ public enum SHDiffMetrics {
     /// The Mac fold's glyph and the room it takes.
     public static let foldGlyph: CGFloat = 9
     public static let foldGlyphSlot: CGFloat = 14
-    /// The gap between the hatching's diagonal lines.
     /// The Mac's hatching: 1pt lines 6pt apart along their 135° gradient, 8.5pt across.
     public static let hatchSpacing: CGFloat = 8.5
     /// A line; density-scaled.
@@ -210,8 +208,6 @@ public struct SHDiffLine: View {
             if let onComment { Button("Comment", action: onComment) }
         }
     }
-
-    static let commentButtonSize = SHDiffMetrics.commentButtonSize
 }
 
 /// One side of a split row (ChangesSplit): the gutter bar, the side's number, and the code; a
@@ -358,7 +354,7 @@ private struct SHDiffCommentSlot: View {
     var body: some View {
         if let onComment {
             Color.clear
-                .frame(width: SHDiffLine.commentButtonSize + 2 * SH.Space.s, height: SHDiffLine.commentButtonSize)
+                .frame(width: SHDiffMetrics.commentButtonSize + 2 * SH.Space.s, height: SHDiffMetrics.commentButtonSize)
                 .overlay {
                     if hovering {
                         SHDiffCommentButton(action: onComment)
@@ -380,8 +376,7 @@ enum SHDiffLineBackground {
     }
 }
 
-/// The filler where one side has no line (Filler, hatched): `lineSubtle` diagonals 7pt apart,
-/// so a gap reads as a gap rather than a blank line.
+/// The filler where one side has no line (Filler): hatched, so a gap reads as a gap rather than a blank line.
 public struct SHDiffHatch: View {
     public init() {}
 
@@ -412,7 +407,7 @@ private struct SHDiffCommentButton: View {
         Image(systemName: "plus")
             .font(.system(size: 9, weight: .bold))
             .foregroundStyle(sh.textOnLantern)
-            .frame(width: SHDiffLine.commentButtonSize, height: SHDiffLine.commentButtonSize)
+            .frame(width: SHDiffMetrics.commentButtonSize, height: SHDiffMetrics.commentButtonSize)
             .background(sh.lantern, in: RoundedRectangle(cornerRadius: SH.Radius.xs))
             .contentShape(Rectangle())
             .onTapGesture(perform: action)

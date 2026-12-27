@@ -298,7 +298,7 @@ final class ThreadTailGuard {
             let clip = scroll.contentView
             var bounds = clip.bounds
             bounds.origin.y = (scroll.documentView?.bounds.height ?? 0) - bounds.height + scroll.contentInsets.bottom
-            ThreadScrollTrace.write("thread.write.M7", "guard.end", in: scroll)
+            SHRenderProbe.scrollEvent("thread.write.M7", "guard.end", from: scroll)
             clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
             scroll.reflectScrolledClipView(clip)
             try? await Task.sleep(for: Self.stepWait)
@@ -326,7 +326,7 @@ final class ThreadTailGuard {
         let clip = scroll.contentView
         var bounds = clip.bounds
         bounds.origin.y += gap
-        ThreadScrollTrace.write("thread.write.M7", "guard.reachTheEnd", in: scroll)
+        SHRenderProbe.scrollEvent("thread.write.M7", "guard.reachTheEnd", from: scroll)
         clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
         scroll.reflectScrolledClipView(clip)
     }
@@ -347,7 +347,7 @@ final class ThreadTailGuard {
             let from = clip.bounds.origin.y
             var bounds = clip.bounds
             bounds.origin.y += direction * (doubling ? page : clip.bounds.height * 0.9)
-            ThreadScrollTrace.write("thread.write.M7", "guard.walk", in: scroll)
+            SHRenderProbe.scrollEvent("thread.write.M7", "guard.walk", from: scroll)
             if direction < 0 { walkedUp = true }
             clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
             scroll.reflectScrolledClipView(clip)
@@ -527,7 +527,7 @@ struct ThreadScrollViewFinder: NSViewRepresentable {
             let clip = scroll.contentView
             var bounds = clip.bounds
             bounds.origin.y = document.bounds.height - bounds.height + scroll.contentInsets.bottom
-            ThreadScrollTrace.write("thread.write.M14", "finder.pin", in: scroll)
+            SHRenderProbe.scrollEvent("thread.write.M14", "finder.pin", from: scroll)
             clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
             scroll.reflectScrolledClipView(clip)
         }
@@ -550,7 +550,7 @@ struct ThreadScrollViewFinder: NSViewRepresentable {
             guard document.bounds.height + inset <= clip.bounds.height, now > 1, now <= clip.bounds.height else { return }
             var bounds = clip.bounds
             bounds.origin.y = document.bounds.height - bounds.height + inset
-            ThreadScrollTrace.write("thread.write.M14", "finder.restShort", in: scroll)
+            SHRenderProbe.scrollEvent("thread.write.M14", "finder.restShort", from: scroll)
             clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
             scroll.reflectScrolledClipView(clip)
         }

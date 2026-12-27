@@ -68,8 +68,7 @@ public struct SHCanvasViewport: Equatable, Sendable {
     }
 }
 
-/// The canvas toolbar's tools (SHCanvasToolbar): Select picks a board, Comment pins a comment
-/// (not built: drawn disabled), Pan drags the canvas.
+/// The canvas toolbar's tools (SHCanvasToolbar): Select picks a board, Comment pins a comment, Pan drags the canvas.
 public enum SHCanvasTool: String, CaseIterable, Sendable {
     case select, comment, pan
 

@@ -14,11 +14,7 @@ final class PushRouter {
 
     /// Route a notification tap. If the app is ready and can navigate, does so now;
     /// otherwise holds it. Never clears `pending` unless routing actually succeeded.
-    func route(_ payload: PushPayload, hosts: MobileHosts?, windows: MobileWindows?) {
-        guard let hosts, let windows else {
-            pending = payload
-            return
-        }
+    func route(_ payload: PushPayload, hosts: MobileHosts, windows: MobileWindows) {
         guard let ref = payload.agentRef, hosts.host(ref.host) != nil else {
             pending = payload
             return

@@ -142,7 +142,7 @@ struct ThreadComposer: View {
             if let error = state.attachmentError {
                 banner(error, failed: true)
             }
-            if dictates, let problem = MobileDictation.shared.problems[dictationKey] {
+            if dictates, let problem = MobileDictation.shared.driver.problems[dictationKey] {
                 banner(problem, failed: true)
             }
             ForEach(store.widgets) { widget in
@@ -235,7 +235,7 @@ struct ThreadComposer: View {
         }
         .onDisappear {
             state.saveDraft(store)
-            MobileDictation.shared.leave(dictationKey)
+            MobileDictation.shared.driver.leave(dictationKey)
             navigator.composerLeft(field: fieldID)
         }
         // iPad keeps a thread mounted behind the one shown: one no longer shown, or under the side pane, gives up the
@@ -243,7 +243,7 @@ struct ThreadComposer: View {
         .onChange(of: !detailActive || covered) { _, unseen in
             guard unseen else { return }
             focused = false
-            MobileDictation.shared.leave(dictationKey)
+            MobileDictation.shared.driver.leave(dictationKey)
         }
         // This host's shared vocabulary, for the next dictation here (never waited on).
         .task(id: host?.phase.isConnected == true && dictates) {
@@ -376,10 +376,10 @@ struct ThreadComposer: View {
         let stacked = stacks(narrow: narrow, compact: compact, suggesting: suggesting)
         let suggestion = suggests && state.attachments.isEmpty && state.pendingImports == 0 ? store.composerSuggestion : nil
         // A command draft shows in mono while its list is open (iPadPortrait).
-        let listening = dictates ? MobileDictation.shared.live(for: dictationKey) : nil
+        let listening = dictates ? MobileDictation.shared.driver.live(for: dictationKey) : nil
         let fieldView = field(store: store, state: state, live: live, placeholder: placeholder, command: state.matches != nil,
                               dictation: listening?.display, suggestion: listening == nil ? suggestion : nil, suggestionFills: stacked)
-        let micView = SHDictationButton(listening: false) { MobileDictation.shared.toggle(dictationComposer(store: store, state: state)) }
+        let micView = SHDictationButton(listening: false) { MobileDictation.shared.driver.toggle(dictationComposer(store: store, state: state)) }
         // Stacked, the mic sits beside the + (DuoComposerA); otherwise inside the field, before the model (DictationAPhoneIdle).
         let micLeads = stacked && plus.drawn
         let trailingView = HStack(spacing: 0) {
@@ -416,7 +416,7 @@ struct ThreadComposer: View {
                     fieldView
                     DictationListeningRow(live: listening)
                 }
-                let controls = DictationTouchControls(cancel: { MobileDictation.shared.cancel() }, insert: { MobileDictation.shared.stop() })
+                let controls = DictationTouchControls(cancel: { MobileDictation.shared.driver.cancel() }, insert: { MobileDictation.shared.driver.stop() })
                     .padding(.vertical, SH.Space.s)
                 // The + stays where it is (DictationAPhone keeps it at the left while listening).
                 if plus.drawn {
@@ -535,7 +535,7 @@ struct ThreadComposer: View {
             return true
         case .send:
             // While dictation listens there is no Send: ✓ keeps the words first.
-            guard MobileDictation.shared.live(for: dictationKey) == nil, canSend(store: store, state: state, live: live) else { return true }
+            guard MobileDictation.shared.driver.live(for: dictationKey) == nil, canSend(store: store, state: state, live: live) else { return true }
             if let conversation { sendToProject(conversation, store: store, state: state) }
             else { submit(NativeSendChoice.wait.delivery, store: store, state: state) }
             return true
@@ -563,7 +563,7 @@ struct ThreadComposer: View {
     // MARK: Dictation
 
     /// Dictation's experiment is on here (never a design's chat).
-    private var dictates: Bool { MobileDictation.shared.enabled && !designChat }
+    private var dictates: Bool { MobileDictation.shared.driver.enabled && !designChat }
 
     private var dictationKey: String { MobileDictation.key(ref, window: window.id) }
 

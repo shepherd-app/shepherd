@@ -218,7 +218,6 @@ public enum ForgePresentation {
         }
     }
 
-    /// "Needs my team's review · ledger" once its rows name the team.
     /// A browse's header: "Open pull requests", "Merged pull requests", "All issues".
     public static func browseTitle(_ state: ForgeFilter.State, kind: ForgeKind) -> String {
         let noun = kind == .pullRequest ? "pull requests" : "issues"

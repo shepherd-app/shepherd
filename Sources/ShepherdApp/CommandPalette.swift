@@ -142,12 +142,8 @@ enum PaletteSearch {
     /// The rows for `scope` and `query`, grouped into sections; ranking orders rows within a
     /// section but sections keep their fixed order. An empty query in the All scope lists
     /// only commands, this thread, and subagents.
-    static func filter(_ items: [PaletteItem], query: String, scope: PaletteItem.Scope = .all) -> [PaletteItem] {
-        filter(items, query: query, scope: scope, probe: nil)
-    }
-
     static func filter(_ items: [PaletteItem], query: String, scope: PaletteItem.Scope = .all,
-                       probe: PaletteDerivationProbe?) -> [PaletteItem] {
+                       probe: PaletteDerivationProbe? = nil) -> [PaletteItem] {
         #if DEBUG
         probe?.searches += 1
         #endif

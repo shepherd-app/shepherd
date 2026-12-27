@@ -110,7 +110,7 @@ final class SuggestionsModel {
         }
         await run {
             self.adopt(try await self.request(.add(id: suggestion.id, line: line, file: file)))
-            await self.instructionsChanged()
+            await self.instructions.localFilesChanged()
         }
     }
 
@@ -123,7 +123,7 @@ final class SuggestionsModel {
         }
         await run {
             for (id, line, file) in waiting { self.adopt(try await self.request(.add(id: id, line: line, file: file))) }
-            await self.instructionsChanged()
+            await self.instructions.localFilesChanged()
         }
     }
 
@@ -153,11 +153,6 @@ final class SuggestionsModel {
         let waiting = Set(snapshot.waiting.map(\.id))
         edits = edits.filter { waiting.contains($0.key) }
         targets = targets.filter { waiting.contains($0.key) }
-    }
-
-    /// This Mac's files changed: the Instructions page follows (the host's sync carries them to every Mac).
-    private func instructionsChanged() async {
-        await instructions.localFilesChanged()
     }
 
     private func noteUnavailable(_ error: Error) {

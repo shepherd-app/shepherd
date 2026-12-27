@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What an agent's context carries before the user has said anything, measured on a real pi.
 
-    context_budget.py [--pi DIR] [--api openai-responses] [--markdown | --json] [--tools]
+    context_budget.py [--pi DIR] [--api openai-responses] [--json] [--tools]
     context_budget.py --check      # fail when a section grew past its committed ceiling
     context_budget.py --update     # write what was measured as the new ceilings
     context_budget.py --simulate-defer --turns 40   # a long thread with every tool direct, and with them deferred

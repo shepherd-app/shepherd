@@ -199,7 +199,7 @@ final class HooksModel {
     }
 
     /// Runs `command` once against a sample event, off the main thread.
-    func test(command: String, event: HookEvent, matcher: String, timeout: Double?, root: String?) async throws -> HookTestResult {
+    func test(command: String, event: HookEvent, matcher: String, timeout: Double?, root: String?) async -> HookTestResult {
         let root = root ?? catalog.home
         return await Task.detached(priority: .userInitiated) {
             HookTester.run(command: command, event: event, matcher: matcher, timeout: timeout, root: root)
@@ -212,12 +212,6 @@ final class HooksModel {
         let url = URL(fileURLWithPath: path)
         if FileManager.default.fileExists(atPath: path) { NSWorkspace.shared.open(url) }
         else { NSWorkspace.shared.activateFileViewerSelecting([url.deletingLastPathComponent()]) }
-    }
-
-    func act(_ action: HookFileRow.Action, on row: HookFileRow, root: String?) {
-        switch action {
-        case .openFile: open(row.path)
-        }
     }
 
     // MARK: Editing

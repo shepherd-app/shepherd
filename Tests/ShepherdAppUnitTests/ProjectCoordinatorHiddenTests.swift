@@ -1,5 +1,6 @@
 import Foundation
 import ShepherdCore
+import ShepherdSessions
 import Testing
 @testable import ShepherdApp
 @testable import ShepherdSidebar
@@ -33,8 +34,8 @@ struct ProjectCoordinatorHiddenTests {
         let w = world()
         #expect(!w.state.isOrdinaryThread(w.coordinator))
         #expect(w.state.isOrdinaryThread(w.ordinary))
-        #expect(!ShepherdViewModel.notifiesAsThread(w.coordinator.id, in: w.state), "no banner words a coordinator as a thread")
-        #expect(ShepherdViewModel.notifiesAsThread(w.ordinary.id, in: w.state))
+        #expect(!ThreadBanners.notifiesAsThread(w.coordinator.id, in: w.state), "no banner words a coordinator as a thread")
+        #expect(ThreadBanners.notifiesAsThread(w.ordinary.id, in: w.state))
     }
 
     @Test func theActivitySidebarNeverListsTheCoordinatorEvenWhileItAsks() {
@@ -112,7 +113,7 @@ struct ProjectCoordinatorHiddenTests {
         state.projects[0].tasks.append(ProjectTask(operationID: UUID(), workerAgentID: worker.agent.id, spaceID: state.spaces[0].id,
                                                    title: "Reading scout", prompt: "Read", phase: .waiting))
         #expect(state.isOrdinaryThread(worker.agent) && !state.isSidebarThread(worker.agent))
-        #expect(ShepherdViewModel.notifiesAsThread(worker.agent.id, in: state), "its question still posts a banner")
+        #expect(ThreadBanners.notifiesAsThread(worker.agent.id, in: state), "its question still posts a banner")
         let lists = SidebarDerivation.lists(SidebarSource(local: state))
         #expect(lists.all.map(\.title) == ["Fix the build"])
         #expect(lists.needsYou.isEmpty, "its question shows on its Project's row and pane, not as its own Needs you row")

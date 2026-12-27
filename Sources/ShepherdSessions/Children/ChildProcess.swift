@@ -25,7 +25,6 @@ final class ChildProcess: @unchecked Sendable {
     private var stdinClosed = false
     private let writer = DispatchSemaphore(value: 1)
     private var exitSeen = false
-    private var drained = false
     private var exitStatus: (code: Int32?, signal: Int32?) = (nil, nil)
     private let readerDone = DispatchSemaphore(value: 0)
 
@@ -137,7 +136,7 @@ final class ChildProcess: @unchecked Sendable {
                 self.lock.withLock { self.abandoned = true }
                 _ = self.readerDone.wait(timeout: .now() + 1)
             }
-            self.closeOnce()
+            self.onClose?(code, signal)
         }
     }
 
@@ -164,15 +163,6 @@ final class ChildProcess: @unchecked Sendable {
         source.activate()
         // It may have ended while no build watched it.
         DispatchQueue.global().async(execute: reap)
-    }
-
-    private func closeOnce() {
-        let status: (Int32?, Int32?)? = lock.withLock {
-            guard !drained else { return nil }
-            drained = true
-            return exitStatus
-        }
-        if let status { onClose?(status.0, status.1) }
     }
 
     /// One JSON line to the helper; false when it can't take it.
