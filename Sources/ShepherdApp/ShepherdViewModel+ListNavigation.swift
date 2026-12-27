@@ -42,8 +42,9 @@ extension ShepherdViewModel {
     /// Chevron and VoiceOver leave the displayed thread alone. Move only a cursor
     /// that the collapse hid, without requesting a reveal of the selected child.
     func toggleSentFold(_ key: String, parent: SidebarRowID) {
+        let previous = listFocused && collapsedProjects.contains(key) ? visibleListCursor : nil
         toggleRunGroup(key)
-        guard !collapsedProjects.contains(key), listFocused, let cursor = listCursor,
+        guard let cursor = previous,
               !sidebarWalkRows.contains(where: { $0.id == cursor }) else { return }
         listCursorRow = parent
     }
@@ -131,7 +132,7 @@ extension ShepherdViewModel {
             projectListFocused ? () : pinListRow()
         case .contextMenu:
             // Pane rows have no context menu today; the sidebar row's menu opens as a sheet.
-            if !projectListFocused { listRowMenuRow = listCursorRow ?? selectedSidebarRow }
+            if !projectListFocused { listRowMenuRow = visibleListCursor }
         }
     }
 
@@ -151,6 +152,13 @@ extension ShepherdViewModel {
     /// The row ⇩/j and ⇧/k draw and act on (the open thread's row until the cursor moves).
     private var listCursor: SidebarRowID? { listCursorRow ?? selectedSidebarRow }
 
+    /// A disclosure can hide the cursor while its thread stays on screen. Neither a stale
+    /// cursor nor a hidden selection fallback is a target for a row command.
+    private var visibleListCursor: SidebarRowID? {
+        guard let cursor = listCursor, sidebarWalkRows.contains(where: { $0.id == cursor }) else { return nil }
+        return cursor
+    }
+
     /// Cursor movement walks visible rows. Only explicit navigation reveals hidden selections.
     var listScrollTarget: SidebarRowID? {
         guard listFocused, let cursor = listCursorRow,
@@ -168,7 +176,7 @@ extension ShepherdViewModel {
     }
 
     private func openListCursor() {
-        guard let row = listCursor else { return }
+        guard let row = visibleListCursor else { return }
         listFocused = false
         pickSidebarRow(row)
     }
@@ -207,7 +215,7 @@ extension ShepherdViewModel {
     }
 
     private func renameListRow() {
-        switch listCursor {
+        switch visibleListCursor {
         case .local(let id): agentRenameTarget = id
         case .remote(let ref): remoteRenameTarget = ref
         default: break
@@ -215,7 +223,7 @@ extension ShepherdViewModel {
     }
 
     private func pinListRow() {
-        guard let row = listCursor, canPin(row) else { return }
+        guard let row = visibleListCursor, canPin(row) else { return }
         togglePin(row)
     }
 

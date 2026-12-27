@@ -78,7 +78,7 @@ extension SidebarThreads {
         // Reveal a nested thread or an automation run, never the selected sender's own children.
         foldsHoldingSelection = { ref in
             let id = SidebarRowID.remote(RemoteAgentRef(hostID: ref.host, agentID: ref.agent))
-            var keys = [lists.sentFoldToReveal(for: id)].compactMap { $0 }
+            var keys = lists.sentFoldsToReveal(for: id)
             if let automation = lists.automations.first(where: { $0.id == id })?.foldedUnder {
                 keys.append(SidebarLists.runGroupKey(automation))
             }

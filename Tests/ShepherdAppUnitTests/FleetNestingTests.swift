@@ -376,7 +376,7 @@ struct FleetNestingTests {
         }
         try click(current: false) // cursor highlight alone isn't focus
         #expect(selections == 1 && open == [other])
-        #expect(lists.sentFoldToReveal(for: root) == nil)
+        #expect(lists.sentFoldsToReveal(for: root).isEmpty)
         try click(current: true)
         #expect(open == [other, key] && selections == 1 && toggles == 1)
         try click(current: false)
@@ -387,7 +387,7 @@ struct FleetNestingTests {
             let refreshed = listing(count).presented(selected: root, shortcuts: false, openFolds: open)
             #expect(refreshed.orchestrators.map(\.id) == [root])
         }
-        #expect(lists.sentFoldToReveal(for: id(workers[9])) == key)
+        #expect(lists.sentFoldsToReveal(for: id(workers[9])) == [key])
         let small = try #require(listing(2).orchestrators.first)
         small.activate(isCurrent: true, select: { selections += 1 }, toggle: toggle)
         #expect(selections == 3 && toggles == 2)
