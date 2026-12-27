@@ -320,6 +320,7 @@ extension HostChildren {
         var engine: AgentEngine
         var cwd: String
         var thinking: String
+        var requestedThinking: String?
         var task: String
         var context: String
         var delivery: String
@@ -365,9 +366,8 @@ extension HostChildren {
         /// The host stopped it itself (silence, a limit, or a start that never opened), so it reads failed, not stopped.
         var stalled = false
         var preparing = false
-        /// A turn's own signal (a message, a tool, a settlement) since the prompt was sent. Read only while `launch` waits
-        /// on that prompt, which holds an update off (`handoffBlocker`).
-        var promptConsumed = false
+        /// Only while launch waits for the initial prompt (handoff is blocked). Never a steer.
+        var launchPromptID: String?
         var stderr = ""
         /// On `Configuration.awakeClock`, not wall time.
         var lastOutputAt = HostChildren.awake()

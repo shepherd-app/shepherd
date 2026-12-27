@@ -27,10 +27,25 @@ struct HostChildLaunchTests {
           id=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
           type=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*"type":"\([^"]*\)".*/\1/p')
           case "$type" in
-            get_state) printf '{"type":"response","id":"%s","success":true,"data":{"model":{"provider":"fixture","id":"fixture"}}}\n' "$id";;
+            get_state)
+              if [ -n "$SHEPHERD_CODEX_CHILD_DIR" ]; then
+                effort=high
+                if [ "$SHEPHERD_CODEX_MODEL" = clamped ]; then effort=low; fi
+                printf '{"type":"response","id":"%s","success":true,"data":{"model":{"provider":"openai","id":"%s"},"sessionFile":"%s/sessions/session.harness-transcript","thinkingLevel":"%s"}}\n' "$id" "$SHEPHERD_CODEX_MODEL" "$SHEPHERD_CODEX_CHILD_DIR" "$effort"
+              else
+                printf '{"type":"response","id":"%s","success":true,"data":{"model":{"provider":"fixture","id":"fixture"}}}\n' "$id"
+              fi;;
+            get_available_thinking_levels)
+              levels='"low","high"'
+              if [ "$SHEPHERD_CODEX_MODEL" = dropped ]; then levels='"low"'; fi
+              printf '{"type":"response","id":"%s","success":true,"data":{"levels":[%s]}}\n' "$id" "$levels";;
             get_available_models) printf '{"type":"response","id":"%s","success":true,"data":{"models":[{"provider":"fixture","id":"fixture"}]}}\n' "$id";;
             prompt)
-              if [ "$HELPER_FIXTURE" = mute ]; then continue; fi
+              if [ -n "$SHEPHERD_CODEX_CHILD_DIR" ]; then echo prompt >> "$SHEPHERD_CODEX_CHILD_DIR/prompts"; fi
+              case "$HELPER_FIXTURE" in
+                mute) continue;;
+                agent_start|turn_start) printf '{"type":"%s"}\n' "$HELPER_FIXTURE"; continue;;
+              esac
               if [ "$HELPER_FIXTURE" != noack ]; then printf '{"type":"response","id":"%s","success":true}\n' "$id"; fi
               printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"fixture done"}],"stopReason":"stop"}}'
               printf '%s\n' '{"type":"agent_settled"}';;
@@ -74,7 +89,7 @@ struct HostChildLaunchTests {
         }
         if codex {
             let found = CodexInstallation.Status.ready(version: "0.154.0", binary: URL(fileURLWithPath: "/fixture/bin/codex"))
-            launcher.codex = CodexHarness(home: root.appendingPathComponent("codex"), discovery: CodexDiscovery(found: found))
+            launcher.codex = CodexHarness(home: root.appendingPathComponent("codex"), discovery: CodexDiscovery(found: found), executable: script)
         }
         let parentEngine = AgentEngine.parse(parent).engine
         var configuration = HostChildren.Configuration(agentID: AgentID(), parentEngine: parentEngine, owner: "fixture", cwd: root.path,
@@ -186,6 +201,17 @@ struct HostChildLaunchTests {
         #expect(run.id == id && run.engine == .kestrel && run.model == "kestrel:fixture/fixture")
         #expect(run.state == "complete" && run.output == "fixture done")
         #expect(asked.all.sorted() == ["kestrel fixture/fixture", "pi fixture/fixture"], "only the harnesses a helper can run on here")
+    }
+
+    @Test func stalePickerCannotDropThePiParentOrAuthorizeAChargeElsewhere() async throws {
+        let live = try runtime(parent: "fixture/fixture", inventory: .init(choices: [Self.choice(.pi), Self.choice(.kestrel)]), piModels: [])
+        defer { live.shutdown() }
+        #expect(try await resolve(live, "fixture/fixture").get() == "pi:fixture/fixture")
+        let unsure = try runtime(parent: "fixture/fixture",
+                                 inventory: .init(choices: [Self.choice(.kestrel)], problems: [.pi: .checking]), piModels: [])
+        defer { unsure.shutdown() }
+        #expect(refusal(await start(unsure, ["model": "fixture/fixture"])).contains(try #require(LaunchInventory.Problem.checking.errorDescription)))
+        #expect(unsure.lock.withLock { unsure.runs.isEmpty })
     }
 
     @Test func severalReadyHarnessesAreBrokenByTheParentsOrRefused() async throws {
@@ -389,6 +415,27 @@ struct HostChildLaunchTests {
         #expect(runtime.lock.withLock { runtime.runs.isEmpty })
     }
 
+    @Test(arguments: ["clamped", "dropped", "supported"])
+    func actualCodexEffortMustStillBeAppliedAndSupportedBeforeThePrompt(_ id: String) async throws {
+        let model = "openai/" + id
+        let runtime = try runtime(inventory: .init(choices: [Self.choice(.codex, model, levels: [.high])]), codex: true)
+        defer { runtime.shutdown() }
+        let call = id == "clamped" ? ["model": "codex:" + model, "thinking": "high"] : ["model": "codex:" + model + ":high"]
+        let result = await start(runtime, call)
+        let run = try only(runtime)
+        try await settled(runtime, run)
+        let file = run.dir.appendingPathComponent("prompts")
+        #expect(runtime.descriptor(run)["requestedThinking"] as? String == "high")
+        if id == "supported" {
+            #expect(try result.get() == run.id)
+            #expect(try String(contentsOf: file, encoding: .utf8) == "prompt\n")
+        } else {
+            #expect(refusal(result).contains("did not confirm support and selection of thinking high"))
+            #expect(!FileManager.default.fileExists(atPath: file.path))
+            #expect(run.state == "failed")
+        }
+    }
+
     @Test func theLevelNeverChoosesTheHarness() async throws {
         // Pi could do max and the parent's Kestrel can't: the route is Kestrel's, so the level is refused, not moved to Pi.
         let runtime = try runtime(inventory: .init(choices: [Self.choice(.pi, levels: [.max]), Self.choice(.kestrel, levels: [.low])]))
@@ -449,6 +496,18 @@ struct HostChildLaunchTests {
         let run = try only(runtime)
         try await settled(runtime, run)
         #expect(run.id == id && run.state == "complete" && run.output == "fixture done" && run.error == nil)
+    }
+
+    @Test(arguments: ["agent_start", "turn_start"])
+    func acceptedTurnDoesNotNeedASecondAcknowledgement(_ frame: String) async throws {
+        let runtime = try runtime(mode: frame, promptBound: 0.3)
+        defer { runtime.shutdown() }
+        let id = try await start(runtime).get()
+        let run = try only(runtime)
+        #expect(runtime.lock.withLock { run.id == id && run.state == "running" && !run.cancelled })
+        runtime.cancel(run)
+        try await settled(runtime, run)
+        #expect(run.state == "stopped")
     }
 
     @Test func anUnacknowledgedPromptWithNoSignOfATurnIsStoppedAsUncertain() async throws {

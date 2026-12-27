@@ -37,7 +37,7 @@ export function trackChildTool(run, event) {
   return args;
 }
 // The child frames receive() acts on; an oversized frame of any other type (agent_end, turn_end) is dropped.
-const TURN_FRAMES = new Set(["tool_execution_start", "tool_execution_end", "message_start", "message_end", "agent_settled"]);
+const TURN_FRAMES = new Set(["agent_start", "turn_start", "tool_execution_start", "tool_execution_end", "message_start", "message_end", "agent_settled"]);
 const RECEIVED_FRAMES = new Set(["response", "extension_ui_request", ...TURN_FRAMES]);
 // User-started queued helpers use the existing tick and Stop path, without a new scheduler.
 export function queuedChildLimit(run, now = Date.now()) {
@@ -1155,6 +1155,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     checkScope(scope);
     return scope;
   }
+  const requestedThinking = params => params.thinking ?? THINKING_SUFFIX.exec(params.model ?? "")?.[1];
   // Negotiated at Pi launch. Older hosts never see a new frame. Saved bare picker
   // rows mean Pi, but a new call's bare provider/id must be routed by the host.
   async function resolveStart(profile, ctx, params, signal) {
@@ -1163,7 +1164,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     const name = requested.replace(THINKING_SUFFIX, "");
     const qualified = /^[^/:]+:/.test(name);
     const inherits = requested === "inherit";
-    const effort = params.thinking ?? (params.model != null ? suffix?.[1] : undefined);
+    const effort = requestedThinking(params);
     if (inherits && (!ctx.model || !effort)) return resolveModel(profile, ctx, params.model);
     if (qualified && !/^(pi|claude|codex|muse|kestrel):/.test(name)) {
       return resolveModel(profile, ctx, params.model); // local thread-only/unknown harness diagnostic
@@ -1521,7 +1522,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     return new Promise((resolve, reject) => {
       // Only the first prompt owns this turn. A steer can't take credit for a turn already in flight.
       const first = type === "prompt" && !fields.streamingBehavior;
-      if (first) run.promptConsumed = false;
+      if (first) { run.launchPromptID = id; run.promptConsumed = false; }
       const unanswered = reason => {
         if (first && !run.cancelled) {
           if (run.promptConsumed) { resolve(undefined); return; }
@@ -1630,7 +1631,8 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
   }
   function receive(run, event) {
     if (run.exited) return;
-    if (TURN_FRAMES.has(event.type)) run.promptConsumed = true;
+    if (TURN_FRAMES.has(event.type) && run.pending.has(run.launchPromptID)
+      && (event.operationID == null || event.operationID === run.launchPromptID)) run.promptConsumed = true;
     const cli = cliRuns.get(run.id);
     if (cli) {
       try {
@@ -1828,7 +1830,13 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
         const hint = run.engine === "pi" ? "Check the model id and enabled Pi user extensions; project or CLI-only providers require an explicit profile extension." : "Check the model and provider in Settings ▸ Kestrel.";
         throw new Error(`Model ${expected} is unavailable in isolated ${harness}. ${modelNotFound(expected, catalog?.models ?? [], { where: `the helper's ${harness}` })} ${hint} ${modelRoutes}`);
       }
-      if (!current(run) || signal?.aborted) throw new Error("Parent session ended or dispatch cancelled");
+      if (run.requestedThinking != null) {
+        const { levels } = await command(run, "get_available_thinking_levels") ?? {};
+        if (!Array.isArray(levels) || !levels.includes(run.requestedThinking) || state.thinkingLevel !== run.requestedThinking) {
+          throw Error(`${harness} did not confirm support and selection of thinking ${run.requestedThinking} for ${expected}. The task was not sent.`);
+        }
+      }
+      if (!current(run) || signal?.aborted || run.cancelled) throw new Error("Parent session ended or dispatch cancelled");
       run.lastOutputAt = Date.now();
       run.openingSession = false;
       await command(run, "prompt", { message, ...(images?.length ? { images } : {}) }, timers.promptBound);
@@ -2220,7 +2228,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       const id = `native-${randomUUID()}`, dir = path.join(root, id);
       fs.mkdirSync(path.join(dir, "control", "steer-requests"), { recursive: true, mode: 0o700 });
       const thinking = params.thinking ?? resolved.thinkingLevel ?? profile.thinking ?? defaults.thinking ?? ctx.thinkingLevel ?? "off";
-      const run = { id, dir, owner, projectScope, role, name: label, model, engine, cwd, thinking: engine === "claude" ? claudeThinking(thinking) : thinking, task: params.task,
+      const run = { id, dir, owner, projectScope, role, name: label, model, engine, cwd, requestedThinking: cli ? undefined : requestedThinking(params), thinking: engine === "claude" ? claudeThinking(thinking) : thinking, task: params.task,
         context: params.context ?? profile.context ?? defaults.context, delivery: params.delivery ?? "continue",
         profileSource: profile.source, systemPromptMode: profile.systemPromptMode, inheritProjectContext: profile.inheritProjectContext,
         extensions: profile.extensions ?? [], skills, workflowId,

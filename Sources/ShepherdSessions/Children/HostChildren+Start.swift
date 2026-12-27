@@ -107,7 +107,8 @@ extension HostChildren {
         }
         // Before anything is asked: only the harnesses a helper can run on that could take this model at all.
         let candidates = named.map { [$0] } ?? Self.helperEngines.filter {
-            (try? checkHelper($0, model, name: name, requested: requested, origin: origin)) != nil
+            // The picker is cached. Only the live Pi probe can rule it out of a bare call.
+            $0 == .pi || (try? checkHelper($0, model, name: name, requested: requested, origin: origin)) != nil
         }
         guard !candidates.isEmpty else { throw Failure(Self.notReady(name, .unavailable, origin: origin, source: source)) }
         try cancellation?.check()
@@ -393,6 +394,8 @@ extension HostChildren {
                       delivery: params["delivery"] as? String ?? "continue",
                       tools: requestedTools.filter { ChildProfiles.parentAllows($0, configuration.parentTools) },
                       sessionFile: ChildLauncher.sessionFile(dir: dir, engine: model.engine).path)
+        // Only the call's intent is a requirement. The profile, Settings and parent provide defaults.
+        run.requestedThinking = (params["thinking"] as? String) ?? (params["model"] != nil ? model.thinking : nil)
         run.profileSource = profile.source; run.systemPromptMode = profile.systemPromptMode; run.inheritProjectContext = profile.inheritProjectContext
         run.extensions = profile.extensions; run.skills = skills; run.workflowID = workflowID; run.queueRequestID = queueInput?.requestID
         run.toolCallID = toolCallID; run.stepIndex = stepIndex; run.projectScope = projectScope
@@ -604,6 +607,13 @@ extension HostChildren {
                 let hint = run.engine == .pi ? "Check the model id and enabled Pi user extensions; project or CLI-only providers require an explicit profile extension." : "Check the model and provider in Settings ▸ Kestrel."
                 throw Failure("Model \(expected) is unavailable in isolated \(harness). \(Self.modelNotFound(expected, models: listed, where: place)) \(hint) \(Self.modelRoutes)")
             }
+            if let requested = run.requestedThinking {
+                // A default can still match get_state after the adapter dropped an unsupported request.
+                let offered = try command(run, "get_available_thinking_levels", expected: closed)?["levels"] as? [String]
+                guard offered?.contains(requested) == true, state?["thinkingLevel"] as? String == requested else {
+                    throw Failure("\(harness) did not confirm support and selection of thinking \(requested) for \(expected). The task was not sent.")
+                }
+            }
             opening = false
             try lock.withLock {
                 try cancellation?.check()
@@ -613,22 +623,10 @@ extension HostChildren {
             var fields: [String: Any] = ["message": message]
             if !images.isEmpty { fields["images"] = images }
             opening = true
-            lock.withLock { run.promptConsumed = false }
             do { try command(run, "prompt", fields, timeout: configuration.promptBound, expected: closed, resuming: question) }
-            catch let failure as Failure where failure.code == Self.unanswered || failure.code == Self.exitedUnanswered {
-                // The acknowledgement can trail the work: a helper that began its turn, or finished it, took the prompt.
-                let consumed: Bool = lock.withLock {
-                    guard run.closed === closed, !run.cancelled, run.promptConsumed else { return false }
-                    if let prompt = run.resumePrompt {
-                        run.resumePrompt = nil
-                        clearQuestion(run, matching: prompt.question)
-                    }
-                    return true
-                }
-                if !consumed {
-                    unacknowledged = failure.code == Self.unanswered
-                    throw failure
-                }
+            catch let failure as Failure where failure.code == Self.unanswered {
+                unacknowledged = true
+                throw failure
             }
             opening = false
             try lock.withLock {

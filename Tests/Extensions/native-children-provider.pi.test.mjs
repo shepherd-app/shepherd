@@ -262,13 +262,14 @@ test("a Pi parent checks the host route and explicit effort before starting a he
       send({ type: "extension_ui_request", method: "notify", message: JSON.stringify({ shepherdChildTools: arg("--tools").split(",") }) });
       for await (const line of createInterface({ input: process.stdin })) {
         const { id, type, message } = JSON.parse(line);
-        if (type === "prompt" && message === "mute") continue;
+        if (type === "prompt" && message === "mute") { send({ type: "agent_start", operationID: "stale" }); continue; }
+        if (type === "prompt" && message === "working") { send({ type: "turn_start", operationID: id }); continue; }
         if (type === "prompt" && message === "noack") {
           send({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{type: "text", text: "done"}] } });
           send({ type: "agent_settled" });
           continue;
         }
-        send({ id, type: "response", success: arg("--thinking") === "high", data: { model, models: [model] } });
+        send({ id, type: "response", success: true, data: { model, models: [model], levels: ["high"], thinkingLevel: arg("--thinking") } });
       }`);
     const setup = { command: [process.execPath, script], endpointProviders: ["fixture"] };
     await withEnv({ ...env, SHEPHERD_CHILD_MODEL_ROUTE: "1", SHEPHERD_KESTREL_CHILD: JSON.stringify(setup),
@@ -283,6 +284,10 @@ test("a Pi parent checks the host route and explicit effort before starting a he
         assert.equal(child.thinking, "high");
         assert.deepEqual(requests, [["fixture", "fixture/ambiguous", undefined], ["fixture", "pi:fixture/fixture", undefined], ["fixture", "fixture/fixture", "high"]]);
         assert.equal((await h.call("cancel", { id: child.id })).state, "stopped");
+        await assert.rejects(h.call("start", { task: "unsupported", model: "fixture/fixture:low" }), /did not confirm support.*task was not sent/);
+        const working = await h.call("start", { task: "working", model: "fixture/fixture:high" });
+        assert.equal(working.state, "running");
+        assert.equal((await h.call("cancel", { id: working.id })).state, "stopped");
         // A completed turn proves receipt even without a prompt acknowledgement.
         const done = await h.call("start", { task: "noack", model: "fixture/fixture:high" });
         assert.deepEqual(requests.at(-1), ["fixture", "fixture/fixture", "high"], "the call's suffix is explicit");

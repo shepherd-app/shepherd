@@ -171,6 +171,7 @@ extension HostChildren {
         var value = summary(run)
         value["owner"] = run.owner
         value["engine"] = run.engine.rawValue
+        value["requestedThinking"] = run.requestedThinking
         value["profileSource"] = run.profileSource
         value["systemPromptMode"] = run.systemPromptMode
         value["inheritProjectContext"] = run.inheritProjectContext
@@ -204,6 +205,7 @@ extension HostChildren {
                               thinking: data["thinking"] as? String ?? "off", task: data["task"] as? String ?? "",
                               context: data["context"] as? String ?? "fresh", delivery: data["delivery"] as? String ?? "continue",
                               tools: data["tools"] as? [String] ?? [], sessionFile: ChildLauncher.sessionFile(dir: dir, engine: engine).path)
+                run.requestedThinking = data["requestedThinking"] as? String
                 run.profileSource = data["profileSource"] as? String
                 run.systemPromptMode = data["systemPromptMode"] as? String
                 run.inheritProjectContext = data["inheritProjectContext"] as? Bool
@@ -343,9 +345,11 @@ extension HostChildren {
                 try checkQuestion(run, question)
                 run.resumePrompt = (id, question)
             }
+            if type == "prompt", fields["streamingBehavior"] == nil { run.launchPromptID = id }
             run.waiting[id] = (gate, nil)
             return process
         }
+        defer { lock.withLock { if run.launchPromptID == id { run.launchPromptID = nil } } }
         var frame = fields
         frame["id"] = id
         frame["type"] = type
@@ -355,9 +359,9 @@ extension HostChildren {
             throw Failure("Child is not running")
         }
         let remaining = Double(deadline.uptimeNanoseconds) - Double(DispatchTime.now().uptimeNanoseconds)
-        let arrived = gate.wait(timeout: max(0, remaining / 1e9))
+        _ = gate.wait(timeout: max(0, remaining / 1e9))
         let result = lock.withLock { run.waiting.removeValue(forKey: id)?.result }
-        guard arrived, let result else { throw Failure("Child \(type) acknowledgement timed out", code: Self.unanswered) }
+        guard let result else { throw Failure("Child \(type) acknowledgement timed out", code: Self.unanswered) }
         switch result {
         case .success(let data): return data
         case .failure(let failure): throw failure
@@ -472,12 +476,21 @@ extension HostChildren {
             let closed = run.closed
             guard !run.exited, expected == nil || expected === closed else { return }
             run.lastOutputAt = configuration.awakeClock()
-            if ["tool_execution_start", "tool_execution_end", "message_start", "message_end", "agent_settled"].contains(event["type"] as? String ?? "") {
-                run.promptConsumed = true
+            // The first turn on this process proves it consumed the launch prompt. Settle the
+            // waiter and its answer together, before finish() can publish the previous question.
+            if !run.cancelled, let id = run.launchPromptID, let waiter = run.waiting[id], waiter.result == nil,
+               ["agent_start", "turn_start", "tool_execution_start", "tool_execution_end", "message_start", "message_end", "agent_settled"].contains(event["type"] as? String ?? ""),
+               event["operationID"] == nil || event["operationID"] as? String == id {
+                if let prompt = run.resumePrompt, prompt.command == id {
+                    run.resumePrompt = nil
+                    clearQuestion(run, matching: prompt.question)
+                }
+                run.waiting[id] = (waiter.gate, .success(nil))
+                waiter.gate.open()
             }
             switch event["type"] as? String {
             case "response":
-                guard let id = event["id"] as? String, let waiter = run.waiting[id] else { return }
+                guard let id = event["id"] as? String, let waiter = run.waiting[id], waiter.result == nil else { return }
                 let result: Result<[String: Any]?, Failure> = event["success"] as? Bool == true
                     ? .success(event["data"] as? [String: Any]) : .failure(Failure(Self.clip(event["error"] as? String ?? "failed")))
                 if let prompt = run.resumePrompt, prompt.command == id {
