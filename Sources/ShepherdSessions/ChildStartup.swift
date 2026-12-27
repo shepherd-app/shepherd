@@ -14,16 +14,18 @@ extension SessionServer {
                 switch event {
                 case .pending, .needsInput:
                     await report(event)
-                case .working:
+                case .working, .handled:
                     let sid = receipt.sessionID
                     let bound = await enqueueValue { self.agentID(forSession: sid) == initial.agentID }
-                    if wanted() { await report(bound ? .working : .cancelled) }
+                    if wanted() { await report(bound ? event : .cancelled) }
                     return
                 case .ready, .cancelled:
                     await report(.cancelled)
                     return
                 case .failed(let reason):
                     do {
+                        // Failure is not an exit signal. The host checks the stopped
+                        // session and exact unread opening before allowing any retry.
                         if receipt.openingID != nil,
                            let retry = try await retryStartup(receipt, launch: hosting.launch(), mcp: hosting.mcp) {
                             receipt = retry
@@ -31,7 +33,7 @@ extension SessionServer {
                         }
                         await report(.failed(reason))
                     } catch {
-                        await report(.failed(error is LaunchInventory.Problem ? error.localizedDescription : "Retry could not start."))
+                        await report(.failed((error as? AgentStartFailure)?.message ?? "Retry could not start."))
                     }
                     return
                 }
@@ -48,8 +50,9 @@ extension SessionServer {
                 let message: String
                 switch status {
                 case .pending, .working: return
+                case .handled: message = "Opening command completed without starting a model turn."
                 case .needsInput: message = "Needs input. Ask the person to answer in that thread."
-                case .failed(let reason): message = "Start failed: \(reason) Inspect the thread before retrying."
+                case .failed(let reason): message = "Opening turn not confirmed: \(reason) Inspect the thread before retrying."
                 case .cancelled: message = "Start cancelled. Check the thread before sending more work."
                 case .ready: return
                 }

@@ -11,6 +11,8 @@ public struct AgentStartupReceipt: Sendable {
         case needsInput
         case ready
         case working
+        /// The harness handled a command/input without starting a model turn.
+        case handled
         case failed(String)
         case cancelled
     }
@@ -27,6 +29,7 @@ struct AgentStartup: Sendable {
     let opening: OpeningPrompt?
     let events: AsyncStream<AgentStartupReceipt.Status>.Continuation
     var timeout: TimeInterval = 60
+    var waitsForBinding = false
     /// The old session still owns this prompt until the new pane binding commits.
     var transferredOpeningID: UUID?
 }
@@ -41,6 +44,7 @@ extension RPCThreadState {
         private var deadline = UUID()
         private var waiting = false
         private var served = false
+        private var command: String?
         private weak var thread: RPCThreadState?
 
         init(_ launch: AgentStartup, thread: RPCThreadState) {
@@ -75,6 +79,33 @@ extension RPCThreadState {
             if openingID == nil { finish(.ready) } else { arm() }
         }
 
+        func dispatching(_ operation: UUID, prompt: String) {
+            guard operation == openingID, prompt.hasPrefix("/") else { return }
+            command = String(prompt.dropFirst().prefix { !$0.isWhitespace })
+        }
+
+        func commandFailed(_ name: String, reason: String) {
+            if name == command { finish(.failed(reason)) }
+        }
+
+        /// The reply belongs to the RPC request, even if an input handler rewrites
+        /// the entire user message. A generic success or queue acknowledgement
+        /// alone isn't proof that this particular turn started.
+        func accepted(_ operation: UUID, disposition: String?) {
+            guard served, operation == openingID else { return }
+            switch disposition {
+            case "started": finish(.working)
+            case "handled": finish(.handled)
+            default: break
+            }
+        }
+
+        func retired(_ operation: UUID) {
+            guard operation == openingID else { return }
+            if command != nil { finish(.handled) }
+            else { finish(.failed("The harness accepted the opening message but did not confirm a turn.")) }
+        }
+
         func consumed(_ operation: UUID?) {
             guard served, let openingID, openingID == operation else { return }
             finish(.working)
@@ -100,9 +131,9 @@ extension RPCThreadState {
                       thread.startup === self else { return }
                 self.finish(.failed(self.served ? "Opening message did not start a turn in time. Delivery is uncertain."
                                                 : "The harness did not finish starting in time."))
-                // Fence late replies. Only unread prompts, never an uncertain delivery,
-                // are handed to Retry by SessionServer.sessionDidExit.
-                thread.expireStartup()
+                // A silent boot never served. Once served, missing correlation is
+                // *not* proof the engine is dead: never interrupt or replay a turn.
+                if !self.served { thread.expireStartup() }
             }
         }
     }

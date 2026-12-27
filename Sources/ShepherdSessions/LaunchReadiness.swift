@@ -163,6 +163,79 @@ extension SessionServer {
         return await LaunchSource.inventory(sources.sorted { $0.engine.rawValue < $1.engine.rawValue })
     }
 
+    /// Common host boundary. Only a real conversation, not just a client-supplied
+    /// ID or a seeded header, may resume on Pi without a live model selection.
+    func admittedLaunch(_ input: NewAgentConfig) async throws -> (NewAgentConfig, AgentEngine) {
+        var config = input
+        if let id = config.sideChatOf {
+            guard let parent = state.agents.first(where: { $0.id == id }) else {
+                throw AgentStartFailure(message: "The side chat’s parent is no longer available.")
+            }
+            config.launchEngine = parent.engine ?? .pi
+            config.model = parent.model
+        }
+        let parsed = config.model.map(AgentEngine.parseLaunch)
+        let engine = config.launchEngine ?? parsed?.engine
+        if let engine, let prefix = parsed?.engine, engine != prefix {
+            throw AgentStartFailure(message: LaunchInventory.Problem.conflictingHarness.localizedDescription)
+        }
+        if let session = config.piSessionID, !session.isEmpty, engine == nil || engine == .pi {
+            let cwd = (config.workingDirectory as NSString).expandingTildeInPath
+            let resumes = await Task.detached { [pi] in
+                PiSessionFile.hasRuntimeState(sessionID: session, cwd: cwd, sessionsRoot: pi.sessionsRoot)
+            }.value
+            if resumes {
+                if harnessOffer.runtimeStore(for: .pi) != nil, !harnessOffer.isOn(.pi) {
+                    throw AgentStartFailure(message: "Install or enable Pi to resume this thread.", kind: .harnessMissing)
+                }
+                config.model = parsed?.model.isEmpty == false ? parsed?.model : nil
+                return (config, .pi)
+            }
+        }
+        let bare = parsed?.model ?? ""
+        let legacy = !bare.isEmpty && !bare.contains("/") && !bare.contains(":")
+            && bare.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil
+        do {
+            let resolution: LaunchInventory.Resolution
+            if legacy {
+                // Old clients sent provider-less IDs. Match the whole ID, not a substring
+                // or a provider's default. An incomplete probe cannot prove uniqueness.
+                let inventory = await launchInventory(for: config, engine: engine, provider: nil)
+                if let engine, let problem = inventory.problems[engine] { throw problem }
+                if inventory.problems.values.contains(.checking) { throw LaunchInventory.Problem.checking }
+                let candidates = inventory.choices.filter { $0.model.split(separator: "/", maxSplits: 1).last.map(String.init) == bare }
+                guard candidates.count <= 1 else { throw LaunchInventory.Problem.ambiguous }
+                guard let match = candidates.first else { throw LaunchInventory.Problem.unavailable }
+                resolution = try inventory.resolve(match.qualified, thinking: config.requestedThinking)
+            } else {
+                let parent = config.startedBy.flatMap { origin in
+                    state.agents.first(where: { $0.id == origin.agentID }).map { $0.engine ?? .pi }
+                }
+                resolution = try await resolveLaunch(config.model, engine: engine, thinking: config.requestedThinking,
+                                                     parent: parent, for: config)
+            }
+            let choice = resolution.choice
+            config.model = legacy && choice.engine == .pi ? bare : choice.model
+            config.thinking = resolution.thinking ?? config.thinking.clamped(to: choice.levels ?? [])
+            return (config, choice.engine)
+        } catch let problem as LaunchInventory.Problem {
+            guard let engine else { throw AgentStartFailure(message: problem.localizedDescription) }
+            let name = harnessName(engine)
+            switch problem {
+            case .disabled:
+                throw AgentStartFailure(message: "\(name) is off in Settings ▸ \(name). Enable it or choose another harness.")
+            case .incompatible:
+                throw AgentStartFailure(message: "\(name) can't run this kind of thread. Choose a compatible harness.")
+            case .notInstalled, .checking:
+                let reason = (harnesses[engine] as? CodexHarness)?.discovery.snapshot?.reason
+                    ?? (harnesses[engine] as? AntigravityHarness)?.discovery.snapshot?.reason
+                if let reason { throw AgentStartFailure(message: reason) }
+            default: break
+            }
+            throw AgentStartFailure(message: "\(name): \(problem.localizedDescription)")
+        }
+    }
+
     /// An explicit choice probes only its own harness. Pass the user's requested thinking
     /// level, not a UI fallback, and a parent/preference only when it was actually supplied.
     public func resolveLaunch(_ model: String?, engine: AgentEngine? = nil, thinking: ThinkingLevel? = nil,

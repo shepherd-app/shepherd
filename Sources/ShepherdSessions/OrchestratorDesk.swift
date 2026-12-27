@@ -279,9 +279,7 @@ final class OrchestratorDesk {
         do {
             guard !Task.isCancelled, lead(id)?[item.id]?.isPending == true else { return }
             guard let space else { throw OrchestratorRefusal("Its project was removed from Shepherd.") }
-            let defaults = hosting.defaults()
-            let model = item.model ?? sender.model ?? defaults.model
-            var request = RemoteCreateAgentRequest(spaceID: space.id, cwd: space.path, model: model,
+            var request = RemoteCreateAgentRequest(spaceID: space.id, cwd: space.path, model: item.model,
                                                    thinking: item.thinking,
                                                    initialPrompt: OrchestratorText.brief(item, in: current))
             request.name = item.title
@@ -291,7 +289,7 @@ final class OrchestratorDesk {
             request.worktreeBranch = branch
             // An earlier worker's branch is local, so work that follows it needs no push and no merge.
             if branch != nil { request.worktreeBase = current.base(of: item) }
-            let receipt = try await server.startHostedThread(request, hosting: hosting, child: true)
+            let receipt = try await server.startHostedThread(request, hosting: hosting, source: .worker)
             guard !Task.isCancelled, lead(id)?[item.id]?.threadID == thread else {
                 server.stopThread(thread)
                 return
@@ -311,21 +309,14 @@ final class OrchestratorDesk {
                         lead.needsPerson(thread, "Answer the startup question in the worker thread.", tellLead: true, at: now)
                     }
                     self.tell(id)
+                case .handled:
+                    await self.note(id) { lead, now in lead.handled(thread, model: admitted, at: now) }
+                    self.tell(id)
+                    self.pump(id)
                 case .working:
                     await self.note(id) { lead, _ in _ = lead.started(item.id, thread: thread, model: admitted) }
                     guard self.lead(id)?[item.id]?.state == .working else { return }
                     self.working.insert(thread)
-                    // A native harness can settle before its pane is bound, when
-                    // the status callback still cannot look up the agent.
-                    if agent?.runsOnPi == false {
-                        let server = self.server
-                        let ended = await server.enqueueValue { () -> (AgentStatus, TurnFailure?)? in
-                            guard let rpc = server.rpcThread(forAgent: thread), rpc.turnSequence > 0,
-                                  !rpc.running, !rpc.continuesAfterSettle else { return nil }
-                            return (.done, rpc.turnFailure)
-                        }
-                        if let ended { self.earlyStatus[thread] = ended }
-                    }
                     self.starting[thread] = nil
                     if let (last, failure) = self.earlyStatus.removeValue(forKey: thread) {
                         self.statusChanged(thread, last, failure)

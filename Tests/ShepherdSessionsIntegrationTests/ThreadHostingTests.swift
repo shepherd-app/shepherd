@@ -15,8 +15,8 @@ import ShepherdTestSupport
 @MainActor
 struct ThreadHostingTests {
     private func host(threadsStartThreads: Bool = false, worktreeBaseMode: WorktreeBaseMode = .head,
-                      fetch: Bool = false) throws -> (ScratchServer, path: String, token: String) {
-        let h = try ScratchServer.fresh()
+                      fetch: Bool = false, pi: PiSetup = .app) throws -> (ScratchServer, path: String, token: String) {
+        let h = try ScratchServer(pi: pi)
         h.server.serveStubThreads(threadsStartThreads: threadsStartThreads, worktreeBaseMode: worktreeBaseMode, worktreeFetchBeforeCreate: fetch)
         let path = h.dir.appendingPathComponent("h.sock").path
         let tokenURL = h.dir.appendingPathComponent("remote-token")
@@ -191,11 +191,19 @@ struct ThreadHostingTests {
         try await eventuallyOnMain("the next completion in the Mac's Done") { done(&macSidebar, macState.current) == [finished] }
     }
 
+    /// These peer requests probe Pi's current account. A different host
+    /// changing the shared test home's settings invalidates an in-flight probe.
+    private func peerHost() throws -> ScratchServer {
+        try StubPi.installAsEngine()
+        let dir = try makeScratchDirectory("peer-launch")
+        let pi = PiSetup(engine: PiSetup.app.engine, home: dir.appendingPathComponent("pi"), userHome: dir.path)
+        return try host(pi: pi).0
+    }
+
     /// An agent's agent_* tools on the background host: list its peers, spawn one, delete one.
     /// Before the host served peers they all answered `agent peers unavailable (unsupported)`.
     @Test func anAgentListsSpawnsAndDeletesPeersOnTheHost() async throws {
-        try StubPi.installAsEngine()
-        let (h, _, _) = try host()
+        let h = try peerHost()
         defer { h.stop() }
         let space = Space(name: "acme-web", path: h.dir.path)
         try await h.server.addSpace(space)
@@ -216,9 +224,10 @@ struct ThreadHostingTests {
         #expect(Set(peers.map(\.id)) == [lead.id, worker.id] && peers.first { $0.isSelf }?.id == lead.id)
 
         try caller.send(.spawnAgent(id: 2, agentID: lead.id, cwd: space.path, prompt: "Check the build",
-                                    model: "anthropic/claude-opus-4-5", thinking: "low"))
-        guard case .agents(2, let spawned, _) = try await caller.reply(), let id = spawned.first?.id else {
-            Issue.record("agent_spawn not served"); return
+                                    model: "claude-fable-5-1", thinking: "low"))
+        let reply = try await caller.reply()
+        guard case .agents(2, let spawned, _) = reply, let id = spawned.first?.id else {
+            Issue.record("agent_spawn not served: \(reply)"); return
         }
         let created = h.server.state.agents.first { $0.id == id }
         #expect(created?.spaceID == space.id)
@@ -227,7 +236,7 @@ struct ThreadHostingTests {
         #expect(created?.startedBy?.asksFirst == false)
         // The pinned model and reasoning level land on the new thread; its defaults are not used.
         #expect(spawned.first?.status == "pending")
-        #expect(created?.model == "anthropic/claude-opus-4-5" && created?.thinkingLevel == .low)
+        #expect(created?.model == "claude-fable-5-1" && created?.thinkingLevel == .low)
         try await eventuallyOnMain("the spawned pi to launch") { StubPi.launches().contains { $0.env["SHEPHERD_AGENT_ID"] == id.rawValue } }
 
         try caller.send(.coordinateAgent(id: 3, agentID: lead.id, targetAgentID: worker.id, request: .init(operation: .delete)))
@@ -258,12 +267,53 @@ struct ThreadHostingTests {
         #expect(row.status == "pending")
         guard case .message(_, let text, _) = try await caller.reply() else { Issue.record("no failure notice"); return }
         #expect(text.contains(row.id.rawValue) && text.contains("before retrying"))
+        // Refusal is not process death. Never relaunch a live session or resend its opening.
+        let child = try #require(h.server.state.agents.first { $0.id == row.id })
+        let sid = try #require(h.server.state.tabs.first { $0.id == child.tabID }?.layout.firstLeaf.sessionID)
+        #expect(await h.server.sessionInfo(sessionID: sid)?.isAlive == true)
+        #expect(StubPi.launches().filter { $0.env["SHEPHERD_AGENT_ID"] == row.id.rawValue }.count == 1)
+
+        try caller.send(.spawnAgent(id: 2, agentID: lead.id, cwd: space.path, prompt: "/session-name info done"))
+        guard case .agents(2, let commands, _) = try await caller.reply(), let command = commands.first else {
+            Issue.record("missing command result"); return
+        }
+        guard case .message(_, let notice, _) = try await caller.reply() else { Issue.record("no completion notice"); return }
+        #expect(notice.contains(command.id.rawValue) && notice.contains("without starting a model turn"))
+    }
+
+    @Test func savedPiDefaultIsNotANewBareChoiceAndSideChatFollowsParent() async throws {
+        let h = try peerHost()
+        defer { h.stop() }
+        let server = h.server
+        server.harnesses = [.kestrel: SpawnHarness()]
+        server.setHarnesses(["kestrel": true])
+        let space = Space(name: "project", path: h.dir.path)
+        try await server.addSpace(space)
+        let pane = LeafPane(cwd: space.path)
+        let tab = ShepherdCore.Tab(spaceID: space.id, order: 0, layout: .leaf(pane))
+        let parent = Agent(name: "lead", spaceID: space.id, tabID: tab.id, paneID: pane.id, model: "stub/model-a")
+        try await server.addAgent(parent, withTab: tab)
+        let hosting = ThreadHosting(defaults: {
+            .init(model: "acme/large", thinking: .high, serviceTier: .standard, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { .init() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
+        // Kestrel has acme/large, but the saved bare Pi default is not authorization to use it.
+        let id = AgentID()
+        var request = RemoteCreateAgentRequest(spaceID: space.id, cwd: nil, model: nil, thinking: nil, initialPrompt: "Check")
+        request.standalone = true
+        request.agentID = id
+        await #expect(throws: AgentStartFailure.self) {
+            _ = try await server.startRequestedAgent(request, hosting: hosting)
+        }
+        #expect(!FileManager.default.fileExists(atPath: h.dir.appendingPathComponent("threads/\(id.rawValue)").path))
+        #expect(server.state.agents.count == 1)
+        let sideID = try await server.startSideChat(of: parent.id, question: "What changed?", hosting: hosting)
+        let side = try #require(server.state.agents.first { $0.id == sideID })
+        #expect(side.runsOnPi && side.model == parent.model && side.sideChatOf == parent.id)
     }
 
     /// Explicit harnesses are pinned; bare provider/model uses live inventory, never the first available model.
     @Test func agentSpawnStartsOnAHarnessThatIsOnAndRefusesOneThatIsOff() async throws {
-        try StubPi.installAsEngine()
-        let (h, _, _) = try host()
+        let h = try peerHost()
         defer { h.stop() }
         h.server.harnesses = [.kestrel: SpawnHarness()]
         let space = Space(name: "acme-web", path: h.dir.path)
@@ -286,7 +336,7 @@ struct ThreadHostingTests {
         // Off: refused with an actionable diagnostic.
         try caller.send(.spawnAgent(id: 1, agentID: lead.id, cwd: space.path, prompt: "Check the build", model: "kestrel:acme/large"))
         let off = outcome(1, try await caller.reply())
-        #expect(off.agent == nil && off.refusal == LaunchInventory.Problem.disabled.localizedDescription)
+        #expect(off.agent == nil && off.refusal == "Kestrel is off in Settings ▸ Kestrel. Enable it or choose another harness.")
 
         h.server.setHarnesses(["kestrel": true])
         try caller.send(.spawnAgent(id: 2, agentID: lead.id, cwd: space.path, prompt: "Check the build", model: "kestrel:acme/small"))
@@ -294,16 +344,19 @@ struct ThreadHostingTests {
         #expect(pinned.agent?.engine == .kestrel && pinned.agent?.model == "acme/small")
         try caller.send(.spawnAgent(id: 3, agentID: lead.id, cwd: space.path, prompt: "Check the build", model: "kestrel:"))
         let first = outcome(3, try await caller.reply())
-        #expect(first.agent == nil && first.refusal == LaunchInventory.Problem.invalidModel.localizedDescription)
+        #expect(first.agent == nil && first.refusal == "Kestrel: " + LaunchInventory.Problem.invalidModel.localizedDescription)
         try caller.send(.spawnAgent(id: 7, agentID: lead.id, cwd: space.path, prompt: "Check the build", model: "acme/large"))
         let bare = outcome(7, try await caller.reply())
         #expect(bare.agent?.engine == .kestrel && bare.agent?.model == "acme/large")
+        try caller.send(.spawnAgent(id: 8, agentID: lead.id, cwd: space.path, prompt: "Inspect", model: "acme/large", thinking: "high"))
+        let explicit = outcome(8, try await caller.reply())
+        #expect(explicit.agent == nil && explicit.refusal == LaunchInventory.Problem.unknownThinking.localizedDescription)
         try caller.send(.spawnAgent(id: 4, agentID: lead.id, cwd: space.path, prompt: "Check the build", model: "kestrel:acme/huge"))
         let unknown = outcome(4, try await caller.reply())
-        #expect(unknown.agent == nil && unknown.refusal == LaunchInventory.Problem.unavailable.localizedDescription)
+        #expect(unknown.agent == nil && unknown.refusal == "Kestrel: " + LaunchInventory.Problem.unavailable.localizedDescription)
         try caller.send(.spawnAgent(id: 5, agentID: lead.id, cwd: space.path, prompt: "Check the build", model: "muse:any/model"))
         let missing = outcome(5, try await caller.reply())
-        #expect(missing.agent == nil && missing.refusal == LaunchInventory.Problem.unknownHarness.localizedDescription)
+        #expect(missing.agent == nil && missing.refusal == "muse: " + LaunchInventory.Problem.unknownHarness.localizedDescription)
         try caller.send(.spawnAgent(id: 6, agentID: lead.id, cwd: space.path, prompt: "Check the build", model: "pi:anthropic/claude-opus-4-5"))
         let pi = outcome(6, try await caller.reply())
         #expect(pi.agent?.runsOnPi == true && pi.agent?.model == "anthropic/claude-opus-4-5")
@@ -1070,6 +1123,6 @@ private struct SpawnHarness: AgentHarness {
     var name: String { "Kestrel" }
     var note: String { "0.0.0" }
     func runs(_ config: NewAgentConfig) -> Bool { true }
-    func models() -> ModelListing { ModelListing(models: ["acme/large", "acme/small"], defaultModel: "acme/large") }
+    func models() -> ModelListing { ModelListing(models: ["acme/large", "acme/small", "stub/model-a"], defaultModel: "acme/large") }
     func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand { SessionCommand(argv: ["/bin/sleep", "30"], env: [:]) }
 }

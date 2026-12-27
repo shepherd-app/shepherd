@@ -127,7 +127,9 @@ struct OrchestratorDeskTests {
         let name = "Review harness"
         let note = "Scratch"
         func runs(_ config: NewAgentConfig) -> Bool { true }
-        func models() -> ModelListing { ModelListing(models: ["scratch/reviewer"], defaultModel: nil) }
+        func models() -> ModelListing {
+            ModelListing(models: ["scratch/reviewer", "stub/model-a"], defaultModel: nil, withoutThinking: ["scratch/reviewer"])
+        }
         func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
             SessionCommand(argv: StubPi.command, env: [:])
         }
@@ -140,9 +142,33 @@ struct OrchestratorDeskTests {
         s.h.server.setHarnesses(["kestrel": true])
         try await s.dispatch(.init(title: "Fast review", brief: "Check the change", kind: .review, model: "scratch/reviewer"))
         try await s.settled(1, .done)
-        #expect(s.thread(1)?.engine == .kestrel)
+        #expect(s.thread(1)?.engine == .kestrel && s.thread(1)?.thinkingLevel == .off)
         #expect(s.record[1]?.model == "kestrel:scratch/reviewer")
         #expect(try await s.news("W1").contains("finished a turn"))
+    }
+
+    @Test func incompatibleExplicitEffortIsRejectedBeforeCheckout() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        s.h.server.harnesses = [.kestrel: ReviewHarness()]
+        s.h.server.setHarnesses(["kestrel": true])
+        try await s.dispatch(.init(title: "Review", brief: "Inspect", kind: .review, model: "scratch/reviewer", thinking: .high))
+        try await s.settled(1, .failed)
+        #expect(s.record[1]?.detail.contains(LaunchInventory.Problem.unsupportedThinking.localizedDescription) == true)
+        #expect(try git(["branch", "--list", "orchestrator/*"], in: s.repo).isEmpty)
+    }
+
+    @Test func handledCommandCompletesWithoutInventingATurn() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Command", brief: "/session-name info done"))
+        try await s.settled(1, .done)
+        let news = try await s.news("W1")
+        #expect(news.contains("without starting a model turn") && !news.contains("finished a turn"))
+        #expect(s.record[1]?.brief == nil && s.record[1]?.model == "pi:stub/model-a")
+        #expect(!s.h.broadcasts.current.contains { state in
+            state.agents.first(where: { $0.id == s.lead })?.orchestrator?[1]?.state == .working
+        })
     }
 
     @Test func refusedModelDoesNotCreateAReviewCheckoutOrUseFallback() async throws {

@@ -143,6 +143,16 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         return true
     }
 
+    /// A command may finish without any model turn or transcript to read.
+    public mutating func handled(_ thread: AgentID, model: String?, at now: Date) {
+        guard let index = work.firstIndex(where: { $0.threadID == thread }),
+              [.waiting, .needsYou].contains(work[index].state) else { return }
+        work[index].model = model ?? work[index].model
+        work[index].brief = nil
+        work[index].set(.done, OrchestratorUpdate.commandHandled, at: now)
+        tell(work[index].id, .finished, OrchestratorUpdate.commandHandled, at: now)
+    }
+
     public mutating func couldNotStart(_ id: Int, thread: AgentID, _ reason: String, keepThread: Bool = false, at now: Date) {
         guard let index = index(id), work[index].threadID == thread,
               [.waiting, .working, .needsYou].contains(work[index].state) else { return }
@@ -325,6 +335,7 @@ public struct OrchestratorUpdate: Codable, Hashable, Sendable {
     public enum Kind: String, Codable, Sendable { case finished, failed, needsYou, quiet }
     /// The end of a long message is what says how it went.
     public static let textLimit = 6000
+    public static let commandHandled = "Opening command completed without starting a model turn."
 
     public var work: Int
     public var kind: Kind

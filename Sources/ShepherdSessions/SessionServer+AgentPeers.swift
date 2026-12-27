@@ -147,7 +147,7 @@ extension SessionServer {
             let spaceID = state.spaces.first { !$0.hidden && $0.path == expanded }?.id
                 ?? state.spaces.first { !$0.hidden && expanded.hasPrefix($0.path + "/") }?.id
                 ?? sender.spaceID
-            var request = RemoteCreateAgentRequest(spaceID: spaceID, cwd: expanded, model: model ?? defaults.model,
+            var request = RemoteCreateAgentRequest(spaceID: spaceID, cwd: expanded, model: model,
                                                    thinking: thinking, initialPrompt: prompt)
             // It nests under the thread that started it, one deeper; nothing else ties them together.
             request.startedBy = StartedBy(agentID: sender.id, agentTitle: sender.name, at: Self.nowMilliseconds(), depth: sender.threadDepth + 1,
