@@ -82,8 +82,17 @@ enum QuestionPictureFixture {
         return snapshot
     }
 
-    static func hosts() -> [FixtureHostData] {
-        var hosts = ThreadFixtures.hosts(dock: snapshot())
+    static func hosts(decision: Bool = false) -> [FixtureHostData] {
+        var lead = snapshot()
+        if decision {
+            lead.messages = []
+            lead.dialogs[0].title = "W16 · Which dictation look should W16 build?"
+            lead.dialogs[0].pendingQuestionCount = 2
+            lead.dialogs[0].consultation = .init(address: .init(work: 16, questionID: UUID(), attempt: UUID()),
+                                                 leadID: FixtureData.dock, workerID: FixtureData.preview,
+                                                 workTitle: "Show dictation in the composer", surface: .leadDecision)
+        }
+        var hosts = ThreadFixtures.hosts(dock: lead)
         let earlier = hosts[0].reply
         hosts[0].reply = { request in ImageFixture.serve(request) { pictures[$0] } ?? earlier?(request) }
         return hosts
@@ -103,6 +112,9 @@ extension FixtureCatalog {
             try? await Task.sleep(for: .milliseconds(400))
         }
         return [
+            FixtureScreen(name: "orchestrator-question", hosts: QuestionPictureFixture.hosts(decision: true), routes: [.thread(dock)], prepare: { app in
+                await drawn(app)
+            }),
             FixtureScreen(name: "question-pictures", hosts: QuestionPictureFixture.hosts(), routes: [.thread(dock)], prepare: { app in
                 await drawn(app)
             }),

@@ -202,7 +202,10 @@ public final class NativeThreadStore {
     /// Brings the host's connection back, tried now rather than after its backoff, and returns once the try has ended. Set by whoever
     /// owns the host connection (the app's host store); nil for a store with none of its own to bring back.
     @ObservationIgnored public var reconnectHost: (@MainActor () async -> Void)?
-    public private(set) var notice: String? { didSet { modelUnavailable = false; chromeVersion &+= 1 } }
+    @ObservationIgnored private var consultationNoticeID: String?
+    public private(set) var notice: String? {
+        didSet { consultationNoticeID = nil; modelUnavailable = false; chromeVersion &+= 1 }
+    }
     public private(set) var modelUnavailable = false { didSet { chromeVersion &+= 1 } }
     public private(set) var sentCount = 0
     /// Whether the last accepted send waits in Up next (a follow-up sent while pi works) rather
@@ -1378,7 +1381,10 @@ public final class NativeThreadStore {
         let session = value.map { NativeThreadSession(piSessionID: $0.piSessionID, generation: $0.generation) }
         if session != self.session { self.session = session }
         let dialogs = value?.dialogs ?? []
-        if dialogs != self.dialogs { self.dialogs = dialogs }
+        if dialogs != self.dialogs {
+            if let consultationNoticeID, !dialogs.contains(where: { $0.id == consultationNoticeID }) { notice = nil }
+            self.dialogs = dialogs
+        }
         let dialogsSupported = value?.dialogsSupported ?? true
         if dialogsSupported != self.dialogsSupported { self.dialogsSupported = dialogsSupported }
         let originsProblem = value?.originsProblem
@@ -3370,6 +3376,7 @@ public final class NativeThreadStore {
         if case .answer = action { answeringStartup = current.initializing == true }
         else { answeringStartup = false }
         var wasAccepted = false
+        var refusedConsultation: (id: String, message: String)?
         // A follow-up sent while a turn runs waits in the queue until the turn ends.
         let queued = current.running && delivery == .followUp
         let hostQueues = current.queue != nil
@@ -3497,7 +3504,13 @@ public final class NativeThreadStore {
                 if case .retry(let sessionID, _, _, _, let checkpoint?) = action {
                     recordRecoveryRefusal(code: code, sessionID: sessionID, checkpoint: checkpoint)
                 }
-                notice = message
+                if code == "dialog_unavailable" || code == "invalid_answer",
+                   case .answer(_, _, _, let id, _) = action,
+                   current.dialogs.contains(where: { $0.id == id && $0.consultation != nil }) {
+                    refusedConsultation = (id, message)
+                } else {
+                    notice = message
+                }
                 modelUnavailable = code == "model_unavailable"
                 if code == "stale_session" { ready = false }
             default:
@@ -3533,6 +3546,13 @@ public final class NativeThreadStore {
         // Actions retain the ready-to-send contract. A stale-session refusal, startup answer
         // or actual connection loss still takes refresh's full bootstrap path.
         await refresh()
+        // invalid_answer leaves the same card editable. An expired ticket needs
+        // refresh, not a retry. Never carry either notice onto the next decision.
+        if let refusedConsultation, epoch == run, notice == nil,
+           dialogs.contains(where: { $0.id == refusedConsultation.id }) {
+            notice = refusedConsultation.message
+            consultationNoticeID = refusedConsultation.id
+        }
         if let (setting, _) = picked, picks[setting]?.id == operation, !ready || Task.isCancelled {
             picks[setting] = nil
             deriveChrome()
