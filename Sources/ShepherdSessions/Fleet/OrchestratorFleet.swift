@@ -93,19 +93,20 @@ extension FleetDispatch {
         return mac.problems(needsXcode: needsXcode(record), provider: provider).isEmpty && provider.flatMap(pressure.limitRemaining) == nil
     }
 
-    func submitWorker(_ flight: OrchestratorFlight) {
+    func submitWorker(_ flight: OrchestratorFlight) throws {
         let record = flight.record, id = record.id
-        guard let owner = record.parentAgentID, orchestratorReservations.removeValue(forKey: id) == record.targetHostID, outbound[id] == nil else { return }
+        guard record.parentAgentID != nil, orchestratorReservations.removeValue(forKey: id) == record.targetHostID, outbound[id] == nil else { return }
         outbound[id] = record
         pins[id] = flight.pin
         guard commitLedger(.outbound(id)) else {
             outbound[id]?.state = .failed
             outbound[id]?.failure = FleetDispatchCode.snapshotFailed
-            outbound[id]?.failureDetail = "Could not save the Fleet dispatch. Nothing was sent."
+            let reason = "Could not save the Fleet dispatch. Nothing was sent."
+            outbound[id]?.failureDetail = reason
             pins[id] = nil
-            // A successful replacement already issued the terminal notice.
-            // Otherwise report the local refusal to the owner of the reservation.
-            if !commitLedger(.outbound(id)) { onWorker?(owner, id) }
+            // Only a published failure can be read by onWorker. Otherwise
+            // return the definitive pre-send refusal to the claiming desk.
+            guard commitLedger(.outbound(id)) else { throw OrchestratorRefusal(reason) }
             return
         }
         send(id, completion: nil)

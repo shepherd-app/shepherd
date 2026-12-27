@@ -423,6 +423,8 @@ final class FleetDispatch: @unchecked Sendable {
         pins = pins.filter { outbound[$0.key] != nil }
         savedCancels = owedCancels
         savedLeft = leftBehind
+        // A crash after outbound publication can leave a redundant sidecar.
+        leftBehind = leftBehind.filter { outbound[$0.key]?.targetHostID != $0.value }
         // A fix that ended before this host started is not news.
         fixesEnded = Set(outbound.values.filter { !$0.fixes.isEmpty && Self.fixEnded.contains($0.state) }.map(\.id))
         // Nor is a loop step's: its cycle was interrupted when this host stopped (`recoverLoopCycles`).
@@ -483,6 +485,13 @@ final class FleetDispatch: @unchecked Sendable {
 
     func save() { _ = commitLedger() }
 
+    private func flushOutbound() -> Bool {
+        let fd = Darwin.open(directory.appendingPathComponent(Self.outboundFile).path, O_RDWR | O_NOFOLLOW)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+        return fcntl(fd, F_FULLFSYNC, 0) == 0
+    }
+
     enum Receipt {
         case inbound(UUID), outbound(UUID)
     }
@@ -516,8 +525,16 @@ final class FleetDispatch: @unchecked Sendable {
         // The former target may exist only in leftBehind. Don't erase its
         // sole durable identity until the cancellation debt has replaced it.
         var stagedLeft = leftBehind
-        for (id, target) in savedLeft where owedCancels[id]?.contains(target) == true && savedCancels[id]?.contains(target) != true {
-            stagedLeft[id] = target
+        // Returning to the same Mac has no debt. Keep its old identity
+        // through publication, even if a different dependency blocks it.
+        var returning = Set<UUID>()
+        for (id, target) in savedLeft {
+            if leftBehind[id] == nil, outbound[id]?.targetHostID == target {
+                returning.insert(id)
+                stagedLeft[id] = target
+            } else if owedCancels[id]?.contains(target) == true && savedCancels[id]?.contains(target) != true {
+                stagedLeft[id] = target
+            }
         }
         if sidecar(stagedLeft, Self.leftFile) { savedLeft = stagedLeft }
 
@@ -527,7 +544,7 @@ final class FleetDispatch: @unchecked Sendable {
         var blocked = Set(outbound.keys.filter { id in
             // An obsolete pin left on disk cannot prevent a dispatch from ending.
             (pins[id] != nil && pins[id] != savedPins[id]) ||
-                owedCancels[id] != savedCancels[id] || leftBehind[id] != savedLeft[id]
+                owedCancels[id] != savedCancels[id] || (!returning.contains(id) && leftBehind[id] != savedLeft[id])
         })
         // A failed retry changes IDs. The removal and insertion are one
         // outbound replacement, dependent on both the new pin and old debt.
@@ -546,6 +563,12 @@ final class FleetDispatch: @unchecked Sendable {
         }
         if published {
             savedOutbound = publish
+            // Atomic rename alone isn't a power-loss barrier. If the flush
+            // or cleanup fails, the extra copy is harmless on reload.
+            if !returning.isEmpty, returning.isDisjoint(with: blocked), flushOutbound() {
+                let remaining = savedLeft.filter { !returning.contains($0.key) }
+                if sidecar(remaining, Self.leftFile) { savedLeft = remaining }
+            }
             if blocked.isEmpty, stagedPins.count != pins.count, sidecar(pins, Self.pinsFile) {
                 savedPins = pins
             }
@@ -1165,6 +1188,11 @@ final class FleetDispatch: @unchecked Sendable {
             outbound[id]?.state = .failed
             outbound[id]?.failure = Self.writeRefusal.code
             outbound[id]?.failureDetail = Self.writeRefusal.message
+            // A terminal replacement still owes the former worker a stop.
+            if let target = savedLeft[id], target == outbound[id]?.targetHostID {
+                outbound[id]?.cancelPending = true
+                scheduleEvaluation()
+            }
             releaseSnapshot(id: id)
             save()
         }

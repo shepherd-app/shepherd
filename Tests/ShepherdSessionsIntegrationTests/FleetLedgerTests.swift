@@ -252,6 +252,76 @@ struct FleetLedgerTests {
         #expect(restarted.working.isEmpty)
     }
 
+    @Test func namedRetryCannotEraseFormerTargetWhilePlacing() throws {
+        let dir = try makeScratchDirectory("ledger")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fleet = engine(dir)
+        var waiting = record()
+        waiting.targetHostID = nil
+        waiting.state = .heldRestart
+        fleet.outbound[waiting.id] = waiting
+        fleet.leftBehind[waiting.id] = peer
+        try #require(fleet.commitLedger(.outbound(waiting.id)))
+        fail(FleetDispatch.outboundFile, on: fleet)
+        var refusal: FleetDispatchRefusal?
+        fleet.retry(waiting.id, host: peer) {
+            if case .failure(let problem) = $0 { refusal = problem }
+        }
+        #expect(refusal == FleetDispatch.writeRefusal)
+        let restarted = engine(dir)
+        restarted.load()
+        #expect(restarted.leftBehind[waiting.id] == peer)
+    }
+
+    @Test(arguments: ["outbound", "left", "both", "pin", "cleanup", "success"])
+    func sameTargetHandoffSurvivesRestart(_ boundary: String) throws {
+        let dir = try makeScratchDirectory("ledger")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fleet = engine(dir)
+        var waiting = record()
+        let id = waiting.id
+        waiting.targetHostID = nil
+        waiting.state = .waitingRoom
+        fleet.outbound[id] = waiting
+        fleet.leftBehind[id] = peer
+        try #require(fleet.commitLedger(.outbound(id)))
+
+        fleet.leftBehind[id] = nil
+        fleet.outbound[id]?.targetHostID = peer
+        fleet.outbound[id]?.state = .preparing
+        if boundary == "pin" {
+            fleet.pins[id] = .init(sha: String(repeating: "c", count: 40), root: dir.path, unpushed: false)
+        }
+        var staged = false
+        fleet.writeLedger = { data, url in
+            switch url.lastPathComponent {
+            case FleetDispatch.leftFile:
+                if boundary == "left" || boundary == "both" || (boundary == "cleanup" && staged) { return false }
+                staged = true
+            case FleetDispatch.outboundFile:
+                // At the rename boundary even a sudden stop must leave a target.
+                let left = try? JSONDecoder().decode([String: UUID].self, from: Data(contentsOf: dir.appendingPathComponent(FleetDispatch.leftFile)))
+                #expect(left?[id.uuidString] == peer)
+                if boundary == "outbound" || boundary == "both" { return false }
+            case FleetDispatch.pinsFile where boundary == "pin": return false
+            default: break
+            }
+            return FleetStore.write(data, to: url)
+        }
+        let committed = fleet.commitLedger(.outbound(id))
+        #expect(committed == ["left", "cleanup", "success"].contains(boundary))
+        let restarted = engine(dir)
+        restarted.load()
+        #expect(restarted.owedCancels[id] == nil)
+        if committed {
+            #expect(restarted.record(id)?.targetHostID == peer)
+            #expect(restarted.leftBehind[id] == nil)
+        } else {
+            #expect(restarted.record(id)?.state == .heldRestart)
+            #expect(restarted.leftBehind[id] == peer)
+        }
+    }
+
     @Test func formerTargetSurvivesFailedDebtHandoff() throws {
         let dir = try makeScratchDirectory("ledger")
         defer { try? FileManager.default.removeItem(at: dir) }

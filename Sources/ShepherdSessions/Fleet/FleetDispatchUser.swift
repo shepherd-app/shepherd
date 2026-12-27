@@ -184,7 +184,8 @@ extension FleetDispatch {
                 // The snapshot leaves out what the first Mac holds, which this one may lack: it gets one of its own.
                 forgetSnapshot(of: &record)
                 owe(id, to: old)
-            } else if let old, target == nil, old != hostID {
+            } else if let old, old != hostID {
+                // Even a named retry has no target in its .placing receipt.
                 leftBehind[id] = old
             }
         }

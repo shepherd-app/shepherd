@@ -96,6 +96,19 @@ struct OrchestratorFleetTests {
             }
         }
         try await Fleet.wait("terminal refusal") { a.sent().first?.state == .failed }
+        if boundary == "sender" {
+            let owner = parent.agent.id
+            try await Fleet.wait("claiming desk saved the pre-send failure") { desk.lead(owner)?[1]?.state == .failed }
+            let lead = try #require(desk.lead(owner))
+            let dispatch = try #require(lead[1]?.placement?.remote?.dispatchID)
+            #expect(a.server.queue.sync { a.server.fleet?.dispatch.record(dispatch) } == nil)
+            #expect(lead[1]?.detail.contains("Nothing was sent") == true)
+            await desk.workerChanged(owner, dispatch)
+            var restored = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+            restored.observeRemote(1, dispatch: dispatch, record: nil, at: Date())
+            #expect(restored == lead && restored.startable.isEmpty)
+            #expect(desk.lead(owner)?[1]?.state == .failed && a.sent().count == 1)
+        }
         #expect(b.dispatched.isEmpty)
         if boundary != "launch" { #expect(b.taken().isEmpty) }
         await mac.server.queue.run { mac.server.fleet?.dispatch.writeLedger = FleetStore.write }
