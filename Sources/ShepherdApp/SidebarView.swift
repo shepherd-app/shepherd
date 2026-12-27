@@ -118,9 +118,7 @@ private struct SidebarListsView: View {
             }
             // List-navigation moves (j/k) scroll their cursor row into view the same way.
             .onChange(of: vm.listRevealRequest) {
-                guard vm.listFocused, let target = vm.listCursorRow else { return }
-                vm.openProjectHoldingSelection()
-                vm.openActivitySectionHoldingSelection()
+                guard let target = vm.listScrollTarget else { return }
                 DispatchQueue.main.async {
                     withSHAnimation(.scroll) { proxy.scrollTo(scrollID(target)) }
                 }

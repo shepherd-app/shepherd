@@ -402,6 +402,60 @@ struct FleetNestingTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func padDisclosureRetiresChildCursor(chevron: Bool) throws {
+        var lead = agent("Orchestrator", .working, in: space)
+        lead.orchestrator = OrchestratorLead()
+        let workers = (1...3).map { started("Worker \($0)", by: lead, at: Double($0)) }
+        let lists = SidebarDerivation.lists(source(local: [], hosts: [host([lead] + workers)]))
+        let root = SidebarRowID.remote(RemoteAgentRef(hostID: Self.miniLink, agentID: lead.id))
+        let cursor = PadSidebarCursor()
+        var selected: SidebarRowID?
+        var open: Set<String> = []
+        func rows() -> [SidebarListRow] {
+            lists.presented(selected: selected, shortcuts: false, openFolds: open).orchestrators
+        }
+        func toggle(_ key: String) { open.formSymmetricDifference([key]) }
+        var deletes: [SidebarRowID] = []
+        func key(_ text: String, _ code: UInt16, visible: [SidebarListRow]? = nil) throws {
+            let action = try #require(ListNavigation.action(keyCode: code, characters: text, command: false,
+                shift: false, option: false, control: false, focus: .init(listEngaged: cursor.engaged)))
+            let handled = cursor.handle(action, rows: visible ?? rows(), reveal: { _ in },
+                                        confirmDelete: { deletes.append($0.id) })
+            #expect(handled)
+        }
+        cursor.activate(try #require(rows().first), select: { selected = root }, toggle: toggle)
+        try #require(selected == root && open.isEmpty)
+        func disclose() throws {
+            let parent = try #require(rows().first)
+            if chevron {
+                let fold = try #require(cursor.disclosure(parent, cursorParent: cursor.target(in: rows())?.sentRoot, toggle: toggle))
+                fold.toggle()
+            } else {
+                cursor.activate(parent, select: { Issue.record("repeat tap navigated") }, toggle: toggle)
+            }
+        }
+        try disclose()
+        try #require(rows().count == 4)
+        try key("j", 38)
+        try #require(cursor.id == rows()[1].id)
+        try key("k", 40)
+        #expect(cursor.id == root)
+        try key("j", 38)
+        try key("x", 7, visible: [rows()[0]])
+        try key("\u{7f}", 51, visible: [rows()[0]])
+        #expect(deletes.isEmpty)
+        if chevron { selected = cursor.id }
+        let displayed = selected
+        try disclose()
+        #expect(rows().count == 1 && cursor.id == root)
+        try disclose()
+        #expect(rows().count == 4 && selected == displayed)
+        try key("x", 7)
+        try key("\u{7f}", 51)
+        #expect(deletes == [root, root])
+    }
+
     @Test func moreThanTwoFoldUnderTheirStarter() {
         let (sender, children, records) = self.sender(sending: [.running, .running, .delivering, .done])
         let source = source(local: [sender], hosts: [host(children)], records: records)

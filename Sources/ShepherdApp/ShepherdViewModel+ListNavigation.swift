@@ -151,6 +151,13 @@ extension ShepherdViewModel {
     /// The row ⇩/j and ⇧/k draw and act on (the open thread's row until the cursor moves).
     private var listCursor: SidebarRowID? { listCursorRow ?? selectedSidebarRow }
 
+    /// Cursor movement walks visible rows. Only explicit navigation reveals hidden selections.
+    var listScrollTarget: SidebarRowID? {
+        guard listFocused, let cursor = listCursorRow,
+              sidebarWalkRows.contains(where: { $0.id == cursor }) else { return nil }
+        return cursor
+    }
+
     private func moveListCursor(_ delta: Int) {
         let rows = sidebarWalkRows.map(\.id)
         let current = listCursor.flatMap { rows.firstIndex(of: $0) }

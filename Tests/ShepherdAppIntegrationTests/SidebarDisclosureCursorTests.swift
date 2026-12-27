@@ -31,8 +31,12 @@ struct SidebarDisclosureCursorTests {
         vm.setSidebarStyle(.activity)
         let root = SidebarRowID.local(parent.agent.id)
         let child = SidebarRowID.local(children[0].agent.id)
-        vm.selectSidebarRow(chevron ? child : root)
-        if !chevron { vm.toggleRunGroup(SidebarSent.foldKey(root)) }
+        vm.selectSidebarRow(child)
+        if !chevron {
+            let parentRow = try #require(vm.presentedSidebarLists.all.first { $0.id == root })
+            vm.activateSidebarRow(parentRow)
+            try #require(vm.selectedSidebarRow == root)
+        }
         vm.focusList(on: root)
         try key("j", code: 38, in: vm)
         try #require(vm.listCursorRow == child)
@@ -50,6 +54,13 @@ struct SidebarDisclosureCursorTests {
         #expect(vm.listCursorRow == root && vm.listFocused)
         #expect(vm.sidebarWalkRows.map(\.id) == [root])
 
+        // At either boundary the cursor stays on the parent, even with its child displayed.
+        for (text, code) in [("j", UInt16(38)), ("k", UInt16(40))] {
+            try key(text, code: code, in: vm)
+            #expect(vm.listScrollTarget == root)
+            #expect(vm.sidebarWalkRows.map(\.id) == [root])
+        }
+
         // Intercept x at the confirmation target. Never confirm or skip it.
         try #require(app.settings.skipped(.deleteAgent) == nil)
         try key("x", code: 7, in: vm)
@@ -58,6 +69,11 @@ struct SidebarDisclosureCursorTests {
         vm.listCursorRow = child
         try key("x", code: 7, in: vm)
         #expect(vm.agentDeleteTarget == nil)
+        try key("\u{7f}", code: 51, in: vm)
+        #expect(vm.agentDeleteTarget == nil)
+        #expect(vm.listScrollTarget == nil)
         #expect(vm.state.agents.count == 4)
+        vm.selectSidebarRow(child)
+        #expect(vm.sidebarWalkRows.contains { $0.id == child })
     }
 }

@@ -104,6 +104,7 @@ struct SidebarItem: View, Equatable {
     var phone = false
     /// The row the hardware keyboard's list keys draw (SidebarContent); nil off the pad.
     var cursor: SidebarRowID? = nil
+    var cursorParent: SidebarRowID?
     var listFocus: FocusState<Bool>.Binding?
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
@@ -117,7 +118,7 @@ struct SidebarItem: View, Equatable {
     }
 
     static func == (a: SidebarItem, b: SidebarItem) -> Bool {
-        a.item == b.item && a.forgeHosts == b.forgeHosts && a.phone == b.phone && a.cursor == b.cursor
+        a.item == b.item && a.forgeHosts == b.forgeHosts && a.phone == b.phone && a.cursor == b.cursor && a.cursorParent == b.cursorParent
             && (!a.item.isDoneHeader || a.done == b.done)
     }
 
@@ -173,15 +174,13 @@ struct SidebarItem: View, Equatable {
 
     private func threadRow(_ row: SidebarListRow) -> some View {
         let sidebar = SidebarThreads.of(hosts)
-        let fold = row.disclosure(toggle: sidebar.toggleFold)
-        // Tapping a row opens it and engages the list keys on it, as a click focuses a Mac list.
+        let fold = navigator.padList.disclosure(row, cursorParent: cursorParent, toggle: sidebar.toggleFold)
         return Button {
-            row.activate(isCurrent: row.selected, select: {
-                navigator.engagePadList(row.id)
+            navigator.padList.activate(row, select: {
                 PadSidebarRowMenu.open(row, hosts: hosts, navigator: navigator)
-                // A repeat tap can leave the engagement flag unchanged after the composer took focus.
-                if row.selected, !phone { listFocus?.wrappedValue = true }
             }, toggle: sidebar.toggleFold)
+            // A repeat tap can leave engagement unchanged after the composer took focus.
+            if row.selected, !phone { listFocus?.wrappedValue = true }
         } label: {
             SHSidebarRow(row.title, leading: row.leading, selected: row.selected || cursor == row.id, dimmed: row.offline, accessory: row.accessory,
                          hasGoal: row.hasGoal, nested: row.foldedUnder != nil || row.groupMember, badge: row.pullRequest, elbow: row.fleetNested,
