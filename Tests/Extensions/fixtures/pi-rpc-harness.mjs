@@ -189,10 +189,10 @@ export async function withPi(t, options, body) {
     },
     async commands() { return (await pi.request({ type: "get_commands" })).data.commands; },
     /** Sends a prompt and waits for the turn to settle; resolves with the provider requests the turn made, summarized. */
-    async prompt(message = "hello", timeout = 60000) {
+    async prompt(message = "hello", timeout = 60000, fields = {}) {
       const from = pi.provider.requests.length;
       const mark = events.length;
-      const reply = await pi.request({ type: "prompt", message });
+      const reply = await pi.request({ type: "prompt", message, ...fields });
       await until("the turn to settle", () => events.slice(mark).some((e) => e.type === "agent_settled"), timeout);
       return { reply, requests: pi.provider.requests.slice(from).map(requestSummary), events: events.slice(mark) };
     },

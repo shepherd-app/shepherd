@@ -305,6 +305,16 @@ extension SessionServer {
     /// pi's session (`AdapterSession.fork`, `ClaudeHarness.fork`).
     /// For a Fork Thread or a side chat. Nil when it has said nothing yet.
     func forkConversation(of agent: Agent, cwd: String) async throws -> String? {
+        guard let fork = try await forkTranscript(of: agent, cwd: cwd) else { return nil }
+        let origins = originStore
+        try await Task.detached(priority: .userInitiated) {
+            origins.flush()
+            try origins.reports(agent.effectivePiSessionID).copy(to: origins.reports(fork))
+        }.value
+        return fork
+    }
+
+    private func forkTranscript(of agent: Agent, cwd: String) async throws -> String? {
         let sessionID = agent.effectivePiSessionID
         if agent.engine == .kestrel {
             guard let kestrel = kestrelEngine else {

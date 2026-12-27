@@ -58,8 +58,9 @@ struct ForeignPullRequest: Equatable {
 extension ThreadPullRequest {
     /// `gh pr view` in `cwd` through a login shell: the lookup a host with no app uses. Nil when the
     /// branch has no pull request; throws when gh couldn't say.
-    public static func lookup(cwd: String) async throws -> ThreadPullRequest? {
-        try await Task.detached {
+    public static func lookup(cwd: String, includeChecks: Bool = false) async throws -> ThreadPullRequest? {
+        let fields = Self.fields + (includeChecks ? ",statusCheckRollup" : "")
+        return try await Task.detached {
             let result = try BoundedCommand.run(["/bin/zsh", "-l", "-c", "GH_PROMPT_DISABLED=1 gh pr view --json \(fields)"],
                                                 directory: URL(fileURLWithPath: cwd, isDirectory: true), timeout: 20)
             return try answer(status: result.status, output: result.output, errors: result.errors)
@@ -130,7 +131,13 @@ extension SessionServer {
     public func headlessPullRequestHosting(closeOnMerge: @escaping @MainActor () -> Bool) -> PullRequestLinkHosting {
         var hosting = PullRequestLinkHosting(
             closeOnMerge: closeOnMerge,
-            lookup: { try await ThreadPullRequest.lookup(cwd: $0) },
+            lookup: { [unowned self] cwd in
+                let agents = self.state.agents
+                let worker = agents.first { $0.worktreePath == cwd && $0.startedBy != nil }
+                let lead = worker?.startedBy?.agentID
+                let includeChecks = lead.map { id in agents.contains { $0.id == id && $0.orchestrator != nil } } ?? false
+                return try await ThreadPullRequest.lookup(cwd: cwd, includeChecks: includeChecks)
+            },
             removeWorktreeAgent: { [unowned self] id in
                 let agent = self.state.agents.first { $0.id == id }
                 let path = agent?.worktreePath
@@ -213,6 +220,8 @@ public final class PullRequestLinks {
     private var seenOpen: [AgentID: ForgeItemRef] = [:]
     /// Threads the poll has looked up at least once in this host's run.
     private var polled: Set<AgentID> = []
+    /// Bounded extra poll passes when the host has no link yet (especially just after restart).
+    private var initialFailures: [AgentID: Int] = [:]
     /// Threads whose turn runs: the one that ends looks its link up again.
     private var working: Set<AgentID> = []
     private var closing: Set<AgentID> = []
@@ -244,6 +253,11 @@ public final class PullRequestLinks {
     /// close the thread. Returns the link (nil: none); when gh couldn't say, the one already known.
     @discardableResult
     public func refresh(_ id: AgentID) async -> ThreadPullRequest? {
+        await freshPull(id) ?? links[id]
+    }
+
+    /// An explicit decision must never bind to the cached head after a lookup failure.
+    func freshPull(_ id: AgentID) async -> ThreadPullRequest? {
         await refresh(id, usingPassAnswer: false)
     }
 
@@ -257,7 +271,7 @@ public final class PullRequestLinks {
     }
 
     private func ask(_ id: AgentID, usingPassAnswer: Bool) async -> ThreadPullRequest? {
-        guard !lookups.contains(id), let state = workspace, let agent = state.agents.first(where: { $0.id == id }) else { return links[id] }
+        guard !lookups.contains(id), let state = workspace, let agent = state.agents.first(where: { $0.id == id }) else { return nil }
         let cwd = Self.cwd(of: agent, in: state)
         let found: ThreadPullRequest?
         if usingPassAnswer, let answer = passAnswers?[cwd] {
@@ -284,12 +298,20 @@ public final class PullRequestLinks {
                    await hosting.knowsHost(other.host, cwd) {
                     server?.runPullRequestSeen(id, url: other.url, head: other.headRefName)
                 }
+                if state.agents.contains(where: { $0.orchestrator?.work(of: id)?.state == .inReview }) {
+                    server?.orchestratorDesk?.pullRequestLookupFailed(id)
+                    if links[id] == nil, initialFailures[id, default: 0] < 3 {
+                        initialFailures[id, default: 0] += 1
+                        polled.remove(id)
+                    }
+                }
                 // A loop's Build thread may have no link to keep it in the poll.
                 if await server?.loopBuildLookupFailed(id) == true { polled.remove(id) }
-                return links[id]
+                return nil
             }
         }
         guard workspace?.agents.contains(where: { $0.id == id }) == true else { return nil }
+        initialFailures[id] = nil
         if links[id] != found {
             links[id] = found
             hosting.changed()
@@ -354,6 +376,7 @@ public final class PullRequestLinks {
         let noted = closeNotes.removeValue(forKey: id) != nil
         seenOpen.removeValue(forKey: id)
         polled.remove(id)
+        initialFailures[id] = nil
         if had || noted { hosting.changed() }
     }
 

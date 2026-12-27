@@ -109,6 +109,10 @@ extension ShepherdViewModel {
                     }
                     return try PiSessionFile.fork(sessionFile: file.path, cwd: cwd, sessionsRoot: root)
                 }.value
+                let origins = pi.home.deletingLastPathComponent().appendingPathComponent("thread-origins", isDirectory: true)
+                try await Task.detached(priority: .userInitiated) {
+                    try WorkReportArchive(origins: origins, sessionID: sessionID).copy(to: .init(origins: origins, sessionID: forked))
+                }.value
                 var config = NewAgentConfig(spaceID: source.agent.spaceID, workingDirectory: cwd, model: source.agent.modelContinuing(fallback: nil),
                                             thinking: source.agent.thinkingLevel ?? settings.defaultThinking, initialPrompt: nil)
                 config.initialName = Self.forkName(source.agent.name)

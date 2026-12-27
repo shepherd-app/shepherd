@@ -57,6 +57,7 @@ public struct HostHandoff: Codable, @unchecked Sendable {
         var text: String
         var delivery: AgentMessageDelivery
         var fleetResultID: UUID?
+        var workReportBatch: NativeWorkReportBatch?
         var received: Bool
         var dispatched: Bool
     }

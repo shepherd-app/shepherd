@@ -10,6 +10,19 @@ struct PullRequestLookupTests {
         let json = #"{"url":"https://github.com/acme/payments/pull/31","state":"OPEN"}"#
         let link = try ThreadPullRequest.answer(status: 0, output: Data(json.utf8), errors: Data())
         #expect(link?.ref.number == 31 && link?.state == .open)
+        #expect(link?.checks == nil, "missing rollup is not confirmed absence")
+    }
+
+    @Test func checksAreEvidenceNotApproval() throws {
+        for (rows, expected) in [(#"[]"#, "absent"), (#"[{"conclusion":"SKIPPED"}]"#, "skipped"),
+                                 (#"[{"state":"PENDING"}]"#, "pending"), (#"[{"conclusion":"SUCCESS"}]"#, "passed"),
+                                 (#"[{"state":"SUCCESS"},{"conclusion":"FAILURE"}]"#, "failed")] {
+            let json = #"{"url":"https://github.com/acme/shop/pull/9","state":"OPEN","headRefOid":"abc","statusCheckRollup":\#(rows)}"#
+            let link = try #require(ThreadPullRequest(json: json))
+            #expect(link.orchestratorPull.checks?.rawValue == expected)
+            #expect(link.orchestratorPull.head == "abc")
+            #expect(try JSONDecoder().decode(ThreadPullRequest.self, from: JSONEncoder().encode(link)) == link)
+        }
     }
 
     @Test func onlyGhSayingSoMeansThereIsNone() throws {

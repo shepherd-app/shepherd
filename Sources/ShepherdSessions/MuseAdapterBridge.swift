@@ -610,7 +610,7 @@ final class MuseBridge: ToolHookAdapter {
     }
 
     private func deliver(_ frame: MuseFrame) throws {
-        if frame["type"] as? String == "prompt", let config = configuration.skillConfig,
+        if frame["type"] as? String == "prompt", frame["workerReport"] as? Bool != true, let config = configuration.skillConfig,
            let text = frame["message"] as? String, text.contains("$") || text.contains("/skill:") {
             let selected: MuseSkills.Selection?
             do { selected = try MuseSkills(configuration.skillRoots).selection(text, in: config) }

@@ -404,6 +404,8 @@ export default function shepherdStatus(pi: ExtensionAPI) {
   pi.on("input", (event) => {
     try {
       if (event?.source === "extension" || typeof event?.text !== "string" || !/(^|\s)\$\S|\s\/skill:|^\/skill:\S+[^\S ]/.test(event.text)) return undefined;
+      // Only the host's RPC adapter supplies this source. A pasted prompt is ordinary input.
+      if ((event.source as string) === "shepherd-worker") return undefined;
       const skills = new Map<string, { path: string; baseDir?: string }>();
       for (const command of pi.getCommands()) {
         if (command?.source === "skill" && command.name.startsWith("skill:") && command.sourceInfo?.path) {
