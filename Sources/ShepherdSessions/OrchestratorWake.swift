@@ -50,10 +50,18 @@ struct OrchestratorWake: Sendable {
         return reminders.allSatisfy(eligible.contains)
     }
 
-    /// A replay after acceptance but before state.json was saved can find the operation in the
-    /// recovered queue, the live transcript or its durable ThreadOriginStore records.
+    /// Only a consumed live user row or validated history projection proves a worker
+    /// return was read. Raw origins can outlive a replaced row; pending rows are not receipts.
     func survived(in thread: RPCThreadState) -> Bool {
-        thread.items.contains { $0.entry.id == operation } || thread.operationsByEntry.values.contains(operation)
+        if let report {
+            func matches(_ row: NativeThreadMessage) -> Bool {
+                row.operationID == operation && row.role == "user" && row.workReportBatch?.id == report.batch.id
+            }
+            return thread.items.contains { $0.entry.id == operation && $0.workReportBatch?.id == report.batch.id }
+                || thread.live.contains { $0.kind == .user && matches($0.value) }
+                || thread.history.contains(where: matches)
+        }
+        return thread.items.contains { $0.entry.id == operation } || thread.operationsByEntry.values.contains(operation)
             || thread.origins.values.contains { $0.operationID == operation }
             || thread.history.contains { $0.operationID == operation }
     }

@@ -374,7 +374,9 @@ struct OrchestratorDeskTests {
         }
         let pending = s.record.updates
         let operation = try #require(pending.first?.deliveryID)
-        let expected = OrchestratorText.updates(pending, in: s.record)
+        var outbox = s.record
+        let wake = try #require(OrchestratorWake.reserve(&outbox, reconcile: false, newID: UUID()))
+        let expected = try #require(wake.report)
         #expect(firstText == expected.text)
         let worker = try #require(s.thread(1)?.id)
         #expect(expected.batch.id == operation)
@@ -401,14 +403,16 @@ struct OrchestratorDeskTests {
         try await eventuallyOnMain("extension received, thread not admitted") { preparing.current != nil }
         #expect(s.record.updates == pending)
         try await server.enqueue { @Sendable in
-            let dispatches = try #require(server.rpcThread(forAgent: agent)?.dispatches)
+            let thread = try #require(server.rpcThread(forAgent: agent))
+            #expect(!wake.survived(in: thread))
+            let dispatches = thread.dispatches
             #expect(dispatches.map(\.id) == [operation])
             #expect(dispatches.first?.workReportBatch == expected.batch)
             preparing.current?()
         }
         try await eventuallyOnMain("tracked input accepted") { s.record.updates.isEmpty }
         try await eventuallyOnMain("receipt in transcript") {
-            s.h.server.queue.sync { s.h.server.rpcThread(forAgent: s.lead)?.operationsByEntry.values.contains(operation) == true }
+            server.queue.sync { server.rpcThread(forAgent: agent).map { wake.survived(in: $0) } == true }
         }
         try replacement.send(.peerMessageReceived(agentID: s.lead, deliveryID: second))
         // Crash window: transcript survived but state.json still contains the offered batch.

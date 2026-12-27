@@ -172,10 +172,14 @@ struct AgentRecoveryTests {
         let pi = try await PiAgent.launch(on: h)
         let ready = try await pi.ready()
         h.stop(keepFiles: true)
-        let operation = UUID(), body = "saved worker return"
-        let report = NativeWorkReport(work: 2, title: "Docs", status: .finished, body: body,
-                                      threadID: nil, pullRequestNumber: nil, clippedSummary: nil)
-        let batch = NativeWorkReportBatch(prompt: body, reports: [(0, report)])
+        let operation = UUID(), worker = AgentID(), now = Date()
+        var lead = OrchestratorLead()
+        let work = try lead.add(.init(title: "Docs", brief: "write", spaceID: pi.agent.spaceID), at: now)
+        _ = lead.claim(work, thread: worker, branch: nil, at: now)
+        lead.turnEnded(worker, text: "saved worker return", pullRequest: nil, at: now)
+        let wake = try #require(OrchestratorWake.reserve(&lead, reconcile: false, newID: operation))
+        let (body, batch) = try #require(wake.report)
+        let report = try #require(batch.reports(in: body).first)
         let dispatch = RPCThreadState.Dispatch(id: operation, text: body, parts: nil, items: [], expectsMessage: true, workReportBatch: batch)
         let session = ready.piSessionID
         let saved = AgentRecoveryStore.Checkpoint(sessionID: session, active: false, items: [], pending: [dispatch.queueItem],
@@ -211,9 +215,14 @@ struct AgentRecoveryTests {
             #expect(latest.queue?.paused == true)
             #expect(latest.queue?.items.map(\.id) == [operation])
             #expect(latest.queue?.items.first?.workReports == [report])
+            #expect(try await restored.thread { wake.survived(in: $0) })
+            // Without the recovered item the mismatched raw origin alone must not acknowledge news.
+            #expect(try await restored.queue(.delete(id: operation), from: latest).failureCode == nil)
+            #expect(try await restored.thread { !wake.survived(in: $0) })
         } else {
             #expect(latest.queue?.items.isEmpty != false)
             #expect(first.workReports == [report] && first.operationID == operation)
+            #expect(try await restored.thread { wake.survived(in: $0) })
         }
         #expect(restored.stdin("prompt").isEmpty)
     }
