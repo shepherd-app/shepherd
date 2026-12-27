@@ -141,6 +141,31 @@ struct WorkReportPreviewTests {
         try await render("work-reports-pasted", scene, size: CGSize(width: 1000, height: 420))
     }
 
+    /// Up next: one steering, one waiting, and the person's own between them. Under the pointer only the person's offers Edit.
+    @Test func upNext() async throws {
+        let scene = Scene()
+        try scene.delivery([Self.split])
+        try scene.delivery([Self.scrollback, Self.uploads], from: 13)
+        func waiting(_ index: Int, _ state: NativeQueuedMessage.State) -> NativeQueuedMessage {
+            var item = NativeQueuedMessage(id: UUID(), text: scene.messages[index].blocks[0].text, sentAt: 0, state: state)
+            item.workReportBatch = scene.messages[index].workReportBatch
+            return item
+        }
+        let queue = [waiting(0, .steering), NativeQueuedMessage(id: UUID(), text: "Then update the release notes.", sentAt: 0), waiting(1, .queued)]
+        var snapshot = Threads.empty
+        snapshot.running = true
+        snapshot.messages = [NativeThreadMessage(entryID: "u", role: "user", blocks: [.init(kind: .text, text: "Look at the open pull requests.")],
+                                                 timestamp: Self.now.timeIntervalSince1970 * 1000)]
+        for (name, hovered) in [("work-reports-queue", nil), ("work-reports-queue-report-hover", 2), ("work-reports-queue-person-hover", 1)] as [(String, Int?)] {
+            let fixture = QueueThreadFixture(snapshot, queue: queue)
+            if let hovered { fixture.state.hover(queue[hovered].id.uuidString).hovering = true }
+            try await Preview.renderMatrix(name, size: CGSize(width: 1000, height: 480), ready: { fixture.state.rows.count == 3 }) {
+                fixture.thread(title: "Shepherd fixes")
+            }
+            fixture.store.stop()
+        }
+    }
+
     /// Read while the lead was at work: between its tool calls, not steered in by the person.
     @Test func midTurn() async throws {
         let scene = Scene()

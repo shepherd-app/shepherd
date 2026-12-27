@@ -118,7 +118,7 @@ struct WorkReportPresentationTests {
         #expect(copied == "user: Fix it\n\nreports: W14 Fix folding\ndone")
     }
 
-    /// A delivery waiting behind other messages is still not the person's; edited, it is their message.
+    /// A delivery waiting behind other messages is still not the person's; words the batch does not prove are.
     @Test func aWaitingDeliveryReadsAsItsReports() {
         let sent = Self.delivery([Self.report("done"), Self.report("ok", work: 15)])
         var waiting = NativeQueuedMessage(id: UUID(), text: sent.blocks[0].text, sentAt: 0)
@@ -134,12 +134,76 @@ struct WorkReportPresentationTests {
         return item
     }
 
-    /// Even the same words saved again are the person's, before the host answers.
-    @Test func anEditTakesTheAttributionAway() {
+    /// Its text is the host's framing: no client offers to edit it, and an edit asked for anyway changes nothing.
+    @Test func aWaitingDeliveryIsReadOnlyAndAPersonsMessageIsNot() {
         let item = Self.waiting(Self.delivery([Self.report("done")]))
-        var queue = [item]
-        #expect(NativeQueueRules.edit(item.id, text: item.text, in: &queue))
-        #expect(queue[0].workReports.isEmpty && queue[0].queueLine == item.text)
+        // The same words, pasted.
+        let pasted = NativeQueuedMessage(id: UUID(), text: item.text, sentAt: 0)
+        var queue = [item, pasted]
+        #expect(NativeQueueStack.rows(queue).map(\.editable) == [false, true])
+        #expect(!NativeQueueRules.edit(item.id, text: "mine", in: &queue) && queue[0] == item)
+        #expect(NativeQueueRules.edit(pasted.id, text: "mine", in: &queue) && queue[1].text == "mine")
+    }
+
+    /// Steered in, reports stay in the turn that read them; delivered at its end, they open the next one.
+    @Test(arguments: [(true, 2), (false, 4)])
+    func aSteeredDeliveryDoesNotSplitTheTurn(steered: Bool, turns: Int) {
+        var sent = Self.delivery([Self.report("done")])
+        if steered { sent.origin = .steered }
+        let messages = [Fixture.user("Look"), Fixture.tool("bash", args: #"{"command":"ls"}"#, id: "t1"), sent, Fixture.assistant("Thanks.", id: "a1")]
+        #expect(nativeTurns(messages).count == turns)
+    }
+
+    // MARK: A refused Continue
+
+    /// A turn the person and the threads opened together, whose reply failed and can't be continued.
+    @MainActor private func refused(_ opener: [NativeThreadMessage], during: [NativeThreadMessage] = [], images: [String: Data] = [:],
+                                    attached: Bool = false) async throws -> (draft: String, images: [NativeImage], notice: String) {
+        var snapshot = Fixture.snapshot(actions: ["send", "images", "checkpointRecovery"],
+                                        messages: opener + during + [Fixture.assistant("", status: "error", id: "a")])
+        snapshot.checkpointRecovery = NativeCheckpointRecovery(refusal: "recovery_context_changed")
+        let host = FakeHost(snapshot), store = NativeThreadStore()
+        host.action = { request in
+            guard case .image(_, let id, let offset) = request, let data = images[id] else { return .failure(code: NativeImageCode.unknown, message: "gone") }
+            return .imageChunk(value: NativeImageChunk(imageID: id, mimeType: "image/png", totalBytes: data.count, offset: offset, data: data))
+        }
+        let run = await start(store, host)
+        defer { run.cancel(); store.stop() }
+        var restored: [NativeImage] = []
+        await store.retry(try #require(store.rows.last), composer: .init(isEmpty: { !attached }, attach: { restored += $0 }))
+        #expect(!host.actions.contains { if case .send = $0 { true } else { false } }, "nothing is sent")
+        return (store.draft, restored, store.notice ?? "")
+    }
+
+    private static func picture(_ id: String) -> NativeThreadBlock {
+        NativeThreadBlock(kind: .unsupportedImage, text: "[Image]", imageID: id, mimeType: "image/png")
+    }
+
+    @Test @MainActor func aMixedFailureRestoresOnlyWhatThePersonSent() async throws {
+        let png = NativeThreadImagesTests.image(side: 8)
+        var words = Fixture.user("Compare it with this.", id: "u")
+        words.blocks.append(Self.picture("shot"))
+        var command = Fixture.user("Expanded template", id: "c")
+        command.typedCommand = "/check now"
+        let sent = [Self.delivery([Self.report("done")]), words, command]
+        let result = try await refused(sent, images: ["shot": png])
+        #expect(result.draft == "Compare it with this.\n/check now")
+        #expect(result.images.map(\.data) == [png] && result.images.first?.mimeType == "image/png")
+        #expect(result.notice.hasSuffix("Your message is back in the composer to send again."))
+        // An image the host no longer has is said, not dropped quietly.
+        let gone = try await refused(sent)
+        #expect(gone.images.isEmpty && gone.notice.hasSuffix("Attach its image again."))
+        // Never over what the composer holds.
+        let busy = try await refused(sent, images: ["shot": png], attached: true)
+        #expect(busy.draft.isEmpty && busy.images.isEmpty)
+    }
+
+    @Test @MainActor func aFailureThatReportsOpenedRestoresOnlyAPersonsSteer() async throws {
+        let reports = Self.delivery([Self.report("done")])
+        #expect(try await refused([reports]).draft.isEmpty)
+        var steer = Fixture.user("Use the second one", id: "s")
+        steer.origin = .steered
+        #expect(try await refused([reports], during: [steer]).draft == "Use the second one")
     }
 
     @Test func anUndoneDeleteIsStillTheReports() {

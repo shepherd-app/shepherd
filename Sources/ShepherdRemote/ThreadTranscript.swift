@@ -2,6 +2,17 @@ import Foundation
 import ShepherdProtocol
 
 public enum ThreadTranscript {
+    /// One message as every client's copied transcript writes it; nil when it says nothing.
+    public static func paragraph(_ message: NativeThreadMessage) -> String? {
+        // A dispatched thread's words are its own, not the person's.
+        if !message.workReports.isEmpty {
+            return "reports: " + nativeUserBubbles(message).map(\.copyText).joined(separator: "\n\n")
+        }
+        let text = message.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : "\(message.role): \(text)"
+    }
+
     /// Copy the current session's user and assistant text, oldest first, only after the last page.
     /// Returns false only when the host confirms there is no text to copy.
     @MainActor
@@ -16,13 +27,7 @@ public enum ThreadTranscript {
             pages.append(page.messages.compactMap { message in
                 guard seenEntries.insert(message.entryID).inserted,
                       message.role == "user" || message.role == "assistant" else { return nil }
-                // A dispatched thread's words are its own, not the person's.
-                if !message.workReports.isEmpty {
-                    return "reports: " + nativeUserBubbles(message).map(\.copyText).joined(separator: "\n\n")
-                }
-                let text = message.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                return text.isEmpty ? nil : "\(message.role): \(text)"
+                return paragraph(message)
             })
             guard let cursor = page.olderCursor else { break }
             guard seenCursors.count < 512, seenCursors.insert(cursor).inserted else {

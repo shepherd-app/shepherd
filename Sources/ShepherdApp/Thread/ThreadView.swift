@@ -1138,7 +1138,9 @@ struct ThreadView: View {
     /// Request checkpoint recovery from the latest settled turn. Never resend its user input.
     private func retryAction(_ row: NativeThreadRow, running: Bool) -> (() -> Void)? {
         guard store.canRetry(row, running: running) else { return nil }
-        return { [store, wakeups = projectSend?.runtimeOperations ?? []] in Task { await store.retry(row, wakeups: wakeups) } }
+        return { [store, input, wakeups = projectSend?.runtimeOperations ?? []] in
+            Task { await store.retry(row, wakeups: wakeups, composer: ThreadSubmissions.composer(input)) }
+        }
     }
 
     private func handle(_ command: ThreadCommandCenter.Command, proxy: ScrollViewProxy) {

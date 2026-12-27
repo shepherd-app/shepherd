@@ -219,12 +219,14 @@ private struct QueuedRowActions: ViewModifier {
             content
                 .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                     Button("Delete", systemImage: "trash", role: .destructive) { actions.delete(id) }
-                    Button("Edit", systemImage: "pencil") { actions.edit(id) }
-                        .tint(Color.sh.textTertiary)
+                    if row.editable {
+                        Button("Edit", systemImage: "pencil") { actions.edit(id) }
+                            .tint(Color.sh.textTertiary)
+                    }
                 }
                 .contextMenu {
                     Button(steerLabel, systemImage: "arrow.turn.down.right") { actions.steer(id) }
-                    Button("Edit", systemImage: "pencil") { actions.edit(id) }
+                    if row.editable { Button("Edit", systemImage: "pencil") { actions.edit(id) } }
                     if row.canMoveToTop {
                         Button("Move to top", systemImage: "arrow.up.to.line") { actions.moveToTop(id) }
                     }
@@ -235,9 +237,9 @@ private struct QueuedRowActions: ViewModifier {
                     Button("Delete", systemImage: "trash", role: .destructive) { actions.delete(id) }
                 }
                 .accessibilityAction(named: steerLabel) { actions.steer(id) }
-                .accessibilityAction(named: "Edit") { actions.edit(id) }
                 .accessibilityAction(named: "Delete") { actions.delete(id) }
                 .accessibilityActions {
+                    if row.editable { Button("Edit") { actions.edit(id) } }
                     if let subagent = actions.subagent { Button("Run in subagent") { subagent(id) } }
                 }
         } else {

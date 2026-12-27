@@ -108,15 +108,14 @@ public enum KestrelSessionFile {
 
     /// What was said, oldest first, as "user: …" and "assistant: …" paragraphs, as `PiSessionFile.transcript` says a pi
     /// thread's: never thinking, tool calls or their results. Nil when nothing was said.
-    public static func transcriptText(sessionID: String, cwd: String, home: URL) -> String? {
-        transcriptText(file: transcriptFile(sessionID: sessionID, cwd: cwd, home: home))
+    public static func transcriptText(sessionID: String, cwd: String, home: URL, origins: URL?) -> String? {
+        transcriptText(file: transcriptFile(sessionID: sessionID, cwd: cwd, home: home), sessionID: sessionID, origins: origins)
     }
 
     /// `transcriptText` of any harness's transcript file (one RPC message a line).
-    package static func transcriptText(file: URL?) -> String? {
+    package static func transcriptText(file: URL?, sessionID: String, origins: URL?) -> String? {
         guard let url = file, let data = FileManager.default.contents(atPath: url.path) else { return nil }
-        let paragraphs = said(messages(data)).map { "\($0.role): \($0.text)" }
-        return paragraphs.isEmpty ? nil : paragraphs.joined(separator: "\n\n")
+        return SavedTranscript.text(messages(data), sessionID: sessionID, origins: origins)
     }
 
     /// How many messages were said in the conversation (a move's card counts them).
@@ -137,11 +136,12 @@ public enum KestrelSessionFile {
 
     /// A page of the transcript for a client's Copy Transcript (`NativeThreadRequest.transcriptSnapshot`), as
     /// `PiSessionFile.transcriptSnapshot` pages a pi thread's.
-    static func transcriptSnapshot(sessionID: String, cwd: String, home: URL, beforeEntryID: String?) -> NativeThreadResult {
-        transcriptSnapshot(transcript: transcriptFile(sessionID: sessionID, cwd: cwd, home: home), sessionID: sessionID, beforeEntryID: beforeEntryID)
+    static func transcriptSnapshot(sessionID: String, cwd: String, home: URL, beforeEntryID: String?, origins: ThreadOriginStore?) -> NativeThreadResult {
+        transcriptSnapshot(transcript: transcriptFile(sessionID: sessionID, cwd: cwd, home: home), sessionID: sessionID,
+                           beforeEntryID: beforeEntryID, origins: origins)
     }
 
-    static func transcriptSnapshot(transcript: URL?, sessionID: String, beforeEntryID: String?) -> NativeThreadResult {
+    static func transcriptSnapshot(transcript: URL?, sessionID: String, beforeEntryID: String?, origins: ThreadOriginStore?) -> NativeThreadResult {
         var snapshot = PiSessionPreview.empty(sessionID: sessionID, model: nil, thinking: nil)
         snapshot.supportedActions = []
         guard let url = transcript else {
@@ -152,9 +152,7 @@ public enum KestrelSessionFile {
             return .failure(code: "transcript_unavailable", message: "The saved transcript couldn’t be read. Nothing was copied.")
         }
         snapshot.generation = SHA256.hash(data: data).description
-        let history = said(messages(data)).enumerated().map { index, message in
-            NativeThreadMessage(entryID: String(index), role: message.role, blocks: [.init(kind: .text, text: message.text)])
-        }
+        let history = SavedTranscript.rows(messages(data), sessionID: sessionID, origins: origins)
         let end: Int
         if let beforeEntryID {
             guard let index = Int(beforeEntryID), history.indices.contains(index) else {

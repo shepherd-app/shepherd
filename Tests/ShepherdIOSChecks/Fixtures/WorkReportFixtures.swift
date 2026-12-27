@@ -15,6 +15,7 @@ extension FixtureCatalog {
             FixtureScreen(name: "work-reports-states", hosts: ThreadFixtures.hosts(preview: WorkReportFixture.states), routes: [.thread(thread)]),
             FixtureScreen(name: "work-reports-long", hosts: ThreadFixtures.hosts(preview: WorkReportFixture.long), routes: [.thread(thread)],
                           prepare: { await WorkReportFixture.open([0], in: $0) }),
+            FixtureScreen(name: "work-reports-queue", hosts: ThreadFixtures.hosts(preview: WorkReportFixture.queue), routes: [.thread(thread)]),
         ]
     }
 }
@@ -72,6 +73,29 @@ enum WorkReportFixture {
             return pasted
         }(),
     ])
+
+    /// Read mid-turn, then Up next: one steering, the person's own, and one waiting.
+    static let queue: NativeThreadSnapshot = {
+        var read = delivery("q3", [scrollback], at: 60_000)
+        read.origin = .steered
+        var snapshot = ThreadFixtures.rpc(F.snapshot([
+            F.user("q1", "Look at the open pull requests."),
+            F.tool("q2", "bash", args: #"{"command":"gh pr list"}"#, output: "2 open", at: 30_000),
+            read,
+            F.assistant("q4", "W12 just came back. Two others are ready to merge.", at: 90_000),
+            F.tool("q5", "bash", args: #"{"command":"gh pr checks 1448"}"#, output: "", status: "running", at: 100_000),
+        ], running: true))
+        func waiting(_ reports: [NativeWorkReport], _ state: NativeQueuedMessage.State) -> NativeQueuedMessage {
+            let sent = delivery("q", reports, at: 0)
+            var item = NativeQueuedMessage(id: UUID(), text: sent.blocks[0].text, sentAt: 0, state: state)
+            item.workReportBatch = sent.workReportBatch
+            return item
+        }
+        snapshot.queue = NativeQueue(items: [waiting([split], .steering),
+                                             NativeQueuedMessage(id: UUID(), text: "Then update the release notes.", sentAt: 0),
+                                             waiting([uploads, scrollback], .queued)])
+        return snapshot
+    }()
 
     static let long = F.snapshot([
         delivery("l1", [report(18, "Audit every settings write", .finished, (40...90).map {

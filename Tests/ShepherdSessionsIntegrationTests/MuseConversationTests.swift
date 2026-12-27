@@ -32,7 +32,7 @@ struct MuseConversationTests {
         let forked = try #require(try await h.server.forkConversation(of: agent, cwd: cwd))
         #expect(forked != session)
         let file = try #require(PiSessionFile.file(sessionID: forked, cwd: cwd, sessionsRoot: root))
-        #expect(PiSessionFile.transcript(file: file) == "user: pick a day\n\nassistant: Friday it is")
+        #expect(PiSessionFile.transcript(file: file, sessionID: "s", origins: nil) == "user: pick a day\n\nassistant: Friday it is")
     }
 
     @Test func copyAndSearchReadWhatWasSaidOnMuse() async throws {
@@ -43,7 +43,7 @@ struct MuseConversationTests {
         try transcript(["pick a day", "Friday it is"], sessionID: session, home: home)
 
         let file = MuseSessionFile.transcript(sessionID: session, cwd: cwd, home: home)
-        #expect(KestrelSessionFile.transcriptText(file: file) == "user: pick a day\n\nassistant: Friday it is")
+        #expect(KestrelSessionFile.transcriptText(file: file, sessionID: "s", origins: nil) == "user: pick a day\n\nassistant: Friday it is")
         let found = await PaletteContentSearch.search(query: "friday", agents: [(agentID, session, cwd)],
                                                       sessionsRoot: h.server.pi.sessionsRoot, adapters: [(home, [agentID])])
         #expect(found.map(\.agentID) == [agentID])

@@ -198,8 +198,8 @@ struct PiSessionPreviewTests {
         var pages: [[NativeThreadMessage]] = []
         var cursor: String?
         repeat {
-            let result = engine == "pi" ? PiSessionFile.transcriptSnapshot(file: url, sessionID: "s", beforeEntryID: cursor)
-                : KestrelSessionFile.transcriptSnapshot(transcript: url, sessionID: "s", beforeEntryID: cursor)
+            let result = engine == "pi" ? PiSessionFile.transcriptSnapshot(file: url, sessionID: "s", beforeEntryID: cursor, origins: nil)
+                : KestrelSessionFile.transcriptSnapshot(transcript: url, sessionID: "s", beforeEntryID: cursor, origins: nil)
             guard case .snapshot(let page) = result else { Issue.record("no page: \(result)"); return }
             #expect(RPCThreadState.bytes(page) <= RPCThreadState.snapshotLimit)
             pages.insert(page.messages, at: 0)

@@ -902,7 +902,8 @@ struct PadTurnContent: View, Equatable {
         var actions = AgentTurnActions()
         guard !projectTranscript else { return actions }
         if store.canRetry(row, running: running) {
-            actions.retry = { [store] in Task { await store.retry(row) } }
+            let composer = ComposerStates.shared.state(for: ref).promptComposer
+            actions.retry = { [store] in Task { await store.retry(row, composer: composer) } }
         }
         actions.review = { path in ReviewHooks.open(thread: ref, file: path, navigator: navigator) }
         actions.reviewChanges = { ReviewHooks.open(thread: ref, file: nil, navigator: navigator) }
