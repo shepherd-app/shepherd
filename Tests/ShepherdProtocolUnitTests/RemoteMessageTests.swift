@@ -439,6 +439,7 @@ enum RemoteSamples {
                     HostProviderStatus(id: "acme", name: "Acme", badge: "Subscription", auth: .notSignedIn,
                                        signIn: HostProviderSignIn(id: "acme", name: "Acme", oauth: "Acme account", apiKey: "Acme key", keyForm: false))]),
         .extensions(hostExtensions),
+        .providers([HostProviderStatus(id: "meta", name: "Meta", badge: "Subscription", auth: .checkFailed, problem: "Try again.")]),
         .providers([observed]),
     ]
     static let observed: HostProviderStatus = {
@@ -1136,6 +1137,7 @@ struct RemoteReplyTests {
         .models(id: 13, models: ["anthropic/claude-4"], defaultModel: "anthropic/claude-4",
                 newThreadModels: ["anthropic/claude-4", "kestrel:anthropic/claude-4"], enabledHarnesses: ["pi", "kestrel"],
                 names: ["kestrel:anthropic/claude-4": "Claude 4"]),
+        .models(id: 16, models: [], defaultModel: nil, newThreadModels: [], enabledHarnesses: ["muse"], museEmptyReason: .rejected),
         .models(id: 14, models: ["anthropic/claude-4"], defaultModel: "anthropic/claude-4", newThreadModels: ["anthropic/claude-4"],
                 enabledHarnesses: ["pi", "antigravity"], failedHarnesses: ["antigravity"]),
         .models(id: 12, models: ["anthropic/claude-4", "openai/gpt-5"], defaultModel: nil, withoutThinking: [],

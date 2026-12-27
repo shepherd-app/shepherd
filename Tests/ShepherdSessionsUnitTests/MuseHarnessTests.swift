@@ -25,6 +25,33 @@ struct MuseHarnessTests {
         #expect(!MuseDistribution.validVersion("../1.5.1-R11278.1"))
     }
 
+    @Test func accountCheckFailuresAreNeitherLogoutNorCachedSuccess() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let accounts = MuseAccounts(home: home, executable: { nil }, readKey: { "fixture" }, writeKey: { _ in })
+        let failed = [
+            accounts.inventory { throw URLError(.timedOut) },
+            accounts.inventory { throw CocoaError(.fileReadUnknown) },
+            accounts.inventory { (nil, "private") },
+            accounts.inventory { ("unexpected", nil) }
+        ]
+        for rows in failed {
+            #expect(rows.map(\.auth) == [.checkFailed, .apiKey])
+            #expect(rows[0].problem != nil && !rows[0].isSignedIn && rows[0].detail == nil && rows[0].usage == nil)
+            let data = try JSONEncoder().encode(rows)
+            #expect(try JSONDecoder().decode([HostProviderStatus].self, from: data) == rows)
+            struct Legacy: Decodable { var auth: String; var problem: String? }
+            let legacy = try JSONDecoder().decode([Legacy].self, from: data)
+            #expect(legacy[0].auth == "notSignedIn" && legacy[0].problem != nil)
+        }
+        let recovered = accounts.inventory { ("accountLogin", "Fixture") }
+        #expect(recovered.map(\.auth) == [.signedIn, .apiKey])
+        #expect(recovered[0].problem == nil && recovered[0].detail == "Fixture")
+        let out = accounts.inventory { ("loggedOut", nil) }
+        #expect(out[0].auth == .notSignedIn && out[0].problem == nil)
+        let locked = MuseAccounts(home: home, executable: { nil }, readKey: { throw CocoaError(.fileReadNoPermission) }, writeKey: { _ in })
+        #expect(locked.inventory { ("accountLogin", nil) }[1].auth == .checkFailed)
+    }
+
     @Test func accountAndCatalogNeverInheritMeteredBilling() {
         let env = MuseHarness.environment(home: URL(fileURLWithPath: "/fixture/muse"), inherited: [
             "META_API_KEY": "shell", "MUSE_HOME": "/personal", "XDG_CONFIG_HOME": "/personal",
@@ -70,6 +97,12 @@ struct MuseHarnessTests {
         }
         try record(2000, 70)
         try record(1000, 45)
+        let accounts = MuseAccounts(home: home, executable: { nil }, readKey: { nil }, writeKey: { _ in })
+        #expect(accounts.inventory { throw URLError(.timedOut) }[0].usage == nil)
+        #expect(accounts.inventory { ("loggedOut", nil) }[0].usage == nil)
+        #expect(accounts.inventory { ("accountLogin", nil) }[0].usageObservedAt == 2)
+        let keyed = MuseAccounts(home: home, executable: { nil }, readKey: { "fixture" }, writeKey: { _ in })
+        #expect(keyed.inventory { ("accountLogin", nil) }[0].usage == nil)
         var status = HostProviderStatus(id: "meta", name: "Meta", badge: "Subscription", auth: .signedIn)
         MuseUsage.apply(to: &status, home: home)
         #expect(status.usageObservedAt == 2)

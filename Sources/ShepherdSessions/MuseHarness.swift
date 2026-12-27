@@ -212,6 +212,13 @@ struct MuseHarness: AgentHarness {
         let timeout: TimeInterval = 30
         let deadline = ContinuousClock.now + .seconds(timeout)
         var pending = Data(), expected = 1, saved: ModelListing?, askAgain: ContinuousClock.Instant?, empty = false
+        let deliver = answered
+        var unconfirmed = false
+        func discovered(_ rows: [[String: Any]]) -> ModelListing {
+            var listing = Self.listing(rows)
+            if unconfirmed { listing.failedHarnesses = [AgentEngine.muse.rawValue] }
+            return listing
+        }
         let exchange: (Data) throws -> Data? = { chunk in
             pending.append(chunk)
             var reply = Data()
@@ -220,7 +227,16 @@ struct MuseHarness: AgentHarness {
                 pending.removeSubrange(...end)
                 guard let frame = try JSONSerialization.jsonObject(with: line) as? [String: Any], frame["method"] == nil,
                       frame["id"] as? Int == expected else { continue }
-                let result = frame["result"] as? [String: Any]
+                guard frame["jsonrpc"] as? String == "2.0" else { return nil }
+                let result = frame["error"] == nil ? frame["result"] as? [String: Any] : nil
+                // Only account/read can establish logout. Never infer it from
+                // the number of rows in a model/list response.
+                let accountReply = expected == 2
+                func answered(_ listing: ModelListing) {
+                    var listing = listing
+                    if accountReply, result?["state"] as? String == "loggedOut" { listing.museEmptyReason = .loggedOut }
+                    deliver(listing)
+                }
                 expected += 1
                 switch expected - 1 {
                 case 1:
@@ -237,10 +253,13 @@ struct MuseHarness: AgentHarness {
                         answered(ModelListing(models: [], defaultModel: nil))
                         return nil
                     }
+                    // Discovery may display a saved list. It must not become
+                    // evidence that the selected account can launch a model.
+                    unconfirmed = !forLaunch && (try? accountReady(state, usingKey: usingKey)) != true
                     reply.append(request(3, "model/list"))
                 case 3:
                     guard let rows = result?["models"] as? [[String: Any]] else { return nil }
-                    let found = Self.listing(rows)
+                    let found = discovered(rows)
                     guard !found.models.isEmpty else {
                         empty = true
                         return nil
@@ -251,7 +270,7 @@ struct MuseHarness: AgentHarness {
                     askAgain = .now + refreshWait
                 default:
                     if let rows = result?["models"] as? [[String: Any]] {
-                        let found = Self.listing(rows)
+                        let found = discovered(rows)
                         if !found.models.isEmpty, found != saved { revised?(found) }
                     }
                     return nil
@@ -274,7 +293,7 @@ struct MuseHarness: AgentHarness {
         guard String(decoding: ran.errors, as: UTF8.self).contains("model-catalog fetch rejected the credential") else {
             throw Problem(description: "Muse Code has no models to list yet.")
         }
-        answered(ModelListing(models: [], defaultModel: nil))
+        answered(ModelListing(models: [], defaultModel: nil, museEmptyReason: .rejected))
     }
 
     /// The first thing an ask said, for a caller that doesn't wait for the rest.

@@ -233,6 +233,8 @@ public struct HostProviderStatus: Codable, Hashable, Sendable, Identifiable {
         /// pi said its refresh failed: sign in again on the host.
         case expired
         case notSignedIn
+        /// No answer to the account check. Not evidence for either sign-in or sign-out.
+        case checkFailed
         case signingIn
         /// A key saved in the host's pi.
         case apiKey
@@ -248,7 +250,21 @@ public struct HostProviderStatus: Codable, Hashable, Sendable, Identifiable {
     public var name: String
     /// "Subscription", "API key" or "Custom".
     public var badge: String
-    public var auth: Auth
+    // Older peers require a known Auth raw value. Send their existing failure shape
+    // (notSignedIn + problem) and a flag they can ignore, never a new enum value.
+    private enum CodingKeys: String, CodingKey {
+        case id, name, badge, wireAuth = "auth", checkFailed, detail, problem, accounts, activeAccount
+        case accountList, rotate, signIn, usage, usageObservedAt, balance
+    }
+    private var wireAuth: Auth = .notSignedIn
+    private var checkFailed: Bool?
+    public var auth: Auth {
+        get { checkFailed == true ? .checkFailed : wireAuth }
+        set {
+            wireAuth = newValue == .checkFailed ? .notSignedIn : newValue
+            checkFailed = newValue == .checkFailed ? true : nil
+        }
+    }
     /// The plan ("Claude Pro or Max"), the variable ("$OPENAI_API_KEY") or the base URL; never a value.
     public var detail: String?
     /// A failed sign-out, or another problem the Mac's row shows.
@@ -280,17 +296,17 @@ public struct HostProviderStatus: Codable, Hashable, Sendable, Identifiable {
         self.id = id
         self.name = name
         self.badge = badge
-        self.auth = auth
         self.detail = detail
         self.problem = problem
         self.accounts = accounts
         self.activeAccount = activeAccount
+        self.auth = auth
     }
 
     public var isSignedIn: Bool {
         switch auth {
         case .signedIn, .apiKey, .environment, .noKey: true
-        case .expired, .notSignedIn, .signingIn: false
+        case .expired, .notSignedIn, .signingIn, .checkFailed: false
         }
     }
 }
