@@ -205,7 +205,7 @@ extension CodexBridge {
         try endCompaction(aborted: true, error: error)
         try withdrawQuestions(turnOnly: stop != "aborted")
         // The host dropped the message that opened the turn when Codex took it, so it is said here when Codex never said it.
-        if let turn, let opening = try unread(by: turn) { try sayUser(opening) }
+        if let turn { try unread(by: turn) }
         turn = nil
         compactionTurn = nil
         turnProblem = nil
@@ -257,20 +257,21 @@ extension CodexBridge {
     }
 
     /// The person's message, saved and announced where Codex has it.
-    func sayUser(_ submission: Submission) throws {
+    func sayUser(_ submission: Submission, unread: Bool = false) throws {
         guard !submission.isReport else { return }
         var blocks: [CodexFrame] = [["type": "text", "text": submission.text]]
         blocks += submission.frame["images"] as? [CodexFrame] ?? []
-        let message: CodexFrame = ["role": "user", "content": blocks, "timestamp": timestamp]
         try closeStream(stop: "stop")
-        try host(["type": "message_start", "message": message])
-        if let opening = conversation.binding.unread?.last, opening.id == submission.id,
-           let identity = opening.archiveID, !submission.steers {
-            var archived = message
-            archived["codexOpeningID"] = identity
-            try conversation.transcript.append(archived)
+        let time = timestamp
+        let message: CodexFrame = ["role": "user", "content": blocks, "timestamp": time]
+        if unread {
+            try conversation.archiveUnread(id: submission.id, text: submission.text, images: submission.images,
+                                           row: message) {
+                try host(["type": "message_start", "message": message])
+            }
             try host(["type": "message_end", "message": message])
         } else {
+            try host(["type": "message_start", "message": message])
             try finish(message)
         }
     }

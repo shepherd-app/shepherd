@@ -8,6 +8,8 @@ struct CodexAdapterTests {
     final class Fixture {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("codex-\(UUID())")
         var host = [CodexFrame]()
+        var failUserStart = false
+        struct Interrupted: Error {}
         var server = [CodexFrame]()
         var time = Date(timeIntervalSince1970: 2_000_000_000)
 
@@ -21,7 +23,13 @@ struct CodexAdapterTests {
             let config = try CodexConfiguration(environment: environment.merging(extra) { _, new in new }, cwd: "/fixture",
                                                 hookCommand: hookCommand)
             return try CodexBridge(configuration: config, now: { [unowned self] in time },
-                                   host: { [unowned self] in host.append($0) }, server: { [unowned self] in server.append($0) })
+                                   host: { [unowned self] frame in
+                                       if failUserStart, frame["type"] as? String == "message_start",
+                                          (frame["message"] as? CodexFrame)?["role"] as? String == "user" {
+                                           throw Interrupted()
+                                       }
+                                       host.append(frame)
+                                   }, server: { [unowned self] in server.append($0) })
         }
 
         func requests(_ method: String) -> [CodexFrame] { server.filter { $0["method"] as? String == method } }
@@ -843,6 +851,65 @@ struct CodexAdapterTests {
         #expect(try Data(contentsOf: history.transcript.file).starts(with: archive))
     }
 
+    @Test(arguments: [false, true])
+    func interruptedUnreadAppendRepairsOnlyTheStagedRow(alreadyAppended: Bool) throws {
+        let fixture = Fixture()
+        let first = try fixture.open()
+        fixture.failUserStart = true // real host sink, after journal write and before transcript append
+        #expect(throws: Fixture.Interrupted.self) { try fixture.lose(first) }
+        fixture.failUserStart = false
+        let archive = first.conversation.transcript
+        #expect(archive.lines.isEmpty)
+        let queue = archive.directory.appendingPathComponent("thread.codex.unread.json")
+        let staged = try Data(contentsOf: queue)
+        let binding = archive.directory.appendingPathComponent("thread.codex.json")
+        let original = try Data(contentsOf: binding)
+        if alreadyAppended {
+            _ = try fixture.bridge()
+            // Recreate interruption after the append, before either commit write.
+            try original.write(to: binding)
+            try staged.write(to: queue)
+        }
+        let restored = try fixture.resume()
+        let lines = restored.conversation.transcript.lines
+        #expect(lines.count == 1)
+        let row = try #require(try JSONSerialization.jsonObject(with: lines[0]) as? CodexFrame)
+        let opening = try #require(restored.conversation.binding.unread?.first)
+        #expect(opening.matches(row) && opening.archiveID != nil && opening.text == "first")
+        #expect(opening.images == [.init(mimeType: "image/png", data: "AA==")])
+        #expect(handovers(fixture).isEmpty && fixture.requests("turn/start").count == 1)
+        try fixture.send(restored, "next", id: "2")
+        #expect(try fixture.input() == [Self.unread + "first", "data:image/png;base64,AA==", "next"])
+        try fixture.begin(restored, turn: "second")
+        try fixture.read(restored, turn: "second")
+        let reopened = try fixture.resume()
+        #expect(reopened.conversation.binding.unread == nil)
+        #expect(reopened.conversation.transcript.lines.filter { $0 == lines[0] }.count == 1)
+    }
+
+    @Test func legacyMigrationRejectsExtraOrReorderedContentWithoutWrites() throws {
+        let text = ["type": "text", "text": "early"]
+        let image = ["type": "image", "mimeType": "image/png", "data": "AA=="]
+        let other = ["type": "text", "text": "also important"]
+        for blocks in [[text, other, image], [text, image, other], [image, text],
+                       [text, ["type": "audio"], image], [text, image, image],
+                       [["type": "unknown", "text": "early"], image]] {
+            let fixture = Fixture()
+            let archive = try AdapterTranscript(home: fixture.directory, session: "thread")
+            try archive.save()
+            try archive.append(["role": "user", "content": blocks])
+            let before = try Data(contentsOf: archive.file)
+            let binding = archive.directory.appendingPathComponent("thread.codex.json")
+            let legacy = Data(#"{"threadID":"old","unread":[{"id":"original","text":"early","images":[{"mimeType":"image/png","data":"AA=="}]}]}"#.utf8)
+            try legacy.write(to: binding)
+            #expect(throws: CodexFailure.self) { _ = try fixture.bridge() }
+            #expect(try Data(contentsOf: archive.file) == before)
+            #expect(try Data(contentsOf: binding) == legacy)
+            #expect(!FileManager.default.fileExists(atPath: archive.directory.appendingPathComponent("thread.codex.unread.json").path))
+            #expect(fixture.server.isEmpty)
+        }
+    }
+
     @Test func legacyUnreadMigratesBeforeBindingLossAndStaysConsumed() throws {
         let fixture = Fixture()
         let transcript = try AdapterTranscript(home: fixture.directory, session: "thread")
@@ -863,7 +930,7 @@ struct CodexAdapterTests {
         #expect(content.last?["image_url"] as? String == "data:image/png;base64,AA==")
         let id = try #require(fixture.requests("thread/inject_items").last?["id"] as? Int)
         let receipt = Data(#"{"jsonrpc":"2.0","id":\#(id),"result":{}}"#.utf8)
-        try bridge.receiveServer(try #require(try JSONSerialization.jsonObject(with: receipt) as? CodexFrame))
+        try bridge.receiveServerLine(receipt)
         try FileManager.default.removeItem(at: binding)
         let restored = try CodexConversation(home: fixture.directory, session: "thread", seed: nil)
         #expect(restored.binding.unread == nil)
@@ -891,6 +958,13 @@ struct CodexAdapterTests {
 
     @Test func injectionReceiptsUseStrictJSONTypesAndFenceAmbiguousDelivery() throws {
         let invalid = [
+            #"{"id":false,"id":ID,"result":{}}"#,
+            #"{"id":ID,"i\u0064":ID,"result":{}}"#,
+            #"{"id":ID,"result":null,"result":{}}"#,
+            #"{"id":ID,"result":{},"res\u0075lt" : false}"#,
+            #"{"id":ID,"error":{"code":false,"code":-32600,"message":"no","data":{"codexErrorInfo":"contextWindowExceeded"}}}"#,
+            #"{"id":ID,"error":{"code":-32600,"c\u006fde":-32600,"message":"no","data":{"codexErrorInfo":"contextWindowExceeded"}}}"#,
+            #"{"id":ID,"error":{"code":-32600,"message":"no","data":{"codexErrorInfo":"other","codexErrorInfo":"contextWindowExceeded"}}}"#,
             #"{"id":ID,"method":false,"result":{}}"#,
             #"{"id":ID,"method":"unexpected","result":{}}"#,
             #"{"id":ID,"params":{},"result":{}}"#,
@@ -914,10 +988,9 @@ struct CodexAdapterTests {
             let bridge = try fixture.resume(env)
             let id = try #require(fixture.requests("thread/inject_items").last?["id"] as? Int)
             let data = Data(json.replacingOccurrences(of: "ID", with: String(id)).utf8)
-            let frame = try #require(try JSONSerialization.jsonObject(with: data) as? CodexFrame)
             let queue = fixture.directory.appendingPathComponent("sessions/thread.codex.unread.json")
             let before = try Data(contentsOf: queue)
-            #expect(throws: CodexFailure.self) { try bridge.receiveServer(frame) }
+            #expect(throws: CodexFailure.self) { try bridge.receiveServerLine(data) }
             try bridge.receiveServer(["id": id, "result": [:]])
             try FileManager.default.removeItem(at: fixture.directory.appendingPathComponent("sessions/thread.codex.json"))
             #expect(throws: CodexFailure.self) { _ = try fixture.bridge(env) }

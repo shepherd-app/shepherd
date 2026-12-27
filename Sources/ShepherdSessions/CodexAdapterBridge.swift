@@ -267,6 +267,50 @@ final class CodexBridge: ToolHookAdapter {
             || data["input_error_code"] as? String == "input_too_large"
     }
 
+    /// During injection, inspect member names before Foundation collapses
+    /// duplicate keys. The normal JSON parser still validates the whole frame.
+    func receiveServerLine(_ line: Data) throws {
+        let injection = pending.first { $0.value.injection }?.key
+        guard injection == nil || Self.uniqueMembers(line),
+              let frame = (try? JSONSerialization.jsonObject(with: line)) as? CodexFrame else {
+            if let injection { pending[injection] = nil }
+            throw CodexFailure(.unreadable)
+        }
+        try receiveServer(frame)
+    }
+
+    private static func uniqueMembers(_ line: Data) -> Bool {
+        // JSON-RPC lines are UTF-8. Decode each quoted key as a JSON string
+        // so escaped spellings compare equal, without interpreting string values.
+        guard !line.contains(0) else { return false }
+        var objects = [Set<String>]()
+        var i = line.startIndex
+        while i < line.endIndex {
+            let start = i
+            let byte = line[i]
+            i += 1
+            switch byte {
+            case 123: objects.append([]) // {
+            case 125: guard objects.popLast() != nil else { return false } // }
+            case 34: // "
+                while i < line.endIndex && line[i] != 34 {
+                    i += line[i] == 92 ? 2 : 1
+                }
+                guard i < line.endIndex else { return false }
+                i += 1
+                let end = i
+                while i < line.endIndex && [9, 10, 13, 32].contains(line[i]) { i += 1 }
+                if i < line.endIndex, line[i] == 58 {
+                    guard !objects.isEmpty,
+                          let key = try? JSONDecoder().decode(String.self, from: line[start..<end]),
+                          objects[objects.count - 1].insert(key).inserted else { return false }
+                }
+            default: break
+            }
+        }
+        return objects.isEmpty
+    }
+
     func receiveServer(_ frame: CodexFrame) throws {
         let id = Self.integer(frame["id"])
         guard let method = frame["method"] as? String, frame["result"] == nil, frame["error"] == nil else {
@@ -917,10 +961,8 @@ final class CodexBridge: ToolHookAdapter {
         return sent
     }
 
-    /// `turn` is over. A steer it never read goes back to the host, once; the answer is the message that opened the turn
-    /// when Codex never recorded that one either. The host has let that one go, so it is kept for the next message.
-    @discardableResult
-    func unread(by turn: String) throws -> Submission? {
+    /// Return unread steers once. The host let the opening go, so archive it for the next message.
+    func unread(by turn: String) throws {
         // One still unanswered is settled by its answer.
         let over = submissions.filter { $0.turn == turn && $0.state != .sent }
         // Last first, so what each puts back keeps its order.
@@ -928,13 +970,9 @@ final class CodexBridge: ToolHookAdapter {
         // An unconfirmed one was reported as failed, so the host has it already.
         returned += over.filter { $0.steers && $0.state == .accepted && !$0.isReport }.map(\.text)
         try sayQueue()
-        let opening = over.first { !$0.steers }
-        if let opening, !opening.isReport {
-            let message = CodexBinding.Message(id: opening.id, text: opening.text, images: opening.images,
-                                               archiveStart: conversation.transcript.lines.count, archiveID: UUID().uuidString)
-            try conversation.update { $0.unread = ($0.unread ?? []) + [message] }
+        if let opening = over.first(where: { !$0.steers }) {
+            try sayUser(opening, unread: true)
         }
-        return opening
     }
 
     /// `queue_update`: the steers the host must not take as read, by the text their user messages will carry.
@@ -988,7 +1026,7 @@ final class CodexBridge: ToolHookAdapter {
             if overtaken { return }
             // It may have finished before this answer.
             if bridge.ended.contains(turn) {
-                if let opening = try bridge.unread(by: turn) { try bridge.sayUser(opening) }
+                try bridge.unread(by: turn)
                 try bridge.answerStops()
                 // `turnCompleted` ended the run, or asked whether it may, unless the turn never opened here.
                 if frame[Self.carried] != nil, let unopened { return try bridge.settle(unopened, turn: turn) }
