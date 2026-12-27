@@ -6,6 +6,40 @@ import ShepherdRemote
 @testable import ShepherdSessions
 import ShepherdTestSupport
 
+extension Fixture {
+    /// A persisted reviewer assignment; no desk is running yet.
+    static func interruptedReviewer(_ reader: Agent, on server: SessionServer) async throws -> (owner: AgentID, target: AgentID) {
+        let space = try #require(server.state.spaces.first { $0.id == reader.spaceID })
+        var owner = Fixture.agent(in: space, name: "Lead")
+        let target = AgentID(), now = Date()
+        var lead = OrchestratorLead()
+        try lead.add(.init(title: "Change", brief: "Make", spaceID: space.id), at: now)
+        _ = lead.claim(1, thread: target, branch: "feature", at: now)
+        _ = lead.started(1, thread: target, model: nil)
+        lead.turnEnded(target, text: "Done", pullRequest: .init(number: 1, url: "a", merged: false, head: "abc"), at: now)
+        try lead.add(.init(title: "Read", brief: "Review", spaceID: space.id, reviews: 1), at: now)
+        _ = lead.claim(2, thread: reader.id, branch: "review", at: now)
+        _ = lead.started(2, thread: reader.id, model: nil)
+        lead.work[1].continuation = .init(operation: UUID(), conversation: reader.effectivePiSessionID)
+        owner.agent.orchestrator = lead
+        try await server.addAgent(owner.agent, withTab: owner.tab)
+        return (owner.agent.id, target)
+    }
+
+    static func changeReview(_ change: String, owner: AgentID, target: AgentID, on server: SessionServer) async throws {
+        let now = Date()
+        try await server.commitStateOffQueue { state in
+            guard let index = state.agents.firstIndex(where: { $0.id == owner }) else { throw SessionServerError.noSuchAgent(owner) }
+            if change == "stop" {
+                _ = state.agents[index].orchestrator?.stop(at: now)
+            } else {
+                let pr = OrchestratorPullRequest(number: 1, url: "a", merged: false, head: change == "head" ? "def" : "abc", checks: .passed)
+                _ = state.agents[index].orchestrator?.pullRequestSeen(target, pr, at: now)
+            }
+        }
+    }
+}
+
 private final class RestartPreparationGate: @unchecked Sendable {
     // Scratch server queue owned.
     var pending: (() -> Void)?
@@ -57,6 +91,32 @@ struct AgentRecoveryTests {
             env: ["STUB_PI_LOG": log.path, "SHEPHERD_AGENT_ID": original.agent.id.rawValue], runtime: .rpc), resuming: "stub-session")
         try await host.server.updatePaneSession(tabID: original.agent.tabID, paneID: try #require(original.agent.paneID), sessionID: session.id)
         return PiAgent(host: host, agent: original.agent, sessionID: session.id, log: log)
+    }
+
+    @Test(arguments: ["stop", "head", "checks"])
+    func onlyTheDeskMayRecoverAssignedWorkers(_ change: String) async throws {
+        let (pi, host) = try await restartedMidTurn()
+        defer { host.stop() }
+        let server = host.server, id = pi.agent.id
+        // Stub Pi doesn't publish its session through the status extension.
+        try await server.commitStateOffQueue { state in
+            guard let index = state.agents.firstIndex(where: { $0.id == id }) else { throw SessionServerError.noSuchAgent(id) }
+            state.agents[index].piSessionID = "stub-session"
+        }
+        let reader = try #require(server.state.agents.first { $0.id == id })
+        #expect(await server.agentsNeedingStartupRecovery().contains(reader.id))
+        let (owner, target) = try await Fixture.interruptedReviewer(reader, on: server)
+        try await Fixture.changeReview(change, owner: owner, target: target, on: server)
+        #expect(await server.agentsNeedingStartupRecovery().isEmpty)
+        let restored = try await resume(pi, on: host)
+        let ready = try await restored.ready()
+        try await eventually("legacy checkpoint retired without engine resume") {
+            try await server.enqueue { server.handOffCheckpoint(for: reader.id) == nil }
+        }
+        #expect(restored.stdin("get_restart_recovery").isEmpty && restored.stdin("resume_session").isEmpty)
+        #expect(restored.stdin("prompt").isEmpty)
+        #expect(try await restored.send("explicit input", from: ready).failureCode == nil)
+        #expect(try await restored.waitForStdin("prompt")["message"] as? String == "explicit input")
     }
 
     @Test func recoveryBootstrapFinishesWhenOwnershipIsBoundAfterPiAlreadyServes() async throws {

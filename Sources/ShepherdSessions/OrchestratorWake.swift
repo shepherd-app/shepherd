@@ -27,9 +27,16 @@ struct InterruptedWork: Sendable {
     }
 
     func matches(_ lead: OrchestratorLead) -> Bool {
-        !cancellation.isCancelled && !lead.stopped && item.state == .working && item.brief == nil
-            && lead[item.id] == item && lead.work(of: worker)?.id == item.id
-            && (item.reviews == nil || (item.reviewingHead != nil && lead.isCurrentReviewer(item)))
+        // A checks refresh, quiet reminder or detail change is not a new assignment.
+        guard !cancellation.isCancelled, !lead.stopped, let current = lead[item.id],
+              current.state == .working, current.brief == nil, current.threadID == worker,
+              current.createdAt == item.createdAt, current.updatedAt == item.updatedAt,
+              current.continuation == item.continuation, current.spaceID == item.spaceID,
+              current.branch == item.branch, current.reviews == item.reviews,
+              current.reviewingHead == item.reviewingHead,
+              current.pullRequest?.head == item.pullRequest?.head,
+              current.pullRequest?.url == item.pullRequest?.url else { return false }
+        return current.reviews == nil || (current.reviewingHead != nil && lead.isCurrentReviewer(current))
     }
 
     func matches(_ state: ShepherdState) -> Bool {

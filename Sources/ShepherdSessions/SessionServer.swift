@@ -8539,23 +8539,42 @@ public final class SessionServer: @unchecked Sendable {
         }
         pending.dispatched = true
         peerDeliveries[id] = pending
-        thread.lastInputFromPerson = false
-        let interrupted = pending.receipt?.wake.interrupted
-        let operation = pending.receipt?.wake.operation ?? UUID()
-        thread.send(id: operation, text: pending.text, delivery: .followUp, images: [], alone: true, fleetResultID: pending.fleetResultID,
-                    fromPerson: false, authorization: { [weak self] in
-            guard let interrupted else { return true }
-            guard let self, self.peerDeliveries[id]?.receipt?.wake.operation == operation else { return false }
-            return interrupted.authorized(on: self, for: interrupted.worker)
-        }) { [weak self] result in
-            if case .accepted(let accepted) = result, accepted == operation, let self {
-                let receipt = self.peerDeliveries.removeValue(forKey: id)?.receipt
-                if let interrupted, !interrupted.authorized(on: self, for: interrupted.worker, accepting: true) { return }
-                receipt?.accepted()
+        sendPeerTask(pending.text, to: thread, fleetResultID: pending.fleetResultID, wake: pending.receipt?.wake,
+                     deliveryID: id) { [weak self] accepted in
+            if accepted {
+                self?.peerDeliveries.removeValue(forKey: id)?.receipt?.accepted()
             } else if self?.peerDeliveries[id]?.receipt != nil {
                 // The Orchestrator's durable outbox still owns this work.
                 self?.peerDeliveries.removeValue(forKey: id)
             }
+        }
+    }
+
+    /// Both transports use the same receipt and the same authority through the engine's input gate.
+    private func sendPeerTask(_ text: String, to thread: RPCThreadState, fleetResultID: UUID?, wake: OrchestratorWake?,
+                              deliveryID: Int? = nil, done: @escaping (Bool) -> Void) {
+        let operation = wake?.operation ?? UUID(), attempt = wake?.interrupted
+        let authorized = { [weak self] (accepting: Bool) -> Bool in
+            guard let attempt else { return true }
+            guard let self else { return false }
+            if let deliveryID, self.peerDeliveries[deliveryID]?.receipt?.wake.operation != operation { return false }
+            return attempt.authorized(on: self, for: attempt.worker, accepting: accepting)
+        }
+        // canRecoverCheckpoint admitted this as the only input. Do not let a busy thread
+        // queue it: queued messages cannot carry this runtime authorization.
+        if let attempt {
+            guard !thread.piBusy, thread.kestrelFeatures?.interruptedInput == nil else { done(false); return }
+            thread.kestrelFeatures?.interruptedInput = .init(operation: operation, cancellation: attempt.cancellation,
+                                                             authorized: { authorized(false) })
+        }
+        thread.lastInputFromPerson = false
+        thread.send(id: operation, text: text, delivery: .followUp, images: [], alone: true, fleetResultID: fleetResultID,
+                    fromPerson: false, authorization: { authorized(false) }) { [weak thread] result in
+            if thread?.kestrelFeatures?.interruptedInput?.operation == operation {
+                thread?.kestrelFeatures?.interruptedInput = nil
+            }
+            if case .accepted(let accepted) = result, accepted == operation { done(authorized(true)) }
+            else { done(false) }
         }
     }
 
@@ -8623,19 +8642,7 @@ public final class SessionServer: @unchecked Sendable {
                     continuation.resume(returning: false)
                     return
                 }
-                thread.lastInputFromPerson = false
-                let operation = wake?.operation ?? UUID()
-                thread.send(id: operation, text: text, delivery: .followUp, images: [], alone: true,
-                            fleetResultID: fleetResultID, fromPerson: false, authorization: { [weak self] in
-                    guard let attempt = wake?.interrupted else { return true }
-                    guard let self else { return false }
-                    return attempt.authorized(on: self, for: agentID)
-                }) { result in
-                    if case .accepted(let accepted) = result, accepted == operation,
-                       wake?.interrupted?.authorized(on: self, for: agentID, accepting: true) != false {
-                        continuation.resume(returning: true)
-                    } else { continuation.resume(returning: false) }
-                }
+                sendPeerTask(text, to: thread, fleetResultID: fleetResultID, wake: wake) { continuation.resume(returning: $0) }
             }
         }
     }
@@ -13682,6 +13689,7 @@ public final class SessionServer: @unchecked Sendable {
             Set(self.store.state.agents.compactMap { agent -> AgentID? in
                 guard self.allowsAgentRecovery(agent.id),
                       let saved = try? self.agentRecovery.checkpoint(for: agent.id),
+                      !self.orchestratorOwnsRecovery(agent.id),
                       saved.sessionID == agent.effectivePiSessionID,
                       saved.attempts < AgentRecoveryStore.attemptLimit,
                       saved.active || saved.operationID != nil
@@ -13837,6 +13845,15 @@ public final class SessionServer: @unchecked Sendable {
             recoveryAgentIndexBuildCount += 1
         }
         return recoveryAgentIndices?.indices[id]
+    }
+
+    /// The desk alone may continue assigned work. Membership outlives Stop and review
+    /// supersession, including when the host restores checkpoints before it installs the desk.
+    private func orchestratorOwnsRecovery(_ id: AgentID) -> Bool {
+        store.state.agents.contains { agent in
+            guard let lead = agent.orchestrator else { return false }
+            return (agent.id == id && lead.stopped) || lead.work(of: id) != nil
+        }
     }
 
     private func allowsAgentRecovery(_ id: AgentID) -> Bool {
@@ -14026,6 +14043,15 @@ public final class SessionServer: @unchecked Sendable {
                 try agentRecovery.save(nil, for: id)
                 restored = true
                 return
+            }
+            // Opening a dormant worker manually must not bypass the startup exclusion.
+            // Preserve queued input for explicit review, never resume the engine or drain it.
+            if !handingOff.contains(id), orchestratorOwnsRecovery(id) {
+                checkpoint.active = false
+                checkpoint.operationID = nil
+                checkpoint.token = nil
+                checkpoint.fence = nil
+                checkpoint.paused = checkpoint.paused || !checkpoint.items.isEmpty || !checkpoint.pending.isEmpty
             }
             if checkpoint.active || (!checkpoint.paused && (!checkpoint.items.isEmpty || !checkpoint.pending.isEmpty)) {
                 // Commit the attempt before any model call, including a crash during recovery.

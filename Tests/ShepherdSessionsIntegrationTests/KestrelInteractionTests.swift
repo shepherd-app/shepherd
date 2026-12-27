@@ -242,6 +242,44 @@ struct KestrelInteractionTests {
         #expect(replies.first?.blocks.last?.text.contains("the fixture context") == true, "\(replies.first?.blocks.last?.text ?? "")")
     }
 
+    @Test(arguments: ["stop", "head", "checks"])
+    func continuationRechecksAfterPromptHook(_ change: String) async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        let folder = kestrel.project.appendingPathComponent(".shepherd", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let hooks: [String: Any] = ["hooks": ["UserPromptSubmit": [["hooks": [["type": "command",
+            "command": "touch entered; while [ ! -f go ]; do sleep 0.1; done"]]]]]]
+        try JSONSerialization.data(withJSONObject: hooks).write(to: folder.appendingPathComponent("hooks.json"))
+        let thread = try await kestrel.startThread()
+        let ready = try await thread.ready()
+        let server = kestrel.host.server, id = thread.agent.id
+        let reader = try #require(server.state.agents.first { $0.id == id })
+        let (owner, target) = try await Fixture.interruptedReviewer(reader, on: server)
+        let row = try #require(server.state.agents.first { $0.id == owner }?.orchestrator?[2])
+        var attempt = try #require(InterruptedWork(leadID: owner, item: row, state: server.state))
+        attempt.generation = ready.generation
+        let wake = try #require(OrchestratorWake.continuation(attempt))
+        async let result = server.pushMessage(toAgent: id, text: OrchestratorText.interrupted, wake: wake)
+        try await eventually("UserPromptSubmit is running") {
+            FileManager.default.fileExists(atPath: kestrel.project.appendingPathComponent("entered").path)
+        }
+        try await Fixture.changeReview(change, owner: owner, target: target, on: server)
+        try Data().write(to: kestrel.project.appendingPathComponent("go"))
+        let accepted = await result
+        if change == "checks" {
+            _ = try await thread.settled("the authorized prompt") { $0.messages.contains { $0.role == "assistant" } }
+        } else {
+            #expect(!accepted)
+            #expect(attempt.cancellation.isCancelled)
+            let idle = try await thread.settled("no stale input") { _ in true }
+            #expect(!idle.messages.contains { $0.role == "user" || $0.role == "assistant" })
+            #expect(idle.queue?.items.isEmpty != false)
+            #expect(try await thread.send("explicit input", from: idle).failureCode == nil)
+            _ = try await thread.settled("the person's input") { $0.messages.contains { $0.role == "assistant" } }
+        }
+    }
+
     /// Stop while the first message is held for the start hook: the message doesn't run, it waits in the paused queue, and
     /// what the hook adds is still there when it is sent.
     @Test func stopWhileTheStartHookRunsKeepsTheMessageAndTheContext() async throws {
