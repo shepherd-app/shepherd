@@ -35,6 +35,114 @@ struct AutomationHostingTests {
         #expect(remote.server.state.automations.isEmpty)
     }
 
+    @Test func reviewedRunRejectsUnseenHostChangesAndNeverReplays() async throws {
+        try StubPi.installAsEngine()
+        let remote = try RemoteHost()
+        defer { remote.stop() }
+        let server = remote.server
+        serve(remote.host)
+        let client = try await remote.typed()
+        defer { client.disconnect() }
+        let automation = Automation(name: "Review", prompt: "tools:0 reviewed", cwd: remote.host.dir.path)
+        try await server.addAutomation(automation)
+        func decision() async throws -> RemoteAutomationRequest {
+            let history = try await client.automationRuns(automation.id)
+            return try #require(AutomationDeliveryReview(key: .init(host: UUID(), automation: automation.id),
+                                                        request: .run, automation: automation, runs: history, record: nil)).guardedRequest
+        }
+        func changeHostOnly() async throws {
+            try await server.enqueue { @Sendable in
+                server.runLog.recordFailure(automation.id, trigger: nil, triggerURL: nil, message: "Unknown",
+                                            startup: .init(phase: .failed, delivery: .uncertain))
+            }
+        }
+        let clear = try await decision()
+        try await changeHostOnly()
+        let confirmed = try await decision()
+        try await changeHostOnly()
+        for stale in [clear, confirmed, RemoteAutomationRequest.run] {
+            do {
+                try await client.automation(automation.id, request: stale)
+                Issue.record("A stale or unguarded run was accepted")
+            } catch RemoteHostClientError.rejected(let code, _) {
+                #expect(code == RemoteAutomationRequest.staleRevisionCode)
+            }
+        }
+        #expect(server.state.agents.isEmpty)
+        #expect(await server.automationRuns(automation.id).count == 2)
+        let current = try await decision()
+        try await client.automation(automation.id, request: current)
+        #expect(server.state.agents.count == 1)
+        await #expect(throws: RemoteHostClientError.self) {
+            try await client.automation(automation.id, request: current)
+        }
+        #expect(server.state.agents.count == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func reviewedRunChecksAgainAtOpeningDispatch(changed: Bool) async throws {
+        try StubPi.installAsEngine()
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let server = h.server
+        let gate = h.dir.appendingPathComponent("release"), log = h.dir.appendingPathComponent("stdin.jsonl")
+        defer { try? Data().write(to: gate) }
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_GATE": gate.path, "STUB_PI_LOG": log.path]
+        server.serveAutomations(server.headlessAutomationHosting(launch: { [launch] in launch }, defaults: { .stub }))
+        let automation = Automation(name: "Review", prompt: "tools:0 reviewed once", cwd: h.dir.path)
+        try await server.addAutomation(automation)
+        let scope = try #require(AutomationDeliveryScope(request: .run, automation: automation, runs: [], cycles: []))
+        try await server.startAutomation(automation.id, scope: scope)
+        let agent = try #require(server.state.automations.first?.agentID)
+        if changed {
+            try await server.enqueue { @Sendable in
+                server.runLog.recordFailure(automation.id, trigger: nil, triggerURL: nil, message: "Late failure",
+                                            startup: .init(phase: .failed, delivery: .uncertain))
+            }
+        }
+        try Data().write(to: gate)
+        try await eventually("the original receipt to settle") { @Sendable in
+            let run = await server.automationRuns(automation.id).first { $0.agentID == agent }
+            return changed ? run?.failure == AutomationDeliveryReview.changed : run?.startup?.delivery == .confirmed
+        }
+        // The stub also logs a service-tier observation containing the
+        // message. Count actual RPC prompts, never that observation.
+        let records = try Data(contentsOf: log).split(separator: UInt8(ascii: "\n"))
+        let prompts = try records.compactMap { line -> String? in
+            let record = try JSONSerialization.jsonObject(with: Data(line)) as? [String: Any]
+            return record?["type"] as? String == "prompt" ? record?["message"] as? String : nil
+        }
+        #expect(prompts.filter { $0.contains("reviewed once") }.count == (changed ? 0 : 1))
+    }
+
+    @Test func reviewedRunRechecksAfterProvisioning() async throws {
+        try StubPi.installAsEngine()
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        serve(h)
+        let server = h.server
+        let automation = Automation(name: "Review", prompt: "do not send", cwd: h.dir.path)
+        try await server.addAutomation(automation)
+        var hosting = try #require(server.automationHosting)
+        hosting.startAgent = { config in
+            try await server.startNewAgentWithReceipt(config, launch: .init(), defaultServiceTier: .standard, prepare: { _ in
+                try await server.enqueue { @Sendable in
+                    server.runLog.recordFailure(automation.id, trigger: nil, triggerURL: nil, message: "Unknown",
+                                                startup: .init(phase: .failed, delivery: .uncertain))
+                }
+            })
+        }
+        server.automationHosting = hosting
+        let scope = try #require(AutomationDeliveryScope(request: .run, automation: automation, runs: [], cycles: []))
+        let refusal = await #expect(throws: AgentStartFailure.self) {
+            try await server.startAutomation(automation.id, scope: scope)
+        }
+        #expect(refusal?.message == AutomationDeliveryReview.changed)
+        #expect(server.state.agents.isEmpty)
+        #expect(await server.automationRuns(automation.id).count == 1)
+    }
+
     private func serve(_ h: ScratchServer) {
         // The host's MCP, as `ShepherdHost` resolves it from the app's servers and Keychain.
         let mcp: AgentSpawn.MCP = { _, _, _, _, _ in MCPLaunch(extensions: MCPLaunch.builtIns, environment: ["MCP_SECRET": "acme-token"]) }
@@ -67,6 +175,39 @@ struct AutomationHostingTests {
         let session = try #require(paneSession(agent, on: h))
         #expect(await h.server.sessionInfo(sessionID: session)?.isAlive == true)
         try await eventuallyOnMain("the stub to record the launch") { launch(of: id) != nil }
+    }
+
+    @Test func handledCommandSettlesWithoutAModelTurn() async throws {
+        try StubPi.installAsEngine()
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let automation = Automation(name: "Rename", prompt: "/session-name info done", cwd: h.dir.path)
+        try await h.server.addAutomation(automation)
+        serve(h)
+        try await h.server.startAutomation(automation.id)
+        try await eventually("receipt confirms a command, not a model turn") { @Sendable in
+            let run = await h.server.automationRuns(automation.id).last
+            return run?.startup?.phase == .handled && run?.startup?.delivery == .confirmed && run?.result == .finished
+        }
+    }
+
+    @Test func refusedOpeningClosesOnlyItsOwnRun() async throws {
+        try StubPi.installAsEngine()
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let automation = Automation(name: "watch CI", prompt: "refuse", cwd: h.dir.path, model: "stub/model-b")
+        try await h.server.addAutomation(automation)
+        serve(h)
+        try await h.server.startAutomation(automation.id)
+        let agent = try #require(h.server.state.automations.first?.agentID)
+        try await eventually("the refused opening to end the linked run") { @Sendable in
+            await h.server.automationRuns(automation.id).last?.result == .failed
+        }
+        let runs = await h.server.automationRuns(automation.id)
+        #expect(runs.count == 1 && runs.first?.endedAt != nil && runs.first?.unread == true)
+        #expect(runs.first?.agentID == agent)
+        #expect(runs.first?.startup?.phase == .failed && runs.first?.startup?.delivery == .uncertain)
+        #expect(launch(of: agent)?.argv.contains("stub/model-b") == true)
     }
 
     /// A host whose one enabled automation started its run as the host came up.
@@ -115,6 +256,7 @@ struct AutomationHostingTests {
         let run = try #require(runs.first)
         #expect(runs.count == 1 && run.result == .failed && run.endedAt != nil && run.unread && run.agentID == nil)
         #expect(run.failure?.contains(gone) == true)
+        #expect(run.startup == AutomationStartup(phase: .admissionFailed, delivery: .notSent, recovery: .locateFolder))
         #expect(h.server.state.automations.first { $0.id == broken.id }?.agentID == nil)
         let started = try #require(h.server.state.automations.first { $0.id == good.id }?.agentID)
         #expect(h.server.state.agents.map(\.id) == [started])
@@ -286,7 +428,10 @@ struct AutomationHostingTests {
         let note = "fixture"
         let launches = Locked<[AgentID: String]>([:])
         func runs(_ config: NewAgentConfig) -> Bool { true }
-        func models() -> ModelListing { ModelListing(models: ["acme/fast", "acme/large"], defaultModel: "acme/fast") }
+        func models() -> ModelListing {
+            ModelListing(models: ["acme/fast", "acme/large"], defaultModel: "acme/fast",
+                         thinkingLevels: ["acme/fast": ["medium"], "acme/large": ["medium"]])
+        }
         func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
             launches.withValue { $0[agent.id] = launch.model }
             return SessionCommand(argv: StubPi.command, env: [:])
@@ -325,15 +470,152 @@ struct AutomationHostingTests {
         #expect(pinned.automationOrigin?.loopStep?.step == .suggest)
         #expect(harness.launches.withValue { $0[pinned.id] } == "acme/fast")
         goal.stepModels.suggest = LoopStepModel(model: "kestrel:acme/retired")
-        let inherited = try await run(pin: "kestrel:acme/large", loop: goal)
-        #expect(harness.launches.withValue { $0[inherited.id] } == "acme/large")
-        let fallback = try await run(pin: "kestrel:acme/retired")
-        #expect(launch(of: fallback.id)?.argv.contains("stub/model-a") == true)
+        let refused = Automation(name: "Checkout", prompt: "Check latency", cwd: h.dir.path,
+                                 trigger: .schedule(AutomationSchedule(rrule: "FREQ=DAILY")),
+                                 workspace: .local, model: "kestrel:acme/large", loop: goal)
+        try await h.server.addAutomation(refused)
+        try await h.server.startAutomation(refused.id)
+        try await eventually("step fails without launching its parent model") { @Sendable in
+            await h.server.enqueueValue { (try? h.server.loopStore.cycles(refused.id).last?.steps.last?.state) == .failed }
+        }
+        await #expect(throws: AgentStartFailure.self) { _ = try await run(pin: "kestrel:acme/retired") }
+        let step = try await h.server.enqueue { @Sendable in try h.server.loopStore.cycles(refused.id).last?.steps.last }
+        #expect(step?.startup?.phase == .admissionFailed && step?.startup?.delivery == .notSent)
+        let retired = try #require(h.server.state.automations.first { $0.model == "kestrel:acme/retired" })
+        let failed = await h.server.automationRuns(retired.id)
+        #expect(failed.count == 1 && failed.first?.startup?.phase == .admissionFailed)
+        #expect(failed.first?.startup?.recovery == .editModel && failed.first?.startup?.engine == .kestrel)
+        #expect(harness.launches.current.count == 2)
+        #expect(h.server.state.agents.count == 2)
     }
 
     private func sender(to agentID: AgentID, in dir: URL) -> Automation {
         Automation(name: "brief", prompt: "Brief me.", cwd: dir.path,
                    trigger: .schedule(AutomationSchedule(rrule: "FREQ=DAILY")), destination: .thread(agentID))
+    }
+
+    @Test func rollbackKeepsFetchedBranchRegisteredUntilMerged() async throws {
+        let repo = try makeScratchRepo()
+        try git(["commit", "--allow-empty", "-qm", "ahead"], in: repo)
+        try git(["branch", "ahead"], in: repo)
+        try git(["switch", "-c", "primary", "HEAD~1"], in: repo)
+        try git(["fetch", repo.path, "ahead:refs/remotes/origin/main"], in: repo)
+        let storage = WorktreeStorage()
+        let created = try await storage.addLoopCheckout(repo: repo.path, branch: "loop/ahead", from: "origin/main")
+        await #expect(throws: (any Error).self) {
+            try await storage.rollbackLoopCheckout(created) { ShepherdState() }
+        }
+        #expect(try git(["worktree", "list", "--porcelain"], in: repo).contains("branch refs/heads/loop/ahead"))
+        #expect(try git(["rev-parse", "loop/ahead"], in: repo) == git(["rev-parse", "origin/main"], in: repo))
+        try git(["merge", "--ff-only", "origin/main"], in: repo)
+        try await storage.rollbackLoopCheckout(created) { ShepherdState() }
+        #expect(try git(["branch", "--list", "loop/ahead"], in: repo).isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: created.path))
+    }
+
+    @Test(arguments: ["boundary", "delete", "clear"])
+    func queuedAutomationAtNativeBoundary(action: String) async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h)
+        _ = try await pi.ready()
+        serve(h)
+        let reporter = try ExtensionClient(path: h.socketPath)
+        defer { reporter.closeConnection() }
+        try reporter.send(.helloAgent(agentID: pi.agent.id))
+        let config = ["agentID": pi.agent.id.rawValue, "socket": h.socketPath]
+        try JSONEncoder().encode(config).write(to: h.dir.appendingPathComponent("native-queue-boundary.json"))
+        func deliver(_ text: String) async throws -> AutomationID {
+            var spec = sender(to: pi.agent.id, in: h.dir)
+            spec.prompt = text
+            try await h.server.addAutomation(spec)
+            try await h.server.startTriggeredRun(spec, events: [])
+            guard case .message(let id, _, _) = try reporter.readReply() else { throw AgentStartFailure(message: "No message") }
+            try reporter.send(.peerMessageReceived(agentID: pi.agent.id, deliveryID: id))
+            return spec.id
+        }
+        let first = try await deliver("tools:1 first")
+        _ = try await pi.snapshot { @Sendable in $0.running && $0.provisional.contains { $0.toolCallID != nil } }
+        let second = try await deliver("tools:1 second")
+        let pending = try #require(await h.server.automationRuns(second).last?.deliveryID)
+        let queued = try await pi.snapshot { @Sendable in $0.queue?.items.contains { $0.id == pending } == true }
+        if action == "boundary" {
+            for command in [NativeQueueAction.steer(ids: [pending]), .sendNow(ids: [pending])] {
+                let refused = try await pi.queue(command, from: queued)
+                #expect(refused.failureCode == "automation_turn_busy")
+            }
+            #expect(pi.stdin("prompt").count == 1)
+            #expect(await h.server.automationRuns(second).last?.startup?.phase == .pending)
+        } else {
+            let result = try await pi.queue(action == "clear" ? .clear : .delete(id: pending), from: queued)
+            #expect(result.wasAccepted)
+            let removed = try #require(await h.server.automationRuns(second).last)
+            #expect(removed.endedAt != nil && removed.result == .stopped && removed.startup?.delivery == .notSent)
+            #expect(await h.server.automationRuns(first).last?.endedAt == nil)
+            let undo = try await pi.queue(.restore(ids: [pending], index: 0), from: queued)
+            #expect(undo.failureCode == "queue_item_unavailable")
+            #expect(await h.server.automationRuns(second).last == removed)
+        }
+        pi.finishTool(1)
+        if action == "boundary" {
+            _ = try await pi.waitForStdin("prompt", count: 2)
+            #expect(FileManager.default.fileExists(atPath: h.dir.appendingPathComponent("native-queue-boundary-replies.jsonl").path))
+            #expect(await h.server.automationRuns(first).last?.result == .finished)
+            #expect(await h.server.automationRuns(second).last?.endedAt == nil)
+            pi.finishTool(2)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func existingThreadSettlesOnlyItsConsumedDelivery(viaExtension: Bool) async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h, engine: viaExtension ? nil : .kestrel)
+        _ = try await pi.ready()
+        serve(h)
+        let reporter = viaExtension ? try ExtensionClient(path: h.socketPath) : nil
+        defer { reporter?.closeConnection() }
+        try reporter?.send(.helloAgent(agentID: pi.agent.id))
+        let first = sender(to: pi.agent.id, in: h.dir)
+        var other = sender(to: pi.agent.id, in: h.dir)
+        other.prompt = "Second job"
+        let second = other
+        for spec in [first, second] { try await h.server.addAutomation(spec) }
+        let prompts = [
+            AutomationRunText.prompt(first, events: [], now: Date()): [["wait": "finish-first"], ["text": "first done"]],
+            AutomationRunText.prompt(second, events: [], now: Date()): [["wait": "finish-second"], ["turnError": "second failed"]]
+        ]
+        try JSONEncoder().encode(["prompts": prompts]).write(to: h.dir.appendingPathComponent("project-script.json"))
+        func deliver(_ spec: Automation) async throws {
+            try await h.server.startTriggeredRun(spec, events: [])
+            if let reporter {
+                guard case .message(let id, _, _) = try reporter.readReply() else { throw AgentStartFailure(message: "No peer message") }
+                try reporter.send(.peerMessageReceived(agentID: pi.agent.id, deliveryID: id))
+            }
+        }
+        try await deliver(first)
+        try await eventually("first delivery consumed") { @Sendable in
+            await h.server.automationRuns(first.id).last?.startup?.phase == .active
+        }
+        try await deliver(second)
+        let pending = try #require(await h.server.automationRuns(second.id).last?.deliveryID)
+        try await eventually("second delivery queued on this thread") { @Sendable in
+            try await pi.thread { $0.items.contains { $0.entry.id == pending } }
+        }
+        try Data().write(to: h.dir.appendingPathComponent("finish-first"))
+        try await eventually("second turn consumed") { @Sendable in
+            await h.server.automationRuns(second.id).last?.startup?.phase == .active
+        }
+        let finished = try #require(await h.server.automationRuns(first.id).last)
+        #expect(finished.result == .finished && finished.endedAt != nil)
+        #expect(await h.server.automationRuns(second.id).last?.endedAt == nil)
+        try Data().write(to: h.dir.appendingPathComponent("finish-second"))
+        try await eventually("second delivery failed") { @Sendable in
+            await h.server.automationRuns(second.id).last?.result == .failed
+        }
+        let failed = try #require(await h.server.automationRuns(second.id).last)
+        #expect(failed.failure == "second failed" && failed.unread && failed.endedAt != nil)
+        #expect(await h.server.automationRuns(first.id).last == finished)
     }
 
     /// After a host start a thread nobody opened has no engine yet.

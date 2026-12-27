@@ -217,16 +217,24 @@ extension RPCThreadState {
         if images.isEmpty, context == nil, text == "/goal" || text.hasPrefix("/goal "),
            commands?.contains(where: { $0.name == "goal" }) == true {
             if handOffBegan { completion(Self.goalWhileMoving); return }
+            guard startup?.permits(id) != false else {
+                completion(.failure(code: "delivery_changed", message: AutomationDeliveryReview.changed))
+                return
+            }
             let commandDone = beginCommandWindow(for: text)
             let word = text.dropFirst("/goal".count).trimmingCharacters(in: .whitespacesAndNewlines)
             // Every other argument resumes a goal or sets one.
             if word == "pause" { refusedResume = nil }
             let starts = fromPerson && !["", "status", "pause", "clear", "off"].contains(word)
             let endStop: () -> Void = starts ? stopEnder() : {}
-            session.request(.prompt(message: text, streamingBehavior: .steer), timeout: Self.promptTimeout) { result in
+            startup?.dispatching(id, prompt: text)
+            session.request(.prompt(message: text, streamingBehavior: .steer), timeout: Self.promptTimeout) { [weak self] result in
                 commandDone?()
                 let failure = Self.dispatchFailure(result)
-                if failure == nil { endStop() }
+                if failure == nil {
+                    self?.startup?.accepted(id, disposition: "handled")
+                    endStop()
+                }
                 completion(failure ?? .accepted(operationID: id))
             }
             return
@@ -443,7 +451,8 @@ extension RPCThreadState {
             unyieldGoalIfQueueEmpty()
         case .restore(let ids, let index):
             var seen = Set<UUID>()
-            let restoring = ids.filter { seen.insert($0).inserted }.compactMap { id in deleted.first { $0.item.entry.id == id }?.item }
+            // Older handoffs may have kept a closed automation item in Undo.
+            let restoring = ids.filter { seen.insert($0).inserted && isAutomationDelivery?($0) != true }.compactMap { id in deleted.first { $0.item.entry.id == id }?.item }
             guard !restoring.isEmpty else { completion(missing); return }
             var candidate = items
             NativeQueueRules.insert(restoring.map { var item = $0; item.entry.held = false; item.holdUntil = nil; return item },
@@ -485,6 +494,12 @@ extension RPCThreadState {
             completion(accepted)
         case .steer(let ids):
             guard piBusy || handOffBegan else { sendNow(ids, completion: completion, operationID: operationID); return }
+            // Send Now also comes through here when busy. Never inject an
+            // automation into another turn, even in a mixed selection.
+            guard !ids.contains(where: { isAutomationDelivery?($0) == true }) else {
+                completion(.failure(code: "automation_turn_busy", message: "This loop needs its own turn. Wait for the current turn to finish."))
+                return
+            }
             guard canSteerNow else {
                 // A prompt of ours is on its way and pi has not started it, or pi compacts or is
                 // being stopped for an interrupt: these go right after what is ahead of them.
@@ -586,6 +601,11 @@ extension RPCThreadState {
         if !removed.isEmpty { parentInputWithdrawn() }
         let due = Date().addingTimeInterval(deletedPayloadWindow)
         for var entry in removed {
+            // Retiring a run is final. Undo is for ordinary queued input only.
+            if isAutomationDelivery?(entry.item.entry.id) == true {
+                onQueuedMessageRemoved?(entry.item.entry.id)
+                continue
+            }
             if !entry.item.designPayloads.isEmpty { entry.item.holdUntil = due }
             deleted.append(entry)
         }
@@ -627,7 +647,8 @@ extension RPCThreadState {
     /// pi is idle and the user asked for these now: they open the next turn (joined when there
     /// are several), and the rest of a paused queue resumes after it.
     func sendNow(_ ids: [UUID], completion: @escaping (NativeThreadResult) -> Void, operationID: UUID) {
-        let chosen = ids.compactMap { id in items.first { $0.entry.id == id && $0.entry.state == .queued } }
+        var seen = Set<UUID>()
+        let chosen = ids.filter { seen.insert($0).inserted }.compactMap { id in items.first { $0.entry.id == id && $0.entry.state == .queued } }
         guard !chosen.isEmpty else {
             completion(.failure(code: "queue_item_unavailable", message: "That message is no longer queued."))
             return
@@ -715,7 +736,14 @@ extension RPCThreadState {
         let queued = items.filter { $0.entry.state == .queued }
         // Commands and templates retain their existing settled-run semantics.
         guard let first = queued.first, commands || !first.promptText.hasPrefix("/") else { completion(); return }
-        deliver(count: NativeQueueRules.batchCount(queued, mode: effectiveMode), delivery: .steer,
+        // Pi can consume steering before agent_end, sharing the previous
+        // outcome. Automation tasks need their own settled run, not a steer.
+        let count = NativeQueueRules.batchCount(queued, mode: effectiveMode)
+        guard !queued.prefix(count).contains(where: { isAutomationDelivery?($0.entry.id) == true }) else {
+            completion()
+            return
+        }
+        deliver(count: count, delivery: .steer,
                 expiresAt: expiresAt, completion: completion)
     }
 
@@ -861,13 +889,22 @@ extension RPCThreadState {
                 completion(boundaryExpired)
                 return
             }
+            guard self.startup?.permits(id) != false else {
+                self.dropDispatch(id)
+                self.discardPreparedTurn?()
+                completion(.failure(code: "delivery_changed", message: AutomationDeliveryReview.changed))
+                return
+            }
             let commandDone = self.beginCommandWindow(for: prompt)
+            self.startup?.dispatching(id, prompt: prompt)
             self.requestInput(prompt: self.markedPrompt(prompt, id: id), images: images, delivery: delivery,
                               timeout: remaining.map { min(5, $0) } ?? Self.promptTimeout, expiresAt: expiresAt,
                               canSend: { !answered && authorization() && (expiresAt.map { $0 > Date().timeIntervalSince1970 * 1000 } ?? true) },
                               admitted: { [weak self] in
                 wasAdmitted = true
                 self?.preparingPrompts.removeValue(forKey: id)
+            }, accepted: { [weak self] disposition in
+                self?.startup?.accepted(id, disposition: disposition)
             }) { [weak self] failure in
                 commandDone?()
                 guard let self, !answered else { return }

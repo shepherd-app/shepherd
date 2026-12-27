@@ -3,6 +3,7 @@ import SwiftUI
 import ShepherdUI
 import ShepherdCore
 import ShepherdSidebar
+import ShepherdRemote
 
 /// Every sheet and dialog the main window presents: creation sheets, the directory pickers,
 /// renames, confirmations, and the failed-action dialog. Each is `sheet(item:)` on a view
@@ -199,6 +200,15 @@ private struct TrailingDialogSheets: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .sheet(item: $vm.automationDeliveryReview, onDismiss: vm.runAfterDialogDismiss) { review in
+                DialogSheet(title: review.title, subtitle: review.message, actions: [
+                    DialogAction("Cancel", kind: .cancel) { vm.automationDeliveryReview = nil },
+                    DialogAction("Start again", kind: .destructive) {
+                        vm.afterDialogDismiss = { vm.confirmDelivery(review) }
+                        vm.automationDeliveryReview = nil
+                    },
+                ])
+            }
             .sheet(item: $vm.automationDeleteAutomation, onDismiss: vm.runAfterDialogDismiss) { automation in
                 automationDeleteSheet(automation)
             }

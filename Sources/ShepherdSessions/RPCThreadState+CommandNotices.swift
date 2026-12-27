@@ -49,6 +49,7 @@ extension RPCThreadState {
     func requestInput(prompt: String, images: [NativeImage], delivery: RPCStreamingBehavior,
                       timeout: TimeInterval = RPCThreadState.promptTimeout, expiresAt: Double? = nil,
                       canSend: @escaping () -> Bool = { true }, admitted: @escaping () -> Void = {},
+                      accepted: @escaping (String?) -> Void = { _ in },
                       completion: @escaping (NativeThreadResult?) -> Void) {
         guard canSend() else {
             completion(.failure(code: "send_cancelled", message: "The send was cancelled before pi started it."))
@@ -79,7 +80,7 @@ extension RPCThreadState {
                     return
                 }
                 self.requestInput(prompt: prompt, images: images, delivery: delivery, timeout: timeout, expiresAt: expiresAt,
-                                  canSend: canSend, admitted: admitted, completion: completion)
+                                  canSend: canSend, admitted: admitted, accepted: accepted, completion: completion)
             }
             return
         }
@@ -103,6 +104,9 @@ extension RPCThreadState {
                 failure = .failure(code: "send_cancelled", message: "The send was cancelled before pi started it.")
             } else {
                 failure = Self.dispatchFailure(result)
+            }
+            if self.generation == generation, case .success(let reply) = result, reply.success {
+                accepted(reply.data?["disposition"]?.stringValue)
             }
             completion(self.generation == generation ? failure : .failure(code: "stale_session", message: "The session changed while the send was pending."))
             guard self.inputLaneID == laneID else { return }
@@ -149,6 +153,7 @@ extension RPCThreadState {
         guard event == "command" else { return }
         let prefix = "command:"
         let name = path.flatMap { $0.hasPrefix(prefix) ? String($0.dropFirst(prefix.count)) : nil }
+        if let name { startup?.commandFailed(name, reason: error) }
         // A goal's refusals are whole sentences, said as a plain line, and the host's own command names are nothing the person typed.
         let goal = name == "goal" || name == "shepherd-goal"
         let shown = name.flatMap { goal || $0.hasPrefix("shepherd-") ? nil : $0 }
