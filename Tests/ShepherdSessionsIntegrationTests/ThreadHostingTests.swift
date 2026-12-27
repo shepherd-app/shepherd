@@ -348,6 +348,10 @@ struct ThreadHostingTests {
         try caller.send(.spawnAgent(id: 7, agentID: lead.id, cwd: space.path, prompt: "Check the build", model: "acme/large"))
         let bare = outcome(7, try await caller.reply())
         #expect(bare.agent?.engine == .kestrel && bare.agent?.model == "acme/large")
+        // Both offer stub/model-a. Even the provider-less legacy spelling uses the parent hint.
+        try caller.send(.spawnAgent(id: 9, agentID: lead.id, cwd: space.path, prompt: "Inspect", model: "model-a"))
+        let legacy = outcome(9, try await caller.reply())
+        #expect(legacy.agent?.runsOnPi == true && legacy.agent?.model == "model-a")
         try caller.send(.spawnAgent(id: 8, agentID: lead.id, cwd: space.path, prompt: "Inspect", model: "acme/large", thinking: "high"))
         let explicit = outcome(8, try await caller.reply())
         #expect(explicit.agent == nil && explicit.refusal == LaunchInventory.Problem.unknownThinking.localizedDescription)

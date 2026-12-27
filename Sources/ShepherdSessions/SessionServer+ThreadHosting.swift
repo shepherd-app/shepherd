@@ -264,6 +264,7 @@ extension SessionServer {
             guard let sender = state.agents.first(where: { $0.id == request.startedBy?.agentID }) else {
                 throw RemoteCreateAgentError("The parent thread was closed.")
             }
+            config.launchParent = sender.engine ?? .pi
             if source == .worker, request.model == nil, let inherited = sender.model {
                 config.model = inherited
                 config.launchEngine = sender.engine ?? .pi

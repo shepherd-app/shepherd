@@ -239,6 +239,7 @@ extension SessionServer {
                 return (config, .pi)
             }
         }
+        let required = engine ?? config.launchPreference
         let bare = parsed?.model ?? ""
         let legacy = !bare.isEmpty && !bare.contains("/") && !bare.contains(":")
             && bare.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil
@@ -247,26 +248,26 @@ extension SessionServer {
             if legacy {
                 // Old clients sent provider-less IDs. Match the whole ID, not a substring
                 // or a provider's default. An incomplete probe cannot prove uniqueness.
-                let inventory = await launchInventory(for: config, engine: engine, provider: nil)
-                if let engine, let problem = inventory.problems[engine] { throw problem }
+                let inventory = await launchInventory(for: config, engine: required, provider: nil)
+                if let required, let problem = inventory.problems[required] { throw problem }
                 if inventory.problems.values.contains(.checking) { throw LaunchInventory.Problem.checking }
-                let candidates = inventory.choices.filter { $0.model.split(separator: "/", maxSplits: 1).last.map(String.init) == bare }
+                let candidates = Set(inventory.choices.map(\.model).filter {
+                    $0.split(separator: "/", maxSplits: 1).last.map(String.init) == bare
+                })
                 guard candidates.count <= 1 else { throw LaunchInventory.Problem.ambiguous }
-                guard let match = candidates.first else { throw LaunchInventory.Problem.unavailable }
-                resolution = try inventory.resolve(match.qualified, thinking: config.requestedThinking)
+                guard let model = candidates.first else { throw LaunchInventory.Problem.unavailable }
+                resolution = try inventory.resolve(model, engine: engine, thinking: config.requestedThinking,
+                                                   preference: config.launchPreference, parent: config.launchParent)
             } else {
-                let parent = config.startedBy.flatMap { origin in
-                    state.agents.first(where: { $0.id == origin.agentID }).map { $0.engine ?? .pi }
-                }
                 resolution = try await resolveLaunch(config.model, engine: engine, thinking: config.requestedThinking,
-                                                     parent: parent, for: config)
+                                                     preference: config.launchPreference, parent: config.launchParent, for: config)
             }
             let choice = resolution.choice
             config.model = legacy && choice.engine == .pi ? bare : choice.model
             config.thinking = resolution.thinking ?? config.thinking.clamped(to: choice.levels ?? [])
             return (config, choice.engine)
         } catch let problem as LaunchInventory.Problem {
-            guard let engine else { throw AgentStartFailure(message: problem.localizedDescription) }
+            guard let engine = required else { throw AgentStartFailure(message: problem.localizedDescription) }
             let name = harnessName(engine)
             switch problem {
             case .disabled:
