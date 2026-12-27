@@ -467,11 +467,11 @@ export function kestrelSetup(env = process.env) {
 }
 // The Kestrel provider and model a catalog id names, or why Kestrel can't run it.
 export function kestrelModel(id, setup = kestrelSetup()) {
-  if (!setup) throw Error("Kestrel is off in Settings ▸ Kestrel, so a kestrel: model can't run a helper. Turn Kestrel on, or pass a Pi model.");
+  if (!setup) throw Error("Kestrel is off in Settings ▸ Kestrel, so a kestrel: model can't run a helper.");
   const slash = id.indexOf("/");
-  if (slash <= 0 || slash === id.length - 1) throw Error(`Kestrel needs a model as provider/id, not "${id}".`);
+  if (slash <= 0 || slash === id.length - 1) throw Error(`Kestrel needs a model as kestrel:provider/id, not "${id}". ${modelRoutes}`);
   const label = id.slice(0, slash), provider = setup.providers?.[label] ?? ((setup.endpointProviders ?? []).includes(label) ? label : undefined);
-  if (!provider) throw Error(`Kestrel can't use ${label} models yet. Pick an Anthropic, OpenAI, DeepSeek or Kimi model, or pick a Pi model.`);
+  if (!provider) throw Error(`Kestrel can't use ${label} models yet. Check the provider in Settings ▸ Kestrel. ${modelRoutes}`);
   return { provider, label, id: id.slice(slash + 1) };
 }
 // What a Kestrel thread reads that pi reads itself: Settings ▸ Instructions' AGENTS.md, then each folder's AGENTS.md (or
@@ -592,16 +592,17 @@ export function missingProviderHint(model, message) {
     : "";
 }
 
+const modelRoutes = "Use harness:provider/id on a ready harness: pi:provider/id, codex:openai/id, claude:anthropic/id, kestrel:provider/id or muse:meta/id. Use actual IDs; ask before switching.";
 const THINKING_SUFFIX = /:(off|minimal|low|medium|high|xhigh|max)$/;
 
 // A model the Pi that would run it can't see: which provider prefixes it does have, where the same
 // id does exist. `models` is that Pi's catalog.
 export function modelNotFound(requested, models, { origin, where = "this Pi" } = {}) {
-  const named = String(requested).replace(THINKING_SUFFIX, "");
+  const named = String(requested).replace(/^pi:/, "").replace(THINKING_SUFFIX, "");
   const providers = [...new Set(models.map((model) => model.provider))].sort();
   const slash = named.indexOf("/");
   const provider = slash > 0 ? named.slice(0, slash) : undefined, id = slash > 0 ? named.slice(slash + 1) : named;
-  const shown = providers.length > 24 ? `${providers.slice(0, 24).join(", ")} and ${providers.length - 24} more` : providers.join(", ") || "none";
+  const shown = providers.length > 24 ? `${providers.slice(0, 24).join(", ")} and ${providers.length - 24} more` : providers.join(", ");
   const said = (problem) => origin ? `${origin} names ${requested}, but ${problem}.` : `${problem[0].toUpperCase()}${problem.slice(1)}.`;
   const parts = [];
   if (provider && !providers.includes(provider)) {
@@ -616,7 +617,7 @@ export function modelNotFound(requested, models, { origin, where = "this Pi" } =
   } else {
     parts.push(said(`no provider of ${where} lists "${requested}"; name a model as provider/id`));
   }
-  parts.push(`Providers ${where} has: ${shown}.`);
+  parts.push(providers.length ? `Providers ${where} has: ${shown}.` : `No providers listed in ${where}. Other harnesses have separate catalogs.`);
   return parts.join(" ");
 }
 
@@ -1753,14 +1754,15 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
         || (!adapter && !catalog?.models?.some((model) => `${model.provider}/${model.id}` === expected))) {
         if (adapter || run.engine === "claude") throw Error(`${harness} did not open the requested helper model ${expected}.`);
         // The parent could resolve it; the helper's own harness can't. Its catalog is what names the providers it has.
-        throw new Error(`Model ${expected} is unavailable in isolated ${harness}. ${modelNotFound(expected, catalog?.models ?? [], { where: `the helper's ${harness}` })} Check the model id and enabled Pi user extensions; project or CLI-only providers require an explicit profile extension.`);
+        const hint = run.engine === "pi" ? "Check the model id and enabled Pi user extensions; project or CLI-only providers require an explicit profile extension." : "Check the model and provider in Settings ▸ Kestrel.";
+        throw new Error(`Model ${expected} is unavailable in isolated ${harness}. ${modelNotFound(expected, catalog?.models ?? [], { where: `the helper's ${harness}` })} ${hint} ${modelRoutes}`);
       }
       if (!current(run) || signal?.aborted) throw new Error("Parent session ended or dispatch cancelled");
       run.lastOutputAt = Date.now();
       run.openingSession = false;
       await command(run, "prompt", { message, ...(images?.length ? { images } : {}) });
     } catch (error) {
-      const hint = missingProviderHint(run.model, error.message);
+      const hint = run.engine === "pi" ? missingProviderHint(run.model, error.message) : "";
       if (hint) error = new Error(error.message.trimEnd() + hint);
       await stop(run, clip(error.message)); throw error;
     }
@@ -2017,7 +2019,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     delivery: Type.Optional(StringEnum(["report", "continue"], { description: "report stores the result without starting a parent turn; continue resumes the parent to finish dependent work (default). Blocking questions may notify in either mode." })),
     agent: Type.Optional(Type.String({ minLength: 1, maxLength: 80, description: "Profile: scout, reviewer, planner, worker (default), or one from shepherd_child_agents. Labels go in name." })),
     name: Type.Optional(Type.String({ minLength: 1, maxLength: 80, description: "Label, e.g. card-network-rules." })), context: Type.Optional(StringEnum(["fresh", "fork"])),
-    cwd: Type.Optional(Type.String({ maxLength: 4096 })), model: Type.Optional(Type.String({ maxLength: 256 })),
+    cwd: Type.Optional(Type.String({ maxLength: 4096 })), model: Type.Optional(Type.String({ maxLength: 256, description: modelRoutes })),
     thinking: Type.Optional(StringEnum(thinkingLevels)) };
   const startParameters = Type.Object(startFields);
   const startSchema = Type.Object({ ...startFields, role: Type.Optional(idSchema) }, { additionalProperties: false });
@@ -2029,7 +2031,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       claudeSetup(named, process.env);
       return { engine: "claude", model: { provider: "anthropic", id: named.slice(CLAUDE_PREFIX.length) }, thinkingLevel: THINKING_SUFFIX.exec(requestedModel)?.[1] };
     }
-    if (requestedModel.startsWith("antigravity:")) throw Error("Helpers can't run on Antigravity yet. Pass a Pi, Claude Code, Codex, Kestrel or Muse Code model.");
+    if (requestedModel.startsWith("antigravity:")) throw Error(`Helpers can't run on Antigravity yet. Antigravity is thread-only. Use agent_spawn only for authorized separate visible work, not as a fallback. ${modelRoutes}`);
     if (requestedModel.startsWith(MUSE_PREFIX)) {
       const named = requestedModel.replace(THINKING_SUFFIX, "");
       museSetup(named, process.env);
@@ -2053,18 +2055,17 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     }
     // As in AgentEngine.parse, both pi:provider/id and legacy provider/id name Pi. Its CLI wants the latter.
     const piModel = requestedModel.replace(/^pi:/, "");
-    if (!requestedModel.startsWith("pi:") && /^[^/:]+:/.test(piModel.replace(THINKING_SUFFIX, ""))) throw Error(`Unknown helper harness: ${piModel.split(":")[0]}.`);
+    if (!requestedModel.startsWith("pi:") && /^[^/:]+:/.test(piModel.replace(THINKING_SUFFIX, ""))) throw Error(`Unknown helper harness: ${piModel.split(":")[0]}. ${modelRoutes}`);
     const resolved = requestedModel === "inherit" ? { model: ctx.model } : resolveCliModel({ cliModel: piModel,
       modelRuntime: { getModels: () => ctx.modelRegistry.getAll(), hasConfiguredAuth: (provider) => ctx.modelRegistry.getAll().some((m) => m.provider === provider && ctx.modelRegistry.hasConfiguredAuth?.(m)) } });
-    if (requestedModel === "inherit" && !resolved.model) throw Error("No model is selected in this thread, so the helper has none to inherit. Pass model as provider/id, or select a model in the thread first.");
+    if (requestedModel === "inherit" && !resolved.model) throw Error(`No model is selected in this thread, so the helper has none to inherit. ${modelRoutes}`);
     // Pi takes an id a known provider doesn't list as a custom model (and says so in `warning`), but a
     // helper's catalog never holds it, so it would fail after launching: refuse it here, once, saying who
     // named the model and what is loaded instead.
     const listed = resolved.model && ctx.modelRegistry.getAll().some((m) => m.provider === resolved.model.provider && m.id === resolved.model.id);
     if (requestedModel !== "inherit" && (resolved.error || !resolved.model || !listed)) {
       const origin = explicit ? "The model argument" : profile.model ? `Agent profile ${profile.name}` : "Shepherd's native-subagent model default";
-      const fix = explicit ? "Pass model as one of those, or omit model to use the thread's." : profile.model ? `Fix model: in the profile, or pass model as one of those.` : "Pass model as one of those.";
-      throw Error(`Model ${requestedModel.replace(THINKING_SUFFIX, "")} isn't loaded. ${modelNotFound(piModel, ctx.modelRegistry.getAll(), { origin, where: "this Pi" })} ${fix}`);
+      throw Error(`Model ${requestedModel.replace(THINKING_SUFFIX, "")} isn't loaded. ${modelNotFound(requestedModel, ctx.modelRegistry.getAll(), { origin })} ${modelRoutes}`);
     }
     return resolved;
   }
@@ -2227,7 +2228,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
   pi.registerTool({ name: "shepherd_child_agents", label: "child agents", ...later, description: "List effective agent profiles, sources and unsupported-field diagnostics. Reads only Shepherd's pi/agents folder. Invalid files stay visible as diagnostics and cannot run.",
     parameters: Type.Object({}), async execute(_id, _p, _s, _u, ctx) { return result({ defaults, ...discoverChildAgents(ctx, defaults.scope) }); } });
   pi.registerTool({ name: "shepherd_child_start", label: "start child", parameters: startParameters,
-    description: "Start an owned background helper. Model: provider/id for Pi or harness:provider/id (e.g. claude:anthropic/opus). Explicit call overrides profile, then Shepherd defaults, then parent model/thinking. Fresh or fork context; tools intersect the parent allowlist. Cwd is not a sandbox. Progress stays in the child record. A child never reaches the user: when it is blocked it asks you (needsReply, in a notice and result with a questionID): answer it yourself if you can with shepherd_child_resume and that questionID, else ask the user in your own reply and pass their answer down. Result reads consume pending notices. For dependent work use delivery:continue and end your turn; completion resumes you. Do not poll child_result. No nested delegation or automatic worktrees.",
+    description: "Start an owned background helper on Pi, Codex, Claude Code, Kestrel or Muse Code in this thread, not a separate visible agent_spawn thread. Never substitute another harness or model. Explicit call overrides profile, then Shepherd defaults, then parent model/thinking. Fresh or fork context; tools intersect the parent allowlist. Cwd is not a sandbox. Progress stays in the child record. A child never reaches the user: when it is blocked it asks you (needsReply, in a notice and result with a questionID): answer it yourself if you can with shepherd_child_resume and that questionID, else ask the user in your own reply and pass their answer down. Result reads consume pending notices. For dependent work use delivery:continue and end your turn; completion resumes you. Do not poll child_result. No nested delegation or automatic worktrees.",
     async execute(id, p, signal, _update, ctx) { return result(await start(p, signal, ctx, undefined, id)); } });
   // The parent's answer to a child's question, from either tool with the questionID. A child that asked is told to finish
   // its turn, and its process ends when that turn settles, so an answer sent into the turn is lost with it. The answer

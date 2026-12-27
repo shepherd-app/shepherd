@@ -50,7 +50,7 @@ struct HostChildLaunchTests {
 
     /// A parent thread on `parent` whose host has the script as Kestrel (unless `kestrel` is off) and `inventory` as what is
     /// ready now.
-    private func runtime(parent: String = "kestrel:fixture/fixture", mode: String = "", kestrel: Bool = true, command: String? = nil,
+    private func runtime(parent: String = "kestrel:fixture/fixture", mode: String = "", piModels: [String] = ["fixture/fixture"], kestrel: Bool = true, command: String? = nil,
                          defaults: ChildProfiles.Defaults = .init(), inventory: LaunchInventory = .init(choices: []),
                          asked: Asked = Asked(), slow: Duration? = nil, startBound: TimeInterval = 0.5,
                          unverifiedFirst: Bool = false) throws -> HostChildren {
@@ -75,7 +75,7 @@ struct HostChildLaunchTests {
             launcher: launcher, workflowWorker: [])
         configuration.startBound = startBound
         configuration.resolveBound = slow == nil ? 10 : 0.2
-        var host = HostChildren.Host(parentModel: { (parent, nil) }, piModels: { ["fixture/fixture"] }, parentMessages: { [] },
+        var host = HostChildren.Host(parentModel: { (parent, nil) }, piModels: { piModels }, parentMessages: { [] },
                                      publish: { _ in }, deliver: { _, _, done in done(.accepted) })
         host.resolveLaunch = { model, engine, hint in
             let count = asked.questions.withLock { $0.append("\(engine?.rawValue ?? "any") \(model) parent=\(hint?.rawValue ?? "none")"); return $0.count }
@@ -114,6 +114,28 @@ struct HostChildLaunchTests {
     }
 
     // MARK: - Which harness
+
+    @Test func emptyPiCatalogDoesNotDescribeOtherHarnesses() async throws {
+        let asked = Asked()
+        let runtime = try runtime(parent: "", piModels: [], inventory: .init(choices: [Self.choice(.kestrel)]), asked: asked)
+        defer { runtime.shutdown() }
+        for (model, reason) in [("inherit", "none to inherit"), ("pi:fixture/fixture:high", "provider \"fixture\" isn't loaded in this Pi"),
+                                ("antigravity:google/fixture", "thread-only"), ("unknown:fixture/fixture", "can't start helpers")] {
+            guard case .failure(let failure) = await start(runtime, ["model": model]) else {
+                Issue.record("Unexpected helper for \(model)")
+                return
+            }
+            #expect(failure.description.contains(reason))
+            #expect(failure.description.contains(HostChildren.modelRoutes))
+            if model.hasPrefix("pi:") { #expect(failure.description.contains("Other harnesses have separate catalogs")) }
+        }
+        #expect(asked.all.isEmpty)
+        #expect(runtime.lock.withLock { runtime.runs.isEmpty })
+        _ = try await start(runtime, ["model": "kestrel:fixture/fixture"]).get()
+        let run = try only(runtime)
+        try await settled(runtime, run)
+        #expect(run.model == "kestrel:fixture/fixture" && run.state == "complete")
+    }
 
     @Test func aBareModelInACallRunsOnTheOneReadyHarnessThatOffersItNotOnPi() async throws {
         let asked = Asked()

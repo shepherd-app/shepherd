@@ -197,11 +197,11 @@ test("a model whose provider isn't loaded fails at the start, says which provide
         await assert.rejects(h.call("start", { task: "x", agent: "design-composer-editor" }), (error) => {
           assert.match(error.message, /^Model missing\/gpt-6-astra isn't loaded\. Agent profile design-composer-editor names missing\/gpt-6-astra, but provider "missing" isn't loaded in this Pi\./);
           assert.match(error.message, /Did you mean custom\/gpt-6-astra\?/);
-          assert.match(error.message, /Providers this Pi has: custom, fixture\. Fix model: in the profile, or pass model as one of those\.$/);
+          assert.match(error.message, /Providers this Pi has: custom, fixture\. Use harness:provider\/id on a ready harness: pi:provider\/id, codex:openai\/id,/);
           return true;
         });
         // A call names it.
-        await assert.rejects(h.call("start", { task: "x", role: "scout", model: "missing/gpt-6-astra:high" }), /Model missing\/gpt-6-astra isn't loaded\. The model argument names missing\/gpt-6-astra:high, but provider "missing" isn't loaded.*Did you mean custom\/gpt-6-astra\?.*Pass model as one of those, or omit model to use the thread's\.$/);
+        await assert.rejects(h.call("start", { task: "x", role: "scout", model: "missing/gpt-6-astra:high" }), /Model missing\/gpt-6-astra isn't loaded\. The model argument names missing\/gpt-6-astra:high, but provider "missing" isn't loaded.*Did you mean custom\/gpt-6-astra\?.*Use harness:provider\/id on a ready harness: pi:provider\/id, codex:openai\/id,/);
         // A loaded provider without that id (Pi would take it as a custom model, which a helper never lists).
         await assert.rejects(h.call("start", { task: "x", role: "scout", model: "custom/claude-sonnet-5-5" }), (error) => {
           assert.match(error.message, /provider "custom" has no model "claude-sonnet-5-5" in this Pi\./);
@@ -211,6 +211,36 @@ test("a model whose provider isn't loaded fails at the start, says which provide
         // No provider at all.
         await assert.rejects(h.call("start", { task: "x", role: "scout", model: "nonsense" }), /no provider of this Pi lists "nonsense"; name a model as provider\/id/);
         assert.deepEqual(await h.call("result", {}), [], "no run was made for any of them");
+      } finally { await h.shutdown(); }
+    });
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("an empty Pi registry does not rule out other helper routes or authorize a thread", async () => {
+  const dir = tempDir("empty-pi");
+  try {
+    await withParent(dir, scratchHome(dir), async () => {
+      const h = await harness(dir, { models: [] });
+      try {
+        const tool = h.tools.get("shepherd_child_start");
+        const routes = tool.parameters.properties.model.description;
+        for (const route of ["pi:provider/id", "codex:openai/id", "claude:anthropic/id", "kestrel:provider/id", "muse:meta/id"]) {
+          assert.ok(routes.includes(route));
+        }
+        assert.match(tool.description, /not a separate visible agent_spawn thread/);
+        for (const [model, reason] of [
+          ["inherit", /none to inherit/],
+          ["pi:fixture/m:high", /provider "fixture" isn't loaded in this Pi.*Other harnesses have separate catalogs/],
+          ["antigravity:google/m", /thread-only.*only for authorized separate visible work, not as a fallback/],
+          ["unknown:fixture/m", /Unknown helper harness: unknown/],
+        ]) {
+          await assert.rejects(h.call("start", { task: "x", model }), (error) => {
+            assert.match(error.message, reason);
+            assert.ok(error.message.includes(routes));
+            return true;
+          });
+        }
+        assert.deepEqual(await h.call("result", {}), []);
       } finally { await h.shutdown(); }
     });
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }

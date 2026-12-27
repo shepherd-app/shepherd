@@ -935,7 +935,7 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       assert.equal(requests.length, beforeUnsupported);
       await assert.rejects(h.call("start", { task: "must not run", model: "fixture/parent-only-model", role: "scout" }), /unavailable in isolated Pi/);
       await assert.rejects(h.call("start", { task: "must not run", model: "antigravity:google/fixture", role: "scout" }),
-        /Helpers can't run on Antigravity yet\. Pass a Pi, Claude Code, Codex, Kestrel or Muse Code model\./);
+        /Helpers can't run on Antigravity yet\. Antigravity is thread-only\. Use agent_spawn only for authorized separate visible work, not as a fallback\..*pi:provider\/id, codex:openai\/id, claude:anthropic\/id, kestrel:provider\/id or muse:meta\/id\./);
       assert.equal(requests.length, beforeUnsupported);
       h.ctx.modelRegistry.getAll = priorCatalog;
     });
