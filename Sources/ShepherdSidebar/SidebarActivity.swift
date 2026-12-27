@@ -168,8 +168,8 @@ extension SidebarLists {
         func block(_ section: SidebarActivitySection, _ rows: [SidebarListRow]) -> [SidebarActivityItem] {
             guard !rows.isEmpty else { return [] }
             let folded = collapsed.contains(section)
-            // A thread under its sender is counted with the sender.
-            return [.header(section, count: rows.count { !$0.fleetNested }, collapsed: folded)] + (folded ? [] : threadItems(rows))
+            // A thread under its sender is counted with the sender; a starting thread isn't active yet.
+            return [.header(section, count: rows.count { !$0.fleetNested && (section != .working || !$0.isStarting) }, collapsed: folded)] + (folded ? [] : threadItems(rows))
         }
         var items: [SidebarActivityItem] = []
         for (section, rows) in sections {

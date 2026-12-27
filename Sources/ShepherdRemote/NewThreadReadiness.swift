@@ -59,21 +59,29 @@ public struct NewThreadReadiness: Equatable, Sendable {
         public var picked: Bool
         /// The level saved in Settings, while neither it nor the model was changed here.
         public var savedThinking: ThinkingLevel?
+        /// An explicit request survives a model change, including to a model without thinking.
+        public var requestedThinking: ThinkingLevel?
 
-        public init(model: String, picked: Bool, savedThinking: ThinkingLevel? = nil) {
+        public init(model: String, picked: Bool, savedThinking: ThinkingLevel? = nil, requestedThinking: ThinkingLevel? = nil) {
             let model = model.trimmingCharacters(in: .whitespaces)
             // "pi:x" says pi outright, which its bare row alone doesn't.
             let named = AgentEngine.parseLaunch(model)
             self.model = named.engine == .pi ? named.model : model
             self.picked = picked || named.engine == .pi
             self.savedThinking = savedThinking
+            self.requestedThinking = requestedThinking
         }
     }
 
-    /// nil when the thread can start, and while the host's list is still to come or an older host doesn't say what can run.
+    /// Only a verified offer admits a start. Pre-harness peers can confirm a bare Pi row, never a default.
     /// `host` is the Mac by name; `installs` where this client can install a harness there (that Mac's own app).
-    public init?(_ choice: Choice, listing: ModelListing?, levels: [ThinkingLevel] = [], host: String, installs: Bool) {
-        guard let listing, listing.harnessProblems != nil || listing.newThreadModels != nil else { return nil }
+    public init?(_ choice: Choice, listing: ModelListing?, levels: [ThinkingLevel] = [], host: String, installs: Bool, legacyPi: Bool = false) {
+        guard let listing, listing.harnessProblems != nil ||
+                (legacyPi && listing.newThreadModels == nil && listing.enabledHarnesses == nil && listing.failedHarnesses == nil) else {
+            self.init(card: Card(title: "Couldn’t verify models on \(host)", message: "Try loading the models again.",
+                                 actions: [.tryAgain]), keepsChoice: !choice.model.isEmpty)
+            return
+        }
         let offered = listing.forNewThreads.models
         guard !choice.model.isEmpty else {
             self.init(card: offered.isEmpty ? Self.nothingRuns(listing, host: host, installs: installs) : nil, keepsChoice: false)
@@ -84,7 +92,10 @@ public struct NewThreadReadiness: Equatable, Sendable {
         let model = NewThreadRules.shortModel(bare)
         let subject = choice.picked ? "This thread uses" : "New threads use"
 
-        if offered.contains(choice.model) {
+        // A failed refresh may retain rows from disk for display, not admission.
+        let failed = listing.failedHarnesses?.contains(engine.rawValue) == true
+        let problem: HarnessProblem? = failed ? .unreadable : listing.problem(of: engine)
+        if problem == nil, offered.contains(choice.model), listing.harnessProblems != nil || engine == .pi {
             if !choice.picked, AgentEngine.parseLaunch(choice.model).engine == nil {
                 let sources = offered.filter { AgentEngine.parse($0).model == bare }
                 if sources.count > 1 {
@@ -95,16 +106,17 @@ public struct NewThreadReadiness: Equatable, Sendable {
                     return
                 }
             }
-            // A model that takes no level just runs without one.
-            guard listing.harnessProblems != nil, let level = choice.savedThinking, !levels.isEmpty, !levels.contains(level) else { return nil }
+            // Only an inherited level can disappear on a model without thinking.
+            guard let level = choice.requestedThinking ?? (levels.isEmpty ? nil : choice.savedThinking),
+                  !levels.contains(level) else { return nil }
             self.init(card: Card(title: "\(model) doesn’t offer \(level.title) thinking",
-                                 message: "It offers \(levels.map(\.title).formatted(.list(type: .and))).",
-                                 actions: [.chooseThinking, .chooseModel]), keepsChoice: true)
+                                 message: levels.isEmpty ? "Choose a model that offers this level." : "It offers \(levels.map(\.title).formatted(.list(type: .and))).",
+                                 actions: levels.isEmpty ? [.chooseModel] : [.chooseThinking, .chooseModel]), keepsChoice: true)
             return
         }
 
         let provider = Self.provider(of: bare)
-        switch listing.problem(of: engine) {
+        switch problem {
         case .off:
             self.init(card: Card(title: "\(name) is off on \(host)",
                                  message: "\(subject) \(model) on \(name). Turn it on to keep it, or choose another model for this thread.",

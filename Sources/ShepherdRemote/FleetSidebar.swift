@@ -330,7 +330,8 @@ public struct FleetSidebarState: Equatable, Sendable {
                 groups.needsYou.append(item)
             }
         }
-        let running = Set((model.starting + model.running).map(\.ref))
+        let active = Set(model.running.map(\.ref))
+        let running = active.union(model.starting.map(\.ref))
         let asking = Set(model.needsYou.map(\.ref))
         groups.automationRuns = model.automations.filter { row in row.run.map { !asking.contains($0) } ?? false }
         var runRows: [AutomationKey: [FleetThreadRow]] = [:]
@@ -359,7 +360,7 @@ public struct FleetSidebarState: Equatable, Sendable {
             let name = model.automations.first { $0.host == key.host && $0.automationID == key.automation }?.name ?? "Loop"
             return FleetRunGroup(key: key, name: name, hostTag: rows.first?.hostTag, rows: rows,
                                  unread: rows.count { unread.contains($0.ref) },
-                                 rollup: waiting.contains(key) ? .waiting : rows.contains { running.contains($0.ref) } ? .running : .quiet,
+                                 rollup: waiting.contains(key) ? .waiting : rows.contains { active.contains($0.ref) } ? .running : .quiet,
                                  paused: paused.contains(key), expanded: openRunGroups.contains(key))
         }
         groups.done.sort { a, b in

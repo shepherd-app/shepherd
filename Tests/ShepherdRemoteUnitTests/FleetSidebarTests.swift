@@ -125,6 +125,19 @@ struct FleetSidebarTests {
         // On a Mac that went away nothing is starting.
         let away = FleetModel(hosts: Self.hosts(agents, phase: .disconnected), digests: [:])
         #expect(away.starting.isEmpty && away.recents.allSatisfy { !$0.starting })
+
+        // A space with only a starting thread is not named among running spaces in hostSummary.
+        let spaceA = Space(id: SpaceID(rawValue: "s-a"), name: "alpha", path: "/a")
+        let spaceB = Space(id: SpaceID(rawValue: "s-b"), name: "beta", path: "/b")
+        var runA = Agent(id: AgentID(rawValue: "ra"), name: "ra", spaceID: spaceA.id, tabID: TabID(rawValue: "ta"), status: .working, nameIsFinal: true)
+        runA.lastActiveAt = 2
+        var startB = Agent(id: AgentID(rawValue: "sb"), name: "sb", spaceID: spaceB.id, tabID: TabID(rawValue: "tb"), status: .working, nameIsFinal: true)
+        startB.startPhase = .starting
+        startB.lastActiveAt = 1
+        let summaryHost = FleetHost(id: F.studio, name: "Studio", address: "studio.local", port: 7433, phase: .connected,
+                                    state: ShepherdState(spaces: [spaceA, spaceB], agents: [runA, startB]))
+        let summaryModel = FleetModel(hosts: [summaryHost], digests: [:])
+        #expect(summaryModel.hosts.first?.summary == "1 thread running · alpha")
     }
 
     @Test func theBadgeCountsAPinnedThreadThatAsks() {

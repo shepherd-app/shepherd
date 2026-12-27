@@ -247,6 +247,8 @@ final class NewThreadState {
     }
     /// The model is the one last picked for a thread there, not a saved default (`NewThreadReadiness.Choice.picked`).
     private var startsOnPicked = false
+    /// Cached rows are for display; Send needs a live answer for the current connection's catalog revision.
+    private var verifiedCatalog: UUID?
     private var edited = (model: false, thinking: false, speed: false)
     @ObservationIgnored private var defaultsRequest = UUID()
     @ObservationIgnored private var defaultsHost: UUID??
@@ -475,8 +477,9 @@ final class NewThreadState {
         return ThinkingLevel.offered(model: model, listing: listing, hostTakesAllLevels: all)
     }
 
-    /// Unknown capabilities don't silently downgrade the choice; pi resolves it at startup.
+    /// Explicit user choices are preserved; unknown capabilities don't silently downgrade defaults.
     func thinkingLevel(_ vm: ShepherdViewModel) -> ThinkingLevel {
+        if edited.thinking { return thinking }
         let id = model.trimmingCharacters(in: .whitespaces)
         let knowsModel = listing?.models.contains(id.isEmpty ? listing?.defaultModel ?? "" : id) == true
         if knowsModel, listing?.takesThinking(id) == false { return .off }
@@ -519,6 +522,7 @@ final class NewThreadState {
         let picked = host == nil ? pickedMac(vm) : nil
         let known = vm.remoteHosts.knownModels(hostID: host ?? picked?.id)
         listing = picked == nil ? known?.forNewThreads : known
+        verifiedCatalog = nil
         catalog = nil
         loadingDefaults = true
         guard let host else {
@@ -533,6 +537,7 @@ final class NewThreadState {
             let space = place?.space
             let accountsRevision = vm.harnessAccountsRevision
             let saved = model
+            let knownVerified = picked == nil ? vm.remoteHosts.verifiedModelsRevision(hostID: nil) : nil
             Task {
                 async let models = Self.listing(on: picked, vm)
                 // With no list yet the models wait for This Mac's host; the space's model is asked of it once it answers.
@@ -547,11 +552,12 @@ final class NewThreadState {
                     let catalog = await ModelCatalog.derive(known, hostTakesAllLevels: picked?.supportsAllThinkingLevels ?? true)
                     guard defaultsRequest == request else { return }
                     self.catalog = catalog
+                    self.verifiedCatalog = knownVerified
                     applyDefaults(known, over: saved, spaceModel: spaceModel, picked: picked)
                     loadingDefaults = false
                     readied = true
                 }
-                let (listing, all) = await models
+                let (listing, all, verified) = await models
                 let catalog = await ModelCatalog.derive(listing, hostTakesAllLevels: all)
                 guard defaultsRequest == request, !starting else { return }
                 // A sign-in or install can finish while the host is enumerating models.
@@ -562,6 +568,7 @@ final class NewThreadState {
                 }
                 self.listing = listing
                 self.catalog = catalog
+                self.verifiedCatalog = verified
                 if !(readied && settled) {
                     applyDefaults(listing, over: saved, spaceModel: spaceModel, picked: picked)
                 }
@@ -580,6 +587,7 @@ final class NewThreadState {
         }
         // No space asks for the host's defaults with an empty space id.
         let space = place?.space ?? SpaceID(rawValue: "")
+        let knownVerified = vm.remoteHosts.verifiedModelsRevision(hostID: host)
         Task {
             do {
                 let options = try await vm.remoteHosts.creationOptions(hostID: host, spaceID: space, cwd: nil, fetchFirst: nil)
@@ -588,8 +596,9 @@ final class NewThreadState {
                 if !edited.thinking { thinking = options.thinking }
                 if !edited.speed { serviceTier = options.serviceTier ?? .standard }
                 let all = vm.remoteHosts.allConnections.first { $0.id == host }?.supportsAllThinkingLevels ?? false
-                @MainActor func take(_ listing: ModelListing, choosing: Bool = true) async {
+                @MainActor func take(_ listing: ModelListing, choosing: Bool = true, verified: UUID?) async {
                     self.listing = listing
+                    self.verifiedCatalog = verified
                     if choosing, !edited.model {
                         adopt(LastNewThreadModel.starting(spaceModel: options.spaceModel, hostModel: options.model, listing: listing, host: host), listing)
                     }
@@ -599,9 +608,13 @@ final class NewThreadState {
                     loadingDefaults = false
                 }
                 let known = self.listing
-                if let known { await take(known) }
+                if let known { await take(known, verified: knownVerified) }
+                let revision = vm.remoteHosts.modelCatalogID(hostID: host)
                 if let listing = try? await vm.remoteHosts.listModels(hostID: host).forNewThreads, defaultsRequest == request, !starting {
-                    await take(listing, choosing: known == nil || !settled)
+                    let verified = revision != nil && vm.remoteHosts.modelCatalogID(hostID: host) == revision ? revision : nil
+                    await take(listing, choosing: known == nil || !settled, verified: verified)
+                } else if defaultsRequest == request, !starting {
+                    verifiedCatalog = nil
                 }
                 guard defaultsRequest == request else { return }
                 loadingDefaults = false
@@ -659,9 +672,16 @@ final class NewThreadState {
     func readiness(_ vm: ShepherdViewModel) -> NewThreadReadiness? {
         guard !loadingDefaults, let place, pickedMac(vm) == nil else { return nil }
         let picked = edited.model || startsOnPicked
-        let choice = NewThreadReadiness.Choice(model: model, picked: picked, savedThinking: picked || edited.thinking ? nil : thinking)
-        let host = place.host.map { id in vm.remoteHosts.allConnections.first { $0.id == id }?.config.name ?? "the host" }
-        return NewThreadReadiness(choice, listing: listing, levels: thinkingLevels(vm), host: host ?? "this Mac", installs: place.host == nil)
+        let choice = NewThreadReadiness.Choice(model: model, picked: picked,
+                                               savedThinking: picked || edited.thinking ? nil : thinking,
+                                               requestedThinking: edited.thinking ? thinking : nil)
+        let connection = place.host.flatMap { id in vm.remoteHosts.allConnections.first { $0.id == id } }
+        let host = connection?.config.name ?? (place.host == nil ? "this Mac" : "the host")
+        let current = vm.remoteHosts.modelCatalogID(hostID: place.host)
+        let fresh = verifiedCatalog != nil && verifiedCatalog == current
+        let legacyPi = connection.map { !$0.capabilities.contains(RemoteProtocol.harnessesCapability) } ?? false
+        return NewThreadReadiness(choice, listing: fresh ? listing : nil, levels: thinkingLevels(vm),
+                                  host: host, installs: place.host == nil, legacyPi: legacyPi)
     }
 
     /// The target's models with the draft's own, when that can't run, and why.
@@ -673,31 +693,44 @@ final class NewThreadState {
         let request = defaultsRequest
         let loaded: ModelCatalog
         let listing: ModelListing
+        let verified: UUID?
         if let host = place?.host {
-            guard let remote = try? await vm.remoteHosts.listModels(hostID: host) else { return }
+            let revision = vm.remoteHosts.modelCatalogID(hostID: host)
+            guard let remote = try? await vm.remoteHosts.listModels(hostID: host) else {
+                if self.place == place, defaultsRequest == request, !loadingDefaults { verifiedCatalog = nil }
+                return
+            }
             listing = remote.forNewThreads
             let all = vm.remoteHosts.allConnections.first { $0.id == host }?.supportsAllThinkingLevels ?? false
             loaded = await ModelCatalog.derive(listing, hostTakesAllLevels: all)
+            verified = revision != nil && vm.remoteHosts.modelCatalogID(hostID: host) == revision ? revision : nil
         } else {
             let all: Bool
-            (listing, all) = await Self.listing(on: pickedMac(vm), vm)
+            (listing, all, verified) = await Self.listing(on: pickedMac(vm), vm)
             loaded = await ModelCatalog.derive(listing, hostTakesAllLevels: all)
         }
         guard self.place == place, defaultsRequest == request, !loadingDefaults else { return }
         harnessesOn = place?.host == nil && pickedMac(vm) == nil ? vm.harnessesOn : nil
         self.listing = listing
         catalog = loaded
+        verifiedCatalog = verified
     }
 
     /// The catalog of the Mac picked in Where, else This Mac's (also when that Mac doesn't answer: the host still checks the model at send),
-    /// and whether it takes every thinking level.
-    private static func listing(on picked: RemoteHostStore.Connection?, _ vm: ShepherdViewModel) async -> (ModelListing, Bool) {
+    /// whether it takes every thinking level, and the catalog revision it verified.
+    private static func listing(on picked: RemoteHostStore.Connection?, _ vm: ShepherdViewModel) async -> (ModelListing, Bool, UUID?) {
         // What New thread offers: where the Mac has another harness on, its models too.
         // A Mac picked for Fleet to send to takes pi's models only.
-        if let picked, let remote = try? await vm.remoteHosts.listModels(hostID: picked.id) { return (remote, picked.supportsAllThinkingLevels) }
-        // A Mac picked whose list can't be read: this Mac's pi models stand in, never another harness's.
-        let own = await vm.modelListing()
-        return (picked == nil ? own.forNewThreads : own, true)
+        if let picked {
+            let revision = picked.modelCatalogID
+            if let remote = try? await vm.remoteHosts.listModels(hostID: picked.id) {
+                let verified = revision != nil && picked.modelCatalogID == revision && picked.phase == .connected ? revision : nil
+                return (remote, picked.supportsAllThinkingLevels, verified)
+            }
+            return (await vm.modelListing(), true, nil)
+        }
+        let (own, verified) = await vm.verifiedModelListing()
+        return (own.forNewThreads, true, verified)
     }
 
     /// Why Send is unavailable; nil when it can send.
@@ -759,8 +792,8 @@ final class NewThreadState {
         let launchModel = chosenModel.isEmpty ? nil : NewThreadReadiness.launchModel(chosenModel, listing: listing)
         if pickedMac(vm) == nil { LastNewThreadModel.record(chosenModel, host: place.host) }
         let level = thinkingLevel(vm)
-        // Only a level the person picked, and that the model is known to take, is held to; a default is fitted to the model.
-        let thinkingPicked = edited.thinking && thinkingLevels(vm).contains(level)
+        // Explicit user thinking choices are always marked picked; defaults are fitted by the host.
+        let thinkingPicked = edited.thinking
         let tier = place.host == nil || vm.remoteHosts.allConnections.first(where: { $0.id == place.host })?.supportsCreateAgentServiceTier == true
             ? serviceTier : nil
         let useWorktree = worktree && offersWorktree(vm) && !asOrchestrator

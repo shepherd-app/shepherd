@@ -159,11 +159,12 @@ public struct SidebarListRow: Identifiable, Equatable {
     public var group: ThreadGroup? = nil
     /// Drawn under its group's row in Groups or Pinned, a level in. Its Needs you row (a thread of a group that asks you) is not.
     public var groupMember = false
+    public var isStarting = false
 
     public init(id: SidebarRowID, title: String, leading: SHSidebarRow.Leading, accessory: SHSidebarRow.Accessory, hasGoal: Bool = false,
                 selected: Bool = false, projectDepth: Int = 0, pinnable: Bool = false, pinned: Bool = false,
                 section: SidebarActivitySection = .recents, completion: Int? = nil, offline: Bool = false, help: String,
-                accessibilityLabel: String, worktree: Bool, automation: AutomationID?, automationLive: Bool,
+                accessibilityLabel: String, worktree: Bool, automation: AutomationID?, automationLive: Bool, isStarting: Bool = false,
                 runGroup: AutomationID? = nil, foldedUnder: AutomationKey? = nil, pullRequest: SHSidebarRow.Badge? = nil,
                 fleetNested: Bool = false, sentRoot: SidebarRowID? = nil, subtitle: SHSidebarRow.Subtitle? = nil, fold: SidebarFold? = nil) {
         self.id = id
@@ -183,6 +184,7 @@ public struct SidebarListRow: Identifiable, Equatable {
         self.worktree = worktree
         self.automation = automation
         self.automationLive = automationLive
+        self.isStarting = isStarting
         self.runGroup = runGroup
         self.foldedUnder = foldedUnder
         self.pullRequest = pullRequest
@@ -1034,7 +1036,7 @@ public enum SidebarDerivation {
             help: agent.worktreeBranch.map { "\(agent.name) · worktree \($0)" } ?? agent.name,
             accessibilityLabel: label(agent, word: word, automation: automation != nil, host: nil)
                 + (agent.goalState != nil ? ", goal" : ""),
-            worktree: agent.worktreeBranch != nil, automation: automation?.id, automationLive: live)
+            worktree: agent.worktreeBranch != nil, automation: automation?.id, automationLive: live, isStarting: starting)
     }
 
     /// An active automation's row: its bolt, name and one word, from what its runs add up to and its trigger's status.
@@ -1139,7 +1141,7 @@ public enum SidebarDerivation {
             offline: host.offline, help: host.offline ? "\(help) · \(host.name) is offline" : help,
             accessibilityLabel: label(agent, word: word, automation: automation, host: namesHost ? host.name : nil)
                 + (host.offline ? ", host offline" : "") + (agent.goalState != nil ? ", goal" : ""),
-            worktree: agent.worktreeBranch != nil, automation: nil, automationLive: false)
+            worktree: agent.worktreeBranch != nil, automation: nil, automationLive: false, isStarting: starting)
     }
 
     private static func label(_ agent: Agent, word: String, automation: Bool, host: String?) -> String {

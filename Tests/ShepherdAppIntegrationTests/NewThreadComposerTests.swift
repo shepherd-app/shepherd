@@ -208,11 +208,16 @@ struct NewThreadComposerTests {
         draft.setModel("fixture/plain")
         #expect(draft.thinkingLevels(vm).isEmpty && draft.serviceTiers(vm).isEmpty)
         #expect(draft.thinkingLevel(vm) == .off && draft.thinking == .max,
-                "a non-reasoning model starts with Off without erasing the choice for a later reasoning model")
+                "a non-reasoning model starts with Off without erasing the inherited choice for a later reasoning model")
         draft.setModel("openai/gpt-5")
         draft.setThinking(.minimal)
-        #expect(draft.thinkingLevel(vm) == .low, "a null mapping clamps to the nearest supported level")
+        #expect(draft.thinkingLevel(vm) == .minimal && draft.readiness(vm)?.card?.actions == [.chooseThinking, .chooseModel],
+                "an explicit unsupported level is preserved and blocked rather than silently clamped")
         draft.setThinking(.xhigh)
+        draft.setModel("fixture/plain")
+        #expect(draft.thinkingLevel(vm) == .xhigh && draft.readiness(vm)?.card?.actions == [.chooseModel],
+                "an explicit level survives switching to a non-reasoning model and blocks until reconciled")
+        draft.setModel("openai/gpt-5")
         draft.setServiceTier(.standard)
         vm.openNewThread()
         try await eventuallyOnMain("the reopened draft to load") { !draft.loadingDefaults }

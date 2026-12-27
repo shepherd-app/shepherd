@@ -70,6 +70,12 @@ struct NewThreadRulesTests {
 
     // MARK: Rows
 
+    @Test func hostSelectorExcludesStartingThreadsFromRunning() {
+        var host = Self.studio
+        host.state.agents[0].startPhase = .starting
+        #expect(NewThreadRows.hosts([host], selected: host.id).first?.detail == "Connected · 1 thread running")
+    }
+
     @Test func hostRowsSayWhatEachHostIsDoingAndOnlyConnectedOnesCanBeChosen() {
         let rows = NewThreadRows.hosts([Self.studio, Self.build, Self.laptop], selected: Self.studioID)
         #expect(rows.map(\.detail) == ["Connected · 2 threads running", "Connected · 1 thread", "Unreachable"])
@@ -150,9 +156,17 @@ struct NewThreadRulesTests {
         #expect(defaults.thinking == .high)
         #expect(defaults.ready)
 
+        defaults.edit(thinking: .xhigh)
+        defaults.edit(serviceTier: .fast)
+        let reload = defaults.begin(hostID: Self.studioID)
+        defaults.apply(requestID: reload, model: "anthropic/claude-sonnet", thinking: .low, serviceTier: .standard)
+        #expect(defaults.model == "openai/gpt-5" && defaults.modelEdited)
+        #expect(defaults.thinking == .xhigh && defaults.thinkingEdited)
+        #expect(defaults.serviceTier == .fast && defaults.speedEdited)
+
         _ = defaults.begin(hostID: Self.buildID)
         #expect(defaults.model == "")
-        #expect(!defaults.modelEdited)
+        #expect(!defaults.modelEdited && !defaults.thinkingEdited && !defaults.speedEdited)
         #expect(!defaults.ready)
     }
 

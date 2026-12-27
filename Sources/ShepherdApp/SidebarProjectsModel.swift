@@ -472,7 +472,7 @@ private struct TreeBuilder {
                 if source.unreadRuns.contains(agent.id) { unreadRuns.insert(agent.id) }
                 if source.pausedAutomations.contains(origin.id) { pausedGroups.insert(origin.id) }
             }
-            add(Entry(row: row, waiting: waiting, running: agent.status == .working || live, key: agent.lastActiveAt ?? -1,
+            add(Entry(row: row, waiting: waiting, running: (agent.status == .working && !agent.isStarting) || live, key: agent.lastActiveAt ?? -1,
                       host: 0, index: index), to: .local(project))
         }
     }
@@ -521,7 +521,7 @@ private struct TreeBuilder {
             row.context = .init(space: projects[project]?.name, engine: (agent.engine ?? .pi).rawValue,
                                 icon: state.sidebarIcons?[iconSpace.rawValue])
             if let dispatch = agent.dispatchedFrom?.dispatchID { sentThreads.insert(dispatch) }
-            add(Entry(row: row, waiting: waiting, running: !host.offline && agent.status == .working, key: agent.lastActiveAt ?? -1,
+            add(Entry(row: row, waiting: waiting, running: !host.offline && agent.status == .working && !agent.isStarting, key: agent.lastActiveAt ?? -1,
                       host: hostIndex, index: index), to: project)
         }
     }

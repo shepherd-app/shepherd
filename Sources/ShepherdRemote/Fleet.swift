@@ -667,7 +667,7 @@ public struct FleetModel: Equatable, Sendable {
             host.state.spaces.first { $0.id == agent.spaceID }?.showsThreads != false && !host.state.isDesignAgent(agent)
         }
         guard !agents.isEmpty else { return "No threads yet" }
-        let busy = Set(agents.filter { $0.status == .working }.map(\.spaceID))
+        let busy = Set(agents.filter { $0.status == .working && !$0.isStarting }.map(\.spaceID))
         let places = host.state.spaces.filter { busy.contains($0.id) }.map(\.name)
         if running > 0 {
             return (["\(nativeCount(running, "thread")) running"] + [places.joined(separator: ", ")].filter { !$0.isEmpty })

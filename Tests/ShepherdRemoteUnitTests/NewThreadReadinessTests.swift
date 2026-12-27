@@ -18,11 +18,28 @@ struct NewThreadReadinessTests {
         NewThreadReadiness(choice, listing: listing, levels: levels, host: "Studio", installs: installs)
     }
 
-    @Test func aModelTheHostOffersStartsAndAnUnreadOrOlderHostSaysNothing() {
+    @Test func onlyVerifiedOffersStart() {
         let choice = Choice(model: "kestrel:openai/gpt-6", picked: true)
         #expect(readiness(choice, listing(["kestrel:openai/gpt-6"])) == nil)
-        #expect(readiness(choice, nil) == nil)
-        #expect(readiness(Choice(model: "openai/old", picked: false), ModelListing(models: ["anthropic/x"], defaultModel: "anthropic/x")) == nil)
+        #expect(readiness(choice, nil)?.card?.actions == [.tryAgain])
+        let pi = Choice(model: "pi:openai/x", picked: false)
+        let old = ModelListing(models: [pi.model], defaultModel: pi.model)
+        #expect(readiness(pi, old)?.card?.actions == [.tryAgain])
+        #expect(NewThreadReadiness(pi, listing: old, host: "old", installs: false, legacyPi: true) == nil)
+        #expect(readiness(pi, listing([pi.model], problems: nil)) != nil)
+        var stale = listing([pi.model])
+        stale.failedHarnesses = ["pi"]
+        #expect(readiness(pi, stale)?.card?.actions.first == .tryAgain)
+        #expect(readiness(pi, listing([pi.model], problems: ["pi": "unreadable"]))?.card?.actions.first == .tryAgain)
+    }
+
+    @Test func explicitThinkingSurvivesIncompatibleModelsAndCatalogChanges() {
+        let choice = Choice(model: "openai/x", picked: true, requestedThinking: .high)
+        let host = listing([choice.model])
+        #expect(readiness(choice, host, levels: [.high]) == nil)
+        #expect(readiness(choice, host, levels: [.medium])?.card?.actions.first == .chooseThinking)
+        #expect(readiness(choice, host, levels: [])?.card?.actions == [.chooseModel])
+        #expect(readiness(Choice(model: choice.model, picked: true, requestedThinking: .medium), host, levels: [.medium]) == nil)
     }
 
     @Test func nothingChosenAsksForAModelAndNamesNone() throws {

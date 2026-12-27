@@ -127,7 +127,7 @@ public enum NewThreadRows {
         case .connected:
             let hidden = Set(host.state.spaces.filter { !$0.showsThreads }.map(\.id))
             let visible = host.state.agents.filter { !hidden.contains($0.spaceID) && !host.state.isDesignAgent($0) && $0.sideChatOf == nil }
-            let running = visible.filter { $0.status == .working }.count
+            let running = visible.filter { $0.status == .working && !$0.isStarting }.count
             if running > 0 { return "Connected · \(running) \(running == 1 ? "thread" : "threads") running" }
             if visible.isEmpty { return "Connected" }
             return "Connected · \(visible.count) \(visible.count == 1 ? "thread" : "threads")"
@@ -155,7 +155,8 @@ public struct NewThreadDefaults: Equatable, Sendable {
 
     /// Starts loading for `hostID`; the result goes to `apply` with the returned id.
     public mutating func begin(hostID: UUID) -> UUID {
-        let sameTarget = self.hostID == hostID && !ready
+        // Changing spaces and retrying both re-read creationOptions for the same draft.
+        let sameTarget = self.hostID == hostID
         requestID = UUID()
         self.hostID = hostID
         if !sameTarget || !modelEdited { model = ""; modelEdited = false }
