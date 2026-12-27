@@ -17,7 +17,7 @@ struct AddMCPServerSheet: View {
         case idle
         case checking
         case answered(name: String?, transport: MCPTransportKind)
-        case oauth(name: String?, provider: String, registers: Bool)
+        case oauth(name: String?, provider: String)
         case failed(String)
     }
 
@@ -293,12 +293,10 @@ struct AddMCPServerSheet: View {
                 line("lock.open", "It needs no sign-in. Add a header if it wants a token.")
             }
             .modifier(MCPCheckCard())
-        case .oauth(let serverName, let provider, let registers):
+        case .oauth(let serverName, let provider):
             VStack(alignment: .leading, spacing: SH.Space.m) {
                 answered(serverName, transport: .streamableHTTP)
-                line("lock", registers
-                     ? "It uses sign-in with \(provider) (OAuth). pi registers itself as Shepherd with \(provider), then opens the sign-in page."
-                     : "It uses sign-in with \(provider) (OAuth), but \(provider) doesn’t allow registration: add a client ID under Advanced.")
+                line("lock", "It uses sign-in with \(provider) (OAuth). pi registers itself as Shepherd with \(provider), then opens the sign-in page.")
             }
             .modifier(MCPCheckCard())
         case .failed(let message):
@@ -640,7 +638,7 @@ struct AddMCPServerSheet: View {
             check = .answered(name: serverName, transport: transport)
             if !isEditing, signIn == .oauth { signIn = .none }
         case .needsSignIn:
-            check = .oauth(name: nil, provider: MCPSignInFlow.providerName(server: name, host: parsed.host), registers: true)
+            check = .oauth(name: nil, provider: MCPSignInFlow.providerName(server: name, host: parsed.host))
             if !isEditing { signIn = .oauth }
         case .failed(let message):
             check = .failed(message)

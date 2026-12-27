@@ -313,7 +313,7 @@ struct MCPSettingsControlTests {
         let store = try store(config: "{}", cli: cli, pasteboard: Pasteboard())
         var closed = 0
         // A pasted URL that answered and wants OAuth, as the sheet's check leaves it.
-        let draft = AddMCPServerSheet.Draft(name: "notion", url: "https://mcp.notion.com/mcp", check: .oauth(name: "Notion MCP", provider: "Notion", registers: true))
+        let draft = AddMCPServerSheet.Draft(name: "notion", url: "https://mcp.notion.com/mcp", check: .oauth(name: "Notion MCP", provider: "Notion"))
         let window = OffscreenWindow(size: CGSize(width: 720, height: 700), dark: true,
                                      AddMCPServerSheet(store: store, initialKind: .remote, editing: nil, draft: draft) { closed += 1 })
         defer { window.close() }

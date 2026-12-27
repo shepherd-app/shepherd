@@ -81,16 +81,7 @@ struct CodexAccountTests {
         let home = host.dir.appendingPathComponent("codex", isDirectory: true)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         let store = CodexAccountStore(accounts: try fixture(home))
-        let pi = host.server.pi
-        HostStores(mcp: MCPStore(dependencies: .app(pi: pi, openURL: { _ in }, copy: { _ in })),
-                   subagents: { SubagentDefinitionsModel(pi: pi) }, piAuth: PiAuthStore(pi: pi), yourPi: YourPiModel(pi: pi),
-                   remoteSignIns: RemoteSignIns(), codex: store).serve(on: host.server)
-        let socket = host.dir.appendingPathComponent("h.sock").path
-        let tokenURL = host.dir.appendingPathComponent("remote-token")
-        try host.server.startLocalListener(path: socket, tokenURL: tokenURL)
-        let token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-        let client = RemoteHostClient(localSocket: socket)
-        _ = try await client.connect(host: "", port: 0, token: token, clientName: "Shepherd")
+        let client = try await connectedAccountClient(of: host, codex: store)
         defer { client.disconnect() }
         var replies = ""
         func perform(_ provider: String, _ action: HarnessAccountAction) async throws -> RemoteHostConfigResult {

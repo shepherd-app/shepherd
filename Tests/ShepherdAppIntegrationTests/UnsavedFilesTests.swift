@@ -9,11 +9,9 @@ import Testing
 @Suite("Unsaved files", .mainActorExclusive)
 @MainActor
 struct UnsavedFilesTests {
-    @Test func unsavedEditsComeBackAfterARelaunch() async throws {
-        let app = try AppHarness()
-        defer { app.stop() }
-        let folder = try makeScratchDirectory("unsaved")
-        defer { try? FileManager.default.removeItem(at: folder) }
+    /// A thread in `folder` with an unsaved edit to its `notes.txt`, and the file that edit is kept in.
+    private func editedFile(in folder: URL, _ app: AppHarness) async throws
+        -> (vm: ShepherdViewModel, id: AgentID, notes: URL, kept: URL, tree: FileTreeModel) {
         let notes = folder.appendingPathComponent("notes.txt")
         try "before\n".write(to: notes, atomically: true, encoding: .utf8)
         let space = Fixture.space(path: folder.path)
@@ -28,6 +26,15 @@ struct UnsavedFilesTests {
         await tree.loadRoot()
         await tree.select(path: notes.path)
         tree.setText("mine\n", for: notes.path)
+        return (vm, id, notes, kept, tree)
+    }
+
+    @Test func unsavedEditsComeBackAfterARelaunch() async throws {
+        let app = try AppHarness()
+        defer { app.stop() }
+        let folder = try makeScratchDirectory("unsaved")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (vm, id, notes, kept, tree) = try await editedFile(in: folder, app)
         try await eventuallyOnMain("the edit to be kept after the pause") { FileManager.default.fileExists(atPath: kept.path) }
         #expect(try FileManager.default.attributesOfItem(atPath: kept.path)[.posixPermissions] as? Int == 0o600)
         tree.setText("mine, finished\n", for: notes.path)
@@ -54,20 +61,7 @@ struct UnsavedFilesTests {
         defer { app.stop() }
         let folder = try makeScratchDirectory("unsaved")
         defer { try? FileManager.default.removeItem(at: folder) }
-        let notes = folder.appendingPathComponent("notes.txt")
-        try "before\n".write(to: notes, atomically: true, encoding: .utf8)
-        let space = Fixture.space(path: folder.path)
-        let agent = Fixture.agent(in: space)
-        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [agent]))
-        let id = agent.agent.id
-        let kept = app.dir.appendingPathComponent("unsaved-files.json")
-
-        vm.keepUnsavedFiles(in: kept)
-        vm.ensureFileTree(.local(id))
-        let tree = try #require(vm.fileTree(for: id))
-        await tree.loadRoot()
-        await tree.select(path: notes.path)
-        tree.setText("mine\n", for: notes.path)
+        let (_, id, _, kept, _) = try await editedFile(in: folder, app)
         try await eventuallyOnMain("the edit to be kept") { FileManager.default.fileExists(atPath: kept.path) }
 
         try await app.server.deleteAgent(id)

@@ -2039,6 +2039,8 @@ public final class SessionServer: @unchecked Sendable {
     private let fleetReserved = FleetCounter()
     /// Tests: overrides Kestrel's ChatGPT `account.json` location for Fleet sync so tests stay in scratch directories.
     var fleetKestrelOpenAIFile: URL?
+    /// Scratch hosts can stage a credential write at the synchronization boundary without pairing.
+    var afterCredentialFenceForTests: (@Sendable () -> Void)?
     /// Tests: overrides Shepherd's Keychain API key store for Fleet sync so tests never touch the macOS Keychain.
     var fleetHarnessKeyStore: (any FleetHarnessKeyStore)?
     /// Tests: overrides `/usr/bin/security` Keychain sync (Claude subscription, Antigravity) so tests never touch the macOS Keychain.
@@ -2057,17 +2059,20 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
-    private func harnessAuthSyncWrote(_ engine: AgentEngine) {
+    // FleetMaterializer writes on this same serial queue. Publish the new
+    // revision inline, before a launch already queued behind the write can run.
+    func harnessAuthSyncWrote(_ engine: AgentEngine) {
+        invalidateHarnessModels(engine)
         queue.async { [self] in
             if engine == .muse {
                 MuseUsage.clear(home: MuseSessionFile.home(beside: pi.home))
             }
-            invalidateHarnessModels(engine)
             pushSettingsChanged(.harnessAccounts)
         }
     }
 
     private func harnessSecurityAuthSyncWrote(_ entry: FleetSecurityKeychainEntry) {
+        invalidateHarnessModels(entry.engine)
         queue.async { [self] in
             switch entry.engine {
             case .claude:
@@ -2079,12 +2084,12 @@ public final class SessionServer: @unchecked Sendable {
             default:
                 break
             }
-            invalidateHarnessModels(entry.engine)
             pushSettingsChanged(.harnessAccounts)
         }
     }
 
     private func harnessKeySyncWrote(_ entry: FleetHarnessKeyEntry) {
+        invalidateHarnessModels(entry.engine)
         queue.async { [self] in
             switch entry.engine {
             case .claude:
@@ -2096,7 +2101,6 @@ public final class SessionServer: @unchecked Sendable {
             default:
                 break
             }
-            invalidateHarnessModels(entry.engine)
             pushSettingsChanged(.harnessAccounts)
         }
     }
@@ -2109,6 +2113,7 @@ public final class SessionServer: @unchecked Sendable {
             queue.async { [self] in continuation.resume(returning: fleet?.isActive == true ? fleet?.syncEngine : nil) }
         }
         await engine?.catchUpCredentials()
+        afterCredentialFenceForTests?()
     }
 
     /// Tests: the saved versions of a unit in this host's fleet store, newest first, and what decides it now.
@@ -3728,7 +3733,7 @@ public final class SessionServer: @unchecked Sendable {
         let unavailable = { (message: String) in completion(.failure(code: NativeThreadCode.unavailable, message: message)) }
         if hostUpdateReserved {
             switch request {
-            case .snapshot, .transcriptSnapshot, .image, .subagentTranscript, .backgroundOutput, .abort: break
+            case .snapshot, .transcriptSnapshot, .image, .questionPreview, .subagentTranscript, .backgroundOutput, .abort: break
             default:
                 completion(.result(.failure(code: "host_updating", message: "Host update in progress. Try again after reconnecting.")))
                 return
@@ -3758,6 +3763,11 @@ public final class SessionServer: @unchecked Sendable {
         guard let tab = store.state.tabs.first(where: { $0.id == agent.tabID }),
               let paneID = agent.paneID, let leaf = tab.layout.leaf(withID: paneID) else {
             unavailable("The agent has no thread.")
+            return
+        }
+        // A stale preview must never start an idle agent.
+        if case .questionPreview = request, leaf.sessionID.flatMap({ sessions[$0] })?.isAlive != true {
+            unavailable("The question is no longer open.")
             return
         }
         if case .transcriptSnapshot(let expectedSessionID, let beforeEntryID) = request {
@@ -3926,6 +3936,13 @@ public final class SessionServer: @unchecked Sendable {
                                 self.rpcThread(forAgent: agentID) === thread,
                                 !self.movingThreads.contains(agentID), self.sessions[sessionID]?.isAlive == true,
                                 let current = self.store.state.agents.first(where: { $0.id == agentID }) else { return false }
+                          if case .questionPreview(let query) = request,
+                             let raw = thread.dialogs.first?.pictures?.first(where: { $0.previewToken == query.token })?.design {
+                              let id = DesignID(rawValue: raw)
+                              let ownsDesign = current.designID == id
+                              guard self.store.state.designs.contains(where: { $0.id == id && (ownsDesign || !$0.buildsSystem) }),
+                                    ownsDesign || (self.designsServed && self.isOrdinaryDesignToolUser(current)) else { return false }
+                          }
                           return current.spaceID == agent.spaceID && current.tabID == agent.tabID && current.paneID == paneID
                               && current.worktreePath == agent.worktreePath
                               && self.executionSpaceAuthority[agent.spaceID] == spaceAuthority
@@ -4835,6 +4852,10 @@ public final class SessionServer: @unchecked Sendable {
                     message: "Update the client to use message-free checkpoint recovery. Nothing was resent.")), to: client)
                 return
             }
+            if case .questionPreview = request, !offeredCapabilities.contains(RemoteProtocol.nativeQuestionPreviewCapability) {
+                send(.error(id: id, code: "unsupported", message: "Question previews are unavailable."), to: client)
+                return
+            }
             if case .transcriptSnapshot = request, !offeredCapabilities.contains(RemoteProtocol.nativeThreadTranscriptCapability) {
                 send(.error(id: id, code: "unsupported", message: "Update Shepherd on the host to copy the transcript."), to: client)
                 return
@@ -4848,6 +4869,14 @@ public final class SessionServer: @unchecked Sendable {
                                  transportAuthorization: { [weak self, weak client] in
                                      guard let self, let client else { return false }
                                      guard client.authenticated && self.clients[client.fd] === client else { return false }
+                                     if case .questionPreview(let query) = request {
+                                         let offered = self.offeredCapabilities(to: client)
+                                         guard offered.contains(RemoteProtocol.nativeQuestionPreviewCapability) else { return false }
+                                         let pictures = self.rpcThread(forAgent: agentID)?.dialogs.first?.pictures
+                                         if pictures?.first(where: { $0.previewToken == query.token })?.design != nil {
+                                             return client.knowsDesigns && offered.contains(RemoteProtocol.designsCapability)
+                                         }
+                                     }
                                      if case .retry = request { return client.clientCapabilities.contains(RemoteProtocol.checkpointRecoveryCapability) }
                                      return true
                                  }) { [weak self, weak client] outcome in
@@ -12075,10 +12104,18 @@ public final class SessionServer: @unchecked Sendable {
         try await createSession(params: params, resuming: resuming, startup: nil)
     }
 
-    func createSession(params: CreateSessionParams, resuming: String? = nil, startup: AgentStartup?) async throws -> SessionInfo {
-        return try await enqueue {
-            try self.makeSessionOnQueue(params: params, resuming: resuming, startup: startup)
+    func createSession(params: CreateSessionParams, resuming: String? = nil, startup: AgentStartup?,
+                       fence: LaunchFence? = nil) async throws -> SessionInfo {
+        try await enqueue {
+            try self.launchOnQueue(params: params, resuming: resuming, startup: startup, fence: fence)
         }
+    }
+
+    /// The last admission check and process creation share one turn with respect to Fleet writes.
+    func launchOnQueue(params: CreateSessionParams, resuming: String?, startup: AgentStartup?, fence: LaunchFence?) throws -> SessionInfo {
+        dispatchPrecondition(condition: .onQueue(queue))
+        try fence?.check(in: store.state, offer: harnessOffer)
+        return try makeSessionOnQueue(params: params, resuming: resuming, startup: startup)
     }
 
     /// Starting an agent's pi again after it stopped, before it served or on its own after
@@ -12098,7 +12135,7 @@ public final class SessionServer: @unchecked Sendable {
     public func retryStartup(_ previous: AgentStartupReceipt, launch: AgentLaunchSettings,
                              mcp: @escaping AgentSpawn.MCP = { _, _, _, _, _ in nil }) async throws -> AgentStartupReceipt? {
         let sid = previous.sessionID
-        guard !previous.isRetry, let agent = await enqueueValue({ () -> Agent? in
+        guard !previous.isRetry, var fence = previous.fence, let agent = await enqueueValue({ () -> Agent? in
             guard self.agentID(forSession: sid) == previous.agentID,
                   let kept = self.keptStarts[sid], kept.problem != nil, !kept.retrying else { return nil }
             if let id = previous.openingID, !kept.openingPrompts.contains(where: { $0.entry.id == id }) { return nil }
@@ -12108,6 +12145,8 @@ public final class SessionServer: @unchecked Sendable {
         let (updates, events) = AsyncStream<AgentStartupReceipt.Status>.makeStream(bufferingPolicy: .bufferingNewest(16))
         var spawn = AgentSpawn(agent: agent, cwd: "", settings: launch)
         spawn.mcp = mcp
+        fence.replacing = sid
+        spawn.fence = fence
         spawn.startup = AgentStartup(opening: nil, events: events, waitsForBinding: true, transferredOpeningID: previous.openingID)
         spawn.stillWanted = { [weak self] in
             guard !Task.isCancelled, let pane = agent.paneID else { return false }
@@ -12116,7 +12155,7 @@ public final class SessionServer: @unchecked Sendable {
         do {
             guard let info = try await respawnAgent(spawn) else { return nil }
             return AgentStartupReceipt(agentID: agent.id, sessionID: info.id, openingID: previous.openingID,
-                                       updates: updates, isRetry: true)
+                                       updates: updates, isRetry: true, fence: fence)
         } catch let error as PaneBindingFailed {
             killSession(error.sessionID)
             throw error
@@ -12533,16 +12572,28 @@ public final class SessionServer: @unchecked Sendable {
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { done("Agent is gone."); return }
                 server.sendChildCommand(agentID: agentID, runID: runID, action: action, text: text, mode: mode, completion: done)
             }
-            thread.drawQuestionPictures = { [weak serverWeak, weak thread] specs, done in
-                guard let server = serverWeak, let thread else { return done([:]) }
+            let pictureFolders = { [weak serverWeak, weak thread] (preview: Bool) -> [String]? in
+                guard let server = serverWeak, let thread else { return nil }
                 // The thread's own folders: where its pi runs, its pane's folder, its worktree.
                 var folders = [thread.session.cwd]
                 if let agentID = server.agentID(forSession: sid), let agent = server.store.state.agents.first(where: { $0.id == agentID }) {
                     let state = server.store.state
-                    if let pane = state.tabs.first(where: { $0.id == agent.tabID })?.layout.firstLeaf.cwd { folders.append(pane) }
+                    if let layout = state.tabs.first(where: { $0.id == agent.tabID })?.layout {
+                        // Keep the dock's existing roots. A preview never borrows a sibling pane's folder.
+                        let pane = preview ? agent.paneID.flatMap { layout.leaf(withID: $0) } : layout.firstLeaf
+                        if let cwd = pane?.cwd { folders.append(cwd) }
+                    }
                     if let worktree = agent.worktreePath { folders.append(worktree) }
                 }
+                return folders
+            }
+            thread.drawQuestionPictures = { [weak serverWeak] specs, done in
+                guard let server = serverWeak, let folders = pictureFolders(false) else { return done([:]) }
                 server.drawQuestionPictures(specs, folders: folders, done: done)
+            }
+            thread.drawQuestionPreview = { [weak serverWeak] source, done in
+                guard let server = serverWeak, let folders = pictureFolders(true) else { return done(nil) }
+                server.drawQuestionPreview(source, folders: folders, done: done)
             }
             thread.onGoalAbsent = { [weak serverWeak] in
                 guard let server = serverWeak, let agentID = server.goalAgent(forSession: sid),

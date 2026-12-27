@@ -56,14 +56,9 @@ extension View {
         let shape = RoundedRectangle(cornerRadius: radius)
         return clipShape(shape)
             .background {
-                #if os(macOS)
                 // From a path set at layout, so dragging the sidebar's edge draws no shadow offscreen.
                 SHShadowFill(shape: shape, fill: .sh.bgGlass,
                              shadows: [SHShadowSpec(color: .sh.liftFar, radius: SHSidebarMetrics.panelShadowRadius, y: SHSidebarMetrics.panelShadowOffset)])
-                #else
-                shape.fill(Color.sh.bgGlass)
-                    .shadow(color: .sh.liftFar, radius: SHSidebarMetrics.panelShadowRadius, y: SHSidebarMetrics.panelShadowOffset)
-                #endif
             }
             .overlay {
                 shape.strokeBorder(Color.sh.glassShine, lineWidth: 1)
@@ -103,17 +98,10 @@ public enum SHSidebarMetrics {
     public static let topBarTrailing: CGFloat = 10
     /// The destinations and lists sit 8pt in from the column's sides, rows 1pt apart.
     public static let listInset: CGFloat = 8
-    #if os(iOS)
-    /// The touch boards' rows follow one another (DuoOpenOverview, iPadSidebar).
+    /// Rows follow one another, on touch and on the Mac (DuoOpenOverview, iPadSidebar).
     public static let rowSpacing: CGFloat = 0
-    #else
-    /// The Mac's follow one another too: the boards' nav rows are 28pt apart.
-    public static let rowSpacing: CGFloat = 0
-    #endif
     /// The destinations' stack is padded 2pt above and below.
     public static let destinationsPadding: CGFloat = 2
-    /// A destination is as tall as a list row.
-    public static let destinationExtra: CGFloat = 0
     /// A destination's 16pt icon slot.
     public static let destinationIconSlot: CGFloat = 16
     /// More's rows (Hosts, Extensions) lead 22pt in instead of 8.
@@ -246,13 +234,12 @@ extension SHDensity {
         #endif
     }
     /// A destination's title and icon.
-    @MainActor public var destinationFont: Font { self == .compact ? .shSans(12) : .sh(.ui) }
     @MainActor public func destinationFont(weight: Font.Weight) -> Font {
         self == .compact ? .shSans(12, weight) : .sh(.ui, weight: weight)
     }
     public var destinationIcon: CGFloat { self == .compact ? 13 : 15 }
     /// A destination's height at the current density scale.
-    @MainActor public var destinationHeight: CGFloat { SHSidebarMetrics.rowHeight(self) + SHSidebarMetrics.destinationExtra }
+    @MainActor public var destinationHeight: CGFloat { SHSidebarMetrics.rowHeight(self) }
 }
 
 // MARK: Top bar
@@ -729,13 +716,13 @@ public struct SHSidebarRow: View, Equatable {
 
     private var threadFont: Font {
         let weight: Font.Weight = unseen || boldsWhenSelected ? .semibold : .regular
-        return phoneThread ? .shSans(17, weight) : density.rowTitleFont(weight: weight)
+        return phoneThread ? .shSans(15, weight) : density.rowTitleFont(weight: weight)
     }
 
     private var minimumHeight: CGFloat {
         if compactChild { return SHSidebarMetrics.rowHeight(density) }
         if hasDetails {
-            return Self.touch ? (card ? 56 : 68) : density.sidebarThreadHeight
+            return Self.touch ? (card ? 56 : SH.Height.touch) : density.sidebarThreadHeight
         }
         if subtitle != nil { return SHSidebarMetrics.subtitleRowHeight }
         return roomy ? SHSidebarMetrics.padRowHeight : SHSidebarMetrics.rowHeight(density)
@@ -744,24 +731,31 @@ public struct SHSidebarRow: View, Equatable {
     private func contextLine(_ context: ThreadContext?, stacked: Bool) -> some View {
         let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: SH.Space.xxs))
                              : AnyLayout(HStackLayout(spacing: SH.Space.xs))
-        let size: CGFloat = Self.touch ? 17 : 16
+        let size: CGFloat = phoneThread ? 12 : (Self.touch ? 17 : 16)
         return layout {
             if !elbow, let childHost {
                 Image(systemName: "desktopcomputer").frame(width: size).accessibilityHidden(true)
                 Text(verbatim: childHost)
             } else if let space = context?.space {
                 HStack(spacing: SH.Space.xs) {
-                    SHSpaceIcon(space: space, png: context?.icon, size: size)
-                        .accessibilityHidden(true)
+                    if !phoneThread {
+                        SHSpaceIcon(space: space, png: context?.icon, size: size)
+                            .accessibilityHidden(true)
+                    }
                     Text(verbatim: space)
                 }
             }
             if !stacked { Spacer(minLength: 0) }
             if let context {
-                SHHarnessLogo(id: context.engine)
-                    .frame(width: size - SH.Space.xs, height: size - SH.Space.xs)
-                    .accessibilityHidden(true)
-                    .layoutPriority(1)
+                HStack(spacing: SH.Space.xs) {
+                    SHHarnessLogo(id: context.engine)
+                        .frame(width: phoneThread ? 12 : size - SH.Space.xs, height: phoneThread ? 12 : size - SH.Space.xs)
+                        .accessibilityHidden(true)
+                    if phoneThread {
+                        Text(verbatim: context.harness)
+                    }
+                }
+                .layoutPriority(1)
             }
         }
         .font(.sh(.caption))
@@ -791,7 +785,7 @@ public struct SHSidebarRow: View, Equatable {
         // A status report, a settled name, or ⌘ held changes one part in place (`.content`);
         // selection is not animated here, so it lands at once.
         let stacked = typeSize.isAccessibilitySize
-        let inset = phoneThread ? SH.Space.xl : density.sidebarRowPadding(card: card)
+        let inset = density.sidebarRowPadding(card: card)
         let guide = inset + SH.Space.m
         let childInset = inset + SHSidebarMetrics.branchIndent
         let selectionInset = groupMember || elbow ? guide + SH.Space.xs : 0
@@ -846,7 +840,7 @@ public struct SHSidebarRow: View, Equatable {
         }
         .padding(.leading, elbow ? childInset - selectionInset : groupMember ? SH.Space.m + SH.Space.xxs : nested ? density.treeChildLeading : inset)
         .padding(.trailing, inset)
-        .padding(.vertical, compactChild ? 0 : hasDetails ? SH.Space.xs : subtitle == nil ? 0 : SHSidebarMetrics.subtitleRowPadding)
+        .padding(.vertical, compactChild ? 0 : phoneThread ? SH.Space.s : hasDetails ? SH.Space.xs : subtitle == nil ? 0 : SHSidebarMetrics.subtitleRowPadding)
         .frame(maxWidth: .infinity, minHeight: minimumHeight, alignment: .leading)
         .shRowBackground(selected: selected, hovering: hovering, radius: SH.Radius.s)
         .padding(.leading, selectionInset)
@@ -1044,11 +1038,6 @@ public struct SHSidebarFooter: View, Equatable {
 
     public nonisolated static func == (a: SHSidebarFooter, b: SHSidebarFooter) -> Bool {
         a.name == b.name && a.detail == b.detail && a.settingsShortcut == b.settingsShortcut && a.updateVersion == b.updateVersion
-    }
-
-    /// The avatar's letter: the name's first, capitalized.
-    public static func initial(_ name: String) -> String {
-        name.trimmingCharacters(in: .whitespacesAndNewlines).first.map { String($0).uppercased() } ?? ""
     }
 
     public var body: some View {

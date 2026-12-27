@@ -146,7 +146,7 @@ extension FixtureCatalog {
             // result is set as `StopAllWorking.run` would leave it.
             FixtureScreen(name: "stop-all-confirm", hosts: fleet, prepare: { app in
                 await settle(app)
-                app.navigator.stopAll.confirming = app.hosts.workingThreads
+                app.navigator.stopAll.confirming = app.hosts.stopAllTargets(includeProjects: false).targets
             }),
             FixtureScreen(name: "stop-all-result", hosts: fleet, prepare: { app in
                 await settle(app)

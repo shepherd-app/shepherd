@@ -11,7 +11,6 @@ import ShepherdRemote
 struct SpacesScreen: View {
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
-    @Environment(\.settingsColumn) private var inColumn
     @State private var phase: Phase = .loading
     @State private var generation = 0
 

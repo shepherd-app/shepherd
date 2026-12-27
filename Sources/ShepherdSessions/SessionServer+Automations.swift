@@ -100,9 +100,10 @@ extension SessionServer {
         let id = config.reservedAgentID ?? AgentID()
         guard creatingAgents.insert(id).inserted else { throw AgentStartFailure(message: "Thread is already starting.") }
         defer { creatingAgents.remove(id) }
-        let (config, engine) = try await admittedLaunch(config)
+        let admission = try await launchAdmission(config, id: id)
+        let (config, engine) = (admission.config, admission.engine)
         try Task.checkCancellation()
-        var (agent, tab, pane) = config.thread(id: id, in: state, defaultServiceTier: defaultServiceTier)
+        var (agent, tab, _) = config.thread(id: id, in: state, defaultServiceTier: defaultServiceTier)
         if engine != .pi { agent.engine = engine }
         try await addAgent(agent, withTab: tab)
         StartTimeline.mark("thread.added", id.rawValue)
@@ -112,13 +113,12 @@ extension SessionServer {
             if let prepare {
                 try await prepare(id)
                 try Task.checkCancellation()
-                guard let current = state.agents.first(where: { $0.id == id && $0.tabID == tab.id }) else {
-                    throw AgentStartFailure(message: "the thread was closed while it started")
-                }
-                agent = current
                 StartTimeline.mark("thread.prepared", id.rawValue)
             }
-            var spawn = AgentSpawn(agent: agent, cwd: AgentLaunch.resolvedCwd(pane.cwd), settings: launch)
+            let (prepared, pane) = try LaunchFence.prepared(agent, in: state)
+            guard Self.folderExists(pane.cwd) else { throw AgentStartFailure(message: "The prepared folder is missing.") }
+            var spawn = AgentSpawn(agent: prepared, cwd: AgentLaunch.resolvedCwd(pane.cwd), settings: launch)
+            spawn.fence = LaunchFence(agent: prepared, pane: pane, key: admission.key, resume: admission.resume)
             spawn.isAutomation = config.isAutomation
             spawn.mcp = mcp
             let opening = OpeningPrompt(config.initialPrompt, images: config.initialImages, agentID: id)
@@ -135,7 +135,7 @@ extension SessionServer {
             try Task.checkCancellation()
             try await updatePaneSession(tabID: tab.id, paneID: pane.id, sessionID: info.id)
             StartTimeline.mark("thread.bound", id.rawValue)
-            return AgentStartupReceipt(agentID: id, sessionID: info.id, openingID: opening?.operationID, updates: updates, isRetry: false)
+            return AgentStartupReceipt(agentID: id, sessionID: info.id, openingID: opening?.operationID, updates: updates, isRetry: false, fence: spawn.fence)
         } catch {
             // A throw means the caller still owns the unsent opening. Never
             // leave a second, empty Retry target beside its next creation.

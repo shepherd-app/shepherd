@@ -2,8 +2,6 @@ import SwiftUI
 import ShepherdUI
 
 extension AppLayout {
-    static let subagentRowHeight: CGFloat = 60
-
     // SubagentEdit board: the form behind a subagent's row.
     /// A profile's text fields: 200pt, and the description 320.
     static let subagentEditFieldWidth: CGFloat = 200

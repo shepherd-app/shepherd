@@ -361,16 +361,8 @@ struct DesignGitTests {
     }
 
     @Test func aDesignCannotBeCommittedWhileItsAgentWorks() async throws {
-        let h = try ScratchServer.fresh()
+        let (h, agent, design, _) = try await sharedDesignWithAgent()
         defer { h.stop() }
-        let agent = try await PiAgent.launch(on: h)
-        let design = Design(name: "Busy", agentID: agent.agent.id, createdAt: 1_000)
-        _ = try await h.server.createDesign(design)
-        try await h.server.setAgentDesignForTests(agent.agent.id, design: design.id)
-        try Self.setIdentity("Alex", in: h)
-        try await DesignFixtures.draw(Array(DesignFixtures.checkout.prefix(1)), in: design.id, on: h.server, perRow: 1)
-        let remote = try emptyRemote()
-        _ = try await h.server.shareDesignWithGit(design.id, url: remote.path, message: "Add")
 
         let s = try await agent.ready()
         _ = try await agent.send("hold-start tools:1", from: s)
@@ -384,20 +376,26 @@ struct DesignGitTests {
         try Data().write(to: h.dir.appendingPathComponent("tool-1"))
     }
 
-    /// A shared design whose agent is the stub pi, with a pull that needs a merge on board A.
-    /// The local commit's subject reaches the merge brief: "tools:1" in it makes the stub's turn
-    /// hold on a tool call until `agent.finishTool(1)` (as a long merge would), and without it
-    /// the turn replies at once.
-    private func mergeWorkspace(oursSubject: String) async throws -> (h: ScratchServer, agent: PiAgent, design: Design, remote: URL, base: String) {
+    /// A design shared with an empty remote, whose agent is the stub pi.
+    private func sharedDesignWithAgent() async throws -> (h: ScratchServer, agent: PiAgent, design: Design, remote: URL) {
         let h = try ScratchServer.fresh()
         let agent = try await PiAgent.launch(on: h)
-        let design = Design(name: "Merge", agentID: agent.agent.id, createdAt: 1_000)
+        let design = Design(name: "Shared", agentID: agent.agent.id, createdAt: 1_000)
         _ = try await h.server.createDesign(design)
         try await h.server.setAgentDesignForTests(agent.agent.id, design: design.id)
         try Self.setIdentity("Alex", in: h)
         try await DesignFixtures.draw(Array(DesignFixtures.checkout.prefix(1)), in: design.id, on: h.server, perRow: 1)
         let remote = try emptyRemote()
         _ = try await h.server.shareDesignWithGit(design.id, url: remote.path, message: "Add")
+        return (h, agent, design, remote)
+    }
+
+    /// A shared design whose agent is the stub pi, with a pull that needs a merge on board A.
+    /// The local commit's subject reaches the merge brief: "tools:1" in it makes the stub's turn
+    /// hold on a tool call until `agent.finishTool(1)` (as a long merge would), and without it
+    /// the turn replies at once.
+    private func mergeWorkspace(oursSubject: String) async throws -> (h: ScratchServer, agent: PiAgent, design: Design, remote: URL, base: String) {
+        let (h, agent, design, remote) = try await sharedDesignWithAgent()
         // A second clone pushes a change to the same board.
         let other = try makeScratchDirectory("other")
         try git(["clone", "-q", remote.path, other.appendingPathComponent("c").path], in: other)

@@ -21,7 +21,7 @@ struct AppLayoutTests {
         for density in [0.85, 1.0, 1.2] as [CGFloat] {
             withDensity(density) {
                 rows.append(SHDensity.standard.rowHeight)
-                settings.append(AppLayout.settingsRowMinHeight)
+                settings.append(SH.Height.scaled(SHCardRowMetrics.settingsMinHeight))
             }
         }
         #expect((rows + settings).allSatisfy { $0 == $0.rounded() }, "heights are whole points, so lines stay sharp")

@@ -30,7 +30,7 @@ struct GoalCheckSettingsTests {
         let before = try await app.readyThread(agent.agent.id)
         #expect(!app.settings.goalsEnabled && before.goal == nil && !before.supportedActions.contains("goal"))
         let window = OffscreenWindow(size: CGSize(width: 1100, height: 900), dark: true,
-            ExperimentsSettings(model: vm.suggestions, instructions: vm.instructions, settings: app.settings, openInstructions: {}))
+            ExperimentsSettings(model: vm.suggestions, settings: app.settings, openInstructions: {}))
         defer { window.close() }
         func toggle() -> AccessibilityNode? {
             window.elements().first { $0.label == "Goals" && ($0.role == "AXCheckBox" || $0.role == "AXSwitch") }

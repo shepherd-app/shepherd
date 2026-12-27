@@ -106,19 +106,6 @@ struct ThreadComponentTests {
         #expect(SHThinking.Kind(live: live, blocks: blocks).opens == (kind == .disclosure || kind == .liveDisclosure))
     }
 
-    /// Plain-text thinking (no Markdown read) is a paragraph per blank-line run, with no empty
-    /// paragraph where a run of blank lines was.
-    @Test(arguments: [
-        ("", []),
-        ("\n\n", []),
-        ("One.", ["One."]),
-        ("One.\n\n\n\nTwo.\n\n", ["One.", "Two."]),
-    ] as [(String, [String])])
-    @MainActor func plainTextThinkingIsItsParagraphs(text: String, paragraphs: [String]) {
-        let thinking = SHThinking("Thought", text: text, isExpanded: .constant(true))
-        #expect(thinking.blocks == paragraphs.map { .paragraph(AttributedString($0)) })
-    }
-
     /// A message's time and a turn's footer are hidden at rest. The pointer over the message
     /// shows them, and so does keyboard focus on one of their controls, a copy confirming, or
     /// VoiceOver running, so they are always reachable.

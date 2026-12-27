@@ -33,11 +33,8 @@ public enum SHQuestionDockMetrics {
     public static let rowSpacing: CGFloat = 10
     /// Something else…'s field sits 1pt in, as the board's input does.
     public static let textRowInset: CGFloat = 1
-    /// Rows and the footer's buttons: radius 7.
-    public static let controlRadius: CGFloat = 7
-    /// The radio: a 16pt circle with a 1.5pt line; picked, an 8pt dot.
+    /// The radio: a 16pt circle with a 1.5pt line.
     public static let radio: CGFloat = 16
-    public static let radioDot: CGFloat = 8
     public static let radioLine: CGFloat = 1.5
     /// "Recommended" after the title, 12 medium; the trailing number, mono 11.
     public static let recommendedSize: CGFloat = 12
@@ -48,10 +45,6 @@ public enum SHQuestionDockMetrics {
     public static let keycapRadius: CGFloat = 3
     public static let keycapPadding: CGFloat = 4
     public static let keycapLine: CGFloat = 1
-    /// Skip and Answer: 28pt, Geist 13, 10pt and 12pt at the sides.
-    public static let buttonSize: CGFloat = 13
-    public static let skipPadding: CGFloat = 10
-    public static let answerPadding: CGFloat = SH.Space.l
     /// More options than this scroll inside a stack this tall.
     public static let scrollingOptions = 6
     public static let optionsMaxHeight: CGFloat = 360
@@ -67,9 +60,8 @@ public enum SHQuestionDockMetrics {
     public static let fieldPadding = EdgeInsets(top: 10, leading: SH.Space.l, bottom: 10, trailing: SH.Space.l)
     public static let fieldSize: CGFloat = 13.5
     public static let fieldLineSpacing: CGFloat = 4
-    /// Hidden: one 46pt line, 14pt leading (inside the edge) and 8pt trailing.
+    /// Hidden: one 46pt line, 8pt trailing.
     public static let hiddenHeight: CGFloat = 46
-    public static let hiddenLeading: CGFloat = 14 + edge
     public static let hiddenTrailing: CGFloat = SH.Space.m
 }
 
@@ -82,8 +74,6 @@ public enum SHQuestionBoardMetrics {
     /// The head: 10pt between its parts, 10pt trailing and 12pt leading inside the card's padding.
     public static let headSpacing: CGFloat = 10
     public static let headInset = EdgeInsets(top: 0, leading: SH.Space.l, bottom: 0, trailing: 10)
-    public static let dot: CGFloat = 7
-    public static let dotTop: CGFloat = 7
     public static let headChevron: CGFloat = 10
     /// Rows: 9pt over 10pt, parts 12pt apart, 2pt between rows, radius 9.
     public static let rowPadding = EdgeInsets(top: 9, leading: 10, bottom: 9, trailing: 10)
@@ -248,6 +238,7 @@ extension View {
     public func shQuestionCard() -> some View { modifier(SHQuestionCardChrome()) }
 }
 
+#if os(macOS)
 /// The open dock.
 public struct SHQuestionDock: View {
     let content: SHQuestionDockContent
@@ -284,7 +275,6 @@ public struct SHQuestionDock: View {
     }
 
     @ViewBuilder private var dockContent: some View {
-        #if os(macOS)
         VStack(alignment: .leading, spacing: 0) {
             SHQuestionHead(count: content.count, question: content.question, hideHelp: "Hide the question (\(keys.hide))",
                            leading: content.hasPictures ? SHQuestionPictureMetrics.macInset : nil, hide: hide)
@@ -305,23 +295,6 @@ public struct SHQuestionDock: View {
             if content.showsAnswer || content.notice != nil { footer }
         }
         .padding(SHQuestionBoardMetrics.padding)
-        #else
-        VStack(alignment: .leading, spacing: SH.Space.l) {
-            SHQuestionHead(count: content.count, question: content.question, hideHelp: "Hide the question (\(keys.hide))", hide: hide)
-            if let details = content.details { SHQuestionDetails(details) }
-            if let message = content.message { messageBlock(message) }
-            Group {
-                switch content.kind {
-                case .choice: options
-                case .yesNo: yesNo
-                case .open: openField
-                }
-            }
-            .disabled(!enabled)
-            if content.showsAnswer || content.notice != nil { footer }
-        }
-        .padding(SHQuestionDockMetrics.padding)
-        #endif
     }
 
     public var body: some View {
@@ -353,25 +326,14 @@ public struct SHQuestionDock: View {
 
     // MARK: Choice
 
-    /// The rows hang into the card's padding on touch and the old Mac card; the redesign's card pads for them.
-    private static var optionsHang: CGFloat {
-        #if os(macOS)
-        0
-        #else
-        -SH.Space.m
-        #endif
-    }
-
     @ViewBuilder private var options: some View {
         if content.options.count > SHQuestionDockMetrics.scrollingOptions {
             ScrollView {
                 LazyVStack(spacing: SH.Space.xxs) { optionRows }
             }
             .frame(height: SHQuestionDockMetrics.optionsMaxHeight)
-            .padding(.horizontal, Self.optionsHang)
         } else {
             VStack(spacing: SH.Space.xxs) { optionRows }
-                .padding(.horizontal, Self.optionsHang)
         }
     }
 
@@ -473,13 +435,8 @@ public struct SHQuestionDock: View {
                     .help("Answer (\(keys.answer))")
             }
         }
-        #if os(macOS)
         .padding(.top, SHQuestionBoardMetrics.footerTop)
         .padding(.horizontal, SHQuestionBoardMetrics.footerInset)
-        #else
-        .padding(.top, SH.Space.l)
-        .overlay(alignment: .top) { SHHairline() }
-        #endif
     }
 
     /// "[1]–[N] pick  [↩] answer": the dock's keys, which work while its thread has the keyboard.
@@ -526,6 +483,7 @@ public struct SHQuestionDock: View {
                             ? "Keys: 1 to \(last) pick, \(keys.answer) answers" : "Keys: \(keys.answer) answers")
     }
 }
+#endif
 
 // MARK: Shared parts (the Mac's dock and the touch card)
 
@@ -864,7 +822,6 @@ struct SHQuestionKeyChip: View {
             .accessibilityHidden(true)
     }
 }
-#endif
 
 /// A key in the footer's hints: smaller than `SHKeycap` (the board's inline caps).
 struct SHQuestionKeycap: View {
@@ -882,7 +839,7 @@ struct SHQuestionKeycap: View {
 }
 
 /// Skip (ghost: `textSecondary`, `bgHover` under the pointer) and Answer (`lantern`, semibold),
-/// 28pt at radius 7 in Geist 13, as the board draws them.
+/// as the board draws them.
 struct SHQuestionDockButtonStyle: ButtonStyle {
     let primary: Bool
 
@@ -899,13 +856,10 @@ private struct SHQuestionDockButton: View {
 
     var body: some View {
         let sh = Color.sh
-        let M = SHQuestionDockMetrics.self
-        let shape = RoundedRectangle(cornerRadius: M.controlRadius)
         let pressed = enabled && configuration.isPressed
         let fill: Color = primary
             ? (pressed ? sh.primaryPressed : hovering && enabled ? sh.primaryHover : sh.primary)
             : (pressed ? sh.bgSelected : hovering && enabled ? sh.bgHover : .clear)
-        #if os(macOS)
         let B = SHQuestionBoardMetrics.self
         let pill = Capsule()
         configuration.label
@@ -920,20 +874,6 @@ private struct SHQuestionDockButton: View {
             .onHover { hovering = $0 }
             .shAnimation(.hover, value: hovering)
             .shFocusRing(radius: B.buttonHeight / 2)
-        #else
-        configuration.label
-            .font(.shSans(M.buttonSize, primary ? .semibold : .regular))
-            .lineLimit(1)
-            .foregroundStyle(primary ? sh.textOnPrimary : hovering && enabled ? sh.textPrimary : sh.textSecondary)
-            .padding(.horizontal, primary ? M.answerPadding : M.skipPadding)
-            .frame(height: SH.Height.controlM)
-            .background(fill, in: shape)
-            .shEnabledOpacity(enabled)
-            .contentShape(shape)
-            .onHover { hovering = $0 }
-            .shAnimation(.hover, value: hovering)
-            .shFocusRing(radius: M.controlRadius)
-        #endif
     }
 }
 
@@ -969,21 +909,14 @@ struct SHQuestionRecommendedTag: View {
 }
 
 extension View {
-    /// A yes or a no's card: `bgWindow` with a `lineSubtle` line at rest, `lanternTint` with a
-    /// `lantern` line once picked.
+    /// A yes or a no's card.
     func shQuestionOptionChrome(picked: Bool) -> some View {
         let sh = Color.sh
         let shape = RoundedRectangle(cornerRadius: SH.Radius.m)
-        #if os(macOS)
         // The redesign picks with `bgSelected` and ink, as its rows do.
         return background(picked ? sh.bgSelected : .clear, in: shape)
             .shBorder(sh.lineSubtle, radius: SH.Radius.m)
             .contentShape(shape)
-        #else
-        return background(picked ? sh.lanternTint : sh.bgWindow, in: shape)
-            .shBorder(picked ? sh.lantern : sh.lineSubtle, radius: SH.Radius.m)
-            .contentShape(shape)
-        #endif
     }
 }
 
@@ -1001,18 +934,11 @@ public struct SHQuestionDockHidden: View {
     }
 
     public var body: some View {
-        #if os(macOS)
         SHQuestionHiddenLine(question: question, showHelp: "Show the question (\(keys.hide))", show: show)
             .padding(.leading, SHQuestionBoardMetrics.headInset.leading + SHQuestionBoardMetrics.padding.leading)
             .padding(.trailing, SHQuestionDockMetrics.hiddenTrailing)
             .frame(height: SHQuestionBoardMetrics.hiddenHeight)
             .shQuestionCard()
-        #else
-        SHQuestionHiddenLine(question: question, showHelp: "Show the question (\(keys.hide))", show: show)
-            .padding(.leading, SHQuestionDockMetrics.hiddenLeading)
-            .padding(.trailing, SHQuestionDockMetrics.hiddenTrailing)
-            .frame(height: SHQuestionDockMetrics.hiddenHeight)
-            .shQuestionCard()
-        #endif
     }
 }
+#endif

@@ -10,6 +10,13 @@ final class LaunchProbes: @unchecked Sendable {
         let engine: AgentEngine
         let revision: Int
         let runtime: URL?
+        var auth: FileStamp?
+
+        func current(on host: HarnessOffer) -> Bool {
+            host.enabled(engine) && revision == host.revision(of: engine)
+                && runtime == host.runtimeStore(for: engine)?.active(engine.rawValue)
+                && (engine != .pi || auth == FileStamp(host.piAuthFile))
+        }
     }
 
     typealias Answer = Result<[LaunchInventory.Choice], LaunchInventory.Problem>
@@ -27,6 +34,77 @@ final class LaunchProbes: @unchecked Sendable {
     func finish(_ key: Key, with answer: Answer) {
         let waiters = lock.withLock { pending.removeValue(forKey: key) ?? [] }
         for reply in waiters { reply(answer) }
+    }
+}
+
+/// Pi's Fleet file writes don't invalidate the harness cache. Include their
+/// generation in coalescing and admission without reading any credential.
+struct FileStamp: Hashable, Sendable {
+    let device: dev_t
+    let inode: ino_t
+    let size: off_t
+    let seconds: Int
+    let nanos: Int
+
+    init?(_ url: URL) {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { return nil }
+        device = info.st_dev
+        inode = info.st_ino
+        size = info.st_size
+        seconds = info.st_ctimespec.tv_sec
+        nanos = info.st_ctimespec.tv_nsec
+    }
+}
+
+/// Only admission needs this stronger proof. The ordinary Pi freshness probe
+/// intentionally counts partial writes, to avoid clobbering a running session.
+struct PiResume: Sendable {
+    let file: URL
+    let stamp: FileStamp
+
+    var current: Bool { PiSessionFile.isOwnFile(file) && FileStamp(file) == stamp }
+
+    static func capture(session: String, cwd: String, root: URL) -> Self? {
+        guard PiSessionFile.writableProjectDirectory(forCwd: cwd, sessionsRoot: root) != nil,
+              let file = PiSessionFile.file(sessionID: session, cwd: cwd, sessionsRoot: root),
+              PiSessionFile.isOwnFile(file), let stamp = FileStamp(file),
+              let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+        defer { try? handle.close() }
+        let proof = Self(file: file, stamp: stamp)
+        let decoder = JSONDecoder()
+        var pending = Data()
+        var header = true
+        // Read through the first real event, not the entire conversation.
+        while let chunk = try? handle.read(upToCount: PiSessionFile.runtimeStateProbeBytes), !chunk.isEmpty {
+            pending.append(chunk)
+            while let end = pending.firstIndex(of: 10) {
+                let line = pending[..<end]
+                pending = pending[pending.index(after: end)...]
+                guard let entry = try? decoder.decode(PiSessionPreview.Entry.self, from: line) else { return nil }
+                if header {
+                    guard entry.type == "session", entry.id == session else { return nil }
+                    header = false
+                    continue
+                }
+                let runtime: Bool
+                switch entry.type {
+                case "model_change":
+                    runtime = entry.provider?.isEmpty == false && entry.modelId?.isEmpty == false
+                case "thinking_level_change":
+                    runtime = entry.thinkingLevel.flatMap(ThinkingLevel.init(rawValue:)) != nil
+                case "message":
+                    runtime = entry.message.map { !$0.role.isEmpty && !$0.content.isEmpty } ?? false
+                case "compaction", "branch_summary":
+                    runtime = entry.summary?.isEmpty == false
+                case "custom_message":
+                    runtime = entry.content?.blocks.isEmpty == false
+                default: continue
+                }
+                return runtime && proof.current ? proof : nil
+            }
+        }
+        return nil
     }
 }
 
@@ -51,7 +129,8 @@ struct LaunchSource: Sendable {
         if store != nil, runtime == nil { return reply(.failure(.notInstalled), nil) }
         // First discovery may itself invalidate a previously unknown Codex installation.
         if engine == .codex, host.codex.snapshot == nil { host.codex.refresh() }
-        let key = LaunchProbes.Key(engine: engine, revision: host.revision(of: engine), runtime: runtime)
+        let key = LaunchProbes.Key(engine: engine, revision: host.revision(of: engine), runtime: runtime,
+                                   auth: engine == .pi ? FileStamp(host.piAuthFile) : nil)
         guard host.launchProbes.join(key, reply: { reply($0, key) }) else { return }
         host.launchProbes.finish(key, with: probe())
     }
@@ -60,8 +139,7 @@ struct LaunchSource: Sendable {
     /// take seconds to answer, during which this account or installation can change.
     private func current(_ key: LaunchProbes.Key?) -> Bool {
         guard let key, let host else { return true }
-        return host.enabled(engine) && key.revision == host.revision(of: engine)
-            && key.runtime == host.runtimeStore(for: engine)?.active(engine.rawValue)
+        return key.current(on: host)
     }
 
     func probe() -> Result<[LaunchInventory.Choice], Problem> {
@@ -93,6 +171,12 @@ struct LaunchSource: Sendable {
     }
 
     static func inventory(_ sources: [Self]) async -> LaunchInventory {
+        await snapshot(sources).inventory
+    }
+
+    typealias Snapshot = (inventory: LaunchInventory, keys: [AgentEngine: LaunchProbes.Key])
+
+    static func snapshot(_ sources: [Self]) async -> Snapshot {
         await withCheckedContinuation { continuation in
             let answers = OSAllocatedUnfairLock(initialState: [AgentEngine: (LaunchProbes.Answer, LaunchProbes.Key?)]())
             let group = DispatchGroup()
@@ -121,7 +205,8 @@ struct LaunchSource: Sendable {
                     case .failure(let problem): problems[source.engine] = problem
                     }
                 }
-                continuation.resume(returning: LaunchInventory(choices: choices, problems: problems, providers: providers))
+                let inventory = LaunchInventory(choices: choices, problems: problems, providers: providers)
+                continuation.resume(returning: (inventory, results.compactMapValues { $0.1 }))
             }
         }
     }
@@ -185,10 +270,11 @@ extension SessionServer {
     /// For a new launch only. Capture thread-kind restrictions before crossing queues.
     /// No prompt, account material or working directory goes to discovery.
     public func launchInventory(for config: NewAgentConfig? = nil) async -> LaunchInventory {
-        await launchInventory(for: config, engine: nil, provider: nil)
+        await launchSnapshot(for: config, engine: nil, provider: nil).inventory
     }
 
-    private func launchInventory(for config: NewAgentConfig?, engine: AgentEngine?, provider: String?) async -> LaunchInventory {
+    private func launchSnapshot(for config: NewAgentConfig?, engine: AgentEngine?, provider: String?) async -> LaunchSource.Snapshot {
+        await fleetCredentialFence()
         var sources: [LaunchSource] = []
         if engine == nil || engine == .pi {
             sources.append(harnessOffer.launchSource(.pi, compatible: true, read: { [pi] in
@@ -207,12 +293,24 @@ extension SessionServer {
             source.providers = harness.launchProviders
             sources.append(source)
         }
-        return await LaunchSource.inventory(sources.sorted { $0.engine.rawValue < $1.engine.rawValue })
+        return await LaunchSource.snapshot(sources.sorted { $0.engine.rawValue < $1.engine.rawValue })
     }
 
     /// Common host boundary. Only a real conversation, not just a client-supplied
     /// ID or a seeded header, may resume on Pi without a live model selection.
     func admittedLaunch(_ input: NewAgentConfig) async throws -> (NewAgentConfig, AgentEngine) {
+        let admission = try await launchAdmission(input, id: input.reservedAgentID ?? AgentID())
+        return (admission.config, admission.engine)
+    }
+
+    struct Admission: Sendable {
+        let config: NewAgentConfig
+        let engine: AgentEngine
+        let key: LaunchProbes.Key?
+        let resume: PiResume?
+    }
+
+    func launchAdmission(_ input: NewAgentConfig, id: AgentID) async throws -> Admission {
         var config = input
         if let id = config.sideChatOf {
             guard let parent = state.agents.first(where: { $0.id == id }) else {
@@ -226,17 +324,18 @@ extension SessionServer {
         if let engine, let prefix = parsed?.engine, engine != prefix {
             throw AgentStartFailure(message: LaunchInventory.Problem.conflictingHarness.localizedDescription)
         }
-        if let session = config.piSessionID, !session.isEmpty, engine == nil || engine == .pi {
+        let session = config.piSessionID ?? id.rawValue
+        if !session.isEmpty, engine == nil || engine == .pi {
             let cwd = (config.workingDirectory as NSString).expandingTildeInPath
-            let resumes = await Task.detached { [pi] in
-                PiSessionFile.hasRuntimeState(sessionID: session, cwd: cwd, sessionsRoot: pi.sessionsRoot)
+            let transcript = await Task.detached { [pi] in
+                PiResume.capture(session: session, cwd: cwd, root: pi.sessionsRoot)
             }.value
-            if resumes {
+            if let transcript {
                 if harnessOffer.runtimeStore(for: .pi) != nil, !harnessOffer.isOn(.pi) {
                     throw AgentStartFailure(message: "Install or enable Pi to resume this thread.", kind: .harnessMissing)
                 }
                 config.model = parsed?.model.isEmpty == false ? parsed?.model : nil
-                return (config, .pi)
+                return Admission(config: config, engine: .pi, key: nil, resume: transcript)
             }
         }
         let required = engine ?? config.launchPreference
@@ -245,10 +344,12 @@ extension SessionServer {
             && bare.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil
         do {
             let resolution: LaunchInventory.Resolution
+            let snapshot: LaunchSource.Snapshot
             if legacy {
                 // Old clients sent provider-less IDs. Match the whole ID, not a substring
                 // or a provider's default. An incomplete probe cannot prove uniqueness.
-                let inventory = await launchInventory(for: config, engine: required, provider: nil)
+                snapshot = await launchSnapshot(for: config, engine: required, provider: nil)
+                let inventory = snapshot.inventory
                 if let required, let problem = inventory.problems[required] { throw problem }
                 if inventory.problems.values.contains(.checking) { throw LaunchInventory.Problem.checking }
                 let candidates = Set(inventory.choices.map(\.model).filter {
@@ -259,13 +360,15 @@ extension SessionServer {
                 resolution = try inventory.resolve(model, engine: engine, thinking: config.requestedThinking,
                                                    preference: config.launchPreference, parent: config.launchParent)
             } else {
-                resolution = try await resolveLaunch(config.model, engine: engine, thinking: config.requestedThinking,
-                                                     preference: config.launchPreference, parent: config.launchParent, for: config)
+                (resolution, snapshot) = try await resolvedSnapshot(config.model, engine: engine, thinking: config.requestedThinking,
+                                                                    preference: config.launchPreference, parent: config.launchParent,
+                                                                    for: config)
             }
             let choice = resolution.choice
             config.model = legacy && choice.engine == .pi ? bare : choice.model
             config.thinking = resolution.thinking ?? config.thinking.clamped(to: choice.levels ?? [])
-            return (config, choice.engine)
+            guard let key = snapshot.keys[choice.engine] else { throw LaunchInventory.Problem.checking }
+            return Admission(config: config, engine: choice.engine, key: key, resume: nil)
         } catch let problem as LaunchInventory.Problem {
             guard let engine = required else { throw AgentStartFailure(message: problem.localizedDescription) }
             let name = harnessName(engine)
@@ -289,9 +392,17 @@ extension SessionServer {
     public func resolveLaunch(_ model: String?, engine: AgentEngine? = nil, thinking: ThinkingLevel? = nil,
                               preference: AgentEngine? = nil, parent: AgentEngine? = nil,
                               for config: NewAgentConfig? = nil) async throws(LaunchInventory.Problem) -> LaunchInventory.Resolution {
+        try await resolvedSnapshot(model, engine: engine, thinking: thinking, preference: preference, parent: parent, for: config).0
+    }
+
+    private func resolvedSnapshot(_ model: String?, engine: AgentEngine?, thinking: ThinkingLevel?, preference: AgentEngine?,
+                                  parent: AgentEngine?, for config: NewAgentConfig?) async throws(LaunchInventory.Problem)
+        -> (LaunchInventory.Resolution, LaunchSource.Snapshot) {
         let request = try LaunchInventory.request(model, engine: engine)
         let provider = String(request.model.prefix { $0 != "/" })
-        let inventory = await launchInventory(for: config, engine: request.engine ?? preference, provider: provider)
-        return try inventory.resolve(request.model, engine: request.engine, thinking: thinking, preference: preference, parent: parent)
+        let snapshot = await launchSnapshot(for: config, engine: request.engine ?? preference, provider: provider)
+        let resolution = try snapshot.inventory.resolve(request.model, engine: request.engine, thinking: thinking,
+                                                        preference: preference, parent: parent)
+        return (resolution, snapshot)
     }
 }

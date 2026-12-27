@@ -26,7 +26,7 @@ struct PadDesignChatPane: View {
         let tab = canvas.paneTab
         let chat = tab == .chat
         VStack(spacing: 0) {
-            SHDesignPaneTabs(Self.tabs(open: canvas.openComments.count), selection: tab.rawValue, size: .touch) { id in
+            SHDesignPaneTabs(Self.tabs(open: canvas.openComments.count), selection: tab.rawValue) { id in
                 canvas.paneTab = PadDesignPaneTab(rawValue: id) ?? .chat
             }
             ZStack {

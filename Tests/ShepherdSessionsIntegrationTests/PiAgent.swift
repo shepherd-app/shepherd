@@ -35,6 +35,24 @@ struct PiAgent {
         return PiAgent(host: host, agent: agent, sessionID: session.id, log: log)
     }
 
+    /// Makes the pane the agent's own, as the app does: a move starts the new harness only into one.
+    func bindPane() async throws {
+        var tab = try #require(server.state.tabs.first { $0.id == agent.tabID })
+        tab.layout = tab.layout.updatingLeaf(agent.paneID!) { $0.agentID = agent.id }
+        try await server.updateTab(tab)
+    }
+
+    /// A history whose first message has a picture, for `STUB_PI_MESSAGES_FILE`.
+    static func pictureHistory(in directory: URL) throws -> URL {
+        let file = directory.appendingPathComponent("history.json")
+        let history: [[String: Any]] = [
+            ["role": "user", "content": [["type": "text", "text": "look"], ["type": "image", "data": ThreadImagesTests.png(side: 16).base64EncodedString(), "mimeType": "image/png"]], "timestamp": 1_733_234_000_000],
+            ["role": "assistant", "content": [["type": "text", "text": "seen"]], "stopReason": "stop", "timestamp": 1_733_234_000_001],
+        ]
+        try JSONSerialization.data(withJSONObject: history).write(to: file)
+        return file
+    }
+
     func request(_ request: NativeThreadRequest) async throws -> NativeThreadResult {
         try await server.nativeThread(agentID: agent.id, request: request)
     }

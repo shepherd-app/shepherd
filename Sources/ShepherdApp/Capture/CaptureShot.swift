@@ -12,10 +12,6 @@ struct CaptureResult: Equatable {
     var id: String
     var folder: URL
     var manifest: CaptureManifest
-    /// Each key frame as the agent sees it (inked, cropped), small, for the review's grid.
-    var thumbnails: [CGImage]
-    /// The contact sheet, for the draft's chip.
-    var sheetImage: CGImage
     /// The contact sheet then up to three key frames with marks, prepared for a send
     /// (`NativeImagePreparation`), together within `NativeImage.maxBytesPerSend`.
     var images: [NativeImage]

@@ -95,15 +95,11 @@ struct AntigravityDiscoveryTests {
         // Nothing has looked for agy yet, as when an automation fires with the host just up.
         _ = server.harnessOffer.set(["antigravity": true])
         server.harnessOffer.antigravity = discovery(root)
-        server.harnesses[.antigravity] = AntigravityHarness(home: host.dir.appendingPathComponent("antigravity"),
-                                                           discovery: server.harnessOffer.antigravity, catalog: AntigravityModelCache())
         await #expect(throws: Reached.self) { try await start() }
         #expect(started.current == [.antigravity])
 
         try stub.script(version: "1.4.8")
         server.harnessOffer.antigravity = discovery(root)
-        server.harnesses[.antigravity] = AntigravityHarness(home: host.dir.appendingPathComponent("antigravity"),
-                                                           discovery: server.harnessOffer.antigravity, catalog: AntigravityModelCache())
         let old = await #expect(throws: AgentStartFailure.self) { try await start() }
         #expect(old?.message.contains("1.4.8 is too old") == true)
         #expect(started.current.count == 1 && server.state.agents.isEmpty)
@@ -111,7 +107,6 @@ struct AntigravityDiscoveryTests {
 
     /// A run missed while the host was down fires as it comes up, before anything has looked for agy.
     @Test @MainActor func aRunPinnedToAntigravityWaitsForTheFirstLookForAgy() async throws {
-        try StubPi.installAsEngine()
         struct Reached: Error {}
         let host = try ScratchServer.fresh()
         defer { host.stop() }
@@ -120,16 +115,7 @@ struct AntigravityDiscoveryTests {
         try await server.addSpace(Space(name: "acme-web", path: host.dir.path))
         let started = Locked([Agent]())
         // As above, it fails before anything is launched.
-        server.automationHosting = AutomationHosting(
-            defaults: { .init(model: "stub/model-a", thinking: .off, serviceTier: .standard, worktreeFetchBeforeCreate: false, projectsEnabled: false) },
-            startAgent: { config in
-                try await server.startNewAgent(config, launch: AgentLaunchSettings(), defaultServiceTier: .standard, prepare: { id in
-                    let agent = try #require(server.state.agents.first { $0.id == id })
-                    started.withValue { $0.append(agent) }
-                    throw Reached()
-                })
-            },
-            deleteAgent: { _ in }, stopRun: { _ in })
+        server.automationHosting = .failingBeforeLaunch(on: server, started: started, Reached())
         func justUp(switchedOn: Bool = true) {
             let fresh = discovery(root)
             _ = server.harnessOffer.set(["antigravity": switchedOn])
@@ -214,10 +200,7 @@ struct AntigravityDiscoveryTests {
     /// Signed in with its list not read, a picker offers to ask again rather than to sign in, and asking doesn't wait out the
     /// failure the host keeps.
     @Test func aListThatFailedIsNamedAndAskedForAgainWhenAClientSaysSo() async throws {
-        // Only the scripted harness should contribute a failed list. Other
-        // suites can install runtimes beside the shared test process's Pi.
-        let support = try makeScratchDirectory("picker")
-        let remote = try RemoteHost(pi: PiSetup(engine: PiSetup.app.engine, home: support.appendingPathComponent("pi"), userHome: support.path))
+        let remote = try RemoteHost(pi: Fixture.isolatedHarnessHome())
         defer { remote.stop() }
         let root = try makeScratchDirectory("agy")
         let server = remote.server, stub = try StubAgy(installedIn: root, acp: ["probeFails": "yes"])
@@ -282,12 +265,10 @@ struct AntigravityDiscoveryTests {
     #endif
 
     @Test @MainActor func aThreadNeedsAUsableAgyToStart() async throws {
-        let host = try ScratchServer()
+        let host = try ScratchServer(pi: Fixture.isolatedHarnessHome())
         defer { host.stop() }
-        let missing = discovery(host.dir)
-        host.server.harnessOffer.antigravity = missing
         host.server.harnesses[.antigravity] = AntigravityHarness(home: host.dir.appendingPathComponent("antigravity"),
-                                                                 discovery: missing)
+                                                                 discovery: discovery(host.dir))
         var made = Agent(name: "Test", spaceID: SpaceID(), tabID: TabID())
         made.engine = .antigravity
         let agent = made

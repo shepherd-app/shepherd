@@ -99,7 +99,7 @@ struct ChangesPersonWriteTests {
     @Test func anEndThatOvertakesItsBeginStillClosesIt() async throws {
         let t = try await Running()
         defer { t.stop() }
-        let raw = try Self.rawLocal(t.local)
+        let raw = try Self.rawLocal(t.local.path)
         defer { raw.closeConnection() }
         try await raw.hello(token: t.local.token)
 
@@ -125,10 +125,10 @@ struct ChangesPersonWriteTests {
     }
 
     /// A connection to the host's local socket, authenticated on the first frame like the app's.
-    private static func rawLocal(_ local: LocalListenerTests.Local) throws -> RawRemote {
+    static func rawLocal(_ path: String) throws -> RawRemote {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw WireError("socket: errno \(errno)") }
-        var address = try SessionServer.socketAddress(for: local.path)
+        var address = try SessionServer.socketAddress(for: path)
         let connected = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }

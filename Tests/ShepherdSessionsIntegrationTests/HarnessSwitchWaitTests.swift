@@ -59,10 +59,7 @@ struct HarnessSwitchWaitTests {
         h.server.harnessOffer.codex = CodexDiscovery(found: .ready(version: "0.154.0", binary: URL(fileURLWithPath: "/fixture/codex")))
         h.server.setHarnesses([engine.rawValue: true])
         let pi = try await PiAgent.launch(on: h)
-        // The agent's own pane, as the app makes it: the move starts the new harness only into one.
-        var tab = try #require(h.server.state.tabs.first { $0.id == pi.agent.tabID })
-        tab.layout = tab.layout.updatingLeaf(pi.agent.paneID!) { $0.agentID = pi.agent.id }
-        try await h.server.updateTab(tab)
+        try await pi.bindPane()
         _ = try await pi.send("slow", from: try await pi.ready())
         let running = try await pi.snapshot { $0.running }
 
@@ -176,9 +173,7 @@ struct HarnessSwitchWaitTests {
         let goal = NativeGoal(id: "00000000-0000-0000-0000-000000000001", text: "ship it", state: .working)
         try JSONEncoder().encode(goal).write(to: file)
         let pi = try await PiAgent.launch(on: h, env: ["STUB_PI_GOAL_FILE": file.path, "SHEPHERD_EXT_GOAL": "1", "SHEPHERD_GOALS_ENABLED": "1"])
-        var tab = try #require(h.server.state.tabs.first { $0.id == pi.agent.tabID })
-        tab.layout = tab.layout.updatingLeaf(pi.agent.paneID!) { $0.agentID = pi.agent.id }
-        try await h.server.updateTab(tab)
+        try await pi.bindPane()
         let server = h.server, agentID = pi.agent.id
         func yields() -> [String] {
             pi.stdin("prompt").compactMap { row in
@@ -224,9 +219,7 @@ struct HarnessSwitchWaitTests {
         var goal = NativeGoal(id: "00000000-0000-0000-0000-000000000001", text: "ship it", state: .needsYou, reason: "waiting for your answer")
         try JSONEncoder().encode(goal).write(to: file, options: .atomic)
         let pi = try await PiAgent.launch(on: h, env: ["STUB_PI_GOAL_FILE": file.path, "SHEPHERD_EXT_GOAL": "1", "SHEPHERD_GOALS_ENABLED": "1"])
-        var tab = try #require(h.server.state.tabs.first { $0.id == pi.agent.tabID })
-        tab.layout = tab.layout.updatingLeaf(pi.agent.paneID!) { $0.agentID = pi.agent.id }
-        try await h.server.updateTab(tab)
+        try await pi.bindPane()
         let server = h.server, agentID = pi.agent.id
         func yields() -> Int {
             pi.stdin("prompt").filter { ($0["message"] as? String)?.contains("\"yield\"") == true }.count
@@ -274,9 +267,7 @@ struct HarnessSwitchWaitTests {
                               deadline: (Date().timeIntervalSince1970 * 1000).rounded() + 3_600_000)
         try JSONEncoder().encode(goal).write(to: file, options: .atomic)
         let pi = try await PiAgent.launch(on: h, env: ["STUB_PI_GOAL_FILE": file.path, "SHEPHERD_EXT_GOAL": "1", "SHEPHERD_GOALS_ENABLED": "1"])
-        var tab = try #require(server.state.tabs.first { $0.id == pi.agent.tabID })
-        tab.layout = tab.layout.updatingLeaf(pi.agent.paneID!) { $0.agentID = pi.agent.id }
-        try await server.updateTab(tab)
+        try await pi.bindPane()
         let thread = KestrelThread(pi: pi), agentID = pi.agent.id
         _ = try await pi.ready()
         let onPi = try await pi.snapshot("the goal") { $0.goal == goal }
@@ -308,22 +299,25 @@ struct HarnessSwitchWaitTests {
         #expect(kept.id == goal.id && kept.state == .paused && kept.deadline == goal.deadline)
     }
 
-    /// Kestrel reads a key once, as its engine starts: a saved or removed key starts the provider's threads again, each
-    /// once that loses nothing, and the thread says nothing of a move.
-    @Test func aReplacedKeyRestartsTheEngineOnceItsRunIsOver() async throws {
+    private func movedToKestrel() async throws -> (h: ScratchServer, pi: PiAgent) {
         try StubPi.installAsEngine()
         let h = try ScratchServer.fresh()
-        defer { h.stop() }
         h.server.harnesses = [.kestrel: NoContinuationHarness()]
         h.server.setHarnesses(["kestrel": true])
         let pi = try await PiAgent.launch(on: h)
-        var tab = try #require(h.server.state.tabs.first { $0.id == pi.agent.tabID })
-        tab.layout = tab.layout.updatingLeaf(pi.agent.paneID!) { $0.agentID = pi.agent.id }
-        try await h.server.updateTab(tab)
+        try await pi.bindPane()
         let before = try await pi.ready()
         let moved = try await pi.request(.setModel(expectedSessionID: before.piSessionID, generation: before.generation,
                                                    operationID: UUID(), model: "kestrel:anthropic/fixture"))
         #expect(moved.failureCode == nil, "\(moved)")
+        return (h, pi)
+    }
+
+    /// Kestrel reads a key once, as its engine starts: a saved or removed key starts the provider's threads again, each
+    /// once that loses nothing, and the thread says nothing of a move.
+    @Test func aReplacedKeyRestartsTheEngineOnceItsRunIsOver() async throws {
+        let (h, pi) = try await movedToKestrel()
+        defer { h.stop() }
         let server = h.server, agentID = pi.agent.id, tabID = pi.agent.tabID, paneID = pi.agent.paneID!
         func engine() -> SessionID? { server.state.tabs.first { $0.id == tabID }?.layout.leaf(withID: paneID)?.sessionID }
         func restarted(from old: SessionID?) async throws -> NativeThreadSnapshot {
@@ -366,19 +360,8 @@ struct HarnessSwitchWaitTests {
     /// The restart begins on the main actor and stops the engine on the server's queue: a message that comes between them
     /// runs on the engine that took it, and the restart follows its turn.
     @Test func aMessageSentAsAKeyRestartBeginsRunsBeforeTheEngineRestarts() async throws {
-        try StubPi.installAsEngine()
-        let h = try ScratchServer.fresh()
+        let (h, pi) = try await movedToKestrel()
         defer { h.stop() }
-        h.server.harnesses = [.kestrel: NoContinuationHarness()]
-        h.server.setHarnesses(["kestrel": true])
-        let pi = try await PiAgent.launch(on: h)
-        var tab = try #require(h.server.state.tabs.first { $0.id == pi.agent.tabID })
-        tab.layout = tab.layout.updatingLeaf(pi.agent.paneID!) { $0.agentID = pi.agent.id }
-        try await h.server.updateTab(tab)
-        let before = try await pi.ready()
-        let moved = try await pi.request(.setModel(expectedSessionID: before.piSessionID, generation: before.generation,
-                                                   operationID: UUID(), model: "kestrel:anthropic/fixture"))
-        #expect(moved.failureCode == nil, "\(moved)")
         let server = h.server, agentID = pi.agent.id, tabID = pi.agent.tabID, paneID = pi.agent.paneID!
         func engine() -> SessionID? { server.state.tabs.first { $0.id == tabID }?.layout.leaf(withID: paneID)?.sessionID }
         let idle = try await pi.snapshot("the thread on Kestrel", timeout: .seconds(60)) { !$0.running }

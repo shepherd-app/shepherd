@@ -93,7 +93,7 @@ extension PreviewTests {
         await vm.loadAutomationPageRuns()
         #expect(vm.shownDestination == .automations)
         try await Preview.render("app-window-automations", size: CGSize(width: 1440, height: 900),
-                                 ready: { vm.automationsPageModel().detail?.runsNote == nil }) {
+                                 ready: { vm.automationsPage.detail?.runsNote == nil }) {
             RootView(vm: vm)
         }
     }
