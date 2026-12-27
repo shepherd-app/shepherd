@@ -57,8 +57,6 @@ struct DesignReferenceFlowTests {
         let drops: URL
     }
 
-    private func workspace() async throws -> Workspace { try await Self.workspace() }
-
     /// The Design tool on, a live thread (stub pi), a design's own agent, and Hero drawn in acme-web.
     private static func workspace() async throws -> Workspace {
         let app = try AppHarness()
@@ -81,10 +79,6 @@ struct DesignReferenceFlowTests {
         ])]))
         _ = try await app.server.writeDesignSystem(DesignSystemWrite(namespace: "acme-web", tokens: Self.tokens, install: true), for: design.id)
         return Workspace(app: app, vm: vm, design: design, thread: thread, drawer: drawer.agent, log: log, drops: drops)
-    }
-
-    private func reference(_ w: Workspace, element: DesignElementID? = nil) throws -> DesignReference {
-        try Self.reference(w, element: element)
     }
 
     private static func reference(_ w: Workspace, element: DesignElementID? = nil) throws -> DesignReference {
@@ -110,11 +104,11 @@ struct DesignReferenceFlowTests {
     }
 
     @Test func aSentElementKeepsItsDrawnCopyAndTheTokensItUses() async throws {
-        let w = try await workspace()
+        let w = try await Self.workspace()
         defer { w.app.stop() }
         let store = w.vm.threadStores.store(for: w.thread.agent.id)
         store.draft = "keep this draft"
-        let (record, folder, prompt) = try await sent(w, [try reference(w, element: Self.button)])
+        let (record, folder, prompt) = try await sent(w, [try Self.reference(w, element: Self.button)])
 
         #expect(store.draft == "keep this draft", "a reference's send leaves the draft alone")
         #expect(record.elementLabel == "Pay now" && record.design == "Checkout ☕️")
@@ -154,9 +148,9 @@ struct DesignReferenceFlowTests {
     }
 
     @Test func aBoardsReferenceDrawsTheBoardWhole() async throws {
-        let w = try await workspace()
+        let w = try await Self.workspace()
         defer { w.app.stop() }
-        let (record, folder, _) = try await sent(w, [try reference(w)])
+        let (record, folder, _) = try await sent(w, [try Self.reference(w)])
         #expect(record.files?.map { URL(fileURLWithPath: $0).lastPathComponent } == ["Hero@2x.png", "Hero.html", "Hero-tokens.md"])
         let png = try #require(NSBitmapImageRep(data: try Data(contentsOf: folder.appendingPathComponent("Hero@2x.png"))))
         #expect(png.pixelsWide == 800 && png.pixelsHigh == 600)
@@ -166,9 +160,9 @@ struct DesignReferenceFlowTests {
 
     /// Picked, then the design moved on: the send draws the version picked, from its pin.
     @Test func aPickedVersionIsDrawnAfterTheDesignMovesOn() async throws {
-        let w = try await workspace()
+        let w = try await Self.workspace()
         defer { w.app.stop() }
-        let picked = try await w.vm.prepareDesignReference(try reference(w, element: Self.button))
+        let picked = try await w.vm.prepareDesignReference(try Self.reference(w, element: Self.button))
         #expect(picked.piece == "button “Pay now”")
         #expect(DesignReferencePresentation.sends(picked.outline) == "Sends a picture, its HTML, 4 styles and 1 token from acme-web.")
         _ = try await w.app.server.writeDesignBoard(w.design.id, path: try DesignPath.validate("Hero.dc.html"),
@@ -181,7 +175,7 @@ struct DesignReferenceFlowTests {
 
     @Test(arguments: ["props", "tokens", "frame"])
     func aPinnedRenderingKeepsPropsTokensFrameAndUnknownIndexKeys(change: String) async throws {
-        let w = try await workspace()
+        let w = try await Self.workspace()
         defer { w.app.stop() }
         let path = DesignPath("Hero.dc.html")!
         let source = Self.hero.replacingOccurrences(of: "Pay now", with: "{{ caption }}")
@@ -189,7 +183,7 @@ struct DesignReferenceFlowTests {
         _ = try await w.app.server.writeDesignBoard(w.design.id, path: path, source: source)
         _ = try await w.app.server.updateDesignIndex(w.design.id, patch: DesignIndex.tweakPatch(path, ["caption": .string("Old caption")]))
         _ = try await w.app.server.updateDesignIndex(w.design.id, patch: .object(["unknownPinMetadata": .object(["kept": .bool(true)])]))
-        let picked = try await w.vm.prepareDesignReference(try reference(w))
+        let picked = try await w.vm.prepareDesignReference(try Self.reference(w))
         let oldRevision = try #require(picked.reference.revision)
         let sha = try await w.app.server.designBoard(w.design.id, path: path).sha256
         switch change {
@@ -225,7 +219,7 @@ struct DesignReferenceFlowTests {
     }
 
     @Test func aWholeDesignPinStillDrawsABoardRemovedFromTheLiveCanvas() async throws {
-        let w = try await workspace()
+        let w = try await Self.workspace()
         defer { w.app.stop() }
         let second = DesignPath("Second.dc.html")!
         _ = try await w.app.server.writeDesignBoard(w.design.id, path: second, source: Self.hero.replacingOccurrences(of: "Pay now", with: "Second board"))
@@ -245,7 +239,7 @@ struct DesignReferenceFlowTests {
     }
 
     @Test func captureUsesResolvedInputsEvenWhenTheLiveBoardChangesBeforeDrawing() async throws {
-        let w = try await workspace()
+        let w = try await Self.workspace()
         defer { w.app.stop() }
         let handler = try #require(w.app.server.onDesignReferenceCapture)
         w.app.server.onDesignReferenceCapture = { request, respond in
@@ -257,16 +251,16 @@ struct DesignReferenceFlowTests {
                 } catch { respond(.failure(DesignReferenceError("test_write", "\(error)"))) }
             }
         }
-        let (_, folder, _) = try await sent(w, [try reference(w)])
+        let (_, folder, _) = try await sent(w, [try Self.reference(w)])
         let page = try String(contentsOf: folder.appendingPathComponent("Hero.html"), encoding: .utf8)
         #expect(page.contains("Pay now") && !page.contains("Too late"))
     }
 
     /// "Send vN": the chip in the composer takes the design's version now.
     @Test func sendingTheLatestVersionPutsItInTheComposer() async throws {
-        let w = try await workspace()
+        let w = try await Self.workspace()
         defer { w.app.stop() }
-        let first = try await w.vm.attachDesignReference(try reference(w, element: Self.button), to: w.thread.agent.id)
+        let first = try await w.vm.attachDesignReference(try Self.reference(w, element: Self.button), to: w.thread.agent.id)
         _ = try await w.app.server.writeDesignBoard(w.design.id, path: try DesignPath.validate("Hero.dc.html"),
                                                     source: Self.hero.replacingOccurrences(of: "Pay now", with: "Pay $24"))
         let latest = try await w.vm.sendLatestDesignReference(first.reference, to: w.thread.agent.id)
@@ -279,15 +273,15 @@ struct DesignReferenceFlowTests {
     /// A design's own agent is never a reference's thread, and a reference to another Mac's
     /// design is refused with its reason.
     @Test func aDesignsAgentOrAnotherMacsDesignIsRefused() async throws {
-        let w = try await workspace()
+        let w = try await Self.workspace()
         defer { w.app.stop() }
         await #expect(throws: DesignReferenceFailure.self) {
-            _ = try await w.vm.attachDesignReference(try reference(w), to: w.drawer.id)
+            _ = try await w.vm.attachDesignReference(try Self.reference(w), to: w.drawer.id)
         }
         await #expect(throws: DesignReferenceFailure.self) {
-            try await w.vm.sendDesignReferences([try reference(w)], text: "x", to: w.drawer.id)
+            try await w.vm.sendDesignReferences([try Self.reference(w)], text: "x", to: w.drawer.id)
         }
-        var remote = try reference(w)
+        var remote = try Self.reference(w)
         remote.host = .remote(UUID())
         do {
             _ = try await w.vm.prepareDesignReference(remote)
@@ -301,8 +295,6 @@ struct DesignReferenceFlowTests {
     // MARK: From the canvas (RefImplementSheet, RefImplementBoard, RefSentStay, RefCopied)
 
     /// The pay button as the canvas picks it.
-    private func buttonPick() throws -> DesignElementPick { try Self.buttonPick() }
-
     private static func buttonPick() throws -> DesignElementPick {
         DesignElementPick(board: try DesignPath.validate("Hero.dc.html"), id: Self.button, rect: CGRect(x: 0, y: 44, width: 120, height: 40),
                           kind: .shape, label: "Pay now", tag: "button · Pay now")
@@ -312,7 +304,7 @@ struct DesignReferenceFlowTests {
     /// thread gets it with the message, and "Open the thread after sending" lands there (and is
     /// remembered).
     @Test func implementingIntoAThreadSendsThePieceAndOpensTheThread() async throws {
-        let w = try await workspace()
+        let w = try await Self.workspace()
         defer { w.app.stop() }
         let store = w.vm.threadStores.store(for: w.thread.agent.id)
         let server = w.app.server, id = w.thread.agent.id
@@ -321,7 +313,7 @@ struct DesignReferenceFlowTests {
         try await eventuallyOnMain("the thread to connect") { store.ready }
         let screen = w.vm.designScreen(w.design.id)
         await screen.refresh()
-        screen.setSelection([.init(board: try DesignPath.validate("Hero.dc.html"), element: try buttonPick())])
+        screen.setSelection([.init(board: try DesignPath.validate("Hero.dc.html"), element: try Self.buttonPick())])
         screen.implementSelection(designName: w.design.name)
         let model = try #require(w.vm.implementSheet)
         try await eventuallyOnMain("the piece to be pinned") { model.prepared != nil }
@@ -362,7 +354,7 @@ struct DesignReferenceFlowTests {
     private static func implementSheet(_ w: Workspace, message: String = "", opens: Bool = true) async throws -> ImplementSheetModel {
         let screen = w.vm.designScreen(w.design.id)
         await screen.refresh()
-        screen.setSelection([.init(board: try DesignPath.validate("Hero.dc.html"), element: try buttonPick())])
+        screen.setSelection([.init(board: try DesignPath.validate("Hero.dc.html"), element: try Self.buttonPick())])
         screen.implementSelection(designName: w.design.name)
         let model = try #require(w.vm.implementSheet)
         try await eventuallyOnMain("the piece to be pinned") { model.prepared != nil }
@@ -408,7 +400,7 @@ struct DesignReferenceFlowTests {
     /// it, like any follow-up.
     @Test(arguments: [true, false])
     func implementingIntoARunningThreadThatWasShownThenHiddenQueuesTheSend(opens: Bool) async throws {
-        let w = try await workspace()
+        let w = try await Self.workspace()
         defer { w.app.stop() }
         let id = w.thread.agent.id
         _ = try await Self.shownThenHidden(w, running: true)
@@ -426,12 +418,12 @@ struct DesignReferenceFlowTests {
     }
 
     @Test func implementingIntoAnIdleThreadThatWasShownThenHiddenSendsIt() async throws {
-        let w = try await workspace()
+        let w = try await Self.workspace()
         defer { w.app.stop() }
         _ = try await Self.shownThenHidden(w, running: false)
         let before = AppHarness.prompts(in: w.log).count
 
-        try await w.vm.sendDesignReferences([try reference(w, element: Self.button)], text: "Build the pay button", to: w.thread.agent.id)
+        try await w.vm.sendDesignReferences([try Self.reference(w, element: Self.button)], text: "Build the pay button", to: w.thread.agent.id)
 
         try await eventuallyAsync("pi to get the message") { AppHarness.prompts(in: w.log).count > before }
         let prompt = try #require(AppHarness.prompts(in: w.log).last)
@@ -440,13 +432,13 @@ struct DesignReferenceFlowTests {
     }
 
     @Test func implementingIntoAThreadNobodyHasShownSendsItThroughTheHost() async throws {
-        let w = try await workspace()
+        let w = try await Self.workspace()
         defer { w.app.stop() }
         let store = w.vm.threadStores.store(for: w.thread.agent.id)
         #expect(!store.ready && !store.isLive)
         let before = AppHarness.prompts(in: w.log).count
 
-        try await w.vm.sendDesignReferences([try reference(w)], text: "", to: w.thread.agent.id)
+        try await w.vm.sendDesignReferences([try Self.reference(w)], text: "", to: w.thread.agent.id)
 
         try await eventuallyAsync("pi to get the message") { AppHarness.prompts(in: w.log).count > before }
         #expect(DesignReferenceFence.parse(try #require(AppHarness.prompts(in: w.log).last))?.text == "1 design reference attached.")
@@ -458,7 +450,7 @@ struct DesignReferenceFlowTests {
     /// the send is a success, once.
     @Test(arguments: ["the layout is hidden", "the layout is shown again"])
     func aSendTheHostTookIsASuccessWhateverTheLayoutDidMeanwhile(change: String) async throws {
-        let w = try await workspace()
+        let w = try await Self.workspace()
         defer { w.app.stop() }
         let id = w.thread.agent.id, server = w.app.server
         let store = w.vm.threadStores.store(for: id)
@@ -475,7 +467,7 @@ struct DesignReferenceFlowTests {
         try await eventuallyOnMain("the thread to connect") { store.ready }
         let before = AppHarness.prompts(in: w.log).count
 
-        let piece = try reference(w)
+        let piece = try Self.reference(w)
         let sending = Task { try await w.vm.sendDesignReferences([piece], text: "Build it", to: id) }
         try await eventuallyOnMain("the host's answer to be held") { gate.held }
         try await eventuallyAsync("pi to get the message") { AppHarness.prompts(in: w.log).count > before }
@@ -493,7 +485,7 @@ struct DesignReferenceFlowTests {
 
     /// The host refuses it: what failed, in the host's words, and nothing was sent.
     @Test func aSendTheHostRefusesSaysWhyAndSendsNothing() async throws {
-        let w = try await workspace()
+        let w = try await Self.workspace()
         defer { w.app.stop() }
         let id = w.thread.agent.id, server = w.app.server
         let store = w.vm.threadStores.store(for: id)
@@ -508,7 +500,7 @@ struct DesignReferenceFlowTests {
         let before = AppHarness.prompts(in: w.log).count
 
         do {
-            try await w.vm.sendDesignReferences([try reference(w)], text: "Build it", to: id)
+            try await w.vm.sendDesignReferences([try Self.reference(w)], text: "Build it", to: id)
             Issue.record("a refused send succeeded")
         } catch let failure as DesignReferenceFailure {
             #expect(failure.message == "The thread moved to another session.")
@@ -529,7 +521,7 @@ struct DesignReferenceFlowTests {
     @MainActor
     static func pressingSend() async throws {
         AccessibilityNode.enable()
-        let w = try await workspace()
+        let w = try await Self.workspace()
         defer { w.app.stop() }
         let id = w.thread.agent.id
         _ = try await shownThenHidden(w, running: true)
@@ -556,7 +548,7 @@ struct DesignReferenceFlowTests {
     /// gets the piece as its first message, and the canvas stays with a toast offering it.
     @Test func implementingInANewThreadStartsItOnAWorktreeAndStaysOnTheCanvas() async throws {
         try StubPi.installAsEngine()
-        let w = try await workspace()
+        let w = try await Self.workspace()
         defer { w.app.stop() }
         let repo = try makeScratchRepo()
         defer { try? FileManager.default.removeItem(at: repo) }
@@ -596,7 +588,7 @@ struct DesignReferenceFlowTests {
         w.vm.copyToPasteboard = { copied.append($0) }
         let screen = w.vm.designScreen(w.design.id)
         await screen.refresh()
-        screen.setSelection([.init(board: try DesignPath.validate("Hero.dc.html"), element: try buttonPick())])
+        screen.setSelection([.init(board: try DesignPath.validate("Hero.dc.html"), element: try Self.buttonPick())])
         screen.copySelectionReference(designName: w.design.name)
         try await eventuallyOnMain("the copy") { !copied.isEmpty }
         return try #require(copied.first)
@@ -604,7 +596,7 @@ struct DesignReferenceFlowTests {
 
     /// Copy reference: the piece pinned, its string on the pasteboard (the test's own), a toast.
     @Test func copyingAReferencePutsItsStringOnThePasteboard() async throws {
-        let w = try await workspace()
+        let w = try await Self.workspace()
         defer { w.app.stop() }
         let copied = try await copyButtonReference(w)
         try await eventuallyOnMain("the toast") { w.vm.referenceToast != nil }
@@ -614,7 +606,7 @@ struct DesignReferenceFlowTests {
     }
 
     @Test func aPageCapturesAllItsBoardsThroughTheRealRendererAndDrawsOneChip() async throws {
-        let w = try await workspace()
+        let w = try await Self.workspace()
         defer { w.app.stop() }
         let payment = DesignPath("Payment.dc.html")!
         let other = DesignPath("Other.dc.html")!
@@ -654,7 +646,7 @@ struct DesignReferenceFlowTests {
     /// A page's boards are drawn together, a few at a time: each file still comes out under its own
     /// board's name, size and text, in the page's order, and the copy holds every one.
     @Test func aPageOfManyBoardsKeepsEachBoardsFilesInOrder() async throws {
-        let w = try await workspace()
+        let w = try await Self.workspace()
         defer { w.app.stop() }
         let count = 14
         let paths = try (0..<count).map { try DesignPath.validate("Board\($0).dc.html") }
@@ -691,7 +683,7 @@ struct DesignReferenceFlowTests {
     /// One board of a page failing to draw fails the send, and the copy keeps nothing of the boards
     /// the others drew meanwhile.
     @Test func aBoardOfAPageThatCantBeDrawnKeepsNothing() async throws {
-        let w = try await workspace()
+        let w = try await Self.workspace()
         defer { w.app.stop() }
         let paths = try (0..<8).map { try DesignPath.validate("Board\($0).dc.html") }
         _ = try await w.app.server.writeDesignBoards(w.design.id, sources: Dictionary(uniqueKeysWithValues: paths.map { ($0, Self.hero) }))
@@ -730,7 +722,7 @@ struct DesignReferenceFlowTests {
     /// message draws the chip from the copy the host kept, and that chip stays (greyed, "deleted")
     /// once the design is gone.
     @Test func aCopiedReferencePastedIntoAThreadGoesAsItsChip() async throws {
-        let w = try await workspace()
+        let w = try await Self.workspace()
         defer { w.app.stop() }
         let string = try await copyButtonReference(w)
 
@@ -778,9 +770,9 @@ struct DesignReferenceFlowTests {
     /// canvas shows it at once as the thread's own pin (never a comment), whose card opens the
     /// thread; Resolve takes it off the canvas.
     @Test func aThreadsNoteBackShowsOnTheCanvasAsItsPin() async throws {
-        let w = try await workspace()
+        let w = try await Self.workspace()
         defer { w.app.stop() }
-        let (record, _, _) = try await sent(w, [try reference(w, element: Self.button)])
+        let (record, _, _) = try await sent(w, [try Self.reference(w, element: Self.button)])
         let screen = w.vm.designScreen(w.design.id)
         await screen.refresh()
         #expect(screen.threadNotes.isEmpty)
@@ -805,7 +797,7 @@ struct DesignReferenceFlowTests {
     /// Isolation: a thread's chips, "Looked at…" lines and @ picker exist only
     /// while the Design tool is on, and never in a design's own chat.
     @Test func onlyAnOrdinaryThreadWithTheDesignToolOnGetsReferences() async throws {
-        let w = try await workspace()
+        let w = try await Self.workspace()
         defer { w.app.stop() }
         #expect(w.vm.designReferenceChips(for: w.thread.agent.id) != nil)
         #expect(w.vm.designReferenceChips(for: w.drawer.id) == nil, "a design's agent")

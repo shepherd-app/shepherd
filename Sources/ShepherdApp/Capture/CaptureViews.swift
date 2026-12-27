@@ -119,7 +119,6 @@ struct CaptureCapsule: View {
                     .accessibilityLabel("Heard: \(heard)")
             }
             if state.showsModes {
-                // P1 records the screen under the pointer; Area and Window come with video.
                 Text("Screen")
                     .font(.sh(.ui))
                     .foregroundStyle(sh.textPrimary)

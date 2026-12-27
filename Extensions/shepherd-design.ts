@@ -1404,7 +1404,6 @@ export function describeSearch(result: any): string {
   return `${piece}${plural(result.totalMatches, "match", "matches")} in ${result.totalBoards} of ${searched}.${late}\n${fenced(lines.join("\n"))}`;
 }
 
-/** "4m ago", for a checkpoint's age. */
 function checkpointLine(info: any, now = Date.now()): string {
   return `${info.name} · ${plural(info.boards, "board")}, ${formatBytes(info.bytes)}, ${ago(info.createdAt, now)}, at revision ${info.revision}` +
     (Array.isArray(info.systems) ? ` · systems: ${info.systems.join(", ") || "none"}` : "");

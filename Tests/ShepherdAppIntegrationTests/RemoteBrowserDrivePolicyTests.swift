@@ -126,7 +126,7 @@ struct RemoteBrowserDrivePolicyTests {
         // Claim each viewer port before choosing the next, so it cannot be chosen twice. Quota
         // coverage must not depend on eight failed WebKit loads, each with a 30-second deadline.
         for index in 0..<BrowserHostGuard.maxForwardedPorts {
-            let port = Int(try RemoteBrowserDriveTests.unusedPort())
+            let port = Int(try unusedLoopbackPort())
             remote.hostPorts[port] = Int(s.web.port)
             let address = "http://localhost:\(port)/port-\(index)"
             let opened = try await agent.text(.open(url: address, note: nil))
@@ -135,7 +135,7 @@ struct RemoteBrowserDrivePolicyTests {
             #expect(s.vm.browsers.ports.ports(of: remote.owner) == ports)
         }
         #expect(ports.count == BrowserHostGuard.maxForwardedPorts)
-        let over = Int(try RemoteBrowserDriveTests.unusedPort())
+        let over = Int(try unusedLoopbackPort())
         let refused = try await agent.failure(.open(url: "http://localhost:\(over)/", note: nil))
         #expect(refused.code == "navigation_failed" && refused.message.contains("already has \(BrowserHostGuard.maxForwardedPorts)"))
         #expect(s.vm.browsers.ports.ports(of: remote.owner) == ports, "the ninth port was not claimed")

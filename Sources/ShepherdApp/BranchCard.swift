@@ -141,7 +141,7 @@ extension ShepherdViewModel {
     func branchPickerList(cwd: String, agent id: AgentID? = nil, space: SpaceID? = nil) async throws -> BranchPickerList {
         let directory = (cwd as NSString).expandingTildeInPath
         let read = try await hostBranches(agent: id, space: space)
-        let agent = id.flatMap { cardAgent($0)?.agent }
+        let agent = self.agent(id: id)
         let threads = Dictionary(state.agents.compactMap { agent in agent.worktreePath.map { (Self.standard($0), agent.name) } },
                                  uniquingKeysWith: { first, _ in first })
         // git names worktrees by their real path (/private/var, not /var).
@@ -198,11 +198,6 @@ extension ShepherdViewModel {
         }
     }
 
-    /// The agent the card is for, and the workspace it is listed in.
-    func cardAgent(_ id: AgentID) -> (agent: Agent, state: ShepherdState)? {
-        state.agents.first(where: { $0.id == id }).map { ($0, state) }
-    }
-
     /// Record a worktree thread's branch or base where it runs: This Mac's host.
     func recordWorktree(_ id: AgentID, branch: String? = nil, base: String? = nil) async throws {
         guard let ref = localRef(id) else { throw BackgroundHostClient.HostStarting() }
@@ -214,7 +209,7 @@ extension ShepherdViewModel {
     }
 
     private func branchCard(_ id: AgentID) -> BranchCardModel? {
-        guard let (agent, state) = cardAgent(id), let label = AgentBranchLabel(agent: agent) else { return nil }
+        guard let agent = self.agent(id: id), let label = AgentBranchLabel(agent: agent) else { return nil }
         return BranchCardModel(space: state.spaces.first { $0.id == agent.spaceID }?.name ?? "", branch: label.branch,
                                worktree: agent.worktreeBranch != nil, directory: checkoutDirectory(of: id),
                                others: BranchCardModel.others(of: agent, in: state.agents))
@@ -222,7 +217,7 @@ extension ShepherdViewModel {
 
     private func loadBranchCard(_ id: AgentID, _ card: BranchCardModel) async -> BranchCardStatus {
         guard let directory = card.directory else { return BranchCardStatus(git: BranchCardGit()) }
-        let base = cardAgent(id)?.agent.worktreeBase
+        let base = agent(id: id)?.worktreeBase
         let store = branchCardStores[id]
         let last = store?.lastBase
         let expected = base.map(BranchCardGitReader.baseName) ?? (last?.directory == directory ? last?.base : nil)
@@ -293,7 +288,7 @@ extension ShepherdViewModel {
             defer { end?() }
             do {
                 let value = try await Task.detached(priority: .userInitiated, operation: work).value
-                if let record, cardAgent(id)?.agent.worktreeBranch != nil {
+                if let record, agent(id: id)?.worktreeBranch != nil {
                     let (branch, base) = record(value)
                     try await recordWorktree(id, branch: branch, base: base)
                 }

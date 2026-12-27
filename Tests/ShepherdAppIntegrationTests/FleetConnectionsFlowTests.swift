@@ -21,24 +21,24 @@ struct FleetConnectionsFlowTests {
         defer { for connection in store.allConnections { store.removeHost(id: connection.id) } }
         let connections = FleetConnections(hosts: store, fleet: a.model)
         a.model.onSnapshot = { connections.snapshotChanged($0) }
-        #expect(store.pairedConnections.isEmpty, "a Mac that is in no fleet is connected to nothing")
+        #expect(store.connections.isEmpty, "a Mac that is in no fleet is connected to nothing")
 
         await b.model.startJoin()
         #expect(await a.model.pair(with: b.found, code: try #require(b.model.join?.code)))
         let miniID = try #require(b.model.snapshot.hostID)
         try await eventuallyAsync("the app to connect to the Mac mini") {
             await a.model.refresh()
-            return store.pairedConnections.first?.phase == .connected
+            return store.connections.first?.phase == .connected
         }
-        let connection = try #require(store.pairedConnections.first)
-        #expect(store.pairedConnections.count == 1 && connection.id == miniID, "the fleet's own id for the Mac")
+        let connection = try #require(store.connections.first)
+        #expect(store.connections.count == 1 && connection.id == miniID, "the fleet's own id for the Mac")
         #expect(connection.config.name == "Mac mini" && connection.config.fleetManaged && connection.config.ownToken)
         #expect(connection.config.token != b.token && connection.config.token != a.token, "the app's own token, not what a Mac's local socket was given")
         #expect(connection.fleetID == miniID)
 
         // The Mac leaves the fleet: so does its connection.
         await a.model.remove(miniID)
-        try await eventuallyAsync("the connection to go") { await a.model.refresh(); return store.pairedConnections.isEmpty }
+        try await eventuallyAsync("the connection to go") { await a.model.refresh(); return store.connections.isEmpty }
     }
 
     /// The address the host reports for a Mac may be one the app can't use (the link runs over the other Mac's connection): the app
@@ -63,9 +63,9 @@ struct FleetConnectionsFlowTests {
         let dead = snapshot
         try await eventuallyAsync("the app to connect by the second route") {
             await connections.sync(dead)
-            return store.pairedConnections.first?.phase == .connected
+            return store.connections.first?.phase == .connected
         }
-        let connection = try #require(store.pairedConnections.first)
+        let connection = try #require(store.connections.first)
         #expect(connection.config.port == 1 && connection.config.routes.map(\.port) == [miniPort])
 
         let transport = connection.transportID
@@ -95,9 +95,9 @@ struct FleetConnectionsFlowTests {
         #expect(await a.model.pair(with: b.found, code: try #require(b.model.join?.code)))
         try await eventuallyAsync("the app to connect to the Mac mini") {
             await a.model.refresh()
-            return store.pairedConnections.first?.phase == .connected
+            return store.connections.first?.phase == .connected
         }
-        let connection = try #require(store.pairedConnections.first)
+        let connection = try #require(store.connections.first)
         let revoked = connection.config.token
         let device = try #require(a.model.snapshot.devices?.devices.first { $0.kind == .macApp })
 
@@ -105,7 +105,7 @@ struct FleetConnectionsFlowTests {
         try await eventuallyAsync("the app to connect again on a new token") {
             connection.phase == .connected && connection.config.token != revoked
         }
-        #expect(store.pairedConnections.count == 1 && connection.config.ownToken)
+        #expect(store.connections.count == 1 && connection.config.ownToken)
     }
 
     /// A Mac the app can't reach is retried on the token it has: the fleet gains one device for this app, not one per try or launch,
@@ -129,7 +129,7 @@ struct FleetConnectionsFlowTests {
         await FleetConnections(hosts: store, fleet: a.model).sync(snapshot)
         let first = try #require(await appDevices().first)
         #expect(await appDevices().count == 1)
-        #expect(store.pairedConnections.isEmpty)
+        #expect(store.connections.isEmpty)
 
         await a.model.revokeDevice(first.deviceID)
         await connections.sync(snapshot)
@@ -147,7 +147,7 @@ struct FleetConnectionsFlowTests {
 
         let store = RemoteHostStore(defaults: defaults)
         defer { for connection in store.allConnections { store.removeHost(id: connection.id) } }
-        #expect(store.pairedConnections.isEmpty && store.notInFleet.map(\.id) == [old.id], "its connection stops and it waits as a row")
+        #expect(store.connections.isEmpty && store.notInFleet.map(\.id) == [old.id], "its connection stops and it waits as a row")
         let mac = try #require(store.notInFleet.first.map { FleetNotInFleetMac(id: $0.id, name: $0.name, host: $0.host, port: $0.port) })
         let bPort = try #require(b.port)
         #expect(mac.row.title == "Mac mini" && mac.row.detail == "127.0.0.1:\(bPort) · not in your fleet" && mac.row.state == .notInFleet)
@@ -168,7 +168,7 @@ struct FleetConnectionsFlowTests {
         let json = Data(#"[{"id":"\#(UUID().uuidString)","name":"Mac studio","host":"studio.local","port":7434,"token":"x"}]"#.utf8)
         defaults.set(json, forKey: RemoteHostStore.defaultsKey)
         let store = RemoteHostStore(defaults: defaults, connects: false)
-        #expect(store.pairedConnections.isEmpty && store.notInFleet.map(\.name) == ["Mac studio"])
+        #expect(store.connections.isEmpty && store.notInFleet.map(\.name) == ["Mac studio"])
         store.dismissNotInFleet(id: try #require(store.notInFleet.first?.id))
         #expect(RemoteHostStore(defaults: defaults, connects: false).notInFleet.isEmpty)
     }

@@ -353,10 +353,7 @@ struct AutomationRunLogDamageTests {
         try Data(Self.legacy.utf8).write(to: url)
         // The change below recovers the file first; its `changed` call is the one point where
         // the writer can find new damage and a different backup be restored before it commits.
-        var once = true
         log.changed = {
-            guard once else { return }
-            once = false
             log.changed = { log.changed = {}; try? Data("{".utf8).write(to: url) }
             log.recordFailure(id, trigger: nil, triggerURL: nil, message: "Inner", now: Self.newRun)
             log.flush()

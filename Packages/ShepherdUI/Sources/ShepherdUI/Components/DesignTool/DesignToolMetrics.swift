@@ -52,14 +52,12 @@ public enum SHDesignMetrics {
     public static let tagRadius: CGFloat = SH.Radius.xs
     public static let tagGap: CGFloat = SH.Space.xs
     public static let tagTextSize: CGFloat = 10.5
-    /// Where a fitted canvas puts the boards (DZCanvas): 44pt in, the top row's labels 52pt down
-    /// and its frames 76pt down, which leaves the board actions 18pt from the top. `fitTop` is
-    /// also the room kept below the boards.
     /// The margins a presented board keeps around it.
     public static let presentLeading: CGFloat = 44
     public static let presentTop: CGFloat = 52
     #if os(macOS)
-    /// DZCanvas on the Mac: 28pt in, the top row's labels 72pt down and its frames 96pt down.
+    /// DZCanvas on the Mac: 28pt in, the top row's labels 72pt down and its frames 96pt down. `fitTop` is also the room
+    /// kept below the boards.
     public static let fitLeading: CGFloat = 28
     public static let fitTop: CGFloat = 72
     #else
@@ -79,9 +77,7 @@ public enum SHDesignMetrics {
     public static let zoomTextSize: CGFloat = 11
 
     // Comments (DZCanvas, DZTweak, SHDesignTool)
-    /// The canvas pin: a 26pt lantern teardrop, mono 12 bold, centered on its
-    /// element's top-trailing corner, with a small shadow (the boards' 0 4 12 black 40%; drawn
-    /// with the knob's shadow role). In a card's header it is 18pt.
+    /// The canvas pin's 26pt frame, centered on its element's top-trailing corner; in a card's header the pin is 18pt.
     public static let pinSize: CGFloat = 26
     public static let pinTextSize: CGFloat = 12
     public static let pinShadowRadius: CGFloat = SH.Space.s

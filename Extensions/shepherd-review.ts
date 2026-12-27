@@ -159,10 +159,6 @@ export default function shepherdReview(pi: ExtensionAPI) {
 
   pi.on("session_shutdown", () => {
     stopped = true;
-    try {
-      socket?.destroy();
-    } catch {
-      // Swallow; the process is going away.
-    }
+    socket?.destroy();
   });
 }

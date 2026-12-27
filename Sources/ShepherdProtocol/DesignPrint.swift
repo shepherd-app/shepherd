@@ -78,7 +78,6 @@ public enum DesignPrint: Hashable, Sendable {
                     moved = true
                 }
             }
-            if cut <= start { cut = limit }
             slices.append(Slice(start: start, end: cut, top: top))
             start = cut
         }

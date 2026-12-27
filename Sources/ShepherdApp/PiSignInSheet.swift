@@ -232,7 +232,7 @@ struct PiSignInSheet: View {
             SHFailureBox("The key wasn’t saved", detail: reason)
         default:
             VStack(alignment: .leading, spacing: SHPiSignInMetrics.bodyGap) {
-                SHSegmentedPicker("How the key is given", selection: Binding(get: { session.keyMode }, set: { session.setKeyMode($0) }),
+                SHSegmentedPicker("How the key is given", selection: Binding(get: { session.keyMode }, set: { session.keyMode = $0 }),
                                   options: [(.paste, "Paste a key"), (.variable, "Environment variable")])
                     .fixedSize()
                 VStack(alignment: .leading, spacing: SH.Space.s) {

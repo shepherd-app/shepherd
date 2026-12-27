@@ -406,7 +406,6 @@ extension BrowserSession {
             return scriptFailure(error, doing: "check the page for filled passwords")
         }
         let attempts = [BrowserEval.expressionBody(expression), BrowserEval.statementsBody(expression)]
-        var last: BrowserScriptFailure?
         for (index, body) in attempts.enumerated() {
             do {
                 let value = try await callPage(body, deadline: evalDeadline)
@@ -414,7 +413,6 @@ extension BrowserSession {
                 return .ok("Result: " + BrowserNote.clip(text, to: BrowserLimits.evalResultChars, mark: "…[truncated]"))
             } catch {
                 let failure = error as? BrowserScriptFailure ?? BrowserScriptFailure(error)
-                last = failure
                 if failure.isTimeout { return scriptFailure(failure, doing: "run the script", seconds: evalDeadline) }
                 // Only a script that never compiled as an expression is tried as statements.
                 guard index == 0, BrowserEval.mayBeStatements(failure) else {
@@ -422,7 +420,7 @@ extension BrowserSession {
                 }
             }
         }
-        return .fail(code: "script_error", message: "The script threw: \(last?.message ?? "an error")", fromPage: true)
+        return .fail(code: "script_error", message: "The script threw: an error", fromPage: true)
     }
 
     private func step(_ direction: BrowserHistoryStep) async -> BrowserStep {

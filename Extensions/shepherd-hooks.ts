@@ -215,7 +215,6 @@ export function spaceRoot(cwd) {
   const start = real(cwd);
   for (let dir = start; !atOrAboveHome(dir); dir = path.dirname(dir)) {
     if (fs.existsSync(path.join(dir, ".git"))) return dir;
-    if (path.dirname(dir) === dir) break;
   }
   return start;
 }

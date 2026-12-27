@@ -51,7 +51,6 @@ struct RemoteDesignPresentationTests {
     }
 
     @Test func olderAgesKeepTheirFixedFormatAcrossTimeZonesAndCalendars() {
-        // Characterize the previous POSIX DateFormatter output while replacing its per-tile allocation.
         for zone in ["America/Los_Angeles", "Pacific/Kiritimati", "Asia/Kathmandu"] {
             for identifier in [Calendar.Identifier.gregorian, .buddhist, .islamicUmmAlQura] {
                 var calendar = Calendar(identifier: identifier)

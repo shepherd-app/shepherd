@@ -96,7 +96,6 @@ struct HostStores {
                 return
             }
             guard agent?.runsOnPi != false else { return }
-            guard agent?.engine != .muse, agent?.engine != .codex else { return }
             MainActor.assumeIsolated { piAuth.noteTurnError(message, provider: provider) }
         }
     }

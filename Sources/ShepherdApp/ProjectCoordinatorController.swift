@@ -236,7 +236,7 @@ extension ProjectCoordinatorController {
 extension RemoteHostStore {
     /// The connected paired hosts, with their visible Spaces when they take Project placements.
     var projectHostOptions: [ProjectHostOption] {
-        pairedConnections.filter { $0.phase == .connected }.map {
+        connections.filter { $0.phase == .connected }.map {
             let capable = $0.browserClient?.capabilities.isSuperset(of: [RemoteProtocol.projectExecutionCapability, RemoteProtocol.projectPlacementCapability]) == true
             return ProjectHostOption(reference: .remote(hostID: $0.config.id, bindingID: $0.config.bindingID), name: $0.config.name,
                                      spaces: capable ? $0.state.spaces.filter { !$0.hidden } : nil)
@@ -254,7 +254,7 @@ extension RemoteHostStore {
         }
         func exact(_ host: ProjectHostReference) -> Connection? {
             guard case .remote(let hostID, let bindingID) = host else { return nil }
-            return pairedConnections.first { $0.id == hostID && $0.config.bindingID == bindingID }
+            return connections.first { $0.id == hostID && $0.config.bindingID == bindingID }
         }
         return RuntimeHosting.ProjectExecutors(
             hosts: { [weak self] in self?.projectHostOptions ?? [] },
