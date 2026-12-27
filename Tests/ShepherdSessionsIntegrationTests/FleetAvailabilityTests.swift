@@ -70,6 +70,49 @@ struct FleetAvailabilityTests {
         #expect(watch.history.observations.last?.kind == .unobserved)
     }
 
+    @Test func answeringWitnessDoesNotExtendASilentPeersCredit() throws {
+        let dir = try makeScratchDirectory("availability")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var watch = FleetAvailability(directory: dir, paired: [peer, witness], now: start)
+        watch.path(true, at: start)
+        watch.link(peer, up: true, at: start)
+        watch.link(peer, up: true, at: at(30))
+        for second in stride(from: 30, through: 86_400, by: 30) {
+            watch.link(witness, up: true, at: at(second))
+        }
+        #expect(watch.history.standing(of: peer, now: at(86_400)) == .init(reachable: 30))
+        #expect(watch.history.standing(of: witness, now: at(86_400)) == .init(reachable: 86_370))
+        #expect(watch.history.observations.last { $0.hostID == peer }?.kind == .unobserved)
+        let restored = FleetAvailability(directory: dir, paired: [peer, witness], now: at(86_401))
+        #expect(restored.history.standing(of: peer, now: at(86_401)) == .init(reachable: 30))
+    }
+
+    @Test func steadyCheckpointsDropExpiredOutagesWithoutAnotherTransition() throws {
+        let dir = try makeScratchDirectory("availability")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var watch = FleetAvailability(directory: dir, paired: [peer, witness], now: start)
+        watch.path(true, at: start)
+        watch.link(witness, up: true, at: start)
+        watch.link(peer, up: false, at: start)
+        for second in stride(from: 60, through: 300, by: 60) {
+            watch.link(witness, up: true, at: at(second))
+        }
+        watch.link(peer, up: true, at: at(300))
+        #expect(watch.history.standing(of: peer, now: at(300)).unreachable == 300)
+        let end = 300 + 9 * 86_400
+        for second in stride(from: 360, through: end, by: 60) {
+            watch.link(peer, up: true, at: at(second))
+            watch.link(witness, up: true, at: at(second))
+        }
+        let boundary = FleetReliability.Observation(hostID: peer, kind: .reachable, at: at(300))
+        #expect(watch.history.observations.filter { $0.hostID == peer } == [boundary])
+        #expect(watch.history.standing(of: peer, now: at(end)) == .init(reachable: FleetReliability.window))
+        struct Saved: Decodable { let history: FleetReliability.History }
+        let bytes = try Data(contentsOf: dir.appendingPathComponent("availability.json"))
+        let saved = try JSONDecoder().decode(Saved.self, from: bytes)
+        #expect(saved.history.observations.filter { $0.hostID == peer } == [boundary])
+    }
+
     @Test func crashFencesAtCheckpointAndUnpairPersists() throws {
         let dir = try makeScratchDirectory("availability")
         defer { try? FileManager.default.removeItem(at: dir) }

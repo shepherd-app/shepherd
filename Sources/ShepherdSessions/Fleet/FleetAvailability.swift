@@ -47,9 +47,14 @@ struct FleetAvailability {
     }
 
     mutating func expire(at now: Date) {
-        if let last = live.values.max(), now.timeIntervalSince(last) > Self.freshness {
-            stopWatching(at: last)
+        guard let last = live.values.max() else { return }
+        // One answering Mac can witness a failed dial, not another Mac's continued health.
+        for (id, seen) in live where now.timeIntervalSince(seen) > Self.freshness {
+            live[id] = nil
+            record(.unobserved, id, seen)
         }
+        // No witness left: close any ongoing failures at the last confirmed contact.
+        if live.isEmpty { history.stopWatching(at: last) }
     }
 
     mutating func link(_ id: UUID, up: Bool, at now: Date) {
@@ -58,13 +63,12 @@ struct FleetAvailability {
         if up {
             live[id] = now
             record(.reachable, id, now)
+        } else if live.keys.contains(where: { $0 != id }) {
+            live[id] = nil
+            record(.unreachable, id, now)
         } else {
-            if live.contains(where: { $0.key != id && now.timeIntervalSince($0.value) <= Self.freshness }) {
-                live[id] = nil
-                record(.unreachable, id, now)
-            } else {
-                stopWatching(at: now)
-            }
+            // In a two-Mac fleet there is no independent witness: no outage penalty.
+            stopWatching(at: now)
         }
         save(at: now)
     }
@@ -76,8 +80,9 @@ struct FleetAvailability {
     }
 
     mutating func stopWatching(at now: Date) {
-        if let last = live.values.max() {
-            history.stopWatching(at: now.timeIntervalSince(last) > Self.freshness ? last : now)
+        expire(at: now)
+        if !live.isEmpty {
+            history.stopWatching(at: now)
             dirty = true
         }
         live.removeAll()
@@ -88,7 +93,6 @@ struct FleetAvailability {
         live[id] = nil
         history.forget(id)
         if live.isEmpty { history.stopWatching(at: now) }
-        else { expire(at: now) }
         dirty = true
         save(at: now, force: true)
     }
@@ -99,6 +103,8 @@ struct FleetAvailability {
         guard dirty || !live.isEmpty else { return }
         if !force, let lastWrite, now.timeIntervalSince(lastWrite) < (dirty ? 60 : 300) { return }
         lastWrite = now
+        // Even uninterrupted links age earlier outages out of the window.
+        history.prune(now: now)
         do {
             let data = try JSONEncoder().encode(Snapshot(history: history, through: now))
             try data.write(to: file, options: .atomic)

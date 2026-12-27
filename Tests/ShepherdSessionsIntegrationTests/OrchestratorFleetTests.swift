@@ -821,39 +821,77 @@ struct OrchestratorFleetTests {
         #expect(a.server.state.agents.first { $0.id == id }?.orchestrator?[1]?.state == .stopped)
     }
 
-    @Test(arguments: [UInt64(50), UInt64(90)])
-    func workerHistoryTipsOnlyCloseAutoPlacements(busy: UInt64) async throws {
-        let (a, b, origin) = try await Fleet.pair(busyA: busy, busyB: 20, isolatedPi: true, loopbackOnly: true,
-                                                 modelsA: [Self.model], modelsB: [Self.model])
-        defer { a.stop(); b.stop() }
-        let (parent, _) = try await lead(on: a)
-        let target = try await b.hostID()
-        let project = a.space
+    /// Exercise the effective inbound links and their keep-alives, not a prebuilt history.
+    /// Extra peers can witness a drop but don't advertise this model or repo.
+    @Test(arguments: [1, 2, 3], [UInt64(50), UInt64(90)])
+    func workerHistoryTipsOnlyWitnessedCloseAutoPlacements(peerCount: Int, busy: UInt64) async throws {
+        let dir = try makeScratchDirectory("worker-availability")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let peers = (0..<peerCount).map { _ in UUID() }
+        let target = peers[0], model = Self.model
+        try FleetPeers(peers: peers.map {
+            FleetPeerRecord(hostID: $0, name: $0.uuidString, addresses: [.init(host: "127.0.0.1", port: 1)],
+                            myToken: "fixture", pairedAt: 0)
+        }).save(to: dir)
+        let clock = FleetPressureIntegrationTests.TestClock()
+        let queue = DispatchQueue(label: "scratch.worker-availability")
+        let meter = FleetPressureIntegrationTests.Meter(busy: busy)
+        let pressure = FleetPressure(queue: queue, clock: { clock.now }, sampler: .init(sources: meter.sources),
+                                     probe: { _ in FleetProbeResult() }, hardware: { ("Scratch", "") }, models: { [model] })
+        let service = try FleetService(queue: queue, directory: dir, name: "Sender", build: nil,
+                                       advertises: false, clock: { clock.now }, pressure: pressure, network: .silent)
+        defer { queue.sync { service.stop() } }
+        let project = Space(name: "Project", path: dir.path, repoKey: Fleet.repoKey)
         var lead = OrchestratorLead()
-        let number = try lead.add(.init(title: "Check", brief: "Read", spaceID: project.id, host: "Auto"), at: a.clock.now)
+        let number = try lead.add(.init(title: "Check", brief: "Read", spaceID: project.id, host: "Auto"), at: clock.now)
         let item = try #require(lead[number])
-        let agent = parent.agent, model = Self.model
-        let pin = FleetDispatchGit.Pin(sha: origin.sha, root: a.folder.path, unpushed: false)
-        try a.server.queue.sync {
-            let engine = try #require(a.server.fleet?.dispatch)
-            let original = engine.workerHistory
-            defer { engine.workerHistory = original }
-            func plan(_ named: UUID? = nil) throws -> OrchestratorFlight.Plan {
-                defer { engine.orchestratorReservations.removeAll() }
-                return try engine.planWorker(item, parent: agent, project: project, pin: pin,
-                                             model: model, thinking: .off, task: "Read", named: named)
+        var parent = Fixture.agent(in: project)
+        parent.agent.orchestrator = lead
+        let state = Fixture.workspace([parent], space: project), agent = parent.agent
+        let pin = FleetDispatchGit.Pin(sha: String(repeating: "a", count: 40), root: dir.path, unpushed: false)
+        let engine = service.dispatch
+        let caps: Set<String> = [RemoteProtocol.fleetLinkCapability]
+        let remote = await FleetPressureSampler(sources: FleetPressureIntegrationTests.Meter(busy: 20).sources).sample(activeAgents: 0)
+        func plan(_ named: UUID? = nil) throws -> OrchestratorFlight.Plan {
+            defer { engine.orchestratorReservations.removeAll() }
+            pressure.received(remote, from: target)
+            pressure.received(FleetReadinessReport(repoKeys: [Fleet.repoKey], models: [model]), from: target)
+            return try engine.planWorker(item, parent: agent, project: project, pin: pin,
+                                         model: model, thinking: .off, task: "Read", named: named)
+        }
+
+        _ = await pressure.sampleNow()
+        try queue.sync {
+            service.dialer = { _, _, _, _, _ in throw CancellationError() }
+            engine.host.state = { state }
+            engine.host.settings = { HostSettings(fleetThreadsCanSend: true) }
+            engine.host.asksBeforeDispatch = { _, _ in false }
+            engine.capabilityOverride = { _ in [RemoteProtocol.fleetDispatchOrchestratorCapability] }
+            service.start()
+            #expect(engine.workerHistory().observations.isEmpty)
+            for (i, peer) in peers.enumerated() {
+                service.peerConnected(peer, connection: Int32(10 + i), capabilities: caps)
             }
-            engine.workerHistory = { .init() }
-            guard case .remote(let baseline) = try plan() else { Issue.record("Expected remote without history"); return }
+            guard case .remote(let baseline) = try plan() else { Issue.record("Expected neutral initial choice"); return }
             #expect(baseline.record.targetHostID == target)
-            let now = engine.clock()
-            engine.workerHistory = {
-                .init(observations: [.init(hostID: target, kind: .unreachable, at: now.addingTimeInterval(-86400)),
-                                     .init(hostID: target, kind: .reachable, at: now)])
+            service.connectionClosed(10)
+            for _ in 0..<(8 * 120) {
+                clock.advance(30)
+                if peerCount > 1 {
+                    let caller = FleetCaller(connection: 11, isLocal: false, authenticated: true, peerHostID: peers[1])
+                    service.serve(.fleetIdentify(id: 1), from: caller) { _ in }
+                }
             }
+            service.peerConnected(target, connection: 20, capabilities: caps)
+        }
+        _ = await pressure.sampleNow()
+        try queue.sync {
+            let standing = engine.workerHistory().standing(of: target, now: clock.now)
+            #expect(standing.unreachable == (peerCount == 1 ? 0 : 28_800))
+            let tipped = peerCount > 1 && busy == 50
             switch try plan() {
-            case .local(let detail): #expect(busy == 50 && detail.contains("Observed availability"))
-            case .remote(let flight): #expect(busy == 90 && flight.record.targetHostID == target)
+            case .local(let detail): #expect(tipped && detail.contains("Observed availability"))
+            case .remote(let flight): #expect(!tipped && flight.record.targetHostID == target)
             }
             guard case .remote(let explicit) = try plan(target) else { Issue.record("Named Mac changed"); return }
             #expect(explicit.record.reasonCodes == [.init(.named)])
