@@ -90,6 +90,8 @@ public struct AgentSpawn {
     /// or unusable transcript refuses instead of silently starting fresh. Nil seeds
     /// opportunistically (fresh starts, moves), as before.
     var seedProof: PiResume?
+    /// Only a wake requested by a live worker consultation.
+    var consultationTicket: UUID?
 
     public init(agent: Agent, cwd: String, settings: AgentLaunchSettings) {
         self.agent = agent
@@ -156,6 +158,8 @@ extension SessionServer {
         } catch let refused as AgentSpawnRefused {
             throw refused
         } catch {
+            if let ticket = spawn.consultationTicket,
+               !(await enqueueValue({ self.canWakeForConsultation(agentID, ticket: ticket) })) { return nil }
             // A hand-off's own start is undone by the move.
             if !spawn.handOff { await keepRefusedStart(agentID, error: error) }
             throw error
@@ -273,7 +277,7 @@ extension SessionServer {
         guard spawn.stillWanted() else { return nil }
         let releaseCheckout = try spawn.reserveCheckout?(cwd)
         defer { releaseCheckout?() }
-        return try await createSession(
+        return try await createAgentSession(agent: agent.id, ticket: spawn.consultationTicket,
             params: CreateSessionParams(cwd: cwd, command: command.argv, cols: spawn.cols, rows: spawn.rows,
                                         env: environment, runtime: .rpc),
             resuming: resuming, startup: spawn.startup, fence: spawn.fence)
@@ -444,9 +448,10 @@ extension SessionServer {
         guard spawn.stillWanted(), let started = command else { return nil }
         let releaseCheckout = try spawn.reserveCheckout?(cwd)
         defer { releaseCheckout?() }
-        let info = try await createSession(
+        guard let info = try await createAgentSession(agent: agent.id, ticket: spawn.consultationTicket,
             params: CreateSessionParams(cwd: cwd, command: started.argv, cols: spawn.cols, rows: spawn.rows,
-                                        env: started.env.isEmpty ? nil : started.env, runtime: .rpc), startup: spawn.startup, fence: spawn.fence)
+                                        env: started.env.isEmpty ? nil : started.env, runtime: .rpc), startup: spawn.startup, fence: spawn.fence) else { return nil }
+                                        env: started.env.isEmpty ? nil : started.env, runtime: .rpc)) else { return nil }
         if !unusable.isEmpty {
             await enqueueValue { [unusable] in
                 for line in unusable { self.rpcSession(info.id)?.1.recordHostNotice(line, level: .info) }

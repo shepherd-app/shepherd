@@ -498,6 +498,10 @@ final class RPCThreadState {
     /// The first open question with a title, trimmed; nil when none has one.
     static func question(in dialogs: [NativeThreadDialog], reasons: [String: String] = [:]) -> AgentQuestion? {
         for dialog in dialogs {
+            if let dock = dialog.consultation {
+                let prefix = dialog.title.hasPrefix("Lead unavailable · ") ? "Lead unavailable · " : ""
+                return AgentQuestion(id: dialog.id, title: prefix + "Worker question W\(dock.address.work)", reason: nil)
+            }
             let title = dialog.title.trimmingCharacters(in: .whitespacesAndNewlines)
             if !title.isEmpty { return AgentQuestion(id: dialog.id, title: title, reason: reasons[dialog.id]) }
         }
@@ -3969,17 +3973,14 @@ final class RPCThreadState {
     private var consultationAnswers: [String: (NativeDialogAnswer) -> Bool] = [:]
     private var consultationOverrides = Set<String>()
 
-    // Both surfaces show the same render, even if the source file changes meanwhile.
-    private var consultationMirrors: [String: () -> Void] = [:]
-
     func presentConsultation(_ notice: WorkerConsultation, worker: RPCThreadState, dock: WorkerConsultation.Dock,
-                             receive: @escaping (NativeDialogAnswer) -> Bool) -> Bool {
+                             personOnly: Bool = false, receive: @escaping (NativeDialogAnswer) -> Bool) -> Bool {
         let id = "consult:" + notice.address.questionID.uuidString
         guard dialogs.count < Self.dialogLimit, !dialogs.contains(where: { $0.id == id }) else { return false }
         let prompt = notice.untrusted
-        let options = prompt.options
+        let options = ConsultationPolicy.offered(prompt)
         let isOverride = dock.surface == .workerOverride
-        let title = "W\(notice.address.work) · " + (isOverride ? "Override lead: " : "")
+        let title = "W\(notice.address.work) · " + (isOverride && !personOnly ? "Override lead: " : "")
             + prompt.question + (prompt.details.map { "\n\n" + $0 } ?? "")
         var dialog = NativeThreadDialog(id: id, kind: .input, title: title,
                                         options: options.isEmpty ? nil : options, placeholder: KestrelAsk.freeAnswer)
@@ -3988,25 +3989,15 @@ final class RPCThreadState {
         let specs = KestrelAsk.pictureSpecs(prompt.pictures.map(JSONValue.string), count: options.count, cwd: worker.session.cwd)
         let draw = isOverride ? worker.drawQuestionPictures : nil
         if !isOverride {
-            guard let original = worker.dialogs.first(where: { $0.id == id }) else { return false }
-            dialog.pictures = original.pictures
-            questionPictureData[id] = worker.questionPictureData[id]
-            if worker.questionPictureDrawings[id] != nil {
-                worker.consultationMirrors[id] = { [weak self, weak worker] in
-                    guard let self, let worker, let index = self.dialogs.firstIndex(where: { $0.id == id }),
-                          let original = worker.dialogs.first(where: { $0.id == id }) else { return }
-                    self.questionPictureData[id] = worker.questionPictureData[id]
-                    self.dialogs[index].pictures = original.pictures
-                    self.commit()
-                }
-            }
+            // Pictured cards are human-only and never leave the worker.
+            guard prompt.pictures.isEmpty, worker.dialogs.contains(where: { $0.id == id }) else { return false }
         } else if let specs, draw != nil {
             dialog.pictures = specs.enumerated().compactMap { index, spec in
-                spec.map { NativeQuestionPicture(option: index + 1, design: $0.design, board: $0.board) }
+                spec.map { _ in NativeQuestionPicture(option: index + 1) }
             }
         }
         consultationAnswers[id] = receive
-        if isOverride { consultationOverrides.insert(id) }
+        if isOverride && !personOnly { consultationOverrides.insert(id) }
         askedAt[id] = Date().timeIntervalSince1970 * 1000
         dialogs.append(dialog)
         commit()
@@ -4017,7 +4008,7 @@ final class RPCThreadState {
                 spec.map { QuestionPictureSpec(design: $0.design, board: $0.board, crop: $0.crop, path: $0.path) }
             }
             draw(pictures) { [weak self] images in
-                self?.queue.async { self?.questionPicturesDrawn(id, drawing: token, images) }
+                self?.queue.async { self?.questionPicturesDrawn(id, drawing: token, specs: pictures, images) }
             }
         }
         return true
@@ -4037,7 +4028,6 @@ final class RPCThreadState {
         let id = "consult:" + question.uuidString
         guard consultationAnswers.removeValue(forKey: id) != nil else { return }
         consultationOverrides.remove(id)
-        consultationMirrors[id] = nil
         defer { askedAt[id] = nil }
         guard let index = dialogs.firstIndex(where: { $0.id == id }) else { return }
         let dialog = dialogs.remove(at: index)
@@ -4088,7 +4078,7 @@ final class RPCThreadState {
                 // Each picture waits for its drawing; the dock draws a placeholder meanwhile.
                 pictureSpecs = Array(pictureSpecs.prefix(choices.count))
                 let pending = pictureSpecs.enumerated().compactMap { index, spec in
-                    spec.map { NativeQuestionPicture(option: index + 1, design: $0.design, board: $0.board) }
+                    spec.map { _ in NativeQuestionPicture(option: index + 1) }
                 }
                 dialog.pictures = pending.isEmpty || drawQuestionPictures == nil ? nil : pending
             }
@@ -4109,8 +4099,8 @@ final class RPCThreadState {
                 let dialogID = request.id
                 let drawing = UUID()
                 questionPictureDrawings[dialogID] = drawing
-                draw(pictureSpecs) { [weak self] drawn in
-                    self?.queue.async { self?.questionPicturesDrawn(dialogID, drawing: drawing, drawn) }
+                draw(pictureSpecs) { [weak self, pictureSpecs] drawn in
+                    self?.queue.async { self?.questionPicturesDrawn(dialogID, drawing: drawing, specs: pictureSpecs, drawn) }
                 }
             }
             if let delay = Self.dialogTimeout(request.timeout) { expireDialog(request.id, after: delay) }
@@ -4165,14 +4155,19 @@ final class RPCThreadState {
 
     /// An open question's pictures, drawn: each takes its image id (served by `serveImage`); one that
     /// couldn't be drawn leaves its option without a picture.
-    private func questionPicturesDrawn(_ dialogID: String, drawing: UUID, _ drawn: [Int: QuestionPictureDrawn]) {
+    private func questionPicturesDrawn(_ dialogID: String, drawing: UUID, specs: [QuestionPictureSpec?],
+                                       _ drawn: [Int: QuestionPictureDrawn]) {
         guard questionPictureDrawings[dialogID] == drawing else { return }
         questionPictureDrawings[dialogID] = nil
         guard let index = dialogs.firstIndex(where: { $0.id == dialogID }), let pictures = dialogs[index].pictures else { return }
         var data: [String: Data] = [:]
         let kept = pictures.compactMap { picture -> NativeQuestionPicture? in
-            guard let image = drawn[picture.option] else { return nil }
+            guard let image = drawn[picture.option], specs.indices.contains(picture.option - 1),
+                  let spec = specs[picture.option - 1] else { return nil }
             var picture = picture
+            // Open whole board must not be available while a crop is still unverified.
+            picture.design = spec.design
+            picture.board = spec.board
             let id = "q:\(dialogID)|\(picture.option - 1)|\(image.sha256)"
             data[id] = image.png
             if let source = image.source, drawQuestionPreview != nil {
@@ -4190,7 +4185,6 @@ final class RPCThreadState {
         next[index].pictures = kept.isEmpty ? nil : kept
         questionPictureData[dialogID] = data
         dialogs = next
-        consultationMirrors.removeValue(forKey: dialogID)?()
         commit()
     }
 

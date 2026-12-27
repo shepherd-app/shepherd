@@ -111,10 +111,10 @@ enum KestrelAsk {
             text = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return nil }
             var crop: [Double]?
-            if let at = text.range(of: #"@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)$"#, options: .regularExpression) {
-                let box = text[at].dropFirst().split(separator: ",").compactMap { Double($0) }
-                text = String(text[..<at.lowerBound])
-                if box.count == 4, box[2] > 0, box[3] > 0 { crop = box }
+            if let at = text.firstIndex(of: "@") {
+                guard let box = QuestionPictures.parseCrop(String(text[at...])) else { return nil }
+                text = String(text[..<at])
+                crop = box
             }
             if let slash = text.firstIndex(of: "/"), slash > text.startIndex, !text.hasPrefix("."), text.hasSuffix(".dc.html") {
                 return PictureSpec(design: String(text[..<slash]), board: String(text[text.index(after: slash)...]), crop: crop)
