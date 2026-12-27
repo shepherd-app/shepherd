@@ -28,6 +28,7 @@ extension FleetDispatch {
             if known.record.orchestratorWork != nil || create.orchestratorWork != nil {
                 guard known.record.orchestratorWork == create.orchestratorWork, known.record.parentAgentID == create.from.agentID,
                       known.record.repoKey == create.repoKey, known.record.commitSHA == create.commitSHA,
+                      known.record.parentDepth == create.from.depth,
                       known.record.kind == create.kind, known.record.subdir == create.subdir, create.branch == nil,
                       known.record.comparisonBranch == create.comparisonBranch,
                       known.record.model == create.model, known.record.thinking == create.thinking,
