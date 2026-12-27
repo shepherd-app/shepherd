@@ -165,6 +165,8 @@ struct SidebarItem: View, Equatable {
                 automationRow(automation, expanded: expanded)
             case .group(let group, let open):
                 groupRow(group, open: open)
+            case .pastWork(let fold, let count):
+                SidebarPastWork(fold, count: count) { sidebar.toggleFold(fold.key) }
             case .row(let row):
                 threadRow(row)
                 // Once, under Needs you: its row in its group, or under the thread that started it, says only that it waits.

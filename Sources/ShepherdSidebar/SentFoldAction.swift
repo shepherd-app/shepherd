@@ -1,6 +1,30 @@
 import SwiftUI
 import ShepherdUI
 
+/// Same whole-row disclosure as a thread group, indented under its lead.
+public struct SidebarPastWork: View {
+    private let fold: SidebarFold
+    private let count: Int
+    private let toggle: () -> Void
+
+    public init(_ fold: SidebarFold, count: Int, toggle: @escaping () -> Void) {
+        self.fold = fold
+        self.count = count
+        self.toggle = toggle
+    }
+
+    public var body: some View {
+        Button(action: toggle) {
+            SHSidebarAutomationRow("Past work", word: String(count), expanded: fold.open,
+                                   symbol: SHGlyph.threadGroup.symbolName, folds: "threads", toggle: toggle)
+        }
+        .buttonStyle(.plain)
+        .padding(.leading, SHSidebarMetrics.branchIndent)
+        .accessibilityLabel("Past work, \(count)")
+        .accessibilityValue(fold.open ? "Expanded" : "Collapsed")
+    }
+}
+
 extension SidebarListRow {
     @MainActor public func disclosure(toggle: @escaping (String) -> Void) -> SHSidebarRow.Fold? {
         fold.map { fold in SHSidebarRow.Fold(open: fold.open) { toggle(fold.key) } }
