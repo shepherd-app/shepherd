@@ -1065,7 +1065,25 @@ extension RPCThreadState {
         let epoch: UInt64
         let wasRunning: Bool
         var items: [QueueItem]
-        let dispatches: [Dispatch]
+        var dispatches: [Dispatch]
+
+        // clear_queue returns only text. Match from the tail: pi may already have taken
+        // a prefix without announcing message_start yet. Boundary sends precede explicit steers.
+        func match(_ steering: [String]) -> [(text: String, owned: UUID?, boundary: Dispatch?)] {
+            var remaining = items.filter { $0.entry.state == .steering }
+            var boundary = dispatches.filter { $0.delivery == .steer }
+            var matched: [(text: String, owned: UUID?, boundary: Dispatch?)] = []
+            for text in steering.reversed() {
+                if let index = remaining.lastIndex(where: { ($0.piText ?? $0.promptText).utf8.elementsEqual(text.utf8) }) {
+                    matched.append((text, remaining.remove(at: index).entry.id, nil))
+                } else if let index = boundary.lastIndex(where: { $0.text.utf8.elementsEqual(text.utf8) }) {
+                    matched.append((text, nil, boundary.remove(at: index)))
+                } else {
+                    matched.append((text, nil, nil))
+                }
+            }
+            return matched.reversed()
+        }
 
         init(_ thread: RPCThreadState) {
             generation = thread.generation
@@ -1093,18 +1111,21 @@ extension RPCThreadState {
             if let failure { done(failure); return }
             var remaining = steering
             var returned = false
-            // The item is still pi's to read: it returns to the head of the queue.
-            if origin.isCurrent(self), let item = self.items.first(where: { $0.entry.id == id }),
-               let index = remaining.firstIndex(of: item.piText ?? item.promptText) {
-                remaining.remove(at: index)
-                if let at = self.items.firstIndex(where: { $0.entry.id == id }) { self.items[at].piText = nil }
-                NativeQueueRules.unsteer(id, in: &self.items)
-                returned = true
-            }
-            // Its text was removed from pi's reply; remove the same owner from matching too.
-            // Otherwise equal-text steers can borrow the returned item's images and identity.
             var restoring = origin
-            if returned { restoring.items.removeAll { $0.entry.id == id } }
+            if origin.isCurrent(self) {
+                // A message_start while clear_queue was in flight already consumed that owner.
+                let live = Set(self.items.filter { $0.entry.state == .steering }.map { $0.entry.id })
+                let active = Set(self.dispatches.map(\.id))
+                restoring.items.removeAll { !live.contains($0.entry.id) }
+                restoring.dispatches.removeAll { !active.contains($0.id) }
+                if let index = restoring.match(steering).firstIndex(where: { $0.owned == id }),
+                   let at = self.items.firstIndex(where: { $0.entry.id == id }) {
+                    remaining.remove(at: index)
+                    restoring.items.removeAll { $0.entry.id == id }
+                    self.items[at].piText = nil
+                    returned = NativeQueueRules.unsteer(id, in: &self.items)
+                }
+            }
             self.restorePiQueue(steering: remaining, followUp: followUp, origin: restoring) { saved in
                 self.commit()
                 if !saved, !origin.isCurrent(self) {
@@ -1139,19 +1160,12 @@ extension RPCThreadState {
                 self.commit()
             }
         }
-        var remaining = origin.items.filter { $0.entry.state == .steering }
-        var boundary = origin.dispatches.filter { $0.delivery == .steer }
-        var restoring: [(text: String, owned: UUID?, boundary: Dispatch?)] = []
-        for text in steering {
-            if let index = boundary.firstIndex(where: { $0.text == text }) {
-                restoring.append((text, nil, boundary.remove(at: index)))
-            } else if let index = remaining.firstIndex(where: { ($0.piText ?? $0.promptText) == text }) {
-                // Equal text can carry different images; restore each item exactly once.
-                let id = remaining.remove(at: index).entry.id
-                if authorized(), let index = items.firstIndex(where: { $0.entry.id == id }) { items[index].piText = nil }
-                restoring.append((text, id, nil))
-            } else {
-                restoring.append((text, nil, nil))
+        let restoring = origin.match(steering)
+        if authorized() {
+            for entry in restoring {
+                if let id = entry.owned, let index = items.firstIndex(where: { $0.entry.id == id }) {
+                    items[index].piText = nil
+                }
             }
         }
         // One durable checkpoint precedes every re-steer, including boundary batches. Keep
@@ -1501,7 +1515,8 @@ extension RPCThreadState {
         if let fleetResultID { keepOriginChange(.origin(id: id) { $0.fleetResultID = fleetResultID }) }
         if let origin { recordOrigin(origin, entryID: id) }
         if let operationID {
-            operationsByEntry[id] = operationID
+            // Do not retain an unchecked worker ID after its recent origin rotates out.
+            operationsByEntry[id] = value.workReportBatch == nil ? operationID : nil
             // Saved with the entry's origin, so the history still names its send after a restart: a Project coordinator's
             // wake-ups stay recognizable (and hidden) instead of turning into raw user bubbles.
             let batch = value.workReportBatch

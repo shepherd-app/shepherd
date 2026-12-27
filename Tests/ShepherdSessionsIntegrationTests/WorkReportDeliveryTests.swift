@@ -7,6 +7,42 @@ import ShepherdTestSupport
 
 @Suite("Worker returns", .integrationTimeLimit)
 struct WorkReportDeliveryTests {
+    @Test(arguments: [false, true])
+    func unsteerPreservesReportOccurrenceAcrossHumanPaste(returnReport: Bool) async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let pi = try await PiAgent.launch(on: host, engine: .kestrel)
+        _ = try await pi.send("tools:1 build", from: try await pi.ready())
+        let running = try await pi.snapshot { $0.running && $0.provisional.contains { $0.toolCallID != nil && $0.status == "running" } }
+        let text = "tools:0 identical", middle = "tools:0 intervening"
+        let report = NativeWorkReport(work: 1, title: "Docs", status: .finished, body: text,
+                                      threadID: nil, pullRequestNumber: nil, clippedSummary: nil)
+        let batch = NativeWorkReportBatch(prompt: text, reports: [(0, report)])
+        #expect(await host.server.pushMessage(toAgent: pi.agent.id, text: text, workReportBatch: batch))
+        let queued = try await pi.snapshot { $0.queue?.items.count == 1 }
+        let worker = try #require(queued.queue?.items.first?.id)
+        let between = UUID(), paste = UUID()
+        #expect(try await pi.queue(.steer(ids: [worker]), from: running).failureCode == nil)
+        _ = try await pi.waitForStdin("prompt", count: 2)
+        _ = try await pi.send(middle, delivery: .steer, operationID: between, from: running)
+        _ = try await pi.send(text, delivery: .steer, operationID: paste, from: running)
+        // If pi has dequeued the report but not yet announced it, the suffix belongs to the person.
+        let suffix = try await pi.thread { RPCThreadState.QueueRestoration($0).match([middle, text]).compactMap(\.owned) }
+        #expect(suffix == [between, paste])
+        let selected = returnReport ? worker : paste
+        #expect(try await pi.queue(.unsteer(id: selected), from: running).failureCode == nil)
+        _ = try await pi.waitForStdin("prompt", count: 6)
+        let replay = pi.stdin("prompt").suffix(2)
+        #expect(replay.compactMap { $0["message"] as? String } == (returnReport ? [middle, text] : [text, middle]))
+        #expect(replay.map { $0["workerReport"] as? Bool == true } == [!returnReport, false])
+        pi.finishTool(1)
+        let done = try await pi.snapshot { !$0.running && $0.queue?.items.isEmpty == true && $0.messages.contains { $0.operationID == selected } }
+        let rows = done.messages.filter { $0.role == "user" }.suffix(3)
+        #expect(rows.compactMap(\.operationID) == (returnReport ? [between, paste, worker] : [worker, between, paste]))
+        #expect(rows.filter { $0.workReportBatch != nil }.compactMap(\.operationID) == [worker])
+        #expect(rows.flatMap(\.workReports) == [report])
+    }
+
     @Test func editingAQueuedReturnCannotTransferItsAttribution() async throws {
         let host = try ScratchServer.fresh()
         defer { host.stop() }

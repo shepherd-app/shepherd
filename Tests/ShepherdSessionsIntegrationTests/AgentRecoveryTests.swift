@@ -146,7 +146,8 @@ struct AgentRecoveryTests {
     }
 
     /// The engine saved its row; the host saved its receipt but died with the previous pending checkpoint.
-    @Test func oldReportReceiptFencesReplayEvenAfterOriginEviction() async throws {
+    @Test(arguments: [false, true], [false, true])
+    func reportReceiptFencesOnlyMatchingRows(evicted: Bool, changed: Bool) async throws {
         let h = try ScratchServer.fresh()
         let pi = try await PiAgent.launch(on: h)
         let ready = try await pi.ready()
@@ -162,13 +163,19 @@ struct AgentRecoveryTests {
         try store(h).save(saved, for: pi.agent.id)
         let origins = h.server.originStore
         origins.recordReport(batch, sessionID: session, entryID: "user:1000", operationID: operation)
-        let later = (1...520).map { ("user:\(1000 + $0)", ThreadOriginStore.Record()) }
-        origins.save(sessionID: session, records: later, generation: origins.loadSession(sessionID: session).generation)
+        var recent = ThreadOriginStore.Record()
+        recent.operationID = operation
+        recent.workReportBatch = batch
+        let count = evicted ? 520 : 1
+        let later = (1...count).map { ("user:\(1000 + $0)", ThreadOriginStore.Record()) }
+        origins.save(sessionID: session, records: [("user:1000", recent)] + later, generation: origins.loadSession(sessionID: session).generation)
         origins.flush()
+        let retained = origins.loadSession(sessionID: session).entries.contains { $0.id == "user:1000" }
+        #expect(retained == !evicted)
         let history = h.dir.appendingPathComponent("messages.json")
         var rows: [[String: Any]] = []
-        for index in 0...520 {
-            let text = (index == 0 || index == 520) ? body : "human"
+        for index in 0...count {
+            let text = (index == 0 && !changed || index == count) ? body : "human"
             rows.append(["role": "user", "content": text, "timestamp": 1000 + index])
         }
         try JSONSerialization.data(withJSONObject: rows).write(to: history)
@@ -176,10 +183,18 @@ struct AgentRecoveryTests {
         defer { restarted.stop() }
         let restored = try await resume(pi, on: restarted, env: ["STUB_PI_MESSAGES_FILE": history.path])
         let latest = try await restored.ready()
-        #expect(latest.queue?.items.isEmpty != false)
         #expect(latest.messages.last?.workReports.isEmpty == true)
-        let first = try await restored.thread { $0.history.first }
-        #expect(first?.workReports == [report] && first?.operationID == operation)
+        let row = try await restored.thread { $0.history.first }
+        let first = try #require(row)
+        if changed {
+            #expect(first.workReportBatch == nil && first.operationID == nil)
+            #expect(latest.queue?.paused == true)
+            #expect(latest.queue?.items.map(\.id) == [operation])
+            #expect(latest.queue?.items.first?.workReports == [report])
+        } else {
+            #expect(latest.queue?.items.isEmpty != false)
+            #expect(first.workReports == [report] && first.operationID == operation)
+        }
         #expect(restored.stdin("prompt").isEmpty)
     }
 
