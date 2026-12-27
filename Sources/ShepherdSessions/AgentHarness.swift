@@ -272,6 +272,7 @@ final class HarnessOffer: @unchecked Sendable {
     private let lock = NSLock()
     private var switched: [String: Bool] = [:]
     let launchProbes = LaunchProbes()
+    let piCatalog: PiModelCatalog
     private var switchRevision = 0
     private var generation = 0
     /// What the last listing sent to a picker called its models (`ModelListing.names`).
@@ -339,6 +340,7 @@ final class HarnessOffer: @unchecked Sendable {
          after: @escaping @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void = {
              DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + $0, execute: $1)
          }) {
+        piCatalog = pi.catalog
         self.saved = HarnessListingStore(directory: saved)
         self.retryDelays = retryDelays
         self.after = after

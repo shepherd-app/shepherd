@@ -49,6 +49,96 @@ struct LaunchReadinessTests {
         #expect(result.choices.isEmpty && result.problems[.pi] == .checking)
     }
 
+    /// Hold the flight open without blocking a thread or starting a real harness.
+    private struct Gate: Sendable {
+        let offer: HarnessOffer
+        let key: LaunchProbes.Key
+
+        init(_ offer: HarnessOffer, _ engine: AgentEngine) {
+            self.offer = offer
+            key = LaunchProbes.Key(engine: engine, revision: offer.revision(of: engine), runtime: nil,
+                                   catalog: engine == .pi ? offer.piCatalog.launchIdentity : nil)
+            #expect(offer.launchProbes.join(key) { _ in })
+        }
+
+        var source: LaunchSource {
+            offer.launchSource(key.engine, compatible: true, read: {
+                Issue.record("Expected to join the held probe")
+                throw LaunchInventory.Problem.checking
+            })
+        }
+
+        func waitForCallers(_ count: Int) async throws {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while offer.launchProbes.waiterCount(key) < count + 1 {
+                try #require(ContinuousClock.now < deadline)
+                await Task.yield()
+            }
+        }
+
+        func release() {
+            offer.launchProbes.finish(key, with: .success([.init(engine: key.engine, model: "local/x", levels: nil)]))
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func piChangesAfterAnswerWhileAnotherHarnessIsPending(invalidate: Bool) async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let auth = home.appendingPathComponent("auth.json")
+        try Data(#"{"fixture":"first"}"#.utf8).write(to: auth)
+        let date = Date(timeIntervalSince1970: 123456)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: auth.path)
+        let setup = PiSetup(engine: .missing(app: home), home: home, userHome: home.path)
+        let offer = HarnessOffer(pi: setup)
+        let local = AgentEngine(rawValue: "local")
+        _ = offer.set(["local": true])
+        let pi = Gate(offer, .pi)
+        let other = Gate(offer, local)
+        let task = Task { await LaunchSource.inventory([pi.source, other.source]) }
+        try await pi.waitForCallers(1)
+        try await other.waitForCallers(1)
+        pi.release()
+        if invalidate {
+            setup.catalog.invalidate()
+        } else {
+            try Data(#"{"fixture":"other"}"#.utf8).write(to: auth, options: .atomic)
+            try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: auth.path)
+        }
+        other.release()
+        let result = await task.value
+        #expect(result.choices.map(\.engine) == [local])
+        #expect(throws: LaunchInventory.Problem.checking) { try result.resolve("pi:local/x") }
+        #expect(throws: LaunchInventory.Problem.checking) { try result.resolve("local/x") }
+    }
+
+    @Test func preCancelledSkipsDiscovery() async {
+        let result = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await LaunchSource.inventory([LaunchSource(engine: .pi, read: {
+                Issue.record("Cancelled caller started a probe")
+                throw LaunchInventory.Problem.noModels
+            })])
+        }.value
+        #expect(result.choices.isEmpty && result.problems[.pi] == .checking)
+    }
+
+    @Test func cancelledWaiterReturnsBeforeSharedProbeFinishes() async throws {
+        let nowhere = URL(fileURLWithPath: "/nonexistent/launch-readiness")
+        let offer = HarnessOffer(pi: PiSetup(engine: .missing(app: nowhere), home: nowhere))
+        let gate = Gate(offer, .pi)
+        let cancelled = Task { await LaunchSource.inventory([gate.source]) }
+        let survivor = Task { await LaunchSource.inventory([gate.source]) }
+        try await gate.waitForCallers(2)
+        cancelled.cancel()
+        let rejected = await cancelled.value
+        #expect(rejected.choices.isEmpty && rejected.problems[.pi] == .checking)
+        gate.release()
+        let ready = await survivor.value
+        #expect(try ready.resolve("pi:local/x").choice.engine == .pi)
+    }
+
     @Test func freshProbeBypassesPickerAnswerButUsesSameCache() throws {
         let cache = AntigravityModelCache()
         let binary = URL(fileURLWithPath: "/nonexistent/launch-readiness/agy")

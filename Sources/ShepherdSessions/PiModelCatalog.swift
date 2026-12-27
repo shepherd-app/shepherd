@@ -169,14 +169,36 @@ public final class PiModelCatalog: @unchecked Sendable {
         return String(decoding: result.output, as: UTF8.self)
     }
 
+    /// PiAuthStore invalidates this catalog independently of HarnessOffer. Also
+    /// detect external auth replacements even when they preserve the modification date.
+    struct LaunchIdentity: Hashable, Sendable {
+        let inputs: String
+        let generation: Int
+        let authInode: ino_t
+        let authSeconds: Int
+        let authNanoseconds: Int
+    }
+
+    var launchIdentity: LaunchIdentity? {
+        let inputs = changeKey
+        var info = stat()
+        if stat(home.appendingPathComponent("auth.json").path, &info) != 0 {
+            guard errno == ENOENT else { return nil }
+            info = stat()
+        }
+        return LaunchIdentity(inputs: inputs, generation: lock.withLock { generation },
+                              authInode: info.st_ino, authSeconds: info.st_ctimespec.tv_sec,
+                              authNanoseconds: info.st_ctimespec.tv_nsec)
+    }
+
     /// Only a successful get_available_models for the current home. Neither configured rows
     /// nor a debug table establish provider readiness. Never use the automatic default.
     func launchListing() throws -> ModelListing {
         loading.lock()
         defer { loading.unlock() }
         guard available, ready() else { throw LaunchInventory.Problem.checking }
-        let key = changeKey
-        guard let output = ask(), let current = Self.availableEntries(output), key == changeKey else {
+        guard let key = launchIdentity, let output = ask(),
+              let current = Self.availableEntries(output), key == launchIdentity else {
             throw LaunchInventory.Problem.checking
         }
         return ModelListing(entries: current, defaultModel: nil)
