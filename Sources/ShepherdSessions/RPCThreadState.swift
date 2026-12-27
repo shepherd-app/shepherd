@@ -1855,7 +1855,7 @@ final class RPCThreadState {
                 return
             }
             if let receive = consultationAnswers[dialogID] {
-                guard receive(answer) else {
+                guard (dialogs[index].consultation?.surface != .leadDecision || index == 0), receive(answer) else {
                     completion(.failure(code: "dialog_unavailable", message: "This consultation is no longer available."))
                     return
                 }
@@ -3850,26 +3850,44 @@ final class RPCThreadState {
     private var consultationAnswers: [String: (NativeDialogAnswer) -> Bool] = [:]
     private var consultationOverrides = Set<String>()
 
-    func presentConsultation(_ notice: WorkerConsultation, worker: RPCThreadState, override: Bool,
+    // Both surfaces show the same render, even if the source file changes meanwhile.
+    private var consultationMirrors: [String: () -> Void] = [:]
+
+    func presentConsultation(_ notice: WorkerConsultation, worker: RPCThreadState, dock: WorkerConsultation.Dock,
                              receive: @escaping (NativeDialogAnswer) -> Bool) -> Bool {
         let id = "consult:" + notice.address.questionID.uuidString
         guard dialogs.count < Self.dialogLimit, !dialogs.contains(where: { $0.id == id }) else { return false }
         let prompt = notice.untrusted
         let options = prompt.options
-        let title = "W\(notice.address.work) · " + (override ? "Override lead: " : "")
+        let isOverride = dock.surface == .workerOverride
+        let title = "W\(notice.address.work) · " + (isOverride ? "Override lead: " : "")
             + prompt.question + (prompt.details.map { "\n\n" + $0 } ?? "")
         var dialog = NativeThreadDialog(id: id, kind: .input, title: title,
                                         options: options.isEmpty ? nil : options, placeholder: KestrelAsk.freeAnswer)
+        dialog.consultation = dock
         // Resolve and render with the worker's roots, never with the lead's filesystem access.
         let specs = KestrelAsk.pictureSpecs(prompt.pictures.map(JSONValue.string), count: options.count, cwd: worker.session.cwd)
-        let draw = worker.drawQuestionPictures
-        if let specs, draw != nil {
+        let draw = isOverride ? worker.drawQuestionPictures : nil
+        if !isOverride {
+            guard let original = worker.dialogs.first(where: { $0.id == id }) else { return false }
+            dialog.pictures = original.pictures
+            questionPictureData[id] = worker.questionPictureData[id]
+            if worker.questionPictureDrawings[id] != nil {
+                worker.consultationMirrors[id] = { [weak self, weak worker] in
+                    guard let self, let worker, let index = self.dialogs.firstIndex(where: { $0.id == id }),
+                          let original = worker.dialogs.first(where: { $0.id == id }) else { return }
+                    self.questionPictureData[id] = worker.questionPictureData[id]
+                    self.dialogs[index].pictures = original.pictures
+                    self.commit()
+                }
+            }
+        } else if let specs, draw != nil {
             dialog.pictures = specs.enumerated().compactMap { index, spec in
                 spec.map { NativeQuestionPicture(option: index + 1, design: $0.design, board: $0.board) }
             }
         }
         consultationAnswers[id] = receive
-        if override { consultationOverrides.insert(id) }
+        if isOverride { consultationOverrides.insert(id) }
         askedAt[id] = Date().timeIntervalSince1970 * 1000
         dialogs.append(dialog)
         commit()
@@ -3890,6 +3908,7 @@ final class RPCThreadState {
         let id = "consult:" + question.uuidString
         guard consultationAnswers.removeValue(forKey: id) != nil else { return }
         consultationOverrides.remove(id)
+        consultationMirrors[id] = nil
         defer { askedAt[id] = nil }
         guard let index = dialogs.firstIndex(where: { $0.id == id }) else { return }
         let dialog = dialogs.remove(at: index)
@@ -4028,6 +4047,7 @@ final class RPCThreadState {
         next[index].pictures = kept.isEmpty ? nil : kept
         questionPictureData[dialogID] = data
         dialogs = next
+        consultationMirrors.removeValue(forKey: dialogID)?()
         commit()
     }
 
@@ -4234,7 +4254,12 @@ final class RPCThreadState {
         let queue = queueValue
         let baseBytes = measured(base) + Self.queueFieldBytes + queueBytes(queue)
         base.queue = queue
-        let sizedDialogs = zip(dialogs, dialogSizes()).map { Sized(value: $0, bytes: $1) }
+        // Keep queued decisions off the wire until the preceding card is gone. Size
+        // alongside the original indices; unrelated native gates are never filtered.
+        let sizedDialogs = zip(dialogs, dialogSizes()).enumerated().compactMap { index, pair -> Sized<NativeThreadDialog>? in
+            if index > 0, pair.0.consultation?.surface == .leadDecision { return nil }
+            return Sized(value: pair.0, bytes: pair.1)
+        }
         var active = activeEntries()
         let shownHeld = initializing ? openingPrompts : stagingOpenings.filter { opening in
             !active.contains { $0.value.operationID == opening.entry.id } && !items.contains { $0.entry.id == opening.entry.id }
@@ -4877,7 +4902,7 @@ extension RPCThreadState {
         out.requestKey = requestKey
         out.dialogs = dialogs.filter { consultationAnswers[$0.id] == nil }
         out.dialogReasons = dialogReasons
-        out.questionPictureData = questionPictureData
+        out.questionPictureData = questionPictureData.filter { consultationAnswers[$0.key] == nil }
         out.askingCalls = askingCalls.map { Handoff.Asking(id: $0.id, reason: $0.reason) }
         out.askedAt = askedAt.filter { consultationAnswers[$0.key] == nil }
         out.widgets = widgets.map { Handoff.Widget(id: $0.id, value: $0.value) }
