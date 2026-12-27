@@ -102,6 +102,7 @@ extension SessionServer {
         let id = config.reservedAgentID ?? AgentID()
         guard creatingAgents.insert(id).inserted else { throw AgentStartFailure(message: "Thread is already starting.") }
         defer { creatingAgents.remove(id) }
+        let fallback = config.thinking
         let (admitted, engine) = try await admittedLaunch(config)
         try Task.checkCancellation()
         var config = admitted
@@ -146,7 +147,12 @@ extension SessionServer {
             try Task.checkCancellation()
             try await updatePaneSession(tabID: tab.id, paneID: pane.id, sessionID: info.id)
             StartTimeline.mark("thread.bound", id.rawValue)
-            return AgentStartupReceipt(agentID: id, sessionID: info.id, openingID: opening?.operationID, updates: updates, isRetry: false)
+            let intent = config.admittedModel.map {
+                AgentStartupReceipt.Intent(engine: engine, model: $0, storedModel: config.model,
+                                           requested: config.requestedThinking, fallback: fallback)
+            }
+            return AgentStartupReceipt(agentID: id, sessionID: info.id, openingID: opening?.operationID,
+                                       updates: updates, isRetry: false, intent: intent)
         } catch {
             // A throw means the caller still owns the unsent opening. Never
             // leave a second, empty Retry target beside its next creation.

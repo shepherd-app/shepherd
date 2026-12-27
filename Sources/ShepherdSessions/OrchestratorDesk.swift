@@ -27,7 +27,19 @@ final class OrchestratorDesk {
     /// Only turns already underway before this host started can need continuation.
     private var interrupted: Set<AgentID> = []
     private var starting: [AgentID: Task<Void, Never>] = [:]
-    private var earlyStatus: [AgentID: (AgentStatus, TurnFailure?)] = [:]
+    /// A receipt can race both the status extension and process exit. An idle
+    /// report alone has no session identity and can belong to a previous attempt.
+    struct OpeningEvents {
+        var status: (AgentStatus, TurnFailure?)?
+        var exited: SessionID?
+
+        func result(boundTo session: SessionID?) -> (AgentStatus, TurnFailure?)? {
+            if status?.0 == .done { return status }
+            if let exited, exited == session { return (.idle, nil) }
+            return status
+        }
+    }
+    private var early: [AgentID: OpeningEvents] = [:]
     private var pumping: Set<AgentID> = []
     private var pumpAgain: Set<AgentID> = []
     private var telling: Set<AgentID> = []
@@ -44,6 +56,12 @@ final class OrchestratorDesk {
         server.onAgentStatus = { [weak self] id, now, failure in
             status?(id, now, failure)
             MainActor.assumeIsolated { self?.statusChanged(id, now, failure) }
+        }
+        let exited = server.onSessionExited
+        server.onSessionExited = { [weak self] session, exit in
+            exited?(session, exit)
+            guard exit.keepsAgent, exit.startProblem != nil else { return }
+            MainActor.assumeIsolated { self?.workerExited(session) }
         }
         if tookOver {
             takeOver()
@@ -268,7 +286,7 @@ final class OrchestratorDesk {
         starting[thread] = Task {
             defer {
                 starting[thread] = nil
-                earlyStatus[thread] = nil
+                early[thread] = nil
             }
             await launch(item, thread: thread, branch: branch, space: space, sender: sender, current: current)
         }
@@ -318,8 +336,10 @@ final class OrchestratorDesk {
                     guard self.lead(id)?[item.id]?.state == .working else { return }
                     self.working.insert(thread)
                     self.starting[thread] = nil
-                    if let (last, failure) = self.earlyStatus.removeValue(forKey: thread) {
-                        self.statusChanged(thread, last, failure)
+                    if let events = self.early.removeValue(forKey: thread),
+                       let (last, failure) = events.result(boundTo: self.boundSession(thread)) {
+                        if last == .idle { self.stoppedBeforeCompletion(thread, lead: id) }
+                        else { self.statusChanged(thread, last, failure) }
                     }
                 case .failed(let reason):
                     await self.startFailed(item.id, thread, id, reason)
@@ -344,6 +364,32 @@ final class OrchestratorDesk {
 
     // MARK: What threads do
 
+    private func boundSession(_ thread: AgentID) -> SessionID? {
+        let state = server.state
+        guard let agent = state.agents.first(where: { $0.id == thread }), let pane = agent.paneID else { return nil }
+        return state.tabs.first { $0.id == agent.tabID }?.layout.leaf(withID: pane)?.sessionID
+    }
+
+    private func workerExited(_ session: SessionID) {
+        // Only the pane that still owns this process may be failed. A stopped
+        // first attempt must not poison its replacement on the same thread.
+        guard !starting.isEmpty || !working.isEmpty,
+              let thread = server.state.tabs.lazy.compactMap({ tab in
+                  tab.layout.leaves.first(where: { $0.sessionID == session })?.agentID
+              }).first, boundSession(thread) == session else { return }
+        if starting[thread] != nil {
+            early[thread, default: OpeningEvents()].exited = session
+        } else if let id = leadID(of: thread) {
+            stoppedBeforeCompletion(thread, lead: id)
+        }
+    }
+
+    private func stoppedBeforeCompletion(_ thread: AgentID, lead id: AgentID) {
+        guard working.remove(thread) != nil, let item = lead(id)?.work(of: thread),
+              item.state == .working || item.state == .needsYou else { return }
+        Task { await startFailed(item.id, thread, id, "Worker stopped before reporting completion.") }
+    }
+
     private func statusChanged(_ agent: AgentID, _ status: AgentStatus, _ failure: TurnFailure?) {
         lastSeen[agent] = Date()
         if lead(agent) != nil {
@@ -354,7 +400,7 @@ final class OrchestratorDesk {
         // Extension status can race pane binding. Only the opening receipt may
         // confirm the first turn; replay a fast end after its record commits.
         if starting[agent] != nil {
-            if status != .idle { earlyStatus[agent] = (status, failure) }
+            if status != .idle { early[agent, default: OpeningEvents()].status = (status, failure) }
             return
         }
         switch status {
@@ -371,9 +417,7 @@ final class OrchestratorDesk {
         case .done:
             guard working.remove(agent) != nil else { return }
             Task { await turnEnded(agent, failure, lead: id) }
-        case .idle:
-            guard working.remove(agent) != nil, let item = lead(id)?.work(of: agent), item.state == .working else { return }
-            Task { await startFailed(item.id, agent, id, "Worker stopped before reporting completion.") }
+        case .idle: break // Process exits are session-fenced by workerExited.
         }
     }
 
@@ -548,7 +592,7 @@ final class OrchestratorDesk {
     }
 
     /// Once a minute, and as the host starts: work that waited out a restart, deleted threads, quiet ones, and news not delivered yet.
-    private func tick() async {
+    func tick() async {
         let agents = Dictionary(server.state.agents.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         for leadAgent in leads {
             guard let current = leadAgent.orchestrator else { continue }

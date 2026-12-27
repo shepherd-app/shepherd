@@ -156,7 +156,11 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     public mutating func couldNotStart(_ id: Int, thread: AgentID, _ reason: String, keepThread: Bool = false, at now: Date) {
         guard let index = index(id), work[index].threadID == thread,
               [.waiting, .working, .needsYou].contains(work[index].state) else { return }
-        if !keepThread {
+        if keepThread {
+            // The thread owns any unread opening. A retained failure must never
+            // look like a provisioning claim to a later tick or another host.
+            work[index].brief = nil
+        } else {
             work[index].threadID = nil
             work[index].branch = nil
         }
@@ -168,6 +172,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     public mutating func pending(_ thread: AgentID, _ detail: String, at now: Date) {
         guard !stopped, let index = work.firstIndex(where: { $0.threadID == thread }),
               work[index].state != .merged else { return }
+        if work[index].state == .failed { work[index].brief = nil } // Legacy retained failures.
         work[index].set(.waiting, detail, at: now)
         updates.removeAll { $0.work == work[index].id }
     }
@@ -176,6 +181,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     public mutating func resumed(_ id: Int, at now: Date) throws(OrchestratorRefusal) {
         guard let index = index(id) else { throw OrchestratorRefusal("There is no W\(id).") }
         guard work[index].threadID != nil else { throw OrchestratorRefusal("W\(id) has no thread to write to\(work[index].state == .waiting ? " yet." : ": it was closed. Start new work instead.")") }
+        work[index].brief = nil
         work[index].set(.working, "", at: now)
         updates.removeAll { $0.work == id }
     }
@@ -210,6 +216,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     public mutating func workingAgain(_ thread: AgentID, at now: Date) {
         guard let index = work.firstIndex(where: { $0.threadID == thread }),
               [.waiting, .needsYou, .failed, .inReview].contains(work[index].state) else { return }
+        work[index].brief = nil
         work[index].set(.working, "", at: now)
     }
 

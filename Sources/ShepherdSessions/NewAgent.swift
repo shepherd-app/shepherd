@@ -26,6 +26,8 @@ public struct NewAgentConfig: Sendable {
     public var requestedThinking: ThinkingLevel?
     /// Admission found no verified levels. Keep the preview fallback out of the launch.
     var omitLaunchThinking = false
+    /// The provider-qualified choice even when legacy Pi storage keeps only its short ID.
+    var admittedModel: String?
     /// Set for a saved engine/picker identity, including a legacy bare Pi row.
     public var launchEngine: AgentEngine?
     /// A stated preference pins only an otherwise unqualified request.

@@ -174,7 +174,14 @@ import Testing
         #expect(restored.updates.isEmpty && restored[1]?.isPending == true)
         restored.couldNotStart(1, thread: thread, "Failed", keepThread: true, at: now)
         #expect(restored[1]?.threadID == thread && restored[1]?.state == .failed)
+        #expect(restored[1]?.brief == nil)
         #expect(restored.updates.map(\.kind) == [.failed])
+        restored.work[0].brief = "Legacy retained brief"
+        var direct = restored
+        direct.workingAgain(thread, at: now)
+        #expect(direct[1]?.state == .working && direct[1]?.brief == nil)
+        restored.pending(thread, "Waiting for follow-up", at: now)
+        #expect(restored[1]?.isPending == true && restored[1]?.brief == nil)
     }
 
     @Test func aTurnThatEndsBeforeItsStartIsRecordedStillCounts() throws {

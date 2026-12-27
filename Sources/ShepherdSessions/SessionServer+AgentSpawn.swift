@@ -33,6 +33,7 @@ public struct AgentSpawn {
     /// The start a hand-off makes on the thread's new harness (`SessionServer+HarnessSwitch`): the only one while it moves.
     var handOff = false
     var startup: AgentStartup?
+    var startupRetry: StartupRetry?
 
     public init(agent: Agent, cwd: String, settings: AgentLaunchSettings) {
         self.agent = agent
@@ -76,6 +77,11 @@ extension SessionServer {
         defer { respawningAgents.remove(agentID) }
         var spawn = spawn
         spawn.agent = agent
+        if let retry = spawn.startupRetry {
+            guard pane.sessionID == retry.previous, retry.matches(agent) else { return nil }
+            spawn.agent.model = retry.intent.model
+            spawn.agent.thinkingLevel = retry.thinking
+        }
         spawn.cwd = AgentLaunch.resolvedCwd(pane.cwd)
         // A scheduled run's engine starting again is still unattended, so it still asks first.
         if Self.automationRunAgentIDs(in: state).contains(agentID) { spawn.isAutomation = true }
@@ -99,7 +105,7 @@ extension SessionServer {
         }
         guard let info = started else { return nil }
         do {
-            try await updatePaneSession(tabID: tab.id, paneID: paneID, sessionID: info.id)
+            try await updatePaneSession(tabID: tab.id, paneID: paneID, sessionID: info.id, retry: spawn.startupRetry)
         } catch {
             // The caller stops this engine: the thread says why it has none.
             if !spawn.handOff { await keepRefusedStart(agentID, error: error) }

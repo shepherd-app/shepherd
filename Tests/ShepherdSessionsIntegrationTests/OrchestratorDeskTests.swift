@@ -11,7 +11,7 @@ import ShepherdTestSupport
 @MainActor
 struct OrchestratorDeskTests {
     @MainActor final class Setup {
-        let h: ScratchServer
+        var h: ScratchServer
         let root: URL
         let repo: URL
         let lead = AgentID()
@@ -97,6 +97,16 @@ struct OrchestratorDeskTests {
                     && self.h.server.queue.sync { self.h.server.rpcThread(forAgent: id)?.running == false }
             }
             try reporters[work]?.send(.setAgentStatus(agentID: id, status: .done))
+        }
+
+        func restart() throws {
+            reporters.values.forEach { $0.closeConnection() }
+            reporters.removeAll()
+            let dir = h.dir, pi = h.server.pi
+            h.stop(keepFiles: true)
+            h = try ScratchServer(dir: dir, pi: pi)
+            h.server.serveThreads(hosting)
+            h.server.serveOrchestrators(hosting)
         }
 
         func stop() {
@@ -205,6 +215,59 @@ struct OrchestratorDeskTests {
         #expect(s.thread(1) != nil)
         #expect(try await s.news("W1").contains("before retrying"))
         #expect(s.record.startable.isEmpty)
+    }
+
+    @Test func openingExitIsSessionFencedAndCannotOverrideFastCompletion() {
+        let stopped = SessionID()
+        var events = OrchestratorDesk.OpeningEvents()
+        events.status = (.working, nil)
+        events.exited = stopped
+        #expect(events.result(boundTo: stopped)?.0 == .idle)
+        #expect(events.result(boundTo: SessionID())?.0 == .working)
+        events.status = (.done, nil)
+        #expect(events.result(boundTo: stopped)?.0 == .done)
+    }
+
+    @Test func earlyExitWhileOpeningIsPendingTellsTheLead() async throws {
+        let s = try await Setup(environment: ["STUB_PI_PROMPT_GATE": "wait"])
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Early exit", brief: "stall"))
+        try await s.runs(1)
+        let agent = try #require(s.thread(1))
+        let session = try #require(s.h.server.state.tabs.first { $0.id == agent.tabID }?.layout.firstLeaf.sessionID)
+        // Deliver the same FIFO callbacks as a session exiting before the
+        // desk processes the opening receipt, without a timing race.
+        s.h.server.onAgentStatus?(agent.id, .idle, nil)
+        s.h.server.onSessionExited?(session, SessionExit(code: 1, keepsAgent: true, startProblem: .init(kind: .stopped)))
+        let path = try #require(agent.worktreePath)
+        try Data().write(to: URL(fileURLWithPath: path).appendingPathComponent("wait"))
+        try await s.settled(1, .failed)
+        #expect(try await s.news("W1").contains("stopped before reporting completion"))
+        #expect(s.record[1]?.threadID == agent.id && s.record[1]?.brief == nil)
+    }
+
+    @Test func confirmedFollowUpSurvivesTickAndColdRestart() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Follow up", brief: "refuse"))
+        try await s.settled(1, .failed)
+        _ = try await s.news("W1")
+        let id = try #require(s.thread(1)?.id)
+        let worker = try ExtensionClient(path: s.h.socketPath)
+        defer { worker.closeConnection() }
+        try worker.send(.helloAgent(agentID: id))
+        _ = try await s.desk.perform(.send(work: 1, text: "Continue the task"), from: s.lead)
+        await s.desk.tick()
+        #expect(s.record[1]?.isPending == true)
+        try await s.runs(1)
+        try await s.settled(1, .working)
+        await s.desk.tick()
+        #expect(s.record[1]?.state == .working && s.record[1]?.brief == nil)
+        try s.restart()
+        try await eventuallyOnMain("cold restart to await continuation") { s.record[1]?.isPending == true }
+        await s.desk.tick()
+        #expect(s.record[1]?.threadID == id && s.record[1]?.isPending == true)
+        #expect(s.record.updates.isEmpty)
     }
 
     @Test func restartDoesNotReplayAnUnconfirmedOpening() async throws {

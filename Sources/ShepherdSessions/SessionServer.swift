@@ -9931,6 +9931,10 @@ public final class SessionServer: @unchecked Sendable {
         paneID: PaneID,
         sessionID: SessionID?
     ) async throws {
+        try await updatePaneSession(tabID: tabID, paneID: paneID, sessionID: sessionID, retry: nil)
+    }
+
+    func updatePaneSession(tabID: TabID, paneID: PaneID, sessionID: SessionID?, retry: StartupRetry?) async throws {
         // Refuse a process started for a moving thread before staging; retry validation below
         // has no effects, and is rerun after every conflicting workspace commit.
         let expected = try await enqueue {
@@ -9954,6 +9958,16 @@ public final class SessionServer: @unchecked Sendable {
             }
             guard !state.agents.contains(where: { $0.tabID == tabID && $0.paneID == paneID && self.movingThreads.contains($0.id) }) else {
                 throw ProjectFileError("thread_moving", "This thread is moving to another space.")
+            }
+            if let retry {
+                guard leaf.sessionID == retry.previous,
+                      let kept = self.keptStarts[retry.previous], kept.problem != nil, !kept.retrying,
+                      retry.opening.map({ id in kept.openingPrompts.contains { $0.entry.id == id } }) ?? true,
+                      let i = state.agents.firstIndex(where: { $0.id == leaf.agentID && $0.tabID == tabID && $0.paneID == paneID }),
+                      retry.matches(state.agents[i]) else {
+                    throw SessionServerError.conflict("The startup selection changed during retry.")
+                }
+                state.agents[i].thinkingLevel = retry.thinking
             }
             state.tabs[index].layout = state.tabs[index].layout.updatingLeaf(paneID) { $0.sessionID = sessionID }
         }, didCommit: { before in
@@ -12098,7 +12112,7 @@ public final class SessionServer: @unchecked Sendable {
     public func retryStartup(_ previous: AgentStartupReceipt, launch: AgentLaunchSettings,
                              mcp: @escaping AgentSpawn.MCP = { _, _, _, _, _ in nil }) async throws -> AgentStartupReceipt? {
         let sid = previous.sessionID
-        guard !previous.isRetry, let agent = await enqueueValue({ () -> Agent? in
+        guard !previous.isRetry, let intent = previous.intent, let agent = await enqueueValue({ () -> Agent? in
             guard self.agentID(forSession: sid) == previous.agentID, self.sessions[sid]?.isAlive != true,
                   let kept = self.keptStarts[sid], kept.problem != nil, !kept.retrying else { return nil }
             if let id = previous.openingID, !kept.openingPrompts.contains(where: { $0.entry.id == id }) { return nil }
@@ -12106,17 +12120,26 @@ public final class SessionServer: @unchecked Sendable {
         }) else { return nil }
 
         // Recheck the same harness and model, never another provider or a fresh default.
+        guard (agent.engine ?? .pi) == intent.engine, agent.model == intent.storedModel else { return nil }
         var config = Self.config(of: agent)
-        config.launchEngine = agent.engine ?? .pi
-        _ = try await admittedLaunch(config)
+        config.launchEngine = intent.engine
+        config.model = intent.model
+        config.thinking = intent.fallback
+        config.requestedThinking = intent.requested
+        let (admitted, engine) = try await admittedLaunch(config)
+        guard engine == intent.engine, admitted.admittedModel == intent.model else { return nil }
+        let retry = StartupRetry(previous: sid, opening: previous.openingID, intent: intent,
+                                 thinking: admitted.omitLaunchThinking ? nil : admitted.thinking)
         try Task.checkCancellation()
         let (updates, events) = AsyncStream<AgentStartupReceipt.Status>.makeStream(bufferingPolicy: .bufferingNewest(16))
         var spawn = AgentSpawn(agent: agent, cwd: "", settings: launch)
         spawn.mcp = mcp
+        spawn.startupRetry = retry
         spawn.startup = AgentStartup(opening: nil, events: events, waitsForBinding: true, transferredOpeningID: previous.openingID)
         spawn.stillWanted = { [weak self] in
-            guard !Task.isCancelled, let pane = agent.paneID else { return false }
-            return self?.state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: pane)?.sessionID == sid
+            guard !Task.isCancelled, let pane = agent.paneID, let state = self?.state,
+                  let current = state.agents.first(where: { $0.id == agent.id }), retry.matches(current) else { return false }
+            return state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: pane)?.sessionID == sid
         }
         do {
             guard let info = try await respawnAgent(spawn) else { return nil }
