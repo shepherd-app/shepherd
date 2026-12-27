@@ -50,6 +50,12 @@ public final class SidebarSectionDrag {
         }
     }
 
+    /// What of a list `height` tall the scroll view shows: a short list ends at its last row, not at the bottom of the screen, or its last
+    /// section would reach down over the empty space and take half of it to drop under.
+    nonisolated static func onScreen(_ bounds: CGRect, of height: CGFloat) -> CGRect {
+        CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: max(0, min(bounds.maxY, height) - bounds.minY))
+    }
+
     func setVisible(_ rect: CGRect) {
         let scrolled = rect.minY - visible.minY
         visible = rect
@@ -168,7 +174,9 @@ private struct SidebarSectionDragArea: ViewModifier {
     func body(content: Content) -> some View {
         content
             .coordinateSpace(.named(SidebarSectionDragArea.space))
-            .onGeometryChange(for: CGRect.self) { $0.bounds(of: .scrollView(axis: .vertical)) ?? CGRect(origin: .zero, size: $0.size) } action: {
+            .onGeometryChange(for: CGRect.self) {
+                SidebarSectionDrag.onScreen($0.bounds(of: .scrollView(axis: .vertical)) ?? CGRect(origin: .zero, size: $0.size), of: $0.size.height)
+            } action: {
                 drag.setVisible($0)
             }
             .onChange(of: shown, initial: true) { drag.setShown(shown) }

@@ -134,6 +134,18 @@ struct SidebarSectionOrderTests {
         #expect(drag.section == nil && drag.finish() == nil, "its last thread finished while it was dragged")
     }
 
+    /// Every section folded on a tall iPad: letting go at the lower edge of the last header is already under it.
+    @Test @MainActor func aShortListEndsAtItsLastRow() {
+        let drag = SidebarSectionDrag()
+        drag.setShown([.needsYou, .designs, .recents])
+        for (section, top) in [(SidebarActivitySection.needsYou, 0.0), (.designs, 100), (.recents, 140)] { drag.setTop(section, top, height: 40) }
+        let screen = CGRect(x: 0, y: 0, width: 300, height: 900)
+        drag.setVisible(SidebarSectionDrag.onScreen(screen, of: 188))
+        drag.update(.designs, at: CGPoint(x: 50, y: 176))
+        #expect(drag.drop == SidebarSectionDrop(landing: .after(.recents), line: 188))
+        #expect(SidebarSectionDrag.onScreen(screen.offsetBy(dx: 0, dy: 50), of: 4000) == screen.offsetBy(dx: 0, dy: 50), "a long one is all the screen")
+    }
+
     /// What a held finger lifts: a movable header, not the rows under it or Needs you.
     @Test @MainActor func aHoldLiftsOnlyAMovableHeader() {
         let drag = SidebarSectionDrag()
