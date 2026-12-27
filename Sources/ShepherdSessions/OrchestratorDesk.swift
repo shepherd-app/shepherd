@@ -34,6 +34,8 @@ final class OrchestratorDesk {
     private var saving: Task<Void, Never>?
     /// The last word from GitHub, until it is recorded and its thread closed.
     private var noting: Task<Void, Never>?
+    /// Remote follow-ups with a claim→submit sequence in flight, by lead thread and W.
+    private var followUpInflight: Set<OrchestratorFollowUpKey> = []
 
     init(server: SessionServer, hosting: ThreadHosting, tookOver: Bool = false) {
         self.server = server
@@ -72,6 +74,17 @@ final class OrchestratorDesk {
     private var leads: [Agent] { server.state.agents.filter { $0.orchestrator != nil } }
     func lead(_ id: AgentID) -> OrchestratorLead? { server.state.agents.first { $0.id == id }?.orchestrator }
     private func leadID(of thread: AgentID) -> AgentID? { leads.first { $0.orchestrator?.work(of: thread) != nil }?.id }
+
+    /// Starts a remote follow-up's claim→submit sequence unless one is already in flight for the same work. Two concurrent
+    /// sends must not interleave across the server-queue hops: the loser would read a stale settled record and rescue over
+    /// the winner's committed turn, orphaning it. The loser is refused; it can send again once the winner settles.
+    func beginFollowUp(parent: AgentID, work: Int) throws {
+        guard followUpInflight.insert(.init(parent: parent, work: work)).inserted else {
+            throw OrchestratorRefusal("W\(work) already has a follow-up on its way; wait for its result instead of resending.")
+        }
+    }
+
+    func endFollowUp(parent: AgentID, work: Int) { followUpInflight.remove(.init(parent: parent, work: work)) }
 
     /// Changes one lead's record and saves it before anything acts on it. One at a time and in the order asked, so what a later change
     /// says is never undone by an earlier one that was slower to save.

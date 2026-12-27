@@ -73,11 +73,12 @@ extension OrchestratorLead {
 
     /// Undo a claim whose ledger submit failed. Restores the settled receipt so the
     /// lead can retry, with the same call ID or a new one; the abandoned
-    /// operation never reached the ledger, so no duplicate can follow.
+    /// operation never reached the ledger, so no duplicate can follow. Never
+    /// undoes a Stop or a state another update has since settled.
     public mutating func abandonFollowUp(_ id: Int, operation: UUID, restoring prior: OrchestratorRemote, at now: Date) {
-        guard let i = work.firstIndex(where: { $0.id == id }),
+        guard !stopped, let i = work.firstIndex(where: { $0.id == id }), work[i].state == .waiting,
               let current = work[i].placement?.remote, current.turn == operation, current.result == nil,
-              current.dispatchID == prior.dispatchID else { return }
+              current.stopRequested == nil, current.dispatchID == prior.dispatchID else { return }
         work[i].placement = .fleet(prior)
         let state: OrchestratorWork.State = work[i].kind == .change ? .inReview : .done
         work[i].set(state, OrchestratorWork.firstLine(prior.result ?? ""), at: now)
@@ -86,12 +87,14 @@ extension OrchestratorLead {
     /// A crash between the desk claim and the ledger submit leaves a turn the
     /// ledger never saw. Reset to the ledger's settled receipt so a retried send
     /// chains from what actually ran. The abandoned operation was never submitted.
+    /// Never undoes a Stop or a state the person must resolve.
     public mutating func rescueUnsubmittedFollowUp(_ id: Int, stuck: OrchestratorRemote,
                                                    settledTurn: UUID?, settledRevision: UInt64?,
                                                    settledResult: String?, settledAgent: AgentID?,
                                                    settledBranch: String?, at now: Date) -> OrchestratorRemote? {
-        guard let i = work.firstIndex(where: { $0.id == id }),
+        guard !stopped, let i = work.firstIndex(where: { $0.id == id }), work[i].state == .waiting,
               work[i].placement?.remote == stuck, stuck.result == nil, stuck.turn != nil,
+              stuck.stopRequested == nil, stuck.uncertain != true,
               let settledResult, !settledResult.isEmpty else { return nil }
         var remote = stuck
         remote.turn = settledTurn

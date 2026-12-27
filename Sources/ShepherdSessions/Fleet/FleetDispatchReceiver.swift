@@ -687,6 +687,7 @@ extension FleetDispatch {
             guard facts.waitingOnHelpers != true else { continue }
             guard facts.stopProblem == nil else {
                 inbound[id]?.record.state = .heldRestart
+                inbound[id]?.record.checkingDelivery = nil
                 inbound[id]?.record.updatedAt = now
                 inbound[id]?.expectsResult = false
                 inbound[id]?.unsent = true
@@ -696,8 +697,16 @@ extension FleetDispatch {
             }
             guard facts.status == .done, facts.served else { continue }
             let text = host.threadResult(agent) ?? ""
+            // A failed turn carries its reason in facts, not in text. Route it to
+            // the failed outcome before the empty-text hold so it reports instead
+            // of parking.
+            if facts.failure != nil {
+                finishRun(id, found, facts: facts, turnText: text)
+                continue
+            }
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 inbound[id]?.record.state = .heldRestart
+                inbound[id]?.record.checkingDelivery = nil
                 inbound[id]?.record.updatedAt = now
                 inbound[id]?.expectsResult = false
                 inbound[id]?.unsent = true

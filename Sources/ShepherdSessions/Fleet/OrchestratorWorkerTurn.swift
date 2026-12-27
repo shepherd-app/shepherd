@@ -3,6 +3,11 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 
+struct OrchestratorFollowUpKey: Hashable, Sendable {
+    let parent: AgentID
+    let work: Int
+}
+
 extension OrchestratorDesk {
     func followUp(_ parent: AgentID, work: Int, remote: OrchestratorRemote, text: String, callID: String?) async throws -> String {
         guard let callID, !callID.isEmpty,
@@ -10,6 +15,8 @@ extension OrchestratorDesk {
               text.utf8.count <= FleetDispatchProtocol.maxTaskBytes else {
             throw OrchestratorRefusal("A remote follow-up needs a tool call ID, a settled worker and a nonempty message up to 64 KiB.")
         }
+        try beginFollowUp(parent: parent, work: work)
+        defer { endFollowUp(parent: parent, work: work) }
         var prior = remote
         // A crash between the desk claim and the ledger submit leaves an unmatched
         // turn. The operation never reached the ledger, so a retried send rescues
@@ -17,7 +24,11 @@ extension OrchestratorDesk {
         if prior.result == nil, prior.turn != nil {
             let stuck = prior
             let settled = await server.queue.run { [server] in server.fleet?.dispatch.record(stuck.dispatchID) }
-            if let settled, settled.workerTurn != stuck.turn,
+            if let settled, settled.id == stuck.dispatchID, settled.workerTurn != stuck.turn,
+               settled.parentAgentID == parent, settled.orchestratorWork == work,
+               settled.targetHostID == stuck.hostID, settled.repoKey == stuck.repoKey,
+               settled.commitSHA == stuck.commit, settled.remoteAgentID == stuck.agentID,
+               settled.cancelPending != true, settled.workerReceiptHash != nil,
                [.done, .delivering].contains(settled.state), settled.resultText != nil {
                 let rescued = try await change(parent) { lead, now in
                     lead.rescueUnsubmittedFollowUp(work, stuck: stuck, settledTurn: settled.workerTurn,
@@ -49,13 +60,16 @@ extension OrchestratorDesk {
                 try engine.submitFollowUp(turn, remote: settledPrior)
             }
         } catch {
-            // Roll back only when the ledger never advanced. Once the turn is
-            // committed, delivery probes own it and the desk must stay claimed so
-            // their fence (or the receiver's receipt) settles this operation.
-            let advanced = await server.queue.run { [server] in
-                server.fleet?.dispatch.record(settledPrior.dispatchID)?.workerTurn == turn.operation
+            // Roll back only when the ledger provably never advanced. Once the turn
+            // is committed, delivery probes own it and the desk must stay claimed so
+            // their fence (or the receiver's receipt) settles this operation. When
+            // Fleet itself is gone, its answer is unknown: fail closed and keep the
+            // claim rather than orphaning a turn that may have committed.
+            let advanced: Bool? = await server.queue.run { [server] in
+                guard let engine = server.fleet?.dispatch else { return nil }
+                return engine.record(settledPrior.dispatchID)?.workerTurn == turn.operation
             }
-            if !advanced {
+            if advanced == false {
                 try? await change(parent) { lead, now in
                     lead.abandonFollowUp(work, operation: turn.operation, restoring: settledPrior, at: now)
                 }
@@ -233,6 +247,7 @@ extension FleetDispatch {
 
     private func holdWorkerTurn(_ id: UUID) {
         inbound[id]?.record.state = .heldRestart
+        inbound[id]?.record.checkingDelivery = nil
         inbound[id]?.record.updatedAt = now
         inbound[id]?.expectsResult = false
         inbound[id]?.unsent = true
@@ -270,6 +285,12 @@ extension FleetDispatch {
         guard facts?.stopProblem == nil else { return holdWorkerTurn(id) }
         guard facts?.served == true else { return holdWorkerTurn(id) }
         let text = assistant?.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n") ?? ""
+        // A failed turn carries its reason in facts, not in text. Route it to the
+        // failed outcome before the empty-text hold so it reports instead of parking.
+        if facts?.failure != nil {
+            finishRun(id, entry, facts: facts, turnText: text)
+            return
+        }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return holdWorkerTurn(id) }
         finishRun(id, entry, facts: facts, turnText: text)
     }

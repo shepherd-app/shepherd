@@ -351,6 +351,118 @@ struct OrchestratorFleetTests {
         #expect(a.sent().first?.resultText == nil && desk.lead(owner)?[1]?.placement?.remote?.result == nil)
     }
 
+    @Test func followUpSubmitFailureRollsBackForRetry() async throws {
+        let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
+        defer { a.stop(); b.stop() }
+        for mac in [a, b] { try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/web.git"], in: mac.folder) }
+        let (parent, desk) = try await lead(on: a)
+        let owner = parent.agent.id
+        _ = try await desk.perform(.dispatch(work: [.init(title: "Read", brief: "Inspect", kind: .research, host: b.name)]), from: owner)
+        let thread = try await b.runningThread()
+        try await Fleet.wait("initial native turn") {
+            b.server.queue.sync { b.server.rpcThread(forAgent: thread.id)?.actualTurnSettled == true }
+        }
+        try b.report(thread.id, .working)
+        try await Fleet.wait("initial work") { b.taken().first?.workerStarted == true }
+        try b.report(thread.id, .done)
+        _ = try #require(await parent.nextMessage())
+        try await Fleet.wait("initial result") { a.sent().first?.state == .done && b.taken().first?.state == .done }
+        let prior = try #require(desk.lead(owner)?[1]?.placement?.remote)
+        let failed = Locked(false)
+        await a.server.queue.run {
+            a.server.fleet?.dispatch.writeLedger = { data, url in
+                if url.lastPathComponent == FleetDispatch.outboundFile, data.count > 2 {
+                    failed.withValue { $0 = true }
+                    return false
+                }
+                return FleetStore.write(data, to: url)
+            }
+        }
+        // The claim lands but the ledger submit fails: the desk must come back
+        // settled so the same call can be retried.
+        await #expect(throws: FleetDispatchRefusal.self) {
+            try await desk.perform(.send(work: 1, text: "Again", callID: "retry-me"), from: owner)
+        }
+        #expect(failed.current)
+        #expect(desk.lead(owner)?[1]?.placement?.remote == prior && desk.lead(owner)?[1]?.state == .done)
+        #expect(a.sent().first?.workerTurn == nil)
+        await a.server.queue.run { a.server.fleet?.dispatch.writeLedger = FleetStore.write }
+        let answer = try await desk.perform(.send(work: 1, text: "Again", callID: "retry-me"), from: owner)
+        #expect(answer.contains("Submitted follow-up"))
+        let operation = try #require(desk.lead(owner)?[1]?.placement?.remote?.turn)
+        #expect(a.sent().first?.workerTurn == operation)
+        try await Fleet.wait("retried result") { a.sent().first?.state == .done && b.taken().first?.state == .done }
+        #expect(desk.lead(owner)?[1]?.placement?.remote?.result != nil)
+    }
+
+    @Test func followUpRetryRescuesClaimThatNeverReachedTheLedger() async throws {
+        let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
+        defer { a.stop(); b.stop() }
+        for mac in [a, b] { try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/web.git"], in: mac.folder) }
+        let (parent, desk) = try await lead(on: a)
+        let owner = parent.agent.id
+        _ = try await desk.perform(.dispatch(work: [.init(title: "Read", brief: "Inspect", kind: .research, host: b.name)]), from: owner)
+        let thread = try await b.runningThread()
+        try await Fleet.wait("initial native turn") {
+            b.server.queue.sync { b.server.rpcThread(forAgent: thread.id)?.actualTurnSettled == true }
+        }
+        try b.report(thread.id, .working)
+        try await Fleet.wait("initial work") { b.taken().first?.workerStarted == true }
+        try b.report(thread.id, .done)
+        _ = try #require(await parent.nextMessage())
+        try await Fleet.wait("initial result") { a.sent().first?.state == .done && b.taken().first?.state == .done }
+        // A crash between the desk claim and the ledger submit: the operation is
+        // claimed on the desk but the ledger still holds the settlement.
+        let prior = try #require(desk.lead(owner)?[1]?.placement?.remote)
+        let stuckOperation = UUID()
+        try await desk.change(owner) { lead, now in
+            try lead.claimFollowUp(1, after: prior, callID: "crash-1", operation: stuckOperation, at: now)
+        }
+        #expect(a.sent().first?.workerTurn == nil)
+        let answer = try await desk.perform(.send(work: 1, text: "Retry", callID: "retry-1"), from: owner)
+        #expect(answer.contains("Submitted follow-up"))
+        let current = try #require(desk.lead(owner)?[1]?.placement?.remote)
+        #expect(current.turn != stuckOperation && current.turn != nil)
+        #expect(current.followUpCalls?["crash-1"] == stuckOperation)
+        #expect(a.sent().first?.workerTurn == current.turn)
+        try await Fleet.wait("rescued result") { a.sent().first?.state == .done && b.taken().first?.state == .done }
+        #expect(desk.lead(owner)?[1]?.placement?.remote?.result != nil)
+    }
+
+    @Test func stoppedFollowUpClaimCannotBeRescued() async throws {
+        let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
+        defer { a.stop(); b.stop() }
+        for mac in [a, b] { try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/web.git"], in: mac.folder) }
+        let (parent, desk) = try await lead(on: a)
+        let owner = parent.agent.id
+        _ = try await desk.perform(.dispatch(work: [.init(title: "Read", brief: "Inspect", kind: .research, host: b.name)]), from: owner)
+        let thread = try await b.runningThread()
+        try await Fleet.wait("initial native turn") {
+            b.server.queue.sync { b.server.rpcThread(forAgent: thread.id)?.actualTurnSettled == true }
+        }
+        try b.report(thread.id, .working)
+        try await Fleet.wait("initial work") { b.taken().first?.workerStarted == true }
+        try b.report(thread.id, .done)
+        _ = try #require(await parent.nextMessage())
+        try await Fleet.wait("initial result") { a.sent().first?.state == .done && b.taken().first?.state == .done }
+        let prior = try #require(desk.lead(owner)?[1]?.placement?.remote)
+        let stuckOperation = UUID()
+        try await desk.change(owner) { lead, now in
+            try lead.claimFollowUp(1, after: prior, callID: "crash-2", operation: stuckOperation, at: now)
+        }
+        try await desk.change(owner) { lead, now in
+            try lead.settle(1, .stopped, note: "Stop", at: now)
+        }
+        // The ledger still holds the settlement, but the Stop wins: no rescue,
+        // no resurrection.
+        await #expect(throws: OrchestratorRefusal.self) {
+            try await desk.perform(.send(work: 1, text: "Retry", callID: "retry-2"), from: owner)
+        }
+        let remote = try #require(desk.lead(owner)?[1]?.placement?.remote)
+        #expect(desk.lead(owner)?[1]?.state == .stopped)
+        #expect(remote.turn == stuckOperation && remote.result == nil && remote.stopRequested == true)
+    }
+
     @Test func workerRejectsGenericControlsAndForgedPushes() async throws {
         let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
         defer { a.stop(); b.stop() }

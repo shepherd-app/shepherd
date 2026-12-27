@@ -413,31 +413,53 @@ struct FleetLedgerTests {
         #expect(adopted.inbound[loud.id]?.expectsResult == true)
     }
 
-    @Test func takeoverTakesUpRunsThatSettledDuringHandoff() throws {
+    @Test func takeoverTakesUpRunsThatSettledDuringHandoff() async throws {
         let dir = try makeScratchDirectory("ledger")
         defer { try? FileManager.default.removeItem(at: dir) }
         let fleet = engine(dir)
         let thread = AgentID()
-        let operation = UUID()
-        var entry = FleetDispatch.Inbound(record: workerTurnInbound(operation: operation, thread: thread))
-        entry.startedWorking = true
-        fleet.inbound[operation] = entry
-        fleet.host.threadFacts = { _ in FleetThreadFacts(status: .done, waitingOn: nil, lastThreadEventAt: nil,
-            completedAt: 2, worktree: nil, failure: nil, stopProblem: nil, served: true, waitingOnHelpers: false) }
-        fleet.host.threadResult = { _ in "Handoff answer" }
-        fleet.takeUpEndedRuns()
-        #expect(fleet.inbound[operation]?.expectsResult == false)
-        #expect(fleet.inbound[operation]?.record.state != .heldRestart)
-        let helpers = UUID()
+        let settled = workerTurnInbound(operation: UUID(), thread: thread)
+        let done = FleetThreadFacts(status: .done, waitingOn: nil, lastThreadEventAt: nil,
+            completedAt: 2, worktree: nil, failure: nil, stopProblem: nil, served: true, waitingOnHelpers: false)
+        // Every touch of engine state goes through the engine queue: takeUpEndedRuns
+        // finishes on Task.detached hops back to that queue, and touching inbound
+        // from here concurrently is a Dictionary data race (SIGSEGV).
+        fleet.queue.sync {
+            var entry = FleetDispatch.Inbound(record: settled)
+            entry.startedWorking = true
+            fleet.inbound[settled.id] = entry
+            fleet.host.threadFacts = { _ in done }
+            fleet.host.threadResult = { _ in "Handoff answer" }
+            fleet.takeUpEndedRuns()
+        }
+        try await FleetDispatchTests.wait("handoff result") {
+            fleet.queue.sync {
+                fleet.inbound[settled.id]?.record.state == .delivering
+                    && fleet.inbound[settled.id]?.record.resultText == "Handoff answer"
+            }
+        }
         let helperThread = AgentID()
-        var waiting = FleetDispatch.Inbound(record: workerTurnInbound(operation: helpers, thread: helperThread))
-        waiting.startedWorking = true
-        fleet.inbound[helpers] = waiting
-        fleet.host.threadFacts = { agent in FleetThreadFacts(status: .done, waitingOn: nil, lastThreadEventAt: nil,
-            completedAt: 2, worktree: nil, failure: nil, stopProblem: nil, served: true,
-            waitingOnHelpers: agent == helperThread) }
-        fleet.takeUpEndedRuns(of: helperThread)
-        #expect(fleet.inbound[helpers]?.record.state == .running)
-        #expect(fleet.inbound[helpers]?.expectsResult == true)
+        let waitingForHelpers = workerTurnInbound(operation: UUID(), thread: helperThread)
+        let helperStillWaiting = fleet.queue.sync { () -> (FleetDispatchState?, Bool?) in
+            var waiting = FleetDispatch.Inbound(record: waitingForHelpers)
+            waiting.startedWorking = true
+            fleet.inbound[waitingForHelpers.id] = waiting
+            fleet.host.threadFacts = { agent in FleetThreadFacts(status: .done, waitingOn: nil, lastThreadEventAt: nil,
+                completedAt: 2, worktree: nil, failure: nil, stopProblem: nil, served: true,
+                waitingOnHelpers: agent == helperThread) }
+            fleet.takeUpEndedRuns(of: helperThread)
+            let entry = fleet.inbound[waitingForHelpers.id]
+            return (entry?.record.state, entry?.expectsResult)
+        }
+        #expect(helperStillWaiting.0 == .running)
+        #expect(helperStillWaiting.1 == true)
+        // The first dispatch keeps its reported answer; a later loopback push may
+        // have marked it done already.
+        try await FleetDispatchTests.wait("kept handoff answer") {
+            fleet.queue.sync {
+                [.delivering, .done].contains(fleet.inbound[settled.id]?.record.state)
+                    && fleet.inbound[settled.id]?.record.resultText == "Handoff answer"
+            }
+        }
     }
 }

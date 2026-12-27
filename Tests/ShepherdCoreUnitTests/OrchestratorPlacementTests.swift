@@ -232,6 +232,58 @@ struct OrchestratorPlacementTests {
         try lead.claimFollowUp(1, after: rescued, callID: "third", operation: UUID(), at: now)
     }
 
+    @Test func abandonAndRescueNeverUndoAStop() throws {
+        var lead = try claimed()
+        var result = FleetDispatchRecord(id: remote.dispatchID, parentHostID: UUID(), parentHostName: "sender",
+            targetHostID: remote.hostID, state: .done, title: "Ship", task: "Run", repoKey: remote.repoKey,
+            commitSHA: remote.commit, resultText: "old", createdAt: 0)
+        let agent = AgentID()
+        result.remoteAgentID = agent
+        result.workerRevision = 3
+        result.orchestratorWork = 1
+        lead.observeRemote(1, dispatch: remote.dispatchID, record: result, at: now)
+        let prior = try #require(lead[1]?.placement?.remote)
+        let operation = UUID()
+        try lead.claimFollowUp(1, after: prior, callID: "second", operation: operation, at: now)
+        try lead.settle(1, .stopped, note: "Stop", at: now)
+        lead.abandonFollowUp(1, operation: operation, restoring: prior, at: now)
+        #expect(lead[1]?.state == .stopped && lead[1]?.placement?.remote?.turn == operation)
+        #expect(lead[1]?.placement?.remote?.stopRequested == true)
+        let stuck = try #require(lead[1]?.placement?.remote)
+        #expect(lead.rescueUnsubmittedFollowUp(1, stuck: stuck, settledTurn: nil, settledRevision: 3,
+            settledResult: "old", settledAgent: agent, settledBranch: nil, at: now) == nil)
+
+        var held = try claimed()
+        held.observeRemote(1, dispatch: remote.dispatchID, record: result, at: now)
+        let heldPrior = try #require(held[1]?.placement?.remote)
+        let heldOperation = UUID()
+        try held.claimFollowUp(1, after: heldPrior, callID: "second", operation: heldOperation, at: now)
+        var restart = result
+        restart.workerTurn = heldOperation
+        restart.workerRevision = 5
+        restart.state = .heldRestart
+        restart.resultText = nil
+        held.observeRemote(1, dispatch: remote.dispatchID, record: restart, at: now)
+        #expect(held[1]?.state == .needsYou && held[1]?.placement?.remote?.uncertain == true)
+        let uncertain = try #require(held[1]?.placement?.remote)
+        #expect(held.rescueUnsubmittedFollowUp(1, stuck: uncertain, settledTurn: nil, settledRevision: 3,
+            settledResult: "old", settledAgent: agent, settledBranch: nil, at: now) == nil)
+        held.abandonFollowUp(1, operation: heldOperation, restoring: heldPrior, at: now)
+        #expect(held[1]?.state == .needsYou)
+
+        var stopped = try claimed()
+        stopped.observeRemote(1, dispatch: remote.dispatchID, record: result, at: now)
+        let stoppedPrior = try #require(stopped[1]?.placement?.remote)
+        let stoppedOperation = UUID()
+        try stopped.claimFollowUp(1, after: stoppedPrior, callID: "second", operation: stoppedOperation, at: now)
+        _ = stopped.stop(at: now)
+        stopped.abandonFollowUp(1, operation: stoppedOperation, restoring: stoppedPrior, at: now)
+        let frozen = try #require(stopped[1]?.placement?.remote)
+        #expect(stopped[1]?.state == .stopped && frozen.turn == stoppedOperation)
+        #expect(stopped.rescueUnsubmittedFollowUp(1, stuck: frozen, settledTurn: nil, settledRevision: 3,
+            settledResult: "old", settledAgent: agent, settledBranch: nil, at: now) == nil)
+    }
+
     @Test func olderWaitingWorkStaysLocal() throws {
         var lead = OrchestratorLead()
         try lead.add(.init(title: "Old", brief: "Run", spaceID: SpaceID()), at: now)

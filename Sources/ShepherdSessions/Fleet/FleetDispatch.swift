@@ -479,6 +479,7 @@ final class FleetDispatch: @unchecked Sendable {
                 if !tookOver {
                     // Never attribute subsequent conversation history to an interrupted operation.
                     inbound[id]?.record.state = .heldRestart
+                    inbound[id]?.record.checkingDelivery = nil
                     inbound[id]?.expectsResult = false
                     inbound[id]?.unsent = true
                     changed = true
@@ -489,6 +490,7 @@ final class FleetDispatch: @unchecked Sendable {
                     // been lost and the prompt text is unavailable for retry; hold for
                     // a person to verify rather than waiting on a run that never starts.
                     inbound[id]?.record.state = .heldRestart
+                    inbound[id]?.record.checkingDelivery = nil
                     inbound[id]?.record.updatedAt = now
                     inbound[id]?.expectsResult = false
                     inbound[id]?.unsent = true
