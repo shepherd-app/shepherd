@@ -141,6 +141,7 @@ Append-only op log per origin Mac + content-addressed blobs (`FleetSyncWire.swif
 ### Pressure, check, index, dispatch, move, and update
 
 - **Pressure (`fleet.pressure.v1`):** 5 s samples + readiness (while linked/watched, stale after 15 s, receiver-clocked). Shared provider rate limits hold dispatches in `waitingRoom` (never re-relayed).
+- **Orchestrated Auto only:** close placements can favor observed availability. The sender keeps a bounded seven-day history locally, never on the wire. A failed link counts only while the sender is awake, has a satisfied network path and has heard from another paired Mac within 90 seconds. A path alone cannot distinguish a sender outage. In a two-Mac fleet there is no witness, so disconnects add no penalty. Silence alone ends positive credit at the last answer; it does not establish failure.
 - **Check (`fleet.check.v1`):** read-only self-check; only unstartable provider blocks placement (rest warn).
 - **Index (`fleet.snapshot.v1`):** repo manifests with content hashes (`resend: true` on mismatch); index lives in `<support>/fleet/index/`, never inside repos.
 - **Dispatch (`fleet.dispatch.v1`, members only):** gated by [rules.md](rules.md#sending-work-to-another-mac-and-starting-threads) (`fleetThreadsCanSend` → `send_off`; user New thread/move/loop bypass). Receiver refuses if < 20 GiB free (`disk_low`), missing git/Xcode/provider (`host_not_ready`), or missing model (`model_missing`). Missing MCP server never blocks. Named Mac skips scoring, never safety. Result ≤ 32 KiB.
