@@ -65,7 +65,6 @@ final class BrowserTunnelSession {
     private final class Tunnel {
         let id: Int
         let port: Int
-        let openedAt = DispatchTime.now()
         var lastFromClient = DispatchTime.now()
         var connector: LoopbackConnector?
         var endpoint: TunnelEndpoint?
@@ -244,11 +243,8 @@ final class BrowserTunnelSession {
     private func scan() {
         let now = DispatchTime.now()
         for tunnel in Array(tunnels.values) {
-            if tunnel.endpoint == nil {
-                if seconds(from: tunnel.openedAt, to: now) > host.limits.connect { end(tunnel, code: BrowserTunnelCode.timeout) }
-                continue
-            }
-            let last = max(tunnel.lastFromClient.uptimeNanoseconds, tunnel.endpoint?.lastActivity.uptimeNanoseconds ?? 0)
+            guard let endpoint = tunnel.endpoint else { continue }
+            let last = max(tunnel.lastFromClient.uptimeNanoseconds, endpoint.lastActivity.uptimeNanoseconds)
             if seconds(from: DispatchTime(uptimeNanoseconds: last), to: now) > host.limits.idle {
                 end(tunnel, code: BrowserTunnelCode.idle)
             }

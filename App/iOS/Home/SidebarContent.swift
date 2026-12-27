@@ -55,6 +55,13 @@ struct SidebarContent: View {
             forgePins: pins.pins, forgePinsProblem: forgeShown ? forge.pinsProblems.first?.message : nil,
             unreadRuns: automations.unreadRuns, unreadRunCounts: automations.unreadRunCounts,
             triggerStatuses: automations.triggerStatuses, loopCycles: automations.loopCycles))
+        let cursor = phone ? nil : navigator.padList.id
+        let cursorParent = cursor.flatMap { id in
+            listing.items.lazy.compactMap { item -> SidebarRowID? in
+                guard case .row(let row) = item, row.id == id else { return nil }
+                return row.sentRoot
+            }.first
+        }
         let shown: MainDestination? = pushed?.isPadDesign == true ? .designs : pushed == .home(.automations) || pushed?.isAutomations == true ? .automations
             : pushed?.isForge == true ? .forge : pushed == .home(.usage) ? .usage : nil
         // The chord shows while a hardware keyboard is attached, as the Mac's does.
@@ -97,28 +104,12 @@ struct SidebarContent: View {
             .padding(.vertical, SHSidebarMetrics.destinationsPadding)
             .padding(.horizontal, inset)
             LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(listing.items.enumerated(), id: \.element.id) { index, item in
+                ForEach(listing.items, id: \.id) { item in
                     SidebarItem(item: item, forgeHosts: pins.hosts, done: listing.done, phone: phone,
                                 moves: item.section.map { .all(for: $0, shown: shownSections, order: listing.order) } ?? [], sectionDrag: sectionDrag,
-                                cursor: phone ? nil : navigator.padListCursor, listFocus: phone ? nil : $listFocused)
+                                cursor: cursor, cursorParent: cursorParent, listFocus: phone ? nil : $listFocused)
                         .equatable()
-                        .background {
-                            if phone, listing.isThread(at: index) {
-                                let top = listing.isThread(at: index - 1) ? 0 : SH.Radius.xxl
-                                let bottom = listing.isThread(at: index + 1) ? 0 : SH.Radius.xxl
-                                UnevenRoundedRectangle(topLeadingRadius: top, bottomLeadingRadius: bottom,
-                                                       bottomTrailingRadius: bottom, topTrailingRadius: top)
-                                    .fill(Color.sh.bgRaised)
-                                    .overlay(alignment: .top) {
-                                        if top == 0, case .row(let row) = item {
-                                            Divider().padding(.leading, SH.Space.xl + (row.fleetNested || row.groupMember ? SHSidebarMetrics.branchIndent : 0))
-                                        }
-                                    }
-                            }
-                        }
-                        // Outside the card's fill, so it slides with its row; inside the card's gutter, so the actions end at its edge.
                         .modifier(ThreadRowSwipes(thread: phone ? item.threadRef : nil))
-                        .padding(.horizontal, phone && listing.isThread(at: index) ? SH.Space.m : 0)
                         .opacity(lifted.contains(item.id) ? SHSidebarMetrics.draggedSectionOpacity : 1)
                 }
             }
@@ -138,15 +129,15 @@ struct SidebarContent: View {
         .focusable(!phone)
         .focused($listFocused)
         .onChange(of: listFocused) { _, focused in
-            if !focused, navigator.padListEngaged { navigator.padListEngaged = false }
+            if !focused, navigator.padList.engaged { navigator.padList.engaged = false }
         }
-        .onChange(of: navigator.padListEngaged) { _, engaged in
+        .onChange(of: navigator.padList.engaged) { _, engaged in
             if engaged != listFocused { listFocused = engaged && !phone }
         }
         .onKeyPress { press in handleListKeyPress(press, items: listing.items) }
         // The card coming back (slide-over, a pushed screen closing) re-engages the list on
         // its remembered cursor, as ProjectTaskList does.
-        .onAppear { if navigator.padListCursor != nil { navigator.padListEngaged = true } }
+        .onAppear { if navigator.padList.id != nil { navigator.padList.engaged = true } }
         .sheet(item: $menuRow) { row in
             VStack(alignment: .leading, spacing: SH.Space.m) {
                 Text(row.title)
@@ -175,7 +166,7 @@ struct SidebarContent: View {
             keyCode: key.code, characters: key.chars,
             command: press.modifiers.contains(.command), shift: press.modifiers.contains(.shift),
             option: press.modifiers.contains(.option), control: press.modifiers.contains(.control),
-            focus: .init(modalPresented: navigator.presented != nil, listEngaged: navigator.padListEngaged,
+            focus: .init(modalPresented: navigator.presented != nil, listEngaged: navigator.padList.engaged,
                          threadVisible: navigator.selectedThread != nil, listAvailable: true)
         ) else { return .ignored }
         performListAction(action, rows: rows, items: items)
@@ -185,73 +176,26 @@ struct SidebarContent: View {
     private func performListAction(_ action: ListNavigation.Action, rows: [SidebarListRow], items: [SidebarActivityItem]) {
         switch action {
         case .returnToList:
-            navigator.padListEngaged = false
-        case .moveNext:
-            movePadCursor(1, rows: rows, items: items)
-        case .movePrevious:
-            movePadCursor(-1, rows: rows, items: items)
+            navigator.padList.engaged = false
+        case .moveNext, .movePrevious, .archive, .archiveConfirm:
+            _ = navigator.padList.handle(action, rows: rows, reveal: { id in
+                reveal?(items.scrollID(of: id))
+            }, confirmDelete: { row in
+                if let ref = row.threadRef { navigator.present(.search(.delete(ref))) }
+            })
         case .open:
-            guard let row = padCursorRow(rows) else { return }
-            navigator.padListEngaged = false
-            openPadRow(row)
+            guard let row = navigator.padList.target(in: rows) else { return }
+            navigator.padList.engaged = false
+            PadSidebarRowMenu.open(row, hosts: hosts, navigator: navigator)
         case .focusFilter:
-            navigator.padListEngaged = false
+            navigator.padList.engaged = false
             SearchHooks.open(navigator: navigator)
-        case .archive, .archiveConfirm:
-            // The delete confirm (`SearchRoute.delete`) asks either way; x and \u232b alike.
-            if let ref = padCursorThread(rows) { navigator.present(.search(.delete(ref))) }
         case .rename:
-            if let ref = padCursorThread(rows) { navigator.present(.search(.rename(ref))) }
+            if let ref = navigator.padList.target(in: rows)?.threadRef { navigator.present(.search(.rename(ref))) }
         case .pin:
-            if let ref = padCursorThread(rows) { SidebarThreads.of(hosts).togglePin(ref) }
+            if let ref = navigator.padList.target(in: rows)?.threadRef { SidebarThreads.of(hosts).togglePin(ref) }
         case .contextMenu:
-            if let row = padCursorRow(rows) { menuRow = row }
-        }
-    }
-
-    /// The row the keys draw: the cursor's, else the open thread's row.
-    private func padCursorRow(_ rows: [SidebarListRow]) -> SidebarListRow? {
-        if let cursor = navigator.padListCursor, let row = rows.first(where: { $0.id == cursor }) { return row }
-        guard let selected = navigator.selectedThread else { return rows.first }
-        let selectedID = SidebarRowID.remote(RemoteAgentRef(hostID: selected.host, agentID: selected.agent))
-        return rows.first { $0.id == selectedID } ?? rows.first
-    }
-
-    private func padCursorThread(_ rows: [SidebarListRow]) -> AgentRef? {
-        guard let row = padCursorRow(rows), row.section != .designs,
-              case .remote(let ref) = row.id else { return nil }
-        return AgentRef(host: ref.hostID, agent: ref.agentID)
-    }
-
-    private func movePadCursor(_ delta: Int, rows: [SidebarListRow], items: [SidebarActivityItem]) {
-        let ids = rows.map(\.id)
-        let current = padCursorRow(rows).flatMap { row in ids.firstIndex(of: row.id) }
-        guard let next = ListNavigation.movedIndex(count: ids.count, current: current, delta: delta) else { return }
-        navigator.padListCursor = ids[next]
-        navigator.padListEngaged = true
-        // Not animated: a held key moves faster than a scroll settles.
-        reveal?(items.scrollID(of: ids[next]))
-    }
-
-    /// A cursor row opens as its tap would (`SidebarItem.open`).
-    private func openPadRow(_ row: SidebarListRow) {
-        if row.section == .designs, let design = padDesignRef(row) {
-            PadDesignHooks.open(design, navigator: navigator)
-            return
-        }
-        switch row.id {
-        case .remote(let ref): navigator.open(.thread(AgentRef(host: ref.hostID, agent: ref.agentID)))
-        case .remoteDesign(let ref): PadDesignHooks.open(PadDesignRef(host: ref.hostID, design: ref.designID), navigator: navigator)
-        case .local, .design, .dispatch: break
-        }
-    }
-
-    private func padDesignRef(_ row: SidebarListRow) -> PadDesignRef? {
-        switch row.id {
-        case .remote(let ref):
-            hosts.host(ref.hostID)?.agent(ref.agentID)?.designID.map { PadDesignRef(host: ref.hostID, design: $0) }
-        case .remoteDesign(let ref): PadDesignRef(host: ref.hostID, design: ref.designID)
-        case .local, .design, .dispatch: nil
+            if let row = navigator.padList.target(in: rows) { menuRow = row }
         }
     }
 

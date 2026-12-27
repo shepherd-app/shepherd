@@ -3,6 +3,7 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdUI
+import ShepherdViews
 
 /// The Usage page in the main column (UsageA2): what every Mac's threads spent, read on open and every minute while it shows.
 struct UsageDestination: View {
@@ -94,18 +95,6 @@ struct UsagePageState: Equatable {
 struct UsageHostChoice: Equatable, Identifiable {
     var id: UUID
     var name: String
-}
-
-@MainActor
-extension UsageTone {
-    /// The harness's color on the page: Pi in the primary text color, Kestrel in running blue, the rest tertiary.
-    var color: Color {
-        switch self {
-        case .primary: Color.sh.textPrimary
-        case .running: Color.sh.running
-        case .tertiary: Color.sh.textTertiary
-        }
-    }
 }
 
 /// The page: its bar (the period, then All harnesses and All Macs), then the coverage line, the tiles, Cost per day, By harness,
@@ -228,13 +217,6 @@ private struct UsageBody: View {
                 }
             }
         }
-    }
-}
-
-@MainActor
-extension UsagePage.Bar {
-    var chart: SHUsageBarChart.Bar {
-        .init(id: id, segments: segments.map { .init(color: $0.tone.color, fraction: $0.fraction) }, spoken: spoken)
     }
 }
 

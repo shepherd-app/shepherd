@@ -307,8 +307,8 @@ public enum DesignExtraction {
             }
             guard found.count == 1, let one = found.first else {
                 throw Failure(found.isEmpty
-                    ? "the prop \(name)'s text \"\(cut(prop.text))\" is not in the element: copy it exactly, entities as written"
-                    : "the prop \(name)'s text \"\(cut(prop.text))\" is in the element \(found.count) times: use more of the text around the one you mean")
+                    ? "the prop \(name)'s text \"\(DesignBoardSearch.cut(prop.text, 40))\" is not in the element: copy it exactly, entities as written"
+                    : "the prop \(name)'s text \"\(DesignBoardSearch.cut(prop.text, 40))\" is in the element \(found.count) times: use more of the text around the one you mean")
             }
             replacements.append((one, name, prop.text))
         }
@@ -372,24 +372,23 @@ public enum DesignExtraction {
         let target = normalized(markup)
         for (path, text) in sources.sorted(by: { $0.key < $1.key }) {
             var edits: [(range: Range<Int>, tag: String)] = []
-            var copyTree: DesignBoardTree?
+            let other: DesignBoardTree
             if path == board {
                 edits.append((range, importTag))
-                copyTree = tree
+                other = tree
             } else {
-                copyTree = DesignBoardTree(source: text)
-                if copyTree == nil { skipped.append(.init(path: path.rawValue, why: "it has no <x-dc> template")); continue }
-                if let imbalance = copyTree?.imbalance {
+                guard let copy = DesignBoardTree(source: text) else {
+                    skipped.append(.init(path: path.rawValue, why: "it has no <x-dc> template"))
+                    continue
+                }
+                if let imbalance = copy.imbalance {
                     skipped.append(.init(path: path.rawValue, why: "its tags don't balance (\(imbalance)), so its elements' extent can't be told"))
                     continue
                 }
+                other = copy
             }
-            guard let other = copyTree else { continue }
             guard let relative = importName(of: piece, in: path) else {
-                if path != board {
-                    skipped.append(.init(path: path.rawValue, why: "it is in a folder the piece is not in or below: an import never climbs out of its folder"))
-                    continue
-                }
+                skipped.append(.init(path: path.rawValue, why: "it is in a folder the piece is not in or below: an import never climbs out of its folder"))
                 continue
             }
             let tag = path == board ? importTag : tagFor(name: relative, original: importTag, board: board, piece: piece)
@@ -420,11 +419,6 @@ public enum DesignExtraction {
     private static func tagFor(name: String, original: String, board: DesignPath, piece: DesignPath) -> String {
         guard let own = importName(of: piece, in: board) else { return original }
         return original.replacingOccurrences(of: "name=\"\(own)\"", with: "name=\"\(name)\"")
-    }
-
-    private static func cut(_ text: String) -> String {
-        let flat = text.replacingOccurrences(of: "\n", with: " ")
-        return flat.count > 40 ? String(flat.prefix(39)) + "…" : flat
     }
 
     /// The piece's `.dc.html`: the source board's head (so a design system's links still resolve),

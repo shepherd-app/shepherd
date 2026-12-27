@@ -187,7 +187,7 @@ public struct SidebarListRow: Identifiable, Equatable {
 }
 
 /// A sender's chevron, on a sender of more than two sent threads: where its open state is remembered (`ShepherdViewModel.collapsedProjects`, with
-/// the other chevrons'), and whether it is open now (`[SidebarListRow].foldingSent`). Selecting a sender or one of its threads opens it.
+/// the other chevrons'), and whether it is open now (`[SidebarListRow].foldingSent`). Only selecting a nested thread reveals its sender.
 public struct SidebarFold: Equatable {
     public let key: String
     public var open = false
@@ -195,6 +195,14 @@ public struct SidebarFold: Equatable {
     public init(key: String, open: Bool = false) {
         self.key = key
         self.open = open
+    }
+}
+
+extension SidebarListRow {
+    /// Compare the thread on screen, not the keyboard cursor painted as selected.
+    public func activate(isCurrent: Bool, select: () -> Void, toggle: (String) -> Void) {
+        if isCurrent, let fold { toggle(fold.key) }
+        else { select() }
     }
 }
 
@@ -331,6 +339,11 @@ public struct SidebarLists: Equatable {
     public var supervisionQueues = SupervisionQueues<SidebarRowID>(blocked: [], unseenDone: [])
 
     public var all: [SidebarListRow] { sections.flatMap(\.rows) }
+
+    /// Look through the unfolded lists, including a child's second appearance outside Needs you.
+    public func sentFoldToReveal(for id: SidebarRowID) -> String? {
+        all.lazy.filter { $0.id == id }.compactMap(\.sentRoot).first.map(SidebarSent.foldKey)
+    }
 
     /// The threads an Orchestrator runs. Read from the drawn rows: `activity` is from before they nest, so its rows don't say.
     public var dispatchedByOrchestrators: Set<SidebarRowID> {
@@ -976,7 +989,7 @@ public enum SidebarDerivation {
                 word = failed ? "failed" : "done"
             }
         } else {
-            leading = .dot(failed ? .failed : AgentState(sidebarStatus: agent.status))
+            leading = .dot(failed ? .failed : AgentState(agent.status))
             // No dot says it failed any more: the word does.
             accessory = agent.status == .working ? since.map { .elapsed(since: $0) } ?? .none
                 : failed ? .text("failed", tone: .failed) : .none
@@ -1067,7 +1080,7 @@ public enum SidebarDerivation {
             word = "stopped"
             accessory = .text(word, tone: .failed)
         } else {
-            leading = automation ? .glyph("bolt", attention: false) : .dot(AgentState(sidebarStatus: agent.status))
+            leading = automation ? .glyph("bolt", attention: false) : .dot(AgentState(agent.status))
             // A Mac of the fleet is tagged as the boards draw it: "mini", not "Mac mini".
             if namesHost {
                 accessory = .tag(host.fleetID == nil ? host.name : FleetWherePicker.tagName(host.name))
@@ -1137,7 +1150,7 @@ public enum SidebarDerivation {
     public static func destinations(shown: MainDestination?, newThreadChord: String, designs: Bool = false,
                              automations: SHSidebarDestination.Trailing = .none, forge: Int = 0) -> [Destination] {
         var rows = [
-            Destination(target: .page(.newThread), title: "New thread", icon: .newThread, selected: shown == .newThread,
+            Destination(target: .page(.newThread), title: "New thread", icon: .symbol("square.and.pencil"), selected: shown == .newThread,
                         child: false, trailing: newThreadChord.isEmpty ? .none : .keycaps(newThreadChord)),
         ]
         if designs {

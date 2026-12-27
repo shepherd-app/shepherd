@@ -293,19 +293,33 @@ private struct SidebarSectionHold: UIGestureRecognizerRepresentable {
         let converter: CoordinateSpaceConverter
         var held: (section: SidebarActivitySection, start: CGPoint)?
         var moved = false
+        /// Where the finger went down, in the window.
+        private var down: CGPoint?
 
         init(drag: SidebarSectionDrag, converter: CoordinateSpaceConverter) {
             self.drag = drag
             self.converter = converter
         }
 
+        func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            down = touch.location(in: nil)
+            return true
+        }
+
+        /// Where the finger went down, in the list. The hold may be told late, with the finger already over the next header.
+        func start(_ recognizer: UIGestureRecognizer) -> CGPoint {
+            let now = converter.localLocation, window = recognizer.location(in: nil)
+            guard let down else { return now }
+            return CGPoint(x: now.x - (window.x - down.x), y: now.y - (window.y - down.y))
+        }
+
         /// Only over a movable header: every other touch is the row's, or the scroll's.
-        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool { drag.header(at: converter.localLocation.y) != nil }
+        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool { drag.header(at: start(recognizer).y) != nil }
 
         /// The header's button waits for the hold to give up, which it does when the finger lifts early; it would win otherwise. Scrolling
         /// doesn't wait.
         func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
-            recognizer is UILongPressGestureRecognizer && !(other is UIPanGestureRecognizer) && drag.header(at: converter.localLocation.y) != nil
+            recognizer is UILongPressGestureRecognizer && !(other is UIPanGestureRecognizer) && drag.header(at: start(recognizer).y) != nil
         }
     }
 
@@ -322,9 +336,10 @@ private struct SidebarSectionHold: UIGestureRecognizerRepresentable {
         let hold = context.coordinator, point = context.converter.localLocation
         switch recognizer.state {
         case .began:
-            guard let section = drag.header(at: point.y) else { return }
-            hold.held = (section, point)
-            hold.moved = false
+            let start = hold.start(recognizer)
+            guard let section = drag.header(at: start.y) else { return }
+            hold.held = (section, start)
+            hold.moved = hypot(point.x - start.x, point.y - start.y) >= Self.slop
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             drag.update(section, count: counts[section] ?? 0, at: point)
         case .changed:

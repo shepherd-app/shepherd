@@ -269,8 +269,6 @@ extension ShepherdTools {
     /// `Date.toISOString` for ms since 1970, nil for a time outside years 0000 to 9999.
     static func isoTime(_ milliseconds: Double) -> String? {
         guard milliseconds.isFinite, milliseconds >= -62_167_219_200_000, milliseconds < 253_402_300_800_000 else { return nil }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.string(from: Date(timeIntervalSince1970: milliseconds / 1000))
+        return HarnessHistory.iso(milliseconds)
     }
 }

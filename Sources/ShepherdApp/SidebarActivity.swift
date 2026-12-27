@@ -91,17 +91,9 @@ extension ShepherdViewModel {
 
     func resetSidebarSectionOrder() { sidebarSectionOrder = SidebarSectionOrder() }
 
-    /// Selecting a sender, or a thread it sent, shows what it sent (Activity: the Spaces tree folds none).
-    func openSentFoldsHoldingSelection() {
-        guard let selected = selectedSidebarRow else { return }
-        for row in sidebarLists.all where row.id == selected {
-            let keys = [row.fold?.key, row.sentRoot.map(SidebarSent.foldKey)].compactMap { $0 }
-            for key in keys where !collapsedProjects.contains(key) { collapsedProjects.insert(key) }
-        }
-    }
-
     func openActivitySectionHoldingSelection() {
-        openSentFoldsHoldingSelection()
+        if let selected = selectedSidebarRow, let key = sidebarLists.sentFoldToReveal(for: selected),
+           !collapsedProjects.contains(key) { collapsedProjects.insert(key) }
         guard sidebarStyle == .activity, let selected = selectedSidebarRow,
               let section = sidebarLists.sections.first(where: { $0.rows.contains { $0.id == selected } })?.section else { return }
         collapsedActivitySections.remove(section)

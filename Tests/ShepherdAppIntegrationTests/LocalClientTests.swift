@@ -546,7 +546,7 @@ struct LocalClientTests {
         #expect(NewThreadState.hosts(vm).map(\.name) == ["This Mac"])
         #expect(hosts.connections.isEmpty, "This Mac is no host the UI lists")
         try await eventuallyOnMain("the host to leave its threads' banners to the app") { host.server.localAppConnected }
-        #expect(hosts.pairedConnections.isEmpty)
+        #expect(hosts.connections.isEmpty)
 
         // A send, as the composer sends it.
         try await eventuallyAsync("its pi to serve", timeout: .seconds(20)) {

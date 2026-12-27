@@ -31,7 +31,7 @@ public enum LoopMetrics {
         if line.hasPrefix("{") {
             guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
                   let value = object["value"] as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID() else { return nil }
-            return finite(value.doubleValue)
+            return value.doubleValue.isFinite ? value.doubleValue : nil
         }
         return LoopMCP.lastNumber(line)
     }
@@ -116,17 +116,12 @@ public enum LoopMetrics {
         return String(lines.suffix(2).joined(separator: " ").prefix(200))
     }
 
-    private static func finite(_ value: Double?) -> Double? {
-        guard let value, value.isFinite else { return nil }
-        return value
-    }
-
     // MARK: Reading (processes)
 
     /// Reads `metric` in `directory` with the person's login shell. `ghPath` names `gh` when it
     /// isn't on their PATH.
     public static func read(_ metric: LoopMetricSpec, directory: String, ghPath: String? = nil) async throws(Failure) -> Double {
-        let gh = ghPath.map { "'\($0.replacingOccurrences(of: "'", with: "'\\''"))'" } ?? "gh"
+        let gh = ghPath.map(shellQuoted) ?? "gh"
         switch metric.source {
         case .command(let command):
             let output = try await run(command, arguments: [], directory: directory)

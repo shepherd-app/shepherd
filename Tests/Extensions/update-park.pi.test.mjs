@@ -128,10 +128,7 @@ test("Stop releases a parked agent", { timeout: 60000 }, async (t) => {
 });
 
 test("a hook's own row after a clean batch leaves it a boundary to hold at; another extension's message does not", async () => {
-  const pkg = process.env.PI_PACKAGE_DIR;
-  const { createRequire } = await import("node:module");
-  const { createJiti } = createRequire(path.join(pkg, "package.json"))("jiti");
-  const jiti = createJiti(import.meta.url, { alias: { "@earendil-works/pi-coding-agent": path.join(pkg, "dist/index.js") } });
+  const { jiti } = await import("./fixtures/jiti-loader.mjs");
   const { resumableAfterRestart } = await jiti.import(status);
   const message = (m) => ({ type: "message", message: m });
   const batch = [

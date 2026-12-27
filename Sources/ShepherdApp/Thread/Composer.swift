@@ -530,8 +530,9 @@ struct Composer: View, Equatable {
                 } else if let dialog = dialogs.first, let session = store.session, let questionKey {
                     QuestionDock(prompt: NativeQuestionPrompt(dialog: dialog), count: dialogs.count,
                                  enabled: active && store.supports("answer") && workerStyle?.answerHeld != true, hidden: questionHiding.isHidden(questionKey),
-                                 focused: active && isFocused, landing: input.landsInQuestion,
-                                 landed: { [input] in input.landsInQuestion = false }) { answer in
+                                 focused: active && isFocused, active: active, landing: input.landsInQuestion,
+                                 landed: { [input] in input.landsInQuestion = false },
+                                 preview: { [store] option in await store.questionPreview(dialogID: dialog.id, option: option) }) { answer in
                         guard let reply = NativeQuestionPrompt(dialog: dialog).dialogAnswer(answer) else { return }
                         Task {
                             await store.answer(dialogID: dialog.id, sessionID: session.piSessionID,
@@ -1270,7 +1271,8 @@ struct Composer: View, Equatable {
     private func pickerModels(_ catalog: ModelCatalog?, _ listing: ModelListing?) -> HarnessModelPicker? {
         var entries: [HarnessModelPicker.Entry]
         if let listing {
-            entries = HarnessModelPicker.entries(listing.everyHarness)
+            let current = projectSource == nil && harness == .muse ? pickerCurrent : nil
+            entries = HarnessModelPicker.entries(listing.forRunningThread(current: current))
         } else if let catalog {
             entries = catalog.models.map {
                 HarnessModelPicker.Entry(id: harness.qualified($0.id), context: $0.context, fast: $0.fast, name: $0.name)
@@ -1285,6 +1287,7 @@ struct Composer: View, Equatable {
         let canOfferCurrent = listing.map {
             // One whose list couldn't be read says so on its page, with Try again, rather than list this model alone.
             !$0.failedEngines.contains(harness)
+                && !(harness == .muse && $0.museEmptyReason != nil)
                 && $0.enabledHarnesses?.contains(harness.rawValue) ?? ($0.newThreadModels != nil || harness == .pi)
         } ?? true
         if let current = pickerCurrent, !current.isEmpty, canOfferCurrent {
@@ -1297,7 +1300,7 @@ struct Composer: View, Equatable {
         // This Mac's harnesses that are on (one with nothing signed in still shows); another host's are those its listing names.
         let local = listing != nil && listModels == nil && modelHostID == nil
         let on = listing?.pickerHarnesses ?? (local ? pickerContext?.harnesses : nil)
-        return HarnessModelPicker(entries: entries, on: on, failed: listing?.failedEngines ?? [])
+        return HarnessModelPicker(entries: entries, on: on, failed: listing?.failedEngines ?? [], museEmptyReason: listing?.museEmptyReason)
     }
 
     /// Where the thread's picker reads every harness's models: This Mac's for its own threads, the host's for another's; nil for a
@@ -1962,16 +1965,10 @@ final class SlashMatchCache {
     }
 }
 
-/// "provider/model" → "model".
-func nativeModelShortName(_ model: String) -> String {
-    guard let slash = model.firstIndex(of: "/") else { return model }
-    return String(model[model.index(after: slash)...])
-}
-
 /// The narrow composer's model name: the short name without a trailing release date, so a
 /// long id keeps the model ("claude-sonnet-4") rather than its date.
 func nativeModelCompactName(_ model: String) -> String {
-    var name = nativeModelShortName(model)
+    var name = NativeModelChoices.shortName(model)
     if let dash = name.lastIndex(of: "-"), name.distance(from: dash, to: name.endIndex) == 9,
        name[name.index(after: dash)...].allSatisfy({ $0.isASCII && $0.isNumber }) {
         name = String(name[..<dash])

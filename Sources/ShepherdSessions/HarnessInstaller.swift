@@ -284,7 +284,6 @@ public actor HarnessInstaller {
     public func uninstall(_ id: String) throws {
         let location = try store.lock(id)
         defer { location.unlock() }
-        defer { withExtendedLifetime(location) {} }
         let files = FileManager.default
         if location.versions.harnessStat != nil, !location.versions.isHarnessDirectory { throw HarnessFailure.layout }
         if let pointer = location.pointer.harnessStat {

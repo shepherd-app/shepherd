@@ -177,7 +177,7 @@ struct GlancePreviewTests {
                                 SHGlanceCircular(Self.working).frame(width: 72, height: 72)
                             }
                             SHGlanceRectangular(Self.fleet, stale: false, now: Self.now).frame(width: 172, height: 76)
-                            Text(Self.fleet.inline).font(.sh(.ui))
+                            Text(Self.fleet.summary).font(.sh(.ui))
                         }
                     }
                 }

@@ -202,7 +202,6 @@ enum LoopPrompt {
     /// dismissed or rejected in the last 30 days. Past the limit, the oldest of the least important go first;
     /// the goal and pinned entries stay.
     static func digest(spec: LoopSpec, readings: [LoopReading], journal: [LoopJournalEntry], openPRs: [String], now: Date) -> String {
-        struct Line { var text: String; var rank: Int }
         func line(_ text: String, limit: Int = 400) -> String {
             fenceSafe(AutomationRunText.bounded(text.replacingOccurrences(of: "\n", with: " "), bytes: limit))
         }

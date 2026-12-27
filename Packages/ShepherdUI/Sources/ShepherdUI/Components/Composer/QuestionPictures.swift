@@ -3,9 +3,10 @@ import SwiftUI
 // Questions with pictures (AskPics, AskPicsCloser, AskPicsPhone, AskPicsPhoneCloser): when the asker
 // gives its options pictures, they stand side by side as cards (the picture, "Recommended" over its
 // top left, ↗ at its top right, then the option's key or radio, its name and one line of description),
-// and ↗ looks closer: inside the Mac's dock, tabs over a large picture; on iPhone and iPad, a full-screen
-// view with a segmented control and "Pick <name>". Clicking a card's picture picks it; only ↗ enlarges.
-// Pictures arrive as values: nothing here fetches one.
+// and ↗ looks closer: inside the Mac's dock, tabs over a large picture (which opens full screen over the
+// window, `SHQuestionPictureFullScreen`); on iPhone and iPad, a full-screen view with segments and
+// "Pick <name>". Clicking a card's picture picks it; only ↗ enlarges. Pictures arrive as values: nothing
+// here fetches one.
 
 /// An option's picture: still being drawn, or drawn.
 public enum SHQuestionPicture {
@@ -63,9 +64,9 @@ public enum SHQuestionPictureMetrics {
     public static let touchLookGlyph: CGFloat = 12
     /// The page dots under the cards.
     public static let pageDot: CGFloat = 6
-    /// Full screen: the picture's field and Pick's pill.
-    public static let viewerRadius: CGFloat = SH.Radius.xxl
-    public static let pickHeight: CGFloat = 50
+    /// Touch, full screen: from this width the title, the tabs, the zoom and Pick share one row.
+    public static let viewerWide: CGFloat = 760
+    public static let viewerTabs: CGFloat = 360
 }
 
 // MARK: A card
@@ -341,7 +342,8 @@ public struct SHQuestionPictureRow: View {
 // MARK: The Mac's closer look
 
 /// AskPicsCloser: a row of tabs (key and name, the one in view outlined) with Open whole board and Back on
-/// the right, the large picture, and the option's description. The tab on screen is the pick: switching tabs picks.
+/// the right, the large picture, and the option's description. The tabs only switch what is looked at; the pick's
+/// key stays filled, and words typed for the answer stay.
 struct SHQuestionPictureCloser: View {
     let options: [SHQuestionDockOption]
     let pictures: [Int: SHQuestionPicture]
@@ -349,6 +351,8 @@ struct SHQuestionPictureCloser: View {
     let picked: Int?
     let view: (Int) -> Void
     let openBoard: ((Int) -> Void)?
+    /// Opens the picture over the window; nil draws no way in.
+    let fullScreen: ((Int) -> Void)?
     let back: () -> Void
     /// The room across, measured: the picture's box takes the picture's shape within it.
     @State private var width: CGFloat = 0
@@ -386,44 +390,92 @@ struct SHQuestionPictureCloser: View {
                     .buttonStyle(.sh(.ghost, size: .s))
                     .help("Back to the options")
             }
-            // A picture to look at: the number keys, the cards (after Back) and Answer pick.
+            // A picture to look at: the number keys, the cards (after Back) and full screen's Pick this pick.
             let picture = pictures[option.number]
             let box = Self.box(width: width, aspect: picture?.aspect)
-            SHQuestionPictureField(picture: picture, hasPicture: option.hasPicture, fill: true)
+            let field = SHQuestionPictureField(picture: picture, hasPicture: option.hasPicture, fill: true)
                 .frame(width: box.width, height: box.height)
                 .clipShape(shape)
                 .shBorder(sh.lineSubtle, in: shape)
-                .frame(maxWidth: .infinity)
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Picture of \(option.title)")
                 .accessibilityAddTraits(.isImage)
-            if let detail = option.detail {
-                Text(detail).font(.sh(.ui)).foregroundStyle(sh.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, B.chip + B.rowSpacing)
+            let opens = option.hasPicture ? fullScreen : nil
+            Group {
+                if let opens {
+                    Button { opens(option.number) } label: { field.contentShape(shape) }
+                        .buttonStyle(.plain)
+                        .shFocusRing(radius: SH.Radius.m)
+                        .pointerStyle(.zoomIn)
+                        .help("Show this picture full screen")
+                        .accessibilityHint("Shows this picture full screen")
+                } else {
+                    field
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            if let opens {
+                // The description and, across from it, the other way in.
+                HStack(spacing: SH.Space.l) {
+                    description(option).frame(maxWidth: .infinity, alignment: .leading)
+                    Button { opens(option.number) } label: {
+                        Label("Full screen", systemImage: "arrow.up.left.and.arrow.down.right").labelStyle(.titleAndIcon)
+                    }
+                    .buttonStyle(SHQuestionOutlinePill())
+                    .accessibilityLabel("Full screen")
+                }
+            } else {
+                description(option).padding(.leading, B.chip + B.rowSpacing)
             }
         }
     }
 
+    @ViewBuilder private func description(_ option: SHQuestionDockOption) -> some View {
+        if let detail = option.detail {
+            Text(detail).font(.sh(.ui)).foregroundStyle(Color.sh.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     private func tab(_ option: SHQuestionDockOption) -> some View {
+        SHQuestionPictureTab(option: option, current: option.number == looking, picked: picked == option.number, titled: true) {
+            view(option.number)
+        }
+    }
+}
+
+/// An option as a tab over its picture: its key and name, the one in view outlined, the pick's key filled.
+struct SHQuestionPictureTab: View {
+    let option: SHQuestionDockOption
+    let current: Bool
+    let picked: Bool
+    /// Draws the name (a narrow full screen leaves the others as their numbers).
+    let titled: Bool
+    let view: () -> Void
+
+    var body: some View {
         let sh = Color.sh
         let M = SHQuestionPictureMetrics.self
-        let current = option.number == looking
         let shape = RoundedRectangle(cornerRadius: SH.Radius.s)
-        return Button { view(option.number) } label: {
+        Button(action: view) {
             HStack(spacing: SH.Space.m) {
-                SHQuestionKeyChip(number: option.number, on: picked == option.number)
-                Text(option.title).font(.sh(.ui)).foregroundStyle(current ? sh.textPrimary : sh.textSecondary).lineLimit(1)
+                SHQuestionKeyChip(number: option.number, on: picked)
+                if titled {
+                    Text(option.title).font(.sh(.ui)).foregroundStyle(current ? sh.textPrimary : sh.textSecondary).lineLimit(1)
+                }
             }
             .padding(.leading, SH.Space.xs)
-            .padding(.trailing, SH.Space.m)
+            .padding(.trailing, titled ? SH.Space.m : SH.Space.xs)
             .frame(height: M.tabHeight)
             .shBorder(current ? sh.primary : sh.lineSubtle, in: shape, width: current ? M.tabLine : nil)
             .contentShape(shape)
         }
         .buttonStyle(.plain)
+        .help(option.title)
         .accessibilityLabel(option.title)
+        // In view and picked are not the same thing.
+        .accessibilityValue(picked ? "Picked" : "")
         .accessibilityAddTraits(current ? [.isButton, .isSelected] : .isButton)
     }
 }
@@ -435,10 +487,9 @@ extension SHQuestionDock {
         VStack(alignment: .leading, spacing: SH.Space.s) {
             Group {
                 if let looking = selection.looking, content.options.contains(where: { $0.number == looking }) {
-                    // The tab on screen is the pick (AskPicsCloser's filled key): Answer answers what you look at.
                     SHQuestionPictureCloser(options: content.options, pictures: pictures, looking: looking, picked: selection.picked,
                                             view: { number in look(number) },
-                                            openBoard: openBoard, back: { selection.looking = nil })
+                                            openBoard: openBoard, fullScreen: fullScreen, back: { selection.looking = nil })
                 } else {
                     SHQuestionPictureRow(options: content.options, pictures: pictures, picked: selection.picked,
                                          pick: { number in if enabled { selection.picked = number } },
@@ -452,12 +503,9 @@ extension SHQuestionDock {
         }
     }
 
-    /// Looks closer at option `number`, which is then the pick (Back keeps it).
+    /// Looks closer at option `number`. Nothing is picked, so what is picked or typed stays.
     private func look(_ number: Int) {
-        var next = selection
-        next.looking = number
-        if enabled { next.picked = number }
-        selection = next
+        selection.looking = number
     }
 }
 #endif
@@ -532,73 +580,173 @@ public struct SHQuestionPictureCarousel: View {
     }
 }
 
-/// AskPicsPhoneCloser: full screen over the thread. × closes it; the question is its title; a segmented
-/// control switches between the options; the picture fits the width; its description; "Pick <name>" picks it
-/// and closes.
+/// AskFullTouch (from AskPicsPhoneCloser): one option's picture full screen over the thread. × closes it, the
+/// question is its title, segments switch which option is looked at, the picture pinches and drags, and
+/// "Pick <name>" picks it and closes. A narrow screen (a phone, a folded Duo) puts the segments under the title
+/// and Fit, Fill, 100% and Pick at the foot; a wide one puts everything in one row. A tap on the picture hides
+/// the controls, leaving ×.
 public struct SHQuestionPictureViewer: View {
     let question: String
     let options: [SHQuestionDockOption]
     let pictures: [Int: SHQuestionPicture]
+    /// A sharper drawing of the option looked at, where the caller has one; nil zooms the option's own picture.
+    let image: CGImage?
+    /// That picture, rasterized.
+    @State private var own: SHQuestionPictureDrawing?
     @Binding var looking: Int
-    let pick: (Int) -> Void
+    /// × is in the system's bar (iPhone Duo, whose bars are the strip down its side) and not beside the title.
+    let closeInBar: Bool
+    /// nil where picks can't be taken.
+    let pick: ((Int) -> Void)?
     let close: () -> Void
+    /// The zoom chosen for the option looked at; nil opens it (`SHPictureZoom.opening`).
+    @State private var chosen: SHPictureZoom?
+    @State private var bare = false
+    @State private var width: CGFloat = 0
 
-    public init(question: String, options: [SHQuestionDockOption], pictures: [Int: SHQuestionPicture], looking: Binding<Int>,
-                pick: @escaping (Int) -> Void, close: @escaping () -> Void) {
+    public init(question: String, options: [SHQuestionDockOption], pictures: [Int: SHQuestionPicture], image: CGImage? = nil,
+                looking: Binding<Int>, closeInBar: Bool = false, pick: ((Int) -> Void)?, close: @escaping () -> Void) {
         self.question = question
         self.options = options
         self.pictures = pictures
+        self.image = image
         _looking = looking
+        self.closeInBar = closeInBar
         self.pick = pick
         self.close = close
     }
 
+    private var option: SHQuestionDockOption? { options.first { $0.number == looking } ?? options.first }
+    private var narrow: Bool { width < SHQuestionPictureMetrics.viewerWide }
+
+    private var source: SHQuestionPictureDrawing.Source? { SHQuestionPictureDrawing.source(of: looking, in: pictures) }
+    private var drawing: CGImage? { SHQuestionPictureDrawing.shown(given: image, own: own, source: source) }
+
+    private var zoom: Binding<SHPictureZoom> {
+        let natural = drawing.map { SHPictureZoom.natural(width: $0.width, height: $0.height) } ?? .zero
+        return Binding(get: { chosen ?? .opening(narrow: narrow, natural: natural) }, set: { chosen = $0 })
+    }
+
     public var body: some View {
-        let sh = Color.sh
-        let M = SHQuestionPictureMetrics.self
-        let option = options.first { $0.number == looking } ?? options[0]
-        let shape = RoundedRectangle(cornerRadius: M.viewerRadius)
-        VStack(spacing: SH.Space.l) {
-            HStack(alignment: .center, spacing: SH.Space.m) {
-                Button(action: close) {
-                    Image(systemName: "xmark").font(.system(size: SHTouchQuestionMetrics.hideGlyph, weight: .medium))
-                        .foregroundStyle(sh.textPrimary)
-                        .frame(width: SH.Height.touch, height: SH.Height.touch)
-                        .background(sh.bgRaised, in: Circle())
-                        .shBorder(sh.lineSubtle, in: Circle())
-                        .contentShape(Circle())
+        framed.onChange(of: image == nil ? source : nil, initial: true) { _, source in
+            own = source.flatMap(SHQuestionPictureDrawing.init)
+        }
+    }
+
+    @ViewBuilder private var framed: some View {
+        if closeInBar {
+            NavigationStack {
+                content.toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(action: close) { Image(systemName: "xmark") }
+                            .keyboardShortcut(.cancelAction)
+                            .accessibilityLabel("Exit full screen")
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Close")
-                Text(SHProseInline.unrouted(question)).font(.sh(.title)).foregroundStyle(sh.textPrimary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity)
-                    .accessibilityAddTraits(.isHeader)
-                // Balances the close button so the title centers on the screen.
-                Color.clear.frame(width: SH.Height.touch, height: SH.Height.touch).accessibilityHidden(true)
             }
-            Picker("Option", selection: $looking) {
-                ForEach(options) { Text($0.title).tag($0.number) }
-            }
-            .pickerStyle(.segmented)
-            SHQuestionPictureField(picture: pictures[option.number], hasPicture: option.hasPicture, alignment: .top)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .clipShape(shape)
-                .shBorder(sh.lineSubtle, in: shape)
-            if let detail = option.detail {
-                Text(detail).font(.sh(.body)).foregroundStyle(sh.textSecondary)
+        } else {
+            content
+        }
+    }
+
+    private var content: some View {
+        let sh = Color.sh
+        return VStack(spacing: 0) {
+            if !bare { header }
+            // The Duo's side strip stays the system's: its status items can't be read over a picture.
+            stage
+                .ignoresSafeArea(edges: !bare ? [] : closeInBar ? .vertical : .all)
+            if !bare, narrow { foot }
+        }
+        .overlay(alignment: .topLeading) {
+            if bare, !closeInBar { closeButton.padding(.horizontal, SH.Space.xl).padding(.vertical, SH.Space.s) }
+        }
+        .background(sh.bgWindow)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .onChange(of: looking) { chosen = nil }
+        .statusBarHidden(bare)
+    }
+
+    private var closeButton: some View {
+        let sh = Color.sh
+        return Button(action: close) {
+            Image(systemName: "xmark").font(.system(size: SHTouchQuestionMetrics.hideGlyph, weight: .medium))
+                .foregroundStyle(sh.textPrimary)
+                .frame(width: SH.Height.touch, height: SH.Height.touch)
+                .background(sh.bgRaised, in: Circle())
+                .shBorder(sh.lineSubtle, in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut(.cancelAction)
+        .accessibilityLabel("Exit full screen")
+    }
+
+    private var header: some View {
+        VStack(spacing: SH.Space.m) {
+            HStack(spacing: SH.Space.m) {
+                if !closeInBar { closeButton }
+                Text(SHProseInline.unrouted(question)).font(.sh(.title)).foregroundStyle(Color.sh.textPrimary)
+                    .lineLimit(narrow ? nil : 2)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, SH.Space.s)
+                    .accessibilityAddTraits(.isHeader)
+                if !narrow {
+                    tabs.frame(maxWidth: SHQuestionPictureMetrics.viewerTabs)
+                    zoomSegments.fixedSize()
+                    if let pick, let option {
+                        Button("Pick \(option.title)") { pick(option.number) }
+                            .buttonStyle(.shTouchPrimaryCompact)
+                    }
+                }
             }
-            Button { pick(option.number) } label: {
-                Text("Pick \(option.title)").lineLimit(1).frame(maxWidth: .infinity).frame(height: M.pickHeight)
-            }
-            .buttonStyle(.shTouchPill(.primary))
+            if narrow { tabs }
         }
         .padding(.horizontal, SH.Space.l)
         .padding(.vertical, SH.Space.m)
-        .background(sh.bgWindow)
+    }
+
+    private var tabs: some View {
+        SHTouchSegments("Look at", selection: $looking, options: options.map { ($0.number, $0.title) })
+    }
+
+    private var zoomSegments: some View {
+        var choices: [(SHPictureZoom, String)] = [(.fit, "Fit")]
+        if narrow { choices.append((.fill, "Fill")) }
+        choices.append((.actual, "100%"))
+        return SHTouchSegments("Zoom", selection: zoom, options: choices)
+    }
+
+    @ViewBuilder private var stage: some View {
+        ZStack {
+            Color.sh.bgSunken
+            if let drawing {
+                SHZoomablePicture(image: drawing, zoom: zoom, label: "Picture of \(option?.title ?? "")") { bare.toggle() }
+                    // Each option is its own picture: it opens centred.
+                    .id(looking)
+            } else {
+                // Fitted at once, until it can be zoomed; a shimmer while there is no picture yet.
+                SHQuestionPictureField(picture: pictures[looking] ?? ((option?.hasPicture ?? false) ? .loading : nil),
+                                       hasPicture: option?.hasPicture ?? false)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+    }
+
+    private var foot: some View {
+        HStack(spacing: SH.Space.m) {
+            zoomSegments.fixedSize()
+            Spacer(minLength: 0)
+            if let pick, let option {
+                Button { pick(option.number) } label: {
+                    Text("Pick \(option.title)").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.shTouchPrimaryCompact)
+            }
+        }
+        .padding(.horizontal, SH.Space.l)
+        .padding(.vertical, SH.Space.m)
     }
 }
 #endif
@@ -623,6 +771,14 @@ private enum SHQuestionPicturePreviewData {
         .frame(width: 700)
         .background(Color.sh.bgRaised)
 }
+
+#if os(iOS)
+/// A caller of the viewer as it was before `image`: it compiles only while that signature holds.
+#Preview("Question picture full screen · own pictures") {
+    SHQuestionPictureViewer(question: "How should the composer show dictation?", options: SHQuestionPicturePreviewData.options,
+                            pictures: SHQuestionPicturePreviewData.pictures, looking: .constant(2), pick: { _ in }, close: {})
+}
+#endif
 
 #Preview("Question pictures · dark") {
     SHQuestionPictureRow(options: SHQuestionPicturePreviewData.options, pictures: SHQuestionPicturePreviewData.pictures, picked: 2,

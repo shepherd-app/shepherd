@@ -36,7 +36,7 @@ struct SidePaneView: View {
                         VStack(spacing: 0) {
                             // The branch card sits at the top of Changes, inside the pane (GXSidePane), never over the transcript.
                             if !maximized { branchCard }
-                            ReviewPaneHost(session: review, actions: vm.reviewActions(for: review, remote: isRemote), store: store,
+                            ReviewPaneHost(session: review, actions: vm.reviewActions(for: review, remote: owner.isRemote), store: store,
                                            maximized: maximized, compact: !maximized)
                                 .id(review.id)
                         }
@@ -142,8 +142,6 @@ struct SidePaneView: View {
             }
         }
     }
-
-    private var isRemote: Bool { owner.isRemote }
 }
 
 /// The strip, in a view of its own: a count that changes redraws it, not the tab under it.

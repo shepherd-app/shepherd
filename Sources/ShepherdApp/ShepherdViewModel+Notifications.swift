@@ -42,11 +42,6 @@ extension ShepherdViewModel {
 
     // MARK: Posting
 
-    /// Whether an agent's turns and questions post as a thread's (`ThreadBanners.notifiesAsThread`).
-    static func notifiesAsThread(_ agentID: AgentID, in state: ShepherdState) -> Bool {
-        ThreadBanners.notifiesAsThread(agentID, in: state)
-    }
-
     /// A local agent's status report (`ThreadBanners.status`).
     func notifyStatus(_ agent: Agent, from old: AgentStatus, failure: TurnFailure?) {
         guard notifications.available else { return }
@@ -94,7 +89,7 @@ extension ShepherdViewModel {
                 notifications.remove([AgentBanners.identifier("offline", offline)])
             }
             guard connection.phase == .connected else { continue }
-            // A side chat (`/btw`) asks in its thread's side pane, as one of this Mac's does (`notifiesAsThread`).
+            // A side chat (`/btw`) asks in its thread's side pane, as one of this Mac's does (`ThreadBanners.notifiesAsThread`).
             for agent in connection.state.agents where connection.state.isOrdinaryThread(agent) && agent.sideChatOf == nil {
                 let ref = RemoteAgentRef(hostID: connection.id, agentID: agent.id)
                 let target = BannerTarget.remote(ref)
@@ -139,7 +134,7 @@ extension ShepherdViewModel {
         case .review?:
             show(response.target)
             switch response.target {
-            case .agent(let id) where state.agents.contains(where: { $0.id == id }) && Self.notifiesAsThread(id, in: state):
+            case .agent(let id) where state.agents.contains(where: { $0.id == id }) && ThreadBanners.notifiesAsThread(id, in: state):
                 openReview(agentID: id, path: nil)
             case .remote(let ref): openRemoteReview(ref, path: nil)
             default: break

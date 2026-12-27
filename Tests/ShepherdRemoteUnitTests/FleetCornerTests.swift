@@ -126,13 +126,13 @@ struct FleetCornerTests {
     }
 
     @Test func aMacWithRoomCountsItsWorkingThreads() {
-        var card = Self.corner(Self.fleet(count: 3).snapshot).rows.count == 3 ? FleetPagePresentation.make(snapshot: Self.fleet(count: 3).snapshot, weight: { _ in .normal }).cards[1] : nil
-        #expect(card != nil)
-        card?.working = 2
-        #expect(card.map { FleetCorner.state($0, next: false) } == "2 running")
-        #expect(card.map { FleetCorner.state($0, next: true) } == "Next")
-        card?.working = 0
-        #expect(card.map { FleetCorner.state($0, next: false) } == "Room")
+        #expect(Self.corner(Self.fleet(count: 3).snapshot).rows.count == 3)
+        var card = FleetPagePresentation.make(snapshot: Self.fleet(count: 3).snapshot, weight: { _ in .normal }).cards[1]
+        card.working = 2
+        #expect(FleetCorner.state(card, next: false) == "2 running")
+        #expect(FleetCorner.state(card, next: true) == "Next")
+        card.working = 0
+        #expect(FleetCorner.state(card, next: false) == "Room")
     }
 
     @Test func noMacMeansNoCorner() {

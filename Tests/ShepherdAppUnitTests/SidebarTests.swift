@@ -318,7 +318,7 @@ struct SidebarDestinationTests {
         let off = SidebarDerivation.destinations(shown: nil, newThreadChord: "⌘N")
         #expect(off.map(\.title) == ["New thread", "Loops", "Issues & PRs", "Usage"])
         #expect(off[0].trailing == .keycaps("⌘N"))
-        #expect(off[0].icon == .newThread)
+        #expect(off[0].icon == .symbol("square.and.pencil"))
         #expect(off.allSatisfy { !$0.selected })
         let on = SidebarDerivation.destinations(shown: .designs, newThreadChord: "⇧⌘N", designs: true)
         #expect(on.map(\.title) == ["New thread", "Designs", "Loops", "Issues & PRs", "Usage"])

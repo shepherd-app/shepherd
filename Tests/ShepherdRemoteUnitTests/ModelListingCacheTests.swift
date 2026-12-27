@@ -28,6 +28,36 @@ struct ModelListingCacheTests {
         #expect(relaunched[host] == nil && KnownModels(cache: cache)[host] == nil)
     }
 
+    @Test func onlyAFreshMuseLogoutPromptsForSignIn() throws {
+        let root = try makeScratchDirectory("muse-listing")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = ModelListingCache(directory: root), host = UUID()
+        let known = KnownModels(cache: cache)
+        let current = "muse:meta/muse-spark-1.3"
+        var answer = ModelListing(models: [], defaultModel: nil, newThreadModels: [],
+                                  enabledHarnesses: ["muse"], museEmptyReason: .loggedOut)
+        let fresh = known.learn(answer, of: host)
+        cache.flush()
+        #expect(HarnessModelPicker(listing: fresh.forRunningThread(current: current)).rail().last?.signIn == true)
+        for cached in [known[host], KnownModels(cache: cache)[host]] {
+            let previous = try #require(cached)
+            #expect(HarnessModelPicker(listing: previous.forNewThreads).rail().last?.signIn == false)
+        }
+        answer.failedHarnesses = ["muse"]
+        let failed = known.learn(answer, of: host)
+        let picker = HarnessModelPicker(listing: failed.forRunningThread(current: current))
+        #expect(picker.failedBeside(.muse) && picker.rail().last?.signIn == false)
+        #expect(picker.sections(tab: .harness(.muse), current: current).first?.rows.first?.isCurrent == true)
+        #expect(failed.forNewThreads.models.isEmpty)
+        answer.failedHarnesses = nil
+        answer.museEmptyReason = .rejected
+        #expect(!HarnessModelPicker(listing: answer.forRunningThread(current: current)).offersModels(.muse))
+        answer.museEmptyReason = nil
+        answer.enabledHarnesses = []
+        #expect(!HarnessModelPicker(listing: answer.forRunningThread(current: current)).offersModels(.muse))
+        cache.flush()
+    }
+
     @Test func aHarnessThatCouldNotBeReadKeepsTheModelsItListedBefore() {
         let known = KnownModels(), host = UUID()
         known.learn(Self.listing, of: host)
@@ -93,6 +123,67 @@ struct AccountListingCacheTests {
         let client = FakeConfigClient()
         client.harnesses = harnesses.map { HostSettings.Harness(id: $0.0, name: $0.0, note: "", on: $0.on, installed: $0.installed) }
         return (client, SettingsHost(id: UUID(), name: "Studio", client: client, capabilities: Self.served))
+    }
+
+    @Test func failedSettingsPreflightInvalidatesMuseUnlessANewerPageReadWon() async throws {
+        let (client, host) = host([("muse", true, true)])
+        let config = ClientHostConfig()
+        var row = HostProviderStatus(id: "meta", name: "Meta", badge: "Subscription", auth: .signedIn,
+                                     detail: "Fixture", usage: [.init(name: "Week", usedPercent: 15)])
+        row.usageObservedAt = 123
+        client.museRows = [row]
+        await config.readAccountsAhead(on: host)?.value
+        #expect(config.muse[host.id] == [row])
+        client.beforeSettings = { throw RemoteHostClientError.timeout }
+        await config.readAccountsAhead(on: host)?.value
+        let failed = try #require(config.muse[host.id]?.first)
+        #expect(failed.auth == .checkFailed && !failed.isSignedIn && failed.problem != nil)
+        #expect(failed.usage == nil && failed.usageObservedAt == nil && failed.detail == nil)
+
+        let gate = SettingsRequestGate()
+        client.beforeSettings = {
+            await gate.hold()
+            throw RemoteHostClientError.timeout
+        }
+        let older = config.readAccountsAhead(on: host)
+        await gate.waitUntilHeld()
+        await config.refresh(.muse, on: host)
+        await gate.release()
+        await older?.value
+        #expect(config.muse[host.id] == [row])
+        #expect(client.configRequests.isEmpty)
+    }
+
+    @Test func museRequiresALiveCheckAndCanRecoverWithoutSigningIn() async throws {
+        let root = try makeScratchDirectory("muse-cache")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = AccountListingCache(directory: root)
+        let (client, host) = host([("muse", true, true)])
+        let config = ClientHostConfig()
+        config.keep(in: cache)
+        let signed = HostProviderStatus(id: "meta", name: "Meta", badge: "Subscription", auth: .signedIn)
+        let key = HostProviderStatus(id: "meta-api", name: "Meta", badge: "API key", auth: .apiKey)
+        client.museRows = [signed, key]
+        await config.readAccountsAhead(on: host)?.value
+        #expect(config.accounts(on: host, page: .muse) == [signed, key])
+        cache.flush()
+        let fresh = ClientHostConfig()
+        fresh.keep(in: cache)
+        #expect(fresh.accounts(on: host, page: .muse) == nil)
+        var legacy = signed
+        legacy.auth = .notSignedIn
+        legacy.problem = "Unable to check."
+        client.museRows = [legacy, key]
+        await config.refresh(.muse, on: host)
+        #expect(config.muse[host.id]?.map(\.auth) == [.checkFailed, .apiKey])
+        client.refuses = true
+        await config.refresh(.muse, on: host)
+        #expect(config.accounts(on: host, page: .muse) == nil && config.problems[host.id] != nil)
+        client.refuses = false
+        client.museRows = [signed, key]
+        await config.refresh(.muse, on: host)
+        #expect(config.muse[host.id] == [signed, key] && config.problems[host.id] == nil)
+        cache.flush()
     }
 
     @Test func accountsAreReadBeforeTheirPageOpensAndSurviveARelaunch() async throws {

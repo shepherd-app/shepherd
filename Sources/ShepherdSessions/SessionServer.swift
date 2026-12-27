@@ -1840,7 +1840,7 @@ public final class SessionServer: @unchecked Sendable {
                                  withoutThinking: listing.withoutThinking, thinkingLevels: listing.thinkingLevels,
                                  serviceTiers: listing.serviceTiers, contexts: listing.contexts, withoutImages: listing.withoutImages,
                                  newThreadModels: listing.newThreadModels, enabledHarnesses: listing.enabledHarnesses,
-                                 failedHarnesses: listing.failedHarnesses, names: listing.names))
+                                 failedHarnesses: listing.failedHarnesses, names: listing.names, museEmptyReason: listing.museEmptyReason))
                 }
             }
         default:
@@ -3727,7 +3727,7 @@ public final class SessionServer: @unchecked Sendable {
         let unavailable = { (message: String) in completion(.failure(code: NativeThreadCode.unavailable, message: message)) }
         if hostUpdateReserved {
             switch request {
-            case .snapshot, .transcriptSnapshot, .image, .subagentTranscript, .backgroundOutput, .abort: break
+            case .snapshot, .transcriptSnapshot, .image, .questionPreview, .subagentTranscript, .backgroundOutput, .abort: break
             default:
                 completion(.result(.failure(code: "host_updating", message: "Host update in progress. Try again after reconnecting.")))
                 return
@@ -3757,6 +3757,11 @@ public final class SessionServer: @unchecked Sendable {
         guard let tab = store.state.tabs.first(where: { $0.id == agent.tabID }),
               let paneID = agent.paneID, let leaf = tab.layout.leaf(withID: paneID) else {
             unavailable("The agent has no thread.")
+            return
+        }
+        // A stale preview must never start an idle agent.
+        if case .questionPreview = request, leaf.sessionID.flatMap({ sessions[$0] })?.isAlive != true {
+            unavailable("The question is no longer open.")
             return
         }
         if case .transcriptSnapshot(let expectedSessionID, let beforeEntryID) = request {
@@ -3925,6 +3930,13 @@ public final class SessionServer: @unchecked Sendable {
                                 self.rpcThread(forAgent: agentID) === thread,
                                 !self.movingThreads.contains(agentID), self.sessions[sessionID]?.isAlive == true,
                                 let current = self.store.state.agents.first(where: { $0.id == agentID }) else { return false }
+                          if case .questionPreview(let query) = request,
+                             let raw = thread.dialogs.first?.pictures?.first(where: { $0.previewToken == query.token })?.design {
+                              let id = DesignID(rawValue: raw)
+                              let ownsDesign = current.designID == id
+                              guard self.store.state.designs.contains(where: { $0.id == id && (ownsDesign || !$0.buildsSystem) }),
+                                    ownsDesign || (self.designsServed && self.isOrdinaryDesignToolUser(current)) else { return false }
+                          }
                           return current.spaceID == agent.spaceID && current.tabID == agent.tabID && current.paneID == paneID
                               && current.worktreePath == agent.worktreePath
                               && self.executionSpaceAuthority[agent.spaceID] == spaceAuthority
@@ -4834,6 +4846,10 @@ public final class SessionServer: @unchecked Sendable {
                     message: "Update the client to use message-free checkpoint recovery. Nothing was resent.")), to: client)
                 return
             }
+            if case .questionPreview = request, !offeredCapabilities.contains(RemoteProtocol.nativeQuestionPreviewCapability) {
+                send(.error(id: id, code: "unsupported", message: "Question previews are unavailable."), to: client)
+                return
+            }
             if case .transcriptSnapshot = request, !offeredCapabilities.contains(RemoteProtocol.nativeThreadTranscriptCapability) {
                 send(.error(id: id, code: "unsupported", message: "Update Shepherd on the host to copy the transcript."), to: client)
                 return
@@ -4847,6 +4863,14 @@ public final class SessionServer: @unchecked Sendable {
                                  transportAuthorization: { [weak self, weak client] in
                                      guard let self, let client else { return false }
                                      guard client.authenticated && self.clients[client.fd] === client else { return false }
+                                     if case .questionPreview(let query) = request {
+                                         let offered = self.offeredCapabilities(to: client)
+                                         guard offered.contains(RemoteProtocol.nativeQuestionPreviewCapability) else { return false }
+                                         let pictures = self.rpcThread(forAgent: agentID)?.dialogs.first?.pictures
+                                         if pictures?.first(where: { $0.previewToken == query.token })?.design != nil {
+                                             return client.knowsDesigns && offered.contains(RemoteProtocol.designsCapability)
+                                         }
+                                     }
                                      if case .retry = request { return client.clientCapabilities.contains(RemoteProtocol.checkpointRecoveryCapability) }
                                      return true
                                  }) { [weak self, weak client] outcome in
@@ -10709,8 +10733,43 @@ public final class SessionServer: @unchecked Sendable {
     /// layout. The GUI never observes the invalid intermediate state where
     /// only one side of that relationship exists.
     public func deleteAgent(_ agentID: AgentID) async throws {
+        try await deleteAgent(agentID, retirement: nil)
+    }
+
+    /// A checkpoint exists only while the host has something to recover. Inspect
+    /// the directory off-queue, then fence the answer at the state mutation.
+    func checkAutomaticRetirement(_ retirement: AutomaticRetirement) async throws -> UInt64 {
+        let id = retirement.agent.id
+        let (file, revision) = await enqueueValue { (self.agentRecovery.file(for: id), self.agentRecovery.revision(for: id)) }
+        do {
+            try await Task.detached {
+                try AgentRecoveryStore.verifyAbsent(file)
+                try retirement.checkout?.validate()
+            }.value
+        } catch { throw OrchestratorRefusal("Cannot verify an empty queue and unchanged checkout. Thread kept.") }
+        return revision
+    }
+
+    private func checkoutHasOtherSession(_ path: String, except own: SessionID?) -> Bool {
+        let root = PiHome.canonical(path)
+        return sessions.contains { id, session in
+            guard id != own, session.isAlive else { return false }
+            let cwd = PiHome.canonical(session.info.cwd)
+            return cwd == root || cwd.hasPrefix(root + "/")
+        }
+    }
+
+    func verifyNoCheckoutSessions(_ path: String) async throws {
+        if await enqueueValue({ self.checkoutHasOtherSession(path, except: nil) }) {
+            throw OrchestratorRefusal("Another session uses the checkout.")
+        }
+    }
+
+    func deleteAgent(_ agentID: AgentID, retirement: AutomaticRetirement?, revision: UInt64? = nil,
+                     checkedTabs: [Tab]? = nil) async throws {
         let deleted = state.agents.first { $0.id == agentID }
-        let (_, sweep) = try await deleteAgent(agentID, closingDispatch: nil)
+        let (_, sweep) = try await deleteAgent(agentID, closingDispatch: nil, retirement: retirement,
+                                                revision: revision, checkedTabs: checkedTabs)
         // A Kestrel thread's launch wrote its instructions beside its conversation (`KestrelLaunch.command`): they go with it. Its
         // conversation stays where Kestrel keeps it, as a pi thread's session file does.
         if let deleted, let home = adapterHome(of: deleted.engine) ?? (deleted.engine == .kestrel ? kestrelEngine?.home : nil) {
@@ -10720,17 +10779,34 @@ public final class SessionServer: @unchecked Sendable {
             await Task.detached { claude.removeLaunchFiles(sessionID: deleted.effectivePiSessionID) }.value
         }
         // Its side chats (`/btw`) go with it: no list holds them to reach otherwise.
-        for sideChat in state.agents where sideChat.sideChatOf == agentID {
+        for sideChat in state.agents where retirement == nil && sideChat.sideChatOf == agentID {
             do { try await deleteAgent(sideChat.id) } catch SessionServerError.noSuchAgent {}
         }
         _ = await sweep?.value
     }
 
-    private func deleteAgent(_ agentID: AgentID, closingDispatch: UUID?) async throws
+    private func deleteAgent(_ agentID: AgentID, closingDispatch: UUID?, retirement: AutomaticRetirement? = nil,
+                             revision: UInt64? = nil, checkedTabs: [Tab]? = nil) async throws
         -> (Set<SessionID>, Task<ThreadProcessSweep.Report, Never>?) {
         try await enqueue {
             guard let agent = self.store.state.agents.first(where: { $0.id == agentID }) else {
                 throw SessionServerError.noSuchAgent(agentID)
+            }
+            if let retirement {
+                let thread = self.rpcThread(forAgent: agentID)
+                guard let revision, self.agentRecovery.stillAbsent(agentID, at: revision),
+                      self.store.state.tabs == checkedTabs, retirement.matches(agent, state: self.store.state),
+                      thread?.canRetireAutomatically != false, self.unboundStarts[agentID] == nil,
+                      !self.movingThreads.contains(agentID), !self.handingOff.contains(agentID),
+                      self.harnessSwitches[agentID] == nil, self.askedWithoutPi[agentID] == nil,
+                      self.waitingForPi[agentID]?.isEmpty != false,
+                      !self.peerDeliveries.values.contains(where: { $0.agentID == agentID }),
+                      !self.keptStarts.contains(where: { !$0.value.openingPrompts.isEmpty && self.agentID(forSession: $0.key) == agentID })
+                else { throw OrchestratorRefusal("The work changed or is active. Its thread was kept.") }
+                if let checkout = retirement.checkout,
+                   self.checkoutHasOtherSession(checkout.path, except: thread?.session.id) {
+                    throw OrchestratorRefusal("Another session uses the checkout.")
+                }
             }
             if let closingDispatch {
                 let thread = self.rpcThread(forAgent: agentID)
@@ -12491,16 +12567,28 @@ public final class SessionServer: @unchecked Sendable {
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { done("Agent is gone."); return }
                 server.sendChildCommand(agentID: agentID, runID: runID, action: action, text: text, mode: mode, completion: done)
             }
-            thread.drawQuestionPictures = { [weak serverWeak, weak thread] specs, done in
-                guard let server = serverWeak, let thread else { return done([:]) }
+            let pictureFolders = { [weak serverWeak, weak thread] (preview: Bool) -> [String]? in
+                guard let server = serverWeak, let thread else { return nil }
                 // The thread's own folders: where its pi runs, its pane's folder, its worktree.
                 var folders = [thread.session.cwd]
                 if let agentID = server.agentID(forSession: sid), let agent = server.store.state.agents.first(where: { $0.id == agentID }) {
                     let state = server.store.state
-                    if let pane = state.tabs.first(where: { $0.id == agent.tabID })?.layout.firstLeaf.cwd { folders.append(pane) }
+                    if let layout = state.tabs.first(where: { $0.id == agent.tabID })?.layout {
+                        // Keep the dock's existing roots. A preview never borrows a sibling pane's folder.
+                        let pane = preview ? agent.paneID.flatMap { layout.leaf(withID: $0) } : layout.firstLeaf
+                        if let cwd = pane?.cwd { folders.append(cwd) }
+                    }
                     if let worktree = agent.worktreePath { folders.append(worktree) }
                 }
+                return folders
+            }
+            thread.drawQuestionPictures = { [weak serverWeak] specs, done in
+                guard let server = serverWeak, let folders = pictureFolders(false) else { return done([:]) }
                 server.drawQuestionPictures(specs, folders: folders, done: done)
+            }
+            thread.drawQuestionPreview = { [weak serverWeak] source, done in
+                guard let server = serverWeak, let folders = pictureFolders(true) else { return done(nil) }
+                server.drawQuestionPreview(source, folders: folders, done: done)
             }
             thread.onGoalAbsent = { [weak serverWeak] in
                 guard let server = serverWeak, let agentID = server.goalAgent(forSession: sid),

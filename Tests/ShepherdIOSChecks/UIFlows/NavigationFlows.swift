@@ -35,12 +35,6 @@ final class NavigationFlows: FlowCase {
         }
     }
 
-    func threadRow(_ title: String) -> FlowElement {
-        FlowElement(name: "thread-\(title)") { app in
-            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
-        }
-    }
-
     /// What stays still while a screen changes: the tab bar's buttons on the phone layout, the sidebar's footer on the pad one.
     var chrome: [FlowElement] {
         phoneLayout ? ["Home", "Settings"].map(tab) : [button("Settings")]
@@ -149,7 +143,7 @@ final class NavigationFlows: FlowCase {
         launch("thread", settle: 5, watching: [])
         try XCTSkipUnless(environment["FLOW_DEVICE"] == "ipad", "the Duo's card keeps its own measures")
         ensureSidebar()
-        let row = threadRow("Plan shepherd extensions").find(app)
+        let row = button("Plan shepherd extensions").find(app)
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         try? "row \(row.frame)".write(to: out.appendingPathComponent("sidebar-row.txt"), atomically: true, encoding: .utf8)
         XCTAssertEqual(row.frame.width, 282, accuracy: 2, "the sidebar's rows are \(row.frame.width)pt wide; the board's are 282")
@@ -217,7 +211,7 @@ final class NavigationFlows: FlowCase {
     func testThreadPushPop() throws {
         launch("home", settle: 5, watching: [])
         try XCTSkipUnless(phoneLayout, "the pad layout selects a thread rather than pushing it")
-        let row = threadRow(threadTitle)
+        let row = button(threadTitle)
         for round in 1...3 {
             XCTAssertTrue(row.find(app).waitForExistence(timeout: 10), "the thread's row is not on screen")
             let before = row.find(app).frame
@@ -234,7 +228,7 @@ final class NavigationFlows: FlowCase {
         let phone = phoneLayout
         let titles = [threadTitle, otherTitle, threadTitle, otherTitle, threadTitle]
         for (index, name) in titles.enumerated() {
-            let element = threadRow(name)
+            let element = button(name)
             if !phone { ensureSidebar() }
             if phone, environment["FLOW_POSE"] == "closed", index == 0 {
                 // Recents now starts below the fixed Fleet footer on the closed Duo.

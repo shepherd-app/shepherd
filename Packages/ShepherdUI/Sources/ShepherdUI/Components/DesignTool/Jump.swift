@@ -169,15 +169,13 @@ public struct SHJumpCard<Search: View, Results: View, Footer: View>: View {
 
     public var body: some View {
         let M = SHPaletteMetrics.self
-        VStack(spacing: 0) {
+        SHPaletteCard {
             search()
                 .padding(.leading, M.searchLeading)
                 .padding(.trailing, M.searchTrailing)
-                .frame(height: M.searchHeight)
+        } results: {
             results()
-                .padding(.top, M.listTop)
-                .padding(.horizontal, M.listSide)
-                .padding(.bottom, M.listBottom)
+        } footer: {
             footer()
                 .font(.shSans(SHJumpMetrics.footerTextSize))
                 .foregroundStyle(Color.sh.textTertiary)
@@ -187,7 +185,6 @@ public struct SHJumpCard<Search: View, Results: View, Footer: View>: View {
                 .background(Color.sh.bgHover)
                 .overlay(alignment: .top) { SHHairline() }
         }
-        .shPopover(radius: SH.Radius.xxl, line: .sh.lineSubtle)
     }
 }
 

@@ -14,8 +14,14 @@ public enum NativeToolWords {
     }
 
     static func words(_ name: String) -> Words? {
-        table[name]
+        table[aliases[name] ?? name]
     }
+
+    private static let aliases = [
+        "automation_list": "loop_list", "automation_create": "loop_create", "automation_update": "loop_update",
+        "automation_delete": "loop_delete", "automation_start": "loop_start", "automation_stop": "loop_stop",
+        "web_search": "WebSearch", "web_fetch": "WebFetch",
+    ]
 
     private static func q(_ subject: String?) -> String { subject.map { " “\($0)”" } ?? "" }
     private static func c(_ subject: String?) -> String { subject.map { ": \($0)" } ?? "" }
@@ -105,12 +111,6 @@ public enum NativeToolWords {
         "fleet_cancel": w({ _ in "Cancelling remote work" }, { _ in "Cancelled remote work" }, { _ in "Couldn’t cancel the remote work" }, { "Cancelled \($0) jobs" }),
         "fleet_close": w({ _ in "Closing remote work" }, { _ in "Closed remote work" }, { _ in "Couldn’t close the remote work" }, { "Closed \($0) jobs" }),
         // Automations, hooks, notices, questions
-        "automation_list": w({ _ in "Listing loops" }, { _ in "Listed loops" }, { _ in "Couldn’t list loops" }, times("Listed loops")),
-        "automation_create": w({ _ in "Creating a loop" }, { s in "Created" + (s.map { " “\($0)”" } ?? " a loop") }, { _ in "Couldn’t create the loop" }, { "Created \($0) loops" }),
-        "automation_update": w({ _ in "Updating a loop" }, { _ in "Updated a loop" }, { _ in "Couldn’t update the loop" }, { "Updated \($0) loops" }),
-        "automation_delete": w({ _ in "Deleting a loop" }, { _ in "Deleted a loop" }, { _ in "Couldn’t delete the loop" }, { "Deleted \($0) loops" }),
-        "automation_start": w({ _ in "Starting a loop" }, { _ in "Started a loop" }, { _ in "Couldn’t start the loop" }, { "Started \($0) loops" }),
-        "automation_stop": w({ _ in "Stopping a loop" }, { _ in "Stopped a loop" }, { _ in "Couldn’t stop the loop" }, { "Stopped \($0) loops" }),
         // Loops
         "loop_list": w({ _ in "Listing loops" }, { _ in "Listed loops" }, { _ in "Couldn’t list loops" }, times("Listed loops")),
         "loop_read": w({ _ in "Reading a loop" }, { _ in "Read a loop" }, { _ in "Couldn’t read the loop" }, { "Read \($0) loops" }),
@@ -171,12 +171,8 @@ public enum NativeToolWords {
         // The web
         "WebSearch": w({ "Searching the web" + ($0.map { " for “\($0)”" } ?? "") }, { "Searched the web" + ($0.map { " for “\($0)”" } ?? "") },
                        { _ in "Web search failed" }, { "Searched the web \($0) times" }),
-        "web_search": w({ "Searching the web" + ($0.map { " for “\($0)”" } ?? "") }, { "Searched the web" + ($0.map { " for “\($0)”" } ?? "") },
-                        { _ in "Web search failed" }, { "Searched the web \($0) times" }),
         "WebFetch": w({ "Reading" + ($0.map { " \($0)" } ?? " a page") }, { "Read" + ($0.map { " \($0)" } ?? " a page") },
                       { "Couldn’t read" + ($0.map { " \($0)" } ?? " the page") }, { "Read \($0) pages" }),
-        "web_fetch": w({ "Reading" + ($0.map { " \($0)" } ?? " a page") }, { "Read" + ($0.map { " \($0)" } ?? " a page") },
-                       { "Couldn’t read" + ($0.map { " \($0)" } ?? " the page") }, { "Read \($0) pages" }),
     ]
 
     /// The subject a tool's line names, from its arguments: a board, a terminal's command, a helper, a query, a page's host.

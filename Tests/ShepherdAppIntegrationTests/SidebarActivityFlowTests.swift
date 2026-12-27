@@ -578,7 +578,15 @@ struct SidebarActivityFlowTests {
         #expect(vm.sidebarSectionOrder == custom && drag.section == nil)
         try await laidOut([.needsYou, .recents, .projects, .done])
 
-        let done = try #require(header(.done))
+        // The headers may still be sliding to their places: a click where one was a moment ago misses it.
+        var last: CGPoint?, still = 0
+        try await eventuallyOnMain("the headers to stop") {
+            let now = header(.done)
+            still = now != nil && now == last ? still + 1 : 0
+            last = now
+            return still >= 10
+        }
+        let done = try #require(last)
         try pointer.press(at: done)
         try pointer.release(at: done)
         try await eventuallyOnMain("a click folds Done, not \(vm.collapsedActivitySections), at \(done)") { vm.collapsedActivitySections == [.done] }

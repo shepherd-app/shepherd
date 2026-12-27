@@ -103,8 +103,6 @@ struct YourPiFilesTests {
         #expect(YourPiFiles.defaultModel(settings) == model)
     }
 
-    /// Skills and prompts are read in place: their own folder when it exists, then their settings'
-    /// entries made absolute, filters kept.
     @Test(arguments: [
         (["AGENTS.md", "CLAUDE.md"], "AGENTS.md"),
         (["AGENTS.override.md", "AGENTS.md"], "AGENTS.override.md"),
@@ -125,8 +123,6 @@ struct YourPiFilesTests {
         try Data("# rules\n".utf8).write(to: dir.appendingPathComponent("CLAUDE.md"))
         #expect(YourPiFiles.contextFile(in: dir)?.lastPathComponent == "CLAUDE.md")
     }
-
-    // MARK: Extensions
 
     @Test func aProviderIsNamedAsPeopleKnowItElseByItsID() {
         #expect(PiProviders.name("openai-codex") == "OpenAI Codex")

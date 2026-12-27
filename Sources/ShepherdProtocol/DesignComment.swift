@@ -360,10 +360,7 @@ public struct DesignCommentFence: Codable, Hashable, Sendable {
 
     /// The fence ahead of the viewer's words, then a blank line.
     public func fenced(nonce: String = DesignViewRecord.nonce()) -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let json = (try? encoder.encode(self)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
-        return "\(Self.preamble)\n" + NonceFence.wrap(json, tag: "design-comment", nonce: nonce) + "\n"
+        return "\(Self.preamble)\n" + NonceFence.wrap(NonceFence.json(self), tag: "design-comment", nonce: nonce) + "\n"
     }
 
     /// `text` starts with a comment's fence.

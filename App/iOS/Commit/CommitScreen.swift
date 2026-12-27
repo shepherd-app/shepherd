@@ -2,6 +2,7 @@ import SwiftUI
 import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdViews
 
 /// Commit on iPhone (MobileCommit board), presented over the changes: the message drafted from
 /// the diff, the files (all ticked), Push after commit or Open a pull request instead, then
@@ -45,7 +46,7 @@ struct CommitScreen: View {
         .scrollDismissesKeyboard(.interactively)
         .background(Color.sh.bgWindow)
         .safeAreaInset(edge: .bottom, spacing: 0) { actions(store) }
-        .navigationTitle(commitTitle(store))
+        .navigationTitle(store.heading)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {

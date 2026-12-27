@@ -375,11 +375,6 @@ final class DesignReferenceChips {
         return crumbs
     }
 
-    /// design › board › element, from what a message's record says.
-    static func crumbs(_ record: DesignReferenceRecord) -> [String] {
-        DesignReferencePresentation.crumbs(record)
-    }
-
     /// A composer chip's crumbs, from its label ("Checkout › A · Funnel first › button “Pay”").
     static func crumbs(label: String) -> [String] {
         label.components(separatedBy: MentionScope.separator).filter { !$0.isEmpty }
@@ -430,14 +425,6 @@ final class DesignReferenceChips {
 
 // MARK: - Chips
 
-/// Whether a chip's preview is open (ShepherdUI's, shared with thread chips' peeks).
-typealias ReferenceChipHover = SHChipHover
-
-/// Whether a sent chip's preview is open in a thread row: the row draws over the rows after it
-/// while it is, so a preview opening below its chip (near the thread's top) isn't covered. Thread
-/// chips' peeks say so with the same key.
-typealias ReferencePreviewOpenKey = SHPreviewOpenKey
-
 /// The chips a sent message carries (DesignReferenceChip · sent): each opens its piece in the
 /// design, and after a short hover its preview (RefChipHover) with Open in design, and Send vN
 /// when the design moved on (RefChipUpdated). Without the thread's references (another host's
@@ -464,7 +451,7 @@ struct SentReferenceChips: View {
 private struct SentReferenceChip: View {
     let record: DesignReferenceRecord
     let references: DesignReferenceChips?
-    @State private var hover = ReferenceChipHover()
+    @State private var hover = SHChipHover()
     /// How far the chip's top is below the thread's top (the top of its visible part), kept
     /// without redrawing the chip on every scroll step: read when the preview opens, which opens
     /// below the chip only when it can't fit above it.
@@ -491,7 +478,7 @@ private struct SentReferenceChip: View {
         let id = record.payloadID
         let kept = id.flatMap { references?.sent[$0] }
         let roomAbove = above
-        let crumbs = kept.map(\.crumbs).flatMap { $0.isEmpty ? nil : $0 } ?? DesignReferenceChips.crumbs(record)
+        let crumbs = kept.map(\.crumbs).flatMap { $0.isEmpty ? nil : $0 } ?? DesignReferencePresentation.crumbs(record)
         let state = DesignReferenceChips.state(kept?.freshness)
         let version = DesignReferencePresentation.version(record.revision)
         SHDesignReferenceChip(crumbs: crumbs, version: version, state: state, thumbnail: kept?.picture, highlighted: hover.shown, raised: true, fills: true)
@@ -532,7 +519,7 @@ private struct SentReferenceChip: View {
                 .alignmentGuide(.bottom) { _ in -SH.Space.m }
             }
             .shAnimation(.overlay, value: hover.shown)
-            .preference(key: ReferencePreviewOpenKey.self, value: hover.shown)
+            .preference(key: SHPreviewOpenKey.self, value: hover.shown)
             .onAppear { if startsOpen { hover.show() } }
             .task(id: TaskKey(id: id, generation: references?.generation ?? 0)) {
                 guard let id, let references else { return }
@@ -580,7 +567,7 @@ struct ComposerReferenceChip: View {
     let attached: NativeAttachedReference
     let references: DesignReferenceChips?
     let remove: () -> Void
-    @State private var hover = ReferenceChipHover()
+    @State private var hover = SHChipHover()
 
     var body: some View {
         let crumbs = DesignReferenceChips.crumbs(label: attached.label)

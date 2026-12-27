@@ -350,7 +350,6 @@ struct DesignReferenceIntegrationTests {
         #expect(shown.designReferences == [record.withoutFiles])
     }
 
-    /// A reference picked (pinned) before the design moved on is sent as it was then.
     /// A send with a design reference while pi starts is held with its copy (withheld from design_get until pi reads it) and
     /// reaches pi fenced, as a send to a serving thread does.
     @Test func aSendWithAReferenceWhilePiStartsIsHeldWithItsCopy() async throws {
