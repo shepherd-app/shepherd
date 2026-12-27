@@ -337,7 +337,7 @@ private struct DeleteWorktreeAgentForm: View {
         do {
             if case .worktreeInfo(let value) = try await query(.worktreeInfo) { info = value }
         } catch {
-            self.error = Self.message(error)
+            self.error = reviewErrorText(error)
         }
     }
 
@@ -346,7 +346,7 @@ private struct DeleteWorktreeAgentForm: View {
         error = nil
         let client: RemoteHostClient
         do { client = try self.client() } catch {
-            self.error = Self.message(error)
+            self.error = reviewErrorText(error)
             return
         }
         // Confirmed (with the warning shown): the thread closes at once, and the host's operation is followed
@@ -369,7 +369,7 @@ private struct DeleteWorktreeAgentForm: View {
                     if status.finished { return }
                 }
             } catch {
-                self.error = "Outcome not yet known: \(Self.message(error)). Don’t delete again."
+                self.error = "Outcome not yet known: \(reviewErrorText(error)). Don’t delete again."
             }
             try? await Task.sleep(for: .seconds(2))
         }
@@ -379,18 +379,13 @@ private struct DeleteWorktreeAgentForm: View {
         error = nil
         let client: RemoteHostClient
         do { client = try self.client() } catch {
-            self.error = Self.message(error)
+            self.error = reviewErrorText(error)
             return
         }
         let ref = ref
         ThreadClosingFlow.close(ref, hosts: hosts, navigator: navigator, title: "Couldn’t delete the agent") {
             _ = try await client.agentQuery(agentID: ref.agent, query: .deleteKeepingWorktree)
         }
-    }
-
-    private static func message(_ error: Error) -> String {
-        if case RemoteHostClientError.rejected(_, let message) = error { return message }
-        return String(describing: error)
     }
 }
 

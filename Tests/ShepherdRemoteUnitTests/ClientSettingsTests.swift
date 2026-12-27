@@ -430,11 +430,11 @@ struct ClientSettingsTests {
 
     @Test func museVerificationOnlyOpensHTTPSMetaOrigins() {
         for address in ["https://meta.ai/device", "https://www.meta.com/verify", "https://AUTH.Meta.AI/start", "https://meta.com/"] {
-            #expect(MuseAccount.verificationURL(address) != nil)
+            #expect(HostSignInProgress.museVerificationURL(address) != nil)
         }
         for address in ["http://meta.ai", "https://notmeta.com", "https://meta.ai.invalid", "file:///meta.com",
                         "https://meta.com@invalid.test", "https://user@meta.com", "https://:password@meta.ai", "https://@meta.com", "https://meta.ai:8443", "https://.meta.com"] {
-            #expect(MuseAccount.verificationURL(address) == nil)
+            #expect(HostSignInProgress.museVerificationURL(address) == nil)
         }
     }
 

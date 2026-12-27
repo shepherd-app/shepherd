@@ -238,14 +238,7 @@ public struct SHSubagentTrayHeader: View {
             .accessibilityLabel(summary.accessibilityLabel)
             .accessibilityAddTraits(.isHeader)
             Spacer(minLength: SH.Space.m)
-            Button(action: onToggle) {
-                Image(systemName: "chevron.down")
-                    .rotationEffect(.degrees(collapsed ? 180 : 0))
-                    .shComponentAnimation(.disclosure, value: collapsed)
-            }
-            .buttonStyle(.shIcon(size: m.headerButton))
-            .help(collapsed ? "Show the subagents" : "Collapse the subagents")
-            .accessibilityLabel(collapsed ? "Show the subagents" : "Collapse the subagents")
+            collapseButton(angle: 180)
         }
         .shComponentAnimation(.content, value: summary)
         .padding(.leading, m.headerLeading)
@@ -269,20 +262,24 @@ public struct SHSubagentTrayHeader: View {
             .accessibilityLabel(summary.accessibilityLabel)
             .accessibilityAddTraits(.isHeader)
             Spacer(minLength: SH.Space.m)
-            Button(action: onToggle) {
-                Image(systemName: "chevron.down")
-                    .rotationEffect(.degrees(collapsed ? -90 : 0))
-                    .shComponentAnimation(.disclosure, value: collapsed)
-            }
-            .buttonStyle(.shIcon(size: m.headerButton))
-            .help(collapsed ? "Show the subagents" : "Collapse the subagents")
-            .accessibilityLabel(collapsed ? "Show the subagents" : "Collapse the subagents")
+            collapseButton(angle: -90)
         }
         .shComponentAnimation(.content, value: summary)
         .padding(.leading, m.headerLeading)
         .padding(.trailing, m.headerTrailing)
         .frame(height: m.headerHeight)
         #endif
+    }
+
+    private func collapseButton(angle: Double) -> some View {
+        Button(action: onToggle) {
+            Image(systemName: "chevron.down")
+                .rotationEffect(.degrees(collapsed ? angle : 0))
+                .shComponentAnimation(.disclosure, value: collapsed)
+        }
+        .buttonStyle(.shIcon(size: size.metrics.headerButton))
+        .help(collapsed ? "Show the subagents" : "Collapse the subagents")
+        .accessibilityLabel(collapsed ? "Show the subagents" : "Collapse the subagents")
     }
 
     private var tally: Text {
@@ -399,7 +396,7 @@ public struct SHSubagentTrayRow: View {
                 if let added = run.added, let removed = run.removed {
                     SHDiffStat(added: added, removed: removed, font: .sh(.caption))
                 }
-                stateWord
+                SHSubagentStateWord(run: run)
             }
             trailing(m)
         }
@@ -419,8 +416,6 @@ public struct SHSubagentTrayRow: View {
         .accessibilityAction(named: "Open") { actions.open() }
         .accessibilityHint("Opens the run")
     }
-
-    private var stateWord: some View { SHSubagentStateWord(run: run) }
     #endif
 
     @ViewBuilder private func line(_ m: SHSubagentTrayMetrics) -> some View {
@@ -613,12 +608,9 @@ public struct SHDockStack<Tray: View, Queue: View>: View {
         #if os(macOS)
         // The boards' `.tray`: a raised card on `lift`, a hairline, 2pt over its header and 6pt under its rows.
         .padding(SHSubagentTrayMetrics.macCardPadding)
-        .background { Color.clear.shLift(RoundedRectangle(cornerRadius: radius)) }
-        .shBorder(sh.lineSubtle, radius: radius)
-        #else
-        .background { Color.clear.shLift(RoundedRectangle(cornerRadius: radius)) }
-        .shBorder(sh.lineSubtle, radius: radius)
         #endif
+        .background { Color.clear.shLift(RoundedRectangle(cornerRadius: radius)) }
+        .shBorder(sh.lineSubtle, radius: radius)
     }
 }
 

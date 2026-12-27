@@ -2,8 +2,7 @@ import Darwin
 import Foundation
 import os
 
-/// Timestamped stderr logging for the session server (and, historically,
-/// a separate executable).
+/// Timestamped stderr logging for the session server.
 public enum ShepherdLog {
     private static let formatter = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
 

@@ -98,7 +98,7 @@ final class AppsModel {
         }
         var result = [group(.mac, "On this Mac", root: nil, file: macFile)]
         for (id, name, path) in spaces {
-            let root = HooksModel.expand(path, home: home)
+            let root = MCPPiConfig.expandingHome(path, home: home)
             var space = group(.space(id), name, root: root, file: AppsFile.url(in: root))
             if space.problem == nil {
                 space.suggestions = suggestions(DevServerDiscovery.find(in: URL(fileURLWithPath: root, isDirectory: true)),
@@ -141,7 +141,7 @@ final class AppsModel {
         case .mac: file = macFile
         case .space(let id):
             guard let space = spaces().first(where: { $0.id == id }) else { return fail("That space is gone.") }
-            file = AppsFile.url(in: HooksModel.expand(space.path, home: home))
+            file = AppsFile.url(in: MCPPiConfig.expandingHome(space.path, home: home))
         }
         let failure = await Task.detached { () -> String? in
             do {
@@ -304,7 +304,7 @@ final class AppEditor: Identifiable {
 
     private static func folders(for scope: AppScope, model: AppsModel) -> [String] {
         guard case .space(let id) = scope, let space = model.spaces().first(where: { $0.id == id }) else { return [] }
-        return AppsModel.folders(in: HooksModel.expand(space.path, home: model.home))
+        return AppsModel.folders(in: MCPPiConfig.expandingHome(space.path, home: model.home))
     }
 
     /// The same folder text means a path in the space for a space's app and a path on the Mac for This Mac's, so a new
@@ -318,7 +318,7 @@ final class AppEditor: Identifiable {
 
     private func root(of scope: AppScope) -> String? {
         guard case .space(let id) = scope, let space = model.spaces().first(where: { $0.id == id }) else { return nil }
-        return HooksModel.expand(space.path, home: model.home)
+        return MCPPiConfig.expandingHome(space.path, home: model.home)
     }
 
     /// `folder` as the app at `old` (a space's folder; nil for This Mac) means it, written for `new`.

@@ -119,34 +119,13 @@ struct AutomationEditorSheet: View {
             VStack(spacing: 0) {
                 if loopsOn { loopKindRows }
                 if goal { goalSections } else {
-                if editing == nil, hosts.count > 1 {
-                    SheetRow("Host") {
-                        SHPopupMenu(hostName, minWidth: AppLayout.settingsPopupWidth) {
-                            ForEach(hosts, id: \.id) { option in
-                                Button(option.name) {
-                                    if host != option.id { folder = "" }
-                                    host = option.id
-                                }
-                            }
-                        }
-                        .accessibilityLabel("Host")
-                    }
-                }
+                hostRow(hosts, title: hostName)
                 SheetRow("Name") {
                     TextField("Name", text: $name, prompt: Text("Nightly migrations dry run").foregroundStyle(Color.sh.textTertiary))
                         .textFieldStyle(.sh)
                         .accessibilityLabel("Name")
                 }
-                SheetRow("Folder") {
-                    HStack(spacing: SH.Space.m) {
-                        TextField("Folder", text: $folder, prompt: Text("~/code/project").foregroundStyle(Color.sh.textTertiary))
-                            .textFieldStyle(.sh(mono: true))
-                            .accessibilityLabel("Folder")
-                        Button("Choose…") { picking = true }
-                            .buttonStyle(.sh(.ghost, size: .s))
-                            .accessibilityLabel("Choose folder")
-                    }
-                }
+                folderRow
                 SheetRow("Prompt", alignment: .firstTextBaseline) {
                     editor($prompt, focus: $promptFocused, height: AppLayout.promptEditorHeight, label: "Prompt")
                 }
@@ -636,14 +615,11 @@ extension AutomationEditorSheet {
         form = AutomationTriggerForm(settings)
     }
 
-    // MARK: Goal sections
-
-    @ViewBuilder var goalSections: some View {
-        section("What it works toward")
+    @ViewBuilder private func hostRow(_ options: [(id: UUID, name: String)], title: String) -> some View {
         if editing == nil, hosts.count > 1 {
             SheetRow("Host") {
-                SHPopupMenu(hosts.first { $0.id == host }?.name ?? PageHost.localName, minWidth: AppLayout.settingsPopupWidth) {
-                    ForEach(hosts.filter { vm.loopsServed($0.id) }, id: \.id) { option in
+                SHPopupMenu(title, minWidth: AppLayout.settingsPopupWidth) {
+                    ForEach(options, id: \.id) { option in
                         Button(option.name) {
                             if host != option.id { folder = "" }
                             host = option.id
@@ -653,6 +629,26 @@ extension AutomationEditorSheet {
                 .accessibilityLabel("Host")
             }
         }
+    }
+
+    private var folderRow: some View {
+        SheetRow("Folder") {
+            HStack(spacing: SH.Space.m) {
+                TextField("Folder", text: $folder, prompt: Text("~/code/project").foregroundStyle(Color.sh.textTertiary))
+                    .textFieldStyle(.sh(mono: true))
+                    .accessibilityLabel("Folder")
+                Button("Choose…") { picking = true }
+                    .buttonStyle(.sh(.ghost, size: .s))
+                    .accessibilityLabel("Choose folder")
+            }
+        }
+    }
+
+    // MARK: Goal sections
+
+    @ViewBuilder var goalSections: some View {
+        section("What it works toward")
+        hostRow(hosts.filter { vm.loopsServed($0.id) }, title: hosts.first { $0.id == host }?.name ?? PageHost.localName)
         SheetRow("Name") {
             TextField("Name", text: $name, prompt: Text("Checkout latency").foregroundStyle(Color.sh.textTertiary))
                 .textFieldStyle(.sh)
@@ -834,16 +830,7 @@ extension AutomationEditorSheet {
             }
         }
         section("Where it runs")
-        SheetRow("Folder") {
-            HStack(spacing: SH.Space.m) {
-                TextField("Folder", text: $folder, prompt: Text("~/code/project").foregroundStyle(Color.sh.textTertiary))
-                    .textFieldStyle(.sh(mono: true))
-                    .accessibilityLabel("Folder")
-                Button("Choose…") { picking = true }
-                    .buttonStyle(.sh(.ghost, size: .s))
-                    .accessibilityLabel("Choose folder")
-            }
-        }
+        folderRow
         SheetRow("Threads run on") {
             HStack(spacing: SH.Space.m) {
                 SHPopupMenu(LoopWords.placement(loop.placement, hostName: nil), minWidth: 0) {

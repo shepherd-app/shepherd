@@ -33,13 +33,13 @@ public enum DesignReferencePresentation {
         case .board:
             return "Sends " + list(["a picture", "the board’s HTML"] + counts) + from + "."
         case .page:
-            let boards = count(outline.boards ?? 0, "board")
+            let boards = nativeCount(outline.boards ?? 0, "board")
             let contents = (outline.boards ?? 0) == 0 ? ["all 0 boards on this page"]
                 : ["a picture and the HTML of all \(boards) on this page"]
             return "Sends " + list(contents + counts) + from + "."
         case .design:
             let held = outline.boards ?? 0, total = outline.boardCount ?? held
-            let boards = total > held ? "its first \(held) of \(total) boards" : "its \(count(held, "board"))"
+            let boards = total > held ? "its first \(held) of \(total) boards" : "its \(nativeCount(held, "board"))"
             return "Sends " + list(["a picture and the HTML of each of \(boards)"] + counts) + from + "."
         }
     }
@@ -48,14 +48,14 @@ public enum DesignReferencePresentation {
     /// has none of).
     public static func gets(_ outline: DesignReferenceOutline) -> [String] {
         if outline.kind == .page {
-            let boards = count(outline.boards ?? 0, "board")
+            let boards = nativeCount(outline.boards ?? 0, "board")
             return ["all \(boards)"] + ((outline.boards ?? 0) > 0 ? ["picture", "html"] : []) + counts(outline)
         }
         return ["picture", "html"] + counts(outline)
     }
 
     static func counts(_ outline: DesignReferenceOutline) -> [String] {
-        [(outline.styles, "style"), (outline.tokens, "token")].filter { $0.0 > 0 }.map { count($0.0, $0.1) }
+        [(outline.styles, "style"), (outline.tokens, "token")].filter { $0.0 > 0 }.map { nativeCount($0.0, $0.1) }
     }
 
     /// The chip's version: "v23".
@@ -207,10 +207,6 @@ public enum DesignReferencePresentation {
 
     public static func day(_ date: Date) -> String {
         date.formatted(.dateTime.month(.abbreviated).day())
-    }
-
-    static func count(_ value: Int, _ noun: String) -> String {
-        "\(value) \(noun)\(value == 1 ? "" : "s")"
     }
 
     static func list(_ parts: [String]) -> String {

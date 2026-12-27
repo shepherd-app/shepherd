@@ -26,7 +26,6 @@ struct CaptureMicrophone: Equatable, Sendable, Identifiable {
         return Choice(uid: nil, name: fallback, fellBack: true)
     }
 
-    /// The fallback note: "The microphone you chose isn't connected; using the system default."
     static let fellBackNote = "The microphone you chose isn't connected, so captures use the system default."
 
     /// This Mac's microphones, and the default's name.

@@ -3,73 +3,25 @@ import UIKit
 import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdViews
 
 // The context meter on iPad and iPhone (ContextIdeas › A: its own circle, beside Send, in the
 // same spot as on the Mac; a tap opens the details as a sheet), and compactions in the thread.
 // The presentation is derived in ShepherdRemote once per change; this maps it onto ShepherdUI's
 // components, as the Mac's `Thread/ContextMeter.swift` does.
 
-extension SHContextRingState {
-    init(_ ring: NativeContextMeter.Ring) {
-        switch ring {
-        case .empty: self = .empty
-        case .compacting: self = .compacting
-        case .estimated: self = .estimated
-        case .fill(let fraction, let tone): self = .fill(fraction, SHContextTone(tone))
-        }
-    }
-}
-
-extension SHContextTone {
-    init(_ tone: NativeContextMeter.Tone) {
-        switch tone {
-        case .calm: self = .calm
-        case .warning: self = .warning
-        case .critical: self = .critical
-        }
-    }
-}
-
 extension SHContextDetailsModel {
     init(_ details: NativeContextDetails) {
-        let variant: Variant = switch details.variant {
-        case .empty: .empty
-        case .simple: .simple
-        case .split: .split
-        case .almostFull: .almostFull
-        case .compacted: .compacted
-        case .compacting(let started): .compacting(startedAt: Date(timeIntervalSince1970: started / 1000))
-        }
-        func part(_ part: NativeContextDetails.Part?) -> Part? {
-            switch part {
-            case .system?: .system
-            case .instructions?: .instructions
-            case .messages?: .messages
-            case .toolResults?: .toolResults
-            case .toolCalls?: .toolCalls
-            case .reasoning?: .reasoning
-            case .images?: .images
-            case .other?: .other
-            case nil: nil
-            }
-        }
-        func kind(_ kind: NativeContextItem.Kind) -> ItemKind {
-            switch kind {
-            case .file: .file
-            case .command: .command
-            case .tool: .tool
-            }
-        }
         self.init(
-            variant: variant, title: details.title, meta: details.meta, total: details.total, ofWindow: details.ofWindow,
-            trailing: details.trailing, segments: details.segments.map { Segment(part: part($0.part), fraction: $0.fraction) },
+            variant: Variant(details.variant), title: details.title, meta: details.meta, total: details.total, ofWindow: details.ofWindow,
+            trailing: details.trailing, segments: details.segments.map { Segment(part: $0.part.map(Part.init), fraction: $0.fraction) },
             mark: details.mark, markLabel: details.markLabel,
             rows: details.rows.map { row in
-                Row(part: part(row.part) ?? .system, label: row.label, value: row.value,
+                Row(part: Part(row.part), label: row.label, value: row.value,
                     children: row.children.map { Child(label: $0.label, value: $0.value) })
             },
             free: details.free,
-            items: details.largest.map { Item(id: $0.entryID, kind: kind($0.kind), label: $0.label, value: $0.value) },
+            items: details.largest.map { Item(id: $0.entryID, kind: ItemKind($0.kind), label: $0.label, value: $0.value) },
             note: details.note, emphasis: details.emphasis, footnote: details.footnote, showsSummary: details.summaryEntryID != nil,
             compactOffered: details.compactOffered, supportsCompactInstructions: details.supportsCompactInstructions)
     }

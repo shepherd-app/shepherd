@@ -386,7 +386,7 @@ final class GlanceBridge {
         let title: String = if case .automation(let name) = attention.origin { name } else { attention.thread }
         return SHGlance.Item(
             host: attention.ref.host.uuidString, agent: attention.ref.agent.rawValue, title: title, state: .needsYou,
-            hostName: attention.hostName, since: attention.since.map(date), tag: attention.reason, question: attention.question,
+            hostName: attention.hostName, since: attention.since.map(Date.init(milliseconds:)), tag: attention.reason, question: attention.question,
             options: options, confirms: confirms, dialogID: attention.dialogID,
             session: attention.session.map { SHGlance.Session(piSessionID: $0.piSessionID, generation: $0.generation) })
     }
@@ -398,8 +398,8 @@ final class GlanceBridge {
         case .idle, .done: row.failed ? .failed : .done
         }
         let since: Date? = switch row.clock {
-        case .elapsed(let at): date(at)
-        case .ago(let at): date(at)
+        case .elapsed(let at): Date(milliseconds: at)
+        case .ago(let at): Date(milliseconds: at)
         case nil: nil
         }
         let subagents = row.subagents + row.subagentsDone > 0
@@ -412,9 +412,6 @@ final class GlanceBridge {
             changes: row.changes.map { SHGlance.Changes(files: $0.files, added: $0.added, removed: $0.removed) },
             queued: row.queued, goal: row.goal)
     }
-
-    /// Milliseconds since 1970 as a date.
-    private static func date(_ milliseconds: Double) -> Date { Date(timeIntervalSince1970: milliseconds / 1000) }
 }
 
 extension MobileHosts {

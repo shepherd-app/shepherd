@@ -361,7 +361,7 @@ struct ThreadView: View {
                             SHRenderProbe.scrollEvent("thread.write.L6", "history.prepended", from: tailGuard, target: first, kind: "layout")
                         }
                         historyAnchor.prepended(firstID: first, session: store.sessionKey, active: active) { [weak historyAnchor] id in
-                            ThreadScrollTrace.write("thread.write.M5", "history.materialize", in: tailGuard.scrollView(), target: id)
+                            SHRenderProbe.scrollEvent("thread.write.M5", "history.materialize", from: tailGuard.scrollView(), target: id)
                             historyAnchor?.position.scrollTo(id: id, anchor: .top)
                         }
                     }
@@ -408,7 +408,7 @@ struct ThreadView: View {
                         // The guard walks the scroll view itself while it repairs one, and is not fought.
                         if follower.observe(from: old, to: new, gesture: gesture, nativeAnchor: nativeTail,
                                            repinsShift: settling && !historyAnchor.animating && !input.decelerating), !tailGuard.repairing {
-                            ThreadScrollTrace.write("thread.write.M1", "follower.repin", in: tailGuard.scrollView(), target: Self.bottomID)
+                            SHRenderProbe.scrollEvent("thread.write.M1", "follower.repin", from: tailGuard.scrollView(), target: Self.bottomID)
                             proxy.scrollTo(Self.bottomID, anchor: .bottom)
                         }
                         tailGuard.distance = new.distance
@@ -434,7 +434,7 @@ struct ThreadView: View {
                             // follower lands the echo and the collapsing tray together as their layout
                             // arrives, instead of two competing jumps.
                             if !wasFollowing {
-                                ThreadScrollTrace.write("thread.write.M9", "send", in: tailGuard.scrollView(), target: Self.bottomID)
+                                SHRenderProbe.scrollEvent("thread.write.M9", "send", from: tailGuard.scrollView(), target: Self.bottomID)
                                 proxy.scrollTo(Self.bottomID, anchor: .bottom)
                             }
                             tailGuard.asked()
@@ -467,7 +467,7 @@ struct ThreadView: View {
                                  historyAnchor.cancel()
                                  follower.jumpToLatest()
                                  jumpedTurn = nil
-                                 ThreadScrollTrace.write("thread.write.M10", "jumpToLatest", in: tailGuard.scrollView(), target: Self.bottomID)
+                                 SHRenderProbe.scrollEvent("thread.write.M10", "jumpToLatest", from: tailGuard.scrollView(), target: Self.bottomID)
                                  proxy.scrollTo(Self.bottomID, anchor: .bottom)
                                  tailGuard.asked()
                              } : nil, finder: finder, queueState: queueState, contextDetailsOpen: contextDetailsOpen,
@@ -1162,7 +1162,7 @@ struct ThreadView: View {
                                                 jumped: jumpedTurn, place: place) else {
                 jumpedTurn = nil
                 follower.jumpToLatest()
-                ThreadScrollTrace.write("thread.write.M11", "turnCommand.latest", in: tailGuard.scrollView(), target: Self.bottomID)
+                SHRenderProbe.scrollEvent("thread.write.M11", "turnCommand.latest", from: tailGuard.scrollView(), target: Self.bottomID)
                 proxy.scrollTo(Self.bottomID, anchor: .bottom)
                 tailGuard.asked()
                 return
@@ -1225,7 +1225,7 @@ struct ThreadView: View {
     }
 
     private func jumpWithProxy(to id: String, caller: String, proxy: ScrollViewProxy) {
-        ThreadScrollTrace.write("thread.write.M11", caller, in: tailGuard.scrollView(), target: id)
+        SHRenderProbe.scrollEvent("thread.write.M11", caller, from: tailGuard.scrollView(), target: id)
         withSHAnimation(.scroll) { proxy.scrollTo(id, anchor: .top) }
     }
 
@@ -2113,14 +2113,14 @@ private struct CommentAnswer: ViewModifier {
 }
 
 /// One thread row, drawn over the rows after it while a design reference's preview in it is open
-/// (`ReferencePreviewOpenKey`), so a preview that opens below its chip stays on top.
+/// (`SHPreviewOpenKey`), so a preview that opens below its chip stays on top.
 private struct ThreadRowLayer<Content: View>: View {
     @ViewBuilder let content: Content
     @State private var raised = false
 
     var body: some View {
         VStack(spacing: 0) { content }
-            .onPreferenceChange(ReferencePreviewOpenKey.self) { open in
+            .onPreferenceChange(SHPreviewOpenKey.self) { open in
                 MainActor.assumeIsolated { if raised != open { raised = open } }
             }
             .zIndex(raised ? 1 : 0)

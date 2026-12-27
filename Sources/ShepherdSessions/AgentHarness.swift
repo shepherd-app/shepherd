@@ -240,7 +240,8 @@ public struct KestrelHarness: AgentHarness {
                             serviceTiers: tiers.isEmpty ? nil : tiers, contexts: contexts.isEmpty ? nil : contexts, withoutImages: blind,
                             names: ModelListing.names(named))
     }
-    public func runs(_ config: NewAgentConfig) -> Bool { KestrelLaunch.runs(config) }
+    /// A fork, a side chat or a thread another Mac moved here continues a Kestrel conversation its caller copied (`KestrelSessionFile`).
+    public func runs(_ config: NewAgentConfig) -> Bool { true }
 
     public func check(model: String) throws { _ = try KestrelLaunch.model(model, endpointProviders: engine.endpointProviders) }
 
@@ -661,4 +662,10 @@ public enum AgentHarnesses {
         }
         return rows
     }
+}
+
+/// Why a harness can't start or list its models, in words for the person.
+struct HarnessProblem: LocalizedError, CustomStringConvertible {
+    let description: String
+    var errorDescription: String? { description }
 }

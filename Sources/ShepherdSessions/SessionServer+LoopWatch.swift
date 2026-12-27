@@ -32,10 +32,7 @@ extension SessionServer {
                 await server?.enqueueValue { server?.loopStore.saveDigest(digest) }
             },
             notify: { id, title, body, kind in
-                await MainActor.run {
-                    guard let server, !server.relayAutomationNotifyToLocalApp(title: title, body: body, kind: kind, automationID: id) else { return }
-                    server.automationHosting?.notify(title, body)
-                }
+                await server?.notifyLoop(id, title: title, body: body, kind: kind)
                 await server?.enqueueValue { server?.pushNotifications.sendLoop(id, kind: kind, title: title, preview: body) }
             })
         host.signal = { id, name, text in

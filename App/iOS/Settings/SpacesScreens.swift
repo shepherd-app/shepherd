@@ -545,7 +545,7 @@ private struct SpaceMCP: View {
             if let problem { SettingsFootnote(problem, tone: .failed) }
             SettingsFootnote(model.canUseMCP ? "Credentials stay on the host." : "Sign in on the host. Credentials stay there.")
         }
-        .background { MobileMCPBrowserAnchor(browser: browser).allowsHitTesting(false) }
+        .background { SignInBrowserAnchor(browser: browser).allowsHitTesting(false) }
     }
 
     private func signIn(_ server: ClientSpaceConfiguration.Server) {
