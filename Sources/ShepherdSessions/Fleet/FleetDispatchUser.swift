@@ -20,7 +20,7 @@ extension FleetDispatch {
         // A retry of a send that already went answers what it made.
         if let existing = outbound[id] {
             guard commitLedger(.outbound(id)) else { return reply(.failure(Self.writeRefusal)) }
-            return reply(.success(existing.summary))
+            return reply(.success(stopStatus(existing).summary))
         }
         let task = thread.task.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !task.isEmpty, task.utf8.count <= FleetDispatchProtocol.maxTaskBytes else {

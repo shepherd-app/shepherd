@@ -47,7 +47,7 @@ extension FleetDispatch {
         let rows = all.prefix(Self.listRowsMax).map { record -> FleetDispatchListRow in
             let mine = record.parentAgentID == agentID
             let shown = mine || record.titleGiven
-            return FleetDispatchListRow(dispatchID: record.id.uuidString.lowercased(), state: record.state.rawValue, host: record.targetHostName?.listLabel(),
+            return FleetDispatchListRow(dispatchID: record.id.uuidString.lowercased(), state: localStopPending(record) ? "stop pending" : record.state.rawValue, host: record.targetHostName?.listLabel(),
                                         title: shown ? record.title.listLabel() : "(untitled)", branch: shown ? record.branch?.listLabel() : nil,
                                         mine: mine, closed: record.closeReport != nil)
         }

@@ -849,6 +849,8 @@ public final class RemoteHostClient: @unchecked Sendable {
             capabilities.contains(RemoteProtocol.nativeImagesCapability) ? nil : "Update Shepherd on the host to see this thread's images."
         case .setServiceTier:
             capabilities.contains(RemoteProtocol.nativeServiceTierCapability) ? nil : "Update Shepherd on the host to change its speed."
+        case .questionPreview:
+            capabilities.contains(RemoteProtocol.nativeQuestionPreviewCapability) ? nil : "Update Shepherd on the host to enlarge question pictures."
         case .stopBackgroundTask, .backgroundOutput:
             capabilities.contains(RemoteProtocol.nativeBackgroundTasksCapability) ? nil : "Update Shepherd on the host to control background tasks."
         case .send where !request.images.isEmpty:
@@ -874,6 +876,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         let before = value.supportedActions
         for (capability, action) in [(RemoteProtocol.checkpointRecoveryCapability, "checkpointRecovery"), (RemoteProtocol.nativeRetryCapability, "retry"), (RemoteProtocol.nativeInterruptCapability, "interrupt"),
                                      (RemoteProtocol.nativeServiceTierCapability, "setServiceTier"), (RemoteProtocol.nativeGoalCapability, "goal"),
+                                     (RemoteProtocol.nativeQuestionPreviewCapability, "questionPreview"),
                                      (RemoteProtocol.nativeImagesCapability, "images"), (RemoteProtocol.nativeReplyImagesCapability, "replyImages"),
                                      (RemoteProtocol.nativeQueueSubagentCapability, "queueSubagent"), (RemoteProtocol.nativeBackgroundTasksCapability, "backgroundTasks"),
                                      (RemoteProtocol.designReferencesCapability, "designReferences")]
@@ -1012,7 +1015,7 @@ public final class RemoteHostClient: @unchecked Sendable {
     /// `cancellable`). Everything with an operation id is a mutation whose outcome must be heard.
     static func isRead(_ request: NativeThreadRequest) -> Bool {
         switch request {
-        case .snapshot, .transcriptSnapshot, .subagentTranscript, .image, .backgroundOutput: true
+        case .snapshot, .transcriptSnapshot, .subagentTranscript, .image, .questionPreview, .backgroundOutput: true
         default: false
         }
     }

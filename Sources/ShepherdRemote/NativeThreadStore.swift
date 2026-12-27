@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Observation
 import os
@@ -2939,7 +2940,7 @@ public final class NativeThreadStore {
     }
 
     /// Send `text` as a new user message carrying `record` (what a design screen asks of its agent:
-    /// Variations, another direction), without touching the draft. While pi works it waits in the
+    /// Variations), without touching the draft. While pi works it waits in the
     /// queue; the host fences the record ahead of it where it takes one.
     public func send(text: String, designContext record: DesignViewRecord?, delivery: NativeThreadDelivery = .followUp) async {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, await readyToAct(),
@@ -3241,6 +3242,26 @@ public final class NativeThreadStore {
         let operation = UUID()
         await perform(.stopBackgroundTask(expectedSessionID: current.piSessionID, generation: current.generation, operationID: operation,
                                           taskID: id), operation: operation, current: current)
+    }
+
+    @ObservationIgnored private var previewRead = UUID()
+
+    /// Call only for the visible fullscreen option, e.g. in a task keyed by picture.previewToken.
+    /// Cancel that task on dismissal or selection change. Keep the dock picture on nil.
+    public func questionPreview(dialogID: String, option: NativeQuestionOption) async -> CGImage? {
+        let read = UUID(), run = epoch
+        previewRead = read
+        guard ready, let current = snapshot, let request, let picture = option.picture,
+              let token = picture.previewToken, picture.option == option.number else { return nil }
+        let query = NativeQuestionPreview(sessionID: current.piSessionID, generation: current.generation,
+                                          dialogID: dialogID, option: option.number, token: token)
+        return await NativeQuestionPictures.preview(query, fetch: request) {
+            guard self.previewRead == read, self.epoch == run, self.ready, self.loadError == nil,
+                  self.supportedActions.contains("questionPreview"), self.snapshot?.piSessionID == query.sessionID,
+                  self.snapshot?.generation == query.generation, let dialog = self.dialogs.first,
+                  dialog.id == dialogID, dialog.unavailable == nil else { return false }
+            return dialog.pictures?.contains(picture) == true
+        }
     }
 
     /// The end of what a background task printed; nil when the host can't be asked or can't read it.
