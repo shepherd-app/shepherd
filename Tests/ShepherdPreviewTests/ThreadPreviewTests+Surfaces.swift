@@ -31,6 +31,7 @@ extension ThreadPreviewTests {
         case redesignedComposerInThread
         case projectTaskReferences
         case projectTaskReferencesNarrow
+        case orchestratorQuestion
         case questionPicturesPicking
         case questionPicturesCloser
         case questionPicturesCloserTall
@@ -170,6 +171,7 @@ extension ThreadPreviewTests {
         case .redesignedComposerInThread: try await redesignedComposerInThread()
         case .projectTaskReferences: try await projectTaskReferences()
         case .projectTaskReferencesNarrow: try await projectTaskReferencesNarrow()
+        case .orchestratorQuestion: try await orchestratorQuestion()
         case .questionPicturesPicking: try await questionPicturesPicking()
         case .questionPicturesCloser: try await questionPicturesCloser()
         case .questionPicturesCloserTall: try await questionPicturesCloserTall()

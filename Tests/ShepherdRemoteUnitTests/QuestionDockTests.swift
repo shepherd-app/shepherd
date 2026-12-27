@@ -1,3 +1,4 @@
+import Foundation
 import ShepherdProtocol
 import Testing
 @testable import ShepherdRemote
@@ -17,6 +18,31 @@ struct QuestionDockTests {
         dialog.consultation = .init(address: .init(work: 3, questionID: .init(), attempt: .init()),
                                     leadID: .init(), workerID: .init(), workTitle: "Layout", surface: .leadDecision)
         #expect(NativeQuestionPrompt(dialog: dialog).consultation == dialog.consultation)
+    }
+
+    @Test func queuedDecisionPreservesOriginalAnswersAndPictures() throws {
+        let option = "Drop it (Recommended)\nRebuild on unfold."
+        var dialog = NativeThreadDialog(id: "q", kind: .input, title: "W14 · Keep the old view?\n\nTradeoffs",
+                                        options: [option, "Keep it"], pictures: [.init(option: 1, imageID: "picture")])
+        let address = WorkerConsultation.Address(work: 14, questionID: UUID(), attempt: UUID())
+        dialog.consultation = .init(address: address, leadID: .init(), workerID: .init(), workTitle: "Duo split", surface: .leadDecision)
+        dialog.pendingQuestionCount = 2
+        let restored = try JSONDecoder().decode(NativeThreadDialog.self, from: JSONEncoder().encode(dialog))
+        let prompt = NativeQuestionPrompt(dialog: restored)
+        #expect(prompt.question == "Keep the old view?")
+        #expect(prompt.details == "Tradeoffs")
+        #expect(prompt.leadDecision == dialog.consultation)
+        #expect(prompt.questionCount(visible: 1) == 2)
+        #expect(prompt.options.first?.picture?.imageID == "picture")
+        #expect(prompt.dialogAnswer(.option(prompt.options[0])) == .input(value: option))
+        #expect(prompt.dialogAnswer(.skip) == .cancel)
+
+        dialog.pendingQuestionCount = nil
+        dialog.consultation = .init(address: address, leadID: .init(), workerID: .init(), workTitle: "Duo split", surface: .workerOverride)
+        let worker = NativeQuestionPrompt(dialog: dialog)
+        #expect(worker.leadDecision == nil)
+        #expect(worker.question == "W14 · Keep the old view?")
+        #expect(worker.questionCount(visible: 1) == 1)
     }
 
     // MARK: Several answers

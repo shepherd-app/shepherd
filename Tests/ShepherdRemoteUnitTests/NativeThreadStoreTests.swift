@@ -1709,6 +1709,28 @@ struct NativeThreadStoreTests {
         #expect(olderHost.actions.isEmpty)
     }
 
+    @Test func workerAnswerRacingTheLeadLeavesTheNextDecisionAndDraftAlone() async {
+        func decision(_ work: Int) -> NativeThreadDialog {
+            var dialog = NativeThreadDialog(id: "decision-\(work)", kind: .input, title: "Keep it?")
+            dialog.consultation = .init(address: .init(work: work, questionID: UUID(), attempt: UUID()),
+                                        leadID: .init(), workerID: .init(), workTitle: "Layout", surface: .leadDecision)
+            return dialog
+        }
+        let first = decision(14), next = decision(15)
+        let (store, host, task) = await started(F.snapshot(revision: 1, dialogs: [first]))
+        defer { task.cancel() }
+        store.draft = "Unsent follow-up"
+        host.snapshot = F.snapshot(revision: 2, dialogs: [next])
+        host.action = { _ in .failure(code: "dialog_unavailable", message: "Refresh the thread.") }
+        await store.answer(dialogID: first.id, sessionID: "s", generation: "g", answer: .cancel)
+        #expect(store.notice == nil)
+        #expect(store.dialogs == [next])
+        #expect(store.draft == "Unsent follow-up")
+        await store.answer(dialogID: first.id, sessionID: "s", generation: "g", answer: .input(value: "Yes"))
+        #expect(host.actions.count == 1)
+        #expect(store.dialogs == [next])
+    }
+
     @Test func answersGoOnlyToAnAvailableDialogOfTheCurrentSession() async {
         let dialogs = [NativeThreadDialog(id: "ok", kind: .confirm, title: "Sure?"),
                        NativeThreadDialog(id: "ext", kind: .editor, title: "Edit", unavailable: "external-editor")]

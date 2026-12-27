@@ -3370,6 +3370,7 @@ public final class NativeThreadStore {
         if case .answer = action { answeringStartup = current.initializing == true }
         else { answeringStartup = false }
         var wasAccepted = false
+        var refusedConsultation: (id: String, message: String)?
         // A follow-up sent while a turn runs waits in the queue until the turn ends.
         let queued = current.running && delivery == .followUp
         let hostQueues = current.queue != nil
@@ -3497,7 +3498,12 @@ public final class NativeThreadStore {
                 if case .retry(let sessionID, _, _, _, let checkpoint?) = action {
                     recordRecoveryRefusal(code: code, sessionID: sessionID, checkpoint: checkpoint)
                 }
-                notice = message
+                if code == "dialog_unavailable", case .answer(_, _, _, let id, _) = action,
+                   current.dialogs.contains(where: { $0.id == id && $0.consultation != nil }) {
+                    refusedConsultation = (id, message)
+                } else {
+                    notice = message
+                }
                 modelUnavailable = code == "model_unavailable"
                 if code == "stale_session" { ready = false }
             default:
@@ -3533,6 +3539,12 @@ public final class NativeThreadStore {
         // Actions retain the ready-to-send contract. A stale-session refusal, startup answer
         // or actual connection loss still takes refresh's full bootstrap path.
         await refresh()
+        // A worker may have answered while the lead's click was in flight. Only
+        // show a refusal on the card it belongs to, never on the next decision.
+        if let refusedConsultation, epoch == run, notice == nil,
+           dialogs.contains(where: { $0.id == refusedConsultation.id }) {
+            notice = refusedConsultation.message
+        }
         if let (setting, _) = picked, picks[setting]?.id == operation, !ready || Task.isCancelled {
             picks[setting] = nil
             deriveChrome()

@@ -219,6 +219,7 @@ struct ConsultationTests {
             Issue.record("No lead snapshot"); return
         }
         #expect(queued.dialogs.count == 1)
+        #expect(queued.dialogs.first?.pendingQuestionCount == 2)
         let head = try #require(queued.dialogs.first)
         #expect(head.consultation == .init(address: skipped, leadID: lead, workerID: one, workTitle: "One", surface: .leadDecision))
         let queuedID = try #require(server.queue.sync { server.rpcThread(forAgent: lead)?.dialogs.last?.id })
@@ -266,6 +267,7 @@ struct ConsultationTests {
             Issue.record("No lead snapshot"); return
         }
         let dialog = try #require(now.dialogs.first)
+        #expect(dialog.pendingQuestionCount == nil)
         #expect(dialog.consultation?.workerID == two && dialog.consultation?.workTitle == "Two")
         #expect(dialog.title.contains("Layout?") && dialog.options == ["A", multiline])
         #expect(dialog.pictures?.first?.option == 1 && dialog.pictures?.first?.byteCount == 2)

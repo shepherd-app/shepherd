@@ -35,6 +35,15 @@ public struct NativeQuestionPrompt: Equatable, Sendable {
     public var reply: Reply
     /// The local work and thread link for a worker question. Skip sends .cancel, not Stop.
     public var consultation: WorkerConsultation.Dock?
+    private var pendingQuestionCount: Int?
+
+    public func questionCount(visible: Int) -> Int {
+        max(visible, pendingQuestionCount ?? 0)
+    }
+
+    public var leadDecision: WorkerConsultation.Dock? {
+        consultation?.surface == .leadDecision ? consultation : nil
+    }
     /// The title's first paragraph, on one line: the headline.
     public var question: String
     /// The rest of the title after its first blank line, folded under the question as Details;
@@ -65,7 +74,13 @@ public struct NativeQuestionPrompt: Equatable, Sendable {
     public init(dialog: NativeThreadDialog) {
         id = dialog.id
         consultation = dialog.consultation
+        pendingQuestionCount = dialog.pendingQuestionCount
         (question, details) = Self.split(dialog.title)
+        // Older clients need the W number in the title. Here the source row carries it.
+        if let dock = dialog.consultation, dock.surface == .leadDecision {
+            let prefix = "W\(dock.address.work) · "
+            if question.hasPrefix(prefix) { question.removeFirst(prefix.count) }
+        }
         message = dialog.message.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
         // A hook's consent prompt, where no card draws it: a human title and everything trusted, unfolded.
         if let hook = NativeHookPrompt(dialog)?.readable { question = hook.question; message = hook.message; details = nil }

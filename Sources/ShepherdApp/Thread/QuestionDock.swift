@@ -47,7 +47,7 @@ struct QuestionDock: View {
          looking: Int? = nil, pictures: NativeQuestionPictures? = nil,
          answer: @escaping (NativeQuestionAnswer) -> Void, setHidden: @escaping (Bool) -> Void) {
         self.prompt = prompt
-        self.count = count
+        self.count = prompt.questionCount(visible: count)
         self.enabled = enabled
         self.hidden = hidden
         self.focused = focused
@@ -77,6 +77,9 @@ struct QuestionDock: View {
                                answerEnabled: enabled && prompt.answer(Self.picks(selection)) != nil, keys: hints,
                                pictures: Self.pictures(prompt, pictures), openBoard: references.map { references in
                                    { number in Self.board(prompt, number).map(references.io.open) }
+                               },
+                               source: prompt.leadDecision.map {
+                                   SHQuestionSource(work: $0.address.work, title: $0.workTitle, workerID: $0.workerID.rawValue)
                                },
                                answer: { send($0) }, skip: { if enabled { answer(.skip) } }, hide: { setHidden(true) })
                     .shTransition(.content)
