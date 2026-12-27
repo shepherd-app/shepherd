@@ -166,7 +166,7 @@ struct FleetWorkerFenceTests {
         let dir = try makeScratchDirectory("worker-fence")
         defer { try? FileManager.default.removeItem(at: dir) }
         let fleet = engine(dir)
-        defer { fleet.stop() }
+        defer { fleet.queue.sync { fleet.stop() } }
         let stored = workerRecord()
         fleet.inbound[stored.id] = .init(record: stored)
         fleet.inbound[stored.id]?.workerLaunch = FleetDispatch.WorkerLaunch(agent: AgentID(), marker: UUID(), earliestBirth: 1)
@@ -174,19 +174,20 @@ struct FleetWorkerFenceTests {
         let quiet = Locked(false)
         fleet.host.stopWorker = { _ in Task { quiet.current } }
         // Replies land on the engine queue, so the MainActor test observes settled state instead.
+        // Stops and drains run on the queue too, never racing its timer and task mutations.
         func state() -> (stop: FleetDispatch.WorkerStop?, state: FleetDispatchState, stopping: Bool) {
             fleet.queue.sync {
                 (fleet.inbound[stored.id]?.workerStop, fleet.inbound[stored.id]?.record.state ?? .failed,
                  fleet.stoppingWorkers.contains(stored.id))
             }
         }
-        fleet.requestWorkerStop(stored.id, reason: .cancel)
+        fleet.queue.sync { fleet.requestWorkerStop(stored.id, reason: .cancel) }
         #expect(state().stop == .cancel && state().state == .preparing)
         try await Fleet.wait("unquiet stop stays pending") { state().stopping == false }
         let loud = state()
         #expect(loud.stop == .cancel && loud.state == .preparing)
         quiet.withValue { $0 = true }
-        fleet.drainWorkerStop(stored.id)
+        fleet.queue.sync { fleet.drainWorkerStop(stored.id) }
         try await Fleet.wait("quiet stop settles") { state().stop == nil }
         #expect(state().state == .cancelled)
         let data = try Data(contentsOf: dir.appendingPathComponent(FleetDispatch.inboundFile))
@@ -226,12 +227,15 @@ struct FleetWorkerFenceTests {
         var stored = workerRecord(.failed)
         stored.failure = FleetDispatchCode.commitUnreachable
         fleet.inbound[stored.id] = .init(record: stored)
+        fleet.inbound[stored.id]?.unsent = true
         try #require(fleet.commitLedger(.inbound(stored.id)))
         var answer: FleetDispatchRecord?
         fleet.control(stored.id, .cancel, from: peer) { answer = try? $0.get() }
         #expect(answer?.state == .failed)
         #expect(fleet.inbound[stored.id]?.cancelledBySender == true)
         #expect(fleet.savedInbound[stored.id]?.cancelledBySender == true)
+        #expect(fleet.inbound[stored.id]?.unsent == false)
+        #expect(fleet.savedInbound[stored.id]?.unsent == false)
         // A delayed replacement bundle must not restart it.
         var repeated = repeatCreate(for: stored)
         let hash = FleetHash(a: 0, b: 0, c: 0, d: 0)

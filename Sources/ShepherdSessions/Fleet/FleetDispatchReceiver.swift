@@ -462,7 +462,9 @@ extension FleetDispatch {
             if control == .cancel {
                 // Settled (a live worker drains through the stop above): Stop is final. Record the
                 // sender's release before answering so a delayed replacement create restarts nothing.
+                // The answer carries the record, so it isn't pushed too.
                 inbound[id]?.cancelledBySender = true
+                inbound[id]?.unsent = false
                 return replyAfterCommit(id, reply: reply)
             }
         }
