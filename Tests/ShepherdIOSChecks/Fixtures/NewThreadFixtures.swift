@@ -371,7 +371,7 @@ enum NewThreadFixtures {
         let microphone = SilentMicrophone()
         MobileDictation.shared.driver.makeEngine = { _ in SilentEngine() }
         MobileDictation.shared.driver.makeMicrophone = { microphone }
-        MobileDictation.shared.toggle(DictationComposer(id: MobileDictation.newThreadKey(window: MobileWindowSeed.lone.id), read: { model.prompt }, write: { model.prompt = $0 },
+        MobileDictation.shared.driver.toggle(DictationComposer(id: MobileDictation.newThreadKey(window: MobileWindowSeed.lone.id), read: { model.prompt }, write: { model.prompt = $0 },
                                                         selection: { nil }, send: {}))
         await FixtureWindows.wait("dictation listening", seconds: 10) { microphone.listening }
         microphone.lose()
