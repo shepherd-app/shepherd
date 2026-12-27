@@ -164,21 +164,31 @@ struct CodexHarness: AgentHarness {
     }
 
     /// Blocking: it may verify codex and starts it. Signed out, it offers none, so the picker offers sign-in.
-    func models() throws -> ModelListing {
+    func models() throws -> ModelListing { try models(forLaunch: false) }
+
+    func models(forLaunch: Bool) throws -> ModelListing {
         guard case .ready(_, let binary) = discovery.refresh() else {
             throw Problem(description: discovery.unavailableReason ?? "Codex isn't available.")
         }
         try Self.makeHome(home)
         let environment = Self.processEnvironment(inherited: discovery.inherited(), loginPath: discovery.loginPath, home: home)
-        return try Self.catalog(binary: binary, home: home, environment: environment)
+        return try Self.catalog(binary: binary, home: home, environment: environment, forLaunch: forLaunch)
     }
 
     /// Signed out is an answer, not a failure (`catalog`), so whatever is thrown leaves Codex possibly signed in.
     func listingFailed(_ error: any Error) -> Bool { true }
     var retriesFailedListing: Bool { true }
 
+    /// A local backend can explicitly waive OpenAI auth. A missing reply cannot.
+    static func accountReady(_ result: [String: Any]) throws -> Bool {
+        if result["requiresOpenaiAuth"] as? Bool == false { return true }
+        if let account = result["account"] as? [String: Any], let type = account["type"] as? String, !type.isEmpty { return true }
+        if result["requiresOpenaiAuth"] as? Bool == true, result["account"] is NSNull { return false }
+        throw Problem(description: "Codex didn’t report its sign-in status.")
+    }
+
     /// Asks a short-lived `codex app-server` whether it is signed in, then for every page of its models.
-    static func catalog(binary: URL, home: URL, environment: [String: String], timeout: TimeInterval = 30) throws -> ModelListing {
+    static func catalog(binary: URL, home: URL, environment: [String: String], timeout: TimeInterval = 30, forLaunch: Bool = false) throws -> ModelListing {
         func line(_ frame: [String: Any]) throws -> Data {
             var data = try JSONSerialization.data(withJSONObject: frame, options: .withoutEscapingSlashes)
             data.append(10)
@@ -207,7 +217,10 @@ struct CodexHarness: AgentHarness {
                         reply.append(try line(["method": "initialized"]))
                         reply.append(try line(["id": asked, "method": "account/read", "params": ["refreshToken": false]]))
                     case 3:
-                        if !(result["account"] is [String: Any]), result["requiresOpenaiAuth"] as? Bool == true {
+                        // Picker discovery follows the adapter's sign-out test. New launches
+                        // need affirmative evidence that the account is ready or unnecessary.
+                        let signedOut = !(result["account"] is [String: Any]) && result["requiresOpenaiAuth"] as? Bool == true
+                        if forLaunch ? try !accountReady(result) : signedOut {
                             listing = ModelListing(models: [], defaultModel: nil)
                             return nil
                         }

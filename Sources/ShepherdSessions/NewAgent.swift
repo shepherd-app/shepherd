@@ -15,7 +15,7 @@ public struct AgentStartFailure: Error, CustomStringConvertible {
 }
 
 /// What a new agent starts from: New thread (⌘N), a worktree, a design, an automation.
-public struct NewAgentConfig {
+public struct NewAgentConfig: Sendable {
     public var spaceID: SpaceID
     public var workingDirectory: String
     public var reservedAgentID: AgentID?
