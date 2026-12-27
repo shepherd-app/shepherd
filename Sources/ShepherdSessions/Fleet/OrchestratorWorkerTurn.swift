@@ -32,7 +32,7 @@ extension OrchestratorDesk {
 extension FleetDispatch {
     func followUpRecord(_ turn: FleetWorkerTurn, remote: OrchestratorRemote) throws -> FleetDispatchRecord {
         try checkOrchestrator(turn.parent)
-        guard let record = outbound[remote.dispatchID], record.kind == .agentDispatch,
+        guard let record = record(remote.dispatchID), record == outbound[remote.dispatchID], record.kind == .agentDispatch,
               record.parentHostID == hostID, record.parentAgentID == turn.parent,
               record.orchestratorWork == turn.work, record.remoteAgentID == turn.thread,
               record.repoKey == remote.repoKey, record.commitSHA == remote.commit,
@@ -63,7 +63,7 @@ extension FleetDispatch {
         record.pendingWorkerPrevious = turn.previous
         record.beginWorkerTurn(turn.operation, at: now)
         outbound[id] = record
-        guard commitLedger() else { throw Self.workerWriteRefusal }
+        guard commitLedger(.outbound(id)) else { throw Self.writeRefusal }
         scheduleEvaluation()
         sending.insert(id)
         let sent = askThread(on: remote.hostID, id, .workerTurn(turn)) { [weak self] answer in
@@ -142,10 +142,10 @@ extension FleetDispatch {
             }
         }
         inbound[id] = next
-        guard commitWorkerTurn(id) else {
+        guard commitLedger(.inbound(id)) else {
             inbound[id] = entry
             workerReceipts[id] = entry.record
-            return reply(.failure(Self.workerWriteRefusal))
+            return reply(.failure(Self.writeRefusal))
         }
         if turn.resolution != nil {
             return replyWorkerTurn(id, operation: turn.operation, reply: reply)
@@ -167,8 +167,8 @@ extension FleetDispatch {
 
     private func replyWorkerTurn(_ id: UUID, operation: UUID,
                                  reply: (Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void) {
-        guard let receipt = savedWorkerTurn(id), receipt.workerTurn == operation else {
-            return reply(.failure(Self.workerWriteRefusal))
+        guard let receipt = savedInbound[id]?.record, receipt.workerTurn == operation else {
+            return reply(.failure(Self.writeRefusal))
         }
         reply(.success(receipt))
     }

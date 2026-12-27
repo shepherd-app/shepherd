@@ -85,7 +85,7 @@ extension OrchestratorDesk {
                   record.commitSHA == remote.commit else { return false }
             engine.cancel(dispatch, workerOwner: parent)
             guard let final = engine.record(dispatch), !final.state.isLive, final.cancelPending != true else { return false }
-            return engine.commitLedger()
+            return engine.commitLedger(.outbound(dispatch))
         }
         if confirmed {
             try? await change(parent) { lead, _ in lead.confirmRemoteStop(item.id, dispatch: dispatch) }
@@ -110,7 +110,8 @@ extension OrchestratorDesk {
         if let record, record.state == .delivering, let remote = lead(parent)?[item.id]?.placement?.remote,
            remote.result != nil, remote.turn == record.workerTurn, remote.revision == record.workerRevision {
             await server.queue.run { [server] in
-                guard let engine = server.fleet?.dispatch, engine.record(dispatch) == record else { return }
+                guard let engine = server.fleet?.dispatch, engine.record(dispatch) == record,
+                      engine.outbound[dispatch] == record else { return }
                 engine.outbound[dispatch]?.state = .done
                 engine.save()
             }

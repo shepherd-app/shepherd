@@ -5,8 +5,6 @@ import ShepherdProtocol
 extension FleetDispatch {
     static let workerOwnershipRefusal = FleetDispatchRefusal(code: FleetDispatchCode.invalid,
         message: "This dispatch belongs to an Orchestrator. Use its work controls.")
-    static let workerWriteRefusal = FleetDispatchRefusal(code: FleetDispatchCode.hostNotReady,
-        message: "Cannot persist the worker receipt.")
 
     struct WorkerNotice: Equatable {
         let state: FleetDispatchState
@@ -108,12 +106,12 @@ extension FleetDispatch {
     }
 
     /// This is the last barrier before createThread, after the asynchronous Git work.
-    func readyToLaunchWorker(_ id: UUID, space: Space) -> Bool {
+    func readyToLaunch(_ id: UUID, space: Space) -> Bool {
         guard let entry = inbound[id], entry.record.state == .preparing, !entry.cancelledBySender,
-              !stopped, host.state().spaces.contains(where: {
+              !stopped, entry.record.orchestratorWork == nil || host.state().spaces.contains(where: {
                   $0.id == space.id && $0.path == space.path && !$0.hidden && !$0.holdsThreads && $0.repoKey == entry.record.repoKey
-              }), commitLedger() else {
-            failInbound(id, FleetDispatchCode.hostNotReady, "Cannot commit worker launch or checkout changed")
+              }), commitLedger(.inbound(id)) else {
+            failInbound(id, FleetDispatchCode.hostNotReady, "Cannot commit dispatch launch or checkout changed")
             return false
         }
         return true

@@ -98,6 +98,15 @@ struct OrchestratorFleetTests {
         }
         _ = try await desk.perform(.dispatch(work: [.init(title: "Write fence", brief: "stall", host: b.name)]), from: parent.agent.id)
         try await Fleet.wait("injected \(boundary) failure") { failed.current }
+        if boundary == "launch" {
+            try await Fleet.wait("local launch refusal") { b.taken().first?.state == .failed }
+            #expect(a.sent().first?.state != .failed)
+            #expect(b.dispatched.isEmpty)
+            await b.server.queue.run {
+                b.server.fleet?.dispatch.writeLedger = FleetStore.write
+                b.server.fleet?.dispatch.pushPending()
+            }
+        }
         try await Fleet.wait("terminal refusal") { a.sent().first?.state == .failed }
         #expect(b.dispatched.isEmpty)
         if boundary != "launch" { #expect(b.taken().isEmpty) }
@@ -235,6 +244,14 @@ struct OrchestratorFleetTests {
         try await Fleet.wait("initial result") { a.sent().first?.state == .done && b.taken().first?.state == .done }
         let first = try #require(a.sent().first)
         let lost = fault.hasPrefix("lost")
+        if fault == "write" {
+            // A's worker send must depend only on the requested outbound claim.
+            await a.server.queue.run {
+                a.server.fleet?.dispatch.writeLedger = { data, url in
+                    url.lastPathComponent != FleetDispatch.inboundFile && FleetStore.write(data, to: url)
+                }
+            }
+        }
         let sends = Locked(0)
         let reached = Locked(false)
         try await b.server.queue.runThrowing {
@@ -291,8 +308,11 @@ struct OrchestratorFleetTests {
             }
             #expect(sends.current == 0)
         } else {
-            try await Fleet.wait("accepted once") { sends.current == 1 && a.sent().first?.workerReceiptHash != nil }
-            #expect(a.sent().first?.state == .running)
+            try await Fleet.wait("direct follow-up acknowledgement") {
+                sends.current == 1 && a.server.queue.sync { a.server.fleet?.dispatch.sending.contains(first.id) == false }
+            }
+            let acknowledged = try #require(a.sent().first)
+            #expect(acknowledged.state == .running && acknowledged.workerReceiptHash != nil)
             try await b.server.queue.runThrowing {
                 let engine = try #require(b.server.fleet?.dispatch)
                 let native = try #require(b.server.rpcThread(forAgent: thread.id))
@@ -306,14 +326,22 @@ struct OrchestratorFleetTests {
                     #expect(engine.inbound[first.id]?.record.state == .running)
                     native.onUnconsumedDispatchRetired?(operation)
                 default:
+                    let durable = try #require(engine.savedInbound[first.id]?.record)
+                    #expect(durable.workerTurn == operation && durable.state == .running && durable.workerStarted == false)
+                    #expect(acknowledged.workerReceiptHash == FleetDispatch.receiptHash(durable))
+                    #expect(acknowledged.workerRevision == durable.workerRevision)
                     #expect(engine.inbound[first.id]?.record.state == .cancelled)
+                    engine.pushPending()
+                    #expect(!engine.pushing.contains(first.id))
+                    #expect(engine.savedInbound[first.id]?.record == durable)
                     for control in [FleetDispatchControl.status, command] {
                         var receipt: FleetDispatchRecord?
                         engine.control(first.id, control, from: first.parentHostID) { receipt = try? $0.get() }
-                        #expect(receipt?.state == .running && receipt?.workerStarted == false)
+                        #expect(receipt == durable)
                     }
                     engine.writeLedger = FleetStore.write
                     engine.pushPending()
+                    #expect(engine.savedInbound[first.id]?.record.state == .cancelled)
                 }
             }
             let expected: FleetDispatchState = fault == "retire" ? .heldRestart : .cancelled
@@ -606,7 +634,7 @@ struct OrchestratorFleetTests {
             let damaged = Data("[".utf8)
             try damaged.write(to: file, options: .atomic)
             engine.load()
-            #expect(answer() == FleetDispatch.workerWriteRefusal.code)
+            #expect(answer() == FleetDispatch.writeRefusal.code)
             #expect(!engine.commitLedger())
             #expect(try Data(contentsOf: file) == damaged)
             try saved.write(to: file, options: .atomic)
