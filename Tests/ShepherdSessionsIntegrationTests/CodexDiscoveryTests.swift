@@ -109,8 +109,9 @@ struct CodexDiscoveryTests {
     @Test func codexPaginationMustFinishBeforeInferringARoute() async throws {
         for cursor in ["null", "42", #""""#, #""2""#, #""3""#] {
             var body = server(account: #"{"type":"apiKey"}"#, secondCursor: cursor)
-            // A repeated cursor must fail even if the following page would terminate.
-            if cursor == #""2""# {
+            // The picker follows any string. Launch must reject empty or repeated
+            // cursors even when the next page would terminate successfully.
+            if cursor == #""""# || cursor == #""2""# {
                 body += "\nread -r page; echo '{\"id\":5,\"result\":{\"data\":[],\"nextCursor\":null}}'"
             } else if cursor == #""3""# {
                 for id in 5...23 {
