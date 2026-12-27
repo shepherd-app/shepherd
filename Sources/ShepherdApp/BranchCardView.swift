@@ -424,7 +424,8 @@ struct BranchCardView<Subagents: View>: View {
                 if syncs, let action = sync.action {
                     rowButton(action.title, help: sync.label) { perform(Self.perform(action)) }
                 } else if let fetched = status?.fetched, sync.note == nil {
-                    Text(fetched)
+                    // Short, so the row keeps the upstream's name.
+                    Text(fetched).fixedSize().help("Fetched \(fetched)").accessibilityLabel("Fetched \(fetched)")
                 }
             }
             .help(sync.note ?? sync.label)

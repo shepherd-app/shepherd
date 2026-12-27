@@ -39,7 +39,7 @@ struct SpaceBaseRow: View {
     @State private var choosing = false
 
     var body: some View {
-        SettingsRow(title: "Base branch", subtitle: "Changes, Update and new worktrees in this space use it") {
+        SettingsRow(title: "Base branch", subtitle: "Changes, Update and new worktrees in this space use it", wrapsSubtitle: true) {
             Button { choosing = true } label: { SHPopupLabel(setting.value ?? "Origin’s default", mono: setting.value != nil) }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Base branch")

@@ -56,7 +56,7 @@ struct BranchCardStatus: Equatable, Sendable {
     var missingBase: String?
     /// A rebase or merge stopped here, waiting on the person.
     var conflict: BranchGit.Conflict?
-    /// "Fetched 2m ago", made as the card reads so it moves on with each read.
+    /// "2m ago", when it last fetched, made as the card reads so it moves on with each read.
     var fetched: String?
 }
 
@@ -259,7 +259,7 @@ extension ShepherdViewModel {
         let asked = expected == card.branch ? nil : ask()
         let (read, conflict) = await Task.detached { (BranchCardGitReader.read(cwd: directory, base: base), BranchGit.conflict(cwd: directory)) }.value
         store?.lastBase = (directory, read.base)
-        var status = BranchCardStatus(git: read, conflict: conflict, fetched: read.fetchedAt.map { "Fetched \(ForgePresentation.ago($0))" })
+        var status = BranchCardStatus(git: read, conflict: conflict, fetched: read.fetchedAt.map { ForgePresentation.ago($0) })
         if let base, read.base == nil, let branch = read.sync?.branch, branch != BranchCardGitReader.baseName(base) { status.missingBase = base }
         guard let resolved = read.base, resolved != card.branch, read.sync?.branch == card.branch else { return status }
         status.pull = await (asked ?? ask()).value

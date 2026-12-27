@@ -260,7 +260,7 @@ struct BranchCardPreviewTests {
             var git = BranchCardGit(additions: 46, deletions: 12, base: "nightly", behind: feature ? 3 : 0)
             git.sync = sync
             var status = BranchCardStatus(git: git)
-            status.fetched = "Fetched 2m ago"
+            status.fetched = "2m ago"
             if feature {
                 status.pull = PullRequestSummary(ref: ForgeItemRef(kind: .pullRequest, repo: "acme/payments", number: 31), title: "Add refund events",
                                                  author: "baily", updatedAt: Date(), state: .open, checks: .passed, headRef: sync.branch, baseRef: "nightly")
