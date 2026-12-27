@@ -77,8 +77,10 @@ extension OrchestratorLead {
         for update in sent where update.kind == .finished && updates.contains(update) {
             guard let index = work.firstIndex(where: { $0.id == update.work }),
                   var remote = work[index].placement?.remote, remote.result == update.text,
+                  remote.stopRequested == nil, remote.uncertain != true,
                   let revision = remote.revision, let agent = remote.agentID,
-                  remote.retirementRevision == nil else { continue }
+                  remote.retirementRevision == nil,
+                  !(remote.report?.consumed == true && remote.report?.revision == revision) else { continue }
             remote.report = .init(operation: operation, owner: owner, work: update.work,
                                   dispatch: remote.dispatchID, agent: agent, revision: revision)
             work[index].placement = .fleet(remote)
@@ -91,22 +93,30 @@ extension OrchestratorLead {
             guard var remote = work[i].placement?.remote, let offer = remote.report,
                   offer.owner == owner, offer.operation == operation, offer.work == work[i].id,
                   offer.dispatch == remote.dispatchID, offer.agent == remote.agentID,
-                  offer.revision == remote.revision, remote.stopRequested == nil else { continue }
+                  offer.revision == remote.revision, remote.stopRequested == nil, remote.uncertain != true else { continue }
             remote.report?.consumed = true
             work[i].placement = .fleet(remote)
         }
     }
 
     public func canRetire(_ record: FleetDispatchRecord) -> Bool {
-        guard !stopped, let number = record.orchestratorWork, let item = self[number],
+        guard !stopped, let number = record.orchestratorWork, number > 0, let item = self[number],
               item.state == .done || item.state == .merged, item.detail != Self.stoppedByPerson,
               item.pullRequest?.merged != false, item.threadID == nil, let remote = item.placement?.remote,
               remote.stopRequested == nil, remote.uncertain != true,
               remote.dispatchID == record.id, remote.hostID == record.targetHostID,
-              remote.agentID != nil, remote.agentID == record.remoteAgentID, remote.branch == record.branch,
-              remote.repoKey == record.repoKey, remote.commit == record.commitSHA,
-              record.state == .done, record.cancelPending != true, record.checkingDelivery != true,
-              let revision = remote.revision, let report = remote.report, report.consumed,
+              remote.agentID != nil, remote.agentID == record.remoteAgentID,
+              let branch = record.branch, !branch.isEmpty, remote.branch == branch,
+              !record.repoKey.isEmpty, remote.repoKey == record.repoKey,
+              let commit = record.commitSHA, !commit.isEmpty, remote.commit == commit,
+              record.kind == .agentDispatch, record.state == .done, record.workerStarted == true,
+              record.movedOn == nil, record.closeReport == nil,
+              record.failure == nil, record.failureDetail == nil,
+              record.cancelPending != true, record.checkingDelivery != true,
+              record.resultBranchFacts?.branch == branch,
+              let revision = remote.revision, let resultRevision = record.workerResultRevision,
+              resultRevision > 0, resultRevision <= revision,
+              let report = remote.report, report.consumed,
               report.revision == revision, report.owner == record.parentAgentID, report.work == number,
               report.dispatch == record.id, report.agent == record.remoteAgentID,
               remote.retirementRevision == nil || remote.retirementRevision == revision,

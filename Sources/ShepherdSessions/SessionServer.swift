@@ -2513,6 +2513,9 @@ public final class SessionServer: @unchecked Sendable {
                 guard let self else { throw FleetDispatch.unsafeRetirement }
                 return try await self.authorizeWorkerRetirement(key)
             },
+            workerRetirementSafe: { [weak self] agentID in
+                self?.workerRetirementThreadSafe(agentID) ?? false
+            },
             closeThread: { [weak self] agent, dispatch in
                 guard let self else { throw FleetDispatchRefusal(code: "unreachable", message: "The receiving host is shutting down.") }
                 let (sessions, sweep) = try await self.deleteAgent(agent, closingDispatch: dispatch)
@@ -10763,19 +10766,14 @@ public final class SessionServer: @unchecked Sendable {
                 throw SessionServerError.noSuchTab(agent.tabID)
             }
 
+            var fencedWorkerRetirement = false
             if let closingDispatch, let engine = self.fleet?.dispatch,
                engine.retiring[closingDispatch] != nil || engine.inbound[closingDispatch]?.record.orchestratorWork != nil {
-                let thread = self.rpcThread(forAgent: agentID)
-                guard !self.movingThreads.contains(agentID),
-                      self.waitingForPi[agentID, default: []].isEmpty, self.askedWithoutPi[agentID] == nil,
-                      !self.peerDeliveries.values.contains(where: { $0.agentID == agentID }),
-                      !self.agentRequests.values.contains(where: { $0.targetAgentID == agentID }),
-                      thread?.canMoveSpace != false, thread?.childResultPending != true,
-                      thread?.stopRequested != true, thread?.recoveryHeld != true, thread?.recoveryResumePending != true,
-                      HostChildren.runtime(for: agentID.rawValue)?.canEndWithParent != false else {
+                guard self.workerRetirementThreadSafe(agentID, agent: agent, tab: tab) else {
                     throw FleetDispatch.unsafeRetirement
                 }
                 try engine.fenceRetirement(closingDispatch, agent: agent)
+                fencedWorkerRetirement = true
             }
 
             // The agent's own layout plus its inspector tab (if any) die
@@ -10793,17 +10791,24 @@ public final class SessionServer: @unchecked Sendable {
             self.fleet?.dispatch.cancelDispatches(ownedBy: agentID)
             self.fleet?.dispatch.agentRemoved(agentID)
             self.fleetCommandAgents.set(agentID, false)
-            try self.mutateState {
-                $0.agents.removeAll { $0.id == agentID }
-                $0.tabs.removeAll { doomedTabIDs.contains($0.id) }
-                // The automation outlives its run; it just stops running.
-                for i in $0.automations.indices where $0.automations[i].agentID == agentID {
-                    $0.automations[i].agentID = nil
+            do {
+                try self.mutateState {
+                    $0.agents.removeAll { $0.id == agentID }
+                    $0.tabs.removeAll { doomedTabIDs.contains($0.id) }
+                    // The automation outlives its run; it just stops running.
+                    for i in $0.automations.indices where $0.automations[i].agentID == agentID {
+                        $0.automations[i].agentID = nil
+                    }
+                    // The design stays; opening it starts a fresh agent.
+                    for i in $0.designs.indices where $0.designs[i].agentID == agentID {
+                        $0.designs[i].agentID = nil
+                    }
                 }
-                // The design stays; opening it starts a fresh agent.
-                for i in $0.designs.indices where $0.designs[i].agentID == agentID {
-                    $0.designs[i].agentID = nil
+            } catch {
+                if fencedWorkerRetirement, let closingDispatch {
+                    self.fleet?.dispatch.clearRetirementFence(closingDispatch)
                 }
+                throw error
             }
 
             // Nothing will come for it now: a message waiting for its pi goes with it.
@@ -10823,6 +10828,34 @@ public final class SessionServer: @unchecked Sendable {
             }
             return (layoutSessions, self.sweepThreadProcesses(agentID, tracked: tracked, forget: true))
         }
+    }
+
+    func isMovingThread(_ id: AgentID) -> Bool { movingThreads.contains(id) }
+
+    /// Server queue: receiver-side thread, queue, recovery, and layout safety for retiring a worker.
+    /// Shared by `mayRetire` (before sealing the owner) and `deleteAgent` (at the deletion fence).
+    func workerRetirementThreadSafe(_ agentID: AgentID, agent resolvedAgent: Agent? = nil, tab resolvedTab: Tab? = nil) -> Bool {
+        guard let agent = resolvedAgent ?? store.state.agents.first(where: { $0.id == agentID }),
+              let tab = resolvedTab ?? store.state.tabs.first(where: { $0.id == agent.tabID }) else { return false }
+        let thread = rpcThread(forAgent: agentID)
+        let queued = fleetQueuedMessages(agentID)
+        let checkpoint: AgentRecoveryStore.Checkpoint?
+        do { checkpoint = try agentRecovery.peekCheckpoint(for: agentID) }
+        catch { return false }
+        let hasRecoveryWork = checkpoint.map {
+            $0.active || $0.paused || !$0.items.isEmpty || !$0.pending.isEmpty
+                || $0.heldAfterExit == true || $0.question == true
+        } ?? false
+        let hasKeptStart = tab.layout.leaves.compactMap(\.sessionID).contains { keptStarts[$0] != nil }
+        return !movingThreads.contains(agentID)
+            && queued.count == 0 && !queued.waits && !queued.starting
+            && !hasRecoveryWork && !hasKeptStart
+            && tab.layout.leaves.allSatisfy({ $0.id == agent.paneID })
+            && waitingForPi[agentID, default: []].isEmpty && askedWithoutPi[agentID] == nil
+            && !peerDeliveries.values.contains(where: { $0.agentID == agentID })
+            && !agentRequests.values.contains(where: { $0.targetAgentID == agentID })
+            && thread?.canRetireWorker != false
+            && HostChildren.runtime(for: agentID.rawValue)?.canEndWithParent != false
     }
 
     /// Server queue: what waits in a thread's queue (`FleetDispatchHost.queuedMessages`). One whose pi isn't serving it holds what

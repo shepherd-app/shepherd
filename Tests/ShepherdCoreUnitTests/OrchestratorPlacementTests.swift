@@ -151,10 +151,13 @@ struct OrchestratorPlacementTests {
         var lead = try claimed()
         var record = FleetDispatchRecord(id: remote.dispatchID, parentAgentID: AgentID(), parentHostID: UUID(),
             parentHostName: "Lead", targetHostID: remote.hostID, state: .done, title: "Ship", task: "Run",
-            repoKey: remote.repoKey, commitSHA: remote.commit, branch: "fleet/ship", resultText: "PR ready", createdAt: 0)
+            repoKey: remote.repoKey, commitSHA: remote.commit, branch: "fleet/ship", resultText: "PR ready",
+            resultBranchFacts: .init(branch: "fleet/ship"), createdAt: 0)
         record.orchestratorWork = 1
         record.remoteAgentID = AgentID()
+        record.workerStarted = true
         record.workerRevision = 8
+        record.workerResultRevision = 8
         lead.observeRemote(1, dispatch: remote.dispatchID, record: record, at: now)
         var unheard = lead
         try unheard.settle(1, .done, note: "", at: now)
@@ -173,6 +176,27 @@ struct OrchestratorPlacementTests {
         try lead.settle(1, .done, note: "", at: now)
         lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
         #expect(lead.canRetire(record))
+        var invalid = record
+        invalid.workerStarted = false
+        #expect(!lead.canRetire(invalid))
+        invalid = record
+        invalid.workerResultRevision = nil
+        #expect(!lead.canRetire(invalid))
+        invalid = record
+        invalid.workerResultRevision = 9
+        #expect(!lead.canRetire(invalid))
+        invalid = record
+        invalid.resultBranchFacts = nil
+        #expect(!lead.canRetire(invalid))
+        invalid = record
+        invalid.resultBranchFacts = .init(branch: "fleet/other")
+        #expect(!lead.canRetire(invalid))
+        invalid = record
+        invalid.closeReport = "already closed"
+        #expect(!lead.canRetire(invalid))
+        invalid = record
+        invalid.failure = "turn_failed"
+        #expect(!lead.canRetire(invalid))
         for state in [OrchestratorWork.State.stopped, .failed, .needsYou, .working, .waiting] {
             var other = lead
             try other.settle(1, state, note: "", at: now)

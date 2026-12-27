@@ -266,10 +266,13 @@ public struct FleetWorkerClose: Codable, Hashable, Sendable {
     public init?(_ record: FleetDispatchRecord) {
         guard record.kind == .agentDispatch, record.state == .done, record.workerStarted == true,
               record.cancelPending != true, record.checkingDelivery != true, record.movedOn == nil,
-              record.resultText != nil, let owner = record.parentAgentID, let work = record.orchestratorWork,
+              record.failure == nil, record.failureDetail == nil,
+              record.resultText != nil, let owner = record.parentAgentID, let work = record.orchestratorWork, work > 0,
               let agent = record.remoteAgentID, let target = record.targetHostID,
               let revision = record.workerResultRevision, revision > 0, revision <= (record.workerRevision ?? 0),
-              let commit = record.commitSHA, let branch = record.branch else { return nil }
+              !record.repoKey.isEmpty, let commit = record.commitSHA, !commit.isEmpty,
+              let branch = record.branch, !branch.isEmpty,
+              record.resultBranchFacts?.branch == branch else { return nil }
         self.dispatch = record.id
         self.owner = owner
         self.work = work

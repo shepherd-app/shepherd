@@ -93,6 +93,8 @@ struct FleetDispatchHost: @unchecked Sendable {
     var authorizeRetirement: @Sendable (FleetWorkerClose) async throws -> FleetDispatchRecord = { _ in
         throw FleetDispatch.unsafeRetirement
     }
+    /// Server-queue precheck for receiver-side thread/recovery/pending-input safety before sealing the owner.
+    var workerRetirementSafe: @Sendable (AgentID) -> Bool = { _ in true }
     var closeThread: @Sendable (AgentID, UUID) async throws -> FleetCloseProcesses = { _, _ in .init(sessionsStopped: false, sweep: nil) }
     enum MessageResult { case accepted, starting, refused }
     /// Tries the native send once. A starting thread has accepted nothing.
@@ -227,6 +229,9 @@ final class FleetDispatch: @unchecked Sendable {
     var requestingRetirement: [UUID: FleetDispatchRecord] = [:]
     var retirementRetry: [UUID: WorkerBackoff] = [:]
     var retiring: [UUID: Inbound] = [:]
+    /// Automatic background retirement stays off by default until all receipt, deletion,
+    /// and wake-consumption integration gates are enabled together.
+    var automaticWorkerRetirement = false
     var workerReceipts: [UUID: FleetDispatchRecord] = [:]
     var orchestratorReservations: [UUID: UUID] = [:]
     /// Server queue: a loop step this Mac placed changed (where it runs, how it ended, its report): its loop moves its cycle.
@@ -484,6 +489,16 @@ final class FleetDispatch: @unchecked Sendable {
             inbound[id]?.expectsResult = false
             inbound[id]?.unsent = true
             changed = true
+        }
+        // If the host crashed after writing the retirement fence but before state.json removed
+        // the thread, the thread is still present on startup; clear the uncommitted fence so a
+        // later manual deletion cannot fabricate a retirement receipt.
+        let liveAgents = Set(host.state().agents.map(\.id))
+        for (id, entry) in inbound where entry.retiringWorker != nil && entry.record.closeReport == nil {
+            if let agent = entry.record.remoteAgentID, liveAgents.contains(agent) {
+                inbound[id]?.retiringWorker = nil
+                changed = true
+            }
         }
         // A create that was still being made when the host went down has no thread to follow.
         for (id, entry) in inbound where entry.record.state == .preparing && !(entry.record.kind == .move && entry.record.move?.stage == .staged) {
@@ -1346,19 +1361,20 @@ final class FleetDispatch: @unchecked Sendable {
             record.workerReceiptHash = hash
             record.workerRevision = theirs.workerRevision
             record.workerStarted = theirs.workerStarted
-            record.workerResultRevision = theirs.workerResultRevision
             record.checkingDelivery = nil
             if receipt == .missingBranchFacts {
                 // Acknowledge the exact incomplete report without publishing an unverified result.
                 record.state = .failed
                 record.failure = FleetDispatchCode.turnFailed
                 record.failureDetail = "The worker finished without reporting its branch outcome."
+                record.workerResultRevision = nil
                 record.activity = nil
                 record.updatedAt = now
                 releaseSnapshot(id: record.id)
                 return
             }
             if [.done, .delivering].contains(theirs.state), let text = theirs.resultText {
+                record.workerResultRevision = theirs.workerResultRevision
                 record.resultText = String(text.prefix(FleetDispatchProtocol.maxResultBytes))
                 record.resultBranchFacts = theirs.resultBranchFacts
                 record.state = .delivering
@@ -1941,7 +1957,8 @@ final class FleetDispatch: @unchecked Sendable {
     }
 
     func reconciled(_ id: UUID, _ result: Result<FleetDispatchRecord, Error>, from target: UUID) {
-        guard var record = outbound[id], record.state == .preparing || record.state == .running, speaks(target, for: record) else { return }
+        guard let prior = outbound[id], prior.state == .preparing || prior.state == .running, speaks(target, for: prior) else { return }
+        var record = prior
         if record.orchestratorWork != nil, record.state == .running {
             // unknown_dispatch also conceals another owner's entry. Neither it nor
             // an identity mismatch disproves the last accepted running receipt.
@@ -1955,7 +1972,7 @@ final class FleetDispatch: @unchecked Sendable {
             if uncertain {
                 if record.checkingDelivery != true {
                     outbound[id]?.checkingDelivery = true
-                    save()
+                    if !commitLedger() { outbound[id] = prior }
                 }
                 return
             }
@@ -1971,7 +1988,11 @@ final class FleetDispatch: @unchecked Sendable {
             }
             merge(theirs, into: &record)
             outbound[id] = record
-            save()
+            if record.orchestratorWork != nil {
+                guard commitLedger() else { outbound[id] = prior; return }
+            } else {
+                save()
+            }
             // A result the Mac still holds for us comes now (it pushes it too).
             if record.orchestratorWork == nil, theirs.state == .delivering || theirs.state == .done, let text = theirs.resultText {
                 _ = self.result(id, text: text, facts: theirs.resultBranchFacts, loopReport: theirs.loopReport, from: target)
@@ -1991,7 +2012,11 @@ final class FleetDispatch: @unchecked Sendable {
             }
             record.updatedAt = now
             outbound[id] = record
-            save()
+            if record.orchestratorWork != nil {
+                if !commitLedger() { outbound[id] = prior }
+            } else {
+                save()
+            }
         }
     }
 }

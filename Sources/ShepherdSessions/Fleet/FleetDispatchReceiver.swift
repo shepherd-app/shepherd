@@ -450,12 +450,17 @@ extension FleetDispatch {
                   entry.workerRetained != true, !entry.cancelledBySender, !entry.unsent, !entry.expectsResult, !closingThreads.contains(id) else {
                 return reply(.failure(Self.workerOwnershipRefusal))
             }
+            if entry.record.closeReport != nil {
+                return reply(.success(entry.record))
+            }
             let agent = host.state().agents.first { $0.id == key.agent }
-            if entry.record.closeReport != nil || (entry.retiringWorker == key && agent == nil) {
-                if entry.record.closeReport == nil {
-                    inbound[id]?.record.closeReport = "Thread removed before restart. Checkout and branch kept."
+            if entry.retiringWorker == key && agent == nil {
+                inbound[id]?.record.closeReport = "Thread removed before restart. Checkout and branch kept."
+                inbound[id]?.record.updatedAt = now
+                guard commitLedger(), let saved = inbound[id] else {
+                    inbound[id] = entry
+                    return reply(.failure(Self.workerWriteRefusal))
                 }
-                guard commitLedger(), let saved = inbound[id] else { return reply(.failure(Self.workerWriteRefusal)) }
                 return reply(.success(saved.record))
             }
             guard let agent, mayRetire(entry, agent: agent) else { return reply(.failure(Self.unsafeRetirement)) }
@@ -513,6 +518,7 @@ extension FleetDispatch {
                 // receipt cannot carry the superseded result.
                 entry.record.resultText = nil
                 entry.record.resultBranchFacts = nil
+                entry.record.workerResultRevision = nil
             }
             entry.record.updatedAt = now
             entry.expectsResult = false
@@ -599,14 +605,17 @@ extension FleetDispatch {
                 if worker {
                     guard let path, let branch, let repo = entry.workerRepo, let link,
                           let key = FleetWorkerClose(entry.record) else { throw Self.unsafeRetirement }
-                    try Self.checkWorkerCheckout(path, repo: repo, branch: branch)
+                    try Self.checkWorkerCheckout(path, repo: repo, repoKey: key.repo, branch: branch)
                     let permission = try await link.fleetDispatchControl(id, .authorizeWorkerClose(key))
                     guard permission.parentHostID == owner, permission.closeReport == nil,
+                          permission.failure == nil, permission.failureDetail == nil,
                           FleetWorkerClose(permission) == key, permission.workerReceiptHash != nil,
+                          permission.title == entry.record.title, permission.task == entry.record.task,
                           permission.resultText == entry.record.resultText,
+                          permission.resultBranchFacts != nil,
                           permission.resultBranchFacts == entry.record.resultBranchFacts else { throw Self.unsafeRetirement }
                     // Approval could have waited on a workspace write or a slow link.
-                    try Self.checkWorkerCheckout(path, repo: repo, branch: branch)
+                    try Self.checkWorkerCheckout(path, repo: repo, repoKey: key.repo, branch: branch)
                 }
                 let stopped = try await close(agent, id)
                 let cleaned = stopped.allowsBuildCleanup ? path.flatMap { path in branch.map { FleetDispatchGit.cleanBuildOutput(worktree: path, branch: $0, names: candidates) } } : nil
@@ -631,6 +640,7 @@ extension FleetDispatch {
                         return reply(.failure(.init(code: FleetDispatchProtocol.Code.unknownDispatch, message: "That Mac has no such dispatch.")))
                     }
                     if worker {
+                        let previous = current
                         guard let key = FleetWorkerClose(entry.record), current.retiringWorker == key,
                               current.record == entry.record else { return reply(.failure(Self.unsafeRetirement)) }
                         // Keep the immutable agent identity for exact retries, not a live handle.
@@ -638,6 +648,7 @@ extension FleetDispatch {
                         current.record.updatedAt = self.now
                         self.inbound[id] = current
                         guard self.commitLedger(), let saved = self.inbound[id] else {
+                            self.inbound[id] = previous
                             return reply(.failure(Self.workerWriteRefusal))
                         }
                         return reply(.success(saved.record))
@@ -797,6 +808,7 @@ extension FleetDispatch {
             entry.record.failureDetail = "The remote thread was deleted."
             entry.record.resultText = nil
             entry.record.resultBranchFacts = nil
+            entry.record.workerResultRevision = nil
         } else {
             entry.record.state = .cancelled
         }
