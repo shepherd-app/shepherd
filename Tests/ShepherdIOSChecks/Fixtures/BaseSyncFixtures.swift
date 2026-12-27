@@ -78,11 +78,11 @@ enum BaseSyncFixture {
     static func status(_ state: State) -> RemoteBranchStatus {
         let upstream = "refs/remotes/origin/\(state.branch)"
         let sync = switch state {
-        case .behind: BranchSyncStatus(branch: state.branch, head: "a", upstream: upstream, tip: "b", ahead: 0, behind: 4)
-        case .diverged: BranchSyncStatus(branch: state.branch, head: "a", upstream: upstream, tip: "b", ahead: 2, behind: 3)
+        case .behind: BranchSyncStatus(branch: state.branch, head: "a", upstream: upstream, tip: "b", ahead: 0, behind: 4, readOnlyReason: nil)
+        case .diverged: BranchSyncStatus(branch: state.branch, head: "a", upstream: upstream, tip: "b", ahead: 2, behind: 3, readOnlyReason: nil)
         case .gone: BranchSyncStatus(branch: state.branch, head: "a", upstream: upstream, tip: nil, ahead: nil, behind: nil, readOnlyReason: "Upstream is missing.")
-        case .feature: BranchSyncStatus(branch: state.branch, head: "a", upstream: upstream, tip: "b", ahead: 2, behind: 0)
-        case .clean, .dirty, .compare, .pick, .missing: BranchSyncStatus(branch: state.branch, head: "a", upstream: upstream, tip: "a", ahead: 0, behind: 0)
+        case .feature: BranchSyncStatus(branch: state.branch, head: "a", upstream: upstream, tip: "b", ahead: 2, behind: 0, readOnlyReason: nil)
+        case .clean, .dirty, .compare, .pick, .missing: BranchSyncStatus(branch: state.branch, head: "a", upstream: upstream, tip: "a", ahead: 0, behind: 0, readOnlyReason: nil)
         }
         let pull = PullRequestSummary(ref: ForgeItemRef(kind: .pullRequest, repo: "acme/payments", number: 31), title: "Add refund events",
                                       author: "mara", updatedAt: Date(timeIntervalSince1970: FixtureData.start / 1000), state: .open,
