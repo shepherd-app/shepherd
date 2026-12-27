@@ -19,15 +19,17 @@ extension SessionServer {
         // Native dialogs never get a ticket; escalation irreversibly removes lead access.
         enum Authority { case waitingForLead, advisory, personOnly, workerOnly }
         let routine: ConsultationPolicy.Routine?
+        let revision: Bool
         var authority: Authority
         weak var recipient: ExtensionConnection?
         var id: UUID { notice.address.questionID }
 
         init(owner: AgentID, worker: AgentID, address: WorkerConsultation.Address, requestPrompt: WorkerConsultation.Prompt,
-             routine: ConsultationPolicy.Routine?, caller: ExtensionConnection, request: Int, source: RPCThreadState, destination: RPCThreadState?) {
+             routine: ConsultationPolicy.Routine?, revision: Bool, caller: ExtensionConnection, request: Int, source: RPCThreadState, destination: RPCThreadState?) {
             self.owner = owner
             self.worker = worker
             self.routine = routine
+            self.revision = revision
             authority = .waitingForLead
             notice = .init(address: address, untrusted: routine?.prompt ?? requestPrompt)
             self.caller = caller
@@ -89,13 +91,14 @@ extension SessionServer {
             let route = ConsultationPolicy.route(prompt, worker: worker, lead: lead, item: item)
             let routine: ConsultationPolicy.Routine?
             let card: WorkerConsultation.Prompt
+            var revision = false
             switch route {
             case .routine(let preference): routine = preference; card = preference.prompt
-            case .human(let question): routine = nil; card = question
+            case .human(let question, let isRevision): routine = nil; card = question; revision = isRevision
             case .fact: routine = nil; card = prompt
             }
             let pending = Consultation(owner: starter.agentID, worker: agent,
-                                       address: address, requestPrompt: card, routine: routine, caller: client,
+                                       address: address, requestPrompt: card, routine: routine, revision: revision, caller: client,
                                        request: id, source: source, destination: rpcThread(forAgent: starter.agentID))
             guard current(pending), consultations.count < 256,
                   consultations.values.filter({ $0.owner == starter.agentID }).count < 16,
@@ -148,10 +151,6 @@ extension SessionServer {
         return true
     }
 
-    private func validAnswer(_ value: String) -> Bool {
-        value.utf8.count <= 2000 && !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
     private func show(_ pending: Consultation, in thread: RPCThreadState) -> Bool {
         guard let source = pending.source,
               let title = store.state.agents.first(where: { $0.id == pending.owner })?.orchestrator?[pending.notice.address.work]?.title else {
@@ -162,24 +161,24 @@ extension SessionServer {
                                            surface: thread === source ? .workerOverride : .leadDecision)
         return thread.presentConsultation(pending.notice, worker: source, dock: dock) { [weak self, weak pending, weak thread] answer in
             guard let self, let pending, let thread, self.current(pending),
-                  self.consultations[pending.notice.address.questionID] === pending else { return false }
+                  self.consultations[pending.notice.address.questionID] === pending else { return .unavailable }
             let resolution: WorkerConsultation.Resolution
             let recorded: NativeDialogAnswer
             switch answer {
             case .input(let value), .select(let value):
-                guard self.validAnswer(value), ConsultationPolicy.safeText(value),
-                      let dialog = thread.dialogs.first(where: { $0.consultation?.address == pending.notice.address }) else { return false }
+                guard let dialog = thread.dialogs.first(where: { $0.consultation?.address == pending.notice.address }) else { return .unavailable }
+                guard ConsultationPolicy.validAnswer(value, revision: pending.revision) else { return .invalid }
                 let offered = NativeQuestionOption.options(dialog).first { $0.value == value }
-                if case .select = answer, offered == nil { return false }
+                if case .select = answer, offered == nil { return .invalid }
                 // Never pass a stale, unsplit pictured option off as human-authored prose.
-                if offered == nil, pending.notice.untrusted.options.contains(value) { return false }
+                if offered == nil, pending.notice.untrusted.options.contains(value) { return .invalid }
                 resolution = offered.map { .selection(number: $0.number, untrustedTitle: $0.title) } ?? .person(value)
                 recorded = .input(value: value)
             case .cancel: resolution = .dismissed; recorded = .cancel
-            default: return false
+            default: return .invalid
             }
             self.finishConsultation(pending, resolution, human: (thread, recorded))
-            return true
+            return .accepted
         }
     }
 
@@ -260,7 +259,7 @@ extension SessionServer {
         } else if checks == 50 {
             let ticket = pending.id
             guard canWakeForConsultation(id, ticket: ticket) else { consultationUnanswered(pending.id); return }
-            Task { @MainActor [weak self] in await self?.orchestratorDesk?.wakeForConsultation(id, ticket: ticket) }
+            Task { @MainActor [weak self] in self?.orchestratorDesk?.wakeForConsultation(id, ticket: ticket) }
         }
         guard checks > 0 else { consultationUnanswered(pending.id); return }
         let ticket = pending.id

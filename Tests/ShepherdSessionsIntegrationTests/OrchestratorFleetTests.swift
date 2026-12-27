@@ -165,8 +165,14 @@ struct OrchestratorFleetTests {
     }
 
     @Test func remoteFactsRequireLiveAssignmentAndNegotiatedMemberLink() async throws {
-        let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
-        defer { a.stop(); b.stop() }
+        try StubPi.installAsEngine()
+        let origin = try Fleet.makeOrigin()
+        let a = try await Fleet.Mac("Lead Mac", origin: origin, isolatedPi: true, loopbackOnly: true, models: [Self.model], orchestrators: true)
+        defer { a.stop() }
+        let b = try await Fleet.Mac("Worker Mac", origin: origin, isolatedPi: true, loopbackOnly: true, models: [Self.model])
+        defer { b.stop() }
+        try await a.pair(with: b)
+        try await Fleet.waitForReports(a, b)
         for mac in [a, b] { try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/web.git"], in: mac.folder) }
         let (parent, desk) = try await lead(on: a)
         let leadID = parent.agent.id

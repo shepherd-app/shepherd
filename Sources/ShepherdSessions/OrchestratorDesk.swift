@@ -435,16 +435,26 @@ final class OrchestratorDesk {
 
     // MARK: Waking the lead
 
-    private var wakingForConsultations = Set<AgentID>()
+    private var wakingForConsultations: [AgentID: Set<UUID>] = [:]
 
     /// Same launch as ordinary result delivery, but never inject the question as
     /// a user message. The server binds the live attempt after registration.
-    func wakeForConsultation(_ id: AgentID, ticket: UUID) async {
-        guard wakingForConsultations.insert(id).inserted else { return }
-        defer { wakingForConsultations.remove(id) }
-        guard await server.enqueueValue({ self.server.canWakeForConsultation(id, ticket: ticket) }),
-              lead(id)?.stopped == false else { return }
-        await server.startThreadPi(id, hosting: hosting, consultationTicket: ticket)
+    func wakeForConsultation(_ id: AgentID, ticket: UUID) {
+        let starting = wakingForConsultations[id] != nil
+        wakingForConsultations[id, default: []].insert(ticket)
+        guard !starting else { return }
+        Task { [weak self] in await self?.drainConsultationWakes(id) }
+    }
+
+    private func drainConsultationWakes(_ id: AgentID) async {
+        defer { wakingForConsultations[id] = nil }
+        // A successful spawn binds all concurrent waiters. A withdrawn ticket
+        // cannot authorize a spawn, but must not swallow another worker's wake.
+        while let ticket = wakingForConsultations[id]?.popFirst() {
+            guard server.orchestratorDesk === self, lead(id)?.stopped == false else { return }
+            guard await server.enqueueValue({ self.server.canWakeForConsultation(id, ticket: ticket) }) else { continue }
+            await server.startThreadPi(id, hosting: hosting, consultationTicket: ticket)
+        }
     }
 
     /// Tells a resting lead everything new at once. A working one hears when its turn ends, so it is never interrupted by a result.

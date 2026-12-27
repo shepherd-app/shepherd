@@ -29,7 +29,7 @@ extension FleetDispatch {
     /// Reverse lookup from the assigned member, never a viewer command.
     func answerFact(_ request: FleetFactRequest, from peer: UUID, id: Int) -> RemoteReply {
         let query = request.pin.query
-        guard request.fits, peer != hostID,
+        guard servesWorkerFacts(), request.fits, peer != hostID,
               capabilities(of: peer)?.contains(RemoteProtocol.workerFactsCapability) == true,
               outbound[query.dispatchID]?.targetHostID == peer,
               let (_, current) = workerLink(query), current == request.pin,

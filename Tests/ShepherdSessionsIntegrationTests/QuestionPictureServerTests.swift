@@ -14,6 +14,58 @@ struct QuestionPictureServerTests {
     static let repositoryBoard = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appendingPathComponent("docs/design/boards/AskPics.png")
 
+    @Test(arguments: [false, true])
+    func resizeDuringBoardCropDiscardsTheBitmap(_ upgrade: Bool) async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let server = h.server, design = try await h.emptyDesign()
+        let path = DesignToolsStoreTests.a
+        _ = try await DesignToolsStoreTests().draw(h, design, [path: DesignToolsStoreTests.chips()])
+        let image = BrowserImage(data: ThreadEventTests.solidPNG(width: 390, height: 844).base64EncodedString(), mimeType: "image/png")
+        let spec = QuestionPictureSpec(design: design.id.rawValue, board: path.rawValue, crop: [0, 0, 100, 100])
+        func draw() async -> QuestionPictureDrawn? {
+            await withCheckedContinuation { continuation in
+                server.drawQuestionPictures([spec], folders: []) { continuation.resume(returning: $0[1]) }
+            }
+        }
+        server.onDesignRender = { _, respond in respond(.success(.init(image: image, text: ""))) }
+        let initial = try #require(await draw())
+        #expect(initial.width == 100 && initial.height == 100)
+        let source = try #require(initial.source)
+        #expect(source.cssWidth == 390 && source.cssHeight == 844)
+        let widths = Locked<[Double]>([])
+        server.onDesignRender = { job, respond in
+            let answer = Locked(respond)
+            let attempt = widths.withValue { values -> Int in
+                values.append(job.files.index.boards[path]?.w ?? 0)
+                return values.count
+            }
+            guard attempt == 1 else { respond(.success(.init(image: image, text: ""))); return }
+            Task {
+                do {
+                    // Same bitmap bytes and aspect ratio, different canvas coordinates.
+                    _ = try await server.updateDesignIndex(design.id, patch: .object(["boards": .object([path.rawValue: .object([
+                        "x": .number(0), "y": .number(0), "w": .number(780), "h": .number(1688),
+                    ])])]))
+                    answer.withValue { $0(.success(.init(image: image, text: ""))) }
+                } catch {
+                    Issue.record("Scratch resize failed")
+                    answer.withValue { $0(.failure(.init(code: "test_failed", message: "Resize failed"))) }
+                }
+            }
+        }
+        func preview() async -> QuestionPictureDrawn? {
+            await withCheckedContinuation { continuation in
+                server.drawQuestionPreview(source, folders: []) { continuation.resume(returning: $0) }
+            }
+        }
+        let stale = upgrade ? await preview() : await draw()
+        #expect(stale == nil && widths.current == [390])
+        #expect(try await server.designSnapshot(design.id).index.boards[path]?.w == 780)
+        #expect(await preview() == nil)
+        #expect(await draw()?.width == 50)
+    }
+
     @Test func remoteStoreUpgradesOnlyTheSelectedCropAndRejectsAForeignToken() async throws {
         let host = try ScratchServer.fresh()
         defer { host.stop() }

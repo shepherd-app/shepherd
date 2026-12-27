@@ -24,6 +24,7 @@ extension FleetDispatch {
         let lead: AgentID
         let peer: UUID
         weak var thread: RPCThreadState?
+        let ticket: UUID
         let notice: WorkerConsultation?
         let finish: (String?) -> Void
         let expires = ContinuousClock.now.advanced(by: .seconds(600))
@@ -36,6 +37,7 @@ extension FleetDispatch {
             self.lead = lead
             self.peer = peer
             self.thread = thread
+            ticket = address.questionID
             switch intent {
             case .preference(let routine): notice = .init(address: address, untrusted: routine.prompt)
             case .fact: notice = nil
@@ -76,7 +78,7 @@ extension FleetDispatch {
             Task {
                 let response = try? await link.fleetFact(fact)
                 queue.async { [self] in
-                    guard consultations[id] === pending else { return }
+                    guard let pending = consultations[id], pending.ticket == address.questionID else { return }
                     guard let response, response.matches(fact), deadline > .now,
                           factLink(pin, peer: pending.peer) === link,
                           let active = workerThread(worker), active === pending.thread,

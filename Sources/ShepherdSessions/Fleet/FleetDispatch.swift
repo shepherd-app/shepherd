@@ -217,6 +217,7 @@ final class FleetDispatch: @unchecked Sendable {
     var onWorker: ((AgentID, UUID) -> Void)?
     var workerNotifications: [UUID: WorkerNotice] = [:]
     var workerReceipts: [UUID: FleetDispatchRecord] = [:]
+    var servesWorkerFacts: () -> Bool = { false }
     var workerThread: (AgentID) -> RPCThreadState? = { _ in nil }
     var pendingViews: Set<UUID> = []
     var workerTickets: [UUID: ViewerTicket] = [:]

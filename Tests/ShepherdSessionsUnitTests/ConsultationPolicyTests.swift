@@ -80,8 +80,26 @@ struct ConsultationPolicyTests {
         #expect(fact("review.target") == nil)
     }
 
+    @Test func evenShortRecognizableCredentialsAreNotRelayed() {
+        for prefix in ["glpat-", "ghp_", "github_pat_", "sk-", "xoxb-", "npm_"] {
+            let synthetic = prefix + "x"
+            let accepted = ConsultationPolicy.validAnswer(synthetic, revision: false)
+            #expect(!accepted)
+            refusedInEveryField(synthetic)
+        }
+    }
+
+    @Test func literalFilenameAtSignIsNotACrop() {
+        let path = "images/sidebar@2x.png"
+        let specs = KestrelAsk.pictureSpecs([.string(path), .string(path + "@0,0,20,40")], count: 2, cwd: "/scratch")
+        #expect(specs?[0]?.path == "/scratch/" + path && specs?[0]?.crop == nil)
+        #expect(specs?[1]?.path == "/scratch/" + path && specs?[1]?.crop == [0, 0, 20, 40])
+        #expect(ConsultationPolicy.permits(.init(question: "Layout?", details: nil, options: ["A"], pictures: [path])))
+        #expect(KestrelAsk.pictureSpecs([.string(path + "@0,0,0,10")], count: 1, cwd: "/scratch") == nil)
+    }
+
     @Test func malformedCropsRejectedBeforeProjection() {
-        for suffix in ["@0,0,0,10", "@0,0,10,0", "@-1,0,1,1", "@0,-1,1,2", "@0,0,1", "@1e9,1,2,3",
+        for suffix in ["@", "@0", "@oops", "@0,0,0,10", "@0,0,10,0", "@-1,0,1,1", "@0,-1,1,2", "@0,0,1", "@1e9,1,2,3",
                        "@0,0,1,2,3", "@1000000,0,1,1", "@0,0,NaN,2", "@0,0,1,1@0,0,1,1"] {
             for ref in ["a.png", "d/a.dc.html"] {
                 let path = ref + suffix
