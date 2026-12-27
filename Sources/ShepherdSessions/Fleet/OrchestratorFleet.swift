@@ -5,6 +5,11 @@ import ShepherdProtocol
 /// No transport of its own. Select against Fleet's live view on the server queue, reserve the
 /// winner across the desk's durable save, then submit exactly that pin to the Fleet ledger.
 struct OrchestratorFlight: Sendable {
+    enum Plan: Sendable {
+        case local(detail: String)
+        case remote(OrchestratorFlight)
+    }
+
     struct Deferred: Error { let reason: String }
     var record: FleetDispatchRecord
     var pin: FleetDispatchGit.Pin
@@ -48,7 +53,7 @@ extension FleetDispatch {
     }
 
     func planWorker(_ item: OrchestratorWork, parent: Agent, project: Space, pin: FleetDispatchGit.Pin,
-                    model: String, thinking: ThinkingLevel, task: String, named: UUID?) throws -> OrchestratorFlight? {
+                    model: String, thinking: ThinkingLevel, task: String, named: UUID?) throws -> OrchestratorFlight.Plan {
         try checkOrchestrator(parent.id)
         guard let key = project.repoKey, !key.isEmpty, task.utf8.count <= FleetDispatchProtocol.maxTaskBytes else {
             throw OrchestratorRefusal("The project has no Fleet identity or the brief is too long.")
@@ -63,21 +68,25 @@ extension FleetDispatch {
         let provider = Self.launchProvider(model)
         if let provider, pressure.limitRemaining(provider) != nil { throw OrchestratorFlight.Deferred(reason: "Waiting for the \(provider) provider limit to lift") }
         let outcome = FleetPlacement.place(host: named?.uuidString, macs: macs, needsXcode: needsXcode(record),
-            provider: provider, model: model, batteryCountsHalf: host.settings()?.fleetBatteryCountsHalf ?? true)
+            provider: provider, model: model, batteryCountsHalf: host.settings()?.fleetBatteryCountsHalf ?? true,
+            observed: named == nil ? (workerHistory(), clock()) : nil)
         if outcome == .waitForRoom { throw OrchestratorFlight.Deferred(reason: "Waiting for capacity on an eligible Mac") }
         guard case .place(let target, let reasons) = outcome, let mac = macs.first(where: { $0.hostID == target }),
               named == nil || named == target else {
             throw OrchestratorRefusal("No ready Mac for \(model) with this repository and fresh capacity information.")
         }
-        if target == hostID { return nil }
+        if target == hostID {
+            let tipped = reasons.contains { $0.code == .observedAvailability }
+            return .local(detail: tipped ? "Auto: Observed availability tipped the choice toward this Mac" : "")
+        }
         record.requestedHost = target.uuidString
         record.targetHostID = target
         record.targetHostName = mac.name
         record.reasonCodes = reasons
         record.without = mac.withoutCommands
         orchestratorReservations[record.id] = target
-        return OrchestratorFlight(record: record, pin: pin, remote: .init(dispatchID: record.id, hostID: target,
-            name: mac.name, repoKey: key, commit: pin.sha))
+        return .remote(OrchestratorFlight(record: record, pin: pin, remote: .init(dispatchID: record.id, hostID: target,
+            name: mac.name, repoKey: key, commit: pin.sha)))
     }
 
     func acceptsWorker(_ record: FleetDispatchRecord) -> Bool {

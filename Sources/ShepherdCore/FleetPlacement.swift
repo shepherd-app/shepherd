@@ -144,8 +144,8 @@ public enum FleetPlacement {
     /// (the part of "anthropic/claude-x" before the slash), nil when the thread takes the default. `model`: the thread's model, which a Mac
     /// whose pi can't start it never takes (Auto passes it by; a named one refuses it with `modelMissing`).
     public static func place(host: String?, macs: [Mac], needsXcode: Bool = false, provider: String? = nil, model: String? = nil,
-                             batteryCountsHalf: Bool = true) -> Outcome {
-        isAuto(host) ? auto(macs, needsXcode: needsXcode, provider: provider, model: model, batteryCountsHalf: batteryCountsHalf)
+                             batteryCountsHalf: Bool = true, observed: (history: FleetReliability.History, now: Date)? = nil) -> Outcome {
+        isAuto(host) ? auto(macs, needsXcode: needsXcode, provider: provider, model: model, batteryCountsHalf: batteryCountsHalf, observed: observed)
             : named(host ?? "", macs, needsXcode: needsXcode, provider: provider, model: model)
     }
 
@@ -172,7 +172,8 @@ public enum FleetPlacement {
 
     // MARK: Auto
 
-    private static func auto(_ macs: [Mac], needsXcode: Bool, provider: String?, model: String?, batteryCountsHalf: Bool) -> Outcome {
+    private static func auto(_ macs: [Mac], needsXcode: Bool, provider: String?, model: String?, batteryCountsHalf: Bool,
+                             observed: (history: FleetReliability.History, now: Date)?) -> Outcome {
         // A Mac that hasn't said whether it has the repo isn't known to take work; one that says it lacks it clones it.
         let withRepo = macs.filter { $0.hasRepo != nil }
         guard !withRepo.isEmpty else { return .refuse(code: FleetDispatchCode.repoMissing, detail: nil) }
@@ -210,7 +211,13 @@ public enum FleetPlacement {
         let local = usable.first(where: \.isLocal)
         // The clone is a cost: a Mac without the repo counts for its score over `cloneMargin`.
         let candidates = counted.map { FleetRoom.Candidate(id: $0.mac.hostID, score: $0.mac.hasRepo == false ? $0.score / cloneMargin : $0.score) }
-        guard let winnerID = FleetRoom.nextGoesTo(candidates, local: local?.hostID) else { return .waitForRoom }
+        guard let baseline = FleetRoom.nextGoesTo(candidates, local: local?.hostID) else { return .waitForRoom }
+        // Only orchestrated Auto supplies observations. Compare the actual decisions, including the move margin.
+        var winnerID = baseline
+        if let observed {
+            let adjusted = observed.history.prefer(candidates, local: local?.hostID, now: observed.now)
+            winnerID = FleetRoom.nextGoesTo(adjusted, local: local?.hostID) ?? baseline
+        }
 
         let scores = Dictionary(uniqueKeysWithValues: counted.map { ($0.mac.hostID, $0.score) })
         var reasons: [FleetPlacementReason] = []
@@ -219,7 +226,9 @@ public enum FleetPlacement {
         let others = counted.filter { $0.score > 0 && $0.mac.hostID != winnerID }
         // What the winner is running, as it said: the log says "no builds running" of it.
         let commands = counted.first { $0.mac.hostID == winnerID }?.mac.sample?.commandAgents
-        if winnerID == local?.hostID, let localScore, localScore > 0 {
+        if winnerID != baseline {
+            reasons.append(FleetPlacementReason(.observedAvailability, commands: commands))
+        } else if winnerID == local?.hostID, let localScore, localScore > 0 {
             // Stayed here: because nothing else counted, or because the best peer didn't clear the margin.
             if let best = others.map(\.score).max(), best > localScore {
                 reasons.append(FleetPlacementReason(.keptLocal, ratio: best / localScore, commands: commands))
