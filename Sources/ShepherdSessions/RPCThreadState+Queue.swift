@@ -60,6 +60,8 @@ extension RPCThreadState {
         /// next by choice, so it starts the next turn as an ordinary message, not "From the queue".
         var direct = false
         var fleetResultID: UUID?
+        /// Editing keeps the queue row ID, not the sender's permission to retain its reply.
+        var reviewEdited: Bool?
 
         /// What pi is handed for it: the fenced record, then the message.
         var promptText: String { RPCThreadState.prompt(entry.text, context: context) }
@@ -417,7 +419,10 @@ extension RPCThreadState {
             guard admitsQueue(candidate) else { completion(queueFull); return }
             if let index = candidate.firstIndex(where: { $0.entry.id == id }) {
                 candidate[index].holdUntil = nil
-                if item.entry.text != text { candidate[index].fleetResultID = nil }
+                if item.entry.text != text {
+                    candidate[index].fleetResultID = nil
+                    candidate[index].reviewEdited = true
+                }
             }
             if stage(candidate) { return }
             items = candidate
@@ -1440,6 +1445,7 @@ extension RPCThreadState {
         var kept: [UUID] = []
         var typed: String?
         var fleetResultID: UUID?
+        var reviewInput: UUID?
         let dispatchIndex = boundDispatch(for: text)
         // Boundary admission requires pi's steering queue to be empty, so this batch precedes
         // any explicit steer subsequently added, even when their text is identical.
@@ -1449,6 +1455,7 @@ extension RPCThreadState {
             unboundSteers.removeAll { $0 == item.entry.id }
             origin = .steered
             operationID = item.entry.id
+            if item.reviewEdited != true, item.promptText == text { reviewInput = item.entry.id }
             kept = item.designPayloads
             fleetResultID = item.fleetResultID
         } else if let index = dispatchIndex {
@@ -1456,6 +1463,10 @@ extension RPCThreadState {
             dropDispatch(dispatch.id)
             origin = dispatch.parts.map { .queue(parts: $0) }
             operationID = dispatch.id
+            // Looser template/skill matches are fine for row attribution, not for privacy.
+            if dispatch.text == text, dispatch.items.count <= 1, dispatch.items.first?.reviewEdited != true {
+                reviewInput = dispatch.id
+            }
             kept = dispatch.designPayloads
             typed = Self.typedCommand(dispatch.text, expandedTo: text)
             fleetResultID = dispatch.fleetResultID
@@ -1486,6 +1497,7 @@ extension RPCThreadState {
             // wake-ups stay recognizable (and hidden) instead of turning into raw user bubbles.
             keepOriginChange(.origin(id: id) { $0.operationID = operationID })
         }
+        bindReview(reviewInput)
         onUserMessageConsumed?(operationID, id)
         unyieldGoalIfQueueEmpty()
     }

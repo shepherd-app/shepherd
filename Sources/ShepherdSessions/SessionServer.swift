@@ -8590,7 +8590,7 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     func pushMessage(toAgent agentID: AgentID, text: String, delivery: AgentMessageDelivery = .task,
-                     fleetResultID: UUID? = nil, wake: OrchestratorWake?) async -> Bool {
+                     fleetResultID: UUID? = nil, wake: OrchestratorWake?, review: UUID? = nil) async -> Bool {
         await withCheckedContinuation { continuation in
             queue.async { [self] in
                 if let wake, let thread = rpcThread(forAgent: agentID), thread.isServable, wake.survived(in: thread) {
@@ -8603,7 +8603,8 @@ public final class SessionServer: @unchecked Sendable {
                     continuation.resume(returning: false)
                     return
                 }
-                if let client = clients.values.first(where: { $0.agentID == agentID }) {
+                // Reviews need RPC acceptance with the reserved operation, not a socket write.
+                if review == nil, let client = clients.values.first(where: { $0.agentID == agentID }) {
                     nextPeerDeliveryID += 1
                     let id = nextPeerDeliveryID
                     guard peerDeliveries.values.reduce(0, { $0 + $1.text.utf8.count }) + text.utf8.count <= 2 * NDJSON.maxPayloadBytes else {
@@ -8633,19 +8634,21 @@ public final class SessionServer: @unchecked Sendable {
                     if wake == nil { continuation.resume(returning: clients[client.fd] === client) }
                     return
                 }
-                // Non-Pi harnesses (Kestrel, Muse, Claude, Codex, Antigravity) have no persistent extension socket;
-                // deliver tasks directly to their live RPC thread.
+                // Reviews and harnesses without a persistent extension socket go directly to RPC.
                 guard delivery == .task,
-                      let agent = store.state.agents.first(where: { $0.id == agentID }), (agent.engine ?? .pi) != .pi,
+                      let agent = store.state.agents.first(where: { $0.id == agentID }), review != nil || (agent.engine ?? .pi) != .pi,
                       let thread = rpcThread(forAgent: agentID), thread.isServable, thread.session.isAlive,
                       text.utf8.count <= NDJSON.maxPayloadBytes else {
                     continuation.resume(returning: false)
                     return
                 }
                 thread.lastInputFromPerson = false
-                let operation = wake?.operation ?? UUID()
+                let operation = review ?? wake?.operation ?? UUID()
                 thread.send(id: operation, text: text, delivery: .followUp, images: [], alone: true,
-                            fleetResultID: fleetResultID, fromPerson: false) { result in
+                            fleetResultID: fleetResultID, fromPerson: false, authorization: { [weak self] in
+                    guard let review else { return true }
+                    return self?.store.state.agents.contains { $0.orchestrator?.work(of: agentID)?.reviewSending == review } == true
+                }) { result in
                     if case .accepted(let accepted) = result, accepted == operation { continuation.resume(returning: true) }
                     else { continuation.resume(returning: false) }
                 }
@@ -10778,8 +10781,12 @@ public final class SessionServer: @unchecked Sendable {
     /// layout. The GUI never observes the invalid intermediate state where
     /// only one side of that relationship exists.
     public func deleteAgent(_ agentID: AgentID) async throws {
+        try await deleteAgent(agentID, retirement: nil)
+    }
+
+    func deleteAgent(_ agentID: AgentID, retirement: OrchestratorRetirement?) async throws {
         let deleted = state.agents.first { $0.id == agentID }
-        let (_, sweep) = try await deleteAgent(agentID, closingDispatch: nil)
+        let (_, sweep) = try await deleteAgent(agentID, closingDispatch: nil, retirement: retirement)
         // A Kestrel thread's launch wrote its instructions beside its conversation (`KestrelLaunch.command`): they go with it. Its
         // conversation stays where Kestrel keeps it, as a pi thread's session file does.
         if let deleted, let home = adapterHome(of: deleted.engine) ?? (deleted.engine == .kestrel ? kestrelEngine?.home : nil) {
@@ -10795,7 +10802,7 @@ public final class SessionServer: @unchecked Sendable {
         _ = await sweep?.value
     }
 
-    private func deleteAgent(_ agentID: AgentID, closingDispatch: UUID?) async throws
+    private func deleteAgent(_ agentID: AgentID, closingDispatch: UUID?, retirement: OrchestratorRetirement? = nil) async throws
         -> (Set<SessionID>, Task<ThreadProcessSweep.Report, Never>?) {
         try await enqueue {
             guard let agent = self.store.state.agents.first(where: { $0.id == agentID }) else {
@@ -10806,6 +10813,16 @@ public final class SessionServer: @unchecked Sendable {
             guard self.pendingReports[agentID] == nil else { throw OrchestratorRefusal("Saving review reports. Retry closing shortly.") }
             guard !self.store.state.agents.contains(where: { $0.orchestrator?.work(of: agentID)?.reviewProtected == true }) else {
                 throw OrchestratorReports.unavailable
+            }
+            if let retirement {
+                let lead = self.store.state.agents.first { $0.id == retirement.owner }?.orchestrator
+                let thread = self.rpcThread(forAgent: agentID)
+                guard retirement.matches(agent, lead: lead),
+                      thread?.canRecoverCheckpoint() != false, thread?.piBusy != true,
+                      self.waitingForPi[agentID]?.isEmpty != false,
+                      !self.peerDeliveries.values.contains(where: { $0.agentID == agentID }),
+                      !self.keptStarts.contains(where: { !$0.value.openingPrompts.isEmpty && self.agentID(forSession: $0.key) == agentID })
+                else { throw OrchestratorRefusal("The work changed or is active. Its thread was kept.") }
             }
             if let closingDispatch {
                 let thread = self.rpcThread(forAgent: agentID)
@@ -12888,14 +12905,14 @@ public final class SessionServer: @unchecked Sendable {
                       server.rpcThread(forAgent: agentID) === thread else { return }
                 server.projectPromptRetired(agentID: agentID, deliveryID: deliveryID, thread: thread)
             }
-            thread.collectingReview = { [weak serverWeak] in
+            thread.collectingReview = { [weak serverWeak] operation in
                 guard let server = serverWeak, let id = server.agentID(forSession: sid) else { return false }
-                return server.store.state.agents.contains { $0.orchestrator?.work(of: id)?.reviews != nil }
+                return server.store.state.agents.contains { $0.orchestrator?.work(of: id)?.expectsReview(operation) == true }
             }
-            thread.onFinalReply = { [weak serverWeak, weak thread] reply in
+            thread.onFinalReply = { [weak serverWeak, weak thread] operation, reply, final in
                 guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid),
                       server.rpcThread(forAgent: agentID) === thread else { return }
-                server.keepReviewReply(reply, from: agentID)
+                server.keepReviewReply(reply, from: agentID, operation: operation, final: final)
             }
             thread.onActualTurnSettled = { [weak serverWeak, weak thread] in
                 guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid) else { return }
