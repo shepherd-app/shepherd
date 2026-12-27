@@ -179,6 +179,8 @@ final class OrchestratorDesk {
             if state != .needsYou, let thread = item.threadID { server.stopThread(thread); await close(thread, of: id) }
             pump(id)
             return "W\(work) is \(OrchestratorText.word(state))."
+        case .consult:
+            throw OrchestratorRefusal("Consultations require a live tool connection.")
         case .setFallbacks(let models):
             let known = Set(server.modelListing().models)
             if let unknown = models.first(where: { !known.contains($0) }) { throw OrchestratorRefusal("\(unknown) is not an available model.") }

@@ -571,6 +571,12 @@ final class FleetService: @unchecked Sendable {
             guard caller.access == .member, let from = caller.peerHostID else {
                 return reply(Self.refusal(id, FleetProtocol.Code.forbidden, "Only a Mac in the fleet controls a dispatch."))
             }
+            if case .worker(let call) = control {
+                guard caller.authenticated, !stopped, peers.record(from)?.revoked == false, dispatchID == call.query.dispatchID else {
+                    return reply(Self.refusal(id, FleetProtocol.Code.forbidden, "Worker unavailable."))
+                }
+                return dispatch.receiveWorker(call, from: from, id: id, reply: reply)
+            }
             dispatch.control(dispatchID, control, from: from) { result in
                 switch result {
                 case .success(let record): reply(.fleetDispatchState(id: id, record: record))
@@ -1341,6 +1347,7 @@ final class FleetService: @unchecked Sendable {
     /// The connection the Mac opened is never closed here: it is the server's (`onPeerRemoved`, Fleet off).
     private func stopLink(_ hostID: UUID, closing: Bool = true, cancelling: Bool = true) {
         guard let link = links.removeValue(forKey: hostID) else { return }
+        dispatch.retireWorkerPeer(hostID)
         syncEngine.linkDown(peer: hostID)
         index.linkDown(peer: hostID)
         if cancelling {

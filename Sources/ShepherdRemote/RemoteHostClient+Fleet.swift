@@ -180,6 +180,8 @@ extension RemoteHostClient {
         let timeout: TimeInterval
         let keepConnectionOnTimeout: Bool
         switch control {
+        case .worker:
+            throw RemoteHostClientError.rejected(code: "unsupported", message: "Use the scoped worker endpoint.")
         case .close: (timeout, keepConnectionOnTimeout) = (120, true)
         // Give the receiver's 10 s Pi request time to return before the tool's 20 s deadline.
         case .rename: (timeout, keepConnectionOnTimeout) = (15, true)
@@ -244,5 +246,35 @@ extension RemoteHostClient {
         case .ok: return
         default: throw Self.fleetFailure(reply)
         }
+    }
+}
+
+extension RemoteHostClient {
+    /// For the app connected to the lead's host. Refresh after a timeout; never replay an answer.
+    public func workerView(_ query: WorkerRequest) async throws -> WorkerView {
+        guard supports(.orchestrators), supports(.workerView), query.fits else {
+            throw RemoteHostClientError.rejected(code: "unsupported", message: "Worker view unavailable.")
+        }
+        return try Self.workerReply(try await request(timeout: 6, keepConnectionOnTimeout: true) {
+            .orchestrators(id: $0, request: .worker(query))
+        }, query)
+    }
+
+    /// For the authenticated member link only.
+    public func fleetWorker(_ call: FleetWorkerCall) async throws -> WorkerView {
+        guard supports(.fleetWorker), call.fits else {
+            throw RemoteHostClientError.rejected(code: "unsupported", message: "Worker view unavailable.")
+        }
+        return try Self.workerReply(try await request(timeout: 4, keepConnectionOnTimeout: true) {
+            .fleetDispatchControl(id: $0, dispatchID: call.query.dispatchID, control: .worker(call))
+        }, call.query)
+    }
+
+    private static func workerReply(_ reply: RemoteReply, _ query: WorkerRequest) throws -> WorkerView {
+        guard case .workerView(_, let view) = reply, view.dispatchID == query.dispatchID,
+              (0...64).contains(view.assistantMessages), (try? JSONEncoder().encode(view).count) ?? .max <= 48 * 1024 else {
+            throw fleetFailure(reply)
+        }
+        return view
     }
 }

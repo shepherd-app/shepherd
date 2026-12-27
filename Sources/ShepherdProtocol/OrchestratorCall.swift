@@ -11,6 +11,7 @@ public enum OrchestratorCall: Codable, Hashable, Sendable {
     case send(work: Int, text: String)
     case finish(work: Int, outcome: Outcome, note: String)
     case setFallbacks(models: [String])
+    case consult(question: String, details: String?, options: [String]?, pictures: [String]?)
 
     public enum Outcome: String, Codable, Hashable, Sendable {
         case done, stopped

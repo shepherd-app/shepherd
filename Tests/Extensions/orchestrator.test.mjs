@@ -56,6 +56,17 @@ test('an Orchestrator gets its tools and its way of working, and loses no tool',
   assert.ok(!used.includes('setActiveTools'));
 });
 
+test('a worker gets only an advisory channel, with no answer or authority parameters', async t => {
+  const { calls, tools, hooks } = await launch(t, 'worker');
+  assert.deepEqual([...tools.keys()], ['consult_lead']);
+  assert.equal(hooks.size, 0);
+  const tool = tools.get('consult_lead');
+  assert.deepEqual(Object.keys(tool.parameters.properties), ['question', 'details', 'options', 'pictures']);
+  const prompt = { question: 'Layout?', options: ['One', 'Two'], pictures: ['a.png', ''] };
+  await tool.execute('q', prompt);
+  assert.deepEqual(calls[0].request, { consult: prompt });
+});
+
 test('a call reaches the host in the shape it decodes', async t => {
   const { calls, tools } = await launch(t, '1');
   const work = [{ title: 'Fix', brief: 'Do it', host: 'Studio', after: ['W1'] }];

@@ -61,6 +61,9 @@ public struct AgentHarnessLaunch: Sendable {
            !agent.designGrants.isEmpty { env["SHEPHERD_DESIGN_REFS"] = "granted" }
         if isAutomation { env["SHEPHERD_AUTOMATION"] = "1" }
         if agent.orchestrator != nil, agent.sideChatOf == nil { env[OrchestratorExtension.environmentKey] = "1" }
+        if agent.dispatchedFrom?.orchestratorWork != nil, agent.sideChatOf == nil, agent.orchestrator == nil {
+            env[OrchestratorExtension.environmentKey] = "worker"
+        }
         // What pi's extensions give a thread, which the host gives a Kestrel thread itself (`KestrelFeatures`): ask_user
         // where a person watches, the goal controller, and a title while the thread's name is open.
         // A side chat (`/btw`) asks nothing, keeps no goal and runs no hook, as pi's read-only one doesn't; nor does a Project's
