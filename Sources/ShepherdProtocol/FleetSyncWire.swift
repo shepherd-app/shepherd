@@ -255,7 +255,7 @@ public struct FleetVersionVector: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode([String: UInt64].self)
-        seqs = Dictionary(uniqueKeysWithValues: raw.compactMap { key, value in UUID(uuidString: key).map { ($0, value) } })
+        seqs = Dictionary(raw.compactMap { key, value in UUID(uuidString: key).map { ($0, value) } }, uniquingKeysWith: min)
     }
 
     public func encode(to encoder: Encoder) throws {

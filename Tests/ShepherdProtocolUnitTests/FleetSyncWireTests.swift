@@ -60,6 +60,16 @@ struct FleetSyncWireTests {
         #expect(try JSONDecoder().decode(FleetVersionVector.self, from: data) == FleetVersionVector([Self.macA: 3]))
     }
 
+    /// Decoded before the sender is authenticated, so a malformed vector must never trap.
+    @Test func aVectorNamingOneMacTwiceInDifferentCaseKeepsTheLowerCount() throws {
+        let upper = Self.macA.uuidString, lower = upper.lowercased()
+        for (first, second) in [(7, 3), (3, 7)] {
+            let line = Data(#"{"type":"fleetSync","id":1,"sync":{"kind":"hello","vector":{"\#(upper)":\#(first),"\#(lower)":\#(second)}}}"#.utf8)
+            #expect(try JSONDecoder().decode(RemoteRequest.self, from: line)
+                == .fleetSync(id: 1, request: .hello(vector: FleetVersionVector([Self.macA: 3]))), "claiming less only resends ops")
+        }
+    }
+
     // MARK: Ops
 
     @Test func anOpRoundTripsAndOlderOnesWithoutSeedOrNameDecode() throws {
