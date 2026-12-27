@@ -259,13 +259,13 @@ extension RemoteHostClient {
     }
 
     /// For the authenticated member link only.
-    public func fleetWorker(_ query: WorkerRequest) async throws -> WorkerView {
-        guard supports(.fleetWorker), query.fits else {
+    public func fleetWorker(_ call: FleetWorkerCall) async throws -> WorkerView {
+        guard supports(.fleetWorker), call.fits else {
             throw RemoteHostClientError.rejected(code: "unsupported", message: "Worker view unavailable.")
         }
         return try Self.workerReply(try await request(timeout: 4, keepConnectionOnTimeout: true) {
-            .fleetDispatchControl(id: $0, dispatchID: query.dispatchID, control: .worker(query))
-        }, query)
+            .fleetDispatchControl(id: $0, dispatchID: call.query.dispatchID, control: .worker(call))
+        }, call.query)
     }
 
     private static func workerReply(_ reply: RemoteReply, _ query: WorkerRequest) throws -> WorkerView {

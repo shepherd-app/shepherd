@@ -9,8 +9,12 @@ struct FleetDispatchWireTests {
     @Test func workerViewsRoundTrip() throws {
         let query = WorkerRequest(lead: AgentID(rawValue: "lead"), work: 1, dispatchID: UUID(), worker: AgentID(rawValue: "w"),
                                   action: .answer(questionID: UUID().uuidString, answer: .select(value: "One")))
+        var pin = FleetDispatchRecord(parentHostID: UUID(), parentHostName: "lead", title: "W1", task: "", repoKey: "repo",
+                                      commitSHA: "abc", model: "stub/model-a", thinking: "off", createdAt: 0)
+        pin.workerRevision = 7
+        let call = try #require(FleetWorkerCall(query, record: pin))
         let calls: [RemoteRequest] = [.orchestrators(id: 1, request: .worker(query)),
-                                      .fleetDispatchControl(id: 2, dispatchID: query.dispatchID, control: .worker(query))]
+                                      .fleetDispatchControl(id: 2, dispatchID: query.dispatchID, control: .worker(call))]
         for call in calls {
             #expect(try JSONDecoder().decode(RemoteRequest.self, from: JSONEncoder().encode(call)) == call)
         }

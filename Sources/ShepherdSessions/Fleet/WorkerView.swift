@@ -5,7 +5,7 @@ import ShepherdRemote
 
 extension FleetDispatch {
     /// Server queue. Resolve only from the durable W receipt, never from a client-supplied Mac.
-    private func workerLink(_ query: WorkerRequest) -> RemoteHostClient? {
+    private func workerLink(_ query: WorkerRequest) -> (RemoteHostClient, FleetWorkerCall)? {
         let state = host.state()
         guard (try? checkOrchestrator(query.lead)) != nil,
               let work = state.agents.first(where: { $0.id == query.lead })?.orchestrator?[query.work],
@@ -13,31 +13,37 @@ extension FleetDispatch {
               receipt.dispatchID == query.dispatchID, receipt.agentID == query.worker, receipt.hostID != hostID,
               let record = outbound[receipt.dispatchID], record.matches(query, parent: hostID, target: receipt.hostID),
               record.commitSHA == receipt.commit, record.repoKey == receipt.repoKey,
+              record.model == work.model, record.thinking == work.thinking?.rawValue,
+              let call = FleetWorkerCall(query, record: record), call.fits,
+              // The ledger advances on the server queue before the desk projects that revision.
+              // In particular, answering can publish "working" before the write acknowledgement.
+              let projected = receipt.revision, call.revision >= projected,
               state.spaces.contains(where: { !$0.hidden && $0.id == work.spaceID && $0.repoKey == receipt.repoKey }),
               speaks(receipt.hostID, for: record),
               peers().contains(where: { $0.hostID == receipt.hostID && $0.connected }),
-              capabilities(of: receipt.hostID)?.contains(RemoteProtocol.fleetWorkerCapability) == true else { return nil }
-        return client(receipt.hostID)
+              capabilities(of: receipt.hostID)?.contains(RemoteProtocol.fleetWorkerCapability) == true,
+              let link = client(receipt.hostID) else { return nil }
+        return (link, call)
     }
 
     func forwardWorker(_ query: WorkerRequest, id: Int, reply: @escaping (RemoteReply) -> Void) {
         let unavailable = RemoteReply.error(id: id, code: "worker_unavailable", message: "Refresh the worker on its original Mac.")
-        guard query.fits, let link = workerLink(query), pendingViews.count < 32,
+        guard query.fits, let (link, call) = workerLink(query), pendingViews.count < 32,
               pendingViews.insert(query.dispatchID).inserted else { return reply(unavailable) }
         Task {
-            let view = try? await link.fleetWorker(query)
+            let view = try? await link.fleetWorker(call)
             queue.async { [self] in
                 pendingViews.remove(query.dispatchID)
                 // A response from an old link cannot outlive revocation, replacement or cancellation.
-                guard workerLink(query) === link, let view else { return reply(unavailable) }
+                guard let (active, current) = workerLink(query), active === link, let view else { return reply(unavailable) }
                 switch query.action {
                 case .inspect:
-                    guard !view.accepted else { return reply(unavailable) }
+                    guard current == call, !view.accepted else { return reply(unavailable) }
                     let question = view.question.flatMap { Self.safeQuestion($0, ticket: $0.id) }
                     reply(.workerView(id: id, view: .init(dispatchID: query.dispatchID,
                         assistant: view.assistant.map(NativeRedaction.projectData), question: question)))
                 case .answer:
-                    guard view.accepted else { return reply(unavailable) }
+                    guard view.accepted, current.revision >= call.revision else { return reply(unavailable) }
                     reply(.workerView(id: id, view: .init(dispatchID: query.dispatchID, accepted: true)))
                 }
             }
@@ -45,11 +51,13 @@ extension FleetDispatch {
     }
 
     /// No lazy launch, transcript lookup, generic native request or fallback to a moved agent.
-    func receiveWorker(_ query: WorkerRequest, from peer: UUID, id: Int, reply: @escaping (RemoteReply) -> Void) {
+    func receiveWorker(_ call: FleetWorkerCall, from peer: UUID, id: Int, reply: @escaping (RemoteReply) -> Void) {
         let unavailable = RemoteReply.error(id: id, code: "worker_unavailable", message: "Refresh the worker.")
-        guard !stopped, query.fits, peer != hostID, !isMoving(query.worker),
+        let query = call.query
+        guard !stopped, call.fits, peer != hostID, !isMoving(query.worker),
               let entry = inbound[query.dispatchID], entry.expectsResult, !entry.cancelledBySender, entry.finishingRun == nil,
               entry.record.matches(query, parent: peer, target: hostID),
+              FleetWorkerCall(query, record: entry.record) == call,
               let agent = host.state().agents.first(where: { $0.id == query.worker }), agent.movedTo == nil,
               let origin = agent.dispatchedFrom, origin.dispatchID == query.dispatchID,
               origin.hostID == peer, origin.agentID == query.lead,

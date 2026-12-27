@@ -195,7 +195,17 @@ struct OrchestratorFleetTests {
         #expect((try? await a.local.workerView(wrong)) == nil)
         let member = try await b.connectAsPeer(a)
         defer { member.disconnect() }
-        #expect((try? await member.fleetWorker(wrong)) == nil)
+        let record = try #require(a.sent().first)
+        let wrongWork = try #require(FleetWorkerCall(wrong, record: record))
+        #expect((try? await member.fleetWorker(wrongWork)) == nil)
+        var forged = record
+        forged.model = "wrong-model"
+        let wrongPin = try #require(FleetWorkerCall(read, record: forged))
+        #expect((try? await member.fleetWorker(wrongPin)) == nil)
+        var stale = record
+        stale.workerRevision = try #require(record.workerRevision) - 1
+        let staleCall = try #require(FleetWorkerCall(read, record: stale))
+        #expect((try? await member.fleetWorker(staleCall)) == nil)
         let other = try await a.connectAsPeer(b)
         defer { other.disconnect() }
         #expect((try? await other.workerView(read)) == nil)
@@ -224,12 +234,14 @@ struct OrchestratorFleetTests {
         member.disconnect()
         let reconnected = try await b.connectAsPeer(a)
         defer { reconnected.disconnect() }
-        let refreshed = try await reconnected.fleetWorker(read)
+        let pinned = try #require(FleetWorkerCall(read, record: record))
+        let refreshed = try await reconnected.fleetWorker(pinned)
         #expect(refreshed.question == current)
         let sent = try await a.local.workerView(answer(current.id))
         #expect(sent.accepted)
         #expect((try? await a.local.workerView(answer(current.id))) == nil)
-        #expect((try? await reconnected.fleetWorker(answer(current.id))) == nil)
+        let replay = try #require(FleetWorkerCall(answer(current.id), record: record))
+        #expect((try? await reconnected.fleetWorker(replay)) == nil)
         #expect(b.server.queue.sync { b.server.rpcThread(forAgent: thread.id)?.dialogs.isEmpty } == true)
     }
 

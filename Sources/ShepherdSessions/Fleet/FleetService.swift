@@ -571,11 +571,11 @@ final class FleetService: @unchecked Sendable {
             guard caller.access == .member, let from = caller.peerHostID else {
                 return reply(Self.refusal(id, FleetProtocol.Code.forbidden, "Only a Mac in the fleet controls a dispatch."))
             }
-            if case .worker(let query) = control {
-                guard caller.authenticated, !stopped, peers.record(from)?.revoked == false, dispatchID == query.dispatchID else {
+            if case .worker(let call) = control {
+                guard caller.authenticated, !stopped, peers.record(from)?.revoked == false, dispatchID == call.query.dispatchID else {
                     return reply(Self.refusal(id, FleetProtocol.Code.forbidden, "Worker unavailable."))
                 }
-                return dispatch.receiveWorker(query, from: from, id: id, reply: reply)
+                return dispatch.receiveWorker(call, from: from, id: id, reply: reply)
             }
             dispatch.control(dispatchID, control, from: from) { result in
                 switch result {

@@ -251,10 +251,36 @@ public enum FleetMessageDelivery: String, Codable, Hashable, Sendable {
     case followUp, steer
 }
 
+/// The lead host adds the immutable launch pin and revision from its own ledger. The
+/// receiver independently reconstructs this envelope; a UI client never supplies the pin.
+public struct FleetWorkerCall: Codable, Hashable, Sendable {
+    public let query: WorkerRequest
+    public let repoKey: String
+    public let commit: String
+    public let model: String
+    public let thinking: String
+    public let revision: UInt64
+
+    public init?(_ query: WorkerRequest, record: FleetDispatchRecord) {
+        guard let commit = record.commitSHA, let model = record.model, let thinking = record.thinking,
+              let revision = record.workerRevision, revision > 0 else { return nil }
+        self.query = query
+        self.repoKey = record.repoKey
+        self.commit = commit
+        self.model = model
+        self.thinking = thinking
+        self.revision = revision
+    }
+
+    public var fits: Bool {
+        query.fits && ((try? JSONEncoder().encode(self).count) ?? .max) <= 16 * 1024
+    }
+}
+
 /// `RemoteRequest.fleetDispatchControl`: ask the Mac running a dispatch about it or act on it.
 public enum FleetDispatchControl: Codable, Hashable, Sendable {
     case status
-    case worker(WorkerRequest)
+    case worker(FleetWorkerCall)
     /// Stop the thread there.
     case cancel
     /// Close a settled dispatch, keeping its source and saved conversation.
@@ -274,7 +300,7 @@ public enum FleetDispatchControl: Codable, Hashable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         switch try c.decode(Kind.self, forKey: .type) {
-        case .worker: self = .worker(try c.decode(WorkerRequest.self, forKey: .worker))
+        case .worker: self = .worker(try c.decode(FleetWorkerCall.self, forKey: .worker))
         case .status: self = .status
         case .cancel: self = .cancel
         case .close: self = .close
