@@ -274,6 +274,52 @@ struct FleetLedgerTests {
         #expect(stops.current == 1)
     }
 
+    @Test func localStopAfterUnknownDispatchNeedsMatchingReceiver() throws {
+        let dir = try makeScratchDirectory("ledger")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fleet = engine(dir)
+        defer { fleet.stop() }
+        let parent = AgentID(), child = AgentID()
+        let stops = Locked<[AgentID]>([])
+        fleet.host.terminateThread = { agent in stops.withValue { $0.append(agent) } }
+        var local = record()
+        local.parentAgentID = parent
+        local.remoteAgentID = child
+        local.targetHostID = host
+        let id = local.id
+        var foreign = local
+        foreign.parentHostID = peer
+        fleet.inbound[id] = .init(record: foreign)
+        fleet.save()
+        var refusal: FleetDispatchRefusal?
+        fleet.control(id, .status, from: host) {
+            if case .failure(let error) = $0 { refusal = error }
+        }
+        #expect(refusal?.code == FleetDispatchProtocol.Code.unknownDispatch)
+
+        // The sender's persisted state after reconciling that status miss.
+        var missed = local
+        missed.state = .failed
+        missed.failure = FleetDispatchCode.peerGone
+        fleet.outbound[id] = missed
+        fleet.save()
+        fleet.cancelDispatches(ownedBy: parent)
+        #expect(fleet.record(id)?.cancelPending == true)
+        #expect(fleet.savedInbound[id]?.record == foreign)
+        fleet.inbound[id] = nil
+        fleet.save()
+        fleet.evaluate()
+        #expect(fleet.record(id)?.cancelPending == true)
+        #expect(stops.current.isEmpty)
+
+        fleet.inbound[id] = .init(record: local)
+        fleet.save()
+        fleet.evaluate()
+        #expect(stops.current == [child])
+        #expect(fleet.record(id)?.cancelPending == nil)
+        #expect(fleet.savedInbound[id]?.record.state == .cancelled)
+    }
+
     @Test func localStopDoesNotControlWorkerOrAnotherParent() throws {
         let dir = try makeScratchDirectory("ledger")
         defer { try? FileManager.default.removeItem(at: dir) }

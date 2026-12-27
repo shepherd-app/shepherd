@@ -1573,11 +1573,18 @@ final class FleetDispatch: @unchecked Sendable {
 
     // MARK: Stopping
 
+    // A local status miss (including an owner mismatch) isn't a receiver receipt.
+    // Stop must still fence that attempt even if reconciliation already marked it failed.
+    private func localStatusMiss(_ record: FleetDispatchRecord) -> Bool {
+        record.targetHostID == hostID && record.orchestratorWork == nil && record.kind != .move
+            && record.state == .failed && record.failure == FleetDispatchCode.peerGone
+    }
+
     /// Stop or delete on a thread cancels every live dispatch it owns: the records end `cancelled` and no
     /// result wakes the thread back up. The thread there is stopped when the target is reachable.
     func cancelDispatches(ownedBy agentID: AgentID) {
         var any = false
-        for record in outbound.values where record.parentAgentID == agentID && record.state.isLive {
+        for record in outbound.values where record.parentAgentID == agentID && (record.state.isLive || localStatusMiss(record)) {
             cancel(record.id, save: false, workerOwner: agentID)
             any = true
         }
@@ -1588,13 +1595,15 @@ final class FleetDispatch: @unchecked Sendable {
     func cancel(_ id: UUID, save shouldSave: Bool = true, workerOwner: AgentID? = nil) {
         guard var record = outbound[id] else { return }
         if localStopPending(record) { return sendCancel(id) }
-        guard record.state.isLive else { return }
+        let missed = localStatusMiss(record)
+        guard record.state.isLive || missed else { return }
         if record.orchestratorWork != nil, workerOwner == nil || workerOwner != record.parentAgentID { return }
         if record.kind == .move { return cancelMove(id) }
         // A held one with a target may be running there: the answer to its create can have been lost before the restart.
-        let sent = record.targetHostID != nil && [.preparing, .running, .delivering, .waitingWake, .heldRestart].contains(record.state)
+        let accepted = missed || record.state == .running || record.state == .delivering
+        let sent = record.targetHostID != nil && (accepted || [.preparing, .waitingWake, .heldRestart].contains(record.state))
         record.checkingDelivery = nil
-        let accepted = record.state == .running || record.state == .delivering
+        if missed { record.failure = nil }
         record.state = .cancelled
         // Local create installs an entry on this queue before returning. A stop
         // before admission has no receiver to chase.
@@ -1626,6 +1635,7 @@ final class FleetDispatch: @unchecked Sendable {
         guard let mine = outbound[id], localStopPending(mine), mine.parentHostID == hostID else { return }
         func matches(_ other: FleetDispatchRecord) -> Bool {
             other.id == id && other.kind == mine.kind && other.orchestratorWork == nil && other.movedOn == nil
+                && !localStatusMiss(other)
                 && other.parentHostID == hostID && other.targetHostID == hostID && other.parentAgentID == mine.parentAgentID
                 && other.repoKey == mine.repoKey && other.commitSHA == mine.commitSHA
                 && (mine.remoteAgentID == nil || mine.remoteAgentID == other.remoteAgentID)
