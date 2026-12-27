@@ -157,6 +157,7 @@ struct OrchestratorFleetTests {
             try await a.server.queue.runThrowing {
                 let engine = try #require(a.server.fleet?.dispatch)
                 engine.outbound[first.id]?.workerRevision = first.workerRevision
+                engine.outbound[first.id]?.workerReceiptHash = nil
                 engine.outbound[first.id]?.checkingDelivery = true
                 try #require(engine.commitLedger())
                 engine.outbound.removeAll()

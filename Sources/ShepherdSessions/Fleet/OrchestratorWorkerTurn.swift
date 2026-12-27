@@ -38,7 +38,7 @@ extension FleetDispatch {
               record.repoKey == remote.repoKey, record.commitSHA == remote.commit,
               record.targetHostID == remote.hostID, remote.hostID != hostID,
               turn.thread == remote.agentID, turn.previous == remote.turn, turn.revision == remote.revision,
-              record.workerTurn == turn.previous, record.workerRevision == turn.revision,
+              record.workerTurn == turn.previous, record.workerRevision == turn.revision, record.workerReceiptHash != nil,
               [.done, .delivering].contains(record.state), record.resultText != nil,
               record.cancelPending != true, record.checkingDelivery != true, record.closeReport == nil,
               record.movedOn == nil, speaks(remote.hostID, for: record),

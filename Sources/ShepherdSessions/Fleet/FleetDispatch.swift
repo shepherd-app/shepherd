@@ -1923,7 +1923,8 @@ final class FleetDispatch: @unchecked Sendable {
             if checking {
                 guard theirs.id == id, theirs.parentHostID == hostID, theirs.parentAgentID == record.parentAgentID,
                       theirs.targetHostID == target, theirs.commitSHA == record.commitSHA else { return }
-                record.checkingDelivery = nil
+                // A worker-turn status can itself be waiting for native consumption.
+                if record.workerTurn == nil { record.checkingDelivery = nil }
             }
             merge(theirs, into: &record)
             outbound[id] = record
