@@ -80,8 +80,6 @@ final class MCPSignInFlow: Identifiable {
         task = Task { [weak self] in await self?.signIn() }
     }
 
-    func tryAgain() { start() }
-
     /// Ends the sign-in: pi's process is stopped and nothing is saved.
     func cancel() {
         task?.cancel()

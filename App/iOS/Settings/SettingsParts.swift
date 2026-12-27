@@ -88,10 +88,6 @@ struct SettingsRow: View, Equatable {
         case state(AgentState)
         /// An SF Symbol, tinted by a state (lantern for attention) or secondary.
         case symbol(String, AgentState? = nil)
-        /// A state's glyph.
-        case glyph(AgentState)
-        /// A symbol in the leading column.
-        case badge(String)
     }
 
     /// What trails a row.
@@ -103,8 +99,6 @@ struct SettingsRow: View, Equatable {
         case reason(String)
         /// A problem, in failed.
         case alert(String)
-        /// The host it lives on.
-        case host(String)
         /// A quiet word.
         case meta(String)
     }
@@ -185,14 +179,6 @@ struct SettingsRow: View, Equatable {
                     .font(.shSans(MobileLayout.settingsGlyphSize, .regular))
                     .foregroundStyle(tone == .attention ? Color.sh.lanternText : tone?.color ?? Color.sh.textSecondary)
             }
-        case .glyph(let state):
-            SettingsLeading { SHStateGlyph(state) }
-        case .badge(let name):
-            SettingsLeading {
-                Image(systemName: name)
-                    .font(.shSans(MobileLayout.settingsGlyphSize, .regular))
-                    .foregroundStyle(Color.sh.textPrimary)
-            }
         }
     }
 }
@@ -222,8 +208,6 @@ struct SettingsRowValue: View {
             Text(text).font(.shSans(MobileLayout.settingsCaptionSize, .medium)).foregroundStyle(Color.sh.lanternText).lineLimit(1).fixedSize()
         case .alert(let text):
             Text(text).font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(Color.sh.failed).lineLimit(1).fixedSize()
-        case .host(let name):
-            SHHostBadge(name)
         }
     }
 }

@@ -11,7 +11,6 @@ import ShepherdRemote
 struct SpacesScreen: View {
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
-    @Environment(\.settingsColumn) private var inColumn
     @State private var phase: Phase = .loading
     @State private var generation = 0
 
@@ -546,7 +545,7 @@ private struct SpaceMCP: View {
             if let problem { SettingsFootnote(problem, tone: .failed) }
             SettingsFootnote(model.canUseMCP ? "Credentials stay on the host." : "Sign in on the host. Credentials stay there.")
         }
-        .background { MobileMCPBrowserAnchor(browser: browser).allowsHitTesting(false) }
+        .background { SignInBrowserAnchor(browser: browser).allowsHitTesting(false) }
     }
 
     private func signIn(_ server: ClientSpaceConfiguration.Server) {

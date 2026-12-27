@@ -7,13 +7,10 @@ import SwiftUI
 public struct SHCanvasToolbar: View {
     @Binding var tool: SHCanvasTool
     let zoom: String
-    /// Tools not built yet draw disabled (Comment, until comments are).
-    let disabled: Set<SHCanvasTool>
 
-    public init(tool: Binding<SHCanvasTool>, zoom: String, disabled: Set<SHCanvasTool> = []) {
+    public init(tool: Binding<SHCanvasTool>, zoom: String) {
         _tool = tool
         self.zoom = zoom
-        self.disabled = disabled
     }
 
     public var body: some View {
@@ -33,7 +30,6 @@ public struct SHCanvasToolbar: View {
         return HStack(spacing: M.barSpacing) {
             ForEach(SHCanvasTool.allCases, id: \.self) { item in
                 SHCanvasToolButton(tool: item, current: tool == item) { tool = item }
-                    .disabled(disabled.contains(item))
             }
             SHHairline(.vertical)
                 .frame(height: M.dividerHeight)
@@ -58,7 +54,6 @@ public struct SHCanvasToolbar: View {
         HStack(spacing: 0) {
             ForEach(SHCanvasTool.allCases, id: \.self) { item in
                 SHCanvasToolButton(tool: item, current: tool == item) { tool = item }
-                    .disabled(disabled.contains(item))
             }
             SHHairline(.vertical)
                 .frame(height: SHDesignMetrics.toolbarDividerHeight)
@@ -82,7 +77,6 @@ private struct SHCanvasToolButton: View {
     let tool: SHCanvasTool
     let current: Bool
     let action: () -> Void
-    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         #if os(macOS)
@@ -102,7 +96,6 @@ private struct SHCanvasToolButton: View {
                 .frame(width: side, height: side)
                 .background(current ? Color.sh.bgSelected : .clear, in: shape)
                 .contentShape(shape)
-                .opacity(isEnabled ? 1 : SHControlMetrics.disabledOpacity)
         }
         .buttonStyle(.plain)
         .help(tool.title)

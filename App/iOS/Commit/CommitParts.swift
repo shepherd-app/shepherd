@@ -2,6 +2,7 @@ import SwiftUI
 import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdViews
 
 // The parts the phone's commit sheet and the iPad's popover share: the message, the files with
 // their checkboxes, the options, why the host won't commit, and the host's steps.
@@ -110,17 +111,10 @@ struct CommitFileRowView: View, Equatable {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityText)
+        .accessibilityLabel(item.accessibilityText)
         .accessibilityValue(item.selected ? "Selected" : "Not selected")
         .accessibilityHint(item.selected ? "Leaves the file out of the commit" : "Puts the file in the commit")
         .accessibilityAddTraits(.isToggle)
-    }
-
-    private var accessibilityText: String {
-        var parts = [item.name]
-        if !item.directory.isEmpty { parts.append("in \(item.directory)") }
-        parts += [item.status.label, "\(item.added) added, \(item.removed) removed"]
-        return parts.joined(separator: ", ")
     }
 
     /// The checkbox (the boards' 22pt).
@@ -310,24 +304,5 @@ private struct CommitStepRow: View {
     private var failed: Bool {
         if case .failed = step.state { return true }
         return false
-    }
-}
-
-/// "Commit 3 files", "Committing…", "Committed", "Pull request opened", "Commit stopped".
-@MainActor func commitTitle(_ store: ReviewCommitStore) -> String {
-    switch store.outcome {
-    case .running?: return "Committing…"
-    case .succeeded(let url)?: return url == nil ? "Committed" : "Pull request opened"
-    case .failed?: return "Commit stopped"
-    case nil:
-        let count = store.selectedFiles.count
-        return count == 0 ? "Commit" : "Commit \(nativeCount(count, "file"))"
-    }
-}
-
-extension SHCommitFileRow.Item {
-    init(_ row: ReviewCommitFileRow) {
-        self.init(id: row.id, name: row.name, directory: row.directory, status: SHFileStatus(row.status), added: row.added,
-                  removed: row.removed, selected: row.selected)
     }
 }

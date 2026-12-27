@@ -35,6 +35,17 @@ struct QuestionPicturesTests {
         #expect(drawn.sha256.count == 64)
     }
 
+    @Test func fullscreenFitsTheSameCropAtHigherResolution() throws {
+        let data = Self.png(width: 4000, height: 300)
+        for (width, crop): (Double?, [Double]) in [(2000, [500, 0, 1200, 100]), (nil, [1000, 0, 2400, 200])] {
+            let thumbnail = try #require(QuestionPictures.prepare(data, crop: crop, cssWidth: width))
+            let larger = try #require(QuestionPictures.prepare(data, crop: crop, cssWidth: width, preview: true))
+            #expect(thumbnail.width == 1600)
+            #expect(larger.width == 2400 && larger.height == 200)
+            #expect(larger.png.count <= NativeQuestionPreview.maxBytes)
+        }
+    }
+
     @Test func aCropPastTheEdgeIsClippedAndAnEmptyOneIgnored() throws {
         let clipped = try #require(QuestionPictures.prepare(Self.png(width: 200, height: 100), crop: [150, 50, 500, 500], cssWidth: nil))
         #expect(clipped.width == 50 && clipped.height == 50)

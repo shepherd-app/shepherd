@@ -1,5 +1,4 @@
 import SwiftUI
-import AppKit
 import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
@@ -9,7 +8,7 @@ import ShepherdSidebar
 /// The thread toolbar (`SHThreadToolbar`; Main, Review, QuestionAsk, FleetMove, FleetRemote boards)
 /// for the agent on screen: "space / parent / title" (the parent only for a thread another thread
 /// started), then the one side-pane button, the options menu (where it runs, Refresh Thread,
-/// Rename…, Pin, Mute Notifications, Move to), and another host's thread's branch chip. A thread on another Mac names it after the
+/// Rename…, Pin, Mute Notifications, Move to). A thread on another Mac names it after the
 /// title ("on mini ⌄", FleetRemote), and that menu takes where it runs, Move to and Sent by. Everything comes in as values, compared by
 /// value (closures by presence), so the workspace header rerunning for a status report or a
 /// selection elsewhere leaves it alone (`.equatable()`). The terminal panel has no button here:
@@ -17,9 +16,9 @@ import ShepherdSidebar
 struct ThreadHeader: View, Equatable {
     static func == (a: ThreadHeader, b: ThreadHeader) -> Bool {
         a.store === b.store && a.project == b.project && a.title == b.title && a.leadingInset == b.leadingInset
-            && (a.showSidebar == nil) == (b.showSidebar == nil) && a.branch == b.branch && a.directory == b.directory
+            && (a.showSidebar == nil) == (b.showSidebar == nil)
             && a.paneOpen == b.paneOpen && a.paneNews == b.paneNews && a.paneShortcut == b.paneShortcut
-            && (a.togglePane == nil) == (b.togglePane == nil) && (a.showChanges == nil) == (b.showChanges == nil)
+            && (a.togglePane == nil) == (b.togglePane == nil)
             && (a.rename == nil) == (b.rename == nil) && a.pinned == b.pinned && (a.togglePin == nil) == (b.togglePin == nil)
             && a.muted == b.muted && (a.toggleMute == nil) == (b.toggleMute == nil)
             && a.apps == b.apps && a.move == b.move && (a.moveTo == nil) == (b.moveTo == nil) && a.remoteHost == b.remoteHost && a.sentBy == b.sentBy && a.sentByOnline == b.sentByOnline && (a.openSender == nil) == (b.openSender == nil)
@@ -30,17 +29,11 @@ struct ThreadHeader: View, Equatable {
     let title: String
     var leadingInset: CGFloat = 0
     var showSidebar: (() -> Void)?
-    /// Where the agent works; nil draws no chip.
-    var branch: AgentBranchLabel?
-    /// The checkout's directory, for the chip's tooltip and menu (local agents only).
-    var directory: String?
     /// The side pane: showing, and what pi opened while its tabs are out of sight.
     var paneOpen = false
     var paneNews: String?
     var paneShortcut: String?
     var togglePane: (() -> Void)?
-    /// The chip's Show Changes.
-    var showChanges: (() -> Void)?
     var rename: (() -> Void)?
     /// Whether the thread is pinned, and Pin or Unpin; nil for a thread that can't be pinned (an
     /// automation's run, or the project tree on screen).
@@ -128,11 +121,6 @@ struct ThreadHeader: View, Equatable {
                     .disabled(move.busy)
                 }
             }
-            // A thread whose branch this Mac can't read a card for (another host's) keeps the plain
-            // chip here; this Mac's threads draw the branch card beside their transcript.
-            if let branch {
-                BranchChipMenu(branch: branch, directory: directory, showChanges: showChanges)
-            }
         }
     }
 
@@ -141,60 +129,5 @@ struct ThreadHeader: View, Equatable {
         if let move { return move.menu.here.detail.isEmpty ? move.chip.text : "\(move.chip.text) · \(move.menu.here.detail)" }
         guard let sentBy, sentBy.showsHost else { return nil }
         return sentByOnline ? sentBy.host : "\(sentBy.host) · offline"
-    }
-}
-
-/// The branch chip, and its menu (the chevron): Show Changes, Copy Branch Name, and for a
-/// checkout on this Mac Copy Path and Show in Finder. Its tooltip has the branch, the count, and
-/// the directory in full.
-struct BranchChipMenu: View {
-    let branch: AgentBranchLabel
-    let directory: String?
-    let showChanges: (() -> Void)?
-
-    var body: some View {
-        Menu {
-            if let showChanges {
-                Button("Show Changes", action: showChanges)
-                Divider()
-            }
-            Button("Copy Branch Name") { copy(branch.branch) }
-            if let directory {
-                Button("Copy Path") { copy(directory) }
-                Button("Show in Finder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: (directory as NSString).expandingTildeInPath)])
-                }
-            }
-        } label: {
-            SHComposerBranchLabel(branch: branch.branch, changes: branch.changedFiles,
-                                  checkout: branch.kind == .checkout, host: branch.host)
-                .foregroundStyle(Color.sh.textSecondary)
-        }
-        .menuStyle(.button)
-        .menuIndicator(.hidden)
-        .buttonStyle(.shBar)
-        .fixedSize(horizontal: false, vertical: true)
-        .help(branch.help(directory: directory.map { ($0 as NSString).abbreviatingWithTildeInPath }))
-        .accessibilityLabel(SHBranchChip.accessibilityLabel(kind: branch.kind == .worktree ? .worktree : .checkout, branch: branch.branch,
-                                                            changedFiles: branch.changedFiles, host: branch.host))
-        // A count that moves rolls; switching agents replaces the header at once.
-        .shAnimation(.content, value: branch)
-    }
-
-    private func copy(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-    }
-}
-
-/// The toolbar when no thread is on screen (the space, or Shepherd) or over a remote utility
-/// terminal: the same 44pt strip with the title only.
-struct PlainHeader: View {
-    let title: String
-    var leadingInset: CGFloat = 0
-    var showSidebar: (() -> Void)?
-
-    var body: some View {
-        SHThreadToolbar(title, leadingInset: leadingInset, sidebar: showSidebar)
     }
 }

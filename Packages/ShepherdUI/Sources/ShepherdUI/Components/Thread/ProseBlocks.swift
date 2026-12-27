@@ -24,12 +24,31 @@ struct SHProseBlocks<Code: SHProseCode>: View {
     /// How deep in lists these blocks sit: each level draws its own bullet.
     var depth = 0
     var voice = SHProseVoice.reply
+    #if os(macOS)
+    @Environment(\.shProseTaskLinks) private var taskLinks
+    @Environment(\.shThreadLinks) private var threadLinks
+    #endif
 
     var body: some View {
+        #if os(macOS)
+        let segments = SHProseCoalescing.segments(of: blocks, voice: voice,
+                                                  hasTaskLinks: taskLinks != nil, hasThreadLinks: threadLinks != nil)
+        ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
+            switch segment {
+            case .single(let index, let block):
+                SHProseBlockView<Code>(block: block, writing: Self.writing(writing, under: index), nested: nested, depth: depth, voice: voice)
+                    .equatable()
+            case .coalesced(_, let run):
+                SHCoalescedProseView(blocks: run, voice: voice, nested: nested, depth: depth)
+                    .equatable()
+            }
+        }
+        #else
         ForEach(blocks.enumerated(), id: \.offset) { index, block in
             SHProseBlockView<Code>(block: block, writing: Self.writing(writing, under: index), nested: nested, depth: depth, voice: voice)
                 .equatable()
         }
+        #endif
     }
 
     /// Where the open fence is inside the block at `index`, given its path among the blocks: nil when it is in another.

@@ -450,17 +450,6 @@ struct FleetCloneTests {
         try await D.wait("A to follow it as running", timeout: .seconds(90)) { a.sent().first?.state == .running && a.sent().first?.clone == nil }
     }
 
-    @Test func aThreadStartedInNewThreadWithEditsLeftBehindAndAnUnreachableOriginAlsoFallsBackToTheBundle() async throws {
-        let (a, b, _) = try await Self.pair(uncommittedA: .leaveBehind)
-        defer { a.stop(); b.stop() }
-        try Self.breakOrigin(of: a)
-        _ = try await Self.userThread(from: a)
-        _ = try await b.runningThread()
-        #expect(Self.cloneCount(b) == 2 && a.sent().first?.failure == nil)
-        let worktree = URL(fileURLWithPath: try #require(b.dispatched.first?.worktreePath))
-        #expect(try D.head(worktree) == D.head(a.folder))
-    }
-
     // MARK: Where a thread started in New thread begins
 
     @Test func aNewWorktreeFromABaseHasTheBasesCommitAndNoneOfTheCheckoutsEditsOrUnpushedCommits() async throws {

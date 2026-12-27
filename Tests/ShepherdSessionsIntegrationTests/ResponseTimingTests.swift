@@ -37,6 +37,15 @@ struct ResponseTimingTests {
         snapshot.provisional.last { $0.role == "assistant" }
     }
 
+    /// A thread whose pi starts with one question and its reply saved, and the folder they are in.
+    private func savedReply() throws -> (t: Thread, dir: URL) {
+        let dir = try makeScratchDirectory("timing-history")
+        let file = dir.appendingPathComponent("messages.json")
+        let history = #"[{"role":"user","content":[{"type":"text","text":"Composer on the right?"}],"timestamp":1790744350000},{"role":"assistant","content":[{"type":"text","text":"Yes."}],"stopReason":"stop","timestamp":1790744354772}]"#
+        try history.write(to: file, atomically: true, encoding: .utf8)
+        return (try Thread(env: ["STUB_PI_MESSAGES_FILE": file.path]), dir)
+    }
+
     /// Sent, then headers: still waiting, since headers are no model event. The stream's first
     /// thinking and text are stamped as the host reads them, the extension's earlier first event
     /// stands over the host's later reading of it, and the end brings the provider's usage.
@@ -151,12 +160,8 @@ struct ResponseTimingTests {
     /// History the host projects again (the run's end refreshes it from pi) keeps the timing of
     /// the replies it saw, by pi's timestamp; history it never saw has none.
     @Test func historyKeepsTheTimingOfRepliesTheHostSaw() async throws {
-        let dir = try makeScratchDirectory("timing-history")
+        let (t, dir) = try savedReply()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let file = dir.appendingPathComponent("messages.json")
-        let history = #"[{"role":"user","content":[{"type":"text","text":"Composer on the right?"}],"timestamp":1790744350000},{"role":"assistant","content":[{"type":"text","text":"Yes."}],"stopReason":"stop","timestamp":1790744354772}]"#
-        try history.write(to: file, atomically: true, encoding: .utf8)
-        let t = try Thread(env: ["STUB_PI_MESSAGES_FILE": file.path])
         defer { t.stop() }
         let first = try await t.ready()
         #expect(first.messages.last?.timing == nil, "a reply from before this host ran has none")
@@ -175,12 +180,8 @@ struct ResponseTimingTests {
     /// reach the displayed history immediately, without another history fetch.
     @Test(arguments: [false, true])
     func lateMarksUpdateAlreadyProjectedHistory(alreadyLinked: Bool) async throws {
-        let dir = try makeScratchDirectory("timing-late-history")
+        let (t, dir) = try savedReply()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let file = dir.appendingPathComponent("messages.json")
-        let history = #"[{"role":"user","content":[{"type":"text","text":"Composer on the right?"}],"timestamp":1790744350000},{"role":"assistant","content":[{"type":"text","text":"Yes."}],"stopReason":"stop","timestamp":1790744354772}]"#
-        try history.write(to: file, atomically: true, encoding: .utf8)
-        let t = try Thread(env: ["STUB_PI_MESSAGES_FILE": file.path])
         defer { t.stop() }
         _ = try await t.ready()
         try await t.feed(Self.start)
@@ -220,12 +221,8 @@ struct ResponseTimingTests {
     /// The two transport channels can straddle both settlement and the next run. Keep the
     /// old request's sent/headers while its final marks update history, not the new live reply.
     @Test func lateMarksSurviveSettlementWithoutChangingTheNextRun() async throws {
-        let dir = try makeScratchDirectory("timing-late-settle")
+        let (t, dir) = try savedReply()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let file = dir.appendingPathComponent("messages.json")
-        let history = #"[{"role":"user","content":[{"type":"text","text":"Composer on the right?"}],"timestamp":1790744350000},{"role":"assistant","content":[{"type":"text","text":"Yes."}],"stopReason":"stop","timestamp":1790744354772}]"#
-        try history.write(to: file, atomically: true, encoding: .utf8)
-        let t = try Thread(env: ["STUB_PI_MESSAGES_FILE": file.path])
         defer { t.stop() }
         _ = try await t.ready()
         try await t.feed(Self.start)

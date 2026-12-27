@@ -87,16 +87,15 @@ extension ShepherdViewModel {
         }
     }
 
-    /// A Git step on the background host that keeps the design (`design.git.v1`). `id` nil is
-    /// Open from Git, which makes a design.
-    private func designGitCall<T>(_ id: DesignID?, _ request: RemoteDesignRequest,
+    /// A Git step on the background host that keeps the design (`design.git.v1`).
+    private func designGitCall<T>(_ request: RemoteDesignRequest,
                                   remote: (RemoteDesignResult) -> T?) async throws -> T {
         guard let value = remote(try await Self.remoteDesign(localDesigns, request)) else { throw RemoteDesignReply.unexpected }
         return value
     }
 
     private func designGitState(_ id: DesignID, fetch: Bool = false) async throws -> DesignGitState? {
-        try await designGitCall(id, .gitState(designID: id, fetch: fetch), remote: { if case .gitState(let state) = $0 { state } else { nil } })
+        try await designGitCall(.gitState(designID: id, fetch: fetch), remote: { if case .gitState(let state) = $0 { state } else { nil } })
     }
 
     /// Whether the design's agent is in a turn: Git waits for it (GitDesignStates › drawing).
@@ -150,7 +149,7 @@ extension ShepherdViewModel {
         let boards = designScreens[id]?.snapshot?.index.boards ?? [:]
         Task {
             guard let (before, after) = try? await designGitCall(
-                id, .gitPreview(designID: id, path: path, merge: merge), remote: { if case .gitPreview(let before, let after) = $0 { (before, after) } else { nil } }) else { return }
+                .gitPreview(designID: id, path: path, merge: merge), remote: { if case .gitPreview(let before, let after) = $0 { (before, after) } else { nil } }) else { return }
             guard designGitStates[id]?.selected == path else { return }
             designGitStates[id]?.preview = DesignGitPresentation.preview(path: path, before: before, after: after, boards: boards, merge: merge)
         }
@@ -182,7 +181,7 @@ extension ShepherdViewModel {
         let id = model.designID
         Task {
             do {
-                let state = try await designGitCall(id, .gitShare(designID: id, url: url, message: message),
+                let state = try await designGitCall(.gitShare(designID: id, url: url, message: message),
                                                     remote: { if case .gitState(let state) = $0 { state } else { nil } })
                 designGit(model.designID).set(state)
                 if designGitShare === model { designGitShare = nil }
@@ -206,7 +205,7 @@ extension ShepherdViewModel {
         model.error = nil
         Task {
             do {
-                let design = try await designGitCall(nil, .gitOpen(url: url), remote: { if case .gitOpened(let design) = $0 { design } else { nil } })
+                let design = try await designGitCall(.gitOpen(url: url), remote: { if case .gitOpened(let design) = $0 { design } else { nil } })
                 // ponytail: polls for the host's push, as `createDesign` does.
                 for _ in 0..<100 where self.design(design.id) == nil { try await Task.sleep(for: .milliseconds(20)) }
                 // The canvas's toast (GitDesignCoworker): what came with it.
@@ -253,7 +252,7 @@ extension ShepherdViewModel {
             defer { git.working = false }
             do {
                 git.failure = nil
-                switch try await designGitCall(id, .gitPull(designID: id), remote: { if case .gitPulled(let result) = $0 { result } else { nil } }) {
+                switch try await designGitCall(.gitPull(designID: id), remote: { if case .gitPulled(let result) = $0 { result } else { nil } }) {
                 case .needsMerge:
                     git.panelOpen = false
                     designGitMergeDialog = id
@@ -274,7 +273,7 @@ extension ShepherdViewModel {
             defer { git.working = false }
             do {
                 git.failure = nil
-                _ = try await designGitCall(id, request, remote: { if case .gitState(let state) = $0 { state } else { nil } })
+                _ = try await designGitCall(request, remote: { if case .gitState(let state) = $0 { state } else { nil } })
                 done()
                 // A push that failed shows as the panel's push-failed state, with Retry push.
                 git.set(try await designGitState(id))
@@ -292,17 +291,11 @@ extension ShepherdViewModel {
 
     // MARK: The merge
 
-    /// Keep working locally (GitDesignConflict's close): the dialog goes; the merge waits, the
-    /// chip reads Pull paused and the canvas says so until the user resolves it or drops it.
-    func keepDesignGitLocal(_ id: DesignID) {
-        designGitMergeDialog = nil
-    }
-
     /// Drop the merge (the panel's, while it waits): both commits stay; Pull again later.
     func dropDesignGitMerge(_ id: DesignID) {
         designGitMergeDialog = nil
         Task {
-            try? await designGitCall(id, .gitDropMerge(designID: id), remote: { _ in () })
+            try? await designGitCall(.gitDropMerge(designID: id), remote: { _ in () })
             refreshDesignGit(id)
         }
     }
@@ -314,7 +307,7 @@ extension ShepherdViewModel {
         designGit(id).failure = nil
         Task {
             do {
-                try await designGitCall(id, .gitResolveMerge(designID: id), remote: { _ in () })
+                try await designGitCall(.gitResolveMerge(designID: id), remote: { _ in () })
                 designScreens[id]?.paneTab = .chat
             } catch {
                 designGit(id).failure = Self.message(error)
@@ -387,7 +380,7 @@ struct DesignGitSheetsOverlay: View {
                 SHGitMergeDialog(branch: status.branch, upstream: status.upstream,
                                  local: DesignGitPresentation.commit(merge.ours, local: true), incoming: DesignGitPresentation.commit(merge.theirs),
                                  failure: vm.designGitStates[id]?.failure ?? merge.reason,
-                                 keepLocal: { vm.keepDesignGitLocal(id) }, resolve: { vm.resolveDesignGitMerge(id) },
+                                 keepLocal: { vm.designGitMergeDialog = nil }, resolve: { vm.resolveDesignGitMerge(id) },
                                  drop: { vm.dropDesignGitMerge(id) })
                     .accessibilityAddTraits(.isModal)
                     .designSheetPlaced()

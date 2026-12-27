@@ -7,14 +7,7 @@ import ShepherdProtocol
 /// pi reads `.shepherd/mcp.json` only in a project it trusts; a project's `.pi/mcp.json` is standalone pi's.
 enum MCPProjectExtension {
     static func installedPath() throws -> String {
-        let directory = ShepherdPaths.supportDirectory()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let url = directory.appendingPathComponent("shepherd-mcp-project.ts")
-        let source = Data(extensionSource.utf8)
-        if (try? Data(contentsOf: url)) != source {
-            try source.write(to: url, options: .atomic)
-        }
-        return url.path
+        try EmbeddedExtensions.install("shepherd-mcp-project.ts",
+                                       at: ShepherdPaths.supportDirectory().appendingPathComponent("shepherd-mcp-project.ts")).path
     }
-    static var extensionSource: String { EmbeddedExtensions.source("shepherd-mcp-project.ts") }
 }

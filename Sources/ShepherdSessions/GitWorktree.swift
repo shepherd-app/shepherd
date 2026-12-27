@@ -282,6 +282,15 @@ public enum GitWorktree {
         _ = fetch(repo: repo, branch: String(base.dropFirst("origin/".count)))
     }
 
+    /// Whether a base a client sent is a branch `fetchPicked` covers: a local one, which has nothing to fetch, or `origin/<branch>`.
+    /// A commit, a tag, `origin/HEAD` or `origin/main~2` is not.
+    static func namesBranch(repo: String, base: String) -> Bool {
+        let repoPath = (repo as NSString).expandingTildeInPath
+        func succeeds(_ arguments: [String]) -> Bool { (try? run(["-C", repoPath] + arguments)) != nil }
+        if base.hasPrefix("origin/") { return base != "origin/HEAD" && succeeds(["check-ref-format", "refs/remotes/\(base)"]) }
+        return succeeds(["show-ref", "--verify", "--quiet", "refs/heads/\(base)"])
+    }
+
     /// The current branch of the primary checkout ("feat/x"), or nil when
     /// detached.
     public static func currentBranch(repo: String) -> String? {
@@ -314,11 +323,15 @@ public enum GitWorktree {
     /// A project's default base (`Space.worktreeBase`) outranks the mode: it is the start point
     /// as it is, fetched first like a picked branch. A branch that no longer exists is not
     /// replaced: `add` fails on it, so the thread never quietly starts somewhere else.
+    /// `fetchesAtStart` answers a form from the cached refs and leaves the fetch to the thread's start: only an unrecorded
+    /// default branch is still asked of the remote.
     /// Blocking (network); call off the main thread.
-    public static func resolveBase(repo: String, mode: WorktreeBaseMode, fetchFirst: Bool, projectBase: String?) -> BaseResolution {
+    public static func resolveBase(repo: String, mode: WorktreeBaseMode, fetchFirst: Bool, projectBase: String?,
+                                   fetchesAtStart: Bool = false) -> BaseResolution {
         if let projectBase {
             let note = !projectBase.hasPrefix("origin/") ? "project default"
                 : !fetchFirst ? "project default · cached"
+                : fetchesAtStart ? "project default · fetched when the thread starts"
                 : fetch(repo: repo, branch: String(projectBase.dropFirst("origin/".count))) ? "project default · fetched just now"
                 : "project default · cached — fetch failed"
             return BaseResolution(startPoint: projectBase, display: projectBase, note: note)
@@ -342,7 +355,9 @@ public enum GitWorktree {
                 )
             }
             let note: String
-            if fetchFirst {
+            if fetchFirst, fetchesAtStart {
+                note = "fetched when the thread starts"
+            } else if fetchFirst {
                 note = fetch(repo: repo, branch: branch)
                     ? "fetched just now"
                     : "cached — fetch failed"

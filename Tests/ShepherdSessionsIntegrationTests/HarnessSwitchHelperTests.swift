@@ -59,9 +59,7 @@ struct HarnessSwitchHelperTests {
         h.server.harnesses = [.kestrel: StubbedHarness(id: .kestrel)]
         h.server.setHarnesses(["kestrel": true])
         let pi = try await PiAgent.launch(on: h)
-        var tab = try #require(h.server.state.tabs.first { $0.id == pi.agent.tabID })
-        tab.layout = tab.layout.updatingLeaf(pi.agent.paneID!) { $0.agentID = pi.agent.id }
-        try await h.server.updateTab(tab)
+        try await pi.bindPane()
         _ = try await pi.ready()
         let rig = Rig(host: h, pi: pi, helpers: try ExtensionClient(path: h.socketPath))
         try rig.publish(state, paused: paused)

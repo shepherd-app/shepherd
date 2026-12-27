@@ -4,9 +4,9 @@ import ShepherdCore
 import ShepherdRemote
 
 extension MobileLayout {
-    /// New thread's prompt (the boards' 15pt) and its card's least height.
+    /// New thread's prompt (the boards' 15pt) and its card's least height (DuoRedesignClosedNewThread: 238pt).
     static let newThreadPromptSize: CGFloat = 15
-    static let newThreadCardHeight: CGFloat = 250
+    static let newThreadCardHeight: CGFloat = 238
     /// A Where it runs row's least height (the boards' 52).
     static let choiceRowHeight: CGFloat = 52
     /// An attached image's thumbnail.
@@ -424,7 +424,7 @@ struct NewThreadWorktreeCard: View {
                         }
                     }
                 }
-                SHCardRow("Fetch origin first", description: "Resolves the base again after a fetch.") {
+                SHCardRow("Fetch origin first", description: "Fetches the base when the thread starts.") {
                     Toggle("Fetch origin first", isOn: Binding(get: { model.base.fetchFirst }, set: { model.setFetchFirst($0) }))
                         .labelsHidden()
                         .disabled(model.base.resolving)
@@ -433,7 +433,7 @@ struct NewThreadWorktreeCard: View {
         }
     }
 
-    /// What the host said of the base ("origin fetched just now"), or that it is resolving it.
+    /// Show the host’s base note or a progress message while it resolves.
     private var baseNote: String? {
         if model.base.resolving { return "Resolving on \(model.host?.name ?? "the host")…" }
         return model.base.note.isEmpty ? nil : model.base.note

@@ -4,6 +4,7 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSessions
+import ShepherdViews
 
 /// A local thread's Browser: what its page asks of the app.
 /// The page itself is `BrowserSession` (`BrowserHost.swift`).
@@ -75,7 +76,7 @@ extension ShepherdViewModel {
 
     func copyPickedSelector(_ session: BrowserSession) {
         guard let element = session.picked else { return }
-        Self.copyToPasteboard(element.selector)
+        copyToClipboard(element.selector)
         session.dismissPick()
     }
 

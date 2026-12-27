@@ -527,7 +527,7 @@ public final class DesignSystemStore: @unchecked Sendable {
         for (path, data) in writes.sorted(by: { $0.key < $1.key }) {
             let url = folder.appendingPathComponent(path)
             guard (try? Data(contentsOf: url)) != data else { continue }
-            guard Self.isInside(Self.deepestExisting(url.deletingLastPathComponent()), folder) else {
+            guard DesignStore.isInside(DesignStore.deepestExisting(url.deletingLastPathComponent()), folder) else {
                 throw DesignSystemError.invalidFile(path)
             }
             do { try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true) } catch {
@@ -538,7 +538,7 @@ public final class DesignSystemStore: @unchecked Sendable {
         }
         for path in removals.sorted() {
             let url = folder.appendingPathComponent(path)
-            guard manager.fileExists(atPath: url.path), Self.isInside(url.deletingLastPathComponent(), folder) else { continue }
+            guard manager.fileExists(atPath: url.path), DesignStore.isInside(url.deletingLastPathComponent(), folder) else { continue }
             try? manager.removeItem(at: url)
             changed = true
         }
@@ -634,7 +634,7 @@ public final class DesignSystemStore: @unchecked Sendable {
     static func readSource(_ source: String, root: URL) -> [DesignCSSDeclaration]? {
         guard DesignSystemFile.isSourcePath(source) else { return nil }
         let url = root.appendingPathComponent(source)
-        guard isInside(url, root),
+        guard DesignStore.isInside(url, root),
               let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
               values.isRegularFile == true, (values.fileSize ?? 0) <= maxSourceBytes,
               let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
@@ -650,19 +650,6 @@ public final class DesignSystemStore: @unchecked Sendable {
         do { try data.write(to: url, options: .atomic) } catch {
             throw DesignSystemError.io("could not write \(url.lastPathComponent): \(error.localizedDescription)")
         }
-    }
-
-    /// Whether `url`, with its links resolved, is `folder` or inside it.
-    static func isInside(_ url: URL, _ folder: URL) -> Bool {
-        (url.resolvingSymlinksInPath().path + "/").hasPrefix(folder.resolvingSymlinksInPath().path + "/")
-    }
-
-    private static func deepestExisting(_ folder: URL) -> URL {
-        var url = folder
-        while !FileManager.default.fileExists(atPath: url.path), url.pathComponents.count > 1 {
-            url = url.deletingLastPathComponent()
-        }
-        return url
     }
 
     private func run<T>(_ body: @escaping () throws -> T) async throws -> T {

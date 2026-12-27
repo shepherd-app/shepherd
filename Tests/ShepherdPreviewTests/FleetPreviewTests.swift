@@ -81,18 +81,6 @@ struct FleetPreviewTests {
         }
     }
 
-    /// The Mac mini sits on another subnet, where only Apple's own Bonjour types arrive: it is listed because Shepherd
-    /// answered a probe at its address, in the same row as the Mac Studio Bonjour found.
-    @Test func addAMacWithOneFoundThroughAppleServices() async throws {
-        let mini = RemoteHostClient.FleetPeerIdentity(hostID: UUID(), name: "Mac mini", build: "1.9", fleetEnabled: true)
-        let list = FleetNeighbors.merged(bonjour: [Self.found[1]],
-                                         probed: [FleetNeighbors.found(mini, address: "192.168.20.5", port: 7434)])
-        #expect(list.map(\.name) == ["Mac Studio", "Mac mini"])
-        try await Preview.render("fleet-pair-found-by-probe", size: CGSize(width: 640, height: 760)) {
-            Self.pairing(found: list).padding(SH.Space.xxl).frame(width: 640, height: 760).background(Color.sh.scrim)
-        }
-    }
-
     func addAMacWithOneChosenAndTheCodeHalfEntered() async throws {
         try await Preview.render("fleet-pair-chosen", size: CGSize(width: 640, height: 760)) {
             Self.pairing(found: Array(Self.found.prefix(1)), code: "4829").padding(SH.Space.xxl).frame(width: 640, height: 760)

@@ -3,6 +3,7 @@ import AppKit
 import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdViews
 
 /// The Changes pane's menus over its content (ChangesScope, ChangesBase, ChangesUnified): the
 /// scope menu under the scope button with the Commits submenu beside it, the base picker under
@@ -243,7 +244,7 @@ private struct ChangesBasePicker: View {
     var body: some View {
         let options = pickingCommit ? [] : session.branches.map { changesBaseOptions($0, selected: currentBase, query: query) } ?? []
         SHChangesMenu(width: SHChangesMenuMetrics.baseWidth) {
-            SHChangesMenuSearch(text: $query, prompt: pickingCommit ? "Search commits" : "Search branches", isFocused: $searching,
+            SHPopMenuSearch(text: $query, prompt: pickingCommit ? "Search commits" : "Search branches", isFocused: $searching,
                                 onSubmit: {
                                     if pickingCommit { if let first = commits.first { choose(first.id) } }
                                     else if let first = options.first { choose(first.name) }
@@ -383,7 +384,7 @@ struct ReviewOptionItems: View {
             Divider()
         }
         Button("Copy Review as Text") {
-            ShepherdViewModel.copyToPasteboard(formatChangesReview(fileIDs: session.files.map(\.id), comments: session.comments,
+            copyToClipboard(formatChangesReview(fileIDs: session.files.map(\.id), comments: session.comments,
                                                                    scopeTitle: session.scopeTitle))
         }
         .disabled(session.files.isEmpty)
@@ -410,7 +411,7 @@ private struct ReviewCompactItems: View {
             if model.canRevert {
                 Button("Revert File…") { model.requestRevert(file) }
             }
-            Button("Copy Path") { ShepherdViewModel.copyToPasteboard(file.displayPath) }
+            Button("Copy Path") { copyToClipboard(file.displayPath) }
             Divider()
         }
         let files = session.files.count

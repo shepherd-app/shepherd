@@ -254,7 +254,6 @@ struct ThreadTailGuardTests {
         try await eventuallyOnMain("the current-row repair budget to be exhausted") {
             rig.guardian.attempts == ThreadTailGuard.maxAttempts && !rig.guardian.repairing
         }
-        print("STRANDED ROW: attempts=\(rig.guardian.attempts), repairing=\(rig.guardian.repairing), rowsInView=\(rig.guardian.rowsInView), rebuilds=\(rebuilds)")
         #expect(rebuilds == 1)
         #expect(rig.landings == ThreadTailGuard.maxAttempts)
         rig.guardian.targets(["row"])

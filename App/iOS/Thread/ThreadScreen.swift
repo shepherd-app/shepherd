@@ -548,7 +548,7 @@ struct ThreadTranscript: View {
                 SHRenderProbe.scrollEvent("thread.write.L13", "thread.banner", from: tailGuard, kind: "layout")
             }
             #endif
-            .onScrollGeometryChange(for: Bool.self) { Self.probe($0).cannotDetach } action: { _, value in cannotDetach = value }
+            .onScrollGeometryChange(for: Bool.self) { NativeScrollProbe($0).cannotDetach } action: { _, value in cannotDetach = value }
             .modifier(HistoryTriggers(enabled: historyEnabled, fillCursor: fillCursor, live: store.isLive,
                                       shown: detailActive && scenePhase == .active,
                                       load: { loadVisibleHistory() }, fill: { await fillHistory() },
@@ -617,7 +617,7 @@ struct ThreadTranscript: View {
                 follow { follower in
                     follower.userScrolling = phase == .interacting
                     if phase == .idle, old == .interacting || old == .decelerating {
-                        follower.observe(distanceFromBottom: Self.probe(context.geometry).distance, userIntent: true)
+                        follower.observe(distanceFromBottom: NativeScrollProbe(context.geometry).distance, userIntent: true)
                     }
                     return false
                 }
@@ -760,7 +760,7 @@ struct ThreadTranscript: View {
     }
 
     private static func reading(_ geometry: ScrollGeometry) -> TailReading {
-        TailReading(probe: probe(geometry), width: geometry.containerSize.width)
+        TailReading(probe: NativeScrollProbe(geometry), width: geometry.containerSize.width)
     }
 
     /// What the pin calls once the layout pass that asked is over. It holds the presentation, not
@@ -795,12 +795,6 @@ struct ThreadTranscript: View {
         transaction.disablesAnimations = true
         SHRenderProbe.scrollEvent(actor, "tail.land", from: guardRef, target: bottomID)
         withTransaction(transaction) { proxy.scrollTo(bottomID, anchor: .bottom) }
-    }
-
-    private static func probe(_ geometry: ScrollGeometry) -> NativeScrollProbe {
-        NativeScrollProbe(content: geometry.contentSize.height, offset: geometry.contentOffset.y,
-                          container: geometry.containerSize.height, insetTop: geometry.contentInsets.top,
-                          insetBottom: geometry.contentInsets.bottom)
     }
 
     /// A coordinator's rows as the shared rule draws them (`ProjectWakeups.visible`). Every other transcript is unchanged.
@@ -996,7 +990,6 @@ struct ThreadTitle: View {
     var parent: Parent?
     /// iPad: the title leads its column rather than centering.
     var wide = false
-    var goalTime: String? = nil
     var goalStore: NativeThreadStore? = nil
 
     var body: some View {
@@ -1040,7 +1033,7 @@ struct ThreadTitle: View {
                 Text("· ↳").foregroundStyle(Color.sh.textTertiary).accessibilityHidden(true)
                 parentName(parent).layoutPriority(-1)
             }
-            if wide { ThreadGoalHeader(store: goalStore, time: goalTime) }
+            if wide { ThreadGoalHeader(store: goalStore) }
             if let branch {
                 Text("·").foregroundStyle(Color.sh.textTertiary).accessibilityHidden(true)
                 Text(branch.branch).font(.shBar(.mono)).foregroundStyle(Color.sh.textTertiary)
@@ -1058,7 +1051,6 @@ struct ThreadTitle: View {
 /// Goal updates invalidate this child, not the screen or the header's other controls.
 private struct ThreadGoalHeader: View {
     let store: NativeThreadStore?
-    let time: String?
 
     var body: some View {
         if let store {
@@ -1066,9 +1058,6 @@ private struct ThreadGoalHeader: View {
                 Text("·").foregroundStyle(Color.sh.textTertiary).accessibilityHidden(true)
                 SHGoalStatusText(time: goal.timeLabel, clockStart: goal.clockStart)
             }
-        } else if let time {
-            Text("·").foregroundStyle(Color.sh.textTertiary).accessibilityHidden(true)
-            SHGoalStatusText(time: time)
         }
     }
 }

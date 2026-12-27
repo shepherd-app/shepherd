@@ -3,65 +3,14 @@ import AppKit
 import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdViews
 
 // The context meter (ContextIdeas › A: its own circle, beside Send), its details popover, and
 // compactions in the thread. The presentation is derived in ShepherdRemote once per change;
 // this maps it onto ShepherdUI's components.
 
-extension SHContextRingState {
-    init(_ ring: NativeContextMeter.Ring) {
-        switch ring {
-        case .empty: self = .empty
-        case .compacting: self = .compacting
-        case .estimated: self = .estimated
-        case .fill(let fraction, let tone): self = .fill(fraction, SHContextTone(tone))
-        }
-    }
-}
-
-extension SHContextTone {
-    init(_ tone: NativeContextMeter.Tone) {
-        switch tone {
-        case .calm: self = .calm
-        case .warning: self = .warning
-        case .critical: self = .critical
-        }
-    }
-}
-
-extension SHContextDetailsModel.ItemKind {
-    init(_ kind: NativeContextItem.Kind) {
-        switch kind {
-        case .file: self = .file
-        case .command: self = .command
-        case .tool: self = .tool
-        }
-    }
-}
-
 extension SHContextDetailsModel {
     init(_ details: NativeContextDetails) {
-        let variant: Variant = switch details.variant {
-        case .empty: .empty
-        case .simple: .simple
-        case .split: .split
-        case .almostFull: .almostFull
-        case .compacted: .compacted
-        case .compacting(let started): .compacting(startedAt: Date(timeIntervalSince1970: started / 1000))
-        }
-        func part(_ part: NativeContextDetails.Part?) -> Part? {
-            switch part {
-            case .system?: .system
-            case .instructions?: .instructions
-            case .messages?: .messages
-            case .toolResults?: .toolResults
-            case .toolCalls?: .toolCalls
-            case .reasoning?: .reasoning
-            case .images?: .images
-            case .other?: .other
-            case nil: nil
-            }
-        }
         // The Mac's words (GXContext, GXContextFull): "claude-opus, 200K", "Compacts on its own at 184k",
         // "Instructions, AGENTS.md" with the file in mono, "The agent compacts on its own".
         let meta = details.meta.map { meta in
@@ -72,7 +21,7 @@ extension SHContextDetailsModel {
         let instructionsPrefix = "Instructions · "
         func row(_ row: NativeContextDetails.Row) -> Row {
             let named = row.label.hasPrefix(instructionsPrefix)
-            return Row(part: part(row.part) ?? .system, label: named ? "Instructions" : row.label, value: row.value,
+            return Row(part: Part(row.part), label: named ? "Instructions" : row.label, value: row.value,
                        children: row.children.map { Child(label: $0.label, value: $0.value) },
                        detail: named ? String(row.label.dropFirst(instructionsPrefix.count)) : nil)
         }
@@ -80,8 +29,8 @@ extension SHContextDetailsModel {
             Item(id: item.entryID, kind: ItemKind(item.kind), label: item.label, value: item.value)
         }
         self.init(
-            variant: variant, title: details.title, meta: meta, total: details.total, ofWindow: details.ofWindow,
-            trailing: details.trailing, segments: details.segments.map { Segment(part: part($0.part), fraction: $0.fraction) },
+            variant: Variant(details.variant), title: details.title, meta: meta, total: details.total, ofWindow: details.ofWindow,
+            trailing: details.trailing, segments: details.segments.map { Segment(part: $0.part.map(Part.init), fraction: $0.fraction) },
             mark: details.mark, markLabel: details.autoCompactText.map { "Compacts on its own at \($0)" },
             rows: details.rows.map(row),
             free: details.free,

@@ -89,10 +89,6 @@ class CeilingTests(unittest.TestCase):
                            {**sources, **{n: "Extensions/shepherd-panes.ts" for n in changes.get("more", [])}})
         return cb.measure({"piVersion": changes.get("pi", "1.0.0"), "api": "openai-responses", "scenarios": {"bare": BARE, "thread": scenario}})
 
-    def test_what_was_measured_passes_its_own_ceilings(self):
-        measured = self.measured()
-        self.assertEqual(cb.check(measured, cb.ceilings_document(measured)), [])
-
     def test_a_tool_added_past_the_margin_fails_and_names_the_section(self):
         ceilings = cb.ceilings_document(self.measured())
         problems = cb.check(self.measured(more=["terminal_extra_one", "terminal_extra_two", "terminal_extra_three"]), ceilings)

@@ -622,6 +622,17 @@ struct KestrelHost {
         return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
     }()
 
+    /// The scripted provider as pi's "fixture" provider.
+    func installPiFixture(input: [String] = ["text"]) throws {
+        let home = host.server.pi.files
+        try home.install()
+        let url = try #require(engine.environment["HARNESS_BASE_URL"])
+        try """
+            {"providers":{"fixture":{"baseUrl":"\(url)","api":"openai-completions","apiKey":"fixture-key",\
+            "models":[{"id":"fixture","name":"fixture","reasoning":true,"input":\(input),"contextWindow":64000,"maxTokens":1024}]}}}
+            """.write(to: home.directory.appendingPathComponent("models.json"), atomically: true, encoding: .utf8)
+    }
+
     /// `listedModels`: what the engine's `--list-models` prints (Kestrel's model list, JSON), in place of the providers this
     /// Mac has, which the scripted provider's are not among.
     static func launch(pi: PiSetup = .app, environment: [String: String] = [:],
@@ -769,13 +780,7 @@ struct KestrelTimingTests {
         let kestrel = try await KestrelHost.launch(pi: PiSetup(engine: .bundled(try #require(EngineSmoke.engine)),
                                                               home: try makeScratchDirectory("timing-pi").appendingPathComponent("pi")))
         defer { kestrel.stop() }
-        let home = kestrel.host.server.pi.files
-        try home.install()
-        let port = try #require(kestrel.engine.environment["HARNESS_BASE_URL"])
-        try """
-            {"providers":{"fixture":{"baseUrl":"\(port)","api":"openai-completions","apiKey":"fixture-key",\
-            "models":[{"id":"fixture","name":"fixture","reasoning":true,"input":["text"],"contextWindow":64000,"maxTokens":1024}]}}}
-            """.write(to: home.directory.appendingPathComponent("models.json"), atomically: true, encoding: .utf8)
+        try kestrel.installPiFixture()
 
         var rows: [(String, [Double], [Double])] = []
         for engine in [AgentEngine.pi, .kestrel, .pi, .kestrel] {

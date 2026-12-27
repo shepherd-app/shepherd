@@ -44,19 +44,10 @@ extension SessionServer {
         return folder
     }
 
-    /// Off the server's queue: git work, one design at a time across the host.
-    private func onGitQueue<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
-        try await withCheckedThrowingContinuation { continuation in
-            designGitQueue.async {
-                do { continuation.resume(returning: try body()) } catch { continuation.resume(throwing: error) }
-            }
-        }
-    }
-
     /// Refuses while the design's agent is working: Git must not capture a half-drawn design
     /// (GitDesignStates › While the agent draws).
     private func refuseWhileDrawing(_ designID: DesignID) async throws {
-        let working = await enqueueValueForGit {
+        let working = await enqueueValue {
             if self.activeDesignRequests.values.contains(designID) { return true }
             guard let design = self.store.state.designs.first(where: { $0.id == designID }) else { return false }
             let agent = self.store.state.agents.first(where: { $0.id == design.agentID }) ?? self.store.state.agents.first { $0.designID == designID }
@@ -67,23 +58,17 @@ extension SessionServer {
         if working { throw DesignGitError.agentWorking }
     }
 
-    func enqueueValueForGit<T>(_ body: @escaping () -> T) async -> T {
-        await withCheckedContinuation { continuation in
-            queue.async { continuation.resume(returning: body()) }
-        }
-    }
-
     // MARK: Reading
 
     /// The design's Git state, or nil when it isn't shared. `fetch` asks the remote first.
     public func designGitState(_ designID: DesignID, fetch: Bool = false) async throws -> DesignGitState? {
         let folder = try gitDesignFolder(designID)
         guard DesignGitRunner(folder: folder).isShared else { return nil }
-        let pushFailed = await enqueueValueForGit { self.designGitPushFailures[designID] }
-        let status = try await onGitQueue { try DesignGit.status(folder, fetch: fetch, pushFailed: pushFailed) }
-        let merge = await enqueueValueForGit { self.designGitMerges[designID]?.merge }
+        let pushFailed = await enqueueValue { self.designGitPushFailures[designID] }
+        let status = try await designGitQueue.runThrowing { try DesignGit.status(folder, fetch: fetch, pushFailed: pushFailed) }
+        let merge = await enqueueValue { self.designGitMerges[designID]?.merge }
         var files: [DesignGitStatus.File] = []
-        if merge?.phase == .ready { files = (try? await onGitQueue { try DesignGit.mergeChanges(folder) }) ?? [] }
+        if merge?.phase == .ready { files = (try? await designGitQueue.runThrowing { try DesignGit.mergeChanges(folder) }) ?? [] }
         return DesignGitState(status: status, merge: merge, mergeFiles: files)
     }
 
@@ -92,7 +77,7 @@ extension SessionServer {
     public func designGitPreview(_ designID: DesignID, path: String, merge: Bool) async throws -> (before: String?, after: String?) {
         let folder = try gitDesignFolder(designID)
         guard DesignGit.isTrackedPath(path) else { throw DesignGitError.git("That isn't a design file.") }
-        return try await onGitQueue {
+        return try await designGitQueue.runThrowing {
             let git = DesignGitRunner(folder: folder)
             let before: Data?
             let after: Data?
@@ -114,7 +99,7 @@ extension SessionServer {
     public func shareDesignWithGit(_ designID: DesignID, url: String, message: String) async throws -> DesignGitState {
         let folder = try gitDesignFolder(designID)
         try await refuseWhileDrawing(designID)
-        let status = try await onGitQueue { try DesignGit.share(folder, url: url, message: message) }
+        let status = try await designGitQueue.runThrowing { try DesignGit.share(folder, url: url, message: message) }
         designGitChanged(designID)
         return DesignGitState(status: status)
     }
@@ -128,7 +113,7 @@ extension SessionServer {
         guard let folder = designs.folder(for: id) else { throw SessionServerError.noSuchDesign(id) }
         let staging = designs.directory.appendingPathComponent(DesignStore.importPrefix + "git-" + id.rawValue, isDirectory: true)
         // Cloned, checked, and moved into place whole; a failure leaves nothing behind.
-        let index = try await onGitQueue { try DesignGit.clone(url, as: folder, staging: staging) }
+        let index = try await designGitQueue.runThrowing { try DesignGit.clone(url, as: folder, staging: staging) }
         await designs.forgetOnQueue(id)
         let now = Self.nowMilliseconds()
         let title = index.title?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? DesignGit.repositoryName(url)
@@ -150,9 +135,9 @@ extension SessionServer {
     public func commitDesign(_ designID: DesignID, message: String, push: Bool) async throws -> DesignGitState {
         let folder = try gitDesignFolder(designID)
         try await refuseWhileDrawing(designID)
-        if await enqueueValueForGit({ self.designGitMerges[designID] != nil }) { throw DesignGitError.merging }
-        let (status, pushError) = try await onGitQueue { try DesignGit.commit(folder, message: message, push: push) }
-        await enqueueValueForGit { self.designGitPushFailures[designID] = pushError }
+        if await enqueueValue({ self.designGitMerges[designID] != nil }) { throw DesignGitError.merging }
+        let (status, pushError) = try await designGitQueue.runThrowing { try DesignGit.commit(folder, message: message, push: push) }
+        await enqueueValue { self.designGitPushFailures[designID] = pushError }
         designGitChanged(designID)
         return DesignGitState(status: status)
     }
@@ -160,14 +145,14 @@ extension SessionServer {
     /// Push, or Retry push: the branch's commits go to its remote, never forced.
     public func pushDesign(_ designID: DesignID) async throws -> DesignGitState {
         let folder = try gitDesignFolder(designID)
-        let error = try await onGitQueue { () -> String? in
+        let error = try await designGitQueue.runThrowing { () -> String? in
             let git = DesignGitRunner(folder: folder)
             guard git.isShared else { throw DesignGitError.notShared }
             return DesignGit.pushBranch(git)
         }
-        await enqueueValueForGit { self.designGitPushFailures[designID] = error }
+        await enqueueValue { self.designGitPushFailures[designID] = error }
         designGitChanged(designID)
-        let status = try await onGitQueue { try DesignGit.status(folder, fetch: false, pushFailed: error) }
+        let status = try await designGitQueue.runThrowing { try DesignGit.status(folder, fetch: false, pushFailed: error) }
         return DesignGitState(status: status)
     }
 
@@ -177,9 +162,9 @@ extension SessionServer {
     public func pullDesign(_ designID: DesignID) async throws -> DesignGitPullResult {
         let folder = try gitDesignFolder(designID)
         try await refuseWhileDrawing(designID)
-        if await enqueueValueForGit({ self.designGitMerges[designID] != nil }) { throw DesignGitError.merging }
+        if await enqueueValue({ self.designGitMerges[designID] != nil }) { throw DesignGitError.merging }
         // The network first, on the Git queue: a slow remote stalls no canvas, agent or design.
-        try await onGitQueue { try DesignGit.fetch(folder) }
+        try await designGitQueue.runThrowing { try DesignGit.fetch(folder) }
         // Then the local fast-forward under the store's queue, so no write lands half way.
         let outcome = try await designs.replaceFromGit(designID) { try DesignGit.pull(folder) }
         switch outcome {
@@ -188,7 +173,7 @@ extension SessionServer {
             designGitChanged(designID)
             return changed ? .updated : .upToDate
         case .needsMerge(let merge):
-            await enqueueValueForGit { self.designGitMerges[designID] = DesignGitMergeRun(merge: merge) }
+            await enqueueValue { self.designGitMerges[designID] = DesignGitMergeRun(merge: merge) }
             designGitChanged(designID)
             return .needsMerge(merge)
         }
@@ -199,8 +184,8 @@ extension SessionServer {
     /// Keep working locally: the merge waits no more; the design's files and both commits stay.
     public func keepDesignLocal(_ designID: DesignID) async {
         let folder = try? gitDesignFolder(designID)
-        await enqueueValueForGit { self.designGitMerges[designID] = nil }
-        if let folder { _ = try? await onGitQueue { DesignGit.discardMergeCopy(folder) } }
+        await enqueueValue { self.designGitMerges[designID] = nil }
+        if let folder { _ = try? await designGitQueue.runThrowing { DesignGit.discardMergeCopy(folder) } }
         designGitChanged(designID)
     }
 
@@ -212,7 +197,7 @@ extension SessionServer {
         let operation = UUID()
         // Claim the run on the server's queue first: a second press, or Try again while another
         // turn runs, is refused before anything touches the merge copy the agent may be editing.
-        let claimed: Result<(DesignGitMerge, AgentID), DesignGitError> = await enqueueValueForGit {
+        let claimed: Result<(DesignGitMerge, AgentID), DesignGitError> = await enqueueValue {
             guard var run = self.designGitMerges[designID] else { return .failure(.noMerge) }
             guard run.merge.phase != .running else { return .failure(.merging) }
             let design = self.store.state.designs.first { $0.id == designID }
@@ -246,7 +231,7 @@ extension SessionServer {
         scheduleMergeDeadline(designID, operation: operation)
         let prepared: (copy: URL, conflicts: [String])
         do {
-            prepared = try await onGitQueue { try DesignGit.prepareMergeCopy(folder, merge: merge) }
+            prepared = try await designGitQueue.runThrowing { try DesignGit.prepareMergeCopy(folder, merge: merge) }
         } catch {
             await failMerge(designID, operation: operation, reason: DesignGitError.git("\(error)").message)
             throw error
@@ -280,7 +265,7 @@ extension SessionServer {
 
     /// The attempt `operation` failed before its turn: Couldn't finish the merge, with why.
     private func failMerge(_ designID: DesignID, operation: UUID, reason: String) async {
-        await enqueueValueForGit {
+        await enqueueValue {
             guard self.designGitMerges[designID]?.operationID == operation else { return }
             self.designGitMerges[designID]?.merge.phase = .failed
             self.designGitMerges[designID]?.merge.reason = reason
@@ -291,7 +276,7 @@ extension SessionServer {
 
     /// Stop on the merge: the agent's turn is stopped and the merge copy kept for another try.
     public func stopDesignMerge(_ designID: DesignID) async {
-        let agentID: AgentID? = await enqueueValueForGit {
+        let agentID: AgentID? = await enqueueValue {
             guard var run = self.designGitMerges[designID], run.merge.phase == .running else { return nil }
             run.merge.phase = .stopped
             run.operationID = nil
@@ -308,7 +293,7 @@ extension SessionServer {
     public func commitDesignMerge(_ designID: DesignID, message: String, push: Bool) async throws -> DesignGitState {
         let folder = try gitDesignFolder(designID)
         try await refuseWhileDrawing(designID)
-        guard let run = await enqueueValueForGit({ self.designGitMerges[designID] }), run.merge.phase == .ready else {
+        guard let run = await enqueueValue({ self.designGitMerges[designID] }), run.merge.phase == .ready else {
             throw DesignGitError.noMerge
         }
         let merge = run.merge
@@ -326,12 +311,12 @@ extension SessionServer {
             }
             DesignGit.finishMerge(folder)
         }
-        await enqueueValueForGit { self.designGitMerges[designID] = nil }
+        await enqueueValue { self.designGitMerges[designID] = nil }
         await designFilesReplaced(designID)
-        let pushError: String? = push ? try await onGitQueue { DesignGit.pushBranch(DesignGitRunner(folder: folder)) } : nil
-        await enqueueValueForGit { self.designGitPushFailures[designID] = pushError }
+        let pushError: String? = push ? try await designGitQueue.runThrowing { DesignGit.pushBranch(DesignGitRunner(folder: folder)) } : nil
+        await enqueueValue { self.designGitPushFailures[designID] = pushError }
         designGitChanged(designID)
-        let status = try await onGitQueue { try DesignGit.status(folder, fetch: false, pushFailed: pushError) }
+        let status = try await designGitQueue.runThrowing { try DesignGit.status(folder, fetch: false, pushFailed: pushError) }
         return DesignGitState(status: status)
     }
 
@@ -446,13 +431,13 @@ extension SessionServer {
 extension SessionServer {
     /// The merge turn's time limit, lowered for a test.
     func setDesignMergeTimeoutForTests(_ seconds: TimeInterval) async {
-        await enqueueValueForGit { self.designGitMergeTimeout = seconds }
+        await enqueueValue { self.designGitMergeTimeout = seconds }
     }
 
     /// A merge copy resolved outside a turn (by the test, as the agent would) is ready to review.
     func markDesignMergeReadyForTests(_ designID: DesignID) async {
         let tree = designs.folder(for: designID).flatMap { try? DesignGit.mergeCopyTree($0) }
-        await enqueueValueForGit {
+        await enqueueValue {
             self.designGitMerges[designID]?.merge.phase = .ready
             self.designGitMerges[designID]?.merge.reviewedTree = tree
         }

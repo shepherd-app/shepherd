@@ -52,9 +52,6 @@ extension AppLayout {
     /// Room's gauge is 6pt tall, the CPU and memory gauges 4pt.
     static let fleetRoomBarHeight: CGFloat = 6
     static let fleetMetricBarHeight: CGFloat = 4
-    /// The sending card's progress bar.
-    static let fleetSendBarHeight: CGFloat = 6
-    /// Ignored files · Per space…: the list of paths a space keeps home or sends.
     /// Ignored files · Per space…: a 480pt sheet, its text boxes 76pt tall with mono 12 inside.
     static let fleetExcludesWidth: CGFloat = 480
     static let fleetExcludeTextSize: CGFloat = 12
@@ -92,7 +89,6 @@ extension AppLayout {
     static let fleetOfflineOpacity: Double = 0.6
 
     // Moving a thread to another Mac (FleetMove).
-    /// A step's mark column in the progress card.
     /// A step's row is 28pt, the card padded 20.
     static let fleetMoveStepHeight: CGFloat = 28
     static let fleetMoveCardInset: CGFloat = 20

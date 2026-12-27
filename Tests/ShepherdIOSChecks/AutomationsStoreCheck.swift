@@ -42,7 +42,7 @@ struct AutomationsStoreCheck {
             return status
         }, dates: { (now, locale, deviceZone) })
         await store.refresh()
-        check(store.liveFirst.map(\.key) == [ka, kb], "the live row leads even when the host lists it second")
+        check((store.model.live + store.model.quiet).map(\.key) == [ka, kb], "the live row leads even when the host lists it second")
         check(store.selection(chosen: nil) == kb, "the default selection is the first host row, not the first live row")
         check(store.selection(chosen: ka) == ka, "an existing explicit selection wins")
         check(store.details[ka]?.lastRun?.started == "Today 02:00", "initial dates use the injected clock")
@@ -75,7 +75,7 @@ struct AutomationsStoreCheck {
         check(reads[a.id] == initialReads[a.id]! + 1 && reads[b.id] == initialReads[b.id], "only the changed run signature is read")
         check(store.detailDerivations[ka]! > counts[ka]! && store.detailDerivations[kb] == counts[kb], "a changed run leaves its peer detail cached")
         check(store.details[ka]?.row.status == "Finished", "agent status updates the row independently of the retained run")
-        check(store.liveFirst.map(\.key) == [kb, ka], "a finished live row returns to its place in host order")
+        check((store.model.live + store.model.quiet).map(\.key) == [kb, ka], "a finished live row returns to its place in host order")
 
         counts = store.detailDerivations
         revision = store.inputRevision
@@ -169,10 +169,10 @@ struct AutomationsStoreCheck {
         host.state.automations.removeAll { $0.id == a.id }
         await eventually("selected automation removed") { store.model.rows.map(\.key) == [kb] }
         check(store.selection(chosen: ka) == kb, "a removed selection falls back to the first remaining row")
-        check(store.liveFirst.map(\.key) == [kb], "the ordered list drops a removed row")
+        check((store.model.live + store.model.quiet).map(\.key) == [kb], "the ordered list drops a removed row")
         host.state.automations = []
         await eventually("last automation removed") { store.model.rows.isEmpty }
-        check(store.selection(chosen: ka) == nil && store.liveFirst.isEmpty, "no selection or ordered rows remain when the host list is empty")
+        check(store.selection(chosen: ka) == nil && store.model.live.isEmpty && store.model.quiet.isEmpty, "no selection or ordered rows remain when the host list is empty")
         print("PASS: AutomationsStore selection fallback, live-first order, observation, detail reuse and date invalidation")
         await loops(t0: t0, space: space)
     }

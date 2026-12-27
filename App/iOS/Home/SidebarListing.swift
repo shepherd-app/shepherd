@@ -20,7 +20,6 @@ extension SidebarThreads {
         /// Any paired Mac has Orchestrators on: their section shows, where a new one starts.
         var showsOrchestrators = false
         var archivedProjectsShown: Bool
-        var selectedAutomation: AutomationKey?
         var forgePins: [SidebarForgePin]
         var forgePinsProblem: String?
         var unreadRuns: Set<FleetRef>
@@ -72,7 +71,7 @@ extension SidebarThreads {
         let presented = lists.presented(selected: inputs.selected, shortcuts: false, collapsed: collapsed, openFolds: openFolds)
         // The Mac's own call (`ShepherdViewModel.sidebarActivityItems`): the same sections, the phone's threads first.
         let items = presented.items(collapsed: collapsed, openRunGroups: openFolds, projects: inputs.projects, showsProjects: inputs.showsProjects, showsOrchestrators: inputs.showsOrchestrators,
-                                    archivedProjectsShown: inputs.archivedProjectsShown, selectedAutomation: inputs.selectedAutomation,
+                                    archivedProjectsShown: inputs.archivedProjectsShown,
                                     forgePins: inputs.forgePins, forgePinsProblem: inputs.forgePinsProblem, threadsFirst: inputs.threadsFirst)
         let listing = Listing(items: items, done: presented.done)
         listingCache = Cache(source: source, state: state, inputs: inputs, collapsed: collapsedSections, folds: openFolds, listing: listing)

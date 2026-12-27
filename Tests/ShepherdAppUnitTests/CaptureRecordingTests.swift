@@ -301,12 +301,10 @@ struct CaptureRecordingTests {
         #expect(grid.cell == CGSize(width: 645, height: 403))
         #expect(grid.rects[4] == CGRect(x: 677, y: 435, width: 645, height: 403))
         #expect(grid.size == CGSize(width: 2000, height: 854))
-        #expect((1...13).map(CaptureSheetLayout.columns) == [1, 2, 2, 2, 3, 3, 3, 3, 3, 4, 4, 4, 4])
+        #expect((1...13).map(CaptureSheetGeometry.columns) == [1, 2, 2, 2, 3, 3, 3, 3, 3, 4, 4, 4, 4])
     }
 
-    // MARK: Review fixes
-
-    /// #5: a label is read only when the element and every ancestor have known, non-editable roles.
+    /// A label is read only when the element and every ancestor have known, non-editable roles.
     @Test func elementNamesAreReadOnlyWhenNothingAroundThemTakesTyping() {
         typealias Node = CaptureAXPolicy.Node
         let button = [Node(role: "AXButton"), Node(role: "AXGroup"), Node(role: "AXWindow"), Node(role: "AXApplication")]
@@ -324,7 +322,7 @@ struct CaptureRecordingTests {
         #expect(!CaptureAXPolicy.mayRead([], complete: true))
     }
 
-    /// #12: a label that answers late lands only on its own click of its own recording.
+    /// A label that answers late lands only on its own click of its own recording.
     @MainActor
     @Test func aLateLabelNeverLandsOnAnotherRecordingsClick() {
         let log = CaptureEventLog()
@@ -343,7 +341,7 @@ struct CaptureRecordingTests {
         #expect(next != second)
     }
 
-    /// #10: the capture's images fit beside the draft's by count and bytes, the sheet first.
+    /// The capture's images fit beside the draft's by count and bytes, the sheet first.
     @Test func theCaptureTakesOnlyTheImagesThatFitBesideTheDraft() {
         func image(_ megabytes: Double, _ name: String) -> NativeImage {
             NativeImage(mimeType: "image/png", data: Data(count: Int(megabytes * 1024 * 1024)), name: name)
@@ -360,7 +358,7 @@ struct CaptureRecordingTests {
         #expect(CaptureResult.fitting(capture, existingCount: 1, existingBytes: 4 * mb) == nil)
     }
 
-    /// #7: the review is never taller than its screen; its buttons keep their room.
+    /// The review is never taller than its screen; its buttons keep their room.
     @MainActor
     @Test func theReviewFitsItsScreen() {
         let visible = CGRect(x: 0, y: 0, width: 1440, height: 875)
@@ -373,7 +371,7 @@ struct CaptureRecordingTests {
         #expect(frame.height == visible.height && frame.minY >= visible.minY && frame.maxY <= visible.maxY)
     }
 
-    /// #3: a still screen at the end is written again just before the end time.
+    /// A still screen at the end is written again just before the end time.
     @Test func aStillTailIsWrittenAgainBeforeTheEnd() {
         let frame = CMTime(value: 1, timescale: 30)
         let tail = CaptureMovieWriter.tailTime(last: CMTime(seconds: 0.5, preferredTimescale: 600), end: CMTime(seconds: 60, preferredTimescale: 600),

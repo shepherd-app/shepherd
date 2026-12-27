@@ -191,14 +191,6 @@ struct LogicalProjectPane: View {
         .padding(.horizontal, SHLeadMetrics.pausedFooterMargin)
         .padding(.bottom, SHLeadMetrics.pausedFooterMargin)
     }
-
-    /// "29m", "2h", "3d": minutes, hours or days since the task settled.
-    static func age(_ settledAt: Double) -> String {
-        let seconds = max(0, Date().timeIntervalSince1970 - settledAt / 1000)
-        if seconds < 3600 { return "\(max(1, Int(seconds / 60)))m" }
-        if seconds < 86_400 { return "\(Int(seconds / 3600))h" }
-        return "\(Int(seconds / 86_400))d"
-    }
 }
 
 /// One task in the pane's list. Its worker's activity and start time are read here, so an update to that worker's thread
@@ -211,8 +203,8 @@ private struct ProjectTaskListRow: View {
     var body: some View {
         let polled = row.group != .resolved
         let detail = row.group == .working ? row.detail ?? vm.workerActivity(row.workerAgentID, home: home, polled: polled) : row.detail
-        let age = row.settledAt.map(LogicalProjectPane.age)
-            ?? vm.workerStarted(row.workerAgentID, home: home, polled: polled).map(LogicalProjectPane.age)
+        let age = row.settledAt.map { ProjectAge.text($0) }
+            ?? vm.workerStarted(row.workerAgentID, home: home, polled: polled).map { ProjectAge.text($0) }
         SHLeadThreadRow(title: row.title, lead: row.lead, detail: detail, tone: row.tone, age: age) {
             vm.logicalProjectPaneTask = row.id
             vm.focusProjectList()

@@ -22,8 +22,9 @@ struct AdapterLines {
         guard buffer.count <= Self.limit else { throw TooLong() }
     }
 
+    /// Keys are sorted: Swift's own order changes with each process, and these lines carry tool schemas.
     static func write(_ frame: [String: Any], to file: FileHandle) throws {
-        var data = try JSONSerialization.data(withJSONObject: frame, options: .withoutEscapingSlashes)
+        var data = try JSONSerialization.data(withJSONObject: frame, options: [.sortedKeys, .withoutEscapingSlashes])
         data.append(10)
         try file.write(contentsOf: data)
     }

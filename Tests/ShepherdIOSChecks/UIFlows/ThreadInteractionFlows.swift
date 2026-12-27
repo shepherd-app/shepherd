@@ -319,11 +319,9 @@ final class ThreadInteractionFlows: FlowCase {
         step("viewer-close", settle: 2, watching: [title, composer, send]) {
             let close = app.buttons.matching(NSPredicate(format: "label IN %@", ["Close", "Close viewer"])).firstMatch
             guard close.waitForExistence(timeout: 5) else { dump("viewer"); return XCTFail("no close button") }
-            actionStamp(close)
+            close.tap()
         }
     }
-
-    private func actionStamp(_ element: XCUIElement) { element.tap() }
 
     // MARK: Up next
 

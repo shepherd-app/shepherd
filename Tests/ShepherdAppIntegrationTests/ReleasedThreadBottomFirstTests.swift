@@ -420,13 +420,10 @@ struct ReleasedThreadBottomFirstTests {
             ListPerf.settle(work.window)
             return (scroll.documentView?.bounds.height ?? 0) > height + 50
         }
-        var tail = CGFloat.infinity
         try await eventuallyOnMain("the reader to be back at the tail", timeout: .seconds(30)) {
             ListPerf.settle(work.window)
-            tail = try work.distanceFromTail(1) ?? .infinity
-            return abs(tail) <= 1
+            return abs(try work.distanceFromTail(1) ?? .infinity) <= 1
         }
-        #expect(abs(tail) <= 1, "the reader went from \(before) points above the tail to \(tail)")
 
         var reached = false, ticks = 0
         while !reached, ticks < 80 {
@@ -487,13 +484,10 @@ struct ReleasedThreadBottomFirstTests {
             ListPerf.settle(work.window)
             return (scroll.documentView?.bounds.height ?? 0) > height + 50
         }
-        var tail = CGFloat.infinity
         try await eventuallyOnMain("the reader to be back at the tail", timeout: .seconds(30)) {
             ListPerf.settle(work.window)
-            tail = try work.distanceFromTail(1) ?? .infinity
-            return abs(tail) <= 1
+            return abs(try work.distanceFromTail(1) ?? .infinity) <= 1
         }
-        #expect(abs(tail) <= 1, "the reader went from \(before) points above the tail to \(tail)")
     }
 
     /// A thread hidden halfway through its restore and let go of again comes back from its last screen, not from the rows it had

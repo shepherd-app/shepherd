@@ -196,20 +196,7 @@ struct HTMLBlockPreviewTests {
             }
             var snapshots: [(WKWebView, NSImage)] = []
             for web in webViews(in: window.host) { snapshots.append((web, try await web.takeSnapshot(configuration: nil))) }
-            let bitmap = try #require(window.host.bitmapImageRepForCachingDisplay(in: window.host.bounds))
-            window.host.cacheDisplay(in: window.host.bounds, to: bitmap)
-            // AppKit cacheDisplay omits WebKit's remote compositor. Overlay its actual snapshot.
-            let image = NSImage(size: window.host.bounds.size)
-            image.lockFocus()
-            bitmap.draw(in: CGRect(origin: .zero, size: image.size))
-            for (web, snapshot) in snapshots {
-                let frame = web.convert(web.bounds, to: window.host)
-                snapshot.draw(in: CGRect(x: frame.minX, y: image.size.height - frame.maxY, width: frame.width, height: frame.height))
-            }
-            image.unlockFocus()
-            let tiff = try #require(image.tiffRepresentation)
-            let output = try #require(NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]))
-            try output.write(to: directory.appendingPathComponent("thread-pages-\(dark ? "dark" : "light").png"))
+            try write(snapshots, over: window, to: directory.appendingPathComponent("thread-pages-\(dark ? "dark" : "light").png"))
         }
     }
 
@@ -243,18 +230,25 @@ struct HTMLBlockPreviewTests {
                 return (try? await web.evaluateJavaScript("document.querySelectorAll('.box').length")) as? Int == 5
             }
             let snapshot = try await web.takeSnapshot(configuration: nil)
-            let bitmap = try #require(window.host.bitmapImageRepForCachingDisplay(in: window.host.bounds))
-            window.host.cacheDisplay(in: window.host.bounds, to: bitmap)
-            let image = NSImage(size: window.host.bounds.size)
-            image.lockFocus()
-            bitmap.draw(in: CGRect(origin: .zero, size: image.size))
+            try write([(web, snapshot)], over: window, to: directory.appendingPathComponent("thread-page-viewer-\(dark ? "dark" : "light").png"))
+        }
+    }
+
+    private func write(_ snapshots: [(WKWebView, NSImage)], over window: OffscreenWindow, to file: URL) throws {
+        let bitmap = try #require(window.host.bitmapImageRepForCachingDisplay(in: window.host.bounds))
+        window.host.cacheDisplay(in: window.host.bounds, to: bitmap)
+        // AppKit cacheDisplay omits WebKit's remote compositor. Overlay its actual snapshot.
+        let image = NSImage(size: window.host.bounds.size)
+        image.lockFocus()
+        bitmap.draw(in: CGRect(origin: .zero, size: image.size))
+        for (web, snapshot) in snapshots {
             let frame = web.convert(web.bounds, to: window.host)
             snapshot.draw(in: CGRect(x: frame.minX, y: image.size.height - frame.maxY, width: frame.width, height: frame.height))
-            image.unlockFocus()
-            let tiff = try #require(image.tiffRepresentation)
-            let output = try #require(NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]))
-            try output.write(to: directory.appendingPathComponent("thread-page-viewer-\(dark ? "dark" : "light").png"))
         }
+        image.unlockFocus()
+        let tiff = try #require(image.tiffRepresentation)
+        let output = try #require(NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]))
+        try output.write(to: file)
     }
 }
 

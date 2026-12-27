@@ -177,19 +177,27 @@ enum ProjectUsageReader {
 
     // MARK: Parsing
 
-    /// The JSON objects of the lines that contain `needle`; other lines are skipped without parsing (session files run to tens of
-    /// megabytes, and most lines carry no usage).
-    private static func lines(_ data: Data, containing needle: Data) -> [[String: Any]] {
-        var objects: [[String: Any]] = []
-        var start = data.startIndex
-        while start < data.endIndex {
-            let end = data[start...].firstIndex(of: 0x0A) ?? data.endIndex
-            let line = data[start..<end]
-            if line.range(of: needle) != nil,
-               let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] { objects.append(object) }
-            start = end < data.endIndex ? data.index(after: end) : end
+    /// The JSON objects of the lines that contain `needle`, in order; other lines are skipped without parsing (session files run
+    /// to tens of megabytes, and most lines carry no usage). The needle is found first and its line's ends after, so a line
+    /// without one costs only the search.
+    static func lines(_ data: Data, containing needle: Data) -> [[String: Any]] {
+        data.withUnsafeBytes { raw in
+            needle.withUnsafeBytes { needle in
+                guard let base = raw.baseAddress, let wanted = needle.baseAddress else { return [] }
+                var objects: [[String: Any]] = []
+                var start = 0
+                while start < raw.count, let hit = memmem(base + start, raw.count - start, wanted, needle.count) {
+                    let found = base.distance(to: UnsafeRawPointer(hit))
+                    var first = found
+                    while first > start, raw[first - 1] != 0x0A { first -= 1 }
+                    let end = memchr(base + found, 0x0A, raw.count - found).map { base.distance(to: UnsafeRawPointer($0)) } ?? raw.count
+                    let line = Data(bytes: base + first, count: end - first)
+                    if let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] { objects.append(object) }
+                    start = end + 1
+                }
+                return objects
+            }
         }
-        return objects
     }
 
     private static func sorted(_ models: [String: ProjectUsage.Tokens]) -> [ProjectUsage.ModelShare] {

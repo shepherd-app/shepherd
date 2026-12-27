@@ -56,7 +56,6 @@ extension DesignBoardView {
         #endif
         let image = try await snapshot(width: boardSize.width * scale / max(backing, 1))
         guard image.width != width || image.height != height else { return image }
-        guard width > 0, height > 0 else { throw DesignBoardError.snapshotFailed }
         // Up to 64 MP of resampling: off the main actor (CGImage is immutable).
         return try await Task.detached(priority: .userInitiated) {
             guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,

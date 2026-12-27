@@ -134,11 +134,9 @@ struct FilesTab: View {
     @ViewBuilder
     private var fileViewer: some View {
         VStack(spacing: 0) {
-            // Tab strip
             if !model.openTabs.isEmpty {
                 fileTabStrip
             }
-            // Content
             if let path = model.selectedPath {
                 FileViewerContent(model: model, path: path, changes: changes, showTree: showTree, toggleTree: { showTree.toggle() })
             } else {
@@ -346,7 +344,6 @@ private struct FileViewerContent: View {
                 .disabled(!edit.isDirty || edit.conflict != nil || model.saving)
                 .accessibilityLabel("Save")
             }
-            // Tree toggle button
             Button(action: toggleTree) {
                 Image(systemName: "sidebar.left")
                     .font(.system(size: AppLayout.Files.showTreeIconSize))
@@ -892,13 +889,16 @@ private final class FilesTextView: NSTextView {
         super.drawBackground(in: rect)
         guard !unsavedLines.isEmpty || !addedLines.isEmpty else { return }
         let lines = visibleLines()
-        NSColor(Color.sh.doneTint).setFill()
-        for line in lines where addedLines.contains(line.index) {
-            NSRect(x: visibleRect.minX, y: line.rect.minY, width: visibleRect.width, height: line.rect.height).fill()
-        }
-        NSColor(Color.sh.bgHover).setFill()
-        for line in lines where unsavedLines.contains(line.index) {
-            NSRect(x: visibleRect.minX, y: line.rect.minY, width: visibleRect.width, height: line.rect.height).fill()
+        fillWashes(lines, x: visibleRect.minX, width: visibleRect.width)
+    }
+
+    /// The added lines' wash, then the unsaved ones', from `x` across `width`.
+    private func fillWashes(_ lines: [(index: Int, rect: NSRect)], x: CGFloat, width: CGFloat) {
+        for (color, marked) in [(Color.sh.doneTint, addedLines), (Color.sh.bgHover, unsavedLines)] {
+            NSColor(color).setFill()
+            for line in lines where marked.contains(line.index) {
+                NSRect(x: x, y: line.rect.minY, width: width, height: line.rect.height).fill()
+            }
         }
     }
 
@@ -916,14 +916,7 @@ private final class FilesTextView: NSTextView {
         NSBezierPath(rect: gutter.intersection(dirtyRect)).addClip()
         if !unsavedLines.isEmpty || !addedLines.isEmpty {
             let lines = visibleLines()
-            NSColor(Color.sh.doneTint).setFill()
-            for line in lines where addedLines.contains(line.index) {
-                NSRect(x: gutter.minX, y: line.rect.minY, width: gutter.width, height: line.rect.height).fill()
-            }
-            NSColor(Color.sh.bgHover).setFill()
-            for line in lines where unsavedLines.contains(line.index) {
-                NSRect(x: gutter.minX, y: line.rect.minY, width: gutter.width, height: line.rect.height).fill()
-            }
+            fillWashes(lines, x: gutter.minX, width: gutter.width)
         }
         let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor(Color.sh.textTertiary)]
         for line in visibleLines() {

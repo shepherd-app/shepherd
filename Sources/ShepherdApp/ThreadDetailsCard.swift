@@ -5,6 +5,7 @@ import ShepherdRemote
 import ShepherdSessions
 import ShepherdSidebar
 import ShepherdUI
+import ShepherdViews
 
 // The thread details card (ThreadDetailsCard board, `GlassBranchCard`): one card floating at the
 // thread's top right with where the thread runs, its branch, then its subagents. Flat rows of a
@@ -17,6 +18,14 @@ import ShepherdUI
 struct ThreadDetailsSubagents {
     let store: NativeThreadStore
     let actions: SubagentActions
+
+    /// The composer drops finished runs on the next prompt. The card, like the Subagents tab,
+    /// keeps every run inspectable. Reuse the store's rows when the current tray covers them all.
+    static func tray(for runs: [ChildRun], current: NativeSubagentTray?) -> NativeSubagentTray? {
+        guard !runs.isEmpty else { return nil }
+        if let current, current.rows.count == runs.count { return current }
+        return NativeSubagentTray(runs)
+    }
 
     init(store: NativeThreadStore, inspect: @escaping (ChildRun) -> Void, steer: ((ChildRun) -> Void)?) {
         self.store = store
@@ -77,8 +86,7 @@ struct ThreadDetailsLocationGroup: View {
             }, help: directory) {
                 Button("Show in Finder") { opener.showInFinder(directory) }
                 Button("Copy Path") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString((directory as NSString).expandingTildeInPath, forType: .string)
+                    copyToClipboard((directory as NSString).expandingTildeInPath)
                 }
             }
             let apps = opener.apps(directory)
@@ -175,7 +183,7 @@ struct ThreadDetailsSubagentSection: View {
     let active: Bool
 
     var body: some View {
-        if let tray = subagents.store.tray {
+        if let tray = ThreadDetailsSubagents.tray(for: subagents.store.subagents, current: subagents.store.tray) {
             let enabled = active && subagents.store.supports("subagents")
             VStack(alignment: .leading, spacing: 0) {
                 SHDetailsSubagentsHeader(title: tray.title, summary: tray.detailsSummary, collapsed: state.collapsed) {

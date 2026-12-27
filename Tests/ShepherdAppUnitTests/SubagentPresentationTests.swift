@@ -31,13 +31,6 @@ struct SubagentPresentationTests {
         #expect(SubagentPresentation.state(run) == expected)
     }
 
-    @Test func aPausedRunSaysPausedNotQueued() {
-        var run = Self.run()
-        #expect(SubagentPresentation.stateLabel(run) == nil)
-        run.paused = true
-        #expect(SubagentPresentation.stateLabel(run) == "Paused")
-    }
-
     /// A subagent never asks the user: whatever it asks, no run draws as `attention`, the one state that is the
     /// user's; it waits, outlined, and says whom it waits on.
     @Test func aRunThatAskedItsParentWaitsAndNeverNeedsTheUser() {
@@ -45,7 +38,6 @@ struct SubagentPresentationTests {
         run.needsAttention = true
         run.question = ChildQuestion(text: "Rename or replace?", options: ["Replace everywhere", "Rename new ones"])
         #expect(SubagentPresentation.state(run) == .queued)
-        #expect(SubagentPresentation.stateLabel(run) == "Waiting on parent")
         #expect(!SubagentPresentation.isFinished(run), "it keeps its Steer field and Stop, not the finished bar")
         #expect(SubagentPresentation.askedText(run) == "Rename or replace?\n\nIt offered: Replace everywhere · Rename new ones")
         #expect(SubagentPresentation.askedText(Self.run()) == nil)
@@ -60,7 +52,7 @@ struct SubagentPresentationTests {
         ("lane-3", nil, "lane-3", nil),
     ])
     func aCardIsNamedWithoutRepeatingItsRole(label: String, role: String?, name: String, tag: String?) {
-        let names = SubagentPresentation.names(Self.run(label: label, role: role))
+        let names = nativeRunNames(Self.run(label: label, role: role))
         #expect(names.name == name)
         #expect(names.role == tag)
     }
@@ -73,7 +65,7 @@ struct SubagentPresentationTests {
         var asking = Self.run("a", startedAt: Self.t0 + 1)
         asking.needsAttention = true
         let tray = NativeSubagentTray([Self.run("w"), asking, Self.run("t", state: "complete", startedAt: Self.t0 + 2, endedAt: Self.t0 + 60_000)])
-        let (summary, rows) = SubagentPresentation.tray(tray)
+        let summary = SubagentPresentation.summary(tray), rows = tray.rows.map(SubagentPresentation.row)
         #expect(summary.title == "3 subagents")
         #expect(summary.cells == [.running, .queued, .done])
         #expect(summary.tally == [.init("1 running", state: .running), .init("1 waiting on parent"), .init("1 done")])
@@ -85,7 +77,7 @@ struct SubagentPresentationTests {
     /// A row's figure counts live from its start, and is its duration once finished.
     @Test func aTrayRowsTimesAreDates() {
         let tray = NativeSubagentTray([Self.run("w"), Self.run("t", state: "complete", startedAt: Self.t0 + 1, endedAt: Self.t0 + 4 * 60_000)])
-        let rows = SubagentPresentation.tray(tray).rows
+        let rows = tray.rows.map(SubagentPresentation.row)
         #expect(rows[0].since == Date(timeIntervalSince1970: Self.t0 / 1000) && rows[0].until == nil)
         #expect(rows[1].until == Date(timeIntervalSince1970: (Self.t0 + 4 * 60_000) / 1000))
     }
@@ -107,7 +99,6 @@ struct SubagentPresentationTests {
         let summary = SubagentPresentation.summary(tray)
         #expect(summary.title == "200 subagents")
         #expect(summary.cells.count == NativeSubagentTray.maxCells)
-        #expect(summary == SubagentPresentation.tray(tray).summary)
     }
 
     // MARK: Inspector
@@ -118,7 +109,7 @@ struct SubagentPresentationTests {
         run.thinking = "high"
         run.turns = 78
         run.tokens = 922_000
-        let (meta, accent) = SubagentPresentation.inspectorMeta(run)
+        let (meta, accent) = nativeRunInspectorMeta(run)
         #expect(meta == "worker · claude-fable-5-1 · thinking high · 78 turns · 922k tok")
         #expect(accent == nil)
     }
@@ -128,11 +119,11 @@ struct SubagentPresentationTests {
         run.model = "anthropic/claude-sonnet"
         run.thinking = "high"
         run.turns = 11
-        let (meta, accent) = SubagentPresentation.inspectorMeta(run, timeZone: TimeZone(identifier: "UTC")!)
+        let (meta, accent) = nativeRunInspectorMeta(run, timeZone: TimeZone(identifier: "UTC")!)
         #expect(meta == "worker · claude-sonnet · 11 turns")
         #expect(accent == "done 11:02")
         run.state = "stopped"
-        #expect(SubagentPresentation.inspectorMeta(run, timeZone: TimeZone(identifier: "UTC")!).accent == "stopped 11:02")
+        #expect(nativeRunInspectorMeta(run, timeZone: TimeZone(identifier: "UTC")!).accent == "stopped 11:02")
     }
 
     @Test func theGoalNoteShowsStepAndContextWhileLive() {

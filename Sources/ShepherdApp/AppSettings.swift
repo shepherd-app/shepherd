@@ -1400,6 +1400,4 @@ private final class SettingsFollower: @unchecked Sendable {
 struct AgentDefaults: Equatable {
     var model: String?
     var thinking: ThinkingLevel
-
-    static let piDefaults = AgentDefaults(model: nil, thinking: .medium)
 }

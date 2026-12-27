@@ -418,6 +418,17 @@ public enum NewThreadRules {
         return worktree ? "New worktree on \(repo)" : "In \(repo)'s checkout"
     }
 
+    /// Compact worktree picker under the New thread card (DuoRedesignClosedNewThread): names the
+    /// base branch without its remote ("New worktree from nightly").
+    public static func worktreePickerLabel(repo: String?, worktree: Bool, base: String, noSpace: Bool = false) -> String {
+        if noSpace { return "In its own scratch folder" }
+        guard let repo else { return "Choose a repo" }
+        guard worktree else { return "In \(repo)'s checkout" }
+        let trimmed = base.trimmingCharacters(in: .whitespaces)
+        let branch = trimmed.hasPrefix("origin/") ? String(trimmed.dropFirst("origin/".count)) : trimmed
+        return branch.isEmpty ? "New worktree" : "New worktree from \(branch)"
+    }
+
     /// Under the New worktree switch: what the worktree keeps clean (the base's branch, without
     /// its remote).
     public static func worktreeCaption(base: String) -> String {

@@ -139,14 +139,6 @@ public enum KestrelLaunch {
         return Model(provider: provider, label: label, id: String(id[id.index(after: slash)...]))
     }
 
-    /// Whether a new agent can run on Kestrel: every kind of thread. A fork, a side chat or a thread another Mac moved here
-    /// continues a Kestrel conversation its caller copied (`KestrelSessionFile`); an automation's run, a loop's step, a
-    /// Project's coordinator and workers and a design's agent get Shepherd's tools for them natively
-    /// (`AgentHarnessLaunch.tools`, `ShepherdTools.projectContext`, `ShepherdTools.design`), and a design's agent its skill
-    /// and its design's facts before each run (`DesignLiveContext`). One that resumes a conversation only pi had, or that
-    /// changed harness, takes it with it (`AgentHarnessLaunch.seedHistory`).
-    public static func runs(_ config: NewAgentConfig) -> Bool { true }
-
     /// Only the shared defaults and the nearest repository's root apply. A Git worktree has
     /// a .git file rather than a directory; an ordinary folder isn't a repository.
     public static func instructions(cwd: String, instructionsDirectory: URL, userHome: String) -> String {

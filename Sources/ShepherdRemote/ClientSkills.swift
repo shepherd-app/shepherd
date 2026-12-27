@@ -529,11 +529,6 @@ public final class ClientSkills {
         return Task { if await send(request, in: hosts) { succeeded?() } }
     }
 
-    private func post(_ request: RemoteSkillsRequest, in hosts: [SkillsHost], then succeeded: (() -> Void)? = nil,
-                      showing change: @escaping (inout SkillsSnapshot) -> Void) -> Task<Void, Never> {
-        post(request, in: hosts, then: succeeded, showing: Optional(change))
-    }
-
     /// Sends `request` to the edited host: it answers with its skills. False when it didn't take it.
     @discardableResult
     private func send(_ request: RemoteSkillsRequest, in hosts: [SkillsHost]) async -> Bool {

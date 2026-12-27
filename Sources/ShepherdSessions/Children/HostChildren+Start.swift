@@ -389,7 +389,7 @@ extension HostChildren {
                                          skills: run.skills, extensions: run.extensions, attempt: run.attempt, seed: seed,
                                          ownedThread: configuration.ownedThread)
             if run.engine == .pi, !relaySpecs.isEmpty {
-                plan.relay = (try? JSONSerialization.data(withJSONObject: relaySpecs, options: [.withoutEscapingSlashes])).map { String(decoding: $0, as: UTF8.self) }
+                plan.relay = (try? JSONSerialization.data(withJSONObject: relaySpecs, options: [.sortedKeys, .withoutEscapingSlashes])).map { String(decoding: $0, as: UTF8.self) }
             }
             return try configuration.launcher.command(plan)
         }

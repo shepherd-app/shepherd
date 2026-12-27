@@ -141,3 +141,14 @@ test('Shepherd names its own profile folder beside the pi home, and discovery re
     assert(names.includes('reviewer-x') && !names.includes('pi-only'));
   } finally { delete process.env.SHEPHERD_SUBAGENTS_DIR; }
 }));
+
+test('an empty shared folder setting still discovers space profiles', () => fixture((dir, owned) => {
+  process.env.SHEPHERD_SUBAGENTS_DIR = '';
+  try {
+    put(path.join(dir, '.shepherd/agents/reader.md'), profile('reader'));
+    const catalog = config.discoverChildAgents({cwd: dir}, 'shepherd');
+    assert.deepEqual(catalog.diagnostics, []);
+    assert(catalog.agents.some(agent => agent.name === 'reader'));
+    assert.equal(config.ensureChildAgents(), owned);
+  } finally { delete process.env.SHEPHERD_SUBAGENTS_DIR; }
+}));

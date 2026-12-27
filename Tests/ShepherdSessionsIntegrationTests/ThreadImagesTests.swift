@@ -527,14 +527,10 @@ struct ThreadImagesTests {
 
     /// A remote client with the capability sees the same names and bytes; one without it is not offered the action.
     @Test func remoteScreenshotsFitTheListenerForSendsAndNewThreads() async throws {
-        let host = try ScratchServer.fresh(); defer { host.stop() }
+        let remote = try RemoteHost(), host = remote.host; defer { host.stop() }
         let pi = try await PiAgent.launch(on: host)
         let idle = try await pi.ready()
-        let tokenURL = host.dir.appendingPathComponent("remote-token")
-        let port = try host.server.startRemoteListener(port: 0, tokenURL: tokenURL)
-        let token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-        let client = RemoteHostClient(); defer { client.disconnect() }
-        _ = try await client.connect(host: "127.0.0.1", port: port, token: token, clientName: "images")
+        let client = try await remote.typed(); defer { client.disconnect() }
         let images = Array(repeating: Self.nativeImage(Self.png(side: 48, bytes: 900_000)), count: 4)
         let result = try await client.nativeThread(agentID: pi.agent.id,
             request: .send(expectedSessionID: idle.piSessionID, generation: idle.generation, operationID: UUID(),
@@ -561,7 +557,7 @@ struct ThreadImagesTests {
     /// A remote client draws the file a reply names, for saved history and for a reply that just landed: named with its size, fetched by id.
     /// An id the thread never named, a file replaced since and one that is gone serve nothing, and the read is off the server queue.
     @Test func aRemoteClientFetchesTheFilesItsRepliesShow() async throws {
-        let h = try ScratchServer.fresh()
+        let remote = try RemoteHost(), h = remote.host
         defer { h.stop() }
         let old = Self.png(side: 40, bytes: 300_000), new = Self.png(side: 24)
         let oldFile = h.dir.appendingPathComponent("old.png")
@@ -574,11 +570,7 @@ struct ThreadImagesTests {
         let pi = try await PiAgent.launch(on: h, env: ["STUB_PI_MESSAGES_FILE": history.path])
         let idle = try await pi.ready()
 
-        let tokenURL = h.dir.appendingPathComponent("token")
-        let port = try h.server.startRemoteListener(port: 0, tokenURL: tokenURL)
-        let token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-        let client = RemoteHostClient(); defer { client.disconnect() }
-        _ = try await client.connect(host: "127.0.0.1", port: port, token: token, clientName: "viewer")
+        let client = try await remote.typed(); defer { client.disconnect() }
         #expect(client.capabilities.contains(RemoteProtocol.nativeReplyImagesCapability))
         func shown() async throws -> [NativeReplyImage] {
             let snapshot = try #require(try await client.nativeThread(agentID: pi.agent.id, request: .snapshot()).snapshotValue)
@@ -630,7 +622,7 @@ struct ThreadImagesTests {
     }
 
     @Test func aRemoteClientFetchesTheSameImage() async throws {
-        let h = try ScratchServer.fresh()
+        let remote = try RemoteHost(), h = remote.host
         defer { h.stop() }
         let png = Self.png(side: 48, bytes: 400_000)
         let pi = try await PiAgent.launch(on: h, env: ["STUB_PI_MESSAGES_FILE": h.dir.appendingPathComponent("h.json").path])
@@ -638,11 +630,7 @@ struct ThreadImagesTests {
         _ = try await pi.send("tools:0 remote", images: [Self.nativeImage(png)], from: idle)
         _ = try await pi.snapshot("the image") { s in !s.running && s.messages.contains { $0.blocks.contains { $0.imageID != nil } } }
 
-        let tokenURL = h.dir.appendingPathComponent("token")
-        let port = try h.server.startRemoteListener(port: 0, tokenURL: tokenURL)
-        let token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-        let client = RemoteHostClient(); defer { client.disconnect() }
-        _ = try await client.connect(host: "127.0.0.1", port: port, token: token, clientName: "viewer")
+        let client = try await remote.typed(); defer { client.disconnect() }
         #expect(client.capabilities.contains(RemoteProtocol.nativeImagesCapability))
         let snapshot = try #require(try await client.nativeThread(agentID: pi.agent.id, request: .snapshot()).snapshotValue)
         #expect(snapshot.supportedActions.contains("images"))

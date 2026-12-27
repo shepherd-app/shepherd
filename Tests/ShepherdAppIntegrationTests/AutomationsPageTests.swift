@@ -25,8 +25,8 @@ struct AutomationsPageActionTests {
         #expect(saved.name == "Triage new issues" && !saved.enabled && saved.agentID == nil, "saving starts no run")
         let key = AutomationKey(host: PageHost.localID, automation: saved.id)
         #expect(vm.automationsPageSelection == key)
-        #expect(vm.automationsPageModel().rows.map(\.host) == ["This Mac"])
-        #expect(vm.automationsPageModel().detail?.name == "Triage new issues")
+        #expect(vm.automationsPage.rows.map(\.host) == ["This Mac"])
+        #expect(vm.automationsPage.detail?.name == "Triage new issues")
 
         var edited = draft
         edited.name = "Triage overnight issues"
@@ -37,16 +37,16 @@ struct AutomationsPageActionTests {
 
         vm.setAutomationEnabled(key, true)
         try await eventuallyOnMain("the switch to land") { app.server.state.automations.first?.enabled == true }
-        #expect(vm.automationsPageModel().rows.first?.enabled == true)
+        #expect(vm.automationsPage.rows.first?.enabled == true)
 
         await vm.loadAutomationPageRuns()
         #expect(vm.localAutomationRuns[saved.id] == [], "the run log read, with no runs yet")
-        #expect(vm.automationsPageModel().detail?.runsNote == "No runs yet.")
+        #expect(vm.automationsPage.detail?.runsNote == "No runs yet.")
 
         vm.deleteAutomation(key)
         try await eventuallyOnMain("the automation to go") { app.server.state.automations.isEmpty }
         #expect(vm.automationsPageSelection == nil)
-        #expect(vm.automationsPageModel().emptyText?.hasPrefix("No loops yet") == true)
+        #expect(vm.automationsPage.emptyText?.hasPrefix("No loops yet") == true)
     }
 
     @Test func aHostsAutomationIsCreatedEditedSwitchedAndDeletedOnTheHost() async throws {
@@ -67,7 +67,7 @@ struct AutomationsPageActionTests {
         let key = AutomationKey(host: connection.id, automation: saved.id)
         #expect(vm.automationsPageSelection == key)
         try await eventuallyOnMain("the host's state to reach the page") {
-            vm.automationsPageModel().rows.map(\.host) == ["build-01"]
+            vm.automationsPage.rows.map(\.host) == ["build-01"]
         }
 
         var edited = draft
@@ -109,7 +109,7 @@ struct AutomationsPageActionTests {
         }
         let run = try #require(app.server.state.automations.first?.agentID)
         await vm.loadAutomationPageRuns()
-        let thread = try #require(vm.automationsPageModel().detail?.runs.first?.thread)
+        let thread = try #require(vm.automationsPage.detail?.runs.first?.thread)
         #expect(thread == FleetRef(host: PageHost.localID, agent: run))
 
         vm.openThread(thread)
@@ -146,7 +146,7 @@ struct AutomationsPageActionTests {
         vm.automationsPageSelection = key
 
         await vm.loadLoops()
-        let model = vm.automationsPageModel()
+        let model = vm.automationsPage
         #expect(vm.loopRecords[key]?.latest?.revision == 3, "the Goal loop's cycle is read with no setting")
         #expect(model.goalRows.map(\.name) == ["Checkout latency"] && model.runRows.map(\.name) == ["Nightly migrations dry run"])
         #expect(model.goalRows.first?.loop?.last?.hasPrefix("Pick waits on you") == true)
@@ -156,7 +156,7 @@ struct AutomationsPageActionTests {
 
         // The automation from before: unchanged on the host, and its detail is the one it always had.
         vm.automationsPageSelection = AutomationKey(host: PageHost.localID, automation: run.id)
-        let runs = vm.automationsPageModel()
+        let runs = vm.automationsPage
         #expect(app.server.state.automations.first { $0.id == run.id } == run)
         #expect(runs.loopCard == nil && runs.detail?.name == "Nightly migrations dry run" && runs.detail?.prompt == "migrate")
     }
@@ -176,7 +176,7 @@ struct AutomationsPageActionTests {
         try app.server.queue.sync { try app.server.loopStore.saveCycle(loop.id, picking(revision: 3, id: id)) }
         try await eventuallyOnMain("the host's push to bring the cycle") { vm.loopRecords[key]?.latest?.revision == 3 }
         let read = try #require(vm.loopRecords[key]?.latest)
-        #expect(vm.automationsPageModel().loopCard?.canPick == true)
+        #expect(vm.automationsPage.loopCard?.canPick == true)
 
         // The host moves on (another client picked, or the cycle changed) before this pick lands.
         try app.server.queue.sync { try app.server.loopStore.saveCycle(loop.id, picking(revision: 4, id: id)) }
@@ -191,7 +191,7 @@ struct AutomationsPageActionTests {
         try await eventuallyOnMain("the host to take the pick and the page to read it") {
             vm.loopRecords[key]?.latest?.pick?.optionID == "b" && vm.loopRecords[key]?.latest?.phase != .picking
         }
-        #expect(vm.automationsPageModel().loopCard?.canPick == false, "nothing waits on a pick any more")
+        #expect(vm.automationsPage.loopCard?.canPick == false, "nothing waits on a pick any more")
     }
 
     /// A loop's banner names its loop: clicking a Pick's opens the loop with its pick sheet, and any other
@@ -251,7 +251,7 @@ struct AutomationsPageActionTests {
         let saved = try #require(app.server.state.automations.first)
         #expect(saved.loop?.metric?.target == 300 && saved.loop?.goal == spec.goal)
         let key = AutomationKey(host: PageHost.localID, automation: saved.id)
-        try await eventuallyOnMain("the page to list it under Goals") { vm.automationsPageModel().goalRows.map(\.key) == [key] }
+        try await eventuallyOnMain("the page to list it under Goals") { vm.automationsPage.goalRows.map(\.key) == [key] }
 
         vm.runAutomation(key)
         try await eventuallyOnMain("the first cycle to reach the page", timeout: .seconds(30)) {

@@ -150,9 +150,7 @@ public actor AutomationTriggers {
         }
     }
 
-    struct Damaged: Error, CustomStringConvertible, Equatable {
-        let description: String
-    }
+    typealias Damaged = AutomationFileDamage
 
     struct Pending: Codable, Hashable {
         var event: AutomationEvent
@@ -260,6 +258,7 @@ public actor AutomationTriggers {
     /// Notes to post once the tick's state is saved.
     private var outbox: [Note] = []
     private var loop: Task<Void, Never>?
+    private var tickDay: String?
     private var origins: [String: String?] = [:]
     /// Each repository's last read this tick round and how far back it went, shared by automations watching it.
     private var reads: [String: (at: Date, since: Date, result: Result<[GitHubItem], SourceError>)] = [:]
@@ -579,11 +578,14 @@ public actor AutomationTriggers {
             if automation.projectID != nil && !projectExecution { continue }
             await advance(automation, now: now, host: host)
         }
-        guard (try? checkStorage()) != nil else { return }
-        if !sameFile(before, file) {
-            save()
-            host.changed()
-        }
+        guard let stored = try? checkStorage() else { return }
+        let day = Self.dayKey(now, calendar: calendar)
+        let isNewDay = tickDay != nil && tickDay != day
+        tickDay = day
+        // Against the disk, not `before`: a save that failed, or a file deleted or replaced since, is put right too.
+        if !sameFile(stored, file) { save() }
+        // "N today" starts over at local midnight, though nothing in the file changed.
+        if isNewDay || !sameFile(before, file) { host.changed() }
         let notes = outbox
         outbox = []
         await post(notes, host: host)
@@ -668,7 +670,7 @@ public actor AutomationTriggers {
             } else {
                 record.nextRunAt = schedule.next(after: now, calendar: calendar)?.timeIntervalSince1970
             }
-            record.lastCheckedAt = time
+            record.lastCheckedAt = nil
         case .github(let triggers):
             if let retryAt = record.retryAt, retryAt > time { break }
             if let last = record.lastCheckedAt, time - last < Self.pollInterval { break }
@@ -1207,15 +1209,7 @@ public actor AutomationTriggers {
 
     private static func readDamage(at url: URL, original: Data?, error: any Error) -> Damaged {
         ShepherdLog.error("Couldn't read automation trigger state at \(url.path): \(error)")
-        let reason: String
-        if original != nil {
-            reason = "Invalid trigger state JSON"
-        } else if (error as? CocoaError)?.code == .fileReadNoPermission {
-            reason = "Permission denied reading the trigger state file"
-        } else {
-            reason = "Couldn't read the trigger state file"
-        }
-        return Damaged(description: "\(reason): \(url.path)")
+        return Damaged("trigger state", at: url, original: original, error: error)
     }
 
     private static func notifyDamage(to host: Host) async {
@@ -1224,9 +1218,14 @@ public actor AutomationTriggers {
 
     /// The actor owns the in-memory records. Check the disk before writing or firing in case
     /// the file became unreadable while the host was running or a tick was suspended.
-    private func checkStorage() throws {
+    /// What the file holds now, empty when there is none. Throws when it can't be read.
+    @discardableResult
+    private func checkStorage() throws -> File {
         if let damage { throw damage }
-        if case .damaged(let original, let error) = PersistedFile<File>.load(from: url) {
+        switch PersistedFile<File>.load(from: url) {
+        case .loaded(let stored): return stored
+        case .missing: return File()
+        case .damaged(let original, let error):
             let problem = Self.readDamage(at: url, original: original, error: error)
             damage = problem
             outbox = []

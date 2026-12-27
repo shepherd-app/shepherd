@@ -34,6 +34,18 @@ struct ThreadMoveTests {
         return (url, body)
     }
 
+    /// A ready thread in `from` with a saved conversation, `original`, and an empty `space` to move it to.
+    private func movable() async throws -> (h: ScratchServer, pi: PiAgent, agent: Agent, from: Space, space: Space, original: URL) {
+        let h = try ScratchServer.fresh()
+        let pi = try await PiAgent.launch(on: h)
+        _ = try await ready(pi)
+        let space = try await destination(h)
+        let agent = try #require(h.server.state.agents.first)
+        let from = try #require(h.server.state.spaces.first { $0.id == agent.spaceID })
+        let (original, _) = try seed(h, agent: agent, cwd: from.path)
+        return (h, pi, agent, from, space, original)
+    }
+
     @Test func anIdleThreadMovesBetweenParentAndChildAndKeepsItsConversation() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
@@ -265,14 +277,8 @@ struct ThreadMoveTests {
     }
 
     @Test func linkedConversationFilesAreRefusedWithoutTouchingTheirTarget() async throws {
-        let h = try ScratchServer.fresh()
+        let (h, pi, agent, from, space, original) = try await movable()
         defer { h.stop() }
-        let pi = try await PiAgent.launch(on: h)
-        _ = try await ready(pi)
-        let space = try await destination(h)
-        let agent = try #require(h.server.state.agents.first)
-        let from = try #require(h.server.state.spaces.first { $0.id == agent.spaceID })
-        let (original, _) = try seed(h, agent: agent, cwd: from.path)
         let saved = h.dir.appendingPathComponent("outside.jsonl")
         try FileManager.default.moveItem(at: original, to: saved)
         let bytes = try Data(contentsOf: saved)
@@ -287,14 +293,8 @@ struct ThreadMoveTests {
     }
 
     @Test func persistenceFailureKeepsTheOriginalConversationAndRollsBackTheCopy() async throws {
-        let h = try ScratchServer.fresh()
+        let (h, pi, agent, from, space, original) = try await movable()
         defer { h.stop() }
-        let pi = try await PiAgent.launch(on: h)
-        _ = try await ready(pi)
-        let space = try await destination(h)
-        let agent = try #require(h.server.state.agents.first)
-        let from = try #require(h.server.state.spaces.first { $0.id == agent.spaceID })
-        let (original, _) = try seed(h, agent: agent, cwd: from.path)
         let bytes = try Data(contentsOf: original)
         try FileManager.default.removeItem(at: h.stateURL)
         try FileManager.default.createDirectory(at: h.stateURL, withIntermediateDirectories: false)
@@ -356,14 +356,8 @@ struct ThreadMoveTests {
     }
 
     @Test func aConflictingConversationIsNeverOverwritten() async throws {
-        let h = try ScratchServer.fresh()
+        let (h, pi, agent, from, space, original) = try await movable()
         defer { h.stop() }
-        let pi = try await PiAgent.launch(on: h)
-        _ = try await ready(pi)
-        let space = try await destination(h)
-        let agent = try #require(h.server.state.agents.first)
-        let from = try #require(h.server.state.spaces.first { $0.id == agent.spaceID })
-        let (original, _) = try seed(h, agent: agent, cwd: from.path)
         let (conflict, _) = try seed(h, agent: agent, cwd: space.path)
         let originalBytes = try Data(contentsOf: original), conflictBytes = try Data(contentsOf: conflict)
         await #expect(throws: ProjectFileError.self) { try await h.server.moveThread(agent.id, to: space.id) }

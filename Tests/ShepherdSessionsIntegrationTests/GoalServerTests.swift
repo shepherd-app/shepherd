@@ -219,10 +219,9 @@ struct GoalServerTests {
         }
     }
 
-    /// Goals switched off while a restored thread has a pi that has said nothing of its goal yet.
-    @Test func switchingGoalsOffClearsAWaitItsStartingThreadHasNotReported() async throws {
+    /// A thread restored waiting on its goal, whose pi has said nothing of that goal yet.
+    private func restoredWait() async throws -> (host: ScratchServer, pi: PiAgent) {
         let host = try ScratchServer.fresh()
-        defer { host.stop() }
         host.server.setGoalsEnabled(true)
         let pi = try await PiAgent.launch(on: host)
         _ = try await pi.ready()
@@ -234,6 +233,13 @@ struct GoalServerTests {
                 $0.agents[0].waitingOn = "Goal needs you"
             }
         }
+        return (host, pi)
+    }
+
+    /// Goals switched off while a restored thread has a pi that has said nothing of its goal yet.
+    @Test func switchingGoalsOffClearsAWaitItsStartingThreadHasNotReported() async throws {
+        let (host, _) = try await restoredWait()
+        defer { host.stop() }
         host.server.setGoalsEnabled(false)
         try await eventually("the wait to go") {
             let agent = host.server.state.agents.first
@@ -243,20 +249,9 @@ struct GoalServerTests {
 
     /// A card that comes and goes before the thread has read its goal leaves a restored wait its words.
     @Test func aRestoredWaitKeepsItsWordsWhileItsThreadHasNotReportedTheGoal() async throws {
-        let host = try ScratchServer.fresh()
+        let (host, pi) = try await restoredWait()
         defer { host.stop() }
-        host.server.setGoalsEnabled(true)
-        let pi = try await PiAgent.launch(on: host)
-        _ = try await pi.ready()
-        try await host.server.enqueue {
-            host.server.store.updateLive {
-                $0.agents[0].status = .blocked
-                $0.agents[0].goalState = NativeGoalState.needsYou.rawValue
-                $0.agents[0].goalWaitingOn = "Goal needs you"
-                $0.agents[0].waitingOn = "Goal needs you"
-            }
-            host.server.applyAgentQuestion(agentID: pi.agent.id, question: nil)
-        }
+        try await host.server.enqueue { host.server.applyAgentQuestion(agentID: pi.agent.id, question: nil) }
         #expect(host.server.state.agents.first?.waitingOn == "Goal needs you")
     }
 
@@ -374,11 +369,8 @@ struct GoalServerTests {
         _ = try await pi.send("tools:0 hold-start next", operationID: id, from: running)
         try await eventually("yield to host input") { actions(pi) == ["yield"] }
         #expect(prompts(pi) == ["tools:1 build"], "the host still owns the input")
-        let release = DispatchSemaphore(value: 0)
+        let release = await host.holdCapture(pi.agent.id)
         defer { release.signal() }
-        await withCheckedContinuation { continuation in
-            host.server.changes.captureQueue(pi.agent.id).async { continuation.resume(); release.wait() }
-        }
         pi.finishTool(1)
         let captured = try await pi.snapshot("the queued input waiting for capture") { !$0.running }
         #expect(captured.queue?.items.map(\.id) == [id])

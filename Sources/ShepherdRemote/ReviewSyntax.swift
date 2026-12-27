@@ -122,14 +122,10 @@ public enum ReviewSyntax {
                 while end < chars.count, chars[end] != c {
                     end += chars[end] == "\\" ? 2 : 1
                 }
-                if end < chars.count {
-                    emit(text(i..<(end + 1)), .string)
-                    i = end + 1
-                    continue
-                }
-                // Unclosed on this line: the rest is the string's.
-                emit(text(i..<chars.count), .string)
-                break
+                let next = min(end + 1, chars.count)
+                emit(text(i..<next), .string)
+                i = next
+                continue
             }
             if c.isNumber, i == 0 || !isIdentifier(chars[i - 1]) {
                 var end = i + 1

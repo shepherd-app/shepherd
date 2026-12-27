@@ -456,8 +456,9 @@ extension ShepherdViewModel {
 
     /// Loads a Changes review's scope: the list, then every file's hunks from its revision,
     /// landing together so the pane never shows one list's files with another's hunks. The scope
-    /// menu's overview loads beside it.
-    func loadChanges(_ session: ReviewSession) {
+    /// menu's overview loads beside it, unless `keepingOverview` and the session holds one (or a newer
+    /// one is on its way over it, which still lands): for a load that changes nothing the overview reads.
+    func loadChanges(_ session: ReviewSession, keepingOverview: Bool = false) {
         guard let engine = session.engine else { return }
         let requestID = UUID()
         session.loadRequestID = requestID
@@ -490,7 +491,7 @@ extension ShepherdViewModel {
             }
             session.isLoading = false
         }
-        loadChangesOverview(session)
+        if !keepingOverview || session.overview == nil { loadChangesOverview(session) }
     }
 
     /// The scope menu's counts, commits and pull request. The engine's default scope replaces
@@ -505,7 +506,7 @@ extension ShepherdViewModel {
             if !session.scopeChosen, session.sentAt == nil, overview.repository != nil, overview.defaultScope != session.scope,
                session.scope.kind != .lastTurn {
                 session.scope = overview.defaultScope
-                loadChanges(session)
+                loadChanges(session, keepingOverview: true)
             }
         }
     }
@@ -521,7 +522,7 @@ extension ShepherdViewModel {
     func setChangesOptions(_ session: ReviewSession, _ options: ChangesOptions) {
         guard session.options != options else { return }
         session.options = options
-        loadChanges(session)
+        loadChanges(session, keepingOverview: true)
     }
 
     /// A fold between hunks opened: the file comes again, whole, from the same revision.

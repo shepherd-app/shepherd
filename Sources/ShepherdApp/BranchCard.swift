@@ -5,6 +5,8 @@ import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSessions
 import ShepherdUI
+import ShepherdSidebar
+import ShepherdViews
 
 // The thread's branch card (BranchCard, BranchCardMenu boards): where the agent works, read when
 // the card opens (git's status and GitHub's pull request). Its menu runs the branch changes in
@@ -99,6 +101,8 @@ final class BranchCardStore {
     private(set) var refreshRequest = 0
     /// The commits a push the card started sends, while it runs: the card shows "Pushing 1 commit" until it lands.
     var pushing: Int?
+    /// The base git last named, and the checkout it was read in: whether the next read starts by asking GitHub.
+    @ObservationIgnored var lastBase: (directory: String, base: String?)?
     @ObservationIgnored let handle: BranchCardHandle
 
     init(handle: BranchCardHandle) { self.handle = handle }
@@ -139,7 +143,7 @@ extension ShepherdViewModel {
     func branchPickerList(cwd: String, agent id: AgentID? = nil, space: SpaceID? = nil) async throws -> BranchPickerList {
         let directory = (cwd as NSString).expandingTildeInPath
         let read = try await hostBranches(agent: id, space: space)
-        let agent = id.flatMap { cardAgent($0)?.agent }
+        let agent = self.agent(id: id)
         let threads = Dictionary(state.agents.compactMap { agent in agent.worktreePath.map { (Self.standard($0), agent.name) } },
                                  uniquingKeysWith: { first, _ in first })
         // git names worktrees by their real path (/private/var, not /var).
@@ -190,15 +194,10 @@ extension ShepherdViewModel {
         case .showChanges: openRemoteReview(ref, path: nil)
         case .copyBranch:
             guard let branch = remoteBranchCard(ref)?.branch else { return }
-            ShepherdViewModel.copyToPasteboard(branch)
+            copyToClipboard(branch)
         case .select(let other): selectSidebarRow(.remote(RemoteAgentRef(hostID: ref.hostID, agentID: other)))
         default: break
         }
-    }
-
-    /// The agent the card is for, and the workspace it is listed in.
-    func cardAgent(_ id: AgentID) -> (agent: Agent, state: ShepherdState)? {
-        state.agents.first(where: { $0.id == id }).map { ($0, state) }
     }
 
     /// Record a worktree thread's branch or base where it runs: This Mac's host.
@@ -212,7 +211,7 @@ extension ShepherdViewModel {
     }
 
     private func branchCard(_ id: AgentID) -> BranchCardModel? {
-        guard let (agent, state) = cardAgent(id), let label = AgentBranchLabel(agent: agent) else { return nil }
+        guard let agent = self.agent(id: id), let label = AgentBranchLabel(agent: agent) else { return nil }
         return BranchCardModel(space: state.spaces.first { $0.id == agent.spaceID }?.name ?? "", branch: label.branch,
                                worktree: agent.worktreeBranch != nil, directory: checkoutDirectory(of: id),
                                others: BranchCardModel.others(of: agent, in: state.agents))
@@ -220,13 +219,19 @@ extension ShepherdViewModel {
 
     private func loadBranchCard(_ id: AgentID, _ card: BranchCardModel) async -> BranchCardStatus {
         guard let directory = card.directory else { return BranchCardStatus(git: BranchCardGit()) }
-        let base = cardAgent(id)?.agent.worktreeBase
+        let base = agent(id: id)?.worktreeBase
+        let store = branchCardStores[id]
+        let last = store?.lastBase
+        let expected = base.map(BranchCardGitReader.baseName) ?? (last?.directory == directory ? last?.base : nil)
         let forge = branchForge
-        async let git = Task.detached { BranchCardGitReader.read(cwd: directory, base: base) }.value
-        async let pull = forge.pullRequest(directory: (directory as NSString).expandingTildeInPath, branch: card.branch)
-        let read = await git
-        // The base branch itself has no pull request of its own.
-        return BranchCardStatus(git: read, pull: read.base == card.branch ? nil : await pull)
+        // Tasks, not `async let`, which this function would wait for even when it doesn't use the answer.
+        let ask = { Task { await forge.pullRequest(directory: (directory as NSString).expandingTildeInPath, branch: card.branch) } }
+        // The base branch itself has no pull request of its own; any other branch's is read beside git.
+        let asked = expected == card.branch ? nil : ask()
+        let read = await Task.detached { BranchCardGitReader.read(cwd: directory, base: base) }.value
+        store?.lastBase = (directory, read.base)
+        guard read.base != card.branch else { return BranchCardStatus(git: read) }
+        return BranchCardStatus(git: read, pull: await (asked ?? ask()).value)
     }
 
     func performBranchCard(_ action: BranchCardAction, on id: AgentID) {
@@ -236,7 +241,7 @@ extension ShepherdViewModel {
         case .commit: branchSheet = .commit(id)
         case .copyBranch:
             guard let branch = branchCard(id)?.branch else { return }
-            ShepherdViewModel.copyToPasteboard(branch)
+            copyToClipboard(branch)
         case .showInFinder:
             guard let directory = checkoutDirectory(of: id) else { return }
             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: (directory as NSString).expandingTildeInPath)])
@@ -285,7 +290,7 @@ extension ShepherdViewModel {
             defer { end?() }
             do {
                 let value = try await Task.detached(priority: .userInitiated, operation: work).value
-                if let record, cardAgent(id)?.agent.worktreeBranch != nil {
+                if let record, agent(id: id)?.worktreeBranch != nil {
                     let (branch, base) = record(value)
                     try await recordWorktree(id, branch: branch, base: base)
                 }

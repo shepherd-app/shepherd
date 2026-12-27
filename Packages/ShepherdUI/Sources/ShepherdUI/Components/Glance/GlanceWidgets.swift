@@ -326,8 +326,3 @@ public struct SHGlanceRectangular: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
-
-extension SHGlance {
-    /// The inline accessory beside the date: "3 need you · 4 working".
-    public var inline: String { summary }
-}

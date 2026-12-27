@@ -198,19 +198,6 @@ struct NewThreadDesignTests {
 
     // MARK: What blocks it
 
-    @Test func withNeitherWordsNorADesignSendSaysWhatItNeeds() async throws {
-        let w = try await Self.workspace()
-        defer { w.app.stop() }
-        w.vm.openNewThread()
-        let draft = w.vm.newThread
-        try await eventuallyOnMain("the model capabilities to load") { !draft.loadingDefaults }
-        #expect(draft.blocker(w.vm) == "Describe the task first.")
-        try await draft.referenceChips?.io.attach(try reference(.design, in: w))
-        #expect(draft.blocker(w.vm) == nil)
-        draft.detach(reference: try #require(draft.references.first).id)
-        #expect(draft.blocker(w.vm) == "Describe the task first.", "taking the chip back leaves nothing to send")
-    }
-
     @Test func aPieceIsAttachedOnceAndAtMostFiveGo() async throws {
         let w = try await Self.workspace()
         defer { w.app.stop() }

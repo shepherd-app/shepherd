@@ -160,7 +160,7 @@ private struct PullRequestCommentCard: View {
         let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         VStack(alignment: .leading, spacing: SH.Space.m) {
             HStack(spacing: SH.Space.m) {
-                ForgeAvatar(login: viewer ?? "?", you: true)
+                ForgeAvatar(login: viewer ?? "?")
                 TextField("", text: $text, prompt: Text("Leave a comment").foregroundStyle(Color.sh.textTertiary), axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(.sh(.body))
@@ -206,7 +206,7 @@ private struct PullRequestRail: View {
                 ForgeRailSection(title: "Reviewers") {
                     ForEach(detail.reviewers, id: \.login) { reviewer in
                         HStack(spacing: SH.Space.m) {
-                            ForgeAvatar(login: reviewer.login, you: isViewer(reviewer.login))
+                            ForgeAvatar(login: reviewer.login)
                             Text(reviewer.login).font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textPrimary)
                             Spacer(minLength: SH.Space.s)
                             verdict(reviewer.state)
@@ -253,8 +253,6 @@ private struct PullRequestRail: View {
             .help(ForgePresentation.label(state))
             .accessibilityLabel(ForgePresentation.label(state))
     }
-
-    private func isViewer(_ login: String) -> Bool { detail.viewer.map { $0.caseInsensitiveCompare(login) == .orderedSame } ?? false }
 }
 
 /// The footer (GXPanePR `.prf`): what stands in the way or what is left in words, then its actions as words: Send feedback to

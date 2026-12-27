@@ -82,14 +82,7 @@ public struct SHProseFileLinks: Equatable {
     }
 
     /// `text` with every local link reduced to its plain words: the files are not on this device.
-    static func inert(_ text: AttributedString) -> AttributedString {
-        var text = text
-        for run in text.runs where run.link.map(isLocal) ?? false {
-            text[run.range].link = nil
-            text[run.range].foregroundColor = nil
-        }
-        return text
-    }
+    static func inert(_ text: AttributedString) -> AttributedString { SHLinkSchemes.dropping(text, where: isLocal) }
 
     /// Prose `text` as one `Text`: with the app's actions, each local link carries its file for `SHFileLinkTargets`; where the
     /// agent's files are not here, local links are only words; otherwise (no actions) the text as it is.

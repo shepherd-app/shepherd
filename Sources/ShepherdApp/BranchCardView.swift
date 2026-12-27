@@ -4,9 +4,10 @@ import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSessions
 import ShepherdUI
+import ShepherdViews
 
 /// The thread details card over a thread's top right (ThreadDetailsCard board), shown while the
-/// thread works in a git checkout or has subagents. Where the transcript's column and the card both
+/// thread has a location, a git checkout or subagents. Where the transcript's column and the card both
 /// fit beside each other it is the whole card; narrower (a small window), it folds to one row that
 /// opens on hover or a click, so it never sits on the transcript's text. It reads only while its
 /// thread is on screen in a window that can be seen, and never takes focus.
@@ -33,19 +34,17 @@ struct BranchCardDock: ViewModifier {
     @State private var subagentState = SubagentTrayState()
 
     func body(content: Content) -> some View {
-        let shows = store?.card != nil || subagents?.store.hasTray == true
-        let docked = wide && shows && !paneOpen
+        let overlay = BranchCardOverlay(store: store, active: active, wide: wide, runsOn: runsOn,
+                                        subagents: subagents, subagentState: subagentState, location: location)
+        let docked = wide && overlay.shows && !paneOpen
         content
             .environment(\.subagentsInDetailsCard, subagents != nil)
             .padding(.trailing, docked ? AppLayout.branchCardColumn : 0)
             .overlay(alignment: .topTrailing) {
-                if !paneOpen, store != nil || subagents != nil {
-                    BranchCardOverlay(store: store, active: active, wide: wide, runsOn: runsOn,
-                                      subagents: subagents, subagentState: subagentState, location: location)
-                }
+                if !paneOpen { overlay }
             }
             .onGeometryChange(for: Bool.self) { $0.size.width >= AppLayout.branchCardWideThread } action: { wide = $0 }
-            // On the thread, not the card: the card draws nothing until its first read lands.
+            // Git rows arrive independently of the location and subagents.
             .modifier(BranchCardReads(store: store, branch: branch, changedFiles: changedFiles, active: active))
     }
 }
@@ -124,18 +123,20 @@ struct BranchCardOverlay: View {
         _picking = State(initialValue: picking)
     }
 
-    private var hasSubagents: Bool { subagents?.store.hasTray == true }
+    var shows: Bool { location != nil || runsOn != nil || store?.card != nil || hasSubagents }
+
+    private var hasSubagents: Bool { subagents?.store.hasSubagents == true }
 
     var body: some View {
         Group {
             let card = store?.card
-            if card != nil || hasSubagents {
+            if shows {
                 if wide || hovering || pinnedOpen || picking != nil {
                     // The picker opens under the card's branch row, over the rest of the card (GXBranchPicker).
                     ZStack(alignment: .topTrailing) {
                         BranchCardView(card: card, status: runsOn == nil ? store?.status : nil, runsOn: runsOn, fills: inPane,
                                        pushing: store?.pushing, location: location, branchRowBottom: { pickerTop = $0 },
-                                       showsSubagents: hasSubagents && subagents != nil) { action in
+                                       showsSubagents: hasSubagents) { action in
                             switch action {
                             case .pickBranch: picking = picking == .branch ? nil : .branch
                             case .pickBase: picking = .base
@@ -156,11 +157,21 @@ struct BranchCardOverlay: View {
                     }
                 } else {
                     Button { pinnedOpen = true } label: {
-                        SHDetailsCompact(branch: card?.branch,
-                                         git: (runsOn == nil ? store?.status?.git : nil).map {
-                                             SHDetailsCompact.Git(additions: $0.additions, deletions: $0.deletions, behind: $0.behind, base: $0.base)
-                                         },
-                                         subagents: hasSubagents ? subagents?.store.traySummary : nil)
+                        if card == nil, !hasSubagents, let mac = runsOn ?? location?.mac {
+                            Label(mac, systemImage: "desktopcomputer")
+                                .font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary).lineLimit(1)
+                                .padding(.horizontal, SH.Space.m)
+                                .frame(height: SHDetailsCardMetrics.compactHeight)
+                                .frame(maxWidth: SHDetailsCardMetrics.compactMaxWidth)
+                                .shCard(radius: SH.Radius.s)
+                                .fixedSize(horizontal: true, vertical: false)
+                        } else {
+                            SHDetailsCompact(branch: card?.branch,
+                                             git: (runsOn == nil ? store?.status?.git : nil).map {
+                                                 SHDetailsCompact.Git(additions: $0.additions, deletions: $0.deletions, behind: $0.behind, base: $0.base)
+                                             },
+                                             subagents: hasSubagents ? (subagents?.store.traySummary ?? "Subagents") : nil)
+                        }
                     }
                     .buttonStyle(.plain)
                     .help("Show the thread’s details")
@@ -305,7 +316,7 @@ struct BranchCardView<Subagents: View>: View {
         if let pull = status?.pull {
             Button { perform(.openPull(pull.ref)) } label: {
                 SHDetailsRow(symbol: "arrow.triangle.pull", label: "Pull request #\(pull.ref.number)", chevron: .right) {
-                    let word = Self.pullWord(pull)
+                    let word = pullRequestWord(pull)
                     let passed = pull.checks == .passed && pull.state != .merged && pull.state != .closed
                     let running = pull.checks == .running && pull.state != .merged && pull.state != .closed
                     // Passing checks and running ones are quiet words (running ones shimmer); a failure or an end says itself in its color.
@@ -356,19 +367,5 @@ struct BranchCardView<Subagents: View>: View {
     /// "Push 2 Commits", "Push 1 Commit", or "Push" with nothing to send.
     static func pushTitle(_ ahead: Int) -> String {
         ahead == 0 ? "Push" : "Push \(ahead) Commit\(ahead == 1 ? "" : "s")"
-    }
-
-    /// A finished pull request says how it ended; an open one, its checks.
-    static func pullWord(_ pull: PullRequestSummary) -> (text: String, color: Color) {
-        let (text, state): (String, AgentState) = switch (pull.state, pull.checks) {
-        case (.merged, _): ("Merged", .done)
-        case (.closed, _): ("Closed", .idle)
-        case (_, .passed): ("Checks passed", .done)
-        case (_, .failing): ("Checks failed", .failed)
-        case (_, .running): ("Checks running", .running)
-        case (.draft, .none): ("Draft", .idle)
-        case (.open, .none): ("Open", .idle)
-        }
-        return (text, state.textColor)
     }
 }

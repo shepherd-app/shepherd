@@ -478,7 +478,7 @@ final class NewThreadModel {
         if base.target != target { resolveBase(fetch: nil) }
     }
 
-    /// Asks the host for the base it would branch from (after a fetch when `fetch` is true).
+    /// Preview the base. The host fetches at Start when requested.
     func resolveBase(fetch: Bool?) {
         guard draft.usesWorktree, let target = draft.baseTarget else { return }
         let requestID = base.begin(target)

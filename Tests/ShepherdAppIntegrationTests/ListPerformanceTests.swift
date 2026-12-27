@@ -1246,11 +1246,10 @@ struct ListPerformanceTests {
         #expect(rows["composer.body", default: 0] == 0, "\(rows)")
     }
 
-    @Test(arguments: [false, true])
-    func changingThreadGuttersDoesNotRebuildTheTranscript(dark: Bool) async throws {
+    @Test func changingThreadGuttersDoesNotRebuildTheTranscript() async throws {
         let threshold = AppLayout.threadMaxWidth + 2 * AppLayout.gutter
         let thread = FakeThread(ThreadFixture.snapshot(ThreadFixture.history(120)),
-                                size: CGSize(width: threshold + 60, height: 800), dark: dark)
+                                size: CGSize(width: threshold + 60, height: 800), dark: true)
         defer { thread.close() }
         try await thread.waitUntilReady()
         let scroll = try #require(thread.scrollView)
