@@ -129,8 +129,8 @@ struct HarnessHistoryTests {
     @Test func handoffAccountsForPendingTextAndRefusedSessions() {
         typealias Transfer = HarnessHistory.Transfer
         #expect(Transfer.choose(sizes: (20, 8000), waiting: (20, false, false), limit: 2000) == .delta(1744))
-        #expect(Transfer.choose(sizes: (20, 500), waiting: (1900, false, false), limit: 2000) == .whole)
-        #expect(Transfer.choose(sizes: (0, 500), waiting: (0, true, false), limit: 2000) == .whole)
+        #expect(Transfer.choose(sizes: (20, 500), waiting: (1900, false, false), limit: 2000) == .whole(1744))
+        #expect(Transfer.choose(sizes: (0, 500), waiting: (0, true, false), limit: 2000) == .whole(744))
         #expect(Transfer.choose(sizes: (0, 8000), waiting: (0, false, true), limit: 2000) == .digest(1744))
     }
 

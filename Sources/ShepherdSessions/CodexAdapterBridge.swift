@@ -472,14 +472,17 @@ final class CodexBridge: ToolHookAdapter {
         // A thread's first handover is what was seeded; one that replaces another takes the whole conversation.
         let first = binding.threadID == nil && binding.injecting != true
         var handover = retryQuote ?? (resumed || first ? binding.pending : nil)
-        if handover == nil, !resumed { handover = try destination.transcript.quotedConversation() }
-        // What Codex never read came before what was said elsewhere since. The whole conversation holds it already.
-        if resumed, let later = handover, let unread = binding.unread {
-            let messages: [CodexFrame] = unread.map { message in
-                let content: [CodexFrame] = [["type": "text", "text": message.text]] + message.images.map { _ in ["type": "image"] }
-                return ["role": "user", "content": content]
+        let protected = binding.unread?.isEmpty == false
+        if retryQuote == nil {
+            if resumed, let later = handover {
+                handover = try binding.unreadQuote + later
+            } else if !resumed, handover == nil {
+                handover = try protected ? destination.protectedQuote() : destination.transcript.quotedConversation()
             }
-            handover = try AdapterTranscript.quoted(messages.map(HarnessHistory.withoutImages)) + later
+        }
+        if let handover, let budget = binding.fallbackContextBytes,
+           try handover.utf8.count + binding.attachmentBytes > budget + 256 {
+            throw CodexFailure("Codex couldn't fit the pending conversation. It is saved. Retry with a larger context window.")
         }
         // Codex applies developer instructions to a first turn and after a compaction only.
         let changed = resumed && binding.written == true && binding.instructions != digest && !configuration.instructions.isEmpty
@@ -496,25 +499,29 @@ final class CodexBridge: ToolHookAdapter {
         }
         guard let handover else {
             try destination.update {
-                if !resumed { $0 = CodexBinding(threadID: thread, seeded: $0.seeded) }
+                if !resumed { $0 = CodexBinding(threadID: thread, seeded: $0.seeded, fallbackContextBytes: $0.fallbackContextBytes) }
             }
             return try finish(self)
         }
         // A new thread is bound only once it holds the conversation; an existing one is marked first.
         if resumed { try destination.update { $0.injecting = true } }
-        let item: CodexFrame = ["type": "message", "role": "user", "content": [["type": "input_text", "text": handover]]]
+        let content: [CodexFrame] = [["type": "input_text", "text": handover]] + binding.attachments
+        let item: CodexFrame = ["type": "message", "role": "user", "content": content]
         try request("thread/inject_items", ["threadId": thread, "items": [item]], limit: Self.openLimit) { bridge, _, error in
             guard error == nil else {
                 // Injection precedes serving and cannot have run the person's turn.
                 if retryQuote == nil, error?.problem == .contextFull || error?.problem == .inputTooLarge,
-                   let quote = try? HarnessHistory.repacked(destination.transcript.lines, bytes: handover.utf8.count, resumed: resumed) {
+                   let quote = try? (protected
+                       ? destination.protectedQuote(smallerThan: handover.utf8.count)
+                       : HarnessHistory.repacked(destination.transcript.lines, bytes: handover.utf8.count, resumed: resumed)) {
                     return try bridge.open(destination, replacing: replacing, lost: false, hooks: hooks, retryQuote: quote)
                 }
                 if let replacing { return try bridge.respond(replacing, error: "Could not start a new Codex session.") }
                 throw CodexFailure("Codex couldn't take the earlier conversation. Retry the thread.")
             }
             try destination.update {
-                if !resumed { $0 = CodexBinding(threadID: thread, seeded: $0.seeded, instructions: digest) }
+                if !resumed { $0 = CodexBinding(threadID: thread, seeded: $0.seeded, instructions: digest,
+                                                  fallbackContextBytes: $0.fallbackContextBytes) }
                 $0.written = true
                 $0.pending = nil
                 $0.injecting = nil
@@ -886,7 +893,8 @@ final class CodexBridge: ToolHookAdapter {
         try sayQueue()
         let opening = over.first { !$0.steers }
         if let opening, !opening.isReport {
-            let message = CodexBinding.Message(id: opening.id, text: opening.text, images: opening.images)
+            let message = CodexBinding.Message(id: opening.id, text: opening.text, images: opening.images,
+                                               archiveStart: conversation.transcript.lines.count)
             try conversation.update { $0.unread = ($0.unread ?? []) + [message] }
         }
         return opening

@@ -41,7 +41,7 @@ final class AntigravityHistory {
                   document["messages"] is [AntigravityFrame] else {
                 throw AntigravityFailure("Invalid Antigravity handoff.")
             }
-            fallbackBudget = document[HarnessHistory.fallbackKey] as? Int
+            fallbackBudget = document[HarnessHistory.fallbackKey] as? Int ?? fallbackBudget
             let last = try lines.last.map { try JSONSerialization.jsonObject(with: $0) as? AntigravityFrame }
             if let handover = HarnessHistory.handover(document, after: last.map { $0?["timestamp"] as? Double ?? -1 }) {
                 if handover.whole { (nativeID, handoff) = (nil, nil) }

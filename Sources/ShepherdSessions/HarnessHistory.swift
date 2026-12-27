@@ -161,37 +161,36 @@ enum HarnessHistory {
     /// A fresh native session must never mistake excerpts for a delta. Only its model
     /// input changes; messages (including media, tool IDs and timestamps) remain intact.
     enum Transfer: Equatable {
-        case unmeasured, delta(Int), whole, digest(Int)
+        case unmeasured, delta(Int), whole(Int), digest(Int)
 
         static func choose(sizes: (new: Int, whole: Int), waiting: (bytes: Int, refused: Bool, startsOver: Bool),
                            limit: Int) -> Self {
             // Allow for the adapters' quotation and a smaller window than advertised after refusal.
             let budget = max(0, (waiting.refused ? limit / 2 : limit) - 256)
             if !waiting.refused, !waiting.startsOver, sizes.new <= budget - waiting.bytes { return .delta(budget) }
-            return sizes.whole <= budget ? .whole : .digest(budget)
+            return sizes.whole <= budget ? .whole(budget) : .digest(budget)
         }
 
         func prepare(_ seed: Data) throws -> Data {
+            let budget: Int
             switch self {
             case .unmeasured: return seed
-            case .delta(let budget):
-                // Resume can fail after the old engine stops. The adapter must
-                // size the full replacement against the same destination.
-                guard var document = try JSONSerialization.jsonObject(with: seed) as? [String: Any] else {
-                    throw Failure(description: "Could not read the conversation. Retry the switch.")
-                }
-                document[fallbackKey] = budget
-                return try JSONSerialization.data(withJSONObject: document, options: .withoutEscapingSlashes)
-            case .whole: return HarnessHistory.whole(seed)
-            case .digest(let budget):
-                guard var document = try JSONSerialization.jsonObject(with: seed) as? [String: Any],
-                      let history = handover(document, after: nil) else {
+            case .delta(let bytes), .whole(let bytes), .digest(let bytes): budget = bytes
+            }
+            guard var document = try JSONSerialization.jsonObject(with: seed) as? [String: Any] else {
+                throw Failure(description: "Could not read the conversation. Retry the switch.")
+            }
+            // Native history can disappear on any later launch, even after successful delivery.
+            document[fallbackKey] = budget
+            if case .whole = self { document[wholeKey] = true }
+            if case .digest = self {
+                guard let history = handover(document, after: nil) else {
                     throw Failure(description: "Could not read the conversation. Retry the switch.")
                 }
                 document[wholeKey] = true
                 document["context"] = try digestContext(history.context, budget: budget)
-                return try JSONSerialization.data(withJSONObject: document, options: .withoutEscapingSlashes)
             }
+            return try JSONSerialization.data(withJSONObject: document, options: .withoutEscapingSlashes)
         }
     }
 
@@ -208,12 +207,6 @@ enum HarnessHistory {
 
     /// The host's word in a seed that the harness starts over with all of it.
     static let wholeKey = "whole"
-
-    static func whole(_ seed: Data) -> Data {
-        guard var object = (try? JSONSerialization.jsonObject(with: seed)) as? [String: Any] else { return seed }
-        object[wholeKey] = true
-        return (try? JSONSerialization.data(withJSONObject: object)) ?? seed
-    }
 
     /// The most conversation, in bytes of JSON, handed to a model whose window is `window` tokens: about half of it, which
     /// leaves room for the harness's own prompt, its tools and the turn. A longer one is compacted before it moves.
