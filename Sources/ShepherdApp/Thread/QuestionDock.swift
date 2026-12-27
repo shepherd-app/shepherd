@@ -86,7 +86,7 @@ struct QuestionDock: View {
                 SHQuestionDock(Self.content(prompt, count: count, pictures: pictures), selection: $selection, focus: $field,
                                enabled: enabled && prompt.blocked == nil,
                                answerEnabled: enabled && prompt.answer(Self.picks(selection)) != nil, keys: hints,
-                               pictures: Self.pictures(prompt, pictures), openBoard: references.map { references in
+                               pictures: drawnQuestionPictures(prompt, pictures), openBoard: references.map { references in
                                    { number in Self.board(prompt, number).map(references.io.open) }
                                },
                                fullScreen: fullScreen.map { center in { openFullScreen($0, in: center) } },
@@ -237,20 +237,6 @@ struct QuestionDock: View {
 
     static func picks(_ selection: SHQuestionDockSelection) -> NativeQuestionPicks {
         NativeQuestionPicks(picked: selection.picked, text: selection.text, several: selection.several)
-    }
-
-    /// Each option's picture as the dock draws it, by number.
-    static func pictures(_ prompt: NativeQuestionPrompt, _ pictures: NativeQuestionPictures) -> [Int: SHQuestionPicture] {
-        var drawn: [Int: SHQuestionPicture] = [:]
-        for option in prompt.options {
-            switch pictures.picture(option) {
-            case .loading?: drawn[option.number] = .loading
-            case .drawn(let image)?:
-                drawn[option.number] = .picture(Image(decorative: image, scale: 2), size: CGSize(width: image.width, height: image.height))
-            case nil: break
-            }
-        }
-        return drawn
     }
 
     /// The board option `number`'s picture was drawn from, for Open whole board.

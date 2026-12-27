@@ -186,7 +186,3 @@ export function createResources(sdk, options) {
     }
     return { settingsManager, resourceLoader: new Resources({ ...options, settingsManager }) };
 }
-
-export async function refreshSkills(session) {
-    return session.resourceLoader.refreshSkills(session);
-}

@@ -195,7 +195,7 @@ public final class RemoteDesignLibrary {
             expected = (piece.sha256, piece.total)
             data.append(piece.data)
         } while data.count < expected!.total
-        guard RemoteDesignCache.sha256(data) == expected?.sha else {
+        guard FleetSyncProtocol.hash(data) == expected?.sha else {
             throw RemoteHostClientError.rejected(code: "corrupt", message: "The picture didn't arrive whole.")
         }
         return data

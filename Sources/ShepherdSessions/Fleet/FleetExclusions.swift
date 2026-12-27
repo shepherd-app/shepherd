@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import ShepherdCore
 
 /// What a fleet's content index leaves out of a checkout (slice 4b): only caches that are bound to the path
 /// they were made at and break when moved. Everything else is indexed and travels, `node_modules` and
@@ -22,27 +23,7 @@ struct FleetExclusions: Equatable, Sendable {
 
     /// A space's changes to the defaults (`fleet.snapshotExcludes.<spaceID>`): each entry is a path relative to the checkout
     /// ("packages/web/dist") or, with no "/", a name that matches at any depth ("dist").
-    struct Overrides: Codable, Equatable, Sendable {
-        /// Kept home as well. Files and directories.
-        var excluded: [String] = []
-        /// Sent although a default rule would keep the directory home.
-        var included: [String] = []
-
-        var isEmpty: Bool { excluded.isEmpty && included.isEmpty }
-
-        init(excluded: [String] = [], included: [String] = []) {
-            self.excluded = excluded
-            self.included = included
-        }
-
-        private enum CodingKeys: String, CodingKey { case excluded, included }
-
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            excluded = try c.decodeIfPresent([String].self, forKey: .excluded) ?? []
-            included = try c.decodeIfPresent([String].self, forKey: .included) ?? []
-        }
-    }
+    typealias Overrides = FleetSnapshotExcludes
 
     /// What a probe of the filesystem answers while a directory is judged: whether `name` is inside it, and
     /// whether `name` is beside it.

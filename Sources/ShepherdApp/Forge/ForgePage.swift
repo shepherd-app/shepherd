@@ -123,7 +123,7 @@ struct ForgeEmptyPage: View {
         if let error = store.error {
             ForgeEmptyBlock(title: Self.title(error), message: error.message) {
                 if error.code == .ghMissing, let url = URL(string: "https://cli.github.com") {
-                    Button("Get the GitHub CLI") { NSWorkspace.shared.open(url) }.buttonStyle(.shLink(color: Color.sh.textPrimary, font: ForgeEmptyLink.font))
+                    Button("Get the GitHub CLI") { NSWorkspace.shared.open(url) }.buttonStyle(.shLink(color: Color.sh.textPrimary, font: .sh(.ui, weight: .medium)))
                 }
                 Button("Try again") { Task { await store.refresh() } }.buttonStyle(.shLink(color: Color.sh.textSecondary, font: .sh(.ui, weight: .regular)))
             }
@@ -137,7 +137,7 @@ struct ForgeEmptyPage: View {
                             message: store.kind == .pullRequest
                                 ? "Paste a link to open one from another repository, or let a thread open one when its work is ready."
                                 : "Paste a link to open one from another repository.") {
-                Button("Paste a link") { Task { await store.pasteLink() } }.buttonStyle(.shLink(color: Color.sh.textPrimary, font: ForgeEmptyLink.font))
+                Button("Paste a link") { Task { await store.pasteLink() } }.buttonStyle(.shLink(color: Color.sh.textPrimary, font: .sh(.ui, weight: .medium)))
                 Button("Show closed") { Task { await store.toggleSection(.closed) } }.buttonStyle(.shLink(color: Color.sh.textSecondary, font: .sh(.ui, weight: .regular)))
             }
         }
@@ -229,11 +229,6 @@ struct ForgeDetailError: View {
             Button("Try again", action: retry).buttonStyle(.shLink(color: Color.sh.textSecondary, font: .sh(.ui, weight: .regular)))
         }
     }
-}
-
-/// The main link of an empty page.
-enum ForgeEmptyLink {
-    @MainActor static var font: Font { .sh(.ui, weight: .medium) }
 }
 
 /// An empty or error page's words (the boards' `.gch-empb`): left-aligned 28pt in, a little above the

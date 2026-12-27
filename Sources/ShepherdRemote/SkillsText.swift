@@ -386,15 +386,7 @@ public enum SkillsText {
     /// A plain scalar: its lines folded with spaces, a trailing comment dropped; `true`/`false`
     /// are booleans and `null` or `~` nothing.
     private static func plain(_ lines: [String]) -> Value {
-        var folded = ""
-        for line in lines {
-            if line.isEmpty {
-                folded += "\n"
-            } else {
-                if !folded.isEmpty, !folded.hasSuffix("\n") { folded += " " }
-                folded += line
-            }
-        }
+        var folded = fold(lines)
         if let comment = folded.range(of: " #") { folded = String(folded[..<comment.lowerBound]) }
         folded = folded.trimmingCharacters(in: .whitespacesAndNewlines)
         switch folded {
@@ -436,26 +428,27 @@ public enum SkillsText {
         return nil
     }
 
+    /// `lines` joined with spaces into a paragraph; an empty one breaks it.
+    private static func fold(_ lines: [String]) -> String {
+        var folded = ""
+        for line in lines {
+            if line.isEmpty {
+                folded += "\n"
+            } else {
+                if !folded.isEmpty, !folded.hasSuffix("\n") { folded += " " }
+                folded += line
+            }
+        }
+        return folded
+    }
+
     /// A block scalar's lines without their common indent: kept line by line (`|`) or folded
     /// into a paragraph (`>`), ending in one line break unless it strips it (`|-`, `>-`).
     private static func block(_ lines: [String], folded: Bool, stripsEnd: Bool) -> String {
         let indent = lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
             .map { $0.prefix { $0 == " " || $0 == "\t" }.count }.min() ?? 0
         let body = lines.map { $0.count >= indent ? String($0.dropFirst(indent)) : "" }
-        var text: String
-        if folded {
-            text = ""
-            for line in body {
-                if line.isEmpty {
-                    text += "\n"
-                } else {
-                    if !text.isEmpty, !text.hasSuffix("\n") { text += " " }
-                    text += line
-                }
-            }
-        } else {
-            text = body.joined(separator: "\n")
-        }
+        let text = folded ? fold(body) : body.joined(separator: "\n")
         return stripsEnd ? text : text + "\n"
     }
 }

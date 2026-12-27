@@ -77,7 +77,7 @@ final class HooksModel {
         loading = true
         let catalog = catalog
         let home = catalog.home
-        let spaces = spacePaths().map { Self.expand($0, home: home) }
+        let spaces = spacePaths().map { MCPPiConfig.expandingHome($0, home: home) }
         let cwds = Array(cwdRoots.keys)
         Task {
             let (snapshot, roots) = await Task.detached(priority: .utility) { () -> (HookCatalogSnapshot, [String: String?]) in
@@ -117,10 +117,6 @@ final class HooksModel {
             pendingSlot = nil
             if let entry = entry(slot: slot) { edit(entry) } else { problem = "That hook is no longer in its file." }
         }
-    }
-
-    nonisolated static func expand(_ path: String, home: String) -> String {
-        path == "~" ? home : path.hasPrefix("~/") ? home + path.dropFirst(1) : path
     }
 
     /// A space's folder as the catalog names it.
@@ -199,7 +195,7 @@ final class HooksModel {
     }
 
     /// Runs `command` once against a sample event, off the main thread.
-    func test(command: String, event: HookEvent, matcher: String, timeout: Double?, root: String?) async throws -> HookTestResult {
+    func test(command: String, event: HookEvent, matcher: String, timeout: Double?, root: String?) async -> HookTestResult {
         let root = root ?? catalog.home
         return await Task.detached(priority: .userInitiated) {
             HookTester.run(command: command, event: event, matcher: matcher, timeout: timeout, root: root)
@@ -214,18 +210,11 @@ final class HooksModel {
         else { NSWorkspace.shared.activateFileViewerSelecting([url.deletingLastPathComponent()]) }
     }
 
-    func act(_ action: HookFileRow.Action, on row: HookFileRow, root: String?) {
-        switch action {
-        case .openFile: open(row.path)
-        }
-    }
-
     // MARK: Editing
 
     /// Where Add and Edit can save: This Mac's Shepherd file, then each loaded space's.
     var saveTargets: [HookSaveTarget] {
         HooksPresentation.saveTargets(snapshot ?? HookCatalogSnapshot(sources: [], entries: [], settings: HookSettings()), home: home)
-            .map { HookSaveTarget(path: $0.path, label: $0.label, root: $0.root) }
     }
 
     /// `saved` runs once the editor saves (a proposal's Edit… answers the proposal with it).
@@ -238,10 +227,8 @@ final class HooksModel {
     }
 
     func edit(_ entry: HookEntry) {
-        var targets = saveTargets
-        if !targets.contains(where: { $0.path == entry.file }) {
-            targets.append(HookSaveTarget(path: entry.file, label: sourceLabel(entry), root: entry.scope.root))
-        }
+        let targets = HooksPresentation.saveTargets(snapshot ?? HookCatalogSnapshot(sources: [], entries: [], settings: HookSettings()), home: home,
+                                                    editing: entry)
         editor = HookEditorModel(editing: entry, targets: targets, label: sourceLabel(entry))
     }
 

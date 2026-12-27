@@ -187,7 +187,7 @@ struct QuestionDockIntegrationTests {
         #expect(keys.handle(thread.key("↩", keyCode: 36)) == false, "folded, ↩ is not the dock's")
         #expect(keys.handle(thread.key("\u{1b}", keyCode: 53)))
         try await eventuallyOnMain("the dock back, still looking closer") { window.element("Picture of Floating pill") != nil }
-        #expect(responsesAreEmpty(thread))
+        #expect(thread.responses.isEmpty)
         #expect(keys.handle(thread.key("↩", keyCode: 36)))
         #expect(try await thread.response()["value"] as? String == QuestionThread.pictureOptions[1], "the tab on screen, as offered")
     }
@@ -331,8 +331,6 @@ struct QuestionDockIntegrationTests {
         await store.answer(dialogID: dialog.id, sessionID: session.piSessionID, generation: session.generation, answer: skip)
         try await eventuallyOnMain("the picture to leave with the question") { window.layout(); return center.state == nil }
     }
-
-    private static func responsesAreEmpty(_ thread: QuestionThread) -> Bool { thread.responses.isEmpty }
 
     /// The dock's keys are plain: ⌘1 still selects an agent, and a key pressed while another
     /// field has the keyboard stays there.

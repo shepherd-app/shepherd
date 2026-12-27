@@ -25,11 +25,6 @@ struct FleetCredentialsSourceTests {
         }
     }
 
-    static func mode(_ url: URL) throws -> Int {
-        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-        return try #require(attributes[.posixPermissions] as? Int)
-    }
-
     static let oauth = #"{"type":"oauth","access":"fake-access-1","refresh":"fake-refresh-1","expires":1790003600000}"#
     static let key = #"{"type":"api_key","key":"fake-key"}"#
     static let notionKey = "mcp__notion|https://mcp.notion.com/mcp"
@@ -74,7 +69,7 @@ struct FleetCredentialsSourceTests {
         var object = try home.json(home.auth)
         #expect(Set(object.keys) == ["acme-ai", "widgets"], "the other provider is as it was")
         #expect((object["acme-ai"] as? [String: Any])?["access"] as? String == "fake-access-1")
-        #expect(try Self.mode(home.auth) == 0o600, "a sign-in file is private")
+        #expect(try posixPermissions(home.auth) == 0o600, "a sign-in file is private")
 
         // A refresh is the same unit with a new value; a sign-out is its deletion.
         try source.write("credential:acme-ai", Data(#"{"type":"oauth","access":"fake-access-2","refresh":"fake-refresh-2","expires":1790007200000}"#.utf8), origin: "Mac mini")
@@ -96,7 +91,7 @@ struct FleetCredentialsSourceTests {
         #expect(!FileManager.default.fileExists(atPath: home.auth.path))
         // A first sign-in creates the file, private.
         try source.write("credential:acme-ai", Data(Self.oauth.utf8), origin: "Mac mini")
-        #expect(try Self.mode(home.auth) == 0o600)
+        #expect(try posixPermissions(home.auth) == 0o600)
     }
 
     @Test func aFileThatIsBeingWrittenIsWaitedOutNeverReadAsEveryoneSignedOut() throws {

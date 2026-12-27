@@ -29,13 +29,13 @@ enum PageCapture {
     }
 
     /// The page at `url`, its whole length up to `maxHeight`, as a PNG named after its host.
-    static func capture(_ url: URL, into directory: URL = AppImageDrop.directory) async throws -> URL {
+    static func capture(_ url: URL, into directory: URL = AppImageDrop.dropDirectory) async throws -> URL {
         let image = try await snapshot { $0.load(URLRequest(url: url)) }
         return try write(image, name: url.host() ?? "page", into: directory)
     }
 
     /// A PDF's first page as a PNG beside the drops; any other file as it is.
-    nonisolated static func imageFile(_ url: URL, into directory: URL = AppImageDrop.directory) -> URL {
+    nonisolated static func imageFile(_ url: URL, into directory: URL = AppImageDrop.dropDirectory) -> URL {
         guard UTType(filenameExtension: url.pathExtension.lowercased())?.conforms(to: .pdf) == true,
               let image = NSImage(contentsOf: url),
               let file = try? write(image, name: url.deletingPathExtension().lastPathComponent, into: directory) else { return url }

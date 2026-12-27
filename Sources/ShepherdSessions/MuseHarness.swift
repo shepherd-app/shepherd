@@ -60,10 +60,7 @@ struct MuseHarness: AgentHarness {
     func pendingHandover(sessionID: String) -> (bytes: Int, refused: Bool, startsOver: Bool) {
         HarnessHistory.pending("handoff", in: home.appendingPathComponent("sessions/\(sessionID).msp.json"))
     }
-    struct Problem: LocalizedError, CustomStringConvertible {
-        let description: String
-        var errorDescription: String? { description }
-    }
+    typealias Problem = HarnessProblem
 
     func runs(_ config: NewAgentConfig) -> Bool { true }
 
@@ -165,27 +162,37 @@ struct MuseHarness: AgentHarness {
 
     func models(revised: @escaping @Sendable (ModelListing) -> Void) throws -> ModelListing { try models(revised: Optional(revised)) }
 
-    private func models(revised: (@Sendable (ModelListing) -> Void)?) throws -> ModelListing {
+    func models(revised: (@Sendable (ModelListing) -> Void)?, forLaunch: Bool = false) throws -> ModelListing {
         guard let binary else { return ModelListing(models: [], defaultModel: nil) }
         if MuseAccounts.supportsApp(Bundle.main.bundleIdentifier) { try MuseDistribution.verify(binary) }
-        return try Self.catalog(binary: binary, home: home, environment: environment(), revised: revised)
+        return try Self.catalog(binary: binary, home: home, environment: environment(), forLaunch: forLaunch, revised: revised)
     }
 
     /// Signed out, or refused by Meta, is an empty list (`catalog`), so whatever is thrown leaves Muse possibly signed in.
     func listingFailed(_ error: any Error) -> Bool { true }
     var retriesFailedListing: Bool { true }
 
+    /// An unrecognized reply cannot authorize a saved model list.
+    static func accountReady(_ state: String?, usingKey: Bool) throws -> Bool {
+        switch state {
+        case "accountLogin" where !usingKey: return true
+        case "envKey" where usingKey, "apiKey" where usingKey: return true
+        case "loggedOut": return false
+        default: throw Problem(description: "Muse Code didn’t confirm the selected account.")
+        }
+    }
+
     /// Asks `muse serve` whether it is signed in, then for its models: it lists what it saved even when signed out, and none
     /// where it couldn't fetch any. A login or key Meta refuses still reads as signed in; with no saved list, only Muse's log
     /// tells that from the other failures, and it lists none as signed out does. Muse answers with a saved list at once and
     /// fetches the current one behind it, so with `revised` it is kept `refreshWait` longer and asked once more, after the
     /// caller has the first answer.
-    static func catalog(binary: URL, home: URL, environment: [String: String], refreshWait: Duration = .seconds(3),
+    static func catalog(binary: URL, home: URL, environment: [String: String], refreshWait: Duration = .seconds(3), forLaunch: Bool = false,
                         revised: (@Sendable (ModelListing) -> Void)? = nil) throws -> ModelListing {
         let first = FirstListing()
         @Sendable func ask() {
             do {
-                try converse(binary: binary, home: home, environment: environment, refreshWait: revised == nil ? nil : refreshWait,
+                try converse(binary: binary, home: home, environment: environment, forLaunch: forLaunch, refreshWait: revised == nil ? nil : refreshWait,
                              answered: { first.give(.success($0)) }, revised: revised)
                 first.give(.failure(Problem(description: "Muse Code didn't return its models.")))
             } catch { first.give(.failure(error)) }
@@ -195,7 +202,7 @@ struct MuseHarness: AgentHarness {
     }
 
     /// One `muse serve`. Never pass it `--no-session-log`: Muse then saves no list, and lists none until one is saved.
-    private static func converse(binary: URL, home: URL, environment: [String: String], refreshWait: Duration?,
+    private static func converse(binary: URL, home: URL, environment: [String: String], forLaunch: Bool, refreshWait: Duration?,
                                  answered: @escaping (ModelListing) -> Void, revised: ((ModelListing) -> Void)?) throws {
         let hello = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"shepherd","version":"1"},"capabilities":{"experimentalApi":true}}}"#
         func request(_ id: Int, _ method: String) -> Data {
@@ -205,6 +212,13 @@ struct MuseHarness: AgentHarness {
         let timeout: TimeInterval = 30
         let deadline = ContinuousClock.now + .seconds(timeout)
         var pending = Data(), expected = 1, saved: ModelListing?, askAgain: ContinuousClock.Instant?, empty = false
+        let deliver = answered
+        var unconfirmed = false
+        func discovered(_ rows: [[String: Any]]) -> ModelListing {
+            var listing = Self.listing(rows)
+            if unconfirmed { listing.failedHarnesses = [AgentEngine.muse.rawValue] }
+            return listing
+        }
         let exchange: (Data) throws -> Data? = { chunk in
             pending.append(chunk)
             var reply = Data()
@@ -213,22 +227,39 @@ struct MuseHarness: AgentHarness {
                 pending.removeSubrange(...end)
                 guard let frame = try JSONSerialization.jsonObject(with: line) as? [String: Any], frame["method"] == nil,
                       frame["id"] as? Int == expected else { continue }
-                let result = frame["result"] as? [String: Any]
+                guard frame["jsonrpc"] as? String == "2.0" else { return nil }
+                let result = frame["error"] == nil ? frame["result"] as? [String: Any] : nil
+                // Only account/read can establish logout. Never infer it from
+                // the number of rows in a model/list response.
+                let accountReply = expected == 2
+                func answered(_ listing: ModelListing) {
+                    var listing = listing
+                    if accountReply, result?["state"] as? String == "loggedOut" { listing.museEmptyReason = .loggedOut }
+                    deliver(listing)
+                }
                 expected += 1
                 switch expected - 1 {
                 case 1:
                     guard result != nil else { return nil }
+                    if forLaunch, environment["META_API_KEY"]?.isEmpty != false, result?["experimentalApi"] as? Bool != true {
+                        throw Problem(description: "Muse Code cannot verify the subscription.")
+                    }
                     reply.append(Data((#"{"jsonrpc":"2.0","method":"initialized"}"# + "\n").utf8))
                     reply.append(request(2, "account/read"))
                 case 2:
-                    if result?["state"] as? String == "loggedOut" {
+                    let state = result?["state"] as? String
+                    let usingKey = environment["META_API_KEY"]?.isEmpty == false
+                    if forLaunch ? try !accountReady(state, usingKey: usingKey) : state == "loggedOut" {
                         answered(ModelListing(models: [], defaultModel: nil))
                         return nil
                     }
+                    // Discovery may display a saved list. It must not become
+                    // evidence that the selected account can launch a model.
+                    unconfirmed = !forLaunch && (try? accountReady(state, usingKey: usingKey)) != true
                     reply.append(request(3, "model/list"))
                 case 3:
                     guard let rows = result?["models"] as? [[String: Any]] else { return nil }
-                    let found = Self.listing(rows)
+                    let found = discovered(rows)
                     guard !found.models.isEmpty else {
                         empty = true
                         return nil
@@ -239,7 +270,7 @@ struct MuseHarness: AgentHarness {
                     askAgain = .now + refreshWait
                 default:
                     if let rows = result?["models"] as? [[String: Any]] {
-                        let found = Self.listing(rows)
+                        let found = discovered(rows)
                         if !found.models.isEmpty, found != saved { revised?(found) }
                     }
                     return nil
@@ -262,7 +293,7 @@ struct MuseHarness: AgentHarness {
         guard String(decoding: ran.errors, as: UTF8.self).contains("model-catalog fetch rejected the credential") else {
             throw Problem(description: "Muse Code has no models to list yet.")
         }
-        answered(ModelListing(models: [], defaultModel: nil))
+        answered(ModelListing(models: [], defaultModel: nil, museEmptyReason: .rejected))
     }
 
     /// The first thing an ask said, for a caller that doesn't wait for the rest.

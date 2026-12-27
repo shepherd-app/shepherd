@@ -123,6 +123,13 @@ public struct SHCommitFileRow: View, Equatable {
             self.removed = removed
             self.selected = selected
         }
+
+        public var accessibilityText: String {
+            var parts = [name]
+            if !directory.isEmpty { parts.append("in \(directory)") }
+            parts += [status.label, "\(added) added, \(removed) removed"]
+            return parts.joined(separator: ", ")
+        }
     }
 
     let item: Item
@@ -181,17 +188,10 @@ public struct SHCommitFileRow: View, Equatable {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityText)
+        .accessibilityLabel(item.accessibilityText)
         .accessibilityValue(item.selected ? "Selected" : "Not selected")
         .accessibilityHint(item.selected ? "Leaves the file out of the commit" : "Puts the file in the commit")
         .accessibilityAddTraits(.isToggle)
-    }
-
-    private var accessibilityText: String {
-        var parts = [item.name]
-        if !item.directory.isEmpty { parts.append("in \(item.directory)") }
-        parts += [item.status.label, "\(item.added) added, \(item.removed) removed"]
-        return parts.joined(separator: ", ")
     }
 }
 

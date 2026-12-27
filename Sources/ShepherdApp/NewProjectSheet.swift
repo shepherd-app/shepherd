@@ -15,7 +15,7 @@ struct NewProjectSheet: View {
     @State private var choosingFolder = false
     @FocusState private var nameFocused: Bool
 
-    private var spaces: [Space] { vm.linkableLogicalProjectSpaces }
+    private var spaces: [Space] { vm.visibleSpaces }
     private var chosen: [Space] { draft.spaces.compactMap { id in spaces.first { $0.id == id } } }
     private var addable: [Space] { spaces.filter { !draft.spaces.contains($0.id) } }
 

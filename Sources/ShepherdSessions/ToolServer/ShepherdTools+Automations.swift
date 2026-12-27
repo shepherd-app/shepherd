@@ -72,34 +72,17 @@ extension ShepherdTools {
                 ]))
                 return "updated automation \(id)"
             },
-            ShepherdTool(
-                name: "automation_delete",
-                description: alias("loop_delete") + "Delete a Shepherd automation and stop its watch agent if running.",
-                parameters: automationID
-            ) { arguments, host in
+        ] + [
+            (verb: "delete", past: "deleted", description: "Delete a Shepherd automation and stop its watch agent if running."),
+            (verb: "start", past: "started", description: "Start a Shepherd automation's run. A finished run is replaced by the new one; a run still working or waiting on the user is refused."),
+            (verb: "stop", past: "stopped", description: "Stop a running Shepherd automation's watch agent. The automation stays saved."),
+        ].map { verb, past, description in
+            ShepherdTool(name: "automation_\(verb)", description: alias("loop_\(verb)") + description, parameters: automationID) { arguments, host in
                 let id = try text(arguments, "automationID")
-                _ = try host.request(payload("deleteAutomation", ["automationID": id]))
-                return "deleted automation \(id)"
-            },
-            ShepherdTool(
-                name: "automation_start",
-                description: alias("loop_start") + "Start a Shepherd automation's run. A finished run is replaced by the new one; a run still working or waiting on the user is refused.",
-                parameters: automationID
-            ) { arguments, host in
-                let id = try text(arguments, "automationID")
-                _ = try host.request(payload("startAutomation", ["automationID": id]))
-                return "started automation \(id)"
-            },
-            ShepherdTool(
-                name: "automation_stop",
-                description: alias("loop_stop") + "Stop a running Shepherd automation's watch agent. The automation stays saved.",
-                parameters: automationID
-            ) { arguments, host in
-                let id = try text(arguments, "automationID")
-                _ = try host.request(payload("stopAutomation", ["automationID": id]))
-                return "stopped automation \(id)"
-            },
-        ]
+                _ = try host.request(payload("\(verb)Automation", ["automationID": id]))
+                return "\(past) automation \(id)"
+            }
+        }
     }
 
     /// The automation tools are loop tools' aliases.

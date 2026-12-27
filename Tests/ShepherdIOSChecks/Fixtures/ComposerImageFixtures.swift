@@ -5,10 +5,6 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 
-private func check(_ ok: Bool, _ message: String) {
-    FixtureCheck.report("FIXTURE CHECK \(ok ? "ok" : "FAILED"): \(message)")
-}
-
 /// A made-up project ("acme-web") for these screens: the repo is public, so renders never show Shepherd's own paths or tasks.
 private enum AcmeWeb {
     static let agent = AgentID(rawValue: "agent-acme-settings")
@@ -54,7 +50,7 @@ extension FixtureCatalog {
                 let second = NewThreadFixtures.image(.systemOrange, name: "settings-dark")
                 await state.attach([first, second].compactMap { $0 }.map { ($0.image.data, $0.name) })
             }, verify: { state in
-                check(state.attachments.count == 2 && state.attachmentError == nil, "two screenshots attach as chips")
+                FixtureCheck.check(state.attachments.count == 2 && state.attachmentError == nil, "two screenshots attach as chips")
             }),
             screen("composer-images-refused", prepare: { state in
                 let png = NewThreadFixtures.image(.systemTeal, name: "settings-light")?.image.data ?? Data()
@@ -65,8 +61,8 @@ extension FixtureCatalog {
                 state.attach(providers: [picture, report])
                 await FixtureWindows.wait("the drop", seconds: 20) { state.pendingImports == 0 }
             }, verify: { state in
-                check(state.attachments.count == 1, "the screenshot of a mixed drop attaches")
-                check(state.attachmentError == "design-notes.pdf isn't an image. Only images can be attached here.",
+                FixtureCheck.check(state.attachments.count == 1, "the screenshot of a mixed drop attaches")
+                FixtureCheck.check(state.attachmentError == "design-notes.pdf isn't an image. Only images can be attached here.",
                                    "the PDF is refused with a message")
             }),
             // A drop from another window: the words join the draft, a text file is refused by name.
@@ -82,9 +78,9 @@ extension FixtureCatalog {
                     store.draft.contains("From the other window.") && state.pendingImports == 0
                 }
             }, verify: { app in
-                check(app.threads.store(for: thread).draft == "Does the settings page match the mock now?\n\nFrom the other window.",
+                FixtureCheck.check(app.threads.store(for: thread).draft == "Does the settings page match the mock now?\n\nFrom the other window.",
                       "dropped words join the draft")
-                check(ComposerStates.shared.state(for: thread).attachmentError == "notes.txt isn't an image. Only images can be attached here.",
+                FixtureCheck.check(ComposerStates.shared.state(for: thread).attachmentError == "notes.txt isn't an image. Only images can be attached here.",
                       "a dropped text file is refused")
             }),
         ]

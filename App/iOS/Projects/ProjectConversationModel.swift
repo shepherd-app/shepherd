@@ -23,9 +23,9 @@ struct ProjectConversationModel {
     }
 
     /// Only an Orchestrator lead has its own catalog. Keep the rows and accepted IDs in sync.
-    static func picker(_ source: ModelListing, lead: Lead?) -> (listing: ModelListing, models: HarnessModelPicker) {
+    static func picker(_ source: ModelListing, lead: Lead?, current: String? = nil) -> (listing: ModelListing, models: HarnessModelPicker) {
         if lead != nil { return (source, HarnessModelPicker(entries: HarnessModelPicker.entries(source))) }
-        let listing = source.everyHarness
+        let listing = source.forRunningThread(current: current)
         return (listing, HarnessModelPicker(listing: listing))
     }
 

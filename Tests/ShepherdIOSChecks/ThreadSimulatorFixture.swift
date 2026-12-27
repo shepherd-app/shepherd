@@ -228,7 +228,6 @@ private struct FixtureWindowOpener: View {
     }
 }
 
-/// Reports the window scene a view lands in.
 /// Prints whether the window offers "Open in new window" (`WindowsAvailable`) as it changes, so a
 /// run that folds iPhone Duo can read it: "FIXTURE WINDOWS AVAILABLE true|false".
 private struct FixtureWindowsAvailable: View {
@@ -242,6 +241,7 @@ private struct FixtureWindowsAvailable: View {
     }
 }
 
+/// Reports the window scene a view lands in.
 private struct FixtureSceneProbe: UIViewRepresentable {
     let found: (UIWindowScene) -> Void
 

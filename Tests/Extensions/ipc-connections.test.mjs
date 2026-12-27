@@ -7,13 +7,7 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { once } from "node:events";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const pkg = process.env.PI_PACKAGE_DIR;
-if (!pkg) throw Error("Set PI_PACKAGE_DIR");
-const { createJiti } = createRequire(path.join(pkg, "package.json"))("jiti");
-const jiti = createJiti(import.meta.url, { alias: { typebox: path.join(pkg, "node_modules/typebox/build/index.mjs") } });
+import { jiti, root } from "./fixtures/jiti-loader.mjs";
 
 for (const [extension, tool, params, answer] of [
   ["browser", "browser_read", {}, (id) => ({ type: "browserResult", text: `answer-${id} é😀` })],

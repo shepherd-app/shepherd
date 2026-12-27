@@ -307,7 +307,7 @@ struct BrowserAgentRulesTests {
             bytes[index + 3] = 255
         }
         let image = try #require(Self.makeImage(bytes, width: width, height: height))
-        let uncapped = try #require(BrowserImageClamp.jpeg(image, quality: 0.7))
+        let uncapped = try #require(CaptureShot.jpeg(image, quality: 0.7))
         #expect(uncapped.count > 20_000, "noise does not compress: the caps below do the work")
         let encoded = try #require(BrowserImageClamp.encode(image, maxBytes: 12_000, maxEdge: 160))
         #expect(encoded.data.count <= 12_000)

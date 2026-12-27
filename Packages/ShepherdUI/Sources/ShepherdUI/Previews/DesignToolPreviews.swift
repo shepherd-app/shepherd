@@ -258,7 +258,7 @@ private let previewBoards = [
 
 private let previewActions = SHBoardActions.Actions(comment: {}, tweak: {}, variations: {}, duplicate: {}, play: {})
 
-#Preview("Board actions and another direction") {
+#Preview("Board actions") {
     @Previewable @State var viewport = SHCanvasViewport(offset: CGPoint(x: 44, y: 96), zoom: 0.24)
     @Previewable @State var tool = SHCanvasTool.select
     SHPreviewBoth {
@@ -267,7 +267,7 @@ private let previewActions = SHBoardActions.Actions(comment: {}, tweak: {}, vari
             SHDesignCanvas(boards: previewBoards, viewport: $viewport, tool: $tool,
                            notes: [SHCanvasNote(id: "t1", kind: .title, origin: CGPoint(x: 0, y: -300), width: 2600, text: "Checkout"),
                                    SHCanvasNote(id: "s1", kind: .sticky, origin: CGPoint(x: 1360, y: 1000), text: "Keep the phone's total above the fold.")],
-                           actions: SHCanvasActions(board: "A.dc.html", actions: previewActions), anotherDirection: {},
+                           actions: SHCanvasActions(board: "A.dc.html", actions: previewActions),
                            pick: { _ in }) { board in
                 PreviewBoardPage(phone: board.frame.height > board.frame.width)
             } popover: { EmptyView() }

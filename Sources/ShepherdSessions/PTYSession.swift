@@ -686,7 +686,7 @@ final class PTYSession: @unchecked Sendable {
         cancelReadSource()
     }
 
-    private static func resolveExecutable(_ name: String, env: [String: String]) -> String? {
+    static func resolveExecutable(_ name: String, env: [String: String]) -> String? {
         if name.contains("/") {
             return access(name, X_OK) == 0 ? name : nil
         }

@@ -6,6 +6,10 @@ struct AdapterGates {
     typealias Frame = [String: Any]
     typealias Resume = (Frame) throws -> Void
 
+    static func contextText(_ rows: [Frame]) -> [String] {
+        rows.compactMap { $0["context"] as? Bool == false ? nil : $0["content"] as? String }
+    }
+
     var tool = false, results = false, input = false, settle = false
     let timeout: TimeInterval
     private var held = [String: (type: String, expires: Date, resume: Resume)]()

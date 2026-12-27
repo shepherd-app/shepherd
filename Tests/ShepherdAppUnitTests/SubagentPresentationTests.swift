@@ -52,7 +52,7 @@ struct SubagentPresentationTests {
         ("lane-3", nil, "lane-3", nil),
     ])
     func aCardIsNamedWithoutRepeatingItsRole(label: String, role: String?, name: String, tag: String?) {
-        let names = SubagentPresentation.names(Self.run(label: label, role: role))
+        let names = nativeRunNames(Self.run(label: label, role: role))
         #expect(names.name == name)
         #expect(names.role == tag)
     }
@@ -109,7 +109,7 @@ struct SubagentPresentationTests {
         run.thinking = "high"
         run.turns = 78
         run.tokens = 922_000
-        let (meta, accent) = SubagentPresentation.inspectorMeta(run)
+        let (meta, accent) = nativeRunInspectorMeta(run)
         #expect(meta == "worker · claude-fable-5-1 · thinking high · 78 turns · 922k tok")
         #expect(accent == nil)
     }
@@ -119,11 +119,11 @@ struct SubagentPresentationTests {
         run.model = "anthropic/claude-sonnet"
         run.thinking = "high"
         run.turns = 11
-        let (meta, accent) = SubagentPresentation.inspectorMeta(run, timeZone: TimeZone(identifier: "UTC")!)
+        let (meta, accent) = nativeRunInspectorMeta(run, timeZone: TimeZone(identifier: "UTC")!)
         #expect(meta == "worker · claude-sonnet · 11 turns")
         #expect(accent == "done 11:02")
         run.state = "stopped"
-        #expect(SubagentPresentation.inspectorMeta(run, timeZone: TimeZone(identifier: "UTC")!).accent == "stopped 11:02")
+        #expect(nativeRunInspectorMeta(run, timeZone: TimeZone(identifier: "UTC")!).accent == "stopped 11:02")
     }
 
     @Test func theGoalNoteShowsStepAndContextWhileLive() {

@@ -2,6 +2,7 @@ import SwiftUI
 import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdViews
 
 /// pi's question in the composer's place (QuestionDockRadio, with the MobileQuestion, iPadQuestion and
 /// DuoClosedQuestion geometry), so a blocked agent is always answerable. It follows the question dock's
@@ -132,7 +133,8 @@ struct QuestionPanel: View {
             pick(number)
             looking = nil
         } : nil
-        return SHQuestionPictureViewer(question: prompt.question, options: pictureOptions, pictures: drawnPictures, image: drawn,
+        return SHQuestionPictureViewer(question: prompt.question, options: pictureOptions,
+                                       pictures: drawnQuestionPictures(prompt, pictures), image: drawn,
                                        looking: Binding(get: { shown }, set: { looking = $0 }),
                                        closeInBar: navigator?.hingeClosed != nil, pick: picks, close: { looking = nil })
             .task(id: Drawing(option: shown, token: token)) {
@@ -153,19 +155,6 @@ struct QuestionPanel: View {
             SHQuestionDockOption(number: option.number, title: option.title, detail: option.detail, recommended: option.recommended,
                                  hasPicture: pictures.picture(option) != nil, opensBoard: false)
         }
-    }
-
-    private var drawnPictures: [Int: SHQuestionPicture] {
-        var drawn: [Int: SHQuestionPicture] = [:]
-        for option in prompt.options {
-            switch pictures.picture(option) {
-            case .loading?: drawn[option.number] = .loading
-            case .drawn(let image)?:
-                drawn[option.number] = .picture(Image(decorative: image, scale: 2), size: CGSize(width: image.width, height: image.height))
-            case nil: break
-            }
-        }
-        return drawn
     }
 
     /// A yes and a no answer on a tap, so they stay under the scrolling part as Answer does; stacked at accessibility sizes
@@ -196,11 +185,11 @@ struct QuestionPanel: View {
             && (cardsWidth == 0 || SHQuestionPictureMetrics.rowFits(prompt.options.count, width: cardsWidth - M.headInset * 2))
         ZStack {
             if wide {
-                SHQuestionPictureCarousel(options: pictureOptions, pictures: drawnPictures, picked: picks.picked, wide: true,
+                SHQuestionPictureCarousel(options: pictureOptions, pictures: drawnQuestionPictures(prompt, pictures), picked: picks.picked, wide: true,
                                           pick: pick, look: { looking = $0 })
                     .padding(.horizontal, M.headInset)
             } else {
-                SHQuestionPictureCarousel(options: pictureOptions, pictures: drawnPictures, picked: picks.picked, wide: false,
+                SHQuestionPictureCarousel(options: pictureOptions, pictures: drawnQuestionPictures(prompt, pictures), picked: picks.picked, wide: false,
                                           margin: M.cardPadding.leading + M.headInset, pick: pick, look: { looking = $0 })
                     .padding(.horizontal, -M.cardPadding.leading)
             }

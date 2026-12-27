@@ -68,7 +68,7 @@ struct HooksSettings: View {
                             SettingsRow(title: file.shownPath, subtitle: [file.count, file.state].joined(separator: " · "),
                                         dot: file.tone == .ok ? .on : file.tone == .failed ? .bad : .off) {
                                 if let action = file.action {
-                                    Button(hookFileActionTitle(action)) { model.act(action, on: file, root: section.root) }
+                                    Button(hookFileActionTitle(action)) { model.open(file.path) }
                                         .buttonStyle(.sh(.secondary, size: .s))
                                 }
                             }
@@ -203,7 +203,7 @@ struct HooksSpacePage: View {
                             Text(file.state == "Loaded" ? file.count : file.state)
                                 .font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary).lineLimit(2)
                             if let action = file.action {
-                                Button(hookFileActionTitle(action)) { model.act(action, on: file, root: root) }.buttonStyle(.shLink)
+                                Button(hookFileActionTitle(action)) { model.open(file.path) }.buttonStyle(.shLink)
                             }
                         }
                         .padding(.horizontal, SH.Space.l).padding(.vertical, SH.Space.m)

@@ -84,14 +84,9 @@ extension ShepherdViewModel {
     /// ponytail: a poll (one stat per space), not an FSEvents stream; switch if spaces number in the hundreds.
     static let missingSpaceInterval: Duration = .seconds(2)
 
-    nonisolated static func folderExists(_ path: String) -> Bool {
-        var isDirectory: ObjCBool = false
-        return FileManager.default.fileExists(atPath: (path as NSString).expandingTildeInPath, isDirectory: &isDirectory) && isDirectory.boolValue
-    }
-
     /// This Mac's visible spaces whose folder is gone.
     nonisolated static func missingSpaces(in spaces: [Space]) -> Set<SpaceID> {
-        Set(spaces.filter { !$0.hidden && !folderExists($0.path) }.map(\.id))
+        Set(spaces.filter { !$0.hidden && !SessionServer.folderExists($0.path) }.map(\.id))
     }
 
     /// Marks a space whose folder moved, was renamed or deleted within `missingSpaceInterval`,

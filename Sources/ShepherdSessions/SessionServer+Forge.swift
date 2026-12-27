@@ -5,9 +5,7 @@ import ShepherdProtocol
 extension SessionServer {
     /// Issues & PRs: what this Mac's app and a paired device get for `RemoteRequest.forge`. The workspace is read on the server queue; gh runs off it.
     public func forge(_ request: RemoteForgeRequest) async -> Result<RemoteForgeResult, ForgeError> {
-        let context = await withCheckedContinuation { continuation in
-            queue.async { continuation.resume(returning: self.forgeContext()) }
-        }
+        let context = await enqueueValue { self.forgeContext() }
         return await forge.answer(request, context: context)
     }
 

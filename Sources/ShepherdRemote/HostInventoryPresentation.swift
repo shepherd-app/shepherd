@@ -96,6 +96,7 @@ public enum HostInventoryPresentation {
         switch auth {
         case .signedIn: "Signed in"
         case .expired: "Expired · sign in again"
+        case .checkFailed: "Check failed"
         case .notSignedIn: "Not signed in"
         case .signingIn: "Signing in…"
         case .apiKey: "API key"
@@ -107,7 +108,7 @@ public enum HostInventoryPresentation {
     public static func tone(_ auth: HostProviderStatus.Auth) -> Tone {
         switch auth {
         case .signedIn, .apiKey, .environment: .done
-        case .expired: .attention
+        case .expired, .checkFailed: .attention
         case .signingIn: .running
         case .notSignedIn, .noKey: .idle
         }

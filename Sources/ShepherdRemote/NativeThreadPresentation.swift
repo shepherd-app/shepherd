@@ -340,12 +340,7 @@ public func nativeSubagentPlacements(_ subagents: [ChildRun], turns: [NativeTurn
 
 /// "922k" / "1.6m" lower-case, as the board writes token counts.
 public func nativeCompactTokens(_ tokens: Int) -> String {
-    if tokens >= 1_000_000 {
-        let text = String(format: "%.1f", Double(tokens) / 1_000_000)
-        return (text.hasSuffix(".0") ? String(text.dropLast(2)) : text) + "m"
-    }
-    if tokens >= 1_000 { return "\(tokens / 1_000)k" }
-    return "\(tokens)"
+    NativeGoal.compactTokens(tokens).lowercased()
 }
 
 /// "37m 21s" style durations for card headers and "37m" for sidebar rows. Live runs count
@@ -581,7 +576,6 @@ public func nativeTurnTarget(forward: Bool, turns: [String], rows: [String], jum
 /// bb's sticky-bottom rule as a value: follow the tail until the user scrolls away, re-stick
 /// once they return to within `threshold` of the bottom. Programmatic growth never detaches.
 public struct NativeScrollFollower: Equatable, Sendable {
-    ///
     public static let threshold: Double = 80
     public var sticky = true
     /// Set for the duration of a wheel/drag gesture (or shortly after a wheel tick).
