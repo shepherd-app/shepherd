@@ -30,14 +30,13 @@ public struct SHPageHeader<Accessory: View, Trailing: View>: View {
     let subtitle: String?
     let leadingInset: CGFloat
     let sidebar: (() -> Void)?
-    let sidebarLabel: String
     let sidebarShortcut: String?
     let rule: Bool
     let accessory: Accessory
     let trailing: Trailing
 
     public init(_ title: String, subtitle: String? = nil, leadingInset: CGFloat = 0, sidebar: (() -> Void)? = nil,
-                sidebarLabel: String = "Show sidebar", sidebarShortcut: String? = nil, rule: Bool = true,
+                sidebarShortcut: String? = nil, rule: Bool = true,
                 @ViewBuilder accessory: () -> Accessory, @ViewBuilder trailing: () -> Trailing) {
         self.rule = rule
         self.accessory = accessory()
@@ -45,7 +44,6 @@ public struct SHPageHeader<Accessory: View, Trailing: View>: View {
         self.subtitle = subtitle
         self.leadingInset = leadingInset
         self.sidebar = sidebar
-        self.sidebarLabel = sidebarLabel
         self.sidebarShortcut = sidebarShortcut
         self.trailing = trailing()
     }
@@ -55,8 +53,8 @@ public struct SHPageHeader<Accessory: View, Trailing: View>: View {
             if let sidebar {
                 Button(action: sidebar) { Image(systemName: "sidebar.left") }
                     .buttonStyle(.shIcon)
-                    .shHelp(sidebarLabel, shortcut: sidebarShortcut)
-                    .accessibilityLabel(sidebarLabel)
+                    .shHelp("Show sidebar", shortcut: sidebarShortcut)
+                    .accessibilityLabel("Show sidebar")
             }
             Text(title)
                 .font(.sh(.title))
@@ -86,16 +84,10 @@ public struct SHPageHeader<Accessory: View, Trailing: View>: View {
 
 extension SHPageHeader where Accessory == EmptyView {
     public init(_ title: String, subtitle: String? = nil, leadingInset: CGFloat = 0, sidebar: (() -> Void)? = nil,
-                sidebarLabel: String = "Show sidebar", sidebarShortcut: String? = nil,
+                sidebarShortcut: String? = nil,
                 @ViewBuilder trailing: () -> Trailing) {
-        self.init(title, subtitle: subtitle, leadingInset: leadingInset, sidebar: sidebar, sidebarLabel: sidebarLabel, sidebarShortcut: sidebarShortcut,
+        self.init(title, subtitle: subtitle, leadingInset: leadingInset, sidebar: sidebar, sidebarShortcut: sidebarShortcut,
                   accessory: { EmptyView() }, trailing: trailing)
-    }
-}
-
-extension SHPageHeader where Trailing == EmptyView, Accessory == EmptyView {
-    public init(_ title: String, subtitle: String? = nil, leadingInset: CGFloat = 0, sidebar: (() -> Void)? = nil) {
-        self.init(title, subtitle: subtitle, leadingInset: leadingInset, sidebar: sidebar) { EmptyView() }
     }
 }
 

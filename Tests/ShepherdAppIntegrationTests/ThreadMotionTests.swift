@@ -425,7 +425,7 @@ struct ThreadComponentMotionTests {
         let toggle: Toggle
 
         var body: some View {
-            SHThinking("Thought for 4s", text: "Where do the labels render? The desktop thread view and the iOS bubble both draw them.",
+            SHThinking("Thought for 4s", blocks: [.paragraph("Where do the labels render? The desktop thread view and the iOS bubble both draw them.")],
                        isExpanded: Binding(get: { toggle.on }, set: { toggle.on = $0 }))
                 .frame(width: 400, height: 120, alignment: .topLeading)
                 .padding(20)

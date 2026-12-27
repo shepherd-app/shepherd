@@ -89,7 +89,7 @@ struct SettingsView: View {
             (title: group.title, sections: group.sections.filter { matching.contains($0) })
         }.filter { !$0.sections.isEmpty }
         return VStack(alignment: .leading, spacing: 0) {
-            SHSettingsSearchField("Search", text: $searchText, placement: .navigation)
+            SHSettingsSearchField("Search", text: $searchText)
                 .focused($searchFocused)
                 .padding(.horizontal, SHSettingsNavMetrics.sidePadding)
                 .padding(.top, SHSettingsNavMetrics.topPadding)
@@ -276,7 +276,7 @@ struct SettingsView: View {
                 .task { await vm.refreshRemoteListener() }
         case .advanced: AdvancedSettings(vm: vm)
         case .experiments:
-            ExperimentsSettings(model: vm.suggestions, instructions: vm.instructions, settings: vm.settings,
+            ExperimentsSettings(model: vm.suggestions, settings: vm.settings,
                                 showsProjects: vm.legacyProjectsServed, orchestrators: vm.orchestratorsExperimentRow, page: Binding(get: { vm.experimentsPage }, set: { vm.experimentsPage = $0 })) { vm.settingsSection = .instructions }
         }
     }
@@ -581,16 +581,15 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     }
 
     /// Items matching `query` by title or keyword; every item when the section's name matches.
-    /// `rows` are the page's own rows found by name (MCP servers' servers).
     /// `experiment` is the row this Mac's host has where Experiments lists Projects.
     /// `shown` leaves out the rows this Mac's switches keep off the page.
-    func matches(for query: String, rows: [String] = [], experiment: ExperimentsSwitchRow = .projects,
+    func matches(for query: String, experiment: ExperimentsSwitchRow = .projects,
                  shown: SettingsCatalog.Shown = .everything) -> [String] {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return [] }
         let entries = entries(experiment: experiment, shown: shown)
         if title.localizedCaseInsensitiveContains(query) { return entries.map(\.title) }
-        return entries.filter { $0.matches(query) }.map(\.title) + rows.filter { $0.localizedCaseInsensitiveContains(query) }
+        return entries.filter { $0.matches(query) }.map(\.title)
     }
 
     /// Every hit for `query`, page by page in nav order; a hit is named by its page and title.

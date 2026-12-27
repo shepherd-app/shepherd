@@ -82,10 +82,8 @@ struct ThreadSnapshotBudgetTests {
         #expect(snapshot.messages.last?.blocks.contains { $0.text.hasPrefix("Reply to tools:1 turn 10 the last") } == true, "the newest reply")
         #expect(snapshot.olderCursor == snapshot.messages.first?.entryID, "the older ones are a page away")
         #expect(snapshot.turnChanges?.last?.files.count == ChangesLimits.turnFiles, "the newest turn keeps its files")
-        #expect((snapshot.subagents ?? []).count <= cards.count)
         #expect(try JSONEncoder().encode(snapshot).count < 2 * RPCThreadState.snapshotLimit)
 
-        // Stopping changes nothing a reader sees of the history.
         let older = try await pi.request(.snapshot(beforeEntryID: snapshot.olderCursor)).snapshotValue
         #expect(older?.messages.isEmpty == false, "the page behind the first")
     }

@@ -42,7 +42,7 @@ private let previewBoards = [
                               SHCanvasPin(id: "c2", board: "A-phone.dc.html", rect: CGRect(x: 24, y: 120, width: 342, height: 200), number: 2)],
                        pick: { _ in }) { board in
             PreviewBoardPage(phone: board.frame.height > board.frame.width)
-        }
+        } popover: { EmptyView() }
         .frame(width: 720, height: 520)
     }
 }
@@ -125,7 +125,7 @@ private let previewBoards = [
     SHPreviewBoth {
         VStack(alignment: .leading, spacing: SH.Space.xl) {
             SHDesignHeader("acme-web", style: .page, section: "Design systems", status: .init(.done, label: "Synced"), designs: {}) {
-                SHDesignSystemChip("acme-web", colors: [accent, Color(light: "#0f172a", dark: "#0f172a")], action: {})
+                SHDesignSystemChip("acme-web", colors: [accent, Color(light: "#0f172a", dark: "#0f172a")])
             }
             HStack(alignment: .top, spacing: 0) {
                 SHSectionRail([.init(id: "colors", title: "Colors", count: 11), .init(id: "type", title: "Type", count: 4),
@@ -157,7 +157,7 @@ private let previewBoards = [
 #Preview("Design header and chat tabs") {
     SHPreviewBoth {
         VStack(spacing: SH.Space.xl) {
-            SHDesignHeader("New design", style: .page, designs: {})
+            SHDesignHeader("New design", style: .page, designs: {}) { EmptyView() }
             SHDesignHeader("Checkout funnel dashboard", style: .toolbar, sidebar: {}, designs: {}) {
                 SHDesignSystemChip("acme-web")
                 Button {} label: { Image(systemName: "play.fill") }
@@ -270,7 +270,7 @@ private let previewActions = SHBoardActions.Actions(comment: {}, tweak: {}, vari
                            actions: SHCanvasActions(board: "A.dc.html", actions: previewActions), anotherDirection: {},
                            pick: { _ in }) { board in
                 PreviewBoardPage(phone: board.frame.height > board.frame.width)
-            }
+            } popover: { EmptyView() }
             .frame(width: 720, height: 520)
         }
     }

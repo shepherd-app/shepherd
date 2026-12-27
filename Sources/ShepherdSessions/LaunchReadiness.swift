@@ -10,6 +10,7 @@ final class LaunchProbes: @unchecked Sendable {
         let engine: AgentEngine
         let revision: Int
         let runtime: URL?
+        var catalog: PiModelCatalog.LaunchIdentity? = nil
     }
 
     typealias Answer = Result<[LaunchInventory.Choice], LaunchInventory.Problem>
@@ -22,6 +23,10 @@ final class LaunchProbes: @unchecked Sendable {
             pending[key, default: []].append(reply)
             return pending[key]?.count == 1
         }
+    }
+
+    func waiterCount(_ key: Key) -> Int {
+        lock.withLock { pending[key]?.count ?? 0 }
     }
 
     func finish(_ key: Key, with answer: Answer) {
@@ -41,6 +46,8 @@ struct LaunchSource: Sendable {
     var providers: Set<String>?
     var host: HarnessOffer?
     var compatible = true
+    var piForLaunch: PiModelCatalog?
+    var executable: String?
 
     private func start(_ reply: @escaping @Sendable (LaunchProbes.Answer, LaunchProbes.Key?) -> Void) {
         guard compatible else { return reply(.failure(.incompatible), nil) }
@@ -51,8 +58,16 @@ struct LaunchSource: Sendable {
         if store != nil, runtime == nil { return reply(.failure(.notInstalled), nil) }
         // First discovery may itself invalidate a previously unknown Codex installation.
         if engine == .codex, host.codex.snapshot == nil { host.codex.refresh() }
-        let key = LaunchProbes.Key(engine: engine, revision: host.revision(of: engine), runtime: runtime)
-        guard host.launchProbes.join(key, reply: { reply($0, key) }) else { return }
+        var key = LaunchProbes.Key(engine: engine, revision: host.revision(of: engine), runtime: runtime)
+        if engine == .pi {
+            if let executable, !FileManager.default.isExecutableFile(atPath: executable) {
+                return reply(.failure(.notInstalled), nil)
+            }
+            if let piForLaunch { key.catalog = piForLaunch.prepareLaunch() }
+            else { key.catalog = host.piCatalog.launchIdentity }
+            guard key.catalog != nil else { return reply(.failure(.checking), nil) }
+        }
+        guard host.launchProbes.join(key, reply: { [key] in reply($0, key) }) else { return }
         host.launchProbes.finish(key, with: probe())
     }
 
@@ -62,6 +77,7 @@ struct LaunchSource: Sendable {
         guard let key, let host else { return true }
         return host.enabled(engine) && key.revision == host.revision(of: engine)
             && key.runtime == host.runtimeStore(for: engine)?.active(engine.rawValue)
+            && (engine != .pi || key.catalog == (piForLaunch ?? host.piCatalog).launchIdentity)
     }
 
     func probe() -> Result<[LaunchInventory.Choice], Problem> {
@@ -93,7 +109,13 @@ struct LaunchSource: Sendable {
     }
 
     static func inventory(_ sources: [Self]) async -> LaunchInventory {
-        await withCheckedContinuation { continuation in
+        func cancelled() -> LaunchInventory {
+            LaunchInventory(choices: [], problems: Dictionary(uniqueKeysWithValues: sources.map { ($0.engine, .checking) }))
+        }
+        guard !Task.isCancelled else { return cancelled() }
+        // Each caller waits on its own stream. Cancellation ends only this wait,
+        // never the shared GCD read or another caller's delivery.
+        let stream = AsyncStream<LaunchInventory> { continuation in
             let answers = OSAllocatedUnfairLock(initialState: [AgentEngine: (LaunchProbes.Answer, LaunchProbes.Key?)]())
             let group = DispatchGroup()
             for source in sources {
@@ -121,9 +143,14 @@ struct LaunchSource: Sendable {
                     case .failure(let problem): problems[source.engine] = problem
                     }
                 }
-                continuation.resume(returning: LaunchInventory(choices: choices, problems: problems, providers: providers))
+                continuation.yield(LaunchInventory(choices: choices, problems: problems, providers: providers))
+                continuation.finish()
             }
         }
+        for await result in stream {
+            return Task.isCancelled ? cancelled() : result
+        }
+        return cancelled()
     }
 }
 
@@ -191,12 +218,8 @@ extension SessionServer {
     private func launchInventory(for config: NewAgentConfig?, engine: AgentEngine?, provider: String?) async -> LaunchInventory {
         var sources: [LaunchSource] = []
         if engine == nil || engine == .pi {
-            sources.append(harnessOffer.launchSource(.pi, compatible: true, read: { [pi] in
-                guard let path = pi.engine.command.first, FileManager.default.isExecutableFile(atPath: path) else {
-                    throw LaunchInventory.Problem.notInstalled
-                }
-                return try pi.catalog.launchListing()
-            }))
+            sources.append(LaunchSource(engine: .pi, read: { [pi] in try pi.catalog.launchListing() },
+                                        host: harnessOffer, piForLaunch: pi.catalog, executable: pi.engine.command.first ?? ""))
         }
         for harness in harnesses.values where engine == nil || engine == harness.id {
             if engine == nil, let provider, harness.launchProviders?.contains(provider) == false { continue }
@@ -215,9 +238,11 @@ extension SessionServer {
     public func resolveLaunch(_ model: String?, engine: AgentEngine? = nil, thinking: ThinkingLevel? = nil,
                               preference: AgentEngine? = nil, parent: AgentEngine? = nil,
                               for config: NewAgentConfig? = nil) async throws(LaunchInventory.Problem) -> LaunchInventory.Resolution {
+        guard !Task.isCancelled else { throw .checking }
         let request = try LaunchInventory.request(model, engine: engine)
         let provider = String(request.model.prefix { $0 != "/" })
         let inventory = await launchInventory(for: config, engine: request.engine ?? preference, provider: provider)
+        guard !Task.isCancelled else { throw .checking }
         return try inventory.resolve(request.model, engine: request.engine, thinking: thinking, preference: preference, parent: parent)
     }
 }

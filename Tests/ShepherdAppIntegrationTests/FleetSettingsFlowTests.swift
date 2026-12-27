@@ -224,10 +224,6 @@ struct FleetSettingsFlowTests {
             await a.model.refresh()
             return a.model.syncLine == FleetSyncLine(tone: .inSync, lead: "In sync on This Mac and Mac mini")
         }
-        // Per Mac switches stay per Mac.
-        a.settings.designToolEnabled = true
-        try await eventuallyAsync("A's own switch to settle") { a.settings.designToolEnabled }
-        #expect(!b.settings.designToolEnabled && !b.settings.projectsEnabled)
     }
 
     @Test func aWrongCodeSaysHowManyTriesAreLeftAndKeepsTheSheetOpen() async throws {

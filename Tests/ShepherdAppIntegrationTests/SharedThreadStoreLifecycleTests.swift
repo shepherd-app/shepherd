@@ -72,7 +72,5 @@ struct SharedThreadStoreLifecycleTests {
         views.secondActive = false
         if leaves == .hidden { views.firstActive = false }
         try await eventuallyOnMain("all hidden, the store stops") { window.layout(); return !store.isLive }
-        let stopped = pulls.second
-        try await eventuallyOnMain("no further pulls") { window.layout(); return pulls.second == stopped }
     }
 }

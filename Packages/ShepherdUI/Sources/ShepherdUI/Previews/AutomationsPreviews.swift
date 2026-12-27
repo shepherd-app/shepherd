@@ -1,17 +1,5 @@
 import SwiftUI
 
-#Preview("Automation run cards") {
-    SHPreviewBoth {
-        VStack(alignment: .leading, spacing: SH.Space.l) {
-            SHListHeader("Running now")
-            SHAutomationRunCard("Merge PR #24 after CI", host: "build-01", status: "Running",
-                                since: Date().addingTimeInterval(-250)) {}
-            SHAutomationRunCard("Triage new Sentry issues", host: "build-01", status: "Asked you", asking: true) {}
-        }
-        .frame(width: 380)
-    }
-}
-
 #Preview("Automation detail parts") {
     SHPreviewBoth {
         VStack(alignment: .leading, spacing: SH.Space.l) {

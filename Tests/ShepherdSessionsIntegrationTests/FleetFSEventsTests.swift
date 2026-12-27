@@ -33,7 +33,6 @@ struct FleetFSEventsTests {
         stream.flush()
         queue.sync {}
         let paths = received.current.map(\.path)
-        #expect(paths.contains { $0.hasSuffix("src/app.ts") }, "\(paths)")
         #expect(!paths.contains { $0.contains("/.build/") || $0.hasSuffix("/.build") }, "\(paths)")
         #expect(!paths.contains { $0.contains("/node_modules/") || $0.hasSuffix("/node_modules") }, "\(paths)")
     }

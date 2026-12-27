@@ -2,11 +2,11 @@ import SwiftUI
 import ShepherdUI
 import ShepherdRemote
 
-/// The iPhone Home tab's root, and the iPhone Duo's closed display: the Mac's sidebar as a list screen with the large title
-/// (MobileAgents, DuoClosedHome), no card. Hosts that are not connected come first with Retry, then `SidebarContent`: Issues & PRs and
-/// the Review queue, Needs you with its answers, Working, Done, Pinned, the tabs' own lists, and Recents with the spaces, and the
-/// footer's Fleet line and Settings under the list. Designs, Projects and Automations are tabs beside it (`PhoneShell`). A row's long
-/// press is the Mac's row menu (`ThreadRowMenu`), and a swipe offers its Pin, Mute and Delete (`ThreadRowSwipes`).
+/// The iPhone Home tab's root, and the iPhone Duo's closed display: a flat, cardless list with the large title
+/// (MobileAgents, DuoRedesignClosedHome). Hosts that are not connected come first with Retry, then `SidebarContent`: collapsible
+/// sections for Designs, Projects, Loops, Needs you, Working, Done, Pinned and Recents. Settings, Designs, Projects and Loops
+/// live in the tab bar (`PhoneShell`), so there is no duplicate bottom footer here. A row's long press is the Mac's row menu
+/// (`ThreadRowMenu`), and a swipe offers its Pin, Mute and Delete (`ThreadRowSwipes`).
 struct HomeScreen: View {
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
@@ -30,17 +30,12 @@ struct HomeScreen: View {
         }
         .swipeActionsContainer()
         .background(Color.sh.bgWindow)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            SidebarFooterBar()
-                .background(Color.sh.bgWindow)
-                // The list fades out above the footer, as the sidebar's does (PadSidebar), instead of ending in a hard cut.
-                .overlay(alignment: .top) {
-                    LinearGradient(colors: [Color.sh.bgWindow.opacity(0), Color.sh.bgWindow], startPoint: .top, endPoint: .bottom)
-                        .frame(height: SHSidebarMetrics.touchListFade)
-                        .offset(y: -SHSidebarMetrics.touchListFade)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
+        // The list fades out cleanly at the bottom edge (DuoRedesignClosedHome's `.gt-fadeb`).
+        .overlay(alignment: .bottom) {
+            LinearGradient(colors: [Color.sh.bgWindow.opacity(0), Color.sh.bgWindow], startPoint: .top, endPoint: .bottom)
+                .frame(height: SHSidebarMetrics.touchListFade)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
         .refreshable {
             hosts.retryAll()

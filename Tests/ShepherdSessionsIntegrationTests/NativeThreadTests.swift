@@ -142,7 +142,6 @@ struct NativeThreadTests {
             page = try #require(try await pi.request(.snapshot(beforeEntryID: cursor)).snapshotValue)
         }
         let shown = try #require(page.messages.first { $0.role == "user" && $0.blocks.first?.text == text })
-        #expect(shown.blocks.first?.text == text)
         #expect(!shown.truncated)
     }
 
@@ -315,22 +314,17 @@ struct NativeThreadTests {
         #expect(pi.stdin("set_model").count == 1)
     }
 
-    @Test func setThinkingAcceptsOnlyKnownLevels() async throws {
+    @Test func setThinkingRefusesALevelPiDoesNotName() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
         let pi = try await PiAgent.launch(on: h)
         let s = try await pi.ready()
-        let op = UUID()
-
-        #expect(try await pi.request(.setThinking(expectedSessionID: s.piSessionID, generation: s.generation, operationID: op, level: "high")) == .accepted(operationID: op))
-        #expect(try await pi.waitForStdin("set_thinking_level")["level"] as? String == "high")
-        _ = try await pi.snapshot("the thinking level to refresh") { $0.thinking == "high" }
         #expect(try await pi.request(.setThinking(expectedSessionID: s.piSessionID, generation: s.generation, operationID: UUID(), level: "ultra")).failureCode == "invalid")
     }
 
     /// Every level pi names reaches it as named: minimal, xhigh and max too.
-    @Test(arguments: ["minimal", "xhigh", "max"])
-    func setThinkingPassesPisOtherLevelsThrough(_ level: String) async throws {
+    @Test(arguments: ["minimal", "high", "xhigh", "max"])
+    func setThinkingPassesPisLevelsThrough(_ level: String) async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
         let pi = try await PiAgent.launch(on: h)
@@ -383,8 +377,7 @@ struct NativeThreadTests {
         let answer = NativeThreadRequest.answer(expectedSessionID: asked.piSessionID, generation: asked.generation, operationID: op, dialogID: "uuid-2", answer: .confirm(value: true))
         #expect(try await pi.request(answer) == .accepted(operationID: op))
         #expect(try await pi.waitForStdin("extension_ui_response")["confirmed"] as? Bool == true)
-        let settled = try await pi.snapshot("the answered run to settle") { !$0.running && $0.dialogs.isEmpty }
-        #expect(settled.dialogs.isEmpty)
+        _ = try await pi.snapshot("the answered run to settle") { !$0.running && $0.dialogs.isEmpty }
 
         #expect(try await pi.request(answer) == .accepted(operationID: op), "a retry replays")
         #expect(pi.stdin("extension_ui_response").count == 1)
@@ -509,8 +502,7 @@ struct NativeThreadTests {
         let types = pi.stdin().compactMap { $0["type"] as? String }.filter { $0 == "extension_ui_response" || $0 == "abort" }
         #expect(types == ["extension_ui_response", "abort"], "refused, then stopped")
         #expect(pi.stdin("extension_ui_response").first?["cancelled"] as? Bool == true)
-        let stopped = try await pi.snapshot("the question to leave the thread") { $0.dialogs.isEmpty && !$0.running }
-        #expect(stopped.dialogs.isEmpty)
+        _ = try await pi.snapshot("the question to leave the thread") { $0.dialogs.isEmpty && !$0.running }
     }
 
     @Test func answeringAQuestionThatIsNotPendingFails() async throws {

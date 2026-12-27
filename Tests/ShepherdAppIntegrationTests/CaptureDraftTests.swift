@@ -17,8 +17,8 @@ struct CaptureDraftTests {
         let picture = try #require(context.makeImage())
         let manifest = CaptureManifest(id: id, createdAt: Date(timeIntervalSince1970: 0), duration: 14, target: .init(app: "Browser"),
                                        frames: [], strokes: [], pins: [])
-        return CaptureResult(id: id, folder: URL(fileURLWithPath: "/tmp/\(id).capture"), manifest: manifest, thumbnails: [],
-                             sheetImage: picture, images: [NativeImage(mimeType: "image/png", data: Data(id.utf8), name: "sheet.png")],
+        return CaptureResult(id: id, folder: URL(fileURLWithPath: "/tmp/\(id).capture"), manifest: manifest,
+                             images: [NativeImage(mimeType: "image/png", data: Data(id.utf8), name: "sheet.png")],
                              commands: nil, poster: picture)
     }
 

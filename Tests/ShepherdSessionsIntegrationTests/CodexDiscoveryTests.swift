@@ -193,16 +193,7 @@ struct CodexDiscoveryTests {
         try await server.addSpace(Space(name: "acme-web", path: host.dir.path))
         let started = Locked([Agent]())
         // As above, it fails before anything is launched.
-        server.automationHosting = AutomationHosting(
-            defaults: { .init(model: "stub/model-a", thinking: .off, serviceTier: .standard, worktreeFetchBeforeCreate: false, projectsEnabled: false) },
-            startAgent: { config in
-                try await server.startNewAgent(config, launch: AgentLaunchSettings(), defaultServiceTier: .standard, prepare: { id in
-                    let agent = try #require(server.state.agents.first { $0.id == id })
-                    started.withValue { $0.append(agent) }
-                    throw Reached()
-                })
-            },
-            deleteAgent: { _ in }, stopRun: { _ in })
+        server.automationHosting = .failingBeforeLaunch(on: server, started: started, Reached())
         func justUp(switchedOn: Bool = true) throws {
             let fresh = discovery(folder)
             _ = server.harnessOffer.set(["codex": switchedOn])
@@ -296,7 +287,7 @@ struct CodexDiscoveryTests {
 
     /// Signed in with its list not read, a picker offers to ask again rather than to sign in, as for Antigravity.
     @Test func aListThatFailedIsNamedAndAskedForAgainWhenAClientSaysSo() async throws {
-        let remote = try RemoteHost()
+        let remote = try RemoteHost(pi: Fixture.isolatedHarnessHome())
         defer { remote.stop() }
         let server = remote.server, model = "codex:openai/gpt-a"
         func script(_ serves: String) -> String {

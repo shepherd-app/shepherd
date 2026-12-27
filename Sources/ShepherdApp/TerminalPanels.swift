@@ -67,8 +67,6 @@ final class TerminalPanels {
     @ObservationIgnored var closeRestoresPanel: [TerminalPanelKey: Bool] = [:]
     /// The terminals each layout had when last reconciled: one that appears opens the panel.
     @ObservationIgnored private var known: [TerminalPanelKey: Set<PaneID>] = [:]
-    /// How many tabs the panel showed then, for the panel to close with its last.
-    @ObservationIgnored private var shownCount: [TerminalPanelKey: Int] = [:]
     @ObservationIgnored private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) {
@@ -174,9 +172,8 @@ final class TerminalPanels {
         let tabs = TerminalPanel.tabs(in: layout, thread: thread, overlay: overlay(key))
         let terminals = Set(raw)
         let apps = !(appTabs[key] ?? []).isEmpty
-        let before = known[key], beforeCount = shownCount[key]
+        let before = known[key]
         known[key] = terminals
-        shownCount[key] = tabs.count
         // A panel never shows with no tab in it, whichever way it came to.
         if tabs.isEmpty, !apps, panel(key).shown || panel(key).maximized {
             update(key) {
@@ -186,13 +183,6 @@ final class TerminalPanels {
         }
         guard let before else {
             if !tabs.isEmpty, panels[key] == nil { update(key) { $0.shown = true } }
-            return nil
-        }
-        if !apps, TerminalPanel.closesWithLastTerminal(before: beforeCount ?? before.count, after: tabs.count) {
-            update(key) {
-                $0.shown = false
-                $0.maximized = false
-            }
             return nil
         }
         guard let added = raw.last(where: { !before.contains($0) && !claimed.contains($0) }),
@@ -207,7 +197,6 @@ final class TerminalPanels {
     func forget(_ key: TerminalPanelKey) {
         panels[key] = nil
         known[key] = nil
-        shownCount[key] = nil
         overlays[key] = nil
         activity[key] = nil
         for tab in appTabs.removeValue(forKey: key) ?? [] { appKeys[tab.id] = nil }

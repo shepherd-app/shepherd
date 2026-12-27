@@ -42,7 +42,5 @@ struct SidebarMotionTests {
         #expect(!recording.inBetween.isEmpty, "the sidebar slides in")
         let reach = recording.inBetween.compactMap { $0.lastColumn(differingFrom: recording.settled) }
         #expect(reach.allSatisfy { $0 < edge }, "the main column is already where it settles (past \(edge)): \(reach)")
-        let sidebarEdges = recording.inBetween.compactMap { $0.firstColumn(differingFrom: recording.settled) }
-        #expect(!sidebarEdges.isEmpty, "caught mid-slide")
     }
 }

@@ -1,23 +1,13 @@
 import SwiftUI
 
-/// A changed file's status letter (Review board): M modified in lantern, A added in done, D
-/// deleted in failed, R renamed in running.
+/// What happened to a changed file.
 public enum SHFileStatus: Sendable, Hashable, CaseIterable {
     case modified
     case added
     case deleted
     case renamed
 
-    public var letter: String {
-        switch self {
-        case .modified: "M"
-        case .added: "A"
-        case .deleted: "D"
-        case .renamed: "R"
-        }
-    }
-
-    /// The word VoiceOver reads for the letter.
+    /// The word VoiceOver reads.
     public var label: String {
         switch self {
         case .modified: "modified"
@@ -36,24 +26,11 @@ public enum SHFileStatus: Sendable, Hashable, CaseIterable {
         case .renamed: "renamed"
         }
     }
-
-    @MainActor public var color: Color {
-        let sh = Color.sh
-        return switch self {
-        case .modified: sh.lantern
-        case .added: sh.done
-        case .deleted: sh.failed
-        case .renamed: sh.running
-        }
-    }
 }
 
-/// A file's header in the Changes pane (FileHeader): 38pt on `bgRaised` between hairlines, pinned
-/// while its file scrolls. A chevron folds the file; the status letter, the path in mono 12 with
-/// its directory in tertiary and the filename semibold, and the file's diff stat; then Viewed
-/// (a checkbox with its label: ticking it folds the file), comment on the file, and open in your
-/// editor as 26pt circles. Pinned at the top of the list, it casts a soft shadow onto the rows
-/// scrolling under it (ChangesSplit).
+/// A file's header in the Changes pane (FileHeader), pinned while its file scrolls. A chevron folds
+/// the file, and so does ticking Viewed. Pinned at the top of the list, it casts a soft shadow onto
+/// the rows scrolling under it (ChangesSplit).
 public struct SHFileHeader: View {
     let path: String
     let status: SHFileStatus

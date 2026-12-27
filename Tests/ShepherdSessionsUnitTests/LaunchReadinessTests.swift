@@ -49,6 +49,140 @@ struct LaunchReadinessTests {
         #expect(result.choices.isEmpty && result.problems[.pi] == .checking)
     }
 
+    /// Hold the flight open without blocking a thread or starting a real harness.
+    private struct Gate: Sendable {
+        let offer: HarnessOffer
+        let key: LaunchProbes.Key
+
+        init(_ offer: HarnessOffer, _ engine: AgentEngine) {
+            self.offer = offer
+            key = LaunchProbes.Key(engine: engine, revision: offer.revision(of: engine), runtime: nil,
+                                   catalog: engine == .pi ? offer.piCatalog.launchIdentity : nil)
+            #expect(offer.launchProbes.join(key) { _ in })
+        }
+
+        var source: LaunchSource {
+            offer.launchSource(key.engine, compatible: true, read: {
+                Issue.record("Expected to join the held probe")
+                throw LaunchInventory.Problem.checking
+            })
+        }
+
+        func waitForCallers(_ count: Int) async throws {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while offer.launchProbes.waiterCount(key) < count + 1 {
+                try #require(ContinuousClock.now < deadline)
+                await Task.yield()
+            }
+        }
+
+        func release() {
+            offer.launchProbes.finish(key, with: .success([.init(engine: key.engine, model: "local/x", levels: nil)]))
+        }
+    }
+
+    @Test(arguments: ["auth.json", "models.json", "models-store.json", "settings.json", "invalidate"])
+    func piChangesAfterAnswerWhileAnotherHarnessIsPending(change: String) async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let auth = home.appendingPathComponent(change == "invalidate" ? "auth.json" : change)
+        try Data(#"{"fixture":"first"}"#.utf8).write(to: auth)
+        let date = Date(timeIntervalSince1970: 123456)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: auth.path)
+        let setup = PiSetup(engine: .missing(app: home), home: home, userHome: home.path)
+        let offer = HarnessOffer(pi: setup)
+        let local = AgentEngine(rawValue: "local")
+        _ = offer.set(["local": true])
+        let pi = Gate(offer, .pi)
+        let other = Gate(offer, local)
+        let task = Task { await LaunchSource.inventory([pi.source, other.source]) }
+        try await pi.waitForCallers(1)
+        try await other.waitForCallers(1)
+        pi.release()
+        if change == "invalidate" {
+            setup.catalog.invalidate()
+        } else {
+            try Data(#"{"fixture":"other"}"#.utf8).write(to: auth, options: .atomic)
+            try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: auth.path)
+        }
+        other.release()
+        let result = await task.value
+        #expect(result.choices.map(\.engine) == [local])
+        #expect(throws: LaunchInventory.Problem.checking) { try result.resolve("pi:local/x") }
+        #expect(throws: LaunchInventory.Problem.checking) { try result.resolve("local/x") }
+    }
+
+    @Test(arguments: ["create", "update", "replace", "invalidate", "invalidateWhilePreparing", "metadataError", "lateMetadataError"])
+    func preparedFlightFencesActualProbe(scenario: String) async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let setup = PiSetup(engine: .missing(app: home), home: home, userHome: home.path)
+        let settings = setup.files.settings
+        if scenario == "update" { try Data("{}".utf8).write(to: settings) }
+        let fail = OSAllocatedUnfairLock(initialState: scenario == "metadataError")
+        let duringPreparation = OSAllocatedUnfairLock(initialState: Optional<@Sendable () -> Void>.none)
+        let catalog = PiModelCatalog(home: setup.files, timeout: 1, environment: [:], metadata: { url in
+            if url.lastPathComponent == "models.json", fail.withLock({ $0 }) {
+                throw POSIXError(.EIO)
+            }
+            return try PiModelCatalog.FileIdentity.read(url)
+        }, ready: {
+            do {
+                try Data(#"{"fixture":true}"#.utf8).write(to: settings, options: .atomic)
+                duringPreparation.withLock { $0?() }
+                return true
+            } catch { return false }
+        })
+        if scenario == "invalidateWhilePreparing" {
+            duringPreparation.withLock { $0 = { [weak catalog] in catalog?.invalidate() } }
+        }
+        let source = LaunchSource(engine: .pi, read: {
+            #expect(scenario != "metadataError" && scenario != "invalidateWhilePreparing")
+            #expect(FileManager.default.fileExists(atPath: settings.path))
+            switch scenario {
+            case "replace": try Data("{}".utf8).write(to: settings, options: .atomic)
+            case "invalidate": catalog.invalidate()
+            case "lateMetadataError": fail.withLock { $0 = true }
+            default: break
+            }
+            return ModelListing(models: ["local/x"], defaultModel: nil)
+        }, host: HarnessOffer(pi: setup), piForLaunch: catalog)
+        let result = await LaunchSource.inventory([source])
+        if scenario == "create" || scenario == "update" {
+            #expect(try result.resolve("pi:local/x").choice.engine == .pi)
+        } else {
+            #expect(result.choices.isEmpty && result.problems[.pi] == .checking)
+        }
+    }
+
+    @Test func preCancelledSkipsDiscovery() async {
+        let result = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await LaunchSource.inventory([LaunchSource(engine: .pi, read: {
+                Issue.record("Cancelled caller started a probe")
+                throw LaunchInventory.Problem.noModels
+            })])
+        }.value
+        #expect(result.choices.isEmpty && result.problems[.pi] == .checking)
+    }
+
+    @Test func cancelledWaiterReturnsBeforeSharedProbeFinishes() async throws {
+        let nowhere = URL(fileURLWithPath: "/nonexistent/launch-readiness")
+        let offer = HarnessOffer(pi: PiSetup(engine: .missing(app: nowhere), home: nowhere))
+        let gate = Gate(offer, .pi)
+        let cancelled = Task { await LaunchSource.inventory([gate.source]) }
+        let survivor = Task { await LaunchSource.inventory([gate.source]) }
+        try await gate.waitForCallers(2)
+        cancelled.cancel()
+        let rejected = await cancelled.value
+        #expect(rejected.choices.isEmpty && rejected.problems[.pi] == .checking)
+        gate.release()
+        let ready = await survivor.value
+        #expect(try ready.resolve("pi:local/x").choice.engine == .pi)
+    }
+
     @Test func freshProbeBypassesPickerAnswerButUsesSameCache() throws {
         let cache = AntigravityModelCache()
         let binary = URL(fileURLWithPath: "/nonexistent/launch-readiness/agy")

@@ -271,28 +271,16 @@ struct SkillsFleetRecordsTests {
         try mac.put("# Reference\n", at: "reference.md")
         try mac.damage()
         let skill = mac.skills.directory.appendingPathComponent("pdf")
-        let before = try FolderBytes.snapshot(skill)
+        let before = try EngineSmoke.tree(skill)
 
         #expect(throws: SkillsStore.StoreError.self) { try mac.source.write(FleetUnit.skillFile("pdf", "reference.md"), nil, origin: "Mac mini") }
         #expect(throws: SkillsStore.StoreError.self) { try mac.source.write(FleetUnit.skillFile("pdf", "SKILL.md"), nil, origin: "Mac mini") }
         #expect(throws: SkillsStore.StoreError.self) { try mac.source.write(FleetUnit.skillFile("pdf", "SKILL.md"), Data("x".utf8), origin: "Mac mini") }
         #expect(throws: SkillsStore.StoreError.self) { try mac.source.write(FleetUnit.skillFile("fresh", "SKILL.md"), Data("x".utf8), origin: "Mac mini") }
         #expect(throws: SkillsStore.StoreError.self) { try mac.source.write(FleetUnit.skill("pdf"), nil, origin: "Mac mini") }
-        #expect(try FolderBytes.snapshot(skill) == before)
+        #expect(try EngineSmoke.tree(skill) == before)
         #expect(!FileManager.default.fileExists(atPath: mac.skills.directory.appendingPathComponent("fresh").path))
         #expect(!FileManager.default.fileExists(atPath: mac.skills.stateDirectory.appendingPathComponent("off/fresh").path))
         #expect(try Data(contentsOf: mac.records) == Data("{".utf8))
-    }
-}
-
-/// A folder's files and their bytes, to show that a refused change left it alone.
-private enum FolderBytes {
-    static func snapshot(_ folder: URL) throws -> [String: Data] {
-        var result: [String: Data] = [:]
-        for case let url as URL in FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey])! {
-            guard (try url.resourceValues(forKeys: [.isRegularFileKey])).isRegularFile == true else { continue }
-            result[String(url.path.dropFirst(folder.path.count))] = try Data(contentsOf: url)
-        }
-        return result
     }
 }
