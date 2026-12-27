@@ -297,6 +297,7 @@ struct OrchestratorDeskTests {
             let replacement = try #require(server.state.tabs.first { $0.id == agent.tabID }?.layout.firstLeaf.sessionID)
             try #require(replacement != session)
             #expect(await server.sessionInfo(sessionID: replacement)?.isAlive == true)
+            try await s.runs(1)
         }
         release.open()
         try await s.desk.enqueueSave {}.value
@@ -305,12 +306,108 @@ struct OrchestratorDeskTests {
             #expect(s.record[1]?.state == .failed)
             #expect(try await s.news("W1").contains("stopped before reporting completion"))
         case .replaced:
+            try await s.settled(1, .working)
             #expect(s.record[1]?.state == .working)
             #expect(s.record.updates.isEmpty)
         case .completed:
             try await s.settled(1, .inReview)
+            _ = try await s.news("W1")
         }
         #expect(s.record[1]?.threadID == agent.id)
+    }
+
+    enum FollowUpFailure: CaseIterable { case resumed, limited, revoked, refused, superseded }
+
+    @Test(arguments: FollowUpFailure.allCases)
+    func followUpFailureDuringSave(end: FollowUpFailure) async throws {
+        let fallback = end == .refused ? "openai/gpt-5" : "anthropic/claude-opus-4-5"
+        let s = try await Setup(environment: ["STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#]) { lead, _ in
+            lead.fallbackModels = [fallback]
+        }
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Failure", brief: "refuse"))
+        try await s.settled(1, .failed)
+        _ = try await s.news("W1")
+        let server = s.h.server
+        let id = try #require(s.thread(1)?.id)
+        let worker = try ExtensionClient(path: s.h.socketPath)
+        defer { worker.closeConnection() }
+        try worker.send(.helloAgent(agentID: id))
+        _ = try await s.desk.perform(.send(work: 1, text: "Continue"), from: s.lead)
+        let box = Unchecked(value: worker)
+        _ = try await blocking { try box.value.readReply(timeout: .seconds(10)) }
+
+        if end == .resumed {
+            try await s.runs(1)
+            try await s.settled(1, .working)
+        }
+        let release = Gate(), done = Gate(), blocked = Gate(), recovered = Gate()
+        defer { release.open() }
+        _ = s.desk.enqueueSave { await release.wait() }
+        let status = server.onAgentStatus
+        server.onAgentStatus = { agent, value, failure in
+            status?(agent, value, failure)
+            guard agent == id else { return }
+            if value == .blocked { blocked.open() }
+            if value == .done { (failure == nil ? recovered : done).open() }
+        }
+        if end == .resumed {
+            try worker.send(.setAgentStatus(agentID: id, status: .blocked))
+            try await bounded("blocked before immediate resume") { await blocked.wait() }
+        }
+        try worker.send(.setAgentStatus(agentID: id, status: .working))
+        let prompt = end == .resumed ? "flaky" : "limit"
+        let sent = await server.enqueueValue { @Sendable in
+            server.rpcThread(forAgent: id)?.session.send(.prompt(message: prompt))
+        }
+        try #require(sent == true)
+        try await eventuallyOnMain("stub provider failure") {
+            server.queue.sync { server.rpcThread(forAgent: id)?.turnFailure != nil }
+        }
+        try worker.send(.setAgentStatus(agentID: id, status: .done))
+        try await bounded("failed completion behind held writes") { await done.wait() }
+        #expect(s.record[1]?.state == (end == .resumed ? .working : .waiting))
+        if end == .superseded {
+            // A second turn on this same session succeeds before the first save.
+            try worker.send(.setAgentStatus(agentID: id, status: .working))
+            let retried = await server.enqueueValue { @Sendable in
+                server.rpcThread(forAgent: id)?.session.send(.prompt(message: "flaky"))
+            }
+            try #require(retried == true)
+            try await eventuallyOnMain("stub recovered") { server.lastAssistantText(id)?.contains("Recovered:") == true }
+            try worker.send(.setAgentStatus(agentID: id, status: .done))
+            try await bounded("newer completion") { await recovered.wait() }
+        }
+        if end == .revoked {
+            // Change permission before the delayed worker transition is visible.
+            let leadID = s.lead
+            try await server.commitStateOffQueue { state in
+                guard let index = state.agents.firstIndex(where: { $0.id == leadID }) else { return }
+                state.agents[index].orchestrator?.fallbackModels = []
+            }
+        }
+        release.open()
+        switch end {
+        case .resumed:
+            try await s.settled(1, .failed)
+            #expect(s.record[1]?.detail.contains("529") == true)
+        case .limited:
+            try await eventuallyOnMain("approved fallback recorded") { s.record[1]?.model == fallback }
+            #expect(s.record[1]?.isPending == true)
+            guard case .message(_, let text, _) = try await blocking({ try box.value.readReply(timeout: .seconds(10)) }) else {
+                Issue.record("missing fallback delivery"); return
+            }
+            #expect(text.contains("you now run on \(fallback)"))
+        case .revoked, .refused:
+            try await s.settled(1, .needsYou)
+            #expect(s.record[1]?.model != fallback)
+            _ = try await s.news("W1")
+        case .superseded:
+            try await s.settled(1, .inReview)
+            _ = try await s.news("W1")
+        }
+        let actual = await server.enqueueValue { @Sendable in server.rpcThread(forAgent: id)?.model }
+        #expect(actual == (end == .limited ? fallback : "stub/model-a"))
     }
 
     @Test func confirmedFollowUpSurvivesTickAndColdRestart() async throws {

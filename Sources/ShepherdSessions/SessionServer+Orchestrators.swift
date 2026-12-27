@@ -73,13 +73,33 @@ extension SessionServer {
 
     /// Moves a resting thread to `model`, keeping its conversation. Its failed turn can't be retried there: pi's checkpoint holds
     /// only for the model it was made on.
-    func setThreadModel(_ agentID: AgentID, to model: String) async throws {
-        guard case .snapshot(let now) = try await nativeThread(agentID: agentID, request: .snapshot()) else {
-            throw OrchestratorRefusal("The thread could not be read.")
+    func setThreadModel(_ agentID: AgentID, to model: String,
+                        authorized: @escaping @Sendable (ShepherdState) -> Bool) async throws -> SessionID {
+        let target = AgentEngine.parse(model)
+        guard case .snapshot(let now) = try await nativeThread(agentID: agentID, request: .snapshot()),
+              !now.running else { throw OrchestratorRefusal("The thread is not resting.") }
+        // A native pick may itself replace the process. Only accept a new
+        // generation for a pick which actually requires a harness move.
+        let moves = try await enqueue { [self] in
+            guard let thread = rpcThread(forAgent: agentID), thread.generation == now.generation,
+                  !thread.running, thread.session.isAlive, authorized(store.state) else {
+                throw OrchestratorRefusal("This turn no longer owns the fallback.")
+            }
+            let engine = store.state.agents.first { $0.id == agentID }?.engine ?? .pi
+            return engine != target.engine || (engine != .pi && harnesses[engine]?.relaunches(from: thread.model, to: target.model) == true)
         }
-        if case .failure(_, let message) = try await nativeThread(agentID: agentID, request: .setModel(
-            expectedSessionID: now.piSessionID, generation: now.generation, operationID: UUID(), model: model)) {
-            throw OrchestratorRefusal(message)
+        guard case .accepted = try await nativeThread(agentID: agentID, request: .setModel(
+            expectedSessionID: now.piSessionID, generation: now.generation, operationID: UUID(), model: model)) else {
+            throw OrchestratorRefusal("The fallback model was refused.")
+        }
+        return try await enqueue { [self] in
+            guard let thread = rpcThread(forAgent: agentID), thread.session.isAlive, !thread.running,
+                  moves || thread.generation == now.generation,
+                  thread.model == target.model,
+                  (store.state.agents.first { $0.id == agentID }?.engine ?? .pi) == target.engine else {
+                throw OrchestratorRefusal("The fallback model was not confirmed.")
+            }
+            return thread.session.id
         }
     }
 }
