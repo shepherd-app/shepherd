@@ -234,6 +234,82 @@ struct ThreadHostingTests {
         #expect(!h.server.state.agents.contains { $0.id == worker.id })
     }
 
+    /// Capture the real Kestrel command at the engine boundary. Never contact a provider.
+    @Test func agentSpawnSpeedRequiresOneApprovalOrTheUserDefault() async throws {
+        try StubPi.installAsEngine()
+        let (h, path, token) = try host()
+        defer { h.stop() }
+        let script = h.dir.appendingPathComponent("fixture")
+        try """
+            #!/bin/sh
+            if [ "$1" = --list-models ]; then
+              echo '{"models":[{"provider":"openai","id":"gpt-fixture","serviceTiers":["standard","fast"]},{"provider":"openai","id":"plain"}]}'
+              exit 0
+            fi
+            printf '%s\\n' "$@" > "$0.args"
+            exec /bin/sleep 30
+            """.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let engine = KestrelEngine(command: [script.path], home: h.dir.appendingPathComponent("kestrel"))
+        h.server.harnesses = [.kestrel: KestrelHarness(engine)]
+        h.server.setHarnesses(["kestrel": true])
+        var tier = ServiceTier.standard
+        h.server.serveThreads(ThreadHosting(defaults: {
+            .init(model: "kestrel:openai-codex/gpt-fixture", thinking: .medium, serviceTier: tier,
+                  worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        let space = Space(name: "work", path: h.dir.path)
+        try await h.server.addSpace(space)
+        let pane = LeafPane(cwd: space.path)
+        let tab = ShepherdCore.Tab(spaceID: space.id, order: 0, layout: .leaf(pane))
+        var lead = Agent(name: "lead", spaceID: space.id, tabID: tab.id, paneID: pane.id, nameIsFinal: true)
+        lead.serviceTier = .fast
+        try await h.server.addAgent(lead, withTab: tab)
+        let args = script.appendingPathExtension("args")
+        func spawn(_ id: Int, _ speed: ServiceTier?, model: String = "kestrel:", expected: ServiceTier?) async throws {
+            let caller = try ExtensionClient(path: h.socketPath)
+            try caller.send(.helloAgent(agentID: lead.id))
+            let count = h.server.state.agents.count
+            try caller.send(.spawnAgent(id: id, agentID: lead.id, cwd: space.path, prompt: "User approved Fast", model: model, speed: speed))
+            let reply = try await caller.reply()
+            guard let expected else {
+                guard case .error(_, "speed_refused", _) = reply else { Issue.record("unexpected \(reply)"); return }
+                #expect(h.server.state.agents.count == count)
+                #expect(!FileManager.default.fileExists(atPath: args.path))
+                return
+            }
+            guard case .agents(_, let rows, _) = reply else { Issue.record("unexpected \(reply)"); return }
+            #expect(h.server.state.agents.first { $0.id == rows.first?.id }?.serviceTier == expected)
+            try await eventuallyOnMain("the fixture's launch arguments") {
+                (try? String(contentsOf: args, encoding: .utf8))?.contains("gpt-fixture") == true
+            }
+            let line = try String(contentsOf: args, encoding: .utf8)
+            #expect(line.contains("--speed\nfast\n") == (expected == .fast))
+            try FileManager.default.removeItem(at: args)
+        }
+        try await spawn(1, .fast, expected: nil) // A Fast parent and a user turn are not approval.
+        try await spawn(2, nil, expected: .standard)
+        let app = RemoteHostClient(localSocket: path)
+        defer { app.disconnect() }
+        var questions = [AppRelayJob]()
+        app.onAppRelay = { [weak app] token, job in
+            questions.append(job)
+            app?.appRelayAnswer(token: token, result: .done(text: questions.count == 1 ? "approve_fast" : "cancel"))
+        }
+        _ = try await app.connect(host: "", port: 0, token: token, clientName: "Shepherd",
+                                  capabilities: RemoteProtocol.clientCapabilities + [RemoteProtocol.fastSpawnConfirmationCapability])
+        try await spawn(3, .fast, expected: .fast)
+        try await spawn(4, .fast, expected: nil)
+        tier = .fast
+        try await spawn(5, .standard, expected: .standard)
+        try await spawn(6, .fast, expected: .fast)
+        try await spawn(7, nil, expected: .fast)
+        try await spawn(8, .fast, model: "kestrel:openai-codex/plain", expected: nil)
+        let job = AppRelayJob.confirmFastSpawn(sender: lead.id, model: "kestrel:openai-codex/gpt-fixture",
+                                               cwd: space.path, prompt: "User approved Fast")
+        #expect(questions == [job, job])
+    }
+
     /// agent_spawn may name a harness that is on: its model is checked against the harness's own list, an empty one takes its
     /// first, and one that is off, missing, or doesn't offer the model is refused with what is on. The new thread is told which are on.
     @Test func agentSpawnStartsOnAHarnessThatIsOnAndRefusesOneThatIsOff() async throws {

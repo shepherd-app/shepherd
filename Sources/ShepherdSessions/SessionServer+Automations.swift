@@ -137,6 +137,7 @@ extension SessionServer {
             StartTimeline.mark("thread.prepared", id.rawValue)
         }
         var spawn = AgentSpawn(agent: agent, cwd: AgentLaunch.resolvedCwd(pane.cwd), settings: launch)
+        spawn.requiresFast = config.startedBy != nil && config.serviceTier == .fast
         spawn.isAutomation = config.isAutomation
         spawn.mcp = mcp
         guard let info = try await spawnAgent(spawn) else { throw AgentStartFailure(message: "session failed: pane unavailable") }

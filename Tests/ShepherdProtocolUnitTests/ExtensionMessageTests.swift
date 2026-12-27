@@ -238,6 +238,25 @@ struct ExtensionMessageTests {
         #expect(Set(Self.samples.map(Self.caseName)).count == Self.caseCount)
     }
 
+    @Test func spawnSpeedIsOptionalButStrict() throws {
+        let old = ExtensionMessage.spawnAgent(id: 1, agentID: Self.agent, cwd: "/tmp", prompt: "go")
+        let data = try JSONEncoder().encode(old)
+        var frame = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(frame["speed"] == nil)
+        for speed in ServiceTier.allCases {
+            let message = ExtensionMessage.spawnAgent(id: 1, agentID: Self.agent, cwd: "/tmp", prompt: "go", speed: speed)
+            let encoded = try JSONEncoder().encode(message)
+            #expect(try JSONDecoder().decode(ExtensionMessage.self, from: encoded) == message)
+        }
+        for value in ["normal", "FAST", "", true, 1, NSNull()] as [Any] {
+            frame["speed"] = value
+            let bad = try JSONSerialization.data(withJSONObject: frame)
+            #expect(throws: DecodingError.self) { try JSONDecoder().decode(ExtensionMessage.self, from: bad) }
+        }
+        let job = AppRelayJob.confirmFastSpawn(sender: Self.agent, model: "codex:openai/gpt", cwd: "/tmp", prompt: "go")
+        #expect(try JSONDecoder().decode(AppRelayJob.self, from: JSONEncoder().encode(job)) == job)
+    }
+
     /// The messages that name no agent at all, so no connection is bound to an agent by sending
     /// them: the automation requests (any pi session may send them) and the answer to a child
     /// command (bound to the connection the command went to).

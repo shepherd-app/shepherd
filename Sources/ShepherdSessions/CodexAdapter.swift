@@ -297,6 +297,7 @@ struct CodexConfiguration {
     let model: String?
     let thinking: String?
     let serviceTier: ServiceTier
+    let requiresFast: Bool
     let seed: URL?
     /// The launch's developer instructions and the list of Shepherd's skills.
     let instructions: String
@@ -342,6 +343,7 @@ struct CodexConfiguration {
         self.cwd = cwd
         model = environment["SHEPHERD_CODEX_MODEL"].flatMap { $0.isEmpty ? nil : $0 }
         thinking = environment["SHEPHERD_CODEX_THINKING"]
+        requiresFast = environment["SHEPHERD_CODEX_REQUIRE_FAST"] == "1"
         serviceTier = environment["SHEPHERD_CODEX_SERVICE_TIER"].flatMap(ServiceTier.init(rawValue:)) ?? .standard
         seed = environment["SHEPHERD_CODEX_SEED"].map { URL(fileURLWithPath: $0) }
         let shared = child == nil && access != .readOnly

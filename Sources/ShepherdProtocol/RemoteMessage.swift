@@ -58,6 +58,7 @@ public enum RemoteProtocol {
     /// And it answers what a background host's agent asks of Shepherd's window (`AppRelayJob`),
     /// which a host asks only of a local client that lists it.
     public static let appRelayCapability = Capability.appRelay.rawValue
+    public static let fastSpawnConfirmationCapability = Capability.fastSpawnConfirmation.rawValue
     /// And it reads a loop's change pushed as `automationsChanged(automationID:)` (`loopsCapability`),
     /// which a host sends a remote client only when it lists it.
     public static let clientCapabilities = [nativeThreadStalledCapability, nativeThreadRevisionsCapability, nativeFleetDigestCapability, filesCapability, pushNotificationsCapability, checkpointRecoveryCapability, projectResultCapability, browserTabsCapability, browserShowCapability, projectPublicationsCapability, projectWorkerCapability, projectPlacementCapability, logicalProjectRuntimeCapability, projectExecutionCapability, nativeQueueCapability, nativeStartupDialogsCapability, thinkingLevelsCapability, designSystemsCapability, designsCapability, browserTunnelCapability, browserDriveCapability, projectsV2Capability, designRelayCapability, appRelayCapability, appsV2Capability, fleetMoveViewCapability, terminalFlowCapability, loopsCapability, projectSummariesCapability, nativeGoalReadyCapability]

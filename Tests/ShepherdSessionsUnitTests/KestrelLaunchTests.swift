@@ -105,6 +105,19 @@ struct KestrelLaunchTests {
         #expect(listing.name(of: "kestrel:anthropic/claude-sonnet-5") == nil)
     }
 
+    @Test func explicitFastNeedsAnOfferedTierAndALaunchAdapter() {
+        for (engine, model, supported) in [(AgentEngine.kestrel, "openai-codex/gpt-6", true), (.kestrel, "openai/gpt-6", true),
+                                          (.codex, "openai/gpt-6", true), (.kestrel, "openai/gpt-image", false),
+                                          (.kestrel, "acme/gpt", false), (.pi, "openai/gpt-6", false)] {
+            var listing = ModelListing(models: [model], defaultModel: model)
+            #expect(!SpawnSpeed.supportsFast(engine: engine, model: model, listing: listing))
+            listing.serviceTiers = [model: ["standard", "fast"]]
+            #expect(SpawnSpeed.supportsFast(engine: engine, model: model, listing: listing) == supported)
+            listing.models = []
+            #expect(!SpawnSpeed.supportsFast(engine: engine, model: model, listing: listing))
+        }
+    }
+
     /// Fast goes to ChatGPT and OpenAI's API, which take it; Kestrel refuses the flag for any other provider, and
     /// Standard is its default, so neither sends one.
     @Test(arguments: [("openai-codex/gpt-6", ServiceTier.fast, true), ("openai/gpt-6", .fast, true),

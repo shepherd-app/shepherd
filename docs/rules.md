@@ -208,6 +208,9 @@ Host-gated, never prompt-gated:
 
 - Synced `fleetThreadsCanSend` defaults off. Project/mission workers, coordinators, design agents, and automations may never dispatch (`fleet_scope`).
 - `agent_spawn` in non-user turns requires Settings ▸ Agents ▸ Threads can start threads (`not_asked`).
+- `agent_spawn.speed` is optional: omit to preserve the new-thread setting, `standard` to override Fast, or `fast` for a supported Kestrel OpenAI or Codex model. Unknown values, including null, are invalid. Never turn a refusal into a retry with a different speed or model.
+- **Host API for agent-initiated launches:** resolve and pin the harness-qualified model first. Before creating a checkout, thread or provider turn, call `SessionServer.authorizeSpawnSpeed(_:model:sender:cwd:prompt:defaults:)` on the main actor with the actual assignment and the host’s `ThreadHosting.defaults`. Forward its optional `ServiceTier` unchanged to `RemoteCreateAgentRequest.serviceTier`; a throw ends this request. `SpawnSpeed.supportsFast` checks capability only, not permission. Neither a user-started turn, a Fast parent, prompt text nor a tool argument grants permission.
+- Explicit Fast needs the user’s Fast new-thread default or one affirmative local app relay answer (`appRelay.fastSpawn.v1`, one token per spawn, expires after 60 seconds). No window, an older app, cancellation or timeout means refusal. Do not persist, forward or reuse an answer for another assignment. Other launch surfaces must enforce policy in their own trusted host before enabling an equivalent tool option.
 - No artificial cap on thread/helper count or nesting depth.
 - Idempotent by ID: repeated create never starts a second thread.
 - Restarts hold waiting dispatches (`heldRestart`) and never recreate running ones; in-place updates keep them going. Dispatches already accepted by the receiver finish file transfer.

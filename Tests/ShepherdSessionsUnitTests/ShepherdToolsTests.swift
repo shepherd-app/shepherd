@@ -80,6 +80,7 @@ struct ShepherdToolsTests {
         func harness(_ environment: [String: String]) throws -> [String]? {
             let tool = try #require(ShepherdTools.available(environment: environment).first { $0.name == "agent_spawn" })
             let properties = try #require((tool.schema as? [String: Any])?["properties"] as? [String: Any])
+            #expect((properties["speed"] as? [String: Any])?["enum"] as? [String] == ["standard", "fast"])
             return (properties["harness"] as? [String: Any])?["enum"] as? [String]
         }
         #expect(try harness([:]) == nil)

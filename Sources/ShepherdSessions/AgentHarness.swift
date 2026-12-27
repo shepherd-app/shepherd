@@ -25,6 +25,7 @@ public struct AgentHarnessLaunch: Sendable {
     public var options: HarnessSettings.Values = [:]
     /// Only the thread that started it keeps this one from full access, and that thread asks because of Ask before acting.
     public var askedByStarter = false
+    var requiresFast = false
     public var toolEnvironment: [String: String] = [:]
     /// Settings ▸ Tools ▸ MCP servers that a pi thread in the same folder would get (`KestrelMCP`). Shepherd's own
     /// tools are not among them.

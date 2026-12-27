@@ -20,6 +20,25 @@ extension ShepherdViewModel {
                     case .failed(let code, let message): answer(.failed(code: code, message: message))
                     }
                 }
+            case .confirmFastSpawn(let sender, let model, let cwd, let prompt):
+                let denied = AppRelayResult.failed(code: "not_approved", message: "Fast was not approved.")
+                guard let thread = self.state.agents.first(where: { $0.id == sender }),
+                      let window = NSApp.mainWindow, window.attachedSheet == nil else { return answer(denied) }
+                let alert = NSAlert()
+                alert.messageText = "Start one thread at Fast speed?"
+                alert.informativeText = "Fast responses are billed at a higher rate. This applies only to the new thread.\n\n"
+                    + "Requested by: \(thread.name.prefix(80))\nModel: \(model.prefix(120))\nFolder: \(cwd.prefix(180))\n\nTask: \(prompt.prefix(400))"
+                    + (prompt.count > 400 ? "…" : "")
+                alert.addButton(withTitle: "Cancel")
+                alert.addButton(withTitle: "Start Fast")
+                alert.beginSheetModal(for: window) { response in
+                    answer(response == .alertSecondButtonReturn ? .done(text: "approve_fast") : denied)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 55) { [weak window, weak alert] in
+                    if let window, let alert, window.attachedSheet === alert.window {
+                        window.endSheet(alert.window, returnCode: .cancel)
+                    }
+                }
             case .confirmSpaceDelete(let id):
                 // As `handleProjectRequest(.delete)`: the dialog shows; the user confirms or not.
                 guard self.state.spaces.contains(where: { $0.id == id && !$0.hidden }) else {
