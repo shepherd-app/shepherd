@@ -156,6 +156,44 @@ public struct MuseAccounts: Sendable {
             var experimentalApi: Bool?
             var state, label, verificationUrl, userCode, outcome: String?
         }
+        // JSONDecoder collapses duplicate object members. Check key tokens on the
+        // original UTF-8 line, including escaped spellings, before trusting its values.
+        static func parse(_ line: Data) throws -> Frame {
+            let whitespace: Set<UInt8> = [9, 13, 32]
+            guard line.first(where: { !whitespace.contains($0) }) == UInt8(ascii: "{"),
+                  !line.contains(0) else { throw MuseAccounts.unsupported }
+            let decoder = JSONDecoder()
+            let frame = try decoder.decode(Frame.self, from: line)
+            var objects: [Set<String>] = []
+            var start: Int?
+            var escaped = false
+            for i in line.indices {
+                let byte = line[i]
+                if let quote = start {
+                    if escaped { escaped = false; continue }
+                    if byte == UInt8(ascii: "\\") { escaped = true; continue }
+                    guard byte == UInt8(ascii: "\"") else { continue }
+                    start = nil
+                    var next = i + 1
+                    while next < line.endIndex && whitespace.contains(line[next]) { next += 1 }
+                    if next < line.endIndex, line[next] == UInt8(ascii: ":") {
+                        let key = try decoder.decode(String.self, from: line[quote...i])
+                        guard !objects.isEmpty, objects[objects.count - 1].insert(key).inserted else {
+                            throw MuseAccounts.unsupported
+                        }
+                    }
+                } else {
+                    switch byte {
+                    case UInt8(ascii: "\""): start = i
+                    case UInt8(ascii: "{"): objects.append([])
+                    case UInt8(ascii: "}"): _ = objects.popLast()
+                    default: break
+                    }
+                }
+            }
+            return frame
+        }
+
         private enum Key: CodingKey { case jsonrpc, id, method, result, params, error }
 
         init(from decoder: Decoder) throws {
@@ -197,16 +235,17 @@ public struct MuseAccounts: Sendable {
         environment.removeValue(forKey: "META_API_KEY")
         let initialize = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"shepherd","version":"1"},"capabilities":{"experimentalApi":true}}}"#
         var buffer = Data(), answer: Frame.Payload?, priorAccount: Frame.Payload?
-        var expected = 1
+        var expected = 1, received = 0
         do {
             try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            _ = try BoundedCommand.run([executable.path, "serve"] + MuseConfiguration.contributorArguments(false), directory: home, directoryFD: nil, environment: environment,
+            let command = try BoundedCommand.run([executable.path, "serve"] + MuseConfiguration.contributorArguments(false), directory: home, directoryFD: nil, environment: environment,
                                        input: Data((initialize + "\n").utf8), timeout: operation == .login ? limits.login : limits.read,
                                        outputLimit: 1 << 20, exchange: { chunk in
+                received += chunk.count
                 buffer.append(chunk)
                 var outgoing = Data()
                 while let end = buffer.firstIndex(of: 10) {
-                    let frame = try JSONDecoder().decode(Frame.self, from: buffer[..<end])
+                    let frame = try Frame.parse(buffer[..<end])
                     buffer.removeSubrange(...end)
                     guard frame.jsonrpc == "2.0" else { throw Self.unsupported }
                     if frame.id == nil {
@@ -254,9 +293,24 @@ public struct MuseAccounts: Sendable {
                         challenge?(url, code)
                     default: throw Self.unsupported
                     }
+                    // Nothing queued in this callback has reached stdin yet. Even a
+                    // partial next reply here would predate its request.
+                    if !outgoing.isEmpty && !buffer.isEmpty { throw Self.unsupported }
                 }
                 return outgoing
-            }, settle: operation == .login ? limits.loginSettle : operation == .logout ? limits.logoutSettle : 0)
+            }, settle: operation == .login ? limits.loginSettle : operation == .logout ? limits.logoutSettle : 0,
+               strictExchange: true)
+
+            // The terminal frame can share a read with another frame, or the child
+            // may flush more during graceful shutdown. Never accept a second answer.
+            buffer.append(command.output.dropFirst(received))
+            while let end = buffer.firstIndex(of: 10) {
+                let trailing = try Frame.parse(buffer[..<end])
+                guard trailing.jsonrpc == "2.0", trailing.id == nil,
+                      trailing.method != "account/loginCompleted" else { throw Self.unsupported }
+                buffer.removeSubrange(...end)
+            }
+            guard buffer.isEmpty else { throw Self.unsupported }
         } catch let error as RemoteCreateAgentError { throw error }
         catch is CancellationError { throw CancellationError() }
         catch BoundedCommand.Failure.timedOut where operation == .login {

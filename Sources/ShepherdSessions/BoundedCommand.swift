@@ -65,6 +65,9 @@ public enum BoundedCommand {
                     // before the usual kill. Not interrupted by cancellation, which could cut a
                     // write short; still inside `timeout`. The status is 0 if it did not exit in time.
                     settle: TimeInterval = 0,
+                    // Lockstep RPC only: stdout must follow a fully written request. Retain
+                    // bounded trailing output during settle so the caller can validate it.
+                    strictExchange: Bool = false,
                     // No controlling terminal. The leader still leads its process group, so the same kill ends it.
                     ownSession: Bool = false) throws -> Result {
         precondition(!argv.isEmpty && timeout.isFinite && timeout > 0 && timeout <= 86_400)
@@ -206,11 +209,13 @@ public enum BoundedCommand {
                 let count = Darwin.read(fds[i].fd, &buffer, buffer.count)
                 if count > 0 {
                     if i == 0 {
-                        if settleBy != nil { continue } // The exchange is over: drain only.
+                        if strictExchange && written < input.count { throw Failure.io(EPROTO) }
+                        if settleBy != nil && !strictExchange { continue }
                         if streamInput == nil {
                             guard count <= outputLimit - output.count else { throw Failure.outputTooLarge }
                             output.append(contentsOf: buffer.prefix(count))
                         }
+                        if settleBy != nil { continue }
                         if let exchange {
                             guard let next = try exchange(Data(buffer.prefix(count))) else {
                                 guard settle > 0 else { return Result(output: output, errors: errors, status: 0) }
