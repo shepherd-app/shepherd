@@ -11,6 +11,22 @@ struct OrchestratorFlight: Sendable {
     var remote: OrchestratorRemote
 }
 
+/// Only the intent lives on disk. A new process can check immediately; retries within
+/// a process share the same delay across pressure samples, link changes and timer ticks.
+struct WorkerBackoff {
+    private(set) var delay: Double = 0
+    private var deadline: Double = 0
+
+    mutating func failed(at milliseconds: Double) {
+        delay = min(60, max(FleetDispatch.evaluateInterval, delay * 2))
+        deadline = milliseconds + delay * 1000
+    }
+
+    func ready(at milliseconds: Double) -> Bool {
+        milliseconds >= deadline || deadline - milliseconds > 60_000 // clock stepped back
+    }
+}
+
 extension FleetDispatch {
     func checkOrchestrator(_ id: AgentID) throws {
         guard !stopped, host.settings()?.fleetThreadsCanSend == true else {
@@ -34,6 +50,10 @@ extension FleetDispatch {
         return matches[0].hostID
     }
 
+    func supportsWorkerReceipts(_ peer: UUID) -> Bool {
+        capabilities(of: peer)?.contains(RemoteProtocol.fleetDispatchOrchestratorV2Capability) == true
+    }
+
     func readyMacs(_ record: FleetDispatchRecord) -> [FleetPlacement.Mac] {
         placementMacs(for: record).compactMap { mac in
             var mac = mac
@@ -42,7 +62,7 @@ extension FleetDispatch {
             guard let model = record.model, mac.models?.contains(model) == true,
                   mac.connected, mac.hasRepo == true, let sample = mac.sample, let age = mac.sampleAge,
                   FleetRoom.skip(sample, age: age) == nil,
-                  capabilities(of: mac.hostID)?.contains(RemoteProtocol.fleetDispatchOrchestratorCapability) == true else { return nil }
+                  supportsWorkerReceipts(mac.hostID) else { return nil }
             return mac
         }
     }
@@ -115,7 +135,7 @@ extension FleetDispatch {
         guard let onWorker else { return }
         for id in workerNotifications.keys where outbound[id] == nil { workerNotifications[id] = nil }
         for record in outbound.values where record.orchestratorWork != nil {
-            let notice = WorkerNotice(state: record.state, revision: record.workerRevision, checking: record.checkingDelivery)
+            let notice = WorkerNotice(state: record.state, revision: record.workerRevision, checking: record.checkingDelivery, cancelPending: record.cancelPending)
             guard let parent = record.parentAgentID, record.state != .done, workerNotifications[record.id] != notice else { continue }
             workerNotifications[record.id] = notice
             onWorker(parent, record.id)
@@ -148,6 +168,9 @@ extension SessionServer {
             let target = try FleetDispatch.destination(host ?? "", macs: engine.placementMacs(for: probe))
             if target == engine.hostID { return "local" }
             try engine.checkOrchestrator(parent)
+            guard engine.supportsWorkerReceipts(target) else {
+                throw OrchestratorRefusal("Connect and update that Mac to support versioned worker receipts.")
+            }
             return target.uuidString
         }
     }

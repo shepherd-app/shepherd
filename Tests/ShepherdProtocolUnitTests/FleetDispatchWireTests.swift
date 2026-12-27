@@ -6,6 +6,13 @@ import Testing
 /// A Goal loop's step placed on another Mac (`fleet.dispatch.loop.v1`): the step rides the create and both Macs' records, its report
 /// rides the result back, and each decodes as none from a build that sends neither.
 struct FleetDispatchWireTests {
+    @Test func absenceConfirmationIsDistinctFromUnknownDispatch() throws {
+        let reply = RemoteReply.error(id: 4, code: FleetDispatchProtocol.Code.cancelAbsent, message: "No dispatch to cancel.")
+        let decoded = try NDJSON.decode(RemoteReply.self, from: NDJSON.encode(reply).dropLast())
+        #expect(decoded == reply)
+        #expect(FleetDispatchProtocol.Code.cancelAbsent != FleetDispatchProtocol.Code.unknownDispatch)
+    }
+
     @Test func workerHostAndIdentityRoundTrip() throws {
         let request = OrchestratorCall.dispatch(work: [.init(title: "Ship", brief: "Check", host: "Studio")])
         #expect(try JSONDecoder().decode(OrchestratorCall.self, from: JSONEncoder().encode(request)) == request)
@@ -16,6 +23,50 @@ struct FleetDispatchWireTests {
         create.orchestratorWork = 7
         #expect(try JSONDecoder().decode(FleetDispatchCreate.self, from: JSONEncoder().encode(create)) == create)
         #expect(RemoteProtocol.fleetMemberCapabilities.contains(RemoteProtocol.fleetDispatchOrchestratorCapability))
+        let v2 = RemoteProtocol.fleetDispatchOrchestratorV2Capability
+        #expect(v2 == "fleet.dispatch.orchestrator.v2")
+        #expect(RemoteProtocol.fleetDispatchOrchestratorCapability == "fleet.dispatch.orchestrator.v1")
+        #expect(RemoteProtocol.fleetLinkClientCapabilities.contains(v2))
+        #expect(RemoteProtocol.fleetMemberCapabilities.contains(v2))
+        var record = FleetDispatchRecord(parentHostID: Self.mac, parentHostName: "Mac", title: "Ship", task: "Check", repoKey: "repo", createdAt: 0)
+        record.orchestratorWork = 7
+        let legacy = try JSONEncoder().encode(record)
+        #expect(try JSONDecoder().decode(FleetDispatchRecord.self, from: legacy) == record)
+        record.workerRevision = 3
+        record.workerReceiptHash = FleetHash(of: legacy)
+        #expect(try JSONDecoder().decode(FleetDispatchRecord.self, from: JSONEncoder().encode(record)) == record)
+    }
+
+    @Test func onlyRevisionedSettledWorkersHaveACloseControl() throws {
+        var record = FleetDispatchRecord(parentAgentID: AgentID(), parentHostID: Self.mac, parentHostName: "lead",
+            targetHostID: UUID(), state: .done, title: "Read", task: "Run", repoKey: "repo", commitSHA: "pin",
+            branch: "fleet/read", resultText: "Ready", createdAt: 0)
+        record.orchestratorWork = 3
+        record.remoteAgentID = AgentID()
+        record.workerStarted = true
+        record.workerRevision = 5
+        #expect(FleetWorkerClose(record) == nil)
+        record.workerResultRevision = 4
+        #expect(FleetWorkerClose(record) == nil, "missing branch facts must refuse close key")
+        record.resultBranchFacts = .init(branch: "fleet/other")
+        #expect(FleetWorkerClose(record) == nil, "mismatched branch facts must refuse close key")
+        record.resultBranchFacts = .init(branch: "fleet/read")
+        let key = try #require(FleetWorkerClose(record))
+        for command in [FleetDispatchControl.closeWorker(key), .authorizeWorkerClose(key)] {
+            #expect(try JSONDecoder().decode(FleetDispatchControl.self, from: JSONEncoder().encode(command)) == command)
+        }
+        #expect(RemoteProtocol.fleetMemberCapabilities.contains(RemoteProtocol.fleetWorkerCloseCapability))
+        var bad = record
+        bad.failure = "turn_failed"
+        #expect(FleetWorkerClose(bad) == nil)
+        bad = record
+        bad.orchestratorWork = 0
+        #expect(FleetWorkerClose(bad) == nil)
+        bad = record
+        bad.repoKey = ""
+        #expect(FleetWorkerClose(bad) == nil)
+        record.state = .delivering
+        #expect(FleetWorkerClose(record) == nil)
     }
 
     static let mac = UUID(uuidString: "9b2f6c1e-4a7d-4e0b-8c3a-2d5f7a9b1c0e")!

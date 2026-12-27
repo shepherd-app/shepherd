@@ -122,7 +122,8 @@ final class OrchestratorDesk {
             for item in current.work where work == nil || work == item.id {
                 if let remote = item.placement?.remote, item.followsRemote { await workerChanged(id, remote.dispatchID) }
             }
-            guard let current = lead(id) else { throw OrchestratorRefusal("The lead no longer exists.") }
+            guard let saved = lead(id) else { throw OrchestratorRefusal("The lead no longer exists.") }
+            let current = await workerStatus(saved, parent: id)
             if let work {
                 guard let item = current[work] else { throw OrchestratorRefusal("There is no W\(work).") }
                 return OrchestratorText.detail(item, in: current, lastMessage: item.threadID.flatMap(server.lastAssistantText))
@@ -175,7 +176,7 @@ final class OrchestratorDesk {
                 throw OrchestratorRefusal("W\(work)'s pull request #\(item.pullRequest?.number ?? 0) is not merged. Merge it, or finish it as stopped or needs_you.")
             }
             try await change(id) { lead, now in try lead.settle(work, state, note: note, at: now) }
-            if let remote = item.placement?.remote, item.followsRemote { await cancelWorker(remote.dispatchID, parent: id) }
+            if let remote = item.placement?.remote, item.followsRemote || item.awaitsRemoteStop { await cancelWorker(remote.dispatchID, parent: id) }
             if state != .needsYou, let thread = item.threadID { server.stopThread(thread); await close(thread, of: id) }
             pump(id)
             return "W\(work) is \(OrchestratorText.word(state))."
@@ -209,7 +210,7 @@ final class OrchestratorDesk {
         let threads = try await change(id) { lead, now in lead.stop(at: now) }
         for thread in threads { working.remove(thread); server.stopThread(thread) }
         server.stopThread(id)
-        for item in lead(id)?.work ?? [] where item.state == .stopped {
+        for item in lead(id)?.work ?? [] where item.awaitsRemoteStop {
             if let remote = item.placement?.remote { await cancelWorker(remote.dispatchID, parent: id) }
         }
     }
@@ -416,15 +417,15 @@ final class OrchestratorDesk {
     }
 
     /// Writes to a thread, starting its agent first when none runs: after a restart a resting thread has none until someone opens it.
-    private func deliver(_ text: String, to id: AgentID) async -> Bool {
-        if await server.pushMessage(toAgent: id, text: text) { return true }
+    private func deliver(_ text: String, to id: AgentID, reportOperation: UUID? = nil) async -> Bool {
+        if await server.pushMessage(toAgent: id, text: text, reportOperation: reportOperation) { return true }
         guard let agent = server.state.agents.first(where: { $0.id == id }) else { return false }
         let session = server.state.tabs.first { $0.id == agent.tabID }?.layout.leaf(withID: agent.paneID ?? PaneID())?.sessionID
         let runs = if let session { await server.sessionInfo(sessionID: session)?.isAlive == true } else { false }
         if !runs { await server.startThreadPi(id, hosting: hosting) }
         // Its extensions connect a moment after it starts. Under the tools' own 30 seconds.
         for _ in 0..<50 {
-            if await server.pushMessage(toAgent: id, text: text) { return true }
+            if await server.pushMessage(toAgent: id, text: text, reportOperation: reportOperation) { return true }
             try? await Task.sleep(for: .milliseconds(500))
         }
         return false
@@ -439,8 +440,16 @@ final class OrchestratorDesk {
         let sent = current.updates
         Task {
             defer { telling.remove(id) }
-            guard await deliver(OrchestratorText.updates(sent, in: current), to: id) else { return }
-            // Only what was sent goes: something newer may have arrived since.
+            let operation = UUID()
+            if sent.contains(where: { current[$0.work]?.placement?.remote != nil }) {
+                guard (try? await change(id) { lead, _ in
+                    guard !lead.stopped, sent.allSatisfy(lead.updates.contains) else { return false }
+                    lead.offerReports(sent, owner: id, operation: operation)
+                    return true
+                }) == true else { return }
+            }
+            guard await deliver(OrchestratorText.updates(sent, in: current), to: id, reportOperation: operation) else { return }
+            // Enqueue clears only the notification, never authorizes retirement.
             await note(id) { lead, _ in lead.updates.removeAll { sent.contains($0) } }
         }
     }
@@ -455,6 +464,7 @@ final class OrchestratorDesk {
             }
             await noting?.value
             guard let current = lead(id), !current.stopped, current.updates.isEmpty else { return }
+            await server.queue.run { [server] in server.fleet?.dispatch.retireWorkers(of: id) }
             for thread in current.finishedThreads { await close(thread, of: id) }
             guard let left = try? await change(id, { lead, _ in lead.unattended() }), !left.isEmpty else { return }
             _ = await deliver(OrchestratorText.reminder(left), to: id)
@@ -489,7 +499,7 @@ final class OrchestratorDesk {
             guard let current = leadAgent.orchestrator else { continue }
             for item in current.work {
                 if let remote = item.placement?.remote {
-                    if item.followsRemote || item.state == .stopped || remote.result != nil {
+                    if item.followsRemote || item.awaitsRemoteStop || remote.result != nil {
                         await workerChanged(leadAgent.id, remote.dispatchID)
                     }
                     continue
@@ -516,6 +526,7 @@ final class OrchestratorDesk {
             }
             tell(leadAgent.id)
             pump(leadAgent.id)
+            await server.queue.run { [server] in server.fleet?.dispatch.retireWorkers(of: leadAgent.id) }
         }
         await continueInterrupted()
     }

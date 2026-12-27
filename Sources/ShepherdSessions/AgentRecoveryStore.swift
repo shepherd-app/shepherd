@@ -91,6 +91,14 @@ final class AgentRecoveryStore {
         return records[agent]
     }
 
+    /// Non-mutating read for safety checks: throws on unreadable or corrupt files without quarantining.
+    func peekCheckpoint(for agent: AgentID) throws -> Checkpoint? {
+        if let cached = records[agent] { return cached }
+        let url = file(for: agent)
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return try JSONDecoder().decode(Checkpoint.self, from: try Data(contentsOf: url))
+    }
+
     // Synchronous cancellation/startup/shutdown fences invalidate staged admission. Ordinary
     // changes use stage/commit; no background writer can replace a newer Stop checkpoint.
     func save(_ checkpoint: Checkpoint?, for agent: AgentID, force: Bool = false) throws {

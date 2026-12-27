@@ -6,6 +6,18 @@ import Testing
 
 @Suite("Fleet dispatch result")
 struct FleetDispatchResultTests {
+    @Test func workerRetryIsBoundedAndUsesMilliseconds() {
+        var retry = WorkerBackoff()
+        var now = 0.0
+        for delay in [3, 6, 12, 24, 48, 60, 60] {
+            #expect(retry.ready(at: now))
+            retry.failed(at: now)
+            now += Double(delay * 1000)
+            #expect(!retry.ready(at: now - 1))
+            #expect(retry.ready(at: now))
+        }
+    }
+
     @Test func theTaskBranchTakesPriorityOverTheStartingBranch() {
         let task = "Push to the existing branch fix/payment."
         let record = FleetDispatchRecord(parentHostID: UUID(), parentHostName: "Studio Mac", parentTitle: "Payment review",

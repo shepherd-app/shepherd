@@ -251,6 +251,40 @@ public enum FleetMessageDelivery: String, Codable, Hashable, Sendable {
     case followUp, steer
 }
 
+/// Only an authenticated sending Mac may retire its own acknowledged result.
+public struct FleetWorkerClose: Codable, Hashable, Sendable {
+    public let dispatch: UUID
+    public let owner: AgentID
+    public let work: Int
+    public let agent: AgentID
+    public let revision: UInt64
+    public let target: UUID
+    public let repo: String
+    public let commit: String
+    public let branch: String
+
+    public init?(_ record: FleetDispatchRecord) {
+        guard record.kind == .agentDispatch, record.state == .done, record.workerStarted == true,
+              record.cancelPending != true, record.checkingDelivery != true, record.movedOn == nil,
+              record.failure == nil, record.failureDetail == nil,
+              record.resultText != nil, let owner = record.parentAgentID, let work = record.orchestratorWork, work > 0,
+              let agent = record.remoteAgentID, let target = record.targetHostID,
+              let revision = record.workerResultRevision, revision > 0, revision <= (record.workerRevision ?? 0),
+              !record.repoKey.isEmpty, let commit = record.commitSHA, !commit.isEmpty,
+              let branch = record.branch, !branch.isEmpty,
+              record.resultBranchFacts?.branch == branch else { return nil }
+        self.dispatch = record.id
+        self.owner = owner
+        self.work = work
+        self.agent = agent
+        self.revision = revision
+        self.target = target
+        self.repo = record.repoKey
+        self.commit = commit
+        self.branch = branch
+    }
+}
+
 /// `RemoteRequest.fleetDispatchControl`: ask the Mac running a dispatch about it or act on it.
 public enum FleetDispatchControl: Codable, Hashable, Sendable {
     case status
@@ -258,6 +292,9 @@ public enum FleetDispatchControl: Codable, Hashable, Sendable {
     case cancel
     /// Close a settled dispatch, keeping its source and saved conversation.
     case close
+    case closeWorker(FleetWorkerClose)
+    /// Receiver to owner after checkout preflight, only during an outstanding close.
+    case authorizeWorkerClose(FleetWorkerClose)
     /// Send the thread a message. A finished dispatch starts a new run on the same thread.
     case message(text: String, delivery: FleetMessageDelivery)
     /// A move: the sender has written its tombstone, and the thread starts here now. Repeating it answers the same record
@@ -267,14 +304,16 @@ public enum FleetDispatchControl: Codable, Hashable, Sendable {
     /// Rename the existing thread, even after its run finishes (`fleet.dispatch.rename.v1`).
     case rename(name: String)
 
-    private enum Kind: String, Codable { case status, cancel, close, message, commit, rename }
-    private enum CodingKeys: String, CodingKey { case type, text, delivery, name }
+    private enum Kind: String, Codable { case status, cancel, close, closeWorker, authorizeWorkerClose, message, commit, rename }
+    private enum CodingKeys: String, CodingKey { case type, text, delivery, name, worker }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         switch try c.decode(Kind.self, forKey: .type) {
         case .status: self = .status
         case .cancel: self = .cancel
+        case .authorizeWorkerClose: self = .authorizeWorkerClose(try c.decode(FleetWorkerClose.self, forKey: .worker))
+        case .closeWorker: self = .closeWorker(try c.decode(FleetWorkerClose.self, forKey: .worker))
         case .close: self = .close
         case .commit: self = .commit
         case .rename: self = .rename(name: try c.decode(String.self, forKey: .name))
@@ -289,6 +328,12 @@ public enum FleetDispatchControl: Codable, Hashable, Sendable {
         switch self {
         case .status: try c.encode(Kind.status, forKey: .type)
         case .cancel: try c.encode(Kind.cancel, forKey: .type)
+        case .authorizeWorkerClose(let worker):
+            try c.encode(Kind.authorizeWorkerClose, forKey: .type)
+            try c.encode(worker, forKey: .worker)
+        case .closeWorker(let worker):
+            try c.encode(Kind.closeWorker, forKey: .type)
+            try c.encode(worker, forKey: .worker)
         case .close: try c.encode(Kind.close, forKey: .type)
         case .commit: try c.encode(Kind.commit, forKey: .type)
         case .rename(let name):
@@ -311,6 +356,9 @@ public enum FleetDispatchProtocol {
     public enum Code {
         /// The receiver holds no dispatch with that id.
         public static let unknownDispatch = "unknown_dispatch"
+        /// A cancel found no entry in a successfully loaded receiver ledger.
+        /// Unlike unknownDispatch, this is affirmative evidence, not a scope refusal.
+        public static let cancelAbsent = "dispatch_cancel_absent"
     }
 
     /// The longest task the receiver takes, and the longest result it sends back (bytes).

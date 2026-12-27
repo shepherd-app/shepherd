@@ -48,11 +48,47 @@ extension OrchestratorDesk {
         return true
     }
 
+    /// Link health is ephemeral, not a W transition. Annotate only the status copy;
+    /// never erase the person's Stop reason or generate lead news on a network change.
+    func workerStatus(_ saved: OrchestratorLead, parent: AgentID) async -> OrchestratorLead {
+        guard saved.work.contains(where: { $0.placement?.remote != nil }) else { return saved }
+        return await server.queue.run { [server] in
+            var view = saved
+            let engine = server.fleet?.dispatch
+            let peers = engine?.peers() ?? []
+            for index in view.work.indices {
+                let item = view.work[index]
+                guard let remote = item.placement?.remote else { continue }
+                let record = engine?.record(remote.dispatchID)
+                if let record, record.parentAgentID != parent || record.orchestratorWork != item.id || record.targetHostID != remote.hostID { continue }
+                let pending = record?.cancelPending == true || item.awaitsRemoteStop
+                guard item.followsRemote || pending else { continue }
+                var notes: [String] = []
+                if pending { notes.append("Cancellation pending confirmation") }
+                if engine == nil { notes.append("Fleet unavailable") }
+                else if let peer = peers.first(where: { $0.hostID == remote.hostID }) {
+                    if !peer.connected { notes.append("Mac offline; waiting for reconnect") }
+                } else { notes.append("Fleet link removed; verify on the receiver") }
+                if !notes.isEmpty { view.work[index].detail = ([item.detail] + notes).joined(separator: "; ") }
+            }
+            return view
+        }
+    }
+
     func cancelWorker(_ dispatch: UUID, parent: AgentID) async {
-        await server.queue.run { [server] in
+        guard let item = lead(parent)?.work.first(where: { $0.placement?.remote?.dispatchID == dispatch }),
+              item.awaitsRemoteStop, let remote = item.placement?.remote else { return }
+        let confirmed = await server.queue.run { [server] in
             guard let engine = server.fleet?.dispatch, let record = engine.record(dispatch),
-                  record.parentAgentID == parent, record.orchestratorWork != nil else { return }
+                  record.parentAgentID == parent, record.orchestratorWork == item.id,
+                  record.targetHostID == remote.hostID, record.repoKey == remote.repoKey,
+                  record.commitSHA == remote.commit else { return false }
             engine.cancel(dispatch, workerOwner: parent)
+            guard let final = engine.record(dispatch), !final.state.isLive, final.cancelPending != true else { return false }
+            return engine.commitLedger()
+        }
+        if confirmed {
+            try? await change(parent) { lead, _ in lead.confirmRemoteStop(item.id, dispatch: dispatch) }
         }
     }
 
@@ -60,7 +96,7 @@ extension OrchestratorDesk {
     /// ambiguous: never turn it into a new start. Only acknowledge after the lead save succeeds.
     func workerChanged(_ parent: AgentID, _ dispatch: UUID) async {
         guard let item = lead(parent)?.work.first(where: { $0.placement?.remote?.dispatchID == dispatch }) else { return }
-        if item.state == .stopped { return await cancelWorker(dispatch, parent: parent) }
+        if item.awaitsRemoteStop { return await cancelWorker(dispatch, parent: parent) }
         let record = await server.queue.run { [server] in server.fleet?.dispatch.record(dispatch) }
         if let record, record.parentAgentID != parent || record.orchestratorWork != item.id { return }
         if item.followsRemote {
@@ -73,9 +109,9 @@ extension OrchestratorDesk {
         }
         if record?.state == .delivering, lead(parent)?[item.id]?.placement?.remote?.result != nil {
             await server.queue.run { [server] in
-                guard let engine = server.fleet?.dispatch, engine.record(dispatch)?.state == .delivering else { return }
+                guard let engine = server.fleet?.dispatch, let prior = engine.record(dispatch), prior.state == .delivering else { return }
                 engine.outbound[dispatch]?.state = .done
-                engine.save()
+                if !engine.commitLedger() { engine.outbound[dispatch] = prior }
             }
         }
         if item.followsRemote, let updated = lead(parent)?[item.id], !updated.followsRemote || updated.state == .needsYou { tell(parent); pump(parent) }
