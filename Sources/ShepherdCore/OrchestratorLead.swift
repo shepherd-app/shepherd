@@ -218,12 +218,17 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         let before = work[index].pullRequest
         guard before != seen || (seen.merged && work[index].state != .merged) else { return false }
         guard work[index].state != .merged else { return false }
-        if before?.head != seen.head || before?.url != seen.url {
+        let samePR = before?.url == seen.url && before?.number == seen.number
+        if !samePR || (before?.head != nil && before?.head != seen.head) {
             invalidateReview(of: work[index].id)
             let rounds = work[index].roundsByHead
             work[index].reviewRounds = seen.head.flatMap { rounds?[$0] } ?? 0
             work[index].checksBeforeGap = nil
-        } else if seen.checks != before?.checks || seen.availability != before?.availability {
+        } else {
+            if before?.head == nil, seen.head != nil {
+                // Learning a legacy PR's first head fences unpinned reviews, not its delivery or budget.
+                invalidateReview(of: work[index].id, preserveDelivery: true)
+            }
             let previous = before?.checks ?? work[index].checksBeforeGap
             work[index].checksBeforeGap = seen.checks == nil ? previous : nil
             // With no baseline (legacy state), a first failure is news, a first healthy poll isn't.

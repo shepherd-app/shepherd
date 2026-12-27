@@ -87,17 +87,48 @@ import ShepherdCore
         }
     }
 
-    @Test func legacyAcknowledgmentWithoutOperationOrChecksSurvivesRefresh() throws {
+    @Test func legacyAcknowledgmentSurvivesFirstHeadButNotReplacement() throws {
         var lead = try fixture()
         lead.updates.removeAll()
-        var pull = try #require(lead[1]?.pullRequest)
+        let legacy = Data(#"{"number":1,"url":"a","merged":false}"#.utf8)
+        lead.work[0].pullRequest = try JSONDecoder().decode(OrchestratorPullRequest.self, from: legacy)
         lead.work[0].reminded = true
+        lead.work[0].reviewRounds = 1
         var restored = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
-        pull.availability = .open
-        pull.checks = .passed
+        #expect(restored[1]?.pullRequest?.head == nil)
+        let pull = OrchestratorPullRequest(number: 1, url: "a", merged: false, head: "abc",
+                                           checks: .passed, availability: .open)
         restored.pullRequestSeen(worker, pull, at: now)
         #expect(restored[1]?.reminded == true)
+        #expect(restored[1]?.reviewRounds == 1)
         #expect(OrchestratorWake.reserve(&restored, reconcile: true, newID: UUID()) == nil)
+
+        var next = pull
+        next.head = "def"
+        restored.pullRequestSeen(worker, next, at: now)
+        #expect(OrchestratorWake.reserve(&restored, reconcile: true, newID: UUID()) != nil)
+
+        var replacement = pull
+        replacement.number = 2
+        replacement.url = "b"
+        lead.pullRequestSeen(worker, replacement, at: now)
+        #expect(OrchestratorWake.reserve(&lead, reconcile: true, newID: UUID()) != nil)
+    }
+
+    @Test func firstHeadDiscardsUnpinnedApprovalButKeepsReceipt() throws {
+        var lead = try fixture()
+        lead.updates.removeAll()
+        let pull = OrchestratorPullRequest(number: 1, url: "a", merged: false, head: "abc",
+                                           checks: .passed, availability: .open)
+        lead.pullRequestSeen(worker, pull, at: now)
+        try lead.markReview(1, head: "abc", action: .readyToMerge, evidence: "CI", proof: .github, at: now)
+        let wake = try #require(OrchestratorWake.reserve(&lead, reconcile: true, newID: UUID()))
+        lead.work[0].reminded = true
+        lead.work[0].pullRequest?.head = nil
+        lead.pullRequestSeen(worker, pull, at: now)
+        #expect(lead[1]?.reviewMark == nil)
+        #expect(lead[1]?.reminderID == wake.operation)
+        #expect(OrchestratorWake.reserve(&lead, reconcile: true, newID: UUID()) == nil)
     }
 
     @Test func delayedVerdictIdentifiesTheSupersededCommit() throws {
