@@ -330,6 +330,8 @@ final class MuseBridge: ToolHookAdapter {
         }
     }
 
+    private static let inputTooLarge = "The message is too large for Muse Code. Shorten it or remove an attachment."
+
     /// An MSP authRequired on a send isn't account/read: neither logout nor the
     /// underlying reason is known. Point at the billing lane this adapter used.
     var sendAuthenticationFailure: String {
@@ -348,7 +350,7 @@ final class MuseBridge: ToolHookAdapter {
             switch (error?["data"] as? MuseFrame)?["kind"] as? String {
             case "authRequired" where method == "turn/start" || method == "turn/steer":
                 failure = sendAuthenticationFailure
-            case "inputTooLarge": failure = "The message is too large for Muse Code. Shorten it or remove an attachment."
+            case "inputTooLarge": failure = Self.inputTooLarge
             case "backpressured", "overloaded": failure = "Muse Code is busy. Try again shortly."
             case "sessionInUse": failure = "This Muse Code session is already open."
             case "sessionNotFound": failure = "Muse Code could not find this saved session."
@@ -622,7 +624,7 @@ final class MuseBridge: ToolHookAdapter {
     }
 
     private func deliver(_ frame: MuseFrame) throws {
-        if frame["type"] as? String == "prompt", let config = configuration.skillConfig,
+        if frame["type"] as? String == "prompt", frame["workerReport"] as? Bool != true, let config = configuration.skillConfig,
            let text = frame["message"] as? String, text.contains("$") || text.contains("/skill:") {
             let selected: MuseSkills.Selection?
             do { selected = try MuseSkills(configuration.skillRoots).selection(text, in: config) }
@@ -648,7 +650,7 @@ final class MuseBridge: ToolHookAdapter {
         }
     }
 
-    private func submit(_ frame: MuseFrame, selection: MuseSkills.Selection?,
+    private func submit(_ frame: MuseFrame, selection: MuseSkills.Selection?, retry: Bool = false,
                         then: ((MuseBridge, _ error: String?) throws -> Void)? = nil) throws {
         let id = Self.commandID()
         let steering = turn != nil && frame["streamingBehavior"] as? String == "steer"
@@ -698,7 +700,16 @@ final class MuseBridge: ToolHookAdapter {
             if error != nil {
                 bridge.reports.insert(contentsOf: context, at: 0)
                 for section in due.keys { bridge.sentInstructions.removeValue(forKey: section) }
-                bridge.submissions.removeValue(forKey: id)
+                let outstanding = bridge.submissions.removeValue(forKey: id)
+                // MSP rejected turn/start before accepting the command. Never replay
+                // an accepted submission, a steer, or a request that Stop overtook.
+                if error == Self.inputTooLarge, !retry, !steering, outstanding != nil, !bridge.stopSent,
+                   !bridge.started, bridge.turn == nil, bridge.submissions.isEmpty, try bridge.history.reduceHandoff() {
+                    try bridge.finish(["role": "custom", "customType": "muse-context", "display": true,
+                                       "timestamp": Date().timeIntervalSince1970 * 1000,
+                                       "content": [["type": "text", "text": "Muse Code rejected the context. Retrying once with local history excerpts. Full history is unchanged."]]])
+                    return try bridge.submit(frame, selection: selection, retry: true, then: then)
+                }
                 // The run it was to carry on is over: its goal stops on the person.
                 if carried, bridge.turn == nil {
                     var failed = bridge.assistant([], stop: "error")

@@ -10,7 +10,7 @@ import ShepherdProtocol
 ///   Shepherd pins `cli_auth_credentials_store="file"`). Holds either ChatGPT OAuth tokens or an OpenAI API key.
 /// - `harnessAuth:kestrel/openai`: Kestrel's ChatGPT `account.json` (`OpenAI/account.json`, locked with
 ///   `flock` on `account.lock`).
-/// - `harnessAuth:muse/meta`: Muse Code's OAuth `auth.json` (`<support>/muse/config/muse/auth.json`, where
+/// - `harnessAuth:muse/v2/*`: Muse Code's OAuth `auth.json` (`<support>/muse/config/muse/auth.json`, where
 ///   Shepherd pins `TBH_CREDENTIAL_BACKEND=file`).
 ///
 /// Only a Mac of the fleet ever holds these units: `FleetService` refuses sync to everything else.
@@ -71,10 +71,16 @@ final class FleetHarnessAuthSource: FleetUnitSource {
     var watchedFiles: [URL] { [file] }
 
     /// A file that exists and doesn't parse (mid-write) is waited out rather than read as signed out.
-    var isReady: Bool { FleetCredentialsSource.load(file) != nil }
+    var isReady: Bool { muse != nil || FleetCredentialsSource.load(file) != nil }
+
+    // Never expose Muse to the generic file/deletion path, including legacy ops.
+    var muse: FleetMuseAuth? {
+        guard kind == .muse else { return nil }
+        return FleetMuseAuth(file: file, exclusions: exclusions, onWrite: onWrite)
+    }
 
     func read() -> [String: Data] {
-        guard !isExcluded(), let object = FleetCredentialsSource.load(file),
+        guard kind != .muse, !isExcluded(), let object = FleetCredentialsSource.load(file),
               Self.hasCredential(object, for: kind),
               let json = FleetPiSettingsSource.canonical(object) else { return [:] }
         return [kind.unit: json]
@@ -97,7 +103,8 @@ final class FleetHarnessAuthSource: FleetUnitSource {
             canonical = encoded
         }
         switch kind {
-        case .codex, .muse:
+        case .muse: throw FleetUnitRefused(description: "Legacy Muse credentials", quiet: true)
+        case .codex:
             if let canonical {
                 try ensurePrivateDirectories()
                 try Self.writePrivateAtomic(canonical, to: file)
@@ -149,13 +156,7 @@ final class FleetHarnessAuthSource: FleetUnitSource {
                   let access = tokens["access"] as? String, !access.isEmpty else { return false }
             return true
         case .muse:
-            // Muse's `$XDG_CONFIG_HOME/muse/auth.json`: `providers.meta` holds the OAuth credential (`access_token` / `refresh_token`).
-            guard let providers = object["providers"] as? [String: Any],
-                  let meta = providers["meta"] as? [String: Any], !meta.isEmpty else { return false }
-            if let access = meta["access_token"] as? String, !access.isEmpty { return true }
-            if let refresh = meta["refresh_token"] as? String, !refresh.isEmpty { return true }
-            if let key = meta["api_key"] as? String, !key.isEmpty { return true }
-            return false
+            return false // Handled only by FleetMuseAuth.
         }
     }
 
@@ -264,7 +265,7 @@ final class FleetHarnessAuthSource: FleetUnitSource {
     }
 
     /// Writes `data` to a `0600` sibling temp file (`O_EXCL | O_NOFOLLOW`), syncs it, and atomically renames it over `destination`.
-    private static func writePrivateAtomic(_ data: Data, to destination: URL) throws {
+    static func writePrivateAtomic(_ data: Data, to destination: URL, validate: () throws -> Void = {}) throws {
         let directory = destination.deletingLastPathComponent()
         let temp = directory.appendingPathComponent(".\(destination.lastPathComponent)-\(UUID().uuidString)")
         let fd = Darwin.open(temp.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
@@ -273,6 +274,7 @@ final class FleetHarnessAuthSource: FleetUnitSource {
         defer { try? handle.close(); unlink(temp.path) }
         try handle.write(contentsOf: data)
         try handle.synchronize()
+        try validate()
         guard rename(temp.path, destination.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
     }
 }

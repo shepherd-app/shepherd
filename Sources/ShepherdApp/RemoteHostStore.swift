@@ -703,6 +703,7 @@ final class RemoteHostStore {
                         clientName: Host.current().localizedName ?? "shepherd",
                         capabilities: RemoteProtocol.clientCapabilities
                             + [RemoteProtocol.agentChildrenCapability]
+                            + (connection.isLocalHost ? [RemoteProtocol.fastSpawnConfirmationCapability] : [])
                             + [connection.isLocalHost ? RemoteProtocol.localThreadsCapability : RemoteProtocol.harnessAccountsCapability],
                         expectingHostID: expecting,
                         connectTimeout: index < routes.count - 1 ? Self.routeOpenTimeout : Self.lastRouteOpenTimeout,

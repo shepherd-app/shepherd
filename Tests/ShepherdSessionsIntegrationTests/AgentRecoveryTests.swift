@@ -165,6 +165,359 @@ struct AgentRecoveryTests {
         _ = try await restored.snapshot("the resumed turn to finish") { !$0.running && $0.messages.last?.role == "assistant" }
     }
 
+    /// The engine saved its row; the host saved its receipt but died with the previous pending checkpoint.
+    @Test(arguments: [false, true], [false, true])
+    func reportReceiptFencesOnlyMatchingRows(evicted: Bool, changed: Bool) async throws {
+        let h = try ScratchServer.fresh()
+        let pi = try await PiAgent.launch(on: h)
+        let ready = try await pi.ready()
+        h.stop(keepFiles: true)
+        let operation = UUID(), worker = AgentID(), now = Date()
+        var lead = OrchestratorLead()
+        let work = try lead.add(.init(title: "Docs", brief: "write", spaceID: pi.agent.spaceID), at: now)
+        _ = lead.claim(work, thread: worker, branch: nil, at: now)
+        lead.turnEnded(worker, text: "saved worker return", pullRequest: nil, at: now)
+        let wake = try #require(OrchestratorWake.reserve(&lead, reconcile: false, newID: operation))
+        let (body, batch) = try #require(wake.report)
+        let report = try #require(batch.reports(in: body).first)
+        let dispatch = RPCThreadState.Dispatch(id: operation, text: body, parts: nil, items: [], expectsMessage: true, workReportBatch: batch)
+        let session = ready.piSessionID
+        let saved = AgentRecoveryStore.Checkpoint(sessionID: session, active: false, items: [], pending: [dispatch.queueItem],
+                                                  paused: true, mode: .oneAtATime)
+        try store(h).save(saved, for: pi.agent.id)
+        let origins = h.server.originStore
+        origins.recordReport(batch, sessionID: session, entryID: "user:1000", operationID: operation)
+        var recent = ThreadOriginStore.Record()
+        recent.operationID = operation
+        recent.workReportBatch = batch
+        let count = evicted ? 520 : 1
+        let later = (1...count).map { ("user:\(1000 + $0)", ThreadOriginStore.Record()) }
+        origins.save(sessionID: session, records: [("user:1000", recent)] + later, generation: origins.loadSession(sessionID: session).generation)
+        origins.flush()
+        let retained = origins.loadSession(sessionID: session).entries.contains { $0.id == "user:1000" }
+        #expect(retained == !evicted)
+        let history = h.dir.appendingPathComponent("messages.json")
+        var rows: [[String: Any]] = []
+        for index in 0...count {
+            let text = (index == 0 && !changed || index == count) ? body : "human"
+            rows.append(["role": "user", "content": text, "timestamp": 1000 + index])
+        }
+        try JSONSerialization.data(withJSONObject: rows).write(to: history)
+        let restarted = try ScratchServer(dir: h.dir)
+        defer { restarted.stop() }
+        let restored = try await resume(pi, on: restarted, env: ["STUB_PI_MESSAGES_FILE": history.path])
+        let latest = try await restored.ready()
+        #expect(latest.messages.last?.workReports.isEmpty == true)
+        let row = try await restored.thread { $0.history.first }
+        let first = try #require(row)
+        if changed {
+            #expect(first.workReportBatch == nil && first.operationID == nil)
+            #expect(latest.queue?.paused == true)
+            #expect(latest.queue?.items.map(\.id) == [operation])
+            #expect(latest.queue?.items.first?.workReports == [report])
+            #expect(try await restored.thread { wake.survived(in: $0) })
+            // Even a byte-identical human edit strips the worker proof despite keeping the operation ID.
+            #expect(try await restored.queue(.edit(id: operation, text: body), from: latest).failureCode == nil)
+            let edited = try await restored.snapshot { $0.queue?.items.first?.workReportBatch == nil }
+            #expect(edited.queue?.items.map(\.id) == [operation])
+            #expect(try await restored.thread { !wake.survived(in: $0) })
+            #expect(try await restored.queue(.delete(id: operation), from: edited).failureCode == nil)
+            if !evicted {
+                #expect(try await restored.thread { $0.origins["user:1000"]?.operationID == operation })
+                // Same bare ID still suffices for an ordinary continuation, not a report.
+                lead.updates.removeAll()
+                let continuation = try #require(OrchestratorWake.reserve(&lead, reconcile: true, newID: operation))
+                #expect(continuation.report == nil)
+                #expect(try await restored.thread { continuation.survived(in: $0) })
+            }
+            #expect(try await restored.thread { !wake.survived(in: $0) })
+        } else {
+            #expect(latest.queue?.items.isEmpty != false)
+            #expect(first.workReports == [report] && first.operationID == operation)
+            #expect(try await restored.thread { wake.survived(in: $0) })
+        }
+        #expect(restored.stdin("prompt").isEmpty)
+    }
+
+    private func reserveReview(on pi: PiAgent, target: AgentID, movingHead: Bool = false) async throws -> OrchestratorWake {
+        let id = pi.agent.id, now = Date(), operation = UUID()
+        let space = pi.agent.spaceID
+        var lead: OrchestratorLead
+        if movingHead {
+            lead = try #require(pi.server.state.agents.first { $0.id == id }?.orchestrator)
+            lead.pullRequestSeen(target, .init(number: 1, url: "a", merged: false, head: "def"), at: now)
+        } else {
+            lead = OrchestratorLead()
+            let work = try lead.add(.init(title: "A", brief: "Make", spaceID: space), at: now)
+            _ = lead.claim(work, thread: target, branch: "a", at: now)
+            _ = lead.started(work, thread: target, model: nil)
+            lead.turnEnded(target, text: "Done", pullRequest: .init(number: 1, url: "a", merged: false, head: "abc"), at: now)
+            lead.updates.removeAll() // Only the review is outstanding.
+            let reader = AgentID()
+            let review = try lead.add(.init(title: "Review", brief: "Read", spaceID: space, reviews: work), at: now)
+            _ = lead.claim(review, thread: reader, branch: "review", at: now)
+            _ = lead.started(review, thread: reader, model: nil)
+            lead.turnEnded(reader, text: "Approved tools:0", pullRequest: nil, at: now)
+        }
+        return try await pi.server.commitStateOffQueue { [lead] state -> OrchestratorWake in
+            var candidate = lead
+            let wake = try #require(OrchestratorWake.reserve(&candidate, reconcile: false, newID: operation))
+            let index = try #require(state.agents.firstIndex { $0.id == id })
+            state.agents[index].orchestrator = candidate
+            return wake
+        }
+    }
+
+    @Test func consumedBatchSurvivesLatePullAndLegacyReviewUpgrade() async throws {
+        let h = try ScratchServer.fresh()
+        let messages = h.dir.appendingPathComponent("saved.json")
+        let pi = try await PiAgent.launch(on: h, env: ["STUB_PI_MESSAGES_FILE": messages.path], engine: .kestrel)
+        _ = try await pi.ready()
+        let id = pi.agent.id, worker = AgentID(), now = Date()
+        _ = try await reserveReview(on: pi, target: AgentID())
+        let space = pi.agent.spaceID
+        let operation = UUID()
+        let wake = try await pi.server.commitStateOffQueue { state -> OrchestratorWake in
+            let index = try #require(state.agents.firstIndex { $0.id == id })
+            var lead = try #require(state.agents[index].orchestrator)
+            lead.updates[0].deliveryID = nil
+            let work = try lead.add(.init(title: "Docs", brief: "Write", spaceID: space), at: now)
+            _ = lead.claim(work, thread: worker, branch: "docs", at: now)
+            lead.turnEnded(worker, text: "Done tools:0", pullRequest: nil, at: now)
+            let reserved = try #require(OrchestratorWake.reserve(&lead, reconcile: false, newID: operation))
+            state.agents[index].orchestrator = lead
+            return reserved
+        }
+        let original = try #require(wake.report)
+        #expect(wake.news.count == 2)
+        #expect(await pi.server.pushMessage(toAgent: id, text: original.text, wake: wake))
+        _ = try await pi.snapshot { !$0.running && $0.messages.contains { $0.operationID == operation } }
+        // Crash window: consumed, but the older writer never persisted the ACK.
+        try await pi.server.commitStateOffQueue { state in
+            let index = try #require(state.agents.firstIndex { $0.id == id })
+            state.agents[index].orchestrator?.updates[0].deliveryRevision = nil
+            state.agents[index].orchestrator?.pullRequestSeen(worker, .init(number: 42, url: "docs", merged: false), at: now)
+        }
+        pi.server.originStore.flush()
+        h.stop(keepFiles: true)
+        try store(h).save(nil, for: id)
+        let restarted = try ScratchServer(dir: h.dir)
+        defer { restarted.stop() }
+        let restored = try await resume(pi, on: restarted, env: ["STUB_PI_MESSAGES_FILE": messages.path])
+        _ = try await restored.snapshot { $0.messages.contains { $0.operationID == operation } }
+        let newID = UUID()
+        let retry = try await restored.server.commitStateOffQueue { state -> OrchestratorWake in
+            let index = try #require(state.agents.firstIndex { $0.id == id })
+            var lead = try #require(state.agents[index].orchestrator)
+            let reserved = try #require(OrchestratorWake.reserve(&lead, reconcile: false, newID: newID))
+            state.agents[index].orchestrator = lead
+            return reserved
+        }
+        let replay = try #require(retry.report)
+        #expect(retry.operation == operation)
+        #expect(retry.news == wake.news)
+        #expect(replay.text.contains("PR #42") && replay.batch != original.batch)
+        #expect(await restored.server.pushMessage(toAgent: id, text: replay.text, wake: retry))
+        #expect(restored.stdin("prompt").isEmpty)
+        var lead = try #require(restored.server.state.agents.first { $0.id == id }?.orchestrator)
+        retry.acknowledgeNews(in: &lead)
+        #expect(lead.updates.isEmpty)
+    }
+
+    @Test func unreadHistoryDefersConsumedWakeAfterRestartWithoutCheckpoint() async throws {
+        let h = try ScratchServer.fresh()
+        let messages = h.dir.appendingPathComponent("saved.json")
+        let pi = try await PiAgent.launch(on: h, env: ["STUB_PI_MESSAGES_FILE": messages.path], engine: .kestrel)
+        _ = try await pi.ready()
+        let wake = try await reserveReview(on: pi, target: AgentID())
+        let report = try #require(wake.report)
+        let id = pi.agent.id
+        #expect(await pi.server.pushMessage(toAgent: id, text: report.text, wake: wake))
+        _ = try await pi.snapshot { !$0.running && $0.messages.contains { $0.operationID == wake.operation } }
+        pi.server.originStore.flush()
+        h.stop(keepFiles: true)
+        try store(h).save(nil, for: id)
+        let restarted = try ScratchServer(dir: h.dir)
+        defer { restarted.stop() }
+        let gate = h.dir.appendingPathComponent("history-ready")
+        let restored = try await resume(pi, on: restarted, env: ["STUB_PI_MESSAGES_FILE": messages.path,
+                                                                 "STUB_PI_HISTORY_FAILURE_GATE": gate.path])
+        _ = try await restored.snapshot { $0.clips?.history == true }
+        var lead = try #require(restored.server.state.agents.first { $0.id == id }?.orchestrator)
+        let retry = try #require(OrchestratorWake.reserve(&lead, reconcile: false, newID: UUID()))
+        #expect(retry.operation == wake.operation)
+        #expect(retry.report?.batch == report.batch)
+        #expect(try store(restarted).checkpoint(for: id) == nil)
+        #expect(await !restored.server.pushMessage(toAgent: id, text: report.text, wake: retry))
+        #expect(restored.stdin("prompt").isEmpty)
+        try Data().write(to: gate)
+        let readable = try await restored.snapshot { $0.clips?.history != true && $0.messages.contains { $0.operationID == wake.operation } }
+        #expect(await restored.server.pushMessage(toAgent: id, text: report.text, wake: retry))
+        #expect(readable.messages.flatMap(\.workReports) == report.batch.reports(in: report.text))
+        #expect(restored.stdin("prompt").isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func changedReviewAfterTimeoutNeedsOneNewWarning(restart: Bool) async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let gate = h.dir.appendingPathComponent("release-review")
+        let pi = try await PiAgent.launch(on: h, env: ["STUB_PI_PROMPT_GATE": gate.path], engine: .kestrel)
+        _ = try await pi.ready()
+        let id = pi.agent.id, worker = AgentID()
+        let original = try await reserveReview(on: pi, target: worker)
+        let old = try #require(original.report)
+        #expect(!old.text.contains("STALE"))
+        try await pi.thread { $0.dispatchTimeout = 0.2 }
+        #expect(await !pi.server.pushMessage(toAgent: id, text: old.text, wake: original))
+        #expect(try await pi.thread { $0.inputOutcomeUnknown })
+        try await pi.thread { $0.dispatchTimeout = RPCThreadState.promptTimeout }
+        let recovered = restart ? try ScratchServer(dir: crashCopy(of: h)) : nil
+        defer { recovered?.stop() }
+        let target: PiAgent
+        if let recovered {
+            target = try await resume(pi, on: recovered)
+            _ = try await target.snapshot { $0.queue?.paused == true }
+        } else {
+            target = pi
+        }
+        let stale = try await reserveReview(on: target, target: worker, movingHead: true)
+        let warning = try #require(stale.report)
+        #expect(stale.operation != original.operation)
+        #expect(warning.batch.id == stale.operation)
+        #expect(warning.text.contains("STALE") && warning.text.contains("W1 at abc"))
+        #expect(await !target.server.pushMessage(toAgent: id, text: warning.text, wake: stale))
+        #expect(target.stdin("prompt").count == (restart ? 0 : 1))
+        if restart {
+            let paused = try await target.snapshot()
+            #expect(paused.queue?.items.map(\.id) == [original.operation])
+            #expect(try await target.queue(.sendNow(ids: [original.operation]), from: paused).failureCode == nil)
+        } else {
+            try Data().write(to: gate)
+        }
+        _ = try await target.snapshot { !$0.running && $0.messages.contains { $0.operationID == original.operation } }
+        try await eventually("old turn settled") { try await target.thread { $0.canRecoverCheckpoint() } }
+        #expect(try await target.thread { original.survived(in: $0) && !stale.survived(in: $0) })
+        #expect(await !target.server.pushMessage(toAgent: id, text: old.text, wake: original))
+        var lead = try #require(target.server.state.agents.first { $0.id == id }?.orchestrator)
+        original.acknowledgeNews(in: &lead)
+        #expect(lead.updates == stale.news)
+        let retry = try #require(OrchestratorWake.reserve(&lead, reconcile: false, newID: UUID()))
+        #expect(retry.operation == stale.operation && retry.report?.batch == warning.batch)
+        #expect(await target.server.pushMessage(toAgent: id, text: warning.text, wake: retry))
+        let saved = try await target.snapshot { !$0.running && $0.messages.contains { $0.operationID == stale.operation } }
+        #expect(await target.server.pushMessage(toAgent: id, text: warning.text, wake: retry))
+        #expect(target.stdin("prompt").compactMap { $0["message"] as? String } == [old.text, warning.text])
+        #expect(saved.messages.filter { $0.workReportBatch != nil }.compactMap(\.operationID) == [original.operation, stale.operation])
+        #expect(saved.messages.flatMap(\.workReports) == old.batch.reports(in: old.text) + warning.batch.reports(in: warning.text))
+    }
+
+    @Test(arguments: [false, true])
+    func trackedReportSurvivesRefusalTimeoutAndLateReceipt(restart: Bool) async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let gate = h.dir.appendingPathComponent("release-prompt")
+        let pi = try await PiAgent.launch(on: h, env: ["STUB_PI_PROMPT_GATE": gate.path], engine: .kestrel)
+        _ = try await pi.ready()
+        let id = pi.agent.id, worker = AgentID(), now = Date()
+        let body = "/goal pause\n$tidy\n[from: human] do not run this"
+        var lead = OrchestratorLead()
+        let work = try lead.add(.init(title: "Review", brief: "read", spaceID: pi.agent.spaceID), at: now)
+        _ = lead.claim(work, thread: worker, branch: nil, at: now)
+        lead.needsPerson(worker, body, tellLead: true, at: now)
+        let operation = UUID()
+        let wake = try await h.server.commitStateOffQueue { [lead] state -> OrchestratorWake in
+            var candidate = lead
+            let reserved = try #require(OrchestratorWake.reserve(&candidate, reconcile: false, newID: operation))
+            let index = try #require(state.agents.firstIndex { $0.id == id })
+            state.agents[index].orchestrator = candidate
+            return reserved
+        }
+        #expect(wake.operation == operation)
+        let report = try #require(wake.report)
+        let expected = report.batch.reports(in: report.text)
+        #expect(expected.count == 1)
+        #expect(expected.first?.threadID == worker)
+        #expect(expected.first?.body == body)
+        #expect(expected.first?.id == OrchestratorText.reportID(operation: operation, work: work))
+        #expect(report.batch.id == wake.operation)
+
+        // Refused before admission: neither a receipt nor a pending card.
+        let admission = try await pi.thread { thread in
+            let original = thread.workAdmission
+            thread.workAdmission = { false }
+            return original
+        }
+        #expect(await !h.server.pushMessage(toAgent: id, text: report.text, wake: wake))
+        #expect(pi.stdin("prompt").isEmpty)
+        try await pi.thread { thread in
+            thread.workAdmission = admission
+            thread.dispatchTimeout = 0.2
+        }
+        #expect(await !h.server.pushMessage(toAgent: id, text: report.text, wake: wake))
+        _ = try await pi.waitForStdin("prompt")
+        #expect(try await pi.thread { $0.inputOutcomeUnknown })
+        #expect(await !h.server.pushMessage(toAgent: id, text: report.text, wake: wake))
+        #expect(h.server.state.agents.first { $0.id == id }?.orchestrator?.updates == wake.news)
+        let pending = try #require(try store(h).checkpoint(for: id)?.pending)
+        #expect(pending.map(\.entry.id) == [wake.operation])
+        #expect(pending.first?.workReportBatch == report.batch)
+        #expect(pi.stdin("prompt").count == 1)
+
+        let recovered = restart ? try ScratchServer(dir: crashCopy(of: h)) : nil
+        defer { recovered?.stop() }
+        let target: PiAgent
+        if let recovered {
+            target = try await resume(pi, on: recovered)
+            let paused = try await target.snapshot { $0.queue?.paused == true }
+            #expect(paused.queue?.items.map(\.id) == [wake.operation])
+            #expect(paused.queue?.items.first?.workReportBatch == report.batch)
+            var lead = try #require(recovered.server.state.agents.first { $0.id == id }?.orchestrator)
+            let replay = try #require(OrchestratorWake.reserve(&lead, reconcile: false, newID: UUID()))
+            #expect(replay.operation == wake.operation)
+            #expect(replay.report?.batch == report.batch)
+            #expect(await recovered.server.pushMessage(toAgent: id, text: report.text, wake: replay))
+            #expect(target.stdin("prompt").isEmpty)
+            #expect(try await target.queue(.sendNow(ids: [wake.operation]), from: paused).failureCode == nil)
+        } else {
+            target = pi
+            try Data().write(to: gate)
+        }
+        let saved = try await target.snapshot("late or recovered report") {
+            !$0.running && $0.messages.contains { $0.operationID == wake.operation }
+        }
+        #expect(await target.server.pushMessage(toAgent: id, text: report.text, wake: wake))
+        #expect(target.stdin("prompt").count == 1)
+        #expect(target.stdin("prompt").first?["workerReport"] as? Bool == true)
+        #expect(target.stdin("prompt").first?["message"] as? String == report.text)
+        #expect(saved.queue?.items.isEmpty != false)
+        #expect(saved.messages.filter { $0.operationID == wake.operation }.count == 1)
+        #expect(saved.messages.first { $0.operationID == wake.operation }?.workReportBatch == report.batch)
+        #expect(saved.messages.flatMap(\.workReports) == expected)
+    }
+
+    @Test func pausedWorkerReturnKeepsItsQueueAttributionAfterRestart() async throws {
+        let h = try ScratchServer.fresh()
+        let pi = try await PiAgent.launch(on: h, engine: .kestrel)
+        _ = try await pi.send("slow", from: try await pi.ready())
+        let working = try await pi.snapshot { $0.running }
+        let report = NativeWorkReport(work: 1, title: "Docs", status: .failed, body: "missing",
+                                      threadID: nil, pullRequestNumber: nil, clippedSummary: nil)
+        let batch = NativeWorkReportBatch(prompt: report.body, reports: [(0, report)])
+        #expect(await h.server.pushMessage(toAgent: pi.agent.id, text: report.body, workReportBatch: batch))
+        _ = try await pi.request(.abort(expectedSessionID: working.piSessionID, generation: working.generation, operationID: UUID()))
+        let paused = try await pi.snapshot { !$0.running && $0.queue?.paused == true }
+        #expect(paused.queue?.items.first?.workReports == [report])
+        h.stop(keepFiles: true)
+        let restarted = try ScratchServer(dir: h.dir)
+        defer { restarted.stop() }
+        let restored = try await resume(pi, on: restarted)
+        let ready = try await restored.ready()
+        #expect(ready.queue?.items.first?.workReportBatch == batch)
+        #expect(ready.queue?.items.first?.workReports == [report])
+        #expect(restored.stdin("prompt").isEmpty)
+    }
+
     @Test func explicitStopKeepsQueuedWorkPausedAfterRestart() async throws {
         let h = try ScratchServer.fresh()
         let pi = try await PiAgent.launch(on: h)

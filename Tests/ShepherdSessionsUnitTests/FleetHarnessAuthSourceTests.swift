@@ -339,38 +339,145 @@ struct FleetHarnessAuthSourceTests {
         #expect(devService?.hasPrefix("com.bailycase.shepherd.dev.") == true && devService?.hasSuffix(".kestrel") == true)
     }
 
-    @Test func museAuthJSONReadWriteRotateSignOutAndMidWriteProtection() throws {
-        let box = try Sandbox()
-        defer { box.remove() }
-        let writes = Mutex(0)
-        let source = box.muse { writes.withLock { $0 += 1 } }
-        #expect(source.isCredential && source.isReady && source.read().isEmpty)
-        #expect(source.owns("harnessAuth:muse/meta") && !source.owns("harnessAuth:codex"))
-        #expect(source.watchedFiles == [box.museAuth])
+    struct MuseMac {
+        let box: Sandbox
+        let store: FleetStore
+        let sync: FleetMaterializer
 
-        try source.write("harnessAuth:muse/meta", Data(Self.museOAuth.utf8), origin: "Mac mini")
-        #expect(try Self.mode(box.museAuth) == 0o600)
-        #expect(try Self.mode(box.museAuth.deletingLastPathComponent()) == 0o700)
-        #expect(writes.withLock { $0 } == 1)
-        let readBack = try #require(source.read()["harnessAuth:muse/meta"])
-        let parsed = try #require(try JSONSerialization.jsonObject(with: readBack) as? [String: Any])
-        #expect(((parsed["providers"] as? [String: Any])?["meta"] as? [String: Any])?["access_token"] as? String == "fake-muse-a1")
-
-        // Mid-write partial JSON waits instead of reading as signed out.
-        try Data(#"{"schema_version":1,"providers":{"meta":{"#.utf8).write(to: box.museAuth)
-        #expect(!source.isReady)
-
-        // Empty providers object reads as signed out and is refused on write.
-        try Data(#"{"schema_version":1,"providers":{}}"#.utf8).write(to: box.museAuth)
-        #expect(source.isReady && source.read().isEmpty)
-        #expect(throws: FleetUnitRefused.self) {
-            try source.write("harnessAuth:muse/meta", Data(#"{"schema_version":1,"providers":{}}"#.utf8), origin: "Mac mini")
+        init(_ box: Sandbox, mac: UUID = UUID()) throws {
+            self.box = box
+            let folder = box.dir.appendingPathComponent("fleet")
+            store = try FleetStore(directory: folder, mac: mac)
+            sync = FleetMaterializer(store: store, directory: folder)
+            sync.add(box.muse())
         }
 
-        // Sign-out removes the file.
-        try source.write("harnessAuth:muse/meta", Data(Self.museOAuth.utf8), origin: "Mac mini")
-        try source.write("harnessAuth:muse/meta", nil, origin: "Mac mini")
-        #expect(!FileManager.default.fileExists(atPath: box.museAuth.path))
+        func put(_ value: String) throws {
+            try Data(value.utf8).write(to: box.museAuth, options: .atomic)
+        }
+
+        var access: String? {
+            let root = try? box.json(box.museAuth)
+            let providers = root?["providers"] as? [String: Any]
+            return (providers?["meta"] as? [String: Any])?["access_token"] as? String
+        }
+
+        func send(to peer: MuseMac) {
+            for op in store.ops(after: peer.store.vector) { _ = peer.store.receive(op) }
+            #expect(!peer.sync.materialize(name: "peer").failed)
+        }
+
+        func logout(success: Bool = true) throws {
+            try FleetMuseAuth.logout(home: box.museRoot) { validate in
+                try validate()
+                try FileManager.default.removeItem(at: box.museAuth)
+                return success
+            }
+        }
+    }
+
+    @Test func museOnlyPublishesCompleteOAuthAndNeverInfersLogout() throws {
+        let box = try Sandbox()
+        defer { box.remove() }
+        let mac = try MuseMac(box)
+        let legacy = "harnessAuth:muse/meta"
+        mac.store.appendLocal(unit: legacy, change: .deletion, seed: false, name: "legacy")
+        try mac.put(Self.museOAuth)
+        #expect(mac.sync.scan(name: "A").count == 1)
+        _ = mac.sync.materialize(name: "A")
+        #expect(mac.access == "fake-muse-a1")
+        #expect(throws: FleetUnitRefused.self) { try box.muse().write(legacy, nil, origin: "old") }
+        try Data(#"["muse"]"#.utf8).write(to: box.exclusions)
+        #expect(mac.sync.scan(name: "A").isEmpty)
+        try FileManager.default.removeItem(at: box.exclusions)
+        for value in ["{", #"{"providers":{}}"#, #"{"providers":{"meta":{"access_token":"partial"}}}"#,
+                      #"{"providers":{"meta":{"storage":"keychain","refresh_token":"r","access_token":"a"}}}"#,
+                      #"{"providers":{"meta":{"api_key":"local"}}}"#] {
+            try mac.put(value)
+            #expect(mac.sync.scan(name: "A").isEmpty)
+            _ = mac.sync.materialize(name: "A")
+            #expect(try Data(contentsOf: box.museAuth) == Data(value.utf8))
+        }
+        try FileManager.default.removeItem(at: box.museAuth)
+        #expect(mac.sync.scan(name: "A").isEmpty)
+        try mac.put(Self.museOAuth)
+        try mac.logout(success: false)
+        #expect(mac.sync.scan(name: "A").isEmpty)
+        try mac.put(Self.museOAuth.replacingOccurrences(of: "a1", with: "unscanned"))
+        try mac.logout()
+        #expect(mac.sync.scan(name: "A").isEmpty)
+    }
+
+    @Test func museMatchedEndSurvivesRestartWithoutEchoAndNewLoginSyncs() throws {
+        let left = try Sandbox(), right = try Sandbox()
+        defer { left.remove(); right.remove() }
+        let a = try MuseMac(left), b = try MuseMac(right)
+        try a.put(Self.museOAuth.replacingOccurrences(of: #""schema_version":1"#, with: #""private":"sender-only""#))
+        try b.put(#"{"schema_version":1,"private":"recipient","providers":{"other":{"api_key":"keep"}}}"#)
+        #expect(a.sync.scan(name: "A").count == 1)
+        a.send(to: b)
+        #expect(b.access == "fake-muse-a1")
+        #expect(try Self.mode(right.museAuth) == 0o600)
+        #expect(try Self.mode(right.museAuth.deletingLastPathComponent()) == 0o700)
+        try b.logout()
+        let restarted = try MuseMac(right, mac: b.store.mac)
+        #expect(restarted.sync.scan(name: "B").count == 1)
+        restarted.send(to: a)
+        #expect(a.access == nil)
+        #expect(try left.json(left.museAuth)["private"] as? String == "sender-only")
+        let preserved = try right.json(right.museAuth)
+        #expect(preserved["private"] as? String == "recipient")
+        let providers = try #require(preserved["providers"] as? [String: Any])
+        #expect((providers["other"] as? [String: Any])?["api_key"] as? String == "keep")
+        try a.put(Self.museOAuth)
+        #expect(a.sync.scan(name: "A").isEmpty)
+        try a.put(Self.museOAuth.replacingOccurrences(of: "a1", with: "new"))
+        #expect(a.sync.scan(name: "A").count == 1)
+        a.send(to: restarted)
+        #expect(restarted.access == "fake-muse-new")
+    }
+
+    @Test func museRechecksAtApplyAndDoesNotReviveAnEndedPair() throws {
+        let left = try Sandbox(), right = try Sandbox(), third = try Sandbox()
+        defer { left.remove(); right.remove(); third.remove() }
+        let a = try MuseMac(left), b = try MuseMac(right), c = try MuseMac(third)
+        try a.put(Self.museOAuth)
+        a.sync.scan(name: "A")
+        a.send(to: b)
+        try a.logout()
+        #expect(a.sync.scan(name: "A").count == 1)
+        try b.put(Self.museOAuth.replacingOccurrences(of: "a1", with: "race"))
+        a.send(to: b)
+        #expect(b.access == "fake-muse-race")
+        #expect(b.sync.scan(name: "B").isEmpty)
+        a.send(to: c)
+        #expect(!FileManager.default.fileExists(atPath: third.museAuth.path))
+        try c.put(Self.museOAuth)
+        #expect(c.sync.scan(name: "C").isEmpty)
+        _ = c.sync.materialize(name: "C")
+        #expect(c.access == "fake-muse-a1") // no local receipt authorizing removal
+    }
+
+    @Test func museOfflineSiblingRefreshAndStaleLogoutCannotReplaceRotation() throws {
+        let left = try Sandbox(), right = try Sandbox(), third = try Sandbox()
+        defer { left.remove(); right.remove(); third.remove() }
+        let a = try MuseMac(left), b = try MuseMac(right), c = try MuseMac(third)
+        try a.put(Self.museOAuth)
+        a.sync.scan(name: "A")
+        a.send(to: b)
+        a.send(to: c)
+        try a.put(Self.museOAuth.replacingOccurrences(of: "a1", with: "rotated"))
+        try b.put(Self.museOAuth.replacingOccurrences(of: "a1", with: "stale"))
+        b.sync.scan(name: "B")
+        b.send(to: a) // Before the watcher has scanned A.
+        #expect(a.access == "fake-muse-rotated")
+        a.sync.scan(name: "A")
+        try c.logout()
+        c.sync.scan(name: "C")
+        c.send(to: a)
+        b.send(to: a)
+        #expect(a.access == "fake-muse-rotated")
+        #expect(a.sync.scan(name: "A").isEmpty)
     }
 
     @Test func securityCLIKeychainSyncsClaudeSubscriptionAndAntigravityAndHandlesHexAndLocks() throws {

@@ -221,7 +221,13 @@ public func changesBaseOptions(_ branches: ChangesBranches, selected: String?, q
     }
     let refs = Dictionary(sorted.map { (key($0), $0) }, uniquingKeysWith: { a, _ in a })
     func identity(_ name: String) -> String {
-        guard !includeCurrent, !name.hasPrefix("refs/") else { return name }
+        if includeCurrent {
+            // Checkout/creation names are short: resolve a qualified recent, default or
+            // selection against the branch table instead of dropping it or echoing it raw.
+            guard name.hasPrefix("refs/") else { return name }
+            return sorted.first { $0.comparisonRef == name }.map(key) ?? name
+        }
+        guard !name.hasPrefix("refs/") else { return name }
         let prefix = name.hasPrefix("origin/") ? "refs/remotes/" : "refs/heads/"
         if refs[prefix + name] != nil { return prefix + name }
         return sorted.first { $0.name == name }?.comparisonRef ?? name

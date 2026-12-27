@@ -3239,7 +3239,8 @@ public final class SessionServer: @unchecked Sendable {
         // So does a question its harness still holds (`Agent.keptQuestion`).
         func asks(_ agent: Agent) -> Bool { agent.keptQuestion != nil && agent.engine == .muse && agent.movedTo == nil }
         let staleGoals = store.state.agents.contains { restored($0.goalState) != $0.goalState || waits($0) || asks($0) }
-        if staleGoals || !stale.isEmpty || deadInspectors || deadReviews || splitTerminals || staleRuns || !shellTabs.isEmpty
+        let staleReviews = store.state.agents.contains { $0.orchestrator?.work.contains { $0.reviewMark?.action == .readyToMerge } == true }
+        if staleReviews || staleGoals || !stale.isEmpty || deadInspectors || deadReviews || splitTerminals || staleRuns || !shellTabs.isEmpty
             || !runAgents.isEmpty || staleDesigns || !store.state.projects.isEmpty || !store.state.projectExecutions.isEmpty
             || store.state.agents.contains(where: { $0.coordinatorFor != nil }) {
             var restartWakes = Set<ProjectID>()
@@ -3251,6 +3252,12 @@ public final class SessionServer: @unchecked Sendable {
                         }
                     }
                     for i in state.agents.indices {
+                        if staleReviews, var lead = state.agents[i].orchestrator {
+                            for item in lead.work where item.reviewMark?.action == .readyToMerge {
+                                if let thread = item.threadID { lead.lookupUnavailable(thread) }
+                            }
+                            state.agents[i].orchestrator = lead
+                        }
                         state.agents[i].goalState = restored(state.agents[i].goalState)
                         if asks(state.agents[i]) {
                             state.agents[i].status = .blocked
@@ -7401,6 +7408,9 @@ public final class SessionServer: @unchecked Sendable {
         }
         fleet?.connectionClosed(client.fd)
         clients.removeValue(forKey: client.fd)
+        for (id, delivery) in peerDeliveries where delivery.receipt != nil && delivery.client === client && !delivery.dispatched {
+            peerDeliveries.removeValue(forKey: id)
+        }
         for span in client.personWrites { changes.endWrite(span) }
         client.personWrites.removeAll()
         for (token, request) in agentRequests where !request.deletionConfirmed && (request.caller === client || request.target === client) {
@@ -7694,6 +7704,23 @@ public final class SessionServer: @unchecked Sendable {
             applyAgentSession(agentID: agentID, piSessionID: piSessionID)
         case .setAgentChildren(let agentID, let children, let resultPending):
             applyAgentChildren(agentID: agentID, children: children, resultPending: resultPending)
+        case .childFast(let id, let agentID, let owner, let model, let cwd, let prompt):
+            guard client.childrenAgentID == agentID, let session = rpcThread(forAgent: agentID)?.session,
+                  session.processIdentifier == client.peerPID else {
+                reply(.error(id: id, code: "speed_refused", message: "No active parent controller."), to: client); return
+            }
+            Task { @MainActor in
+                let answer: ExtensionReply
+                do {
+                    try await self.authorizeChildFast(agentID: agentID, owner: owner, session: session,
+                                                      model: model, cwd: cwd, prompt: prompt)
+                    answer = .ok(id: id)
+                } catch { answer = .error(id: id, code: "speed_refused", message: String(describing: error)) }
+                self.queue.async {
+                    guard self.clients[client.fd] === client, client.childrenAgentID == agentID else { return }
+                    self.reply(answer, to: client)
+                }
+            }
         case .childScope(let id, let agentID, let sessionID, let userTimestamp):
             guard client.childrenAgentID == agentID, client.projectChildScopes else {
                 reply(.error(id: id, code: "child_scope", message: "Scoped child controller is not registered for this agent."), to: client); return
@@ -7871,7 +7898,7 @@ public final class SessionServer: @unchecked Sendable {
             routeAgentPeerRequest(.move(agentID: agentID, targetAgentID: targetAgentID, spaceID: spaceID), requestID: id, client: client)
         case .fleetListHosts, .fleetDispatch, .fleetDispatchStatus, .fleetDispatchMessage, .fleetDispatchCancel, .fleetDispatchClose, .fleetDispatchRename, .fleetListDispatches:
             break // Served ahead of the scope lists above (`serveFleetTool`).
-        case .spawnAgent(let id, let agentID, let cwd, let prompt, let model, let thinking, let place, let branch):
+        case .spawnAgent(let id, let agentID, let cwd, let prompt, let model, let thinking, let place, let branch, let speed):
             guard !cwd.isEmpty, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 reply(.error(id: id, code: "invalid", message: "cwd and prompt are required"), to: client)
                 return
@@ -7890,7 +7917,7 @@ public final class SessionServer: @unchecked Sendable {
                                      problem: spawnProblem(sender: agentID, cwd: cwd)) else { return }
             let pinnedBranch = branch.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
             routeAgentPeerRequest(.spawn(agentID: agentID, cwd: cwd, prompt: prompt, model: pinnedModel, thinking: level, place: place, branch: pinnedBranch,
-                                         byPerson: spawnByPerson(agentID)),
+                                         byPerson: spawnByPerson(agentID), speed: speed),
                                   requestID: id, client: client)
         case .createAutomation(let id, let name, let prompt, let cwd, let enabled, let start, let deleteAfterRun, let settings):
             let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -8633,23 +8660,67 @@ public final class SessionServer: @unchecked Sendable {
             peerDeliveries.removeValue(forKey: id)
             return
         }
+        if let wake = pending.receipt?.wake, !wake.allowed(on: self, for: pending.agentID) {
+            peerDeliveries.removeValue(forKey: id)
+            return
+        }
         pending.dispatched = true
         peerDeliveries[id] = pending
         thread.lastInputFromPerson = false
-        thread.send(id: UUID(), text: pending.text, delivery: .followUp, images: [], alone: true, fleetResultID: pending.fleetResultID,
-                    fromPerson: false) { [weak self] result in
-            // Refusal stays fenced until exit; successful dispatch or queueing is now tracked.
-            if case .accepted = result { self?.peerDeliveries.removeValue(forKey: id) }
+        let wake = pending.receipt?.wake
+        let operation = wake?.operation ?? UUID()
+        thread.send(id: operation, text: pending.text, delivery: .followUp, images: [], alone: true, fleetResultID: pending.fleetResultID,
+                    workReportBatch: pending.workReportBatch, fromPerson: false,
+                    authorization: wakeAuthorization(wake, for: pending.agentID)) { [weak self] result in
+            if case .accepted(let accepted) = result, accepted == operation {
+                self?.peerDeliveries.removeValue(forKey: id)?.receipt?.accepted()
+            } else if self?.peerDeliveries[id]?.receipt != nil {
+                // The Orchestrator's durable outbox still owns this work.
+                self?.peerDeliveries.removeValue(forKey: id)
+            }
+        }
+    }
+
+    // Recheck the outbox after asynchronous checkpoint preparation, without testing
+    // for an empty input lane: this very operation now occupies it.
+    private func wakeAuthorization(_ wake: OrchestratorWake?, for id: AgentID) -> () -> Bool {
+        guard let wake else { return { true } }
+        return { [weak self] in
+            guard let self else { return false }
+            return wake.current(on: self, for: id) && self.rpcThread(forAgent: id)?.historyUnread == false
         }
     }
 
     /// Push a peer-thread message to an agent's registered extension
     /// connection, or directly to a live non-Pi RPC thread for `.task` delivery.
     /// Returns false when the agent has no live connection/servable thread, or dispatch fails.
-    public func pushMessage(toAgent agentID: AgentID, text: String, delivery: AgentMessageDelivery = .task, fleetResultID: UUID? = nil) async -> Bool {
-        await withCheckedContinuation { continuation in
+    public func pushMessage(toAgent agentID: AgentID, text: String, delivery: AgentMessageDelivery = .task, fleetResultID: UUID? = nil,
+                            workReportBatch: NativeWorkReportBatch? = nil) async -> Bool {
+        await pushMessage(toAgent: agentID, text: text, delivery: delivery, fleetResultID: fleetResultID, workReportBatch: workReportBatch, wake: nil)
+    }
+
+    func pushMessage(toAgent agentID: AgentID, text: String, delivery: AgentMessageDelivery = .task,
+                     fleetResultID: UUID? = nil, workReportBatch: NativeWorkReportBatch? = nil, wake: OrchestratorWake?) async -> Bool {
+        if let wake, let report = wake.report, !text.utf8.elementsEqual(report.text.utf8) { return false }
+        let batch = wake == nil ? workReportBatch : wake?.report?.batch
+        return await withCheckedContinuation { continuation in
             queue.async { [self] in
-                guard !movingThreads.contains(agentID), peerDeliveries.count < 4096,
+                if let wake, wake.current(on: self, for: agentID),
+                   let thread = rpcThread(forAgent: agentID), thread.isServable {
+                    // A failed history read is not evidence the previous host never
+                    // sent this operation. Reconcile on the next idle wake after a full read.
+                    if thread.historyUnread {
+                        if !thread.historyWorkPending { thread.refreshMessages() }
+                        continuation.resume(returning: false)
+                        return
+                    }
+                    if wake.survived(in: thread) {
+                        continuation.resume(returning: true)
+                        return
+                    }
+                }
+                guard wake?.allowed(on: self, for: agentID) != false,
+                      !movingThreads.contains(agentID), peerDeliveries.count < 4096,
                       peerDeliveries.values.filter({ $0.agentID == agentID }).count < 64 else {
                     continuation.resume(returning: false)
                     return
@@ -8672,9 +8743,17 @@ public final class SessionServer: @unchecked Sendable {
                     }?.key ?? store.state.agents.first(where: { $0.id == agentID }).flatMap { agent in
                         store.state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: agent.paneID ?? PaneID())?.sessionID
                     }
-                    peerDeliveries[id] = PendingPeerDelivery(agentID: agentID, client: client, sessionID: runtime, text: text, delivery: delivery, fleetResultID: fleetResultID)
+                    peerDeliveries[id] = PendingPeerDelivery(agentID: agentID, client: client, sessionID: runtime, text: text,
+                                                             delivery: delivery, fleetResultID: fleetResultID, workReportBatch: batch)
+                    if let wake {
+                        peerDeliveries[id]?.receipt = OrchestratorReceipt(wake, continuation)
+                        queue.asyncAfter(deadline: .now() + .seconds(5)) { [weak self] in
+                            guard self?.peerDeliveries[id]?.dispatched == false else { return }
+                            self?.peerDeliveries.removeValue(forKey: id)
+                        }
+                    }
                     enqueuePayload(payload, to: client)
-                    continuation.resume(returning: clients[client.fd] === client)
+                    if wake == nil { continuation.resume(returning: clients[client.fd] === client) }
                     return
                 }
                 // Non-Pi harnesses (Kestrel, Muse, Claude, Codex, Antigravity) have no persistent extension socket;
@@ -8687,9 +8766,11 @@ public final class SessionServer: @unchecked Sendable {
                     return
                 }
                 thread.lastInputFromPerson = false
-                thread.send(id: UUID(), text: text, delivery: .followUp, images: [], alone: true,
-                            fleetResultID: fleetResultID, fromPerson: false) { result in
-                    if case .accepted = result { continuation.resume(returning: true) }
+                let operation = wake?.operation ?? UUID()
+                thread.send(id: operation, text: text, delivery: .followUp, images: [], alone: true,
+                            fleetResultID: fleetResultID, workReportBatch: batch, fromPerson: false,
+                            authorization: wakeAuthorization(wake, for: agentID)) { result in
+                    if case .accepted(let accepted) = result, accepted == operation { continuation.resume(returning: true) }
                     else { continuation.resume(returning: false) }
                 }
             }
@@ -11614,12 +11695,21 @@ public final class SessionServer: @unchecked Sendable {
     /// first. Any thread; `answer` is called on the server queue.
     public func relayToApp(_ job: AppRelayJob, answer: @escaping (AppRelayResult?) -> Void) {
         queue.async { [self] in
+            let confirmation: Bool
+            if case .confirmFastSpawn = job { confirmation = true } else { confirmation = false }
             guard let app = clients.values.first(where: {
                 $0.isLocal && $0.authenticated && $0.clientCapabilities.contains(RemoteProtocol.appRelayCapability)
+                    && (!confirmation || $0.clientCapabilities.contains(RemoteProtocol.fastSpawnConfirmationCapability))
             }) else { return answer(nil) }
             nextAppRelayToken += 1
-            appRelays[nextAppRelayToken] = (app.fd, answer)
-            send(.appRelay(token: nextAppRelayToken, job: job), to: app)
+            let token = nextAppRelayToken
+            appRelays[token] = (app.fd, answer)
+            send(.appRelay(token: token, job: job), to: app)
+            if confirmation {
+                queue.asyncAfter(deadline: .now() + 60) { [weak self] in
+                    self?.appRelays.removeValue(forKey: token)?.answer(nil)
+                }
+            }
         }
     }
 
@@ -12252,6 +12342,8 @@ public final class SessionServer: @unchecked Sendable {
         let text: String
         let delivery: AgentMessageDelivery
         let fleetResultID: UUID?
+        let workReportBatch: NativeWorkReportBatch?
+        var receipt: OrchestratorReceipt?
         var received = false
         var dispatched = false
     }
@@ -14535,6 +14627,7 @@ extension SessionServer {
         if fleet?.dispatch.holdsHandoff == true { return "moving a thread" }
         if keptStarts.values.contains(where: \.retrying) { return "starting an agent" }
         if !switchedTurnWaits.isEmpty { return "continuing a turn on another account" }
+        if peerDeliveries.values.contains(where: { $0.receipt != nil }) { return "delivering orchestrator news" }
         // One inside this process takes a message at once.
         if peerDeliveries.values.contains(where: { $0.delivery == .task && !$0.received && $0.client?.hostTools != nil }) { return "delivering a message" }
         // Prepared and sent to its agent in moments; then it is the agent's turn, and carried.
@@ -14727,7 +14820,8 @@ extension SessionServer {
             deliveries: peerDeliveries.map { id, pending in
                 HostHandoff.Delivery(id: id, agentID: pending.agentID, fd: pending.client.flatMap { $0.hostTools == nil ? $0.fd : nil },
                                      sessionID: pending.sessionID, text: pending.text, delivery: pending.delivery,
-                                     fleetResultID: pending.fleetResultID, received: pending.received, dispatched: pending.dispatched)
+                                     fleetResultID: pending.fleetResultID, workReportBatch: pending.workReportBatch,
+                                     received: pending.received, dispatched: pending.dispatched)
             },
             nextDeliveryID: nextPeerDeliveryID,
             kept: keptStarts.map { HostHandoff.Kept(session: $0.key, problem: $0.value.problem, openingPrompts: $0.value.openingPrompts) },
@@ -14741,7 +14835,7 @@ extension SessionServer {
         nextPeerDeliveryID = held.nextDeliveryID
         for saved in held.deliveries {
             var pending = PendingPeerDelivery(agentID: saved.agentID, client: saved.fd.flatMap { clients[$0] }, sessionID: saved.sessionID,
-                                              text: saved.text, delivery: saved.delivery, fleetResultID: saved.fleetResultID)
+                                              text: saved.text, delivery: saved.delivery, fleetResultID: saved.fleetResultID, workReportBatch: saved.workReportBatch)
             pending.received = saved.received
             pending.dispatched = saved.dispatched
             peerDeliveries[saved.id] = pending

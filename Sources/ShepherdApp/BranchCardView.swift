@@ -308,6 +308,9 @@ struct BranchCardView<Subagents: View>: View {
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.space)).maxY } action: { branchRowBottom($0) }
+        if let sync = git?.sync, sync.branch == card.branch {
+            SHDetailsRow(symbol: SHGlyph.resync.symbolName, label: "Sync") { Text(sync.detail) }
+        }
         if let pushing {
             // Nothing spins: the words shimmer while the push runs, and the row goes when it lands.
             SHDetailsRow(symbol: "arrow.triangle.pull", label: git?.sync?.ahead == nil ? "Pushing…" : "Pushing \(pushing) commit\(pushing == 1 ? "" : "s")")
