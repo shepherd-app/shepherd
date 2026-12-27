@@ -353,12 +353,22 @@ extension FleetDispatch {
             + "You start on \(branch); commit and push (git push -u origin \(branch)) unless the task names another branch." + tail
     }
 
-    private func prepared(_ id: UUID, _ outcome: Result<AgentID, RemoteCreateAgentError>) {
+    func prepared(_ id: UUID, _ outcome: Result<AgentID, RemoteCreateAgentError>) {
         snapshotsIn[id] = nil
         var settledAgent: AgentID?
         guard var entry = inbound[id], entry.record.state == .preparing else {
-            // Cancelled while it was being made: the thread that came out of it is stopped.
-            if case .success(let agent) = outcome { host.terminateThread(agent) }
+            // Cancelled while it was being made: the thread that came out of it is stopped. Name it on the
+            // receipt with its launch markers, so a local Stop proves its exit instead of assuming the signal
+            // landed, or stalling for markers that never come.
+            if case .success(let agent) = outcome {
+                host.terminateThread(agent)
+                if var late = inbound[id] {
+                    late.record.remoteAgentID = agent
+                    if let owned = host.localStopMarkers(late.record), !owned.isEmpty { late.localStopMarkers = owned }
+                    inbound[id] = late
+                    save()
+                }
+            }
             return
         }
         switch outcome {

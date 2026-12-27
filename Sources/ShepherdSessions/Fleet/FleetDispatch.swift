@@ -1653,10 +1653,26 @@ final class FleetDispatch: @unchecked Sendable {
         guard !cancelling.contains(cancel), let entry = inbound[id], matches(entry.record),
               let saved = savedInbound[id], matches(saved.record),
               saved.record.createdAt == entry.record.createdAt else { return }
-        // A later session's markers cannot substitute for a missing receipt after a crash.
+        // Nothing to stop, durably: no thread was ever made for this try and creation has drained. A thread
+        // that arrives late names itself on the receipt first (`prepared`), which takes the proof path below.
+        if entry == saved, !entry.record.state.isLive, entry.record.remoteAgentID == nil,
+           working[id] == nil, clones[id] == nil {
+            return cancelSettled(id, on: hostID)
+        }
+        // The run ended before the stop arrived: its thread idles and no turn is running. The idle thread is
+        // spared, as a remote stop spares it. A receipt this stop already drove to `cancelled` still proves
+        // the exit below, as does a thread that is still working or already gone.
+        if entry == saved, [.done, .failed].contains(entry.record.state),
+           working[id] == nil, clones[id] == nil, let agent = entry.record.remoteAgentID,
+           let facts = host.threadFacts(agent), facts.stopProblem == nil,
+           facts.status == .idle || facts.status == .done {
+            return cancelSettled(id, on: hostID)
+        }
+        // No receipt yet means no signal went out (control signals only after it commits), so the fence follows
+        // the thread as it stands. After the receipt the frozen markers stand: a later session's markers cannot
+        // substitute for a missing receipt after a crash.
         if !entry.cancelledBySender, entry.record.remoteAgentID != nil {
-            guard let owned = host.localStopMarkers(entry.record), !owned.isEmpty,
-                  entry.localStopMarkers == nil || entry.localStopMarkers == owned else { return }
+            guard let owned = host.localStopMarkers(entry.record), !owned.isEmpty else { return }
             inbound[id]?.localStopMarkers = owned
         }
         func verify(_ receipt: FleetDispatchRecord) {
