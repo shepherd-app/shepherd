@@ -650,13 +650,14 @@ struct HostChildLaunchTests {
     }
 
     @Test func cancellingAHandshakeThatOutlivesItsBoundReportsTheStop() async throws {
-        // The helper ignores SIGTERM, so get_state lapses while the stop is still escalating.
-        let runtime = try runtime(mode: "defiant", startBound: 0.3)
+        // get_state never answers, so the start bound lapses while the stop is still escalating
+        // past the helper's own unanswered clear_queue and abort. Cancel once its waiter exists.
+        let runtime = try runtime(mode: "hang", startBound: 0.3)
         defer { runtime.shutdown() }
         let cancellation = ToolCallCancellation()
         async let refused = start(runtime, cancellation: cancellation)
-        try await eventually("the helper's process") {
-            runtime.lock.withLock { runtime.runs.values.first?.process != nil }
+        try await eventually("get_state in flight") {
+            runtime.lock.withLock { !(runtime.runs.values.first?.waiting.isEmpty ?? true) }
         }
         cancellation.cancel()
         let said = refusal(await refused)

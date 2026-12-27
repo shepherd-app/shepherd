@@ -1534,8 +1534,9 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       const first = type === "prompt" && !fields.streamingBehavior;
       if (first) { run.launchPromptID = id; }
       const unanswered = reason => {
-        // Cancellation takes precedence over uncertainty: a prompt withdrawn by a stop reports the stop.
-        if (run.cancelled) { reject(Error(run.error || "Parent session ended or dispatch cancelled")); return; }
+        // Cancellation takes precedence over uncertainty: a command that lapses after a stop, or after
+        // its parent went away, reports that instead of timing out or asking whether work began.
+        if (run.cancelled || !current(run)) { reject(Error(run.error || "Parent session ended or dispatch cancelled")); return; }
         if (first) {
           reason += `. Whether the helper began the task is unknown. Check ${run.sessionFile} and the working folder before retrying.`;
         }
@@ -1869,10 +1870,13 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       await command(run, "prompt", { message, ...(images?.length ? { images } : {}) }, timers.promptBound);
       // The acknowledgement may have landed while a stop was already under way. A prompt that only
       // finished because its waiter settled reports the stop, like the host runtime, after it ends.
-      if (!current(run) || signal?.aborted || run.cancelled) throw new Error("Parent session ended or dispatch cancelled");
+      if (!current(run) || signal?.aborted || run.cancelled) throw new Error(run.error || "Parent session ended or dispatch cancelled");
     } catch (error) {
       const hint = run.engine === "pi" ? missingProviderHint(run.model, error.message) : "";
       if (hint) error = new Error(error.message.trimEnd() + hint);
+      // Cancellation takes precedence over every startup diagnosis: a negative response or a write
+      // error that lands mid-stop or mid-shutdown reports that instead of its own reason.
+      if (!current(run) || signal?.aborted || run.cancelled) error = new Error(run.error || "Parent session ended or dispatch cancelled");
       await stop(run, clip(error.message), { failed: !signal?.aborted && current(run) }); throw error;
     }
     finally { signal?.removeEventListener("abort", abort); stopWithParent.delete(run); }

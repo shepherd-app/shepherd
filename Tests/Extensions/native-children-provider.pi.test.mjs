@@ -502,7 +502,61 @@ test("an acknowledgement that lands during a stop still reports the stop", async
           } catch { return false; }
         });
         controller.abort();
-        await assert.rejects(started, /Parent session ended or dispatch cancelled/);
+        await assert.rejects(started, /Cancelled/);
+        const [row] = await h.call("result", {});
+        const stopped = await h.call("result", { id: row.id });
+        assert.equal(stopped.state, "stopped");
+        assert.equal(stopped.error, "Cancelled");
+      } finally { await h.shutdown(); }
+    });
+  } finally { server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a negative acknowledgement that lands during a stop reports the stop", async () => {
+  const dir = tempDir("route-nack-stop");
+  const server = net.createServer(socket => {
+    socket.on("error", () => {});
+    socket.on("data", children.jsonLines(frame => {
+      if (frame.type !== "resolveChildModel") return;
+      socket.write(JSON.stringify({ id: frame.id, type: "childModel", model: "kestrel:fixture/fixture" }) + "\n");
+    }, error => socket.destroy(error)));
+  });
+  try {
+    const env = fixtureParentEnv(dir, scratchHome(dir));
+    await new Promise(resolve => server.listen(env.SHEPHERD_SOCKET, resolve));
+    const script = path.join(dir, "fake-kestrel.mjs");
+    put(script, `
+      import { createInterface } from "node:readline";
+      import { appendFileSync } from "node:fs";
+      const arg = key => process.argv[process.argv.indexOf(key) + 1];
+      const model = { provider: arg("--provider-label"), id: arg("--model") };
+      const send = frame => console.log(JSON.stringify(frame));
+      send({ type: "extension_ui_request", method: "notify", message: JSON.stringify({ shepherdChildTools: arg("--tools").split(",") }) });
+      let promptId;
+      for await (const line of createInterface({ input: process.stdin })) {
+        const { id, type, message } = JSON.parse(line);
+        if (type === "prompt") { appendFileSync(arg("--session-dir") + "/prompts", message); promptId = id; continue; }
+        // The stop's first command races the prompt it interrupts: refuse the prompt now that a stop is under way.
+        if (type === "clear_queue" && promptId) send({ type: "response", id: promptId, success: false, error: "negative acknowledgement" });
+        send({ id, type: "response", success: true, data: { model, models: [model], levels: ["high"], thinkingLevel: arg("--thinking") } });
+      }`);
+    const setup = { command: [process.execPath, script], endpointProviders: ["fixture"] };
+    await withEnv({ ...env, SHEPHERD_CHILD_MODEL_ROUTE: "1", SHEPHERD_KESTREL_CHILD: JSON.stringify(setup) }, async () => {
+      const h = await harness(dir, { models: [], timers: { setInterval, clearInterval, promptBound: 30_000 } });
+      try {
+        const controller = new AbortController();
+        const started = h.call("start", { task: "nack", model: "fixture/fixture:high" }, controller.signal);
+        await until(() => {
+          try {
+            return fs.readdirSync(path.join(dir, "children")).some(id => fs.existsSync(path.join(dir, "children", id, "prompts")));
+          } catch { return false; }
+        });
+        controller.abort();
+        await assert.rejects(started, (error) => {
+          assert.match(error.message, /Cancelled/);
+          assert.doesNotMatch(error.message, /negative acknowledgement/);
+          return true;
+        });
         const [row] = await h.call("result", {});
         const stopped = await h.call("result", { id: row.id });
         assert.equal(stopped.state, "stopped");
