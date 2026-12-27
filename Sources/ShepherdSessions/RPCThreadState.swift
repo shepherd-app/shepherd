@@ -155,6 +155,7 @@ final class RPCThreadState {
     /// Installed by SessionServer: this start's outcome, and first, that it ran out of time. Called on the session queue.
     var onStartupEnded: ((AgentStartupReceipt.Status) -> Void)?
     var onStartupExpired: (() -> Void)?
+    var onStartupStopped: (() -> Void)?
     /// Installed by SessionServer: called once, on the session queue, when the thread first
     /// serves (pi has answered `get_state` and `get_messages`).
     var onServable: (() -> Void)?
@@ -182,7 +183,8 @@ final class RPCThreadState {
     /// How often in a row the queue's own delivery was refused its recovery save.
     var drainSaveRefusals = 0
     /// Requests get a snapshot rather than `native_starting`.
-    var isServable: Bool { !awaitingStartupBinding && hasBooted }
+    private var startupTerminated = false
+    var isServable: Bool { !startupTerminated && !awaitingStartupBinding && hasBooted }
     private var hasBooted: Bool { piSessionID != nil && !historyPending && !originsPending }
     var awaitingStartupBinding = false
     /// Everything but its pane's binding is there (for tests).
@@ -1533,7 +1535,10 @@ final class RPCThreadState {
                 return
             }
             switch request {
-            case .snapshot(_, nil, _) where startupDialogs && bootstrapFailure == nil && (!dialogs.isEmpty || !questions.isEmpty), .answer:
+            case .snapshot(_, nil, _) where startupDialogs && bootstrapFailure == nil && (startup != nil || !dialogs.isEmpty || !questions.isEmpty), .answer:
+                break
+            case .abort where startup != nil || startupTerminated:
+                // Use the ordinary generation and operation table, including duplicate replies.
                 break
             case .send where holdsSendsWhileStarting && inputAuthorization()
                 && holdSend(request, alone: olderClient || isolateSend, completion: completion):
@@ -1774,6 +1779,19 @@ final class RPCThreadState {
                 if interruptsBackgroundWait, case .accepted = result { self?.signalParentInput(waiting: true) }
                 completion(result)
             }
+        case .abort where !isServable:
+            guard inputAuthorization(), let startup, !startupTerminated,
+                  !openingPrompts.contains(where: { $0.entry.id == operationID }) else {
+                completion(.failure(code: "invalid", message: "Refresh the thread before stopping this start."))
+                return
+            }
+            // Fence readiness synchronously. Neither finish callbacks nor a late bootstrap
+            // response while the child exits may make the opening deliverable again.
+            startupTerminated = true
+            onStartupStopped?()
+            startup.finish(.cancelled)
+            session.kill()
+            completion(accepted)
         case .abort:
             // Stopping refuses what pi is waiting on: a question has no Dismiss, and a turn
             // waiting on an answer would not stop.
@@ -2372,7 +2390,7 @@ final class RPCThreadState {
     /// A late bootstrap reply must not flush unread prompts while the timed-out
     /// process is being reaped. Retry takes them only after the process exits.
     func expireStartup() {
-        announcedServable = true
+        startupTerminated = true
         session.kill()
     }
 
@@ -2508,7 +2526,7 @@ final class RPCThreadState {
     /// meanwhile (`persist_failed`, which took nothing), is sent again after a while; then it waits in the paused queue.
     /// A held message that pi refused gives back the design references' copies it carried (`onDesignPayloadsWithdrawn`).
     /// Its sender was already told it was taken, so the thread says why it wasn't, with its words.
-    private func deliverOpeningPrompt(_ item: QueueItem, attempt: Int = 0, then next: @escaping () -> Void = {}) {
+    private func deliverOpeningPrompt(_ item: QueueItem, attempt: Int = 0, fenced: Bool = false, then next: @escaping () -> Void = {}) {
         let sessionID = session.id, id = item.entry.id, generation = generation
         guard NativeImage.fitOneSend(item.images) else {
             startup?.refused(id, reason: "Opening images exceed the size limit.")
@@ -2516,6 +2534,17 @@ final class RPCThreadState {
             stagingOpenings.removeAll { $0.entry.id == id }
             if !item.designPayloads.isEmpty { onDesignPayloadsWithdrawn?(item.designPayloads) }
             next()
+            return
+        }
+        // Commands can bypass normal message admission. Retire the durable unread
+        // proof before even a command can reach the harness.
+        if !fenced, item.entry.text.hasPrefix("/") {
+            let candidate = checkpointForInput(item, pending: true)
+            prepareRecovery(candidate, operation: id) { [weak self] saved in
+                guard let self, self.session.isAlive, self.stagingOpenings.contains(where: { $0.entry.id == id }) else { return }
+                guard saved else { self.sendOpeningLater(item, attempt: attempt, then: next); return }
+                self.deliverOpeningPrompt(item, attempt: attempt, fenced: true, then: next)
+            }
             return
         }
         pushRunArmed = true

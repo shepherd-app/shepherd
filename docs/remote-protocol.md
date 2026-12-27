@@ -85,7 +85,7 @@ Multi-select questions need no capability: dialog carries `multiple`, answered w
   - `agent.sideChat.v1` (`/btw`): unlisted read-only fork, replaced on new `/btw`, deleted with parent (`deleteKeepingWorktree`).
   - `push.mute.v1`: persists `Agent.pushMuted`.
   - `agent.children.v1`: pushes `agentChildrenChanged` on change and connect.
-  - `agent.restart.v1`: Retry for stopped harness (never missing folder).
+  - `agent.restart.v1`: Retry for stopped harness (never missing folder). For a held opening only the person's Retry echoes the current `startProblem.heldOpening` (process session and original operation IDs) as `restartPi.retry` with a harness-qualified model. A legacy restart, sign-in, installation or picker selection cannot release it. A local state fetch can include `pendingLocalStarts`: after a lost create reply, wait until the reserved ID settles before using its presence or absence.
   - `review.commit.v1`: commit from review, polled via `worktreeStatus`.
 - **Terminals:** tabs only, never splits (`openPane` ignores `axis`/`relativeTo`; `resizePaneSplit` → `unsupported`; closing thread pane → `not_closable`). Gated by `pane.control.v1`, `terminal.activity.v1`, `terminal.control.v1`, and `terminal.start.v1` (`startTerminal(paneID:)` starts selected auxiliary terminal on activation; hidden views/polls never start processes).
 - **Files (`files.v1`, client must advertise):** paths relative to thread folder (no `/`, `~`, `.`, `..`, symlink escapes). Listings scan ≤ 10,000 and return ≤ 2,000 (`truncated`). UTF-8 read/write/create ≤ 256 KiB. `files.write.v1` requires matching `expected` text (else `.changed`, never creates). `files.create.v1` never overwrites and adds `modified` (iPhone Files provider saves conflicts as `"name (iPhone).ext"`).

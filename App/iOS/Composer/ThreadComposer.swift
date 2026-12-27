@@ -313,17 +313,10 @@ struct ThreadComposer: View {
                           startsOn: startsOnModel(store, host: host))
     }
 
-    /// The thread couldn't start: a model picked now starts it, on this device's say.
+    /// The model chip edits the choice displayed for Retry; it never starts a process.
     private func startsOnModel(_ store: NativeThreadStore, host: MobileHost?) -> ((String) -> Void)? {
-        guard project == nil, store.startProblem?.cause != nil, restartOffered(host), let client = host?.connectedClient else { return nil }
-        let agent = ref.agent, engine = hosts.agent(ref)?.engine ?? .pi
-        return { picked in
-            Task {
-                await NativeStartRestart.use(picked, on: engine, store: store, offered: true, connected: true,
-                                             send: { try await client.agentAction(agentID: agent, action: $0) },
-                                             ask: { try await client.nativeThread(agentID: agent, request: $0) })
-            }
-        }
+        guard project == nil, store.startProblem?.cause != nil, restartOffered(host), host?.connectedClient != nil else { return nil }
+        return { store.stageStartModel($0) }
     }
 
     /// Asks the catalog again for a new connection, or once the thread reports a thinking level.
@@ -408,8 +401,9 @@ struct ThreadComposer: View {
                 // The thinking level shows where the pill has room (480pt and wider), in a design's chat too (iPadDesign), and on the
                 // stacked card's row of buttons (DuoComposerA).
                 let engine = project?.engine ?? hosts.agent(ref).map { $0.engine ?? .pi }
-                ModelChip(harness: conversation?.model?.shownHarness(store, engine: engine ?? .pi) ?? engine,
-                          model: conversation?.model.map { $0.modelID(store, engine: project?.engine ?? .pi) ?? "Default model" } ?? store.model
+                let staged = store.stagedStartModel.map(AgentEngine.parse)
+                ModelChip(harness: staged?.engine ?? conversation?.model?.shownHarness(store, engine: engine ?? .pi) ?? engine,
+                          model: staged?.model ?? conversation?.model.map { $0.modelID(store, engine: project?.engine ?? .pi) ?? "Default model" } ?? store.model
                             ?? store.startProblem?.cause?.model.map { AgentEngine.parse($0).model },
                           thinking: (wide && !compact) || stacked ? (conversation?.model?.shownThinking(store) ?? store.thinking).map(NativeThinkingLevel.title) : nil,
                           canChange: live && (conversation != nil || store.supportedActions.contains("setModel") || startsOnModel(store, host: host) != nil)) {

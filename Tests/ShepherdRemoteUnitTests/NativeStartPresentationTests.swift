@@ -215,6 +215,20 @@ struct NativeStartRestartTests {
         NativeStartBanner(store: store, offered: true, connected: true, host: "orbit")
     }
 
+    @Test func pickingDoesNotSubmitAndRetryNamesOnlyTheLastChoice() async {
+        var problem = NativeStartProblem(kind: .exited, cause: .init(reason: .exited, harness: "pi", model: "stub/a"), holdsMessage: true)
+        problem.heldOpening = HeldOpening(sessionID: SessionID(), operationID: UUID())
+        let (store, host, task) = await stopped(problem)
+        defer { task.cancel() }
+        store.stageStartModel("stub/b")
+        store.stageStartModel("kestrel:stub/c")
+        #expect(store.startRestart == nil && store.startProblem == problem)
+        host.starting = true
+        var sent: [RemoteAgentAction] = []
+        await NativeStartRestart.perform(.retry, store: store, offered: true, connected: true) { sent.append($0) }
+        #expect(sent == [.restartPi(newConversation: false, model: "kestrel:stub/c", retry: problem.heldOpening)])
+    }
+
     @Test func retrySendsRestartPiAndTheThreadReadsAsStartingUntilPiIsUp() async {
         let (store, host, task) = await stopped(NativeStartProblem(kind: .stopped, signal: 9))
         defer { task.cancel() }

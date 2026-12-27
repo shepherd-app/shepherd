@@ -1,4 +1,16 @@
 import Foundation
+import ShepherdCore
+
+/// Identifies a single failed attempt, not merely the conversation it belongs to.
+public struct HeldOpening: Codable, Hashable, Sendable {
+    public let sessionID: SessionID
+    public let operationID: UUID
+
+    public init(sessionID: SessionID, operationID: UUID) {
+        self.sessionID = sessionID
+        self.operationID = operationID
+    }
+}
 
 /// Why an agent's pi stopped, before it served its thread or on its own after: the host names the
 /// cause from pi's exit and its last lines on stderr, keeps the agent, and says so in the
@@ -53,6 +65,7 @@ public struct NativeStartProblem: Codable, Hashable, Sendable {
     public var cause: NativeStartCause?
     /// The thread's first message was never read, and the host holds it for Retry. nil when it holds none.
     public var holdsMessage: Bool?
+    public var heldOpening: HeldOpening?
 
     public init(kind: Kind, exitCode: Int32? = nil, signal: Int32? = nil, lines: [String] = [], resumesOnSend: Bool? = nil,
                 cause: NativeStartCause? = nil, holdsMessage: Bool? = nil) {
@@ -65,7 +78,7 @@ public struct NativeStartProblem: Codable, Hashable, Sendable {
         self.resumesOnSend = resumesOnSend
     }
 
-    private enum CodingKeys: String, CodingKey { case kind, exitCode, signal, lines, resumesOnSend, cause, holdsMessage }
+    private enum CodingKeys: String, CodingKey { case kind, exitCode, signal, lines, resumesOnSend, cause, holdsMessage, heldOpening }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -76,6 +89,7 @@ public struct NativeStartProblem: Codable, Hashable, Sendable {
         resumesOnSend = try? c.decodeIfPresent(Bool.self, forKey: .resumesOnSend)
         // A reason a newer host names leaves `kind` and `lines` to say it.
         cause = try? c.decodeIfPresent(NativeStartCause.self, forKey: .cause)
+        heldOpening = try? c.decodeIfPresent(HeldOpening.self, forKey: .heldOpening)
         holdsMessage = try? c.decodeIfPresent(Bool.self, forKey: .holdsMessage)
     }
 }

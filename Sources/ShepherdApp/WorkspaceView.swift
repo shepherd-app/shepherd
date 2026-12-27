@@ -605,7 +605,7 @@ struct PaneLeafView: View, Equatable {
                         undo: { [vm] in await vm.undoTurn(.local(agentID), turnID: $0) },
                         redo: { [vm] in await vm.redoTurn(.local(agentID), turnID: $0) },
                         view: { [vm] turnID, path, paths in vm.openFileViewer(agentID, turnID: turnID, path: path, paths: paths) }),
-                    restartPi: { [vm] in vm.retryAgentStart(agentID, newConversation: $0) },
+                    restartPi: { [vm] in vm.retryAgentStart(agentID, newConversation: $0, deliberate: !$0) },
                     authNotice: model.authNotice,
                     authActions: ThreadAuthActions(
                         signIn: { [vm] provider in vm.openSignIn(provider, origin: .agentCard, agentID: agentID) },

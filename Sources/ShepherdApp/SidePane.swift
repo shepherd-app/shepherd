@@ -235,7 +235,7 @@ struct SideChatTab: View {
                 preview: piSessionID.map { [vm, cwd] in PiSessionFile.previewLoader(sessionID: $0, cwd: cwd ?? "", sessionsRoot: vm.pi.sessionsRoot) },
                 agentName: "Side chat",
                 workingDirectory: cwd,
-                restartPi: { [vm, sideChatID] in vm.retryAgentStart(sideChatID, newConversation: $0) })
+                restartPi: { [vm, sideChatID] in vm.retryAgentStart(sideChatID, newConversation: $0, deliberate: !$0) })
             // A side chat is never the selection: the person is on it while they watch its owner and its tab shows.
             .announcesUnsentMessages(of: vm.threadStores.store(for: sideChatID)) { [vm, owner, active] in
                 guard active else { return false }

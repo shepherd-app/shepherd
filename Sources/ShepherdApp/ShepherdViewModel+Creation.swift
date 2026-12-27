@@ -247,7 +247,25 @@ extension ShepherdViewModel {
                     spaceID: space.id, prompt: config.initialPrompt, images: config.initialImages, model: config.model,
                     thinking: config.thinking, agentID: id)))
             } else {
-                _ = try await remoteHosts.startThread(hostID: host.id, start)
+                do {
+                    _ = try await remoteHosts.startThread(hostID: host.id, start)
+                } catch let error as RemoteHostClientError {
+                    switch error {
+                    case .timeout, .disconnected, .outcomeUnknown, .system, .rejected("protocol", _),
+                         .rejected("outcome_unknown", _), .rejected("starting", _):
+                        // A push can precede a failed checkout; absence can precede admission.
+                        // Never send the create again. Wait for this ID to settle on this Mac.
+                        while true {
+                            if let client = try? remoteHosts.thisMacHost(),
+                               let created = try? await client.localStartResult(id) {
+                                guard created else { throw error }
+                                break
+                            }
+                            try await Task.sleep(for: .milliseconds(500))
+                        }
+                    default: throw error
+                    }
+                }
             }
         } catch {
             onPush.cancel()

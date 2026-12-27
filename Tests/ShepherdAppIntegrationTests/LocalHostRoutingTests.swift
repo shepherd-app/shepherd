@@ -180,6 +180,33 @@ struct LocalHostRoutingTests {
         try? FileManager.default.removeItem(at: other)
     }
 
+    @Test func lostCreationReplyDoesNotRestoreASendableDuplicate() async throws {
+        try StubPi.installAsEngine()
+        let s = try await Self.setUp()
+        defer { s.stop() }
+        let server = s.host.server
+        let create = try #require(server.onRemoteCreateAgent)
+        let calls = Locked([AgentID]())
+        server.onRemoteCreateAgent = { [weak server] request, done in
+            if let id = request.agentID { calls.withValue { $0.append(id) } }
+            create(request) { result in
+                server?.dropLocalClients()
+                done(result)
+            }
+        }
+        s.vm.openNewThread(in: s.space.id)
+        s.vm.newThread.prompt = "tools:0 once"
+        try await eventuallyOnMain("ready") { s.vm.newThread.blocker(s.vm) == nil }
+        s.vm.newThread.send(s.vm)
+        try await eventuallyOnMain("reconnected with the original thread", timeout: .seconds(30)) {
+            guard let id = calls.current.first else { return false }
+            return s.vm.localHost?.phase == .connected && s.vm.selectedAgentID == id
+                && s.onHost(id) != nil && !s.vm.sidebarPreparingOpeningTurns.contains(id)
+        }
+        #expect(calls.current.count == 1)
+        #expect(s.vm.newThread.prompt.isEmpty && s.vm.newThread.error == nil)
+    }
+
     @Test func aNewThreadStartsOnTheHostAndIsSelectedHere() async throws {
         try StubPi.installAsEngine()
         let s = try await Self.setUp()

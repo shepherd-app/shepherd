@@ -10,7 +10,7 @@ struct ThreadStartActions: Equatable {
     /// This Mac's own app can install a harness for it.
     var installs: Bool
     var perform: (NativeStartAction) -> Void
-    /// Starts the thread on another model, as a picker lists it.
+    /// Stages a choice for Retry, as a picker lists it.
     var useModel: (String) -> Void
 
     static func == (a: Self, b: Self) -> Bool { a.host == b.host && a.installs == b.installs }
@@ -37,7 +37,7 @@ struct ThreadStartSection: View {
         if let actions {
             if let problem = store.startProblem, let cause = problem.cause, let said = problem.explained(host: actions.host) {
                 SHStartProblemCard(
-                    title: said.title, message: said.message, source: cause.source(thinking: store.thinking, host: actions.host),
+                    title: said.title, message: said.message, source: store.stagedStartModel ?? cause.source(thinking: store.thinking, host: actions.host),
                     details: problem.causeDetails,
                     actions: problem.actions(canRestart: true, canLocateFolder: true, installs: actions.installs).map { action in
                         .init(action.title) { if action == .chooseModel { choose(cause) } else { actions.perform(action) } }
@@ -52,7 +52,7 @@ struct ThreadStartSection: View {
 
     private func choose(_ cause: NativeStartCause) {
         picker.open(context?.known(hostID).map { HarnessModelPicker(listing: $0.forNewThreads) },
-                    recent: RecentModels.load().map(\.id), current: cause.listedModel)
+                    recent: RecentModels.load().map(\.id), current: store.stagedStartModel ?? cause.listedModel)
         choosing = true
     }
 
@@ -74,6 +74,6 @@ struct ThreadStartSection: View {
     private func load(_ cause: NativeStartCause) async {
         let listing = if let remoteListing { await remoteListing() } else { await context?.listing() }
         guard let listing, !Task.isCancelled else { return }
-        picker.update(HarnessModelPicker(listing: listing.forNewThreads), current: cause.listedModel)
+        picker.update(HarnessModelPicker(listing: listing.forNewThreads), current: store.stagedStartModel ?? cause.listedModel)
     }
 }

@@ -11,6 +11,7 @@ final class HarnessSwitchPending {
     let sourceSession: String?
     let sourceGeneration: String?
     var target: AgentEngine
+    var retry: HeldOpening?
     var model: String
     /// A direct native pick, not the Project replaying its already-saved choice.
     var projectPick: ProjectModelPick?
@@ -68,11 +69,35 @@ final class HarnessSwitchPending {
 extension SessionServer {
     static let staleHandOff = NativeThreadResult.failure(code: "stale_session", message: "Refresh the thread before acting.")
 
+    /// Enter the ordinary hand-off only for a validated choice on the still-stopped attempt.
+    @MainActor
+    func retryOnAnotherHarness(_ agent: Agent, retry: HeldOpening, model: String) async throws {
+        let result = await withCheckedContinuation { (done: CheckedContinuation<NativeThreadResult, Never>) in
+            queue.async {
+                guard self.canRetry(retry, agent: agent.id), self.harnessSwitches[agent.id] == nil,
+                      self.store.state.agents.first(where: { $0.id == agent.id }) == agent else {
+                    done.resume(returning: Self.staleHandOff)
+                    return
+                }
+                let pick = NativeThreadRequest.setModel(expectedSessionID: "", generation: "", operationID: UUID(), model: model)
+                if self.routeHarnessChange(pick, agent: agent, retry: retry, reply: { done.resume(returning: $0) }) != nil {
+                    done.resume(returning: Self.staleHandOff)
+                }
+            }
+        }
+        if case .failure(_, let reason) = result { throw RemoteCreateAgentError(reason) }
+    }
+
     /// Server queue: a model pick. Nil when it moves the thread (answered through `reply`); otherwise the request to go
     /// on with, a harness's lead taken off a model on the thread's own harness.
-    func routeHarnessChange(_ request: NativeThreadRequest, agent: Agent, projectReplay: Bool = false,
+    func routeHarnessChange(_ request: NativeThreadRequest, agent: Agent, projectReplay: Bool = false, retry: HeldOpening? = nil,
                             reply: @escaping (NativeThreadResult) -> Void) -> NativeThreadRequest? {
         guard case .setModel(let expected, let generation, let operationID, let picked) = request else { return request }
+        if let pane = agent.paneID, let tab = store.state.tabs.first(where: { $0.id == agent.tabID }),
+           let session = tab.layout.leaf(withID: pane)?.sessionID, heldIdentity(session) != retry {
+            reply(Self.staleHandOff)
+            return nil
+        }
         let current = agent.engine ?? .pi
         // A lead names the harness ("kestrel:…", "pi:…"); a bare id is a model of the thread's own harness, as every
         // client has always sent for a thread's own models.
@@ -155,6 +180,7 @@ extension SessionServer {
             return nil
         }
         let pending = HarnessSwitchPending(operationID: operationID, target: target, model: model, source: live)
+        pending.retry = retry
         pending.projectPick = projectReplay ? nil : projectModelPick(agent.id, model: target.qualified(model))
         harnessSwitches[agent.id] = pending
         // An idle thread's helpers would end with its engine: the move waits for them, as a running thread's does.
@@ -413,6 +439,7 @@ extension SessionServer {
         var agent: Agent
         var cwd: String
         var sessionID: SessionID?
+        var retry: HeldOpening?
         var wasRunning: Bool
         var from: AgentEngine
         var target: AgentEngine
@@ -459,7 +486,7 @@ extension SessionServer {
         if let sessionID = plan.sessionID { await waitForExit(sessionID) }
         let name = await enqueueValue { self.harnessName(plan.target) }
         do {
-            let level = await handOffThinking(plan)
+            let level = plan.retry == nil ? await handOffThinking(plan) : plan.thinking
             let seed = try await carryConversation(plan, thinking: level)
             try await enqueue {
                 guard let index = self.store.state.agents.firstIndex(where: { $0.id == agentID }) else { throw HarnessHistory.Failure(description: "The thread is gone.") }
@@ -470,7 +497,7 @@ extension SessionServer {
                 }
             }
             if let seed { pendingSeeds[agentID] = seed }
-            let outcome = await startForHandOff(plan.agent.id, model: plan.model)
+            let outcome = await startForHandOff(plan.agent.id, model: plan.model, retry: plan.retry)
             pendingSeeds[agentID] = nil
             if case .failed(let reason) = outcome { throw HarnessHistory.Failure(description: reason) }
             if let goal = plan.goal { await resumeCarriedGoal(agentID, goal) }
@@ -635,7 +662,7 @@ extension SessionServer {
             return nil
         }
         handingOff.insert(agentID)
-        var plan = HandOffPlan(agent: agent, cwd: AgentLaunch.resolvedCwd(leaf.cwd), sessionID: leaf.sessionID, wasRunning: false,
+        var plan = HandOffPlan(agent: agent, cwd: AgentLaunch.resolvedCwd(leaf.cwd), sessionID: leaf.sessionID, retry: pending.retry, wasRunning: false,
                                from: agent.engine ?? .pi, target: pending.target, model: pending.model,
                                previousModel: agent.model, thinking: agent.thinkingLevel, projectPick: pending.projectPick, restart: pending.restart, whole: pending.whole,
                                checkpoint: handOffCheckpoint(for: agentID),
@@ -795,15 +822,20 @@ extension SessionServer {
     /// Starts the thread's engine as the move's own start, and waits until it serves the thread (its recovery restored)
     /// or stops before it does.
     @MainActor
-    private func startForHandOff(_ agentID: AgentID, model: String?) async -> StartOutcome {
+    private func startForHandOff(_ agentID: AgentID, model: String?, retry: HeldOpening? = nil) async -> StartOutcome {
         guard let agent = state.agents.first(where: { $0.id == agentID }) else { return .failed("The thread is gone.") }
         var spawn = AgentSpawn(agent: agent, cwd: "", settings: harnessSwitchHosting?.launch() ?? AgentLaunchSettings())
         if let hosting = harnessSwitchHosting { spawn.mcp = hosting.mcp }
         spawn.handOff = true
+        spawn.retry = retry
+        if retry != nil, let model { spawn.retryRoute = (agent.engine ?? .pi).rawValue + ":" + model }
         if let model { spawn.takeModelOverride = { model } }
         let started: SessionInfo
         do {
             guard let info = try await respawnAgent(spawn) else { return .failed("Its engine did not start.") }
+            // Binding commits a deliberate Retry. A later Stop or failed boot must keep
+            // this attempt, never roll back and replay the old harness checkpoint.
+            if retry != nil { return .served }
             started = info
         } catch let failed as PaneBindingFailed {
             killSession(failed.sessionID)

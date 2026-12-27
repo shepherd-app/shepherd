@@ -374,6 +374,27 @@ struct AgentRecoveryTests {
         #expect(pi.stdin("prompt").count == 1, "The current opening prompt is not an old recovery checkpoint")
     }
 
+    @Test func crashAfterOpeningWriteDoesNotOfferRetryOrReplay() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let pi = try await PiAgent.launch(on: host, env: ["STUB_PI_STARTUP_GATE": "boot", "STUB_PI_PROMPT_GATE": "wait"])
+        let opening = try #require(OpeningPrompt("tools:0 once", agentID: pi.agent.id))
+        await host.server.sendOpeningPrompt(opening, sessionID: pi.sessionID)
+        #expect(try store(host).checkpoint(for: pi.agent.id)?.unreadOpenings == [opening.operationID])
+        try Data().write(to: host.dir.appendingPathComponent("boot"))
+        _ = try await pi.waitForStdin("prompt")
+        let copy = try crashCopy(of: host)
+        let restarted = try ScratchServer(dir: copy)
+        defer { restarted.stop() }
+        let saved = try #require(try store(restarted).checkpoint(for: pi.agent.id))
+        #expect(saved.unreadOpenings == nil && saved.pending.first?.entry.id == opening.operationID)
+        #expect(restarted.server.state.agents.first?.startPhase == nil)
+        let restored = try await resume(pi, on: restarted)
+        let paused = try await restored.snapshot { $0.queue?.paused == true }
+        #expect(paused.queue?.items.first?.text == opening.text)
+        #expect(restored.stdin("prompt").isEmpty && restored.stdin("resume_session").isEmpty)
+    }
+
     @Test func failedStartsDoNotConsumeRecoveryOrOverwriteItsCheckpoint() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }

@@ -188,7 +188,6 @@ extension SessionServer {
         spawn.checksResume = checksResume
         if let model { spawn.takeModelOverride = { model } }
         do {
-            try await checkRetry(agent, model: model)
             _ = try await respawnAgent(spawn)
         } catch let failed as PaneBindingFailed {
             killSession(failed.sessionID)
@@ -381,10 +380,36 @@ extension SessionServer {
             let outcome = await handleTerminalRequest(.open(agentID: agentID, axis: .vertical, cwd: target, relativeTo: nil, command: command),
                                                       hosting: hosting)
             if case .failed(_, let message) = outcome { throw RemoteCreateAgentError(message) }
-        case .restartPi(let newConversation, let model):
+        case .restartPi(let newConversation, let model, let retry):
             let (_, thread) = try threadPane(of: agentID)
+            let stale = RemoteCreateAgentError("Refresh the thread and choose Retry for its current message.")
+            if let retry {
+                guard !newConversation, let model, thread.sessionID == retry.sessionID,
+                      await heldOpening(sessionID: retry.sessionID) == retry.operationID,
+                      let agent = state.agents.first(where: { $0.id == agentID }) else { throw stale }
+                let target = AgentEngine.parse(model).engine
+                if target != (agent.engine ?? .pi) {
+                    let route = try await checkRetry(agent, model: model)
+                    guard route.choice.qualified == model else { throw stale }
+                    try await retryOnAnotherHarness(agent, retry: retry, model: model)
+                } else {
+                    var spawn = AgentSpawn(agent: agent, cwd: "", settings: hosting.launch())
+                    spawn.mcp = hosting.mcp
+                    spawn.retry = retry
+                    spawn.retryRoute = model
+                    do {
+                        guard try await respawnAgent(spawn) != nil else { throw stale }
+                    } catch let failure as PaneBindingFailed {
+                        killSession(failure.sessionID)
+                        throw failure
+                    }
+                }
+                return
+            }
             if let session = thread.sessionID {
                 guard await sessionInfo(sessionID: session)?.isAlive != true else { return }
+                // Legacy clients also issue restartPi automatically after sign-in.
+                guard await heldOpening(sessionID: session) == nil else { throw stale }
                 await retryStart(sessionID: session)
             }
             await retryUnboundStart(agentID)

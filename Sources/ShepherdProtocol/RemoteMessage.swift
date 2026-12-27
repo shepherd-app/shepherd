@@ -734,7 +734,7 @@ public enum RemoteAgentAction: Codable, Hashable, Sendable {
     /// runs is left alone. `newConversation` starts without looking for the conversation it was
     /// resuming; `model` starts it on another model, once ("Use another model")
     /// (`agentRestartCapability`).
-    case restartPi(newConversation: Bool, model: String? = nil)
+    case restartPi(newConversation: Bool, model: String? = nil, retry: HeldOpening? = nil)
     /// The person opened the thread's completion `upTo` (its `Agent.completedAt`): it leaves Done
     /// on every device. Never lowers what was seen (`completionSeenCapability`).
     case markSeen(upTo: Double)

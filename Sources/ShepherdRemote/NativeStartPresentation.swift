@@ -46,27 +46,19 @@ public enum NativeStartRestart {
     @MainActor
     public static func perform(_ action: NativeStartAction, store: NativeThreadStore, offered: Bool, connected: Bool,
                                send: (RemoteAgentAction) async throws -> Void) async {
-        guard action.restarts else { return }
-        await restart(action, store: store, offered: offered, connected: connected) {
-            try await send(.restartPi(newConversation: action == .startNewConversation))
+        guard action.restarts, let problem = store.startProblem else { return }
+        let held = problem.heldOpening
+        guard problem.holdsMessage != true || (action == .retry && held != nil) else {
+            store.restartRefused("Refresh this thread on an updated host before retrying its message.")
+            return
         }
-    }
-
-    /// The model picked from the card: the thread starts on it. One of its own harness goes with Retry; another harness's, or any on a
-    /// thread whose host names no cause, switches the thread first (`setModel`). `picked` as listed.
-    @MainActor
-    public static func use(_ picked: String, on engine: AgentEngine, store: NativeThreadStore, offered: Bool, connected: Bool,
-                           send: (RemoteAgentAction) async throws -> Void,
-                           ask: (NativeThreadRequest) async throws -> NativeThreadResult) async {
-        await restart(.chooseModel, store: store, offered: offered, connected: connected) {
-            let choice = AgentEngine.parse(picked)
-            if choice.engine == engine {
-                try await send(.restartPi(newConversation: false, model: choice.model))
-                return
-            }
-            let result = try await ask(.setModel(expectedSessionID: "", generation: "", operationID: UUID(),
-                                                 model: HarnessModelPicker.threadModelChange(for: picked, on: engine)))
-            if case .failure(let code, let message) = result { throw RemoteHostClientError.rejected(code: code, message: message) }
+        let picked = store.stagedStartModel ?? (held == nil ? nil : problem.cause?.listedModel)
+        let route = picked.map { id in
+            let choice = AgentEngine.parse(id)
+            return choice.engine.rawValue + ":" + choice.model
+        }
+        await restart(action, store: store, offered: offered, connected: connected) {
+            try await send(.restartPi(newConversation: action == .startNewConversation, model: route, retry: held))
         }
     }
 

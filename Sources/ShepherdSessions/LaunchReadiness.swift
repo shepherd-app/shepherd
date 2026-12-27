@@ -316,20 +316,16 @@ extension SessionServer {
                                  cause: NativeStartCause(reason: reason, harness: engine.rawValue, model: request?.model))
     }
 
-    /// Retry of a thread whose first message was never read: its harness has to be able to run it now. A probe that can't tell
-    /// doesn't stand in the way: the harness says for itself.
+    /// A held opening cannot be sent on a guess, including a fallback level or a different account.
     @MainActor
-    func checkRetry(_ agent: Agent, model: String?) async throws {
-        guard let (_, pane) = try? threadPane(of: agent.id), let session = pane.sessionID, await heldOpening(sessionID: session) != nil,
-              let picked = model ?? agent.model else { return }
-        let engine = agent.engine ?? .pi
+    func checkRetry(_ agent: Agent, model: String) async throws -> LaunchInventory.Resolution {
+        guard AgentEngine.parseLaunch(model).engine != nil else {
+            throw AgentStartFailure(message: "Choose a harness and model before retrying.")
+        }
         do {
-            _ = try await resolveLaunch(picked, engine: engine, for: Self.config(of: agent))
+            return try await resolveLaunch(model, thinking: agent.thinkingLevel, for: Self.config(of: agent))
         } catch {
-            guard let reason = NativeStartCause.Reason(error), reason != .unreadable else { return }
-            let failure = refusal(of: error, model: engine.rawValue + ":" + AgentEngine.parse(picked).model)
-            await keepRefusedStart(agent.id, error: failure)
-            throw failure
+            throw refusal(of: error, model: model)
         }
     }
 
@@ -347,7 +343,7 @@ extension SessionServer {
 
 extension HarnessOffer {
     /// `listed`: it has models to offer; `failed`: its list couldn't be read.
-    func problem(of engine: AgentEngine, listed: Bool, failed: Bool) -> HarnessProblem? {
+    func problem(of engine: AgentEngine, listed: Bool, failed: Bool) -> ShepherdProtocol.HarnessProblem? {
         if let store = runtimeStore(for: engine), store.active(engine.rawValue) == nil { return .notInstalled }
         guard enabled(engine) else { return .off }
         // On in Settings, but not a build Shepherd can run.

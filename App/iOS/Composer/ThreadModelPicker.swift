@@ -18,7 +18,7 @@ struct ThreadModelPicker: View {
     let live: Bool
     let close: () -> Void
     let openSettings: (AgentEngine) -> Void
-    /// The thread couldn't start: a pick starts it on that model, rather than change a running agent's.
+    /// The thread couldn't start: a pick stages a model for Retry.
     var startsOn: ((String) -> Void)? = nil
     @State private var picker = MobileHarnessPicker()
     @State private var models: HarnessModelPicker?
@@ -57,7 +57,7 @@ struct ThreadModelPicker: View {
 
     private var current: String? {
         if let conversation { return conversation.modelID(store, engine: engine) }
-        return ProjectConversationModel.liveModel(store, engine: engine) ?? store.startProblem?.cause?.listedModel
+        return store.stagedStartModel ?? ProjectConversationModel.liveModel(store, engine: engine) ?? store.startProblem?.cause?.listedModel
     }
 
     private var canChangeModel: Bool {

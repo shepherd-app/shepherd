@@ -171,7 +171,19 @@ public final class NativeThreadStore {
     public private(set) var previewing = false { didSet { bothVersions() } }
     /// The agent's pi stopped, before it served or on its own after (`NativeThreadSnapshot.startProblem`), and why: the
     /// host keeps the agent, and the composer says so with Retry. Not ready, not starting, and not an error; the thread keeps what it drew.
-    public private(set) var startProblem: NativeStartProblem? { didSet { bothVersions() } }
+    public private(set) var startProblem: NativeStartProblem? {
+        didSet {
+            if oldValue != startProblem { stagedStartModel = nil }
+            bothVersions()
+        }
+    }
+    public private(set) var stagedStartModel: String?
+
+    /// Picking a replacement never talks to the host. The next explicit Retry consumes the choice.
+    public func stageStartModel(_ picked: String) {
+        guard startProblem != nil, startRestart != .asking, startRestart != .starting else { return }
+        stagedStartModel = picked
+    }
     /// A phone's Retry of `startProblem` (`NativeStartRestart.perform`): progress and a refusal live here, not in a view, so they
     /// outlive the banner and show over a transcript the thread already holds.
     public private(set) var startRestart: NativeStartRestartState? { didSet { bothVersions() } }
@@ -2565,7 +2577,11 @@ public final class NativeThreadStore {
         // A pi that stopped mid-turn left the last live snapshot: its running call and half-written
         // reply ended with it, so they read stopped, not running.
         // A card it had open goes with the run: nothing is left to take an answer.
-        if var last = snapshot, last.running || !last.dialogs.isEmpty || last.provisional.contains(where: { Self.isLiveStatus($0.status) }) {
+        if var last = snapshot, last.initializing == true || last.running || !last.dialogs.isEmpty || last.provisional.contains(where: { Self.isLiveStatus($0.status) }) {
+            if last.initializing == true {
+                last.initializing = nil
+                last.supportedActions = []
+            }
             last.dialogs = []
             for index in last.provisional.indices where Self.isLiveStatus(last.provisional[index].status) {
                 last.provisional[index].status = "aborted"

@@ -3387,6 +3387,30 @@ public final class SessionServer: @unchecked Sendable {
         do { try agentRecovery.prune(keeping: Set(store.state.agents.map(\.id)).union(inactive)) }
         catch { ShepherdLog.warning("Could not prune agent recovery checkpoints") }
         changes.pruneTurns(keeping: Set(store.state.agents.map(\.id)).union(inactive))
+        restoreUnreadOpenings()
+    }
+
+    /// Only complete, session-matching, never-dispatched checkpoints become failed
+    /// starts. Give them fresh pane identities so pre-crash Retry requests are stale.
+    private func restoreUnreadOpenings() {
+        for agent in store.state.agents where allowsAgentRecovery(agent.id) {
+            guard let saved = try? agentRecovery.checkpoint(for: agent.id),
+                  let ids = saved.unreadOpenings, !ids.isEmpty, ids == saved.pending.map(\.entry.id),
+                  saved.sessionID == agent.effectivePiSessionID, saved.paused, !saved.active,
+                  saved.items.isEmpty, saved.operationID == nil, let pane = agent.paneID,
+                  let tab = store.state.tabs.firstIndex(where: { $0.id == agent.tabID }),
+                  store.state.tabs[tab].layout.leaf(withID: pane)?.agentID == agent.id,
+                  let index = recoveryAgentIndex(agent.id) else { continue }
+            let session = SessionID()
+            let problem = saved.openingProblem ?? NativeStartProblem(kind: .refused,
+                lines: ["The host stopped before sending this message. Retry to send it."],
+                cause: .init(reason: .exited, harness: (agent.engine ?? .pi).rawValue, model: agent.model), holdsMessage: true)
+            keptStarts[session] = KeptStart(problem: problem, openingPrompts: saved.pending)
+            store.updateLive { state in
+                state.tabs[tab].layout = state.tabs[tab].layout.updatingLeaf(pane) { $0.sessionID = session }
+                state.agents[index].startPhase = .cantStart
+            }
+        }
     }
 
     private func acceptOnQueue() {
@@ -3792,7 +3816,15 @@ public final class SessionServer: @unchecked Sendable {
         // A pi that stopped, before it served or on its own after: its agent waits, and says why (or
         // that Retry is starting it again).
         if let sessionID = leaf.sessionID, let kept = keptStarts[sessionID], sessions[sessionID]?.isAlive != true {
-            if !kept.retrying, let problem = kept.problem {
+            if !kept.retrying, var problem = kept.problem {
+                if let opening = kept.openingPrompts.first {
+                    problem.heldOpening = HeldOpening(sessionID: sessionID, operationID: opening.entry.id)
+                    problem.holdsMessage = true
+                    problem.resumesOnSend = nil
+                    if problem.cause == nil, problem.kind != .folderMissing {
+                        problem.cause = .init(reason: .exited, harness: (agent.engine ?? .pi).rawValue, model: agent.model)
+                    }
+                }
                 // A message to a thread that resumes on one starts it again, and waits for it as one sent to a
                 // thread not yet started does.
                 if problem.resumesOnSend == true, onNativeThreadDemand != nil, agent.movedTo == nil,
@@ -3859,14 +3891,6 @@ public final class SessionServer: @unchecked Sendable {
             return
         }
         if !thread.turnChangesSet { thread.setTurnChanges(changes.turns(agentID: agentID)) }
-        // Stop before its harness is ready: there is no turn to end, so the start ends, and its message waits for Retry.
-        if case .abort(_, _, let operationID) = request, session.isAlive, thread.startup != nil, !thread.isServable, transportAuthorization() {
-            startRecords[sessionID]?.requestStop(.byPerson)
-            thread.startup?.finish(.cancelled)
-            if case .rpc(let rpc, _) = session { rpc.kill() }
-            completion(.result(.accepted(operationID: operationID)))
-            return
-        }
         guard session.isAlive else {
             unavailable(Self.exitMessage(session.exitCode))
             return
@@ -4034,6 +4058,12 @@ public final class SessionServer: @unchecked Sendable {
         let root = pi.sessionsRoot
         let origins = originStore
         let model = agent.model, thinking = agent.thinkingLevel?.rawValue
+        let held = startProblem?.heldOpening.flatMap { identity -> NativeThreadMessage? in
+            guard let item = keptStarts[identity.sessionID]?.openingPrompts.first,
+                  item.entry.id == identity.operationID else { return nil }
+            return .pendingSend(operationID: item.entry.id, text: item.entry.text,
+                                images: item.images.count, timestamp: item.entry.sentAt)
+        }
         // Another harness's thread is read from its own files (`KestrelSessionFile`).
         let harness = agent.engine.flatMap { harnesses[$0] }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -4048,6 +4078,7 @@ public final class SessionServer: @unchecked Sendable {
             snapshot.preview = true
             snapshot.supportedActions = []
             snapshot.startProblem = startProblem
+            if let held { snapshot.provisional = [held] }
             self?.queue.async { completion(.result(.snapshot(value: snapshot))) }
         }
     }
@@ -5348,6 +5379,7 @@ public final class SessionServer: @unchecked Sendable {
             var state = remoteState(store.state, for: client)
             state.sidebarIcons = sidebarIcons
             state.chosenSpaceIcons = chosenSpaceIcons
+            if client.isLocal, !pendingLocalStarts.isEmpty { state.pendingLocalStarts = Array(pendingLocalStarts) }
             // The first reader need not wait for the timer.
             if sidebarIcons == nil { scanIcons() }
             send(.state(id: id, state: client.knowsLegacyThinkingOnly ? state.legacyThinkingLevels() : state), to: client)
@@ -6682,6 +6714,8 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
+    private var pendingLocalStarts = Set<AgentID>()
+
     private func remoteCreateAgent(id: Int, request: RemoteCreateAgentRequest, client: ExtensionConnection) {
         // Both name files in the harnesses' homes.
         guard [request.agentID?.rawValue, request.piSessionID].allSatisfy({ $0.map(SkillsStore.isName) ?? true }) else {
@@ -6696,10 +6730,17 @@ public final class SessionServer: @unchecked Sendable {
             send(.error(id: id, code: "no_such_space", message: "unknown space \(request.spaceID)"), to: client)
             return
         }
+        let localID = client.isLocal ? request.agentID : nil
+        if let localID, !pendingLocalStarts.insert(localID).inserted {
+            send(.error(id: id, code: "starting", message: "That thread is already starting."), to: client)
+            return
+        }
         hopToMain { [weak self] in
             handler(request) { result in
                 guard let self else { return }
                 self.queue.async {
+                    // Finish even when the connection waiting for the receipt went away.
+                    if let localID { self.pendingLocalStarts.remove(localID) }
                     guard self.clients[client.fd] === client else { return }
                     switch result {
                     case .success(let agentID):
@@ -9980,11 +10021,12 @@ public final class SessionServer: @unchecked Sendable {
     /// Update one pane's binding without replacing the surrounding tree. This
     /// keeps a binding write safe when a structural layout write is queued
     /// before or after it.
-    public func updatePaneSession(
-        tabID: TabID,
-        paneID: PaneID,
-        sessionID: SessionID?
-    ) async throws {
+    public func updatePaneSession(tabID: TabID, paneID: PaneID, sessionID: SessionID?) async throws {
+        try await updatePaneSession(tabID: tabID, paneID: paneID, sessionID: sessionID, retry: nil)
+    }
+
+    func updatePaneSession(tabID: TabID, paneID: PaneID, sessionID: SessionID?, retry: HeldOpening?,
+                           retryModel: String? = nil) async throws {
         // Refuse a process started for a moving thread before staging; retry validation below
         // has no effects, and is rerun after every conflicting workspace commit.
         let expected = try await enqueue {
@@ -10008,6 +10050,20 @@ public final class SessionServer: @unchecked Sendable {
             }
             guard !state.agents.contains(where: { $0.tabID == tabID && $0.paneID == paneID && self.movingThreads.contains($0.id) }) else {
                 throw ProjectFileError("thread_moving", "This thread is moving to another space.")
+            }
+            if leaf.sessionID != sessionID {
+                let held = leaf.sessionID.flatMap { self.heldIdentity($0) }
+                guard held == retry, retry == nil || sessionID != nil else {
+                    throw SessionServerError.conflict("The held message changed. Refresh before retrying.")
+                }
+                if retry != nil, let retryModel {
+                    let choice = AgentEngine.parse(retryModel)
+                    guard let owner = state.agents.firstIndex(where: { $0.id == leaf.agentID }),
+                          (state.agents[owner].engine ?? .pi) == choice.engine else {
+                        throw SessionServerError.conflict("The selected harness changed before Retry.")
+                    }
+                    state.agents[owner].model = choice.model
+                }
             }
             state.tabs[index].layout = state.tabs[index].layout.updatingLeaf(paneID) { $0.sessionID = sessionID }
         }, didCommit: { before in
@@ -10037,6 +10093,14 @@ public final class SessionServer: @unchecked Sendable {
                     self.keptStarts[sessionID]?.openingPrompts.append(contentsOf: waiting)
                 } else if let thread = self.sessions[sessionID]?.thread {
                     for item in waiting { thread.hold(item) }
+                }
+            }
+            if let sessionID, let transferred = self.keptStarts[sessionID], !transferred.openingPrompts.isEmpty {
+                self.keptStarts[sessionID]?.problem?.holdsMessage = true
+                self.keptStarts[sessionID]?.problem?.resumesOnSend = nil
+                if let owner = self.store.state.agents.first(where: { $0.id == expected.2 }) {
+                    self.keptStarts[sessionID]?.problem?.cause?.harness = (owner.engine ?? .pi).rawValue
+                    self.keptStarts[sessionID]?.problem?.cause?.model = owner.model
                 }
             }
             if let sessionID { self.sessions[sessionID]?.thread?.startupBound() }
@@ -12214,6 +12278,17 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     /// The first message a thread's stopped harness never read, by its operation: it goes only when the person retries.
+    /// Server queue. Derive the fence from the original item, never the client's model or text.
+    func canRetry(_ retry: HeldOpening, agent: AgentID) -> Bool {
+        !movingThreads.contains(agent) && agentID(forSession: retry.sessionID) == agent
+            && heldIdentity(retry.sessionID) == retry && sessions[retry.sessionID]?.isAlive != true
+    }
+
+    func heldIdentity(_ session: SessionID) -> HeldOpening? {
+        guard let item = keptStarts[session]?.openingPrompts.first else { return nil }
+        return HeldOpening(sessionID: session, operationID: item.entry.id)
+    }
+
     func heldOpening(sessionID: SessionID) async -> UUID? {
         await enqueueValue { self.sessions[sessionID]?.isAlive == true ? nil : self.keptStarts[sessionID]?.openingPrompts.first?.entry.id }
     }
@@ -12243,6 +12318,10 @@ public final class SessionServer: @unchecked Sendable {
         let (updates, events) = AsyncStream<AgentStartupReceipt.Status>.makeStream(bufferingPolicy: .bufferingNewest(16))
         var spawn = AgentSpawn(agent: agent, cwd: "", settings: launch)
         spawn.mcp = mcp
+        if let opening = previous.openingID, let model = agent.model {
+            spawn.retry = HeldOpening(sessionID: sid, operationID: opening)
+            spawn.retryRoute = (agent.engine ?? .pi).rawValue + ":" + model
+        }
         spawn.startup = AgentStartup(opening: nil, events: events, waitsForBinding: true, transferredOpeningID: previous.openingID)
         spawn.stillWanted = { [weak self] in
             guard !Task.isCancelled, let pane = agent.paneID else { return false }
@@ -12915,6 +12994,7 @@ public final class SessionServer: @unchecked Sendable {
                 server.projectRuntimeReady(agentID: server.agentID(forSession: sid))
                 server.executionReady(agentID: server.agentID(forSession: sid))
             }
+            thread.onStartupStopped = { [weak serverWeak] in serverWeak?.startRecords[sid]?.requestStop(.byPerson) }
             thread.onStartupExpired = { [weak serverWeak] in serverWeak?.startRecords[sid]?.requestStop(.timedOut) }
             thread.onStartupEnded = { [weak serverWeak, weak thread] _ in
                 // One that never served is told by its exit, with why. One that did is up, whatever became of its message.
@@ -13549,12 +13629,21 @@ public final class SessionServer: @unchecked Sendable {
                                              holdsMessage: thread?.unreadOpeningPrompts.isEmpty == false)
             }
             keptStarts[sessionID] = KeptStart(problem: problem, openingPrompts: thread?.unreadOpeningPrompts ?? [])
+            if let problem, let agent, let thread, !thread.unreadOpeningPrompts.isEmpty,
+               allowsAgentRecovery(agent, thread: thread), let owner = store.state.agents.first(where: { $0.id == agent }),
+               var checkpoint = thread.recoveryCheckpoint(sessionID: owner.effectivePiSessionID), checkpoint.unreadOpenings != nil {
+                checkpoint.openingProblem = problem
+                do {
+                    try agentRecovery.save(checkpoint, for: agent, force: true)
+                    thread.recoveryHeld = true
+                } catch { ShepherdLog.warning("Could not save the failed start's reason") }
+            }
             // A stop Shepherd asked for is followed by what it stopped it for.
             if let agent { announceStartPhase(problem.flatMap { $0.kind == .stopped ? nil : .cantStart }, agentID: agent) }
             if let problem, problem.kind == .stopped, let agent {
                 if store.state.agents.first(where: { $0.id == agent })?.engine == .claude,
                    isStarted, !handingOff.contains(agent), onNativeThreadDemand != nil,
-                   let thread, allowsAgentRecovery(agent, thread: thread),
+                   let thread, thread.unreadOpeningPrompts.isEmpty, allowsAgentRecovery(agent, thread: thread),
                    let checkpoint = thread.recoveryCheckpoint(sessionID: thread.piSessionID ?? ""),
                    checkpoint.active, checkpoint.question != true,
                    checkpoint.attempts < AgentRecoveryStore.attemptLimit {
@@ -14591,7 +14680,7 @@ extension SessionServer {
         }
         if harnessSwitches.values.contains(where: { $0.started || !$0.waiters.isEmpty }) { return "moving a thread to another harness" }
         if fleet?.dispatch.holdsHandoff == true { return "moving a thread" }
-        if keptStarts.values.contains(where: \.retrying) { return "starting an agent" }
+        if !pendingLocalStarts.isEmpty || keptStarts.values.contains(where: \.retrying) { return "starting an agent" }
         if !switchedTurnWaits.isEmpty { return "continuing a turn on another account" }
         // One inside this process takes a message at once.
         if peerDeliveries.values.contains(where: { $0.delivery == .task && !$0.received && $0.client?.hostTools != nil }) { return "delivering a message" }
@@ -14810,7 +14899,14 @@ extension SessionServer {
             // no engine, which its next read starts.
             if kept.problem == nil, let agent = agentID(forSession: kept.session), !held.moves.contains(where: { $0.agentID == agent }) {
                 retiredRPCSessions[kept.session] = nil
-                if !kept.openingPrompts.isEmpty { waitingForPi[agent, default: []] += kept.openingPrompts }
+                // Adoption is not Retry. Never put a stopped opening into the
+                // pre-launch queue: the next snapshot would send it on demand.
+                if !kept.openingPrompts.isEmpty {
+                    let problem = NativeStartProblem(kind: .refused, lines: ["The agent stopped before sending this message."],
+                                                     holdsMessage: true)
+                    keptStarts[kept.session] = KeptStart(problem: problem, openingPrompts: kept.openingPrompts)
+                    announceStartPhase(.cantStart, agentID: agent)
+                }
                 continue
             }
             keptStarts[kept.session] = KeptStart(problem: kept.problem, openingPrompts: kept.openingPrompts)

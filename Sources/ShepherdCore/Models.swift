@@ -859,6 +859,8 @@ public struct ShepherdState: Codable, Hashable, Sendable {
     /// `logicalProjects.summaries.v1` (whose `projects` is then empty). Never persisted: a saved
     /// state always holds the full records.
     public var projectSummaries: [LogicalProjectSummary]?
+    /// Local state-fetch only. A provisional agent (or its absence) is not a creation receipt.
+    public var pendingLocalStarts: [AgentID]?
     public var projectExecutions: [ProjectExecutionReceipt]
 
     public init(spaces: [Space] = [], tabs: [Tab] = [], agents: [Agent] = [], automations: [Automation] = [],
@@ -875,7 +877,7 @@ public struct ShepherdState: Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case spaces, tabs, agents, automations, designs, projects, projectSummaries, projectExecutions, sidebarIcons, sidebarIconRevision, chosenSpaceIcons
+        case spaces, tabs, agents, automations, designs, projects, projectSummaries, pendingLocalStarts, projectExecutions, sidebarIcons, sidebarIconRevision, chosenSpaceIcons
     }
 
     public init(from decoder: Decoder) throws {
@@ -891,6 +893,7 @@ public struct ShepherdState: Codable, Hashable, Sendable {
         // Absent before the Design tool.
         designs = try c.decodeIfPresent([Design].self, forKey: .designs) ?? []
         projects = try c.decodeIfPresent([Project].self, forKey: .projects) ?? []
+        pendingLocalStarts = try c.decodeIfPresent([AgentID].self, forKey: .pendingLocalStarts)
         projectSummaries = try c.decodeIfPresent([LogicalProjectSummary].self, forKey: .projectSummaries)
         projectExecutions = try c.decodeIfPresent([ProjectExecutionReceipt].self, forKey: .projectExecutions) ?? []
         // `missions` in older state.json files is ignored: the Missions feature was removed
@@ -913,8 +916,9 @@ extension ShepherdState {
     public var persisted: ShepherdState {
         let waiting = agents.contains(where: { $0.waitingOn != nil || $0.waitingReason != nil || $0.harnessStopped != nil || $0.startPhase != nil })
         let counted = designs.contains(where: { $0.boardCount != nil })
-        guard waiting || counted || projectSummaries != nil || sidebarIcons != nil || sidebarIconRevision != nil || chosenSpaceIcons != nil else { return self }
+        guard waiting || counted || pendingLocalStarts != nil || projectSummaries != nil || sidebarIcons != nil || sidebarIconRevision != nil || chosenSpaceIcons != nil else { return self }
         var state = self
+        state.pendingLocalStarts = nil
         state.projectSummaries = nil
         state.sidebarIcons = nil
         state.sidebarIconRevision = nil

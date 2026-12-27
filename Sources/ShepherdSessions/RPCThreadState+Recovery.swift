@@ -70,6 +70,11 @@ extension RPCThreadState {
     func checkpointForInput(_ item: QueueItem, pending: Bool) -> AgentRecoveryStore.Checkpoint {
         var candidate = recoveryCheckpoint(sessionID: piSessionID ?? "")
             ?? .init(sessionID: piSessionID ?? "", active: false, items: items, pending: [], paused: paused, mode: effectiveMode)
+        // The candidate commits before stdin. From here even a crash before the reply
+        // cannot prove non-delivery. Never promote this item back to a Retry opening.
+        candidate.unreadOpenings = nil
+        candidate.openingProblem = nil
+        candidate.pending.removeAll { $0.entry.id == item.entry.id }
         if pending { candidate.pending.append(item) } else { candidate.items.append(item) }
         candidate.attempts = 0
         candidate.operationID = nil
@@ -90,10 +95,13 @@ extension RPCThreadState {
         guard active || !items.isEmpty || !pending.isEmpty || recoveryDispatchID != nil || question != nil else { return nil }
         // An interrupt stops the turn too, but its messages are meant to go next (`beginInterrupt` unpauses the queue): only
         // Stop's stop pauses it. Otherwise a restart before pi heard the abort brought them back paused, with no notice.
+        let unread = unreadOpeningPrompts.map(\.entry.id)
+        let proved = !unread.isEmpty && !active && items.isEmpty && pending.map(\.entry.id) == unread
         return .init(sessionID: piSessionID ?? sessionID, active: active, items: items, pending: pending,
-                     paused: paused || waiting || (stopRequested && interrupting == nil) || (runFailed && retry == nil)
+                     paused: proved || paused || waiting || (stopRequested && interrupting == nil) || (runFailed && retry == nil)
                         || items.contains(where: { $0.entry.held }) || startingQueueChild != nil || !unknownQueueChildren.isEmpty,
                      mode: effectiveMode, attempts: recoveryAttempts, operationID: recoveryDispatchID, token: recoveryToken, fence: recoveryFence,
+                     unreadOpenings: proved ? unread : nil,
                      background: active ? backgroundWork : nil, question: question)
     }
 

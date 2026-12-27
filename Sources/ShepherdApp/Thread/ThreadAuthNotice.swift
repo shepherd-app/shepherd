@@ -41,7 +41,7 @@ enum ThreadAuthNotice: Equatable {
 struct ThreadAuthActions {
     /// Opens Settings ▸ Pi ▸ Sign-in at the provider and starts it (nil: the page as it is).
     var signIn: (String?) -> Void
-    /// Starts the agent again on another model.
+    /// Stages a replacement model for Retry.
     var useModel: (String) -> Void
     /// The models Shepherd's pi can use now.
     var models: () async -> [String]

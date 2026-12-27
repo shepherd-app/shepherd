@@ -634,6 +634,15 @@ public final class RemoteHostClient: @unchecked Sendable {
     }
 
     /// Starts a thread on the background host as this Mac's own app does (`startThread`).
+    /// Read-only reconciliation after losing a create reply. nil while the host still owns provisioning.
+    public func localStartResult(_ agent: AgentID) async throws -> Bool? {
+        guard isLocal else { throw RemoteHostClientError.disconnected }
+        let reply = try await request(cancellable: true) { .stateFetch(id: $0) }
+        guard case .state(_, let state) = reply else { throw Self.unexpected(reply, "Unexpected state reply") }
+        if state.pendingLocalStarts?.contains(agent) == true { return nil }
+        return state.agents.contains { $0.id == agent }
+    }
+
     public func startThread(_ thread: RemoteThreadStart) async throws -> AgentID {
         var prepared = thread
         if let images = thread.initialImages {
@@ -1946,7 +1955,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         case .fleetDigest(let id, _), .nativeThread(let id, _), .uploadResult(let id, _), .creationOptions(let id, _), .agentResult(let id, _), .helloOk(let id, _, _, _, _),
              .fleetIdentity(let id, _, _, _, _), .fleetPaired(let id, _, _, _), .fleetResult(let id, _), .fleetSyncReply(let id, _), .fleetRepoManifestAck(let id, _), .fleetSnapshotAck(let id, _), .fleetDevices(let id, _), .fleetPressureSample(let id, _, _), .fleetCheckReport(let id, _), .fleetDispatchAccepted(let id, _), .fleetDispatchState(let id, _), .ok(let id), .paneOpened(let id, _),
              .state(let id, _), .attached(let id, _),
-             .dirListing(let id, _, _, _), .models(let id, _, _, _, _, _, _, _, _, _, _, _, _),
+             .dirListing(let id, _, _, _), .models(let id, _, _, _, _, _, _, _, _, _, _, _, _, _),
              .spaceAdded(let id, _), .agentCreated(let id, _), .automationResult(let id, _), .forgeResult(let id, _), .instructions(let id, _),
              .suggestions(let id, _), .dictation(let id, _), .usage(let id, _), .hostSettings(let id, _), .hostInventory(let id, _), .hostUpdate(let id, _), .skills(let id, _), .hooks(let id, _), .projects(let id, _), .logicalProjects(let id, _), .logicalProjectRuntime(let id, _), .projectExecution(let id, _), .design(let id, _),
              .browserClaimed(let id, _),

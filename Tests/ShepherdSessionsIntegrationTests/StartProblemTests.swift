@@ -302,7 +302,8 @@ struct StartProblemTests {
         let log = h.dir.appendingPathComponent("retry.log")
         let info = try await h.server.createSession(params: CreateSessionParams(
             cwd: h.dir.path, command: StubPi.command, env: ["STUB_PI_LOG": log.path], runtime: .rpc))
-        try await h.server.updatePaneSession(tabID: broken.agent.tabID, paneID: try #require(broken.agent.paneID), sessionID: info.id)
+        try await h.server.updatePaneSession(tabID: broken.agent.tabID, paneID: try #require(broken.agent.paneID), sessionID: info.id,
+                                             retry: HeldOpening(sessionID: broken.sessionID, operationID: prompt.operationID))
         let retried = PiAgent(host: h, agent: broken.agent, sessionID: info.id, log: log)
         let sent = try await retried.waitForStdin("prompt")
         #expect(sent["message"] as? String == "Fix the login redirect")
