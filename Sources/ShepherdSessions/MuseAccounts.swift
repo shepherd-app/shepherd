@@ -155,7 +155,7 @@ public struct MuseAccounts: Sendable {
 
     // Meta's public schema/msp/experimental/msp.schema.json. Opt in per connection and
     // require both the negotiated tier and an understood account/read before any mutation.
-    private struct Frame: Decodable {
+    private struct Frame {
         struct Payload: Decodable {
             var experimentalApi: Bool?
             var state, label, verificationUrl, userCode, outcome: String?
@@ -167,59 +167,78 @@ public struct MuseAccounts: Sendable {
             guard line.first(where: { !whitespace.contains($0) }) == UInt8(ascii: "{"),
                   !line.contains(0) else { throw MuseAccounts.unsupported }
             let decoder = JSONDecoder()
-            let frame = try decoder.decode(Frame.self, from: line)
-            var objects: [Set<String>] = []
-            var start: Int?
-            var escaped = false
-            for i in line.indices {
-                let byte = line[i]
-                if let quote = start {
-                    if escaped { escaped = false; continue }
-                    if byte == UInt8(ascii: "\\") { escaped = true; continue }
-                    guard byte == UInt8(ascii: "\"") else { continue }
-                    start = nil
-                    var next = i + 1
-                    while next < line.endIndex && whitespace.contains(line[next]) { next += 1 }
-                    if next < line.endIndex, line[next] == UInt8(ascii: ":") {
-                        let key = try decoder.decode(String.self, from: line[quote...i])
-                        guard !objects.isEmpty, objects[objects.count - 1].insert(key).inserted else {
-                            throw MuseAccounts.unsupported
+            let shape = try decoder.decode(Shape.self, from: line)
+            // A notification this exchange ignores may carry params this version does not
+            // know: arrays, numbers, anything well-formed. Only inspect the payload where
+            // its values decide something: replies and account/loginCompleted. Anything
+            // else needs only a well-formed envelope to be safely ignored.
+            var result: Payload?, params: Payload?
+            if shape.id != nil || shape.method == "account/loginCompleted" {
+                var objects: [Set<String>] = []
+                var start: Int?
+                var escaped = false
+                for i in line.indices {
+                    let byte = line[i]
+                    if let quote = start {
+                        if escaped { escaped = false; continue }
+                        if byte == UInt8(ascii: "\\") { escaped = true; continue }
+                        guard byte == UInt8(ascii: "\"") else { continue }
+                        start = nil
+                        var next = i + 1
+                        while next < line.endIndex && whitespace.contains(line[next]) { next += 1 }
+                        if next < line.endIndex, line[next] == UInt8(ascii: ":") {
+                            let key = try decoder.decode(String.self, from: line[quote...i])
+                            guard !objects.isEmpty, objects[objects.count - 1].insert(key).inserted else {
+                                throw MuseAccounts.unsupported
+                            }
+                        }
+                    } else {
+                        switch byte {
+                        case UInt8(ascii: "\""): start = i
+                        case UInt8(ascii: "{"): objects.append([])
+                        case UInt8(ascii: "}"): _ = objects.popLast()
+                        default: break
                         }
                     }
+                }
+                if shape.id != nil {
+                    result = try decoder.decode(ResultBox.self, from: line).result
                 } else {
-                    switch byte {
-                    case UInt8(ascii: "\""): start = i
-                    case UInt8(ascii: "{"): objects.append([])
-                    case UInt8(ascii: "}"): _ = objects.popLast()
-                    default: break
-                    }
+                    params = try decoder.decode(ParamsBox.self, from: line).params
                 }
             }
-            return frame
+            return Frame(jsonrpc: shape.jsonrpc, id: shape.id, method: shape.method,
+                         result: result, params: params, error: shape.error)
         }
 
-        private enum Key: CodingKey { case jsonrpc, id, method, result, params, error }
+        private struct Shape: Decodable {
+            private enum Key: CodingKey { case jsonrpc, id, method, result, params, error }
 
-        init(from decoder: Decoder) throws {
-            let fields = try decoder.container(keyedBy: Key.self)
-            jsonrpc = try fields.decode(String.self, forKey: .jsonrpc)
-            // Presence matters even for null. Don't let a mixed envelope become a
-            // notification or a success reply through decodeIfPresent.
-            error = fields.contains(.error) ? RPCError() : nil
-            if fields.contains(.id) {
-                guard !fields.contains(.method), !fields.contains(.params) else { throw MuseAccounts.unsupported }
-                id = try fields.decode(Int.self, forKey: .id)
-                result = try fields.decodeIfPresent(Payload.self, forKey: .result)
-                method = nil
-                params = nil
-            } else {
-                guard !fields.contains(.result), error == nil else { throw MuseAccounts.unsupported }
-                id = nil
-                result = nil
-                method = try fields.decode(String.self, forKey: .method)
-                params = try fields.decodeIfPresent(Payload.self, forKey: .params)
+            init(from decoder: Decoder) throws {
+                let fields = try decoder.container(keyedBy: Key.self)
+                jsonrpc = try fields.decode(String.self, forKey: .jsonrpc)
+                // Presence matters even for null. Don't let a mixed envelope become a
+                // notification or a success reply through decodeIfPresent.
+                error = fields.contains(.error) ? RPCError() : nil
+                if fields.contains(.id) {
+                    guard !fields.contains(.method), !fields.contains(.params) else { throw MuseAccounts.unsupported }
+                    id = try fields.decode(Int.self, forKey: .id)
+                    method = nil
+                } else {
+                    guard !fields.contains(.result), error == nil else { throw MuseAccounts.unsupported }
+                    id = nil
+                    method = try fields.decode(String.self, forKey: .method)
+                }
             }
+
+            let jsonrpc: String
+            let id: Int?
+            let method: String?
+            let error: RPCError?
         }
+
+        private struct ResultBox: Decodable { var result: Payload? }
+        private struct ParamsBox: Decodable { var params: Payload? }
 
         let jsonrpc: String
         let id: Int?
@@ -239,7 +258,7 @@ public struct MuseAccounts: Sendable {
         environment.removeValue(forKey: "META_API_KEY")
         let initialize = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"shepherd","version":"1"},"capabilities":{"experimentalApi":true}}}"#
         var buffer = Data(), answer: Frame.Payload?, priorAccount: Frame.Payload?
-        var expected = 1, received = 0
+        var expected = 1, received = 0, earlyBytes = 0
         do {
             try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let command = try BoundedCommand.run([executable.path, "serve"] + MuseConfiguration.contributorArguments(false), directory: home, directoryFD: nil, environment: environment,
@@ -249,19 +268,27 @@ public struct MuseAccounts: Sendable {
                 buffer.append(chunk)
                 var outgoing = Data()
                 while let end = buffer.firstIndex(of: 10) {
+                    // A line whose first byte predates a queued request predates the
+                    // request, however its last byte lines up with the write.
+                    let predates = earlyBytes > 0
                     let frame = try Frame.parse(buffer[..<end])
+                    let queued = !outgoing.isEmpty
+                    earlyBytes = max(0, earlyBytes - (buffer.distance(from: buffer.startIndex, to: end) + 1))
                     buffer.removeSubrange(...end)
                     guard frame.jsonrpc == "2.0" else { throw Self.unsupported }
                     if frame.id == nil {
+                        // Anything else talking while the exchange runs is not this
+                        // exchange's business, whenever its bytes arrive.
                         guard frame.method == "account/loginCompleted" else { continue }
-                        guard operation == .login, expected == 4 else { throw Self.unsupported }
+                        guard !queued, !predates, operation == .login, expected == 4 else { throw Self.unsupported }
                         guard frame.params?.outcome == "granted" else {
                             throw RemoteCreateAgentError("Meta sign-in didn’t finish. Try signing in again.")
                         }
                         answer = priorAccount
                         return nil
                     }
-                    guard frame.id == expected, frame.method == nil, frame.error == nil, let result = frame.result else { throw Self.unsupported }
+                    guard !queued, !predates, frame.id == expected, frame.method == nil, frame.error == nil,
+                          let result = frame.result else { throw Self.unsupported }
                     expected += 1
                     switch frame.id {
                     case 1:
@@ -298,13 +325,12 @@ public struct MuseAccounts: Sendable {
                         challenge?(url, code)
                     default: throw Self.unsupported
                     }
-                    // Nothing queued in this callback has reached stdin yet. Even a
-                    // partial next reply here would predate its request.
-                    if !outgoing.isEmpty && !buffer.isEmpty { throw Self.unsupported }
                 }
+                // What remains arrived before anything queued above was written.
+                if !outgoing.isEmpty { earlyBytes = buffer.count }
                 return outgoing
             }, settle: operation == .login ? limits.loginSettle : operation == .logout ? limits.logoutSettle : limits.readSettle,
-               strictExchange: true)
+               strictExchange: true, settleCancellable: operation == .read)
 
             // The terminal frame can share a read with another frame, or the child
             // may flush more during graceful shutdown. Never accept a second answer.

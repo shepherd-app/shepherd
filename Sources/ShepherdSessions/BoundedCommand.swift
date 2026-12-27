@@ -70,6 +70,10 @@ public enum BoundedCommand {
                     // Lockstep RPC only: stdout must follow a fully written request. Retain
                     // bounded trailing output during settle so the caller can validate it.
                     strictExchange: Bool = false,
+                    // Let cancellation interrupt the settle window. Only for exchanges with
+                    // nothing left to save: a read draining trailing output. A change keeps
+                    // the default, so cancelling cannot cut its write short.
+                    settleCancellable: Bool = false,
                     // No controlling terminal. The leader still leads its process group, so the same kill ends it.
                     ownSession: Bool = false) throws -> Result {
         precondition(!argv.isEmpty && timeout.isFinite && timeout > 0 && timeout <= 86_400)
@@ -167,26 +171,39 @@ public enum BoundedCommand {
         }
         while true {
             if let settleBy {
+                if settleCancellable { try Task.checkCancellation() }
                 if DispatchTime.now().uptimeNanoseconds >= settleBy {
                     // The bound ends here, but what the leader already said is evidence: drain
                     // whatever is already in the pipes, without waiting, so the caller validates
                     // every byte from before the bound however the last poll lined up with it.
+                    // Capped per pipe, like the loop: a leader still writing past its bound
+                    // must not hold this return past it.
                     for i in [0, 1] {
                         guard i == 0 ? outputOpen : errorsOpen else { continue }
+                        // Without strictExchange the loop discards stdout during settle; so does this.
+                        guard i == 1 || strictExchange else { continue }
                         let fd = i == 0 ? outputFD : errorFD
-                        while true {
+                        var room = i == 0 ? outputLimit - output.count : 64 << 10
+                        while room > 0 {
                             let count = Darwin.read(fd, &buffer, buffer.count)
                             if count > 0 {
+                                let take = min(count, room)
                                 if i == 0 {
-                                    guard count <= outputLimit - output.count else { throw Failure.outputTooLarge }
-                                    output.append(contentsOf: buffer.prefix(count))
+                                    output.append(contentsOf: buffer.prefix(take))
+                                    if take < count { throw Failure.outputTooLarge }
                                 } else {
-                                    errors.append(contentsOf: buffer.prefix(count))
+                                    errors.append(contentsOf: buffer.prefix(take))
                                     if errors.count > 64 << 10 { errors = errors.suffix(64 << 10) }
                                 }
+                                room -= take
                             } else if count == 0 || errno != EINTR {
                                 break
                             }
+                        }
+                        if i == 0, room == 0 {
+                            // Stdout already at its limit with more waiting is the same
+                            // overflow the loop rejects.
+                            if Darwin.read(fd, &buffer, 1) > 0 { throw Failure.outputTooLarge }
                         }
                     }
                     return Result(output: output, errors: errors, status: 0)
@@ -250,6 +267,21 @@ public enum BoundedCommand {
                             }
                             if streamInput != nil, next.count > outputLimit - (input.count - written) { throw Failure.outputTooLarge }
                             input.append(next)
+                            // Lockstep RPC only: a queued request goes out before the next poll,
+                            // so bytes the next read finds arrived after it was written. Without
+                            // this the write lags a full poll behind the queue, and any benign
+                            // notification arriving in between would fail the EPROTO check above.
+                            // Anything still unwritten stays for the write phase.
+                            if strictExchange {
+                                while inputOpen && written < input.count {
+                                    let count = input.withUnsafeBytes { Darwin.write(inputFD, $0.baseAddress!.advanced(by: written), min(64 << 10, input.count - written)) }
+                                    if count > 0 { written += count }
+                                    else if count == 0 || errno == EAGAIN || errno == EINTR { break }
+                                    else if errno == EPIPE {
+                                        Darwin.close(inputFD); pipes[0][1] = -1; inputOpen = false
+                                    } else { throw Failure.io(errno) }
+                                }
+                            }
                         }
                     } else {
                         errors.append(contentsOf: buffer.prefix(count))

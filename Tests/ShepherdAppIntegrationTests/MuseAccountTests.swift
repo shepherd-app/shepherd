@@ -24,7 +24,12 @@ struct MuseAccountTests {
             read -r request && touch unexpected
             exit 3
         fi
-        echo '{"jsonrpc":"2.0","id":1,"result":{"experimentalApi":true}}'
+        if test -f chatty; then
+            # Unsolicited chatter shares chunks with replies and the wait: all ignored.
+            printf '%s\n%s\n' '{"jsonrpc":"2.0","id":1,"result":{"experimentalApi":true}}' '{"jsonrpc":"2.0","method":"tick","params":[1,2]}'
+        else
+            echo '{"jsonrpc":"2.0","id":1,"result":{"experimentalApi":true}}'
+        fi
         read -r notification
         case "$notification" in *'"initialized"'*) ;; *) exit 4 ;; esac
         read -r request
@@ -37,7 +42,7 @@ struct MuseAccountTests {
         if test -f signed-in; then state=accountLogin; fi
         if test -f shared-key; then state=apiKey; fi
         rmdir busy 2>/dev/null || true
-        save() { mkdir -p config/muse; echo '{"providers":{"meta":{"storage":"file","grant":"'"$$"'"}}}' > config/muse/auth.json; touch signed-in; }
+        save() { mkdir -p config/muse; echo '{"providers":{"meta":{"storage":"file","grant":"'"$$"'","access_token":"fixture-access","refresh_token":"fixture-refresh"}}}' > config/muse/auth.json; touch signed-in; }
         grant='{"jsonrpc":"2.0","method":"account/loginCompleted","params":{"outcome":"granted"}}'
         denial='{"jsonrpc":"2.0","method":"account/loginCompleted","params":{"outcome":"denied"}}'
         if test -f premature && ! test -f signed-in; then
@@ -47,7 +52,9 @@ struct MuseAccountTests {
             printf '%s\n%s\n%s\n' "$baseline" "$challenge" "$grant"
             exit 0
         fi
-        if test -f split-frames; then
+        if test -f chatty; then
+            printf '%s\n%s\n' '{"jsonrpc":"2.0","id":2,"result":{"credentialRequired":true,"state":"'"$state"'"}}' '{"jsonrpc":"2.0","method":"note","params":{"state":7,"label":false}}'
+        elif test -f split-frames; then
             # One reply in two writes: chunk splitting must not fail a legitimate read.
             printf '%s' '{"jsonrpc":"2.0","id":2,"result":{"credentialRequired":true,"sta'
             sleep 0.2
@@ -77,7 +84,7 @@ struct MuseAccountTests {
             echo '{"jsonrpc":"2.0","id":3,"result":{"verificationUrl":"https://dev.meta.ai/device","userCode":"ABCD-1234"}}'
             echo login >> logins
             if test -f wait; then read -r request; exit 6; fi
-            if test -f double || test -f after-eof || test -f buffered || test -f duplicate || test -f escaped || test -f truncated-grant || test -f outcome-wrongtype || test -f completion-noparams; then
+            if test -f double || test -f after-eof || test -f buffered || test -f duplicate || test -f escaped || test -f truncated-grant || test -f outcome-wrongtype || test -f completion-noparams || test -f chatty-malformed; then
                 save
                 if test -f double; then
                     printf '%s\n%s\n' "$grant" "$denial"
@@ -99,6 +106,9 @@ struct MuseAccountTests {
                     printf '%s\n' '{"jsonrpc":"2.0","method":"account/loginCompleted","params":{"outcome":7}}'
                 elif test -f completion-noparams; then
                     printf '%s\n' '{"jsonrpc":"2.0","method":"account/loginCompleted"}'
+                elif test -f chatty-malformed; then
+                    # Even beside a grant, a malformed line confirms nothing.
+                    printf '%s\n%s\n' "$grant" '{broken-json'
                 else
                     printf '%s\n' '{"jsonrpc":"2.0","method":"account/loginCompleted","params":{"outcome":"granted","out\u0063ome":"denied"}}'
                 fi
@@ -134,7 +144,11 @@ struct MuseAccountTests {
             fi
             save
             rmdir busy 2>/dev/null || true
-            if test -f split-frames; then
+            if test -f chatty; then
+                printf '%s\n' '{"jsonrpc":"2.0","method":"waiting","params":{"progress":"half"}}'
+                sleep 0.2
+                printf '%s\n%s\n' "$grant" '{"jsonrpc":"2.0","method":"note","params":[]}'
+            elif test -f split-frames; then
                 # One grant in two writes: chunk splitting must not fail a legitimate login.
                 printf '%s' '{"jsonrpc":"2.0","method":"account/loginCom'
                 sleep 0.2
@@ -238,6 +252,16 @@ struct MuseAccountTests {
         }
     }
 
+    @Test func benignNotificationsDoNotDisturbALogin() async throws {
+        try await signIn(["chatty"]) { home, store, ended in
+            #expect(ended.phase == .done)
+            #expect(exists("signed-in", in: home))
+            // The account before the sign-in, the login's own read, the fresh one that verified it, and this one.
+            #expect(await store.inventory().map(\.auth) == [.signedIn, .notSignedIn])
+            #expect(lines("reads", in: home) == 4)
+        }
+    }
+
     /// An account already signed in reads as signed in whether or not the new grant was saved.
     @Test func signingInAgainCannotBeVerifiedByChangesToSavedData() async throws {
         func expectUnverified(_ ended: HostSignInProgress) {
@@ -287,7 +311,7 @@ struct MuseAccountTests {
 
     @Test func conflictingCompletionsFailEvenAcrossGracefulShutdown() async throws {
         for marker in ["double", "after-eof", "buffered", "duplicate", "escaped", "truncated-grant", "outcome-wrongtype",
-                       "completion-noparams"] {
+                       "completion-noparams", "chatty-malformed"] {
             try await signIn([marker]) { home, store, ended in
                 #expect(ended.phase == .failed, "\(marker)")
                 #expect(lines("reads", in: home) == 2 && !exists("signed-out", in: home))
