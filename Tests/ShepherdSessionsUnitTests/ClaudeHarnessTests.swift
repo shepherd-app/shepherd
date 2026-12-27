@@ -6,6 +6,28 @@ import Testing
 @testable import ShepherdSessions
 
 struct ClaudeHarnessTests {
+    @Test func coldAndExpiredClaudeCommandsRefreshOnlyReportedEfforts() throws {
+        let root = try makeScratchDirectory("claude-commands")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let harness = ClaudeHarness(support: root)
+        let agent = Agent(name: "Test", spaceID: SpaceID(), tabID: TabID())
+        let launch = AgentHarnessLaunch(model: "anthropic/opus", thinking: nil, userHome: root.path,
+                                        socketPath: "fixture", instructionsDirectory: root)
+        func levels(at date: Date, reported: [String]?) throws -> String? {
+            let command = try harness.command(for: agent, cwd: root.path, launch: launch,
+                                              executable: root.appendingPathComponent("fixture"), environment: [:], now: date) {
+                var rows = [ClaudeAccount.Model(id: "other", effortLevels: ["max"])]
+                if let reported { rows.append(.init(id: "opus", effortLevels: reported)) }
+                return rows
+            }
+            guard let index = command.argv.firstIndex(of: "--effort-levels") else { return nil }
+            return command.argv[index + 1]
+        }
+        #expect(try levels(at: .now, reported: ["high"]) == "high")
+        #expect(try levels(at: Date().addingTimeInterval(601), reported: ["low"]) == "low")
+        #expect(try levels(at: Date().addingTimeInterval(601), reported: nil) == nil)
+    }
+
     @Test func liveEffortIsRestrictedToTheChosenClaudeRow() throws {
         let root = try makeScratchDirectory("claude-effort")
         defer { try? FileManager.default.removeItem(at: root) }

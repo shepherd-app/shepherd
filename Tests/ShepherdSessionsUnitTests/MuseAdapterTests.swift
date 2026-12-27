@@ -639,6 +639,45 @@ struct MuseAdapterTests {
         }
     }
 
+    @Test(arguments: [true, false])
+    func museSwitchFencesEffortUntilCapabilitiesAreKnown(succeeds: Bool) throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        func lastID() throws -> Int { try #require(fixture.server.last?["id"] as? Int) }
+        func list(_ id: Int) throws {
+            let rows: [MuseFrame] = [["modelId": "spark", "variants": ["high"]], ["modelId": "other", "variants": ["low"]]]
+            try bridge.receiveServer(["id": id, "result": ["models": rows]])
+        }
+        func refuse(_ level: String) throws {
+            let count = fixture.server.count
+            try bridge.receiveHost(["type": "set_thinking_level", "level": level])
+            #expect(fixture.server.count == count && fixture.host.last?["success"] as? Bool == false)
+        }
+        try bridge.receiveHost(["type": "get_available_thinking_levels"])
+        try list(lastID())
+        #expect(bridge.currentEfforts == ["high"])
+        try bridge.receiveHost(["type": "set_model", "provider": "meta", "modelId": "other"])
+        let change = try lastID()
+        try refuse("high")
+        try refuse("low")
+        if succeeds {
+            try bridge.receiveServer(["id": change, "result": ["status": "accepted"]])
+            try refuse("high")
+            try bridge.receiveHost(["type": "get_available_thinking_levels"])
+            let listing = try lastID()
+            try refuse("low")
+            try list(listing)
+            try refuse("high")
+        } else {
+            try bridge.receiveServer(["id": change, "error": ["code": -1]])
+            #expect(bridge.model == "spark")
+            try refuse("low")
+        }
+        let level = succeeds ? "low" : "high"
+        try bridge.receiveHost(["type": "set_thinking_level", "level": level])
+        #expect(try fixture.params("session/setReasoningEffort")["reasoningEffort"] as? String == level)
+    }
+
     @Test func cancelAndSwitchModel() throws {
         let fixture = Fixture()
         let bridge = try fixture.open()

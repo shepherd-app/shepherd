@@ -200,11 +200,13 @@ public struct ClaudeHarness: AgentHarness {
         }
         // Do not put a key into SessionCommand: that also feeds the host's tool environment.
         let environment = try account.isolatedEnvironment().merging(ClaudeCommandShell.hostLocations) { $1 }
-        return try command(for: agent, cwd: cwd, launch: launch, executable: executable, environment: environment)
+        return try command(for: agent, cwd: cwd, launch: launch, executable: executable, environment: environment,
+                           refresh: account.reportedModels)
     }
 
     func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch, executable: URL,
-                 environment: [String: String]) throws -> SessionCommand {
+                 environment: [String: String], now: Date = Date(),
+                 refresh: () throws -> [ClaudeAccount.Model] = { [] }) throws -> SessionCommand {
         let model = launch.model ?? "anthropic/default"
         try check(model: model)
         let session = agent.effectivePiSessionID
@@ -241,8 +243,19 @@ public struct ClaudeHarness: AgentHarness {
         if !coordinator { args += ["--agents-directory", launch.instructionsDirectory.path, "--user-home", launch.userHome] }
         // Claude relaunches on model changes. Give this adapter only its own CLI row,
         // never shipped suggestions or the set of levels understood by the parser.
-        if let hit = Self.listed.withLock({ $0.kept }), hit.key == executable.path, hit.at.timeIntervalSinceNow > -600,
-           let row = hit.models.first(where: { "anthropic/" + $0.id == model }) {
+        // spawnHarnessAgent builds this command on a detached task. Refresh outside
+        // the lock and discard the result if an account change invalidated it.
+        let (hit, generation) = Self.listed.withLock { ($0.kept, $0.generation) }
+        let matches: (ClaudeAccount.Model) -> Bool = { "anthropic/" + $0.id == model }
+        var row: ClaudeAccount.Model?
+        if let hit, hit.key == executable.path, now.timeIntervalSince(hit.at) < 600 {
+            row = hit.models.first(where: matches)
+        }
+        if row == nil, let models = try? refresh(), !models.isEmpty,
+           Self.keep(models, key: executable.path, generation: generation) {
+            row = models.first(where: matches)
+        }
+        if let row {
             args += ["--effort-levels", row.effortLevels.joined(separator: ",")]
         }
         if let level = launch.thinking {

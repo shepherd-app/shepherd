@@ -50,7 +50,11 @@ final class MuseBridge: ToolHookAdapter {
     private var instructions = [String: String]()
     var sentInstructions = [String: String]()
     var history: MuseHistory
-    var model: String
+    var model: String {
+        didSet {
+            if oldValue != model { invalidateEfforts() }
+        }
+    }
     var thinking: String?
     var turn: String?
     var started = false
@@ -68,11 +72,16 @@ final class MuseBridge: ToolHookAdapter {
     private var ready = false
     private var waiting: [MuseFrame] = []
     // Only the current session's own model/list can authorize a live change.
-    private var modelEfforts: (model: String, levels: [String])?
-    var currentEfforts: [String] {
-        guard let modelEfforts, modelEfforts.model == model else { return [] }
-        return modelEfforts.levels
+    private var switchingModel = false
+    private var selectionRevision = 0
+    private var modelEfforts: [String]?
+
+    private func invalidateEfforts() {
+        selectionRevision += 1
+        modelEfforts = nil
     }
+
+    var currentEfforts: [String] { switchingModel ? [] : modelEfforts ?? [] }
 
     init(configuration: MuseConfiguration, host: @escaping Sink, server: @escaping Sink) throws {
         var configuration = configuration
@@ -274,6 +283,7 @@ final class MuseBridge: ToolHookAdapter {
             try destination.bind(id)
             // A subagent of the session left behind can still have a card up.
             if replacing != nil { for key in Array(bridge.dialogs.keys) { try bridge.settled(key, timedOut: nil) } }
+            bridge.invalidateEfforts()
             bridge.history = destination
             bridge.reports.removeAll()
             bridge.sentInstructions.removeAll()
@@ -401,13 +411,13 @@ final class MuseBridge: ToolHookAdapter {
         case "get_commands": try respond(frame, ["commands": commands + MuseSkills(configuration.skillRoots).commands])
         case "refresh_skills": try respond(frame, ["changed": true])
         case "get_available_thinking_levels":
-            if modelEfforts?.model == model { return try respond(frame, ["levels": currentEfforts]) }
-            let selected = model
+            if switchingModel || modelEfforts != nil { return try respond(frame, ["levels": currentEfforts]) }
+            let revision = selectionRevision
             try request("model/list", [:]) { bridge, result, error in
-                guard selected == bridge.model else { return try bridge.respond(frame, error: "Model changed.") }
+                guard revision == bridge.selectionRevision else { return try bridge.respond(frame, error: "Model changed.") }
                 let rows = error == nil ? result["models"] as? [MuseFrame] : nil
-                if let rows, let levels = MuseHarness.listing(rows).thinkingLevels?["meta/" + selected] {
-                    bridge.modelEfforts = (selected, levels)
+                if let rows, let levels = MuseHarness.listing(rows).thinkingLevels?["meta/" + bridge.model] {
+                    bridge.modelEfforts = levels
                 }
                 try bridge.respond(frame, ["levels": bridge.currentEfforts])
             }
@@ -457,7 +467,14 @@ final class MuseBridge: ToolHookAdapter {
             guard frame["provider"] as? String == "meta", let id = frame["modelId"] as? String, !id.isEmpty else {
                 return try respond(frame, error: "Choose a Muse Code model.")
             }
+            guard !switchingModel else { return try respond(frame, error: "Model change in progress.") }
+            // The server may switch before acknowledging. Block effort writes now,
+            // not just when the reply or modelChanged event arrives. A rejection
+            // leaves the old evidence intact unless an event changed the model.
+            switchingModel = true
+            selectionRevision += 1
             try command("session/setModel", ["model": ["modelId": id, "providerId": "meta"]]) { bridge, _, error in
+                bridge.switchingModel = false
                 if error == nil { try bridge.changeContextModel(id) }
                 try bridge.respond(frame, error: error)
             }
@@ -465,9 +482,9 @@ final class MuseBridge: ToolHookAdapter {
             guard let level = frame["level"] as? String, currentEfforts.contains(level) else {
                 return try respond(frame, error: "Unsupported Muse Code reasoning level.")
             }
-            let selected = model
+            let revision = selectionRevision
             try command("session/setReasoningEffort", ["reasoningEffort": level == "off" ? "none" : level]) { bridge, _, error in
-                guard selected == bridge.model else { return try bridge.respond(frame, error: "Model changed.") }
+                guard revision == bridge.selectionRevision else { return try bridge.respond(frame, error: "Model changed.") }
                 if error == nil { bridge.thinking = level }
                 try bridge.respond(frame, error: error)
             }
