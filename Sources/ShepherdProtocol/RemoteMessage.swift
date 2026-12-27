@@ -61,6 +61,7 @@ public enum RemoteProtocol {
     /// And it answers what a background host's agent asks of Shepherd's window (`AppRelayJob`),
     /// which a host asks only of a local client that lists it.
     public static let appRelayCapability = Capability.appRelay.rawValue
+    public static let fastSpawnConfirmationCapability = Capability.fastSpawnConfirmation.rawValue
     /// And it puts a pushed change into the workspace it holds (`RemoteReply.stateDelta`), which a host
     /// sends only a client that lists it; any other is pushed the whole workspace each time.
     public static let stateDeltaCapability = Capability.stateDelta.rawValue

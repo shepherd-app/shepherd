@@ -82,11 +82,30 @@ public enum BranchGit {
     public static func invalidName(_ name: String, cwd: String) -> String? {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if name.isEmpty { return "Name the branch." }
-        if name.hasPrefix("-") || (try? git(["check-ref-format", "--branch", name], cwd: cwd)) == nil {
+        if !isValidBranchName(name, cwd: cwd) {
             return "“\(name)” isn’t a valid branch name."
         }
-        if (try? git(["rev-parse", "--verify", "--quiet", "refs/heads/\(name)"], cwd: cwd)) != nil {
+        let full = "refs/heads/\(name)"
+        guard let existing = try? raw(["for-each-ref", "--format=%(refname)", full], cwd: cwd) else {
+            return "Can’t check branches in this checkout."
+        }
+        let lines = existing.split(separator: 10)
+        if lines.contains(where: { $0.elementsEqual(full.utf8) })
+            || (try? raw(["symbolic-ref", "--quiet", full], cwd: cwd)) != nil
+            || (try? raw(["symbolic-ref", "--quiet", "--no-recurse", "HEAD"], cwd: cwd)) == Data((full + "\n").utf8) {
             return "A branch named “\(name)” already exists."
+        }
+        if !lines.isEmpty {
+            return "“\(name)” conflicts with an existing branch."
+        }
+        var prefix = ""
+        for part in name.split(separator: "/").dropLast() {
+            prefix = prefix.isEmpty ? String(part) : "\(prefix)/\(part)"
+            let parent = "refs/heads/\(prefix)"
+            if (try? raw(["show-ref", "--verify", "--quiet", parent], cwd: cwd)) != nil
+                || (try? raw(["symbolic-ref", "--quiet", parent], cwd: cwd)) != nil {
+                return "“\(name)” conflicts with an existing branch."
+            }
         }
         return nil
     }
@@ -98,7 +117,7 @@ public enum BranchGit {
     public static func push(cwd: String, branch: String) throws {
         try checkName(branch, cwd: cwd)
         do {
-            try git(["push", "--no-progress", "--set-upstream", "origin", "refs/heads/\(branch):refs/heads/\(branch)"], cwd: cwd, timeout: 120)
+            try git(["push", "--no-progress", "--set-upstream", "--", "origin", "refs/heads/\(branch):refs/heads/\(branch)"], cwd: cwd, timeout: 120)
         } catch {
             guard rewrittenAfterPush(cwd: cwd, branch: branch) else { throw error }
             throw Failure(message: "\(branch) was amended after it was pushed; push with --force-with-lease in a terminal if you mean to replace it.")
@@ -139,42 +158,336 @@ public enum BranchGit {
 
     /// Whether this checkout holds a copy of origin's `base`, fetched now or before.
     public static func hasOriginRef(cwd: String, base: String) -> Bool {
-        (try? git(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/\(base)"], cwd: cwd)) != nil
+        isValidBranchName(base, cwd: cwd) && (try? tip("refs/remotes/origin/\(base)", cwd: cwd)) != nil
     }
 
-    /// Fetch `base` from origin (best effort: offline keeps the cached ref), then rebase or merge
-    /// HEAD onto it. With `requiresFetch`, for a caller that has promised a fetch and can't say it failed, a failed fetch of a base
-    /// origin has is thrown before anything is rewritten. A dirty tree is refused first so nothing of the person's is rewritten; a
-    /// conflict leaves git stopped for Abort, the editor or the agent; any other stop is aborted and thrown.
-    public static func update(cwd: String, base: String, rebase: Bool, timeout: TimeInterval? = nil,
-                              requiresFetch: Bool = false) throws -> Update {
+    private static let changed = Failure(message: "Branch, remote or checkout changed. Refresh before updating.")
+
+    /// Keep effective config as bytes. In particular, a space at the end of a
+    /// local URL is part of its path. Never put these values in diagnostics.
+    private struct Configuration {
+        let entries: [Data]
+
+        init(_ cwd: String) throws {
+            entries = try raw(["config", "--null", "--list"], cwd: cwd).split(separator: 0)
+        }
+
+        func values(_ key: String) -> [Data] {
+            entries.compactMap { entry in
+                let pair: [Data] = entry.split(separator: 10, maxSplits: 1, omittingEmptySubsequences: false)
+                guard pair.first?.elementsEqual(key.utf8) == true else { return nil }
+                return pair.count == 2 ? Data(pair[1]) : Data()
+            }
+        }
+
+        /// A `remote.origin.fetch` refspec that only writes into `refs/remotes/origin/` (never
+        /// `refs/heads/`, `refs/tags/`, `origin/HEAD`, or remapping one branch onto another).
+        /// Allows standard `+refs/heads/*:refs/remotes/origin/*`, single-branch clones like
+        /// `+refs/heads/main:refs/remotes/origin/main`, benign extra specs like
+        /// `+refs/pull/*/head:refs/remotes/origin/pr/*`, and negative refspecs (`^refs/...`).
+        private static func isSafeFetchSpec(_ data: Data) -> Bool {
+            guard let raw = String(data: data, encoding: .utf8), !raw.isEmpty,
+                  !raw.contains("\0"), !raw.contains(".."), !raw.contains("//"),
+                  !raw.contains("@{"), !raw.contains("\\"),
+                  raw.unicodeScalars.allSatisfy({ $0.value > 0x20 && $0.value != 0x7f }) else { return false }
+            if raw.hasPrefix("^") {
+                return raw.hasPrefix("^refs/") && !raw.contains(":") && !raw.hasSuffix("/")
+            }
+            let body = raw.hasPrefix("+") ? String(raw.dropFirst()) : raw
+            let parts = body.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+            guard parts.count == 2 else { return false }
+            let src = String(parts[0]), dst = String(parts[1])
+            guard src.hasPrefix("refs/"), !src.hasSuffix("/"),
+                  dst.hasPrefix("refs/remotes/origin/"), !dst.hasSuffix("/"),
+                  dst != "refs/remotes/origin/HEAD" else { return false }
+            let dstTail = String(dst.dropFirst("refs/remotes/origin/".count))
+            guard !dstTail.isEmpty, dstTail.filter({ $0 == "*" }).count <= 1 else { return false }
+            if src.hasPrefix("refs/heads/") {
+                return String(src.dropFirst("refs/heads/".count)) == dstTail
+            }
+            return true
+        }
+
+        func origin(_ cwd: String) throws -> Data? {
+            let urls = values("remote.origin.url")
+            let specs = values("remote.origin.fetch")
+            if urls.isEmpty, specs.isEmpty,
+               try !git(["remote"], cwd: cwd).split(separator: "\n").contains("origin") { return nil }
+            let hasHeadsMapping = specs.contains { data in
+                guard let raw = String(data: data, encoding: .utf8) else { return false }
+                let body = raw.hasPrefix("+") ? String(raw.dropFirst()) : raw
+                return body.hasPrefix("refs/heads/")
+            }
+            guard urls.count == 1, urls.first?.isEmpty == false,
+                  !specs.isEmpty, hasHeadsMapping, specs.allSatisfy(Self.isSafeFetchSpec),
+                  values("remote.origin.mirror").isEmpty else {
+                throw Failure(message: "Update requires a single origin with remote-tracking fetch mappings under refs/remotes/origin/.")
+            }
+            return try raw(["remote", "get-url", "--all", "origin"], cwd: cwd)
+        }
+    }
+
+    fileprivate struct Checkout: Equatable, Sendable {
+        let branch: String
+        let head: String
+        let directory: Data
+        let origin: Data?
+        let remote: [Data]
+        let merge: [Data]
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.branch.utf8.elementsEqual(rhs.branch.utf8) && lhs.head == rhs.head && lhs.directory == rhs.directory
+                && lhs.origin == rhs.origin && lhs.remote == rhs.remote && lhs.merge == rhs.merge
+        }
+    }
+
+    private static func checkout(_ cwd: String) throws -> Checkout {
+        let output = try raw(["symbolic-ref", "--no-recurse", "HEAD"], cwd: cwd)
+        guard output.last == 10, let ref = String(data: output.dropLast(), encoding: .utf8),
+              ref.hasPrefix("refs/heads/") else { throw changed }
+        let branch = String(ref.dropFirst("refs/heads/".count))
+        try checkName(branch, cwd: cwd)
+        let config = try Configuration(cwd)
+        guard config.values("branch.\(branch).mergeoptions").isEmpty else {
+            throw Failure(message: "Branch merge options can change Update’s behavior. Review them in Git first.")
+        }
+        let origin = try config.origin(cwd)
+        let head = try tip(ref, cwd: cwd)
+        guard try git(["rev-parse", "--verify", "HEAD"], cwd: cwd) == head else { throw changed }
+        return try Checkout(branch: branch, head: head, directory: raw(["rev-parse", "--absolute-git-dir"], cwd: cwd),
+                            origin: origin, remote: config.values("branch.\(branch).remote"), merge: config.values("branch.\(branch).merge"))
+    }
+
+    private static func tip(_ ref: String, cwd: String) throws -> String {
+        guard (try? raw(["symbolic-ref", "--quiet", ref], cwd: cwd)) == nil else { throw changed }
+        let oid = try git(["show-ref", "--verify", "--hash", ref], cwd: cwd)
+        guard try git(["for-each-ref", "--format=%(symref)", ref], cwd: cwd).isEmpty,
+              try git(["cat-file", "-t", oid], cwd: cwd) == "commit" else { throw changed }
+        return oid
+    }
+
+    private static func hasLocalBranch(_ name: String, cwd: String) throws -> Bool {
+        let full = "refs/heads/\(name)"
+        let output = try raw(["for-each-ref", "--format=%(refname)", full], cwd: cwd)
+        return output.split(separator: 10).contains { $0.elementsEqual(full.utf8) }
+    }
+
+    static func hasSafeOrigin(cwd: String) -> Bool {
+        (try? Configuration(cwd).origin(cwd)) != nil
+    }
+
+    private static func ready(_ cwd: String) throws -> Checkout {
+        if conflict(cwd: cwd) != nil { throw Failure(message: "A rebase or merge is already in progress here.") }
+        let state = try checkout(cwd)
+        guard try git(["--no-optional-locks", "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"], cwd: cwd).isEmpty else {
+            throw Failure(message: "Commit or revert the uncommitted changes first.")
+        }
+        return state
+    }
+
+    // Explicit destination and empty refmap: even if config changes during the
+    // fetch, never apply its implicit mappings, prune, fetch tags or recurse.
+    static func fetchOrigin(cwd: String, branch: String?, allowOptionLikeName: Bool = false) throws {
+        guard try Configuration(cwd).origin(cwd) != nil else { throw changed }
+        let name = branch ?? "*"
+        if let branch {
+            if allowOptionLikeName {
+                guard !branch.isEmpty, branch != "HEAD", !branch.contains("\0"),
+                      (try? raw(["check-ref-format", "refs/heads/\(branch)"], cwd: cwd)) != nil else {
+                    throw Failure(message: "“\(branch)” isn’t a valid branch name.")
+                }
+            } else {
+                try checkName(branch, cwd: cwd)
+            }
+            if (try? raw(["symbolic-ref", "--quiet", "refs/remotes/origin/\(branch)"], cwd: cwd)) != nil {
+                throw changed
+            }
+        }
+        try rejectUnsafeOriginSymrefs(cwd: cwd, branch: branch)
+        try git(["fetch", "--quiet", "--no-progress", "--no-tags", "--no-prune", "--no-recurse-submodules",
+                 "--refmap=", "--", "origin", "+refs/heads/\(name):refs/remotes/origin/\(name)"],
+                cwd: cwd, timeout: GitWorktree.networkTimeout * (branch == nil ? 3 : 1))
+    }
+
+    /// Reject live and dangling symrefs under `refs/remotes/origin/` (except a safe `origin/HEAD`
+    /// pointing inside `refs/remotes/origin/`) so a fetch cannot follow one into `refs/heads/`.
+    private static func rejectUnsafeOriginSymrefs(cwd: String, branch: String?) throws {
+        let refs: String = try git(["for-each-ref", "--format=%(refname) %(symref)", "refs/remotes/origin"], cwd: cwd)
+        for line in refs.split(separator: "\n") {
+            let fields = line.split(separator: " ")
+            guard fields.count > 1 else { continue }
+            if fields[0] == "refs/remotes/origin/HEAD",
+               fields[1].hasPrefix("refs/remotes/origin/"),
+               fields[1] != "refs/remotes/origin/HEAD" { continue }
+            if branch == nil || fields[0] == "refs/remotes/origin/\(branch!)" { throw changed }
+        }
+        guard branch == nil else { return }
+        // `for-each-ref` omits dangling loose symrefs; scan loose ref files under refs/remotes/origin too.
+        let commonDir = try git(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd: cwd)
+        let originDir = URL(fileURLWithPath: commonDir).appendingPathComponent("refs/remotes/origin")
+        guard FileManager.default.fileExists(atPath: originDir.path) else { return }
+        guard let enumerator = FileManager.default.enumerator(
+            at: originDir, includingPropertiesForKeys: [.isSymbolicLinkKey, .isRegularFileKey],
+            options: []
+        ) else { throw changed }
+        let prefix = Data("ref:".utf8)
+        let basePath = originDir.standardizedFileURL.path + "/"
+        for case let url as URL in enumerator {
+            let values = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey])
+            if values.isSymbolicLink == true { throw changed }
+            guard values.isRegularFile == true else { continue }
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            let head = try handle.read(upToCount: 4) ?? Data()
+            guard head == prefix else { continue }
+            let rel = String(url.standardizedFileURL.path.dropFirst(basePath.count))
+            let ref = "refs/remotes/origin/\(rel)"
+            if rel == "HEAD",
+               let target = try? git(["symbolic-ref", "--quiet", ref], cwd: cwd),
+               target.hasPrefix("refs/remotes/origin/"), target != ref { continue }
+            throw changed
+        }
+    }
+
+    private static func fetch(_ cwd: String, branch: String?) throws {
+        try fetchOrigin(cwd: cwd, branch: branch)
+    }
+
+    public static func fetchBase(cwd: String, base: String) throws {
+        _ = try checkout(cwd)
+        try fetch(cwd, branch: base)
+    }
+
+    /// Opaque, local-only confirmation. No comparison base or client refspec.
+    public struct SyncConfirmation: Sendable {
+        fileprivate let checkout: Checkout
+        public let tip: String
+        public var branch: String { checkout.branch }
+        public var head: String { checkout.head }
+    }
+
+    public static func confirmSync(cwd: String) throws -> SyncConfirmation {
+        let state = try checkout(cwd)
+        guard state.origin != nil, state.remote == [Data("origin".utf8)],
+              state.merge == [Data("refs/heads/\(state.branch)".utf8)] else {
+            throw Failure(message: "Sync requires a same-name upstream on origin.")
+        }
+        return try SyncConfirmation(checkout: state, tip: tip("refs/remotes/origin/\(state.branch)", cwd: cwd))
+    }
+
+    public enum SyncMethod: Sendable { case pull, merge, rebase }
+
+    public static func sync(cwd: String, expected: SyncConfirmation, method: SyncMethod) throws -> Update {
+        func validate() throws {
+            let current = try confirmSync(cwd: cwd)
+            guard current.checkout == expected.checkout, current.tip == expected.tip,
+                  try ready(cwd) == expected.checkout else { throw changed }
+        }
+        try validate()
+        try fetch(cwd, branch: expected.branch)
+        guard try git(["rev-parse", "--verify", "FETCH_HEAD"], cwd: cwd) == expected.tip else { throw changed }
+        try validate()
+        return try integrate(cwd, state: expected.checkout, target: expected.tip, method: method, timeout: nil)
+    }
+
+    /// The Mac sheet records both tips after its preview fetch. A later
+    /// change requires another review, not a different target on the same click.
+    public struct UpdateConfirmation: Sendable {
+        fileprivate let checkout: Checkout
+        fileprivate let ref: String
+        fileprivate let tip: String
+    }
+
+    public static func confirmUpdate(cwd: String, base: String, requireOrigin: Bool = false) throws -> UpdateConfirmation {
         try checkName(base, cwd: cwd)
-        func checkReady() throws {
-            if conflict(cwd: cwd) != nil { throw Failure(message: "A rebase or merge is already in progress here.") }
-            let dirty = (try? git(["status", "--porcelain", "--untracked-files=no"], cwd: cwd)) ?? ""
-            guard dirty.isEmpty else { throw Failure(message: "Commit or revert the uncommitted changes first.") }
+        let state = try checkout(cwd)
+        guard !state.branch.utf8.elementsEqual(base.utf8) else { throw changed }
+        let ref = try baseRef(cwd: cwd, base: base, state: state, requireOrigin: requireOrigin)
+        return try UpdateConfirmation(checkout: state, ref: ref, tip: tip(ref, cwd: cwd))
+    }
+
+    // A local-only recorded branch stays local. Never substitute it after an
+    // origin fetch fails, or when the base explicitly requires origin.
+    private static func baseRef(cwd: String, base: String, state: Checkout, requireOrigin: Bool = false) throws -> String {
+        let local = "refs/heads/\(base)"
+        let remote = "refs/remotes/origin/\(base)"
+        if requireOrigin {
+            guard state.origin != nil else { throw changed }
+            return remote
         }
-        try checkReady()
-        let fetched = GitWorktree.fetch(repo: cwd, branch: base)
-        if requiresFetch, !fetched, hasOriginRef(cwd: cwd, base: base) {
-            throw Failure(message: "Couldn’t fetch origin/\(base), so nothing was changed.")
+        guard state.origin != nil else { return local }
+        let refs = try git(["for-each-ref", "--format=%(refname)", remote, local], cwd: cwd).split(separator: "\n")
+        if refs.contains(where: { $0.utf8.elementsEqual(remote.utf8) }) { return remote }
+        return refs.contains(where: { $0.utf8.elementsEqual(local.utf8) }) ? local : remote
+    }
+
+    /// Existing Update from base only. A device must not silently use a cached
+    /// origin tip. A repository without origin can still update from a local base.
+    public static func update(cwd: String, base: String, rebase: Bool, timeout: TimeInterval? = nil,
+                              requiresFetch: Bool = false, expectedBranch: String? = nil,
+                              confirmation: UpdateConfirmation? = nil, requireOrigin: Bool = false) throws -> Update {
+        try checkName(base, cwd: cwd)
+        let state = try ready(cwd)
+        guard expectedBranch.map({ $0.utf8.elementsEqual(state.branch.utf8) }) ?? true,
+              !state.branch.utf8.elementsEqual(base.utf8) else { throw changed }
+        let ref = try baseRef(cwd: cwd, base: base, state: state, requireOrigin: requireOrigin)
+        if let confirmation {
+            guard confirmation.checkout == state, confirmation.ref.utf8.elementsEqual(ref.utf8),
+                  try tip(ref, cwd: cwd) == confirmation.tip else { throw changed }
         }
-        // The agent may have started its own rebase or merge during the fetch, which the abort below must never undo.
-        try checkReady()
-        let ref = hasOriginRef(cwd: cwd, base: base) ? "refs/remotes/origin/\(base)" : "refs/heads/\(base)"
+        let remoteRef = "refs/remotes/origin/\(base)"
+        let target: String
+        if ref == remoteRef {
+            let cached = try? tip(remoteRef, cwd: cwd)
+            do {
+                try fetch(cwd, branch: base)
+            } catch {
+                guard !requiresFetch, let cached, confirmation == nil || confirmation?.tip == cached,
+                      try tip(remoteRef, cwd: cwd) == cached,
+                      try ready(cwd) == state else { throw error }
+                return try integrate(cwd, state: state, target: cached, method: rebase ? .rebase : .merge, timeout: timeout)
+            }
+            target = try tip(remoteRef, cwd: cwd)
+            guard try git(["rev-parse", "--verify", "FETCH_HEAD"], cwd: cwd) == target else { throw changed }
+        } else {
+            target = try tip(ref, cwd: cwd)
+        }
+        guard try ready(cwd) == state, confirmation == nil || confirmation?.tip == target else { throw changed }
+        return try integrate(cwd, state: state, target: target, method: rebase ? .rebase : .merge, timeout: timeout)
+    }
+
+    private static func integrate(_ cwd: String, state: Checkout, target: String, method: SyncMethod, timeout: TimeInterval?) throws -> Update {
+        let arguments: [String]
+        switch method {
+        case .pull:
+            try git(["merge-base", "--is-ancestor", state.head, target], cwd: cwd)
+            arguments = ["merge", "--ff-only", "--no-squash", "--no-autostash", target]
+        case .merge: arguments = ["merge", "--no-edit", "--no-squash", "--no-autostash", target]
+        case .rebase: arguments = ["rebase", "--no-autostash", "--no-update-refs", target]
+        }
         do {
-            try git(rebase ? ["rebase", ref] : ["merge", "--no-edit", ref], cwd: cwd, timeout: timeout ?? writeTimeout)
-            return .done
-        } catch let failure as Failure where failure.timedOut {
+            try git(arguments, cwd: cwd, timeout: timeout ?? writeTimeout)
+        } catch let failure as Failure where failure.timedOut || method == .pull {
             // Killed part-way, git leaves the rebase or merge behind: that is not a conflict.
             throw failure
         } catch {
-            guard let stopped = conflict(cwd: cwd) else { throw error }
+            let expectedKind: Conflict.Kind = method == .rebase ? .rebase : .merge
+            guard let stopped = conflict(cwd: cwd), stopped.kind == expectedKind else { throw error }
             // A signer or hook that fails stops git too, with nothing unmerged: undo it and report git's reason.
             // What is in progress is this Update's own, begun on a clean tree.
             if stopped.files.isEmpty, (try? abort(cwd: cwd, stopped.kind)) != nil { throw error }
             return .conflict(stopped)
         }
+        let after = try checkout(cwd)
+        guard after.branch.utf8.elementsEqual(state.branch.utf8),
+              after.directory == state.directory, after.origin == state.origin,
+              after.remote == state.remote, after.merge == state.merge else { throw changed }
+        if method == .pull {
+            guard after.head == target, try ready(cwd) == after else { throw changed }
+        } else {
+            try git(["merge-base", "--is-ancestor", target, after.head], cwd: cwd)
+        }
+        return .done
     }
 
     /// `git rebase --abort` or `git merge --abort`: the branch exactly as it was before Update.
@@ -187,49 +500,74 @@ public enum BranchGit {
     /// Returns the local branch now checked out.
     @discardableResult
     public static func switchBranch(cwd: String, to name: String) throws -> String {
+        if conflict(cwd: cwd) != nil { throw Failure(message: "A rebase or merge is in progress here. Finish or abort it first.") }
         if name.hasPrefix("origin/") {
             let local = String(name.dropFirst("origin/".count))
             try checkName(local, cwd: cwd)
-            if (try? git(["rev-parse", "--verify", "--quiet", "refs/heads/\(local)"], cwd: cwd)) == nil {
-                try git(["switch", "--no-progress", "--create", local, "--track", "refs/remotes/\(name)"], cwd: cwd, timeout: writeTimeout)
+            _ = try tip("refs/remotes/origin/\(local)", cwd: cwd)
+            if try hasLocalBranch(local, cwd: cwd) {
+                _ = try tip("refs/heads/\(local)", cwd: cwd)
+                try git(["switch", "--no-progress", "--no-guess", "--", local], cwd: cwd, timeout: writeTimeout)
                 return local
             }
-            try git(["switch", "--no-progress", local], cwd: cwd, timeout: writeTimeout)
+            guard (try? raw(["symbolic-ref", "--quiet", "refs/heads/\(local)"], cwd: cwd)) == nil else { throw changed }
+            try git(["switch", "--no-progress", "--no-guess", "--create", local, "--track", "refs/remotes/origin/\(local)"], cwd: cwd, timeout: writeTimeout)
             return local
         }
         try checkName(name, cwd: cwd)
-        try git(["switch", "--no-progress", name], cwd: cwd, timeout: writeTimeout)
+        _ = try tip("refs/heads/\(name)", cwd: cwd)
+        try git(["switch", "--no-progress", "--no-guess", "--", name], cwd: cwd, timeout: writeTimeout)
         return name
     }
 
     /// `git switch -c <name>` from HEAD, carrying uncommitted changes along.
     public static func createBranch(cwd: String, name: String) throws {
-        if let problem = invalidName(name, cwd: cwd) { throw Failure(message: problem) }
-        try git(["switch", "--no-progress", "--create", name.trimmingCharacters(in: .whitespacesAndNewlines)], cwd: cwd, timeout: writeTimeout)
+        if conflict(cwd: cwd) != nil { throw Failure(message: "A rebase or merge is in progress here. Finish or abort it first.") }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let problem = invalidName(trimmed, cwd: cwd) { throw Failure(message: problem) }
+        try git(["switch", "--no-progress", "--no-guess", "--create", trimmed], cwd: cwd, timeout: writeTimeout)
     }
 
     /// `git branch -m <old> <new>`: the local branch only; a pushed one keeps its remote name.
     public static func renameBranch(cwd: String, from old: String, to new: String) throws {
+        if conflict(cwd: cwd) != nil { throw Failure(message: "A rebase or merge is in progress here. Finish or abort it first.") }
         try checkName(old, cwd: cwd)
-        if let problem = invalidName(new, cwd: cwd) { throw Failure(message: problem) }
-        try git(["branch", "--move", old, new.trimmingCharacters(in: .whitespacesAndNewlines)], cwd: cwd)
+        let trimmed = new.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let problem = invalidName(trimmed, cwd: cwd) { throw Failure(message: problem) }
+        if try hasLocalBranch(old, cwd: cwd) {
+            _ = try tip("refs/heads/\(old)", cwd: cwd)
+        } else {
+            guard (try? raw(["symbolic-ref", "--quiet", "--no-recurse", "HEAD"], cwd: cwd)) == Data(("refs/heads/\(old)\n").utf8) else {
+                throw Failure(message: "Branch “\(old)” doesn’t exist.")
+            }
+        }
+        try git(["branch", "--move", "--", old, trimmed], cwd: cwd)
     }
 
     /// `git fetch origin`: the picker's Fetch from origin. Remote-tracking refs only.
     public static func fetchAll(cwd: String) throws {
-        try git(["fetch", "--quiet", "--no-progress", "origin"], cwd: cwd, timeout: GitWorktree.networkTimeout * 3)
+        try fetch(cwd, branch: nil)
     }
 
     // MARK: Running
 
-    private static func checkName(_ name: String, cwd: String) throws {
-        guard !name.hasPrefix("-"), (try? git(["check-ref-format", "--branch", name], cwd: cwd)) != nil else {
+    private static func isValidBranchName(_ name: String, cwd: String) -> Bool {
+        !name.isEmpty && !name.hasPrefix("-") && !name.contains("\0")
+            && (try? raw(["check-ref-format", "--branch", name], cwd: cwd)) == Data((name + "\n").utf8)
+    }
+
+    static func checkName(_ name: String, cwd: String) throws {
+        guard isValidBranchName(name, cwd: cwd) else {
             throw Failure(message: "“\(name)” isn’t a valid branch name.")
         }
     }
 
     @discardableResult
     public static func git(_ arguments: [String], cwd: String, timeout: TimeInterval = 60) throws -> String {
+        String(decoding: try raw(arguments, cwd: cwd, timeout: timeout), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func raw(_ arguments: [String], cwd: String, timeout: TimeInterval = 60) throws -> Data {
         var environment = ProcessInfo.processInfo.environment
         environment["GIT_TERMINAL_PROMPT"] = "0"
         // A rebase or merge never stops for an editor: merges keep git's message.
@@ -251,7 +589,7 @@ public enum BranchGit {
             let text = errors.isEmpty ? output : errors
             throw Failure(message: text.isEmpty ? "git \(arguments.first ?? "") failed (exit \(result.status))." : text)
         }
-        return String(decoding: result.output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return result.output
     }
 }
 
@@ -288,12 +626,32 @@ public enum BranchCardGitReader {
                   result.status == 0 else { return nil }
             return String(decoding: result.output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        // A worktree's recorded base (origin's copy first); else origin's default branch.
-        let candidates = base.map { ["origin/\($0)", $0] } ?? [git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])].compactMap { $0 }
-        let ref = candidates.first { git(["rev-parse", "--verify", "--quiet", "\($0)^{commit}"]) != nil }
+        // A worktree's recorded base (origin's copy first, or remote-only when prefixed `origin/`);
+        // else origin's default branch. Always qualify refs so tags or options never match.
+        let candidates: [String]
+        if let base {
+            let remoteOnly = base.hasPrefix("origin/")
+            let name = baseName(base)
+            if !name.isEmpty, !name.hasPrefix("-"), !name.contains("\0"),
+               git(["check-ref-format", "--branch", name]) == name {
+                candidates = remoteOnly ? ["refs/remotes/origin/\(name)"] : ["refs/remotes/origin/\(name)", "refs/heads/\(name)"]
+            } else {
+                candidates = []
+            }
+        } else if let full = git(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]),
+                  full.hasPrefix("refs/remotes/origin/"), full != "refs/remotes/origin/HEAD" {
+            candidates = [full]
+        } else {
+            candidates = []
+        }
+        let ref = candidates.first {
+            git(["symbolic-ref", "--quiet", $0]) == nil && git(["rev-parse", "--verify", "--quiet", "\($0)^{commit}"]) != nil
+        }
         var status = BranchCardGit()
         if let ref {
-            status.base = baseName(ref)
+            status.base = ref.hasPrefix("refs/remotes/origin/") ? String(ref.dropFirst("refs/remotes/origin/".count))
+                : ref.hasPrefix("refs/heads/") ? String(ref.dropFirst("refs/heads/".count))
+                : baseName(ref)
             status.behind = git(["rev-list", "--count", "HEAD..\(ref)"]).flatMap { Int($0) } ?? 0
         }
         status.ahead = (git(["rev-list", "--count", "@{upstream}..HEAD"]) ?? ref.flatMap { git(["rev-list", "--count", "\($0)..HEAD"]) })

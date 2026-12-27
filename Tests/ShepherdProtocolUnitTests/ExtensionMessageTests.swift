@@ -16,7 +16,7 @@ struct ExtensionMessageTests {
     static func caseName(_ message: ExtensionMessage) -> String {
         switch message {
         case .setAgentStatus, .setAgentName, .setAgentSession, .setAgentChildren, .notify, .helloAgent, .responseTiming, .nativeQueueBoundary, .parkForUpdate,
-             .helloChildren, .stopBashProcesses, .childScope, .childCommandResult, .prepareProjectConfiguration, .listPanes, .openPane, .closePane, .focusPane,
+             .helloChildren, .stopBashProcesses, .childScope, .childFast, .childCommandResult, .prepareProjectConfiguration, .listPanes, .openPane, .closePane, .focusPane,
              .sendPaneInput, .readPane, .requestReview, .app, .generateTitle, .listAgents, .sendToAgent, .spawnAgent, .moveAgent, .renameAgent, .groupAgents, .peerMessageReceived,
              .coordinateAgent, .agentResponse, .cancelAgentRequest, .createAutomation, .listAutomations,
              .updateAutomation, .deleteAutomation, .startAutomation, .stopAutomation, .suggestInstruction,
@@ -30,7 +30,7 @@ struct ExtensionMessageTests {
             return Wire.caseName(message)
         }
     }
-    static let caseCount = 92
+    static let caseCount = 93
     static let design = DesignID(rawValue: "d1")
 
     static let samples: [ExtensionMessage] = [
@@ -76,6 +76,7 @@ struct ExtensionMessageTests {
         .helloAgent(agentID: agent),
         .helloChildren(agentID: agent, projectScopes: true),
         .stopBashProcesses(agentID: agent, bashScope: UUID(uuidString: "10000000-0000-0000-0000-000000000000")!),
+        .childFast(id: 76, agentID: agent, sessionID: "session", model: "codex:openai/gpt-fixture", cwd: "/fixture", prompt: "Inspect"),
         .childScope(id: 77, agentID: agent, sessionID: "session", userTimestamp: 1234),
         .childCommandResult(id: 2, error: "Child is not running"),
         .listPanes(id: 1, agentID: agent),
@@ -237,6 +238,25 @@ struct ExtensionMessageTests {
 
     @Test func samplesCoverEveryCase() {
         #expect(Set(Self.samples.map(Self.caseName)).count == Self.caseCount)
+    }
+
+    @Test func spawnSpeedIsOptionalButStrict() throws {
+        let old = ExtensionMessage.spawnAgent(id: 1, agentID: Self.agent, cwd: "/tmp", prompt: "go")
+        let data = try JSONEncoder().encode(old)
+        var frame = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(frame["speed"] == nil)
+        for speed in ServiceTier.allCases {
+            let message = ExtensionMessage.spawnAgent(id: 1, agentID: Self.agent, cwd: "/tmp", prompt: "go", speed: speed)
+            let encoded = try JSONEncoder().encode(message)
+            #expect(try JSONDecoder().decode(ExtensionMessage.self, from: encoded) == message)
+        }
+        for value in ["normal", "FAST", "", true, 1, NSNull()] as [Any] {
+            frame["speed"] = value
+            let bad = try JSONSerialization.data(withJSONObject: frame)
+            #expect(throws: DecodingError.self) { try JSONDecoder().decode(ExtensionMessage.self, from: bad) }
+        }
+        let job = AppRelayJob.confirmFastSpawn(sender: Self.agent, model: "codex:openai/gpt", cwd: "/tmp", prompt: "go")
+        #expect(try JSONDecoder().decode(AppRelayJob.self, from: JSONEncoder().encode(job)) == job)
     }
 
     /// The messages that name no agent at all, so no connection is bound to an agent by sending

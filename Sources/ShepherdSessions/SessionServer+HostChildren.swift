@@ -1,4 +1,5 @@
 import Foundation
+import os
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
@@ -7,6 +8,23 @@ import ShepherdRemote
 extension SessionServer {
     /// In a harness thread's launch: the conversation its records belong to (`KestrelLaunch` passes the session id).
     static let harnessSessionKey = "SHEPHERD_HARNESS_SESSION"
+
+    /// One assignment, one live parent. Never use a parent's tier, profile or turn text as authorization.
+    @MainActor
+    func authorizeChildFast(agentID: AgentID, owner: String, session: RPCSession,
+                            model: String, cwd: String, prompt: String) async throws {
+        func live() async -> Bool {
+            await enqueueValue {
+                guard let thread = self.rpcThread(forAgent: agentID) else { return false }
+                return thread.session === session && session.isAlive && thread.piSessionID == owner
+            }
+        }
+        guard let hosting = harnessSwitchHosting, await live() else { throw HostChildren.Failure("No active parent session") }
+        guard try await authorizeSpawnSpeed(.fast, model: model, sender: agentID, cwd: cwd, prompt: prompt,
+                                            defaults: hosting.defaults) == .fast, await live() else {
+            throw HostChildren.Failure("Fast helper authorization expired. Do not retry.")
+        }
+    }
 
     /// Starts `agentID`'s runtime when its launch says the host runs its helpers, and registers it for its tools. Any queue.
     func startHostChildren(agentID: AgentID, env: [String: String], cwd: String, session: RPCSession, sessionQueue: DispatchQueue,
@@ -93,6 +111,24 @@ extension SessionServer {
                 }
             },
             designRelay: { [weak hostTools] in drawsDesign ? hostTools?.designRelay() : nil },
+            authorizeFast: { [weak self, weak session] model, cwd, prompt, cancellation in
+                // Only the tool's own thread waits, outside the runtime lock. Each wait owns its answer.
+                guard let self, let session else { throw HostChildren.Failure("No active parent session") }
+                let done = ChildGate()
+                let refusal = OSAllocatedUnfairLock<String?>(initialState: nil)
+                let task = Task { @MainActor in
+                    defer { done.open() }
+                    do {
+                        try await self.authorizeChildFast(agentID: agentID, owner: owner, session: session,
+                                                         model: model, cwd: cwd, prompt: prompt)
+                    } catch { refusal.withLock { $0 = String(describing: error) } }
+                }
+                guard done.wait(timeout: 90, cancellation: cancellation) else {
+                    task.cancel()
+                    throw HostChildren.Failure("Fast helper authorization cancelled or timed out. Do not retry.")
+                }
+                if let reason = refusal.withLock({ $0 }) { throw HostChildren.Failure(reason) }
+            },
             kestrelModels: { kestrelHarness.map { offer.models(of: $0) } ?? ModelListing(models: [], defaultModel: nil) }))
         HostChildren.register(runtime)
         if let adopting { runtime.adopt(adopting) }

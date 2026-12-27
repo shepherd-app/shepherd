@@ -105,6 +105,24 @@ struct KestrelLaunchTests {
         #expect(listing.name(of: "kestrel:anthropic/claude-sonnet-5") == nil)
     }
 
+    /// An agent-spawned Fast needs a route bound to the signed-in account, not just a listing that claims a tier:
+    /// Kestrel reports no binding the host can verify (however the model is named, however the endpoint is served),
+    /// and a Codex route needs a listed `openai/` chat model offering Fast.
+    @Test func explicitFastNeedsABoundRouteAndAnOfferedTier() {
+        for (engine, model, supported) in [(AgentEngine.kestrel, "openai-codex/gpt-6", false), (.kestrel, "openai/gpt-6", false),
+                                          (.kestrel, "fixture/gpt-6", false), (.kestrel, "acme/gpt", false),
+                                          (.codex, "openai/gpt-6", true), (.codex, "openai/gpt-image-1", false),
+                                          (.codex, "openai-codex/gpt-6", false), (.codex, "openai/", false),
+                                          (.pi, "openai/gpt-6", false)] {
+            var listing = ModelListing(models: [model], defaultModel: model)
+            #expect(!SpawnSpeed.supportsFast(engine: engine, model: model, listing: listing))
+            listing.serviceTiers = [model: ["standard", "fast"]]
+            #expect(SpawnSpeed.supportsFast(engine: engine, model: model, listing: listing) == supported)
+            listing.models = []
+            #expect(!SpawnSpeed.supportsFast(engine: engine, model: model, listing: listing))
+        }
+    }
+
     /// Fast goes to ChatGPT and OpenAI's API, which take it; Kestrel refuses the flag for any other provider, and
     /// Standard is its default, so neither sends one.
     @Test(arguments: [("openai-codex/gpt-6", ServiceTier.fast, true), ("openai/gpt-6", .fast, true),

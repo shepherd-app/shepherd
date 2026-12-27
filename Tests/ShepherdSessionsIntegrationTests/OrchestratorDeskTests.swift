@@ -21,9 +21,15 @@ struct OrchestratorDeskTests {
         let hosting: ThreadHosting
         private var reporters: [Int: ExtensionClient] = [:]
 
-        init() async throws {
+        init(modelCatalog: SessionServer.ModelCatalog? = nil, isolatedPi: Bool = false) async throws {
             try StubPi.installAsEngine()
-            h = try ScratchServer.fresh()
+            if isolatedPi || modelCatalog != nil {
+                let dir = try makeScratchDirectory("srv")
+                let pi = isolatedPi ? PiSetup(engine: PiSetup.app.engine, home: dir.appendingPathComponent("pi"), userHome: dir.path) : .app
+                h = try ScratchServer(dir: dir, modelCatalog: modelCatalog ?? { ScratchServer.standInModels }, pi: pi)
+            } else {
+                h = try ScratchServer.fresh()
+            }
             root = try makeScratchDirectory("orch")
             repo = root.appendingPathComponent("shop")
             try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
@@ -194,14 +200,11 @@ struct OrchestratorDeskTests {
     }
 
     @Test func aLimitMovesWorkToTheApprovedModelAndItGoesOn() async throws {
-        let s = try await Setup()
+        let catalog = ModelListing(models: ["stub/model-a", "stub/model-b", "anthropic/claude-sonnet"], defaultModel: "stub/model-a")
+        let s = try await Setup(modelCatalog: { catalog })
         defer { s.stop() }
-        let lead = s.lead
-        try await s.h.server.commitStateOffQueue { state in
-            guard let index = state.agents.firstIndex(where: { $0.id == lead }) else { return }
-            // The first is the limited provider's own: it can't help.
-            state.agents[index].orchestrator?.fallbackModels = ["stub/model-b", "anthropic/claude-sonnet"]
-        }
+        // The first is the limited provider's own: it can't help.
+        _ = try await s.desk.perform(.setFallbacks(models: ["stub/model-b", "anthropic/claude-sonnet"]), from: s.lead)
         try await s.dispatch(.init(title: "Limited", brief: "limit"))
         try await s.runs(1)
         let worker = try ExtensionClient(path: s.h.socketPath)
@@ -216,6 +219,164 @@ struct OrchestratorDeskTests {
         }
         #expect(text.contains("you now run on anthropic/claude-sonnet"))
         #expect(s.record.updates.isEmpty, "the lead has nothing to do about it")
+    }
+
+    private struct StubHarness: AgentHarness {
+        let id: AgentEngine
+        let name: String
+        let note = "Stub"
+        let listed: [String]
+        let logFile: URL?
+
+        init(id: AgentEngine, name: String, models: [String], logFile: URL? = nil) {
+            self.id = id
+            self.name = name
+            self.listed = models
+            self.logFile = logFile
+        }
+
+        func models() -> ModelListing { ModelListing(models: listed, defaultModel: listed.first) }
+        func runs(_ config: NewAgentConfig) -> Bool { true }
+        func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
+            var env: [String: String] = ["SHEPHERD_HARNESS_ENGINE": id.rawValue]
+            if let logFile { env["STUB_PI_LOG"] = logFile.path }
+            if let model = launch.model {
+                let parts = model.split(separator: "/", maxSplits: 1).map(String.init)
+                if parts.count == 2 {
+                    env["STUB_PI_MODEL"] = #"{"provider":"\#(parts[0])","id":"\#(parts[1])"}"#
+                }
+            }
+            return SessionCommand(argv: ["/usr/bin/env", "python3", StubPi.path], env: env)
+        }
+    }
+
+    private func activateScratchRuntime(_ engine: AgentEngine, in serverDir: URL) throws {
+        let version = engine == .muse ? "1.0.0-R1.0" : "1.0.0"
+        let root = serverDir.appendingPathComponent("harnesses/\(engine.rawValue)", isDirectory: true)
+        let versionDir = root.appendingPathComponent("versions/\(version)", isDirectory: true)
+        let binary: URL
+        if engine == .claude {
+            try FileManager.default.createDirectory(at: versionDir, withIntermediateDirectories: true)
+            binary = versionDir.appendingPathComponent("claude")
+        } else {
+            let helpers = versionDir.appendingPathComponent("Helpers", isDirectory: true)
+            try FileManager.default.createDirectory(at: helpers, withIntermediateDirectories: true)
+            binary = helpers.appendingPathComponent(engine.rawValue)
+        }
+        try "#!/bin/sh\nexit 0\n".write(to: binary, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
+        try Data(#"{"active":"\#(version)"}"#.utf8).write(to: root.appendingPathComponent("current.json"), options: .atomic)
+    }
+
+    private func configureMultiHarnesses(on s: Setup, museLog: URL? = nil, antigravityLog: URL? = nil) throws {
+        let server = s.h.server
+        try activateScratchRuntime(.muse, in: s.h.dir)
+        try activateScratchRuntime(.claude, in: s.h.dir)
+        try activateScratchRuntime(.kestrel, in: s.h.dir)
+        server.harnessOffer.antigravity = AntigravityDiscovery(runtimes: nil, found: .ready(version: "1.0.0", binary: URL(fileURLWithPath: "/usr/bin/true")))
+        server.harnessOffer.codex = CodexDiscovery(runtimes: nil, found: .ready(version: "1.0.0", binary: URL(fileURLWithPath: "/usr/bin/true")))
+        server.harnesses = [
+            .muse: StubHarness(id: .muse, name: "Muse", models: ["meta/muse-spark-1.3", "meta/muse-wonder-1.0"], logFile: museLog),
+            .antigravity: StubHarness(id: .antigravity, name: "Antigravity", models: ["google/gemini-4-neon-high"], logFile: antigravityLog),
+            .kestrel: StubHarness(id: .kestrel, name: "Kestrel", models: ["anthropic/claude-sonnet"]),
+            .claude: StubHarness(id: .claude, name: "Claude", models: ["anthropic/claude-opus-4-6"]),
+            .codex: StubHarness(id: .codex, name: "Codex", models: ["openai/gpt-5.4"]),
+        ]
+    }
+
+    @Test func setFallbacksAcceptsMultiHarnessModelsAndRejectsUnknownOrDisabled() async throws {
+        let catalog = ModelListing(models: ["anthropic/claude-sonnet"], defaultModel: "anthropic/claude-sonnet")
+        let s = try await Setup(modelCatalog: { catalog }, isolatedPi: true)
+        defer { s.stop() }
+        try configureMultiHarnesses(on: s)
+
+        // Pi disabled, only Muse and Antigravity enabled.
+        s.h.server.setHarnesses(["pi": false, "muse": true, "antigravity": true, "kestrel": false, "claude": false, "codex": false])
+        let saved = try await s.desk.perform(.setFallbacks(models: ["muse:meta/muse-spark-1.3", "antigravity:google/gemini-4-neon-high"]), from: s.lead)
+        #expect(saved.contains("muse:meta/muse-spark-1.3, then antigravity:google/gemini-4-neon-high"))
+        #expect(s.record.fallbackModels == ["muse:meta/muse-spark-1.3", "antigravity:google/gemini-4-neon-high"])
+
+        // Disabled harness and Pi models while Pi is off are rejected, as are unknown models.
+        await #expect(throws: OrchestratorRefusal.self) {
+            try await s.desk.perform(.setFallbacks(models: ["anthropic/claude-sonnet"]), from: s.lead)
+        }
+        await #expect(throws: OrchestratorRefusal.self) {
+            try await s.desk.perform(.setFallbacks(models: ["kestrel:anthropic/claude-sonnet"]), from: s.lead)
+        }
+        await #expect(throws: OrchestratorRefusal.self) {
+            try await s.desk.perform(.setFallbacks(models: ["muse:meta/does-not-exist"]), from: s.lead)
+        }
+
+        // All harnesses enabled: accepts every harness and canonicalizes explicit pi: prefix.
+        s.h.server.setHarnesses(["pi": true, "muse": true, "antigravity": true, "kestrel": true, "claude": true, "codex": true])
+        _ = try await s.desk.perform(.setFallbacks(models: [
+            "muse:meta/muse-spark-1.3",
+            "antigravity:google/gemini-4-neon-high",
+            "kestrel:anthropic/claude-sonnet",
+            "claude:anthropic/claude-opus-4-6",
+            "codex:openai/gpt-5.4",
+            "pi:anthropic/claude-sonnet",
+        ]), from: s.lead)
+        #expect(s.record.fallbackModels == [
+            "muse:meta/muse-spark-1.3",
+            "antigravity:google/gemini-4-neon-high",
+            "kestrel:anthropic/claude-sonnet",
+            "claude:anthropic/claude-opus-4-6",
+            "codex:openai/gpt-5.4",
+            "anthropic/claude-sonnet",
+        ])
+
+        let cleared = try await s.desk.perform(.setFallbacks(models: []), from: s.lead)
+        #expect(cleared == "Work waits when its provider is limited.")
+        #expect(s.record.fallbackModels.isEmpty)
+    }
+
+    @Test func aLimitMovesWorkAcrossHarnessesAndSkipsSameProviderOrUnavailableModels() async throws {
+        let catalog = ModelListing(models: ["anthropic/claude-sonnet"], defaultModel: "anthropic/claude-sonnet")
+        let s = try await Setup(modelCatalog: { catalog }, isolatedPi: true)
+        defer { s.stop() }
+        let museLog = s.root.appendingPathComponent("muse.log")
+        let agyLog = s.root.appendingPathComponent("agy.log")
+        try configureMultiHarnesses(on: s, museLog: museLog, antigravityLog: agyLog)
+        s.h.server.setHarnesses(["pi": true, "claude": true, "muse": true, "antigravity": true, "kestrel": false, "codex": false])
+
+        _ = try await s.desk.perform(.setFallbacks(models: [
+            "claude:anthropic/claude-opus-4-6",
+            "muse:meta/muse-spark-1.3",
+            "antigravity:google/gemini-4-neon-high",
+        ]), from: s.lead)
+
+        // 1. Pi (anthropic) hits limit -> skips claude:anthropic/... (same provider) and switches to Muse (meta).
+        try await s.dispatch(.init(title: "Cross harness", brief: "limit", model: "anthropic/claude-sonnet"))
+        try await s.finishes(1)
+        try await eventuallyOnMain("W1 to move from Pi to Muse", timeout: .seconds(40)) {
+            s.record[1]?.model == "muse:meta/muse-spark-1.3" && s.thread(1)?.engine == .muse
+        }
+        try await eventuallyOnMain("Muse to receive continuation prompt", timeout: .seconds(30)) {
+            ((try? String(contentsOf: museLog, encoding: .utf8)) ?? "").contains("you now run on muse:meta/muse-spark-1.3")
+        }
+
+        // 2. Disable Muse so its saved fallback is now unavailable -> skips same provider AND unavailable Muse, switches to Antigravity (google).
+        s.h.server.setHarnesses(["pi": true, "claude": true, "muse": false, "antigravity": true, "kestrel": false, "codex": false])
+        try await s.dispatch(.init(title: "Skip unavailable", brief: "limit", model: "anthropic/claude-sonnet"))
+        try await s.finishes(2)
+        try await eventuallyOnMain("W2 to skip unavailable Muse and move to Antigravity", timeout: .seconds(40)) {
+            s.record[2]?.model == "antigravity:google/gemini-4-neon-high" && s.thread(2)?.engine == .antigravity
+        }
+        try await eventuallyOnMain("Antigravity to receive continuation prompt", timeout: .seconds(30)) {
+            ((try? String(contentsOf: agyLog, encoding: .utf8)) ?? "").contains("you now run on antigravity:google/gemini-4-neon-high")
+        }
+
+        // 3. Non-Pi to non-Pi (Muse meta -> Antigravity google) with Pi disabled.
+        s.h.server.setHarnesses(["pi": false, "claude": false, "muse": true, "antigravity": true, "kestrel": false, "codex": false])
+        _ = try await s.desk.perform(.setFallbacks(models: [
+            "muse:meta/muse-wonder-1.0",
+            "antigravity:google/gemini-4-neon-high",
+        ]), from: s.lead)
+        try await s.dispatch(.init(title: "Meta to Google", brief: "limit", model: "muse:meta/muse-spark-1.3"))
+        try await eventuallyOnMain("W3 to move from Muse to Antigravity", timeout: .seconds(40)) {
+            s.record[3]?.model == "antigravity:google/gemini-4-neon-high" && s.thread(3)?.engine == .antigravity
+        }
     }
 
     @Test func stopEndsWhatRunsAndKeepsWhatWaitsFromStarting() async throws {

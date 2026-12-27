@@ -67,6 +67,7 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
     /// `ExtensionReply.childCommand` frames on it (card buttons, inspector steer).
     case helloChildren(agentID: AgentID, projectScopes: Bool? = nil)
     case stopBashProcesses(agentID: AgentID, bashScope: UUID)
+    case childFast(id: Int, agentID: AgentID, sessionID: String, model: String, cwd: String, prompt: String)
     case childScope(id: Int, agentID: AgentID, sessionID: String, userTimestamp: Double?)
     /// Outcome of a `childCommand`; `error` is nil on success.
     case childCommandResult(id: Int, error: String?)
@@ -117,7 +118,7 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
     /// `model` and `thinking` pin the new thread's model and reasoning level; nil takes Shepherd's defaults. `place` says where it works
     /// (nil: Settings ▸ Agents); `branch` names a worktree's branch, an existing one or a new one.
     case spawnAgent(id: Int, agentID: AgentID, cwd: String, prompt: String, model: String? = nil, thinking: String? = nil,
-                    place: SpawnPlace? = nil, branch: String? = nil)
+                    place: SpawnPlace? = nil, branch: String? = nil, speed: ServiceTier? = nil)
     /// Move an inactive ordinary thread to a registered space on this host.
     case moveAgent(id: Int, agentID: AgentID, targetAgentID: AgentID, spaceID: SpaceID)
     case renameAgent(id: Int, agentID: AgentID, targetAgentID: AgentID?, name: String)
@@ -323,7 +324,7 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
         case paneID, axis, cwd, relativeTo, command, text, submit, reference
         case title, body
         case prompt, enabled, start, deleteAfterRun, settings, automationID, targetAgentID, targetAgentIDs, request, requestID, result, delivery, spaceID, deliveryID
-        case model, thinking, host, dispatchID, task, place, branch
+        case model, thinking, host, dispatchID, task, place, branch, speed
         case error
         case line, reason, file
         case designID, path, source, baseRevision, changes, commentID, edits, tokens, query, options
@@ -339,7 +340,7 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
     private enum Kind: String, Codable {
         case app
         case setAgentStatus, setAgentName, setAgentSession, setAgentChildren, notify, helloAgent, responseTiming, nativeQueueBoundary, parkForUpdate
-        case helloChildren, stopBashProcesses, childCommandResult, childScope, prepareProjectConfiguration
+        case helloChildren, stopBashProcesses, childCommandResult, childScope, childFast, prepareProjectConfiguration
         case listPanes, openPane, closePane, focusPane, sendPaneInput, readPane, requestReview
         case createAutomation, listAutomations, updateAutomation, deleteAutomation
         case startAutomation, stopAutomation
@@ -444,6 +445,10 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
             self = .helloChildren(agentID: try c.decode(AgentID.self, forKey: .agentID), projectScopes: try c.decodeIfPresent(Bool.self, forKey: .projectScopes))
         case .stopBashProcesses:
             self = .stopBashProcesses(agentID: try c.decode(AgentID.self, forKey: .agentID), bashScope: try c.decode(UUID.self, forKey: .bashScope))
+        case .childFast:
+            self = .childFast(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID),
+                              sessionID: try c.decode(String.self, forKey: .sessionID), model: try c.decode(String.self, forKey: .model),
+                              cwd: try c.decode(String.self, forKey: .cwd), prompt: try c.decode(String.self, forKey: .prompt))
         case .childScope:
             self = .childScope(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID),
                 sessionID: try c.decode(String.self, forKey: .sessionID), userTimestamp: try c.decodeIfPresent(Double.self, forKey: .userTimestamp))
@@ -551,7 +556,8 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
                 model: try c.decodeIfPresent(String.self, forKey: .model),
                 thinking: try c.decodeIfPresent(String.self, forKey: .thinking),
                 place: try? c.decodeIfPresent(SpawnPlace.self, forKey: .place),
-                branch: try c.decodeIfPresent(String.self, forKey: .branch)
+                branch: try c.decodeIfPresent(String.self, forKey: .branch),
+                speed: c.contains(.speed) ? try c.decode(ServiceTier.self, forKey: .speed) : nil
             )
         case .fleetListHosts:
             self = .fleetListHosts(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID))
@@ -937,6 +943,11 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
             try c.encode(Kind.stopBashProcesses, forKey: .type)
             try c.encode(agentID, forKey: .agentID)
             try c.encode(scope, forKey: .bashScope)
+        case .childFast(let id, let agentID, let sessionID, let model, let cwd, let prompt):
+            try c.encode(Kind.childFast, forKey: .type)
+            try c.encode(id, forKey: .id); try c.encode(agentID, forKey: .agentID)
+            try c.encode(sessionID, forKey: .sessionID); try c.encode(model, forKey: .model)
+            try c.encode(cwd, forKey: .cwd); try c.encode(prompt, forKey: .prompt)
         case .childScope(let id, let agentID, let sessionID, let userTimestamp):
             try c.encode(Kind.childScope, forKey: .type)
             try c.encode(id, forKey: .id); try c.encode(agentID, forKey: .agentID)
@@ -1044,7 +1055,7 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
             try c.encode(agentID, forKey: .agentID)
             try c.encode(targetAgentID, forKey: .targetAgentID)
             try c.encode(spaceID, forKey: .spaceID)
-        case .spawnAgent(let id, let agentID, let cwd, let prompt, let model, let thinking, let place, let branch):
+        case .spawnAgent(let id, let agentID, let cwd, let prompt, let model, let thinking, let place, let branch, let speed):
             try c.encode(Kind.spawnAgent, forKey: .type)
             try c.encode(id, forKey: .id)
             try c.encode(agentID, forKey: .agentID)
@@ -1054,6 +1065,7 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
             try c.encodeIfPresent(thinking, forKey: .thinking)
             try c.encodeIfPresent(place, forKey: .place)
             try c.encodeIfPresent(branch, forKey: .branch)
+            try c.encodeIfPresent(speed, forKey: .speed)
         case .fleetListHosts(let id, let agentID):
             try c.encode(Kind.fleetListHosts, forKey: .type)
             try c.encode(id, forKey: .id)

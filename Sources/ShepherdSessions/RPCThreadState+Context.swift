@@ -140,7 +140,7 @@ extension RPCThreadState {
             return
         }
         session.request(.compact(customInstructions: text?.isEmpty == false ? text : nil), timeout: Self.compactTimeout) { [weak self] result in
-            guard let self else { return }
+            guard let self else { finished?("The thread stopped while compacting."); return }
             if case .success(let response) = result, !response.success {
                 ShepherdLog.info("rpc session \(self.session.id) compact: \(response.error ?? "refused")")
             }

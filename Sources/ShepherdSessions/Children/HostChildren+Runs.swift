@@ -32,6 +32,7 @@ extension HostChildren {
                                     "needsReply": run.needsReply, "turns": run.turns, "toolCalls": run.toolCalls, "tokens": run.tokens,
                                     "files": fileChanges(run), "added": run.added, "removed": run.removed]
         func put(_ key: String, _ item: Any?) { if let item { value[key] = item } }
+        put("speed", run.speed?.rawValue)
         put("name", run.name); put("endedAt", run.endedAt); put("currentTool", run.currentTool); put("latestTool", run.latestTool)
         put("workflowId", run.workflowID); put("error", run.error); put("stopReason", run.lastStop); put("omittedInFlight", run.omittedInFlight)
         put("contextPercent", run.contextPercent); put("lastActivity", run.lastActivity); put("questionOptions", run.questionOptions)
@@ -204,6 +205,7 @@ extension HostChildren {
                               thinking: data["thinking"] as? String ?? "off", task: data["task"] as? String ?? "",
                               context: data["context"] as? String ?? "fresh", delivery: data["delivery"] as? String ?? "continue",
                               tools: data["tools"] as? [String] ?? [], sessionFile: ChildLauncher.sessionFile(dir: dir, engine: engine).path)
+                run.speed = (data["speed"] as? String).flatMap(ServiceTier.init(rawValue:))
                 run.profileSource = data["profileSource"] as? String
                 run.systemPromptMode = data["systemPromptMode"] as? String
                 run.inheritProjectContext = data["inheritProjectContext"] as? Bool
