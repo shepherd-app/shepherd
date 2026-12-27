@@ -217,6 +217,28 @@ struct DesignCheckpointTests {
 
     // MARK: Bounds
 
+    @Test func aFailedCheckpointMoveDoesNotPruneEarlierSaves() async throws {
+        let (h, design) = try await threeBoards()
+        defer { h.stop() }
+        let root = try #require(h.server.designs.folder(for: design.id)).appendingPathComponent("checkpoints")
+        _ = try await checkpoint(h, design, .create, "blocked")
+        // An unreadable manifest leaves an occupied destination that the list cannot see.
+        let contents = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        let manifest = try #require(contents.first).appendingPathComponent("manifest.json")
+        try Data("invalid".utf8).write(to: manifest)
+        _ = try await checkpoint(h, design, .create, "keep")
+        h.server.designs.checkpointCaps.count = 1
+        do {
+            _ = try await checkpoint(h, design, .create, "blocked")
+            Issue.record("replaced an occupied checkpoint folder")
+        } catch let error as DesignStoreError {
+            #expect(error.code == "io_failed")
+        }
+        #expect(try await checkpoint(h, design, .list).checkpoints.map(\.name) == ["keep"])
+        #expect(try Data(contentsOf: manifest) == Data("invalid".utf8))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).count == 2)
+    }
+
     @Test func aDesignKeepsAFewCheckpointsAndDropsTheOldestWithANote() async throws {
         let (h, design) = try await threeBoards()
         defer { h.stop() }
@@ -261,6 +283,32 @@ struct DesignCheckpointTests {
         #expect(restored.pruned == ["newer"], "the one being restored is protected, so another makes room")
         #expect(Set(restored.checkpoints.map(\.name)) == ["oldest", "before restore oldest"])
         #expect(try await h.server.designBoard(design.id, path: T.a).source.contains("A one"))
+    }
+
+    /// The design and the checkpoint being restored don't fit together, so no other checkpoint's space would help.
+    @Test func aRestoreThatCannotSaveTheDesignFirstDropsNoCheckpoint() async throws {
+        let (h, design) = try await threeBoards()
+        defer { h.stop() }
+        _ = try await checkpoint(h, design, .create, "small one")
+        try await Task.sleep(for: .milliseconds(5))
+        _ = try await checkpoint(h, design, .create, "small two")
+        _ = try await h.server.writeDesignBoard(design.id, path: T.a, source: T.board("<p>\(String(repeating: "big ", count: 5_000))</p>"))
+        try await Task.sleep(for: .milliseconds(5))
+        let big = try await checkpoint(h, design, .create, "big").checkpoint?.bytes ?? 0
+        _ = try await h.server.writeDesignBoard(design.id, path: T.b, source: T.board("<p>B two</p>"))
+        let project = t.files(h, design), at = try await t.revision(h, design)
+        h.server.designs.checkpointCaps.bytes = big * 2 - 100
+        do {
+            _ = try await checkpoint(h, design, .restore, "big")
+            Issue.record("restored without room to save the design first")
+        } catch let error as DesignStoreError {
+            #expect(error.code == "checkpoint_too_large")
+        }
+        #expect(try await checkpoint(h, design, .list).checkpoints.map(\.name) == ["small one", "small two", "big"])
+        #expect(t.files(h, design) == project)
+        #expect(try await t.revision(h, design) == at)
+        let folder = try #require(h.server.designs.folder(for: design.id)).appendingPathComponent("checkpoints")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 3, "no half-made save is left behind")
     }
 
     @Test func aDuplicateOfTheDesignStartsWithNoCheckpoints() async throws {
