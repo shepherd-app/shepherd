@@ -1638,6 +1638,30 @@ final class FleetDispatch: @unchecked Sendable {
             && record.orchestratorWork == nil && record.kind != .move
     }
 
+    /// Agents in host state that this dispatch try owns but its receiver record never named: a crash between
+    /// `createThread` and `prepared` orphaned them. Fast-settling must adopt (then prove) or retain, never skip them.
+    private func orphanStopThreads(for record: FleetDispatchRecord) -> [Agent] {
+        guard record.remoteAgentID == nil else { return [] }
+        return host.state().agents.filter { agent in
+            guard let origin = agent.dispatchedFrom,
+                  origin.dispatchID == record.id,
+                  origin.hostID == record.parentHostID,
+                  origin.agentID == record.parentAgentID,
+                  origin.at == record.createdAt else { return false }
+            return true
+        }
+    }
+
+    /// A thread came out for a try that will not run it (stopped first, orphaned by a crash, or its design pieces
+    /// failed): name it on the receipt with its launch markers, so a local Stop proves its exit instead of missing it.
+    func noteCreatedThread(_ id: UUID, _ agent: AgentID) {
+        guard var entry = inbound[id] else { return }
+        entry.record.remoteAgentID = agent
+        if let owned = host.localStopMarkers(entry.record), !owned.isEmpty { entry.localStopMarkers = owned }
+        inbound[id] = entry
+        save()
+    }
+
     /// Same queue, two independent durable receipts. Never route a generic
     /// cancel to a worker, moved thread or another parent's dispatch.
     private func cancelHere(_ id: UUID) {
@@ -1655,17 +1679,28 @@ final class FleetDispatch: @unchecked Sendable {
               saved.record.createdAt == entry.record.createdAt else { return }
         // Nothing to stop, durably: no thread was ever made for this try and creation has drained. A thread
         // that arrives late names itself on the receipt first (`prepared`), which takes the proof path below.
+        // A crash between `createThread` and `prepared` orphans the thread in host state instead: adopt it
+        // (fence first, then the one signal it is still owed) so the stop proves its exit on retry.
         if entry == saved, !entry.record.state.isLive, entry.record.remoteAgentID == nil,
            working[id] == nil, clones[id] == nil {
-            return cancelSettled(id, on: hostID)
+            let orphans = orphanStopThreads(for: entry.record)
+            if orphans.isEmpty { return cancelSettled(id, on: hostID) }
+            if orphans.count == 1, orphans[0].movedTo == nil {
+                noteCreatedThread(id, orphans[0].id)
+                host.terminateThread(orphans[0].id)
+            }
+            return
         }
-        // The run ended before the stop arrived: its thread idles and no turn is running. The idle thread is
-        // spared, as a remote stop spares it. A receipt this stop already drove to `cancelled` still proves
-        // the exit below, as does a thread that is still working or already gone.
+        // The run ended before the stop arrived: its thread idles in a live serving session and no turn or helper
+        // is running. The idle thread is spared, as a remote stop spares it. Anything else — a receipt this stop
+        // already drove to `cancelled`, frozen markers, an unserved or helping thread, or an unverified owner —
+        // still proves the exit below.
         if entry == saved, [.done, .failed].contains(entry.record.state),
            working[id] == nil, clones[id] == nil, let agent = entry.record.remoteAgentID,
-           let facts = host.threadFacts(agent), facts.stopProblem == nil,
-           facts.status == .idle || facts.status == .done {
+           entry.localStopMarkers == nil, let facts = host.threadFacts(agent),
+           facts.served, !facts.waitingOnHelpers, facts.stopProblem == nil,
+           facts.status == .idle || facts.status == .done,
+           let owned = host.localStopMarkers(entry.record), !owned.isEmpty {
             return cancelSettled(id, on: hostID)
         }
         // No receipt yet means no signal went out (control signals only after it commits), so the fence follows
@@ -1679,7 +1714,13 @@ final class FleetDispatch: @unchecked Sendable {
             guard matches(receipt), !receipt.state.isLive,
                   let durable = savedInbound[id], durable.record == receipt, durable.cancelledBySender,
                   outbound[id] == mine, working[id] == nil, clones[id] == nil,
-                  let markers = durable.localStopMarkers, !markers.isEmpty else { return }
+                  inbound[id] == durable else { return }
+            // A durably committed provably-empty receipt settles at once instead of waiting for the next tick:
+            // no thread was ever named and none hides in host state.
+            if receipt.remoteAgentID == nil, orphanStopThreads(for: receipt).isEmpty {
+                return cancelSettled(id, on: hostID)
+            }
+            guard let markers = durable.localStopMarkers, !markers.isEmpty else { return }
             // The receiver saves before requesting termination. A terminal record
             // alone (including after restart) says nothing about process exit.
             cancelling.insert(cancel)

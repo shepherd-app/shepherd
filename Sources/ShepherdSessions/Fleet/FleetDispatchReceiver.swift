@@ -288,7 +288,12 @@ extension FleetDispatch {
                 do {
                     try await self.host.sendDesignReferences(agent, Self.prompt(for: record, branch: branch), record.designReferences)
                 } catch {
-                    await self.queue.run { self.host.terminateThread(agent) }
+                    // The thread exists and was only asked once to stop: name it before failing, so a local
+                    // Stop proves its exit instead of settling past an unnamed receipt.
+                    await self.queue.run {
+                        self.host.terminateThread(agent)
+                        self.noteCreatedThread(id, agent)
+                    }
                     let reason = (error as? LocalizedError)?.errorDescription ?? "\(error)"
                     outcome = .failure(RemoteCreateAgentError("The thread started, but its design pieces didn't go: \(reason)"))
                 }
@@ -361,13 +366,11 @@ extension FleetDispatch {
             // receipt with its launch markers, so a local Stop proves its exit instead of assuming the signal
             // landed, or stalling for markers that never come.
             if case .success(let agent) = outcome {
-                host.terminateThread(agent)
-                if var late = inbound[id] {
-                    late.record.remoteAgentID = agent
-                    if let owned = host.localStopMarkers(late.record), !owned.isEmpty { late.localStopMarkers = owned }
-                    inbound[id] = late
-                    save()
+                // Already adopted (named and signalled) by the stop: do not signal it again.
+                if inbound[id]?.record.remoteAgentID != agent {
+                    host.terminateThread(agent)
                 }
+                noteCreatedThread(id, agent)
             }
             return
         }
