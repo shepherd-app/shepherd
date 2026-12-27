@@ -1867,6 +1867,9 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       run.lastOutputAt = Date.now();
       run.openingSession = false;
       await command(run, "prompt", { message, ...(images?.length ? { images } : {}) }, timers.promptBound);
+      // The acknowledgement may have landed while a stop was already under way. A prompt that only
+      // finished because its waiter settled reports the stop, like the host runtime, after it ends.
+      if (!current(run) || signal?.aborted || run.cancelled) throw new Error("Parent session ended or dispatch cancelled");
     } catch (error) {
       const hint = run.engine === "pi" ? missingProviderHint(run.model, error.message) : "";
       if (hint) error = new Error(error.message.trimEnd() + hint);

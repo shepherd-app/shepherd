@@ -652,9 +652,10 @@ extension HostChildren {
             opening = true
             do { try command(run, "prompt", fields, timeout: configuration.promptBound, expected: closed, resuming: question) }
             catch let failure as Failure where failure.code == Self.unanswered {
-                // Cancellation takes precedence over uncertainty: a prompt withdrawn by a stop was not
-                // abandoned, so it reports the stop instead of asking whether the task began.
-                if lock.withLock({ run.cancelled }) || cancellation?.isCancelled == true {
+                // Cancellation takes precedence over uncertainty: a prompt withdrawn by a stop, or begun
+                // as its parent went away, was not abandoned, so it reports that instead of asking
+                // whether the task began.
+                if lock.withLock({ run.cancelled || !current(run) }) || cancellation?.isCancelled == true {
                     let stopped = lock.withLock({ run.error }).flatMap { $0.isEmpty ? nil : $0 }
                     throw Failure(stopped ?? "Parent session ended or dispatch cancelled")
                 }
@@ -676,6 +677,11 @@ extension HostChildren {
                 failure = "\(harness) didn't acknowledge the helper's task in time, so Shepherd stopped it. Whether it began the task is unknown: it may have read or changed files before it stopped. Look at \(run.sessionFile) and the working folder before deciding what to do next."
             } else if opening, (error as? Failure)?.code == Self.unanswered {
                 failure = "\(harness) didn't finish starting the helper in time (\(failure)), so Shepherd stopped it before it was given its task. Check that \(harness) is installed and signed in, or pass another model. Nothing was started in its place."
+            }
+            // Cancellation takes precedence over every startup diagnosis: a stop while the helper was
+            // still opening, or a parent that went away first, reports that instead of a timeout.
+            if lock.withLock({ run.cancelled || !current(run) }) || cancellation?.isCancelled == true {
+                failure = lock.withLock({ run.error }).flatMap { $0.isEmpty ? nil : $0 } ?? "Parent session ended or dispatch cancelled"
             }
             // Not a stop anyone asked for: the helper never started, so its row and notice say failed and why.
             lock.withLock {

@@ -458,6 +458,60 @@ test("cancelling an unacknowledged prompt reports the stop, not uncertainty", as
   } finally { server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("an acknowledgement that lands during a stop still reports the stop", async () => {
+  const dir = tempDir("route-late-ack");
+  const server = net.createServer(socket => {
+    socket.on("error", () => {});
+    socket.on("data", children.jsonLines(frame => {
+      if (frame.type !== "resolveChildModel") return;
+      socket.write(JSON.stringify({ id: frame.id, type: "childModel", model: "kestrel:fixture/fixture" }) + "\n");
+    }, error => socket.destroy(error)));
+  });
+  try {
+    const env = fixtureParentEnv(dir, scratchHome(dir));
+    await new Promise(resolve => server.listen(env.SHEPHERD_SOCKET, resolve));
+    const script = path.join(dir, "fake-kestrel.mjs");
+    put(script, `
+      import { createInterface } from "node:readline";
+      import { appendFileSync } from "node:fs";
+      process.on("SIGTERM", () => {});
+      const arg = key => process.argv[process.argv.indexOf(key) + 1];
+      const model = { provider: arg("--provider-label"), id: arg("--model") };
+      const send = frame => console.log(JSON.stringify(frame));
+      send({ type: "extension_ui_request", method: "notify", message: JSON.stringify({ shepherdChildTools: arg("--tools").split(",") }) });
+      for await (const line of createInterface({ input: process.stdin })) {
+        const { id, type, message } = JSON.parse(line);
+        if (type === "prompt") {
+          appendFileSync(arg("--session-dir") + "/prompts", message);
+          setTimeout(() => send({ type: "response", id, success: true }), 300);
+          continue;
+        }
+        send({ id, type: "response", success: true, data: { model, models: [model], levels: ["high"], thinkingLevel: arg("--thinking") } });
+      }`);
+    const setup = { command: [process.execPath, script], endpointProviders: ["fixture"] };
+    await withEnv({ ...env, SHEPHERD_CHILD_MODEL_ROUTE: "1", SHEPHERD_KESTREL_CHILD: JSON.stringify(setup) }, async () => {
+      const h = await harness(dir, { models: [], timers: { setInterval, clearInterval, promptBound: 30_000 } });
+      try {
+        const controller = new AbortController();
+        const started = h.call("start", { task: "late-ack", model: "fixture/fixture:high" }, controller.signal);
+        // Abort as soon as the prompt is recorded: the acknowledgement then lands mid-stop,
+        // long before either the bound or the stop's SIGTERM escalation runs out.
+        await until(() => {
+          try {
+            return fs.readdirSync(path.join(dir, "children")).some(id => fs.existsSync(path.join(dir, "children", id, "prompts")));
+          } catch { return false; }
+        });
+        controller.abort();
+        await assert.rejects(started, /Parent session ended or dispatch cancelled/);
+        const [row] = await h.call("result", {});
+        const stopped = await h.call("result", { id: row.id });
+        assert.equal(stopped.state, "stopped");
+        assert.equal(stopped.error, "Cancelled");
+      } finally { await h.shutdown(); }
+    });
+  } finally { server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("an empty Pi registry does not rule out other helper routes or authorize a thread", async () => {
   const dir = tempDir("empty-pi");
   try {

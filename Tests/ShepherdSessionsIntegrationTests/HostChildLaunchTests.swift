@@ -649,6 +649,42 @@ struct HostChildLaunchTests {
         #expect(run.state == "stopped" && run.error == "Cancelled")
     }
 
+    @Test func cancellingAHandshakeThatOutlivesItsBoundReportsTheStop() async throws {
+        // The helper ignores SIGTERM, so get_state lapses while the stop is still escalating.
+        let runtime = try runtime(mode: "defiant", startBound: 0.3)
+        defer { runtime.shutdown() }
+        let cancellation = ToolCallCancellation()
+        async let refused = start(runtime, cancellation: cancellation)
+        try await eventually("the helper's process") {
+            runtime.lock.withLock { runtime.runs.values.first?.process != nil }
+        }
+        cancellation.cancel()
+        let said = refusal(await refused)
+        let run = try only(runtime)
+        try await settled(runtime, run)
+        #expect(said.contains("Cancelled") && !said.contains("didn't finish starting"))
+        #expect(run.state == "stopped" && run.error == "Cancelled")
+    }
+
+    @Test func aPromptThatLapsesAfterItsParentWentAwayReportsTheShutdown() async throws {
+        // shutdown() stops every run it collected, but a prompt already in flight when its parent
+        // goes away without a stop reaching it must not read as abandoned either: flip the runtime
+        // inactive exactly as that race leaves it, with the helper unstopped.
+        let runtime = try runtime(mode: "mute", promptBound: 0.3)
+        defer { runtime.shutdown() }
+        async let refused = start(runtime)
+        try await eventually("the prompt in flight") {
+            runtime.lock.withLock { runtime.runs.values.first?.launchPromptID != nil }
+        }
+        runtime.lock.withLock { runtime.active = false }
+        let said = refusal(await refused)
+        let run = try only(runtime)
+        #expect(said.contains("Parent session ended") && !said.contains("unknown"))
+        runtime.cancel(run)
+        try await settled(runtime, run)
+        #expect(run.state == "stopped")
+    }
+
     @Test func anUnacknowledgedPromptWithNoSignOfATurnIsStoppedAsUncertain() async throws {
         let runtime = try runtime(mode: "mute", promptBound: 0.3)
         defer { runtime.shutdown() }
