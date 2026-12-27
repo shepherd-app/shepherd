@@ -59,9 +59,8 @@ extension SidebarDerivation {
     public static func sentInfo(of agent: Agent, host: UUID? = nil, _ source: SidebarSource) -> SidebarSentInfo? {
         if let started = agent.startedBy {
             var info = SidebarSentInfo(sender: startedByRow(started.agentID, near: host, source), at: started.at)
-            let threads = host.flatMap { id in source.hosts.first { $0.id == id }?.state.agents } ?? source.local.agents
-            // An Orchestrator's work says how far it is, not only whether its thread runs.
-            if let lead = threads.first(where: { $0.id == started.agentID })?.orchestrator,
+            // A move keeps startedBy, but the ledger stays with the resolved sender.
+            if let lead = senderLead(info.sender, child: agent.id, host: host, source),
                let work = lead.work(of: agent.id) {
                 // Use the lead's own settlement rules, including pending updates and the person's Stop.
                 info.settled = !work.state.isOpen && lead.finishedThreads.contains(agent.id)
@@ -135,6 +134,32 @@ extension SidebarDerivation {
         if lead.stopped { return ["Stopped"] + [part(.needsYou, "needs you")].compactMap { $0 } }
         let open = [part(.needsYou, "needs you"), part(.failed, "failed"), part(.working, "working"), part(.inReview, "in review"), part(.waiting, "waiting")]
         return open.compactMap { $0 } + [part(.merged, "merged")].compactMap { $0 }
+    }
+
+    private static func senderLead(_ sender: SidebarRowID?, child: AgentID, host: UUID?,
+                                   _ source: SidebarSource) -> OrchestratorLead? {
+        let threads: [Agent]
+        let id: AgentID
+        let owner: UUID?
+        switch sender {
+        case .local(let local):
+            (threads, id, owner) = (source.local.agents, local, nil)
+        case .remote(let ref):
+            guard let remote = source.hosts.first(where: { $0.id == ref.hostID }) else { return nil }
+            (threads, id, owner) = (remote.state.agents, ref.agentID, ref.hostID)
+        default: return nil
+        }
+        guard let lead = threads.first(where: { $0.id == id })?.orchestrator else { return nil }
+        if owner != host {
+            // StartedBy has no host ID. Don't borrow another Mac's outcome when the
+            // sender is ambiguous or it still has its own copy of this child.
+            func conflicts(_ agents: [Agent], on mac: UUID?) -> Bool {
+                agents.contains { ($0.id == id && mac != owner) || ($0.id == child && mac != host) }
+            }
+            guard !conflicts(source.local.agents, on: nil),
+                  !source.hosts.contains(where: { conflicts($0.state.agents, on: $0.id) }) else { return nil }
+        }
+        return lead
     }
 
     /// The row of the thread that started one with `agent_spawn`: on the same host, else wherever it is now (either may have moved to another

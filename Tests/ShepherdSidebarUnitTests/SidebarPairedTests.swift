@@ -340,6 +340,43 @@ struct SidebarPairedTests {
         #expect(visible().contains { $0.id == past.id })
     }
 
+    @Test func pastWorkFollowsTheLeadWhenAChildMovesMacs() throws {
+        var agents = try branch([.done, .working, .inReview, .done, .done])
+        agents[5].status = .working
+        let lead = agents[0]
+        let moved = Array(agents.dropFirst())
+        var pins = FleetSidebarState()
+        pins.pin(.init(host: build, agent: agents[4].id))
+        func listing(_ original: [Agent], _ destination: [Agent]) -> SidebarLists {
+            lists([.init(id: studio, name: "A", state: .init(agents: original)),
+                   .init(id: build, name: "B", state: .init(agents: destination))], state: pins)
+        }
+        let raw = listing([lead], moved)
+        let root = SidebarRowID.remote(.init(hostID: studio, agentID: lead.id))
+        let child = SidebarRowID.remote(.init(hostID: build, agentID: agents[1].id))
+        let row = try #require(raw.orchestrators.first { $0.id == child })
+        #expect(row.sentRoot == root && row.subtitle?.text == "Done")
+        let key = try #require(row.pastKey)
+        let open = SidebarSent.foldKey(root)
+        #expect(raw.sentFoldsToReveal(for: child) == [open, key])
+        let visible = raw.presented(selected: nil, shortcuts: false, openFolds: [open])
+        #expect(visible.orchestrators.map(\.id) == [root] + [2, 3, 5].map { SidebarRowID.remote(.init(hostID: build, agentID: agents[$0].id)) })
+        #expect(visible.pinned.map(\.id) == [.remote(.init(hostID: build, agentID: agents[4].id))])
+        #expect(raw.visibleRows(collapsed: [], openRunGroups: [open, key]).contains { $0.id == child })
+
+        // A same-ID local sender takes precedence. A second copy of a child on the
+        // original Mac also prevents borrowing that copy's settled outcome.
+        var other = lead
+        other.orchestrator = OrchestratorLead()
+        let near = listing([lead], [other] + moved)
+        let nearRow = try #require(near.orchestrators.first { $0.id == child })
+        #expect(nearRow.sentRoot == .remote(.init(hostID: build, agentID: other.id)))
+        #expect(nearRow.pastKey == nil)
+        let duplicate = listing([lead, agents[1]], moved)
+        let duplicateRow = try #require(duplicate.orchestrators.first { $0.id == child })
+        #expect(duplicateRow.pastKey == nil)
+    }
+
     @Test func pastWorkProtectsAttentionPinsDescendantsAndUserStops() throws {
         var agents = try branch([.working, .done, .done, .done, .failed, .inReview, .needsYou, .done, .done])
         let now = Date(timeIntervalSince1970: 2)
