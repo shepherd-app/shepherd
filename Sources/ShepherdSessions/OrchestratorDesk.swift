@@ -462,7 +462,7 @@ final class OrchestratorDesk {
             guard await deliver(text, to: id, wake: wake) else { return }
             // A failed connection never consumes the reminder. Never acknowledge a replacement row.
             await note(id) { lead, _ in
-                lead.updates.removeAll { wake.news.contains($0) }
+                wake.acknowledgeNews(in: &lead)
                 for index in lead.work.indices where wake.reminders.contains(lead.work[index]) {
                     lead.work[index].reminded = true
                 }

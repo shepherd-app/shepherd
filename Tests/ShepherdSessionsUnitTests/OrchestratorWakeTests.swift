@@ -52,6 +52,34 @@ import ShepherdCore
         #expect(OrchestratorWake.reserve(&rebooted, reconcile: true, newID: UUID()) == nil)
     }
 
+    @Test func lateAcknowledgementRetiresOnlyUnchangedReports() throws {
+        var lead = try fixture()
+        let reader = AgentID()
+        let id = try lead.add(.init(title: "Review", brief: "Read", spaceID: space, reviews: 1), at: now)
+        _ = lead.claim(id, thread: reader, branch: nil, at: now)
+        lead.turnEnded(reader, text: "Approved", pullRequest: nil, at: now)
+        let old = try #require(OrchestratorWake.reserve(&lead, reconcile: false, newID: UUID()))
+        #expect(old.news.map(\.work) == [1, id])
+        lead.pullRequestSeen(worker, .init(number: 1, url: "a", merged: false, head: "def"), at: now)
+        #expect(!old.matches(lead))
+        var late = lead
+        old.acknowledgeNews(in: &late)
+        #expect(late.updates.map(\.work) == [id])
+        let stale = try #require(OrchestratorWake.reserve(&lead, reconcile: false, newID: UUID()))
+        #expect(stale.operation != old.operation)
+        #expect(stale.news.map(\.work) == [id])
+        #expect(stale.report?.text.contains("STALE") == true)
+        #expect(lead.updates.first?.deliveryID == old.operation)
+        old.acknowledgeNews(in: &lead)
+        #expect(lead.updates == stale.news)
+        var saved = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        let retry = try #require(OrchestratorWake.reserve(&saved, reconcile: false, newID: UUID()))
+        #expect(retry.operation == stale.operation)
+        #expect(retry.report?.batch == stale.report?.batch)
+        retry.acknowledgeNews(in: &saved)
+        #expect(saved.updates.isEmpty)
+    }
+
     @Test func delayedVerdictIdentifiesTheSupersededCommit() throws {
         var lead = try fixture()
         let id = try lead.add(.init(title: "Reader", brief: "Read", spaceID: space, reviews: 1), at: now)

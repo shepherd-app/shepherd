@@ -8558,7 +8558,7 @@ public final class SessionServer: @unchecked Sendable {
         guard let wake else { return { true } }
         return { [weak self] in
             guard let self else { return false }
-            return wake.current(on: self, for: id)
+            return wake.current(on: self, for: id) && self.rpcThread(forAgent: id)?.historyUnread == false
         }
     }
 
@@ -8577,9 +8577,18 @@ public final class SessionServer: @unchecked Sendable {
         return await withCheckedContinuation { continuation in
             queue.async { [self] in
                 if let wake, wake.current(on: self, for: agentID),
-                   let thread = rpcThread(forAgent: agentID), thread.isServable, wake.survived(in: thread) {
-                    continuation.resume(returning: true)
-                    return
+                   let thread = rpcThread(forAgent: agentID), thread.isServable {
+                    // A failed history read is not evidence the previous host never
+                    // sent this operation. Reconcile on the next idle wake after a full read.
+                    if thread.historyUnread {
+                        if !thread.historyWorkPending { thread.refreshMessages() }
+                        continuation.resume(returning: false)
+                        return
+                    }
+                    if wake.survived(in: thread) {
+                        continuation.resume(returning: true)
+                        return
+                    }
                 }
                 guard wake?.allowed(on: self, for: agentID) != false,
                       !movingThreads.contains(agentID), peerDeliveries.count < 4096,

@@ -345,6 +345,9 @@ public struct OrchestratorUpdate: Codable, Hashable, Sendable {
     public var work: Int
     public var kind: Kind
     public var deliveryID: UUID?
+    /// Review label offered with this operation, including whether it was stale.
+    /// Absent on ordinary news and older reservations.
+    public var deliveryRevision: String?
     public var text: String
     public var at: Date
     /// Only when the tail sent to the lead lost the start. Absent in older pending updates.

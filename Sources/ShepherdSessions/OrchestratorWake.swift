@@ -10,21 +10,27 @@ struct OrchestratorWake: Sendable {
     let reminders: [OrchestratorWork]
     let report: (text: String, batch: NativeWorkReportBatch)?
     private let workers: [AgentID?]
-    private let revisions: [String]
 
     /// Stamp a batch before offering it. Later updates never join an already offered operation,
     /// even if some of the original rows were replaced while the host was down.
     static func reserve(_ lead: inout OrchestratorLead, reconcile: Bool, newID: UUID) -> Self? {
         guard !lead.stopped else { return nil }
         if !lead.updates.isEmpty {
+            // A verdict that became stale while the receipt was in flight needs a
+            // separate warning. Never re-send its unchanged siblings under a new ID.
             let existing = lead.updates.compactMap(\.deliveryID).first
-            let id = existing ?? newID
+            var id = existing ?? newID
             for i in lead.updates.indices where lead.updates[i].deliveryID == existing {
-                lead.updates[i].deliveryID = id
+                let revision = reviewRevision(lead.updates[i], in: lead)
+                if existing == nil || lead.updates[i].deliveryRevision != revision {
+                    lead.updates[i].deliveryID = newID
+                    lead.updates[i].deliveryRevision = revision
+                    id = newID
+                }
             }
             let batch = lead.updates.filter { $0.deliveryID == id }
             return Self(operation: id, news: batch, reminders: [], report: OrchestratorText.updates(batch, in: lead),
-                        workers: batch.map { lead[$0.work]?.threadID }, revisions: reviewRevisions(batch, in: lead))
+                        workers: batch.map { lead[$0.work]?.threadID })
         }
         let left = lead.awaitingAttention
         guard reconcile, !left.isEmpty else { return nil }
@@ -33,18 +39,28 @@ struct OrchestratorWake: Sendable {
         let selected = Set(left.filter { $0.reminderID == existing }.map(\.id))
         for i in lead.work.indices where selected.contains(lead.work[i].id) { lead.work[i].reminderID = id }
         return Self(operation: id, news: [], reminders: lead.work.filter { selected.contains($0.id) },
-                    report: nil, workers: [], revisions: [])
+                    report: nil, workers: [])
     }
 
-    private static func reviewRevisions(_ news: [OrchestratorUpdate], in lead: OrchestratorLead) -> [String] {
-        news.compactMap { update in lead[update.work].flatMap { OrchestratorText.reviewRevision($0, in: lead) } }
+    private static func reviewRevision(_ update: OrchestratorUpdate, in lead: OrchestratorLead) -> String? {
+        lead[update.work].flatMap { OrchestratorText.reviewRevision($0, in: lead) }
+    }
+
+    /// Recheck in the state writer too: the head can move after admission but before ACK.
+    func acknowledgeNews(in lead: inout OrchestratorLead) {
+        guard !lead.stopped, !news.isEmpty else { return }
+        let accepted = Set(zip(news, workers).compactMap { update, worker in
+            lead[update.work]?.threadID == worker && Self.reviewRevision(update, in: lead) == update.deliveryRevision
+                ? update : nil
+        })
+        lead.updates.removeAll { accepted.contains($0) }
     }
 
     func matches(_ lead: OrchestratorLead) -> Bool {
         guard !lead.stopped else { return false }
         if !news.isEmpty {
             return news.allSatisfy(lead.updates.contains) && workers == news.map({ lead[$0.work]?.threadID })
-                && revisions == Self.reviewRevisions(news, in: lead)
+                && news.allSatisfy { $0.deliveryRevision == Self.reviewRevision($0, in: lead) }
         }
         let eligible = lead.awaitingAttention
         return reminders.allSatisfy(eligible.contains)
@@ -53,14 +69,26 @@ struct OrchestratorWake: Sendable {
     /// Only a consumed live user row or validated history projection proves a worker
     /// return was read. Raw origins can outlive a replaced row; pending rows are not receipts.
     func survived(in thread: RPCThreadState) -> Bool {
+        guard !thread.historyUnread else { return false }
         if let report {
-            func matches(_ row: NativeThreadMessage) -> Bool {
-                row.operationID == operation && row.role == "user" && row.workReportBatch?.id == report.batch.id
+            func proves(_ batch: NativeWorkReportBatch?, text: String) -> Bool {
+                guard let batch, batch.id == operation else { return false }
+                if batch == report.batch { return text.utf8.elementsEqual(report.text.utf8) }
+                // A sibling was replaced or re-reserved. The original, larger
+                // receipt must still validate and include every remaining card.
+                let delivered = batch.reports(in: text)
+                guard delivered.count > news.count else { return false }
+                return Set(delivered).isSuperset(of: report.batch.reports(in: report.text))
             }
-            return thread.items.contains { $0.entry.id == operation && $0.workReportBatch?.id == report.batch.id }
+            func matches(_ row: NativeThreadMessage) -> Bool {
+                guard row.operationID == operation, row.role == "user" else { return false }
+                return proves(row.workReportBatch, text: row.blocks.filter { $0.kind == .text }.map(\.text).joined())
+            }
+            return thread.items.contains { $0.entry.id == operation && proves($0.workReportBatch, text: $0.entry.text) }
                 || thread.live.contains { $0.kind == .user && matches($0.value) }
                 || thread.history.contains(where: matches)
         }
+        // A continuation has no worker envelope; only it may use an origin ID alone.
         return thread.items.contains { $0.entry.id == operation } || thread.operationsByEntry.values.contains(operation)
             || thread.origins.values.contains { $0.operationID == operation }
             || thread.history.contains { $0.operationID == operation }
@@ -74,7 +102,7 @@ struct OrchestratorWake: Sendable {
 
     func allowed(on server: SessionServer, for id: AgentID) -> Bool {
         guard current(on: server, for: id), let thread = server.rpcThread(forAgent: id) else { return false }
-        return !thread.paused && !thread.stopRequested && !thread.inputOutcomeUnknown && thread.canRecoverCheckpoint()
+        return !thread.historyUnread && !thread.paused && !thread.stopRequested && !thread.inputOutcomeUnknown && thread.canRecoverCheckpoint()
     }
 }
 
