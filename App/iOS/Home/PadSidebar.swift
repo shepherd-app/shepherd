@@ -104,6 +104,7 @@ struct SidebarItem: View, Equatable {
     var phone = false
     /// The row the hardware keyboard's list keys draw (SidebarContent); nil off the pad.
     var cursor: SidebarRowID? = nil
+    var cursorParent: SidebarRowID?
     var listFocus: FocusState<Bool>.Binding?
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
@@ -117,7 +118,7 @@ struct SidebarItem: View, Equatable {
     }
 
     static func == (a: SidebarItem, b: SidebarItem) -> Bool {
-        a.item == b.item && a.forgeHosts == b.forgeHosts && a.phone == b.phone && a.cursor == b.cursor
+        a.item == b.item && a.forgeHosts == b.forgeHosts && a.phone == b.phone && a.cursor == b.cursor && a.cursorParent == b.cursorParent
             && (!a.item.isDoneHeader || a.done == b.done)
     }
 
@@ -173,12 +174,12 @@ struct SidebarItem: View, Equatable {
 
     private func threadRow(_ row: SidebarListRow) -> some View {
         let sidebar = SidebarThreads.of(hosts)
-        let fold = row.fold.map { fold in SHSidebarRow.Fold(open: fold.open) { sidebar.toggleFold(fold.key) } }
-        // Tapping a row opens it and engages the list keys on it, as a click focuses a Mac list.
+        let fold = navigator.padList.disclosure(row, cursorParent: cursorParent, toggle: sidebar.toggleFold)
         return Button {
-            navigator.engagePadList(row.id)
-            PadSidebarRowMenu.open(row, hosts: hosts, navigator: navigator)
-            // A repeat tap can leave the engagement flag unchanged after the composer took focus.
+            navigator.padList.activate(row, select: {
+                PadSidebarRowMenu.open(row, hosts: hosts, navigator: navigator)
+            }, toggle: sidebar.toggleFold)
+            // A repeat tap can leave engagement unchanged after the composer took focus.
             if row.selected, !phone { listFocus?.wrappedValue = true }
         } label: {
             SHSidebarRow(row.title, leading: row.leading, selected: row.selected || cursor == row.id, dimmed: row.offline, accessory: row.accessory,
@@ -191,7 +192,7 @@ struct SidebarItem: View, Equatable {
         .accessibilityLabel(row.accessibilityLabel)
         .accessibilityValue(row.contextDescription)
         .accessibilityAddTraits(row.selected || cursor == row.id ? .isSelected : [])
-        .modifier(SentFoldAction(fold: row.fold) { SidebarThreads.of(hosts).toggleFold($0) })
+        .modifier(SentFoldAction(fold: fold))
         .accessibilityActions {
             if phone, let thread = row.threadRef { ThreadRowAccessibilityActions(thread: thread, hosts: hosts, navigator: navigator) }
         }

@@ -118,9 +118,7 @@ private struct SidebarListsView: View {
             }
             // List-navigation moves (j/k) scroll their cursor row into view the same way.
             .onChange(of: vm.listRevealRequest) {
-                guard vm.listFocused, let target = vm.listCursorRow else { return }
-                vm.openProjectHoldingSelection()
-                vm.openActivitySectionHoldingSelection()
+                guard let target = vm.listScrollTarget else { return }
                 DispatchQueue.main.async {
                     withSHAnimation(.scroll) { proxy.scrollTo(scrollID(target)) }
                 }
@@ -187,19 +185,20 @@ private struct SidebarItemView: View, Equatable {
             case .group(let group, let open):
                 SidebarGroupRow(vm: vm, group: group, open: open)
             case .row(let row):
+                let fold = row.disclosure { vm.toggleSentFold($0, parent: row.id) }
                 // A run under its automation's row sits a level in (`nested`), as in the space tree.
                 SHSidebarRow(row.title, leading: row.leading, selected: row.selected, dimmed: row.offline,
                              accessory: accessory(row), hasGoal: row.hasGoal, nested: row.foldedUnder != nil || row.groupMember,
                              badge: row.pullRequest, elbow: row.fleetNested, subtitle: row.displayedSubtitle,
-                             fold: row.fold.map { fold in SHSidebarRow.Fold(open: fold.open) { vm.toggleRunGroup(fold.key) } },
+                             fold: fold,
                              unseen: row.section == .done, context: row.context, continuesBranch: row.continuesBranch,
                              childHost: row.childHost, groupMember: row.groupMember, showsBranch: row.showsBranch)
                     .help(row.help)
-                    .sidebarTapRow { vm.clickSidebarRow(row.id) }
+                    .sidebarTapRow { vm.activateSidebarRow(row) }
                     .accessibilityLabel(row.accessibilityLabel)
                     .accessibilityValue(row.contextDescription)
                     .accessibilityAddTraits(row.selected ? .isSelected : [])
-                    .modifier(SentFoldAction(fold: row.fold) { vm.toggleRunGroup($0) })
+                    .modifier(SentFoldAction(fold: fold))
                     .contextMenu { SidebarRowMenu(vm: vm, row: row) }
                     .threadDraggable(row.id)
             }
