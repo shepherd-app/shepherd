@@ -132,7 +132,7 @@ struct LaunchReadinessTests {
         #expect(throws: LaunchInventory.Problem.checking) { try result.resolve("local/x") }
     }
 
-    @Test(arguments: ["create", "update", "replace", "invalidate", "invalidateWhilePreparing", "metadataError", "lateMetadataError"])
+    @Test(arguments: ["create", "update", "replace", "invalidate", "invalidateWhilePreparing", "changeAccountWhilePreparing", "metadataError", "lateMetadataError"])
     func preparedFlightFencesActualProbe(scenario: String) async throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
@@ -149,7 +149,7 @@ struct LaunchReadinessTests {
             }
             return try PiModelCatalog.FileIdentity.read(url)
         }, rpc: {
-            #expect(scenario != "metadataError" && scenario != "invalidateWhilePreparing")
+            #expect(scenario != "metadataError" && scenario != "invalidateWhilePreparing" && scenario != "changeAccountWhilePreparing")
             #expect(FileManager.default.fileExists(atPath: settings.path))
             switch scenario {
             case "replace":
@@ -163,6 +163,9 @@ struct LaunchReadinessTests {
         }, ready: {
             do {
                 try Data(#"{"fixture":true}"#.utf8).write(to: settings, options: .atomic)
+                if scenario == "changeAccountWhilePreparing" {
+                    try Data("{}".utf8).write(to: home.appendingPathComponent("auth.json"))
+                }
                 duringPreparation.withLock { $0?() }
                 return true
             } catch { return false }
@@ -184,13 +187,13 @@ struct LaunchReadinessTests {
 
     private static let piReply = #"{"type":"response","id":"shepherd-models","command":"get_available_models","success":true,"data":{"models":[{"provider":"local","id":"x","reasoning":true}]}}"#
 
-    @Test(arguments: [true, false])
-    func transientPiAccountFailsBothWaiters(beforeRPC: Bool) async throws {
+    @Test(arguments: [true, false], ["auth.json", "models.json"])
+    func transientPiAccountFailsBothWaiters(beforeRPC: Bool, file: String) async throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: home) }
         let setup = PiSetup(engine: .missing(app: home), home: home, userHome: home.path)
-        let models = home.appendingPathComponent("models.json")
+        let input = home.appendingPathComponent(file)
         let offer = HarnessOffer(pi: setup)
         let local = AgentEngine(rawValue: "local")
         _ = offer.set(["local": true])
@@ -204,7 +207,7 @@ struct LaunchReadinessTests {
             if call == 1 {
                 #expect(unblock.wait(timeout: .now() + 10) == .success)
             } else if !beforeRPC {
-                do { try Data("{}".utf8).write(to: models) }
+                do { try Data("{}".utf8).write(to: input) }
                 catch { Issue.record(error) }
             }
             return Self.piReply
@@ -226,13 +229,13 @@ struct LaunchReadinessTests {
         let tasks = (0..<2).map { _ in Task { await LaunchSource.inventory([source, other.source]) } }
         try await other.waitForCallers(2)
         try await waitUntil { offer.launchProbes.waiterCount(key) == 2 }
-        if beforeRPC { try Data("{}".utf8).write(to: models) }
+        if beforeRPC { try Data("{}".utf8).write(to: input) }
         unblock.signal()
         try await waitUntil { offer.launchProbes.waiterCount(key) == 0 }
         #expect(calls.withLock { $0 } == (beforeRPC ? 1 : 2))
 
         // Restore the original identity before either inventory can assemble.
-        try FileManager.default.removeItem(at: models)
+        try FileManager.default.removeItem(at: input)
         #expect(catalog.launchIdentity == prepared)
         other.release()
         for task in tasks {

@@ -107,7 +107,7 @@ struct CodexDiscoveryTests {
     }
 
     @Test func codexPaginationMustFinishBeforeInferringARoute() async throws {
-        for cursor in ["null", "42", #""2""#, #""3""#] {
+        for cursor in ["null", "42", #""""#, #""2""#, #""3""#] {
             var body = server(account: #"{"type":"apiKey"}"#, secondCursor: cursor)
             // A repeated cursor must fail even if the following page would terminate.
             if cursor == #""2""# {
@@ -164,8 +164,19 @@ struct CodexDiscoveryTests {
                                  stateURL: folder.appendingPathComponent("state.json"), pi: pi)
         host.harnesses = [.codex: CodexHarness(home: folder.appendingPathComponent("codex"), discovery: discovery(folder))]
         _ = host.harnessOffer.set(["pi": false, "codex": true])
+        // A cold host has neither a picker answer nor evidence for an implicit Pi launch.
+        #expect(host.harnessOffer.codex.snapshot == nil)
+        await #expect(throws: LaunchInventory.Problem.invalidModel) { try await host.resolveLaunch(nil) }
+        #expect(launches(folder).isEmpty)
         let launch = try await host.resolveLaunch("openai/gpt-a")
         #expect(launch.choice.qualified == "codex:openai/gpt-a")
+        #expect(launch.thinking == nil && launch.choice.levels == nil)
+        await #expect(throws: LaunchInventory.Problem.unknownThinking) {
+            try await host.resolveLaunch("openai/gpt-a", thinking: .off, preference: .codex)
+        }
+        await #expect(throws: LaunchInventory.Problem.disabled) {
+            try await host.resolveLaunch("openai/gpt-a", preference: .pi)
+        }
         #expect(await host.launchInventory().choices.map(\.model) == ["openai/gpt-a", "openai/gpt-b"])
         try write(script("null"), in: folder)
         await #expect(throws: LaunchInventory.Problem.noModels) { try await host.resolveLaunch(launch.choice.qualified) }
