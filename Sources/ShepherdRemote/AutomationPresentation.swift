@@ -128,8 +128,78 @@ public struct AutomationRunRow: Identifiable, Equatable, Sendable {
     public var pullRequestURL: URL?
     /// Settled or asking, and not opened since.
     public var unread: Bool = false
-    /// Why a run that didn't start failed.
+    public var uncertainDelivery = false
+    /// Failure and any delivery warning belong to this attempt, not just the latest run.
     public var failure: String?
+    public var startupIssue: AutomationStartupIssue?
+}
+
+/// Recovery navigates; a receipt never authorizes a resend.
+public struct AutomationStartupIssue: Equatable, Sendable {
+    public let message: String
+    public let settingsEngine: AgentEngine?
+    public let editTitle: String?
+
+    /// Only these mobile destinations carry a host ID all the way to the account page.
+    /// A general settings route can follow another Mac's ongoing sign-in.
+    public func mobileRoute(hostID: UUID, hosts: [SettingsHost]) -> SettingsRoute? {
+        guard let host = hosts.first(where: { $0.id == hostID }), host.isConnected, host.supports(.harnesses) else { return nil }
+        switch settingsEngine {
+        case .codex: return .codex(host: hostID)
+        case .muse: return .muse(host: hostID)
+        case .antigravity: return .antigravity(host: hostID)
+        default: return nil
+        }
+    }
+
+    static func warning(original: AgentID?) -> String {
+        original == nil
+            ? "Delivery is uncertain. The original thread is unavailable. Starting again may duplicate work."
+            : "Delivery is uncertain. Check the original thread before starting again."
+    }
+
+    init?(_ evidence: AutomationStartup?, reason: String?, original: AgentID? = nil) {
+        guard let evidence, evidence.phase == .admissionFailed || evidence.phase == .failed else { return nil }
+        let engine = evidence.engine
+        let subject = engine.map(HarnessModelPicker.name(of:)) ?? "the harness"
+        let hint: String?
+        var settings: AgentEngine?
+        var edit: String?
+        switch evidence.recovery {
+        case .enableHarness: settings = engine; hint = "Turn on \(subject) on the host."
+        case .installHarness: settings = engine; hint = "Install \(subject) on the host."
+        case .signIn: settings = engine; hint = "Sign in to \(subject) on the host."
+        case .editModel: edit = "Edit model"; hint = "Choose another model."
+        case .editThinking: edit = "Edit thinking"; hint = "Choose another thinking level."
+        case .locateFolder: edit = "Edit folder"; hint = "Check the folder on the host."
+        case .unknown, nil: hint = nil
+        }
+        // Unknown engines must not fall through to Pi settings.
+        settingsEngine = settings.flatMap { [.pi, .kestrel, .muse, .claude, .codex, .antigravity].contains($0) ? $0 : nil }
+        editTitle = edit
+        let delivery: String = switch evidence.delivery {
+        case .uncertain: Self.warning(original: original)
+        case .notSent: evidence.phase == .admissionFailed ? "No thread was created." : "The opening message wasn't sent."
+        case .confirmed: "The opening message was delivered."
+        }
+        message = [reason, delivery, hint].compactMap { $0 }.joined(separator: " ")
+    }
+}
+
+private extension AutomationRun {
+    var startupIssue: AutomationStartupIssue? {
+        result == .failed ? AutomationStartupIssue(startup, reason: failure, original: agentID) : nil
+    }
+
+    var presentationWord: String {
+        switch (result, startup?.phase) {
+        case (.running, .pending): "starting"
+        case (.running, .ready): "ready"
+        case (.running, .needsInput), (.needsYou, .needsInput): "needs input"
+        case (.failed, .admissionFailed), (.failed, .failed): "can't start"
+        default: AutomationsModel.word(result)
+        }
+    }
 }
 
 /// A bar of the runs chart: its height as a share of the longest run shown (0...1).
@@ -214,6 +284,11 @@ public struct AutomationDetail: Equatable, Sendable {
     /// A triggered automation's trigger, status and pending events; nil for a manual one.
     public var trigger: AutomationTriggerDetail? = nil
 
+    public var startupIssue: AutomationStartupIssue? {
+        guard !row.offline, !row.live, runsProblem == nil else { return nil }
+        return lastRun?.startupIssue
+    }
+
     public static let chartLimit = 14
 }
 
@@ -261,11 +336,17 @@ public struct AutomationsModel: Equatable, Sendable {
         var tone: AutomationTone
         var clock: AutomationListRow.Clock?
         let live = agent.map { AutomationRun.isLive(agentStatus: $0.status, run: current) } ?? false
-        if let agent {
-            if agent.status == .blocked {
+        if let last, last.startupIssue != nil, !live {
+            (status, tone) = ("Can't start", .failed)
+            clock = last.endedAt.map { .ago(Date(timeIntervalSince1970: $0)) }
+        } else if let agent {
+            if current?.result.isLive == true, current?.startup?.phase == .needsInput {
+                (status, tone) = ("Needs input", .attention)
+            } else if agent.status == .blocked {
                 (status, tone) = ("Asked you", .attention)
             } else if live {
-                (status, tone) = ("Running", .running)
+                let word = current.flatMap { $0.result == .running ? $0.presentationWord.capitalizedFirst : nil }
+                (status, tone) = (word ?? "Running", .running)
                 clock = current.map { .elapsed(since: Date(timeIntervalSince1970: $0.startedAt)) }
             } else if let current, let ended = current.endedAt {
                 // Its pi stopped on its own: the run is over though its thread stays.
@@ -276,7 +357,7 @@ public struct AutomationsModel: Equatable, Sendable {
                 clock = current.flatMap { $0.settledAt }.map { .ago(Date(timeIntervalSince1970: $0)) }
             }
         } else if let last {
-            (status, tone) = (Self.word(last.result).capitalizedFirst, Self.tone(last.result))
+            (status, tone) = (last.presentationWord.capitalizedFirst, Self.tone(last.result))
             clock = (last.endedAt ?? last.settledAt).map { .ago(Date(timeIntervalSince1970: $0)) }
         } else if runs != nil {
             (status, tone) = automation.enabled ? ("Not run yet", .stopped) : ("Off", .off)
@@ -357,10 +438,14 @@ public struct AutomationsModel: Equatable, Sendable {
         row.abilities.stop = false
         guard host.connected else { return }
         let live = runs?.filter(\.result.isLive) ?? []
-        if live.contains(where: { $0.result == .needsYou }) {
+        if live.contains(where: { $0.startup?.phase == .needsInput }) {
+            (row.status, row.tone, row.clock) = ("Needs input", .attention, nil)
+        } else if live.contains(where: { $0.result == .needsYou }) {
             (row.status, row.tone, row.clock) = ("Asked you", .attention, nil)
         } else if let first = live.min(by: { $0.startedAt < $1.startedAt }) {
-            row.status = live.count == 1 ? "Running" : "\(live.count) running"
+            let counts = Dictionary(grouping: live, by: \.presentationWord)
+            row.status = live.count == 1 ? first.presentationWord.capitalizedFirst :
+                counts.keys.sorted().map { "\(counts[$0]?.count ?? 0) \($0)" }.joined(separator: " · ")
             row.tone = .running
             row.clock = .elapsed(since: Date(timeIntervalSince1970: first.startedAt))
         } else if let status {
@@ -425,12 +510,17 @@ public struct AutomationsModel: Equatable, Sendable {
 
     private static func runRow(_ run: AutomationRun, host: UUID, dates: RunDates) -> AutomationRunRow {
         let started = Date(timeIntervalSince1970: run.startedAt)
+        let uncertain = run.startup?.delivery == .uncertain && [.failed, .stopped, .interrupted].contains(run.result)
+        let reason = uncertain ? [run.failure, AutomationStartupIssue.warning(original: run.agentID)]
+            .compactMap { $0 }.joined(separator: " ") : run.failure
         return AutomationRunRow(id: run.id, started: dates.stamp(started), startedAt: started,
-                                word: word(run.result), tone: tone(run.result),
+                                word: run.presentationWord, tone: tone(run.result),
                                 duration: run.duration.map(Self.duration), seconds: run.duration,
                                 agent: run.agentID.map { FleetRef(host: host, agent: $0) },
                                 trigger: run.trigger, triggerURL: run.triggerURL.flatMap(URL.init(string:)),
-                                pullRequestURL: run.pullRequestURL.flatMap(URL.init(string:)), unread: run.unread, failure: run.failure)
+                                pullRequestURL: run.pullRequestURL.flatMap(URL.init(string:)), unread: run.unread,
+                                uncertainDelivery: uncertain, failure: reason,
+                                startupIssue: run.startupIssue)
     }
 
     public static func word(_ result: AutomationRunResult) -> String {
@@ -440,7 +530,7 @@ public struct AutomationsModel: Equatable, Sendable {
         case .finished: "finished"
         case .stopped: "stopped"
         case .interrupted: "interrupted"
-        case .failed: "didn't start"
+        case .failed: "failed"
         }
     }
 

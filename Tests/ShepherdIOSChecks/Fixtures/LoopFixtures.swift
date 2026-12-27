@@ -21,6 +21,11 @@ extension FixtureCatalog {
         let movingPick = LoopFlowState(), movingDismiss = LoopFlowState()
         return [
             FixtureScreen(name: "loops-list", hosts: fleet, routes: [.home(.automations)], tab: .automations, prepare: settle),
+            FixtureScreen(name: "loop-uncertain", hosts: LoopFixtureData.fleet(uncertain: true),
+                          routes: [.home(.automations), detail], tab: .automations, prepare: settle),
+            FixtureScreen(name: "loop-uncertain-history", hosts: LoopFixtureData.fleet(uncertain: true),
+                          routes: [.home(.automations), detail, .automations(.journal(host: FixtureData.studio, automation: LoopFixtureData.checkout))],
+                          tab: .automations, prepare: settle),
             FixtureScreen(name: "loop-detail", hosts: fleet, routes: [.home(.automations), detail], tab: .automations, prepare: settle),
             FixtureScreen(name: "loop-pick", hosts: fleet, routes: [.home(.automations), detail],
                           presented: .automations(.pick(host: FixtureData.studio, automation: LoopFixtureData.checkout)),
@@ -123,11 +128,18 @@ enum LoopFixtureData {
 
     /// Home's fleet with Studio's four Goal loops and a nightly Run loop.
     /// `allSolved`: Checkout latency explored every suggestion, so its pick spans two.
-    static func fleet(allSolved: Bool = false) -> [FixtureHostData] {
+    static func fleet(allSolved: Bool = false, uncertain: Bool = false) -> [FixtureHostData] {
         let now = Date().timeIntervalSince1970
         let space = HomeFixtureData.hiddenSpace
         let settings = FixtureData.hostSettings()
-        let records = allSolved ? solvedAcross(self.records(now: now)) : self.records(now: now)
+        var attempts = allSolved ? solvedAcross(self.records(now: now)) : self.records(now: now)
+        if uncertain {
+            let step = LoopStepRecord(step: .suggest, agentID: suggestStep, state: .failed, startedAt: now - 300,
+                                      endedAt: now - 250, failure: "Kestrel took too long.",
+                                      startup: .init(phase: .failed, recovery: .signIn, engine: .kestrel))
+            attempts[checkout]?.cycles = [LoopCycle(number: 8, startedAt: now - 300, phase: .suggesting, steps: [step])]
+        }
+        let records = attempts
         return HomeFixtureData.fleet().map { host in
             var host = host
             guard host.id == FixtureData.studio else { return host }
@@ -136,6 +148,9 @@ enum LoopFixtureData {
             build.automationOrigin = AutomationOrigin(automationID: bugs, trigger: "Build · Cycle 4",
                                                       loopStep: LoopStepRef(cycleID: records[bugs]!.cycles.last!.id, step: .build))
             host.state.agents.append(build)
+            if uncertain {
+                host.state.agents.append(FixtureData.agent(suggestStep, "Checkout latency · Suggest", .idle, space: space))
+            }
             host.state.automations = [
                 Automation(id: checkout, name: "Checkout latency", prompt: "Make checkout fast without changing what it charges.",
                            cwd: "/Users/dev/acme-web", trigger: weekdays,

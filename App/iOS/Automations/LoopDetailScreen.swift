@@ -207,14 +207,28 @@ struct LoopDetailContent: View {
         case (nil, _, _): .none
         }
         let row = SettingsRow(cell.title, subtitle: line.detail, trailing: trailing, chevron: cell.action != nil,
-                              dimmed: cell.state == .later)
-        return Group {
+                              dimmed: cell.state == .later, wrapsText: cell.state == .failed)
+        return VStack(alignment: .leading, spacing: SH.Space.s) {
             if let action = cell.action {
                 Button { act(action, step: cell.step, cycle: cycle, store: store) } label: { row }
                     .buttonStyle(.shRow(radius: 0))
                     .accessibilityHint(cell.actionTitle ?? "")
             } else {
                 row
+            }
+            if let owner = store.model.row(key), owner.abilities.edit {
+                if cell.retryAfterConfirmation {
+                    SHDeliveryRetryButton("Retry step…") {
+                        act(.retry, step: cell.step, cycle: cycle, store: store)
+                    }
+                    .id("\(cycle.id):\(cycle.revision):\(cell.step.rawValue)")
+                    .buttonStyle(.shTouchPill)
+                    .disabled(store.busy.contains(key))
+                }
+                if let issue = cell.startupIssue, issue.settingsEngine != nil {
+                    Text("Host: \(owner.hostName)").shText(.caption).foregroundStyle(Color.sh.textSecondary)
+                    AutomationHarnessSettings(host: key.host, issue: issue)
+                }
             }
         }
     }
@@ -229,9 +243,9 @@ struct LoopDetailContent: View {
             LoopCycleSteps(cells.map { LoopStripStep($0, linked: false) }) { _ in }
             .accessibilityElement(children: .contain)
         }
-        let steps = LoopStepLine.make(cycle).filter { $0.cell.action != nil }
+        let steps = LoopStepLine.make(cycle).filter { $0.cell.action != nil || $0.cell.uncertainDelivery }
         // A Pick whose options can't be read keeps its row: there is nothing inline to choose.
-        if LoopPickModel.make(loop: name, cycle: cycle) == nil, !steps.isEmpty {
+        if !steps.isEmpty, LoopPickModel.make(loop: name, cycle: cycle) == nil || steps.contains(where: { $0.cell.uncertainDelivery }) {
             SHListCard {
                 ForEach(steps) { line in stepRow(line, cycle: cycle, store: store) }
             }

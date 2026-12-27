@@ -48,6 +48,7 @@ struct LoopPageModel: Equatable {
     /// "Started today 09:00 · on schedule · This Mac".
     var cycleStarted: String?
     var steps: [LoopStepCell] = []
+    var deliveryHistory: [LoopDeliveryReview] = []
     var canStop = false
     var suggestions: [LoopSuggestionLine] = []
 
@@ -117,6 +118,7 @@ struct LoopPageModel: Equatable {
         var model = LoopPageModel(key: key, name: automation.name, runCount: runCount, canEdit: canEdit, canRun: canRun, paused: paused,
                                   goal: spec.goal)
         model.problem = record?.problem
+        model.deliveryHistory = LoopDeliveryReview.history(cycles)
         if let metric = spec.metric {
             model.metricLine = LoopWords.metricLine(metric)
             model.value = values.last.map { LoopWords.number($0.value) }
