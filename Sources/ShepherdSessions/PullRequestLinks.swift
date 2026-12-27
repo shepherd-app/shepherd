@@ -231,6 +231,11 @@ public final class PullRequestLinks {
         self.hosting = hosting
     }
 
+    /// Unlike refresh, admission must not reuse a cached answer when gh fails.
+    func reviewLookup(_ ref: ForgeItemRef, cwd: String) async -> ThreadPullRequest? {
+        try? await hosting.lookupURL(ref.url, cwd)
+    }
+
     /// A turn that ended may have opened, pushed to or merged the branch's pull request.
     func statusChanged(_ id: AgentID, _ status: AgentStatus) {
         if status == .working {

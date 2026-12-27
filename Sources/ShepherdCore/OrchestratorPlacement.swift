@@ -1,5 +1,17 @@
 import Foundation
 
+/// The local checkout verified when this producer was claimed. A space can
+/// later be repointed, so its current repo key alone cannot authorize export.
+public struct OrchestratorRepository: Codable, Hashable, Sendable {
+    public let key: String
+    public let path: String
+
+    public init(key: String, path: String) {
+        self.key = key
+        self.path = path
+    }
+}
+
 public enum OrchestratorPlacement: Codable, Hashable, Sendable {
     case local
     case fleet(OrchestratorRemote)
@@ -20,6 +32,8 @@ public struct OrchestratorRemote: Codable, Hashable, Sendable {
     public let commit: String
     public var agentID: AgentID?
     public var branch: String?
+    /// Receiver-observed branch tip, distinct from the immutable dispatch base.
+    public var head: String?
     public var result: String?
     public var revision: UInt64?
     /// Distinguishes interrupted delivery from a user-set needsYou outcome.
@@ -31,6 +45,38 @@ public struct OrchestratorRemote: Codable, Hashable, Sendable {
         self.name = name
         self.repoKey = repoKey
         self.commit = commit
+    }
+}
+
+extension OrchestratorRemote {
+    /// Restart reads the sender ledger directly, without the live wire validator.
+    /// Only downgrade a terminal result for this exact assignment. Keep earlier
+    /// verified identity, never the purported result or a replacement branch.
+    public func checkedOutcome(_ record: FleetDispatchRecord, work: Int) -> FleetDispatchRecord {
+        guard record.state == .delivering || record.state == .done,
+              record.id == dispatchID, record.orchestratorWork == work,
+              record.targetHostID == hostID, record.repoKey == repoKey, record.commitSHA == commit else { return record }
+        if let sequence = record.workerRevision, sequence > 0, sequence < (revision ?? 0) { return record } // stale
+        if record.kind == .agentDispatch, record.movedOn == nil,
+           record.failure == nil, record.failureDetail == nil,
+           record.workerStarted == true, (record.workerRevision ?? 0) > (revision ?? 0),
+           let agent = record.remoteAgentID, agentID == nil || agentID == agent,
+           let assigned = record.branch, !assigned.isEmpty, branch == nil || branch == assigned,
+           let facts = record.resultBranchFacts, facts.branch == assigned, record.resultText != nil,
+           facts.head.map({ ($0.count == 40 || $0.count == 64) && $0.allSatisfy { $0.isASCII && $0.isHexDigit } }) ?? true {
+            return record
+        }
+
+        var failed = record
+        failed.state = .failed
+        failed.failure = FleetDispatchCode.turnFailed
+        failed.failureDetail = "Fleet could not verify the worker's execution and assigned branch outcome."
+        failed.remoteAgentID = agentID
+        failed.branch = branch
+        failed.workerRevision = max(revision ?? 0, record.workerRevision ?? 0)
+        failed.resultText = nil
+        failed.resultBranchFacts = nil
+        return failed
     }
 }
 
@@ -59,7 +105,7 @@ extension OrchestratorLead {
     public mutating func observeRemote(_ id: Int, dispatch: UUID, record: FleetDispatchRecord?, at now: Date) -> Bool {
         guard !stopped, let i = work.firstIndex(where: { $0.id == id }), work[i].followsRemote,
               var remote = work[i].placement?.remote, remote.dispatchID == dispatch else { return false }
-        guard let record else {
+        guard let record = record.map({ remote.checkedOutcome($0, work: id) }) else {
             if remote.uncertain == true { return false }
             work[i].set(.waiting, "Checking delivery; no receipt, not resending", at: now)
             return true
@@ -67,6 +113,8 @@ extension OrchestratorLead {
         guard record.id == dispatch, record.orchestratorWork == id, record.targetHostID == remote.hostID,
               record.repoKey == remote.repoKey, record.commitSHA == remote.commit,
               remote.agentID == nil || remote.agentID == record.remoteAgentID,
+              remote.branch == nil || remote.branch == record.branch,
+              record.resultBranchFacts == nil || record.resultBranchFacts?.branch == record.branch,
               (record.workerRevision ?? 0) >= (remote.revision ?? 0) else { return false }
         if remote.uncertain == true {
             guard [.running, .delivering, .done, .failed, .cancelled].contains(record.state) else { return false }
@@ -79,6 +127,7 @@ extension OrchestratorLead {
         switch record.state {
         case .delivering, .done:
             guard let text = record.resultText else { return false }
+            remote.head = record.resultBranchFacts?.head
             remote.result = String(text.suffix(OrchestratorUpdate.textLimit))
             work[i].set(work[i].kind == .change ? .inReview : .done, OrchestratorWork.firstLine(text), at: now)
             tell(id, .finished, text, at: now)
