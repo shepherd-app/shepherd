@@ -524,8 +524,6 @@ struct MountedBudgetTests {
             ListPerf.settle(rig.window)
             return try fields(0) >= fences / 2
         }
-        let again = try fields(0)
-        #expect(again >= fences / 2, "page 0 draws its fences again: \(again) of \(fences)")
         #expect(!rig.store(0).transcriptReleased)
         #expect(SHRenderProbe.count("remoteDeck.unmount") == 0 && SHRenderProbe.count("remoteDeck.mount") == 0)
     }

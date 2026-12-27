@@ -80,16 +80,7 @@ struct ClaudeAccountTests {
         let store = ClaudeAccountStore(resolve: { account }, validate: { key in
             guard key == "fixture-good" else { throw RemoteCreateAgentError("fixture-invalid") }
         })
-        let pi = host.server.pi
-        HostStores(mcp: MCPStore(dependencies: .app(pi: pi, openURL: { _ in }, copy: { _ in })),
-                   subagents: { SubagentDefinitionsModel(pi: pi) }, piAuth: PiAuthStore(pi: pi), yourPi: YourPiModel(pi: pi),
-                   remoteSignIns: RemoteSignIns(), claude: store).serve(on: host.server)
-        let socket = host.dir.appendingPathComponent("h.sock").path
-        let tokenURL = host.dir.appendingPathComponent("remote-token")
-        try host.server.startLocalListener(path: socket, tokenURL: tokenURL)
-        let token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-        let client = RemoteHostClient(localSocket: socket)
-        _ = try await client.connect(host: "", port: 0, token: token, clientName: "Shepherd")
+        let client = try await connectedAccountClient(of: host, claude: store)
         defer { client.disconnect() }
         func change(_ provider: String, _ action: HarnessAccountAction) async throws -> RemoteHostConfigResult {
             try await client.hostConfig(.harnessAccount(harness: "claude", provider: provider, action: action))

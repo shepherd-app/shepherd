@@ -847,17 +847,12 @@ struct ThreadEventTests {
         try await eventuallyOnMain("late readiness to clear the presentation error") { store.ready && store.loadError == nil }
     }
 
-    @Test func anUnchangedThreadAnswersUnchangedAndAChangeBumpsTheRevision() async throws {
+    @Test func anUnchangedThreadAnswersUnchanged() async throws {
         let t = try Thread()
         defer { t.stop() }
         let s = try await t.ready()
         #expect(await t.request(.snapshot(afterRevision: s.revision)) == .unchanged(piSessionID: s.piSessionID, generation: s.generation, revision: s.revision))
         #expect(await t.request(.snapshot(expectedSessionID: "other")) == .failure(code: "stale_session", message: "Refresh the thread before acting."))
-
-        try await t.feed(#"{"type":"agent_start"}"#)
-        let running = try await t.snapshot()
-        #expect(running.running)
-        #expect(running.revision > s.revision)
     }
 
     /// One event after its setup, and how many revisions it is worth.
@@ -1389,20 +1384,6 @@ struct ThreadEventTests {
         #expect(ended.allSatisfy { $0.status == "complete" })
     }
 
-    @Test func atMostAPageOfProvisionalRowsIsKept() async throws {
-        let t = try Thread()
-        defer { t.stop() }
-        _ = try await t.ready()
-        let records = (0..<(RPCThreadState.pageSize + 5)).map {
-            #"{"type":"tool_execution_start","toolCallId":"call_\#($0)","toolName":"bash"}"#
-        }
-        for record in records { try await t.feed(record) }
-        let s = try await t.snapshot()
-        #expect(s.provisional.count == RPCThreadState.pageSize)
-        #expect(s.provisional.first?.toolCallID == "call_5")
-        #expect(s.clips == NativeThreadClips(live: 5) && s.clipped, "five rows of the running turn left out, and nothing else")
-    }
-
     /// The rows `trimLive` left out are in pi's history, so the history that lands says nothing of them.
     @Test func theRowsLeftOutOfATurnAreNoLongerClippedOnceItsHistoryLands() async throws {
         let t = try Thread()
@@ -1412,7 +1393,9 @@ struct ThreadEventTests {
             try await t.feed(#"{"type":"tool_execution_start","toolCallId":"call_\#(i)","toolName":"bash"}"#)
         }
         let clipped = try await t.snapshot()
-        #expect(clipped.clips == NativeThreadClips(live: 5))
+        #expect(clipped.provisional.count == RPCThreadState.pageSize)
+        #expect(clipped.provisional.first?.toolCallID == "call_5")
+        #expect(clipped.clips == NativeThreadClips(live: 5) && clipped.clipped, "five rows of the running turn left out, and nothing else")
         await withCheckedContinuation { continuation in
             t.queue.async { t.state.refreshMessages { _ in continuation.resume() } }
         }

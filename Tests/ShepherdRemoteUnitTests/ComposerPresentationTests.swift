@@ -140,6 +140,15 @@ struct ComposerPresentationTests {
 
     // MARK: Model and thinking
 
+    @Test func liveEffortDoesNotExpandTheSelectedModelsCatalog() {
+        let broad = NativeThinkingLevel.levels(["off", "low", "high", "ultra"])
+        for engine in [AgentEngine.claude, .muse, .codex] {
+            #expect(NativeThinkingLevel.live(broad, engine: engine, catalog: ["high", "ultra"]).map(\.id) == ["high"])
+            #expect(NativeThinkingLevel.live(broad, engine: engine, catalog: []).isEmpty)
+        }
+        #expect(NativeThinkingLevel.live(broad, engine: .pi, catalog: []) == broad)
+    }
+
     @Test func draftHarnessComesFromTheSelectionEvenWhenModelsMatch() {
         let shared = "anthropic/claude-opus-5-6"
         #expect(NativeModelChoices.selectedHarness(shared) == .pi)

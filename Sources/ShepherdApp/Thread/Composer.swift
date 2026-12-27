@@ -254,6 +254,7 @@ struct Composer: View, Equatable {
     /// A level. An ordinary thread sets its own. A Project's conversation saves it as the Project's FIRST, then sets the live thread's; an
     /// owner that cannot save one (an older remote host) leaves the live thread's own setting, as before.
     private func pickThinking(_ level: String) {
+        guard shownThinkingLevels.contains(where: { $0.id == level }) else { return }
         guard let save = projectSend?.model?.chooseThinking else { Task.immediate { await store.setThinking(level) }; return }
         Task.immediate {
             if await !store.setThinking(level, savingFirst: { await save($0) }) {
@@ -269,7 +270,10 @@ struct Composer: View, Equatable {
     /// The levels offered: pi's for its model while it serves, else those the catalog lists for the Project's model (the standard four
     /// for a model the catalog does not know; none for one without reasoning).
     private var shownThinkingLevels: [NativeThinkingLevel] {
-        guard projectSettingsOnly else { return store.thinkingLevels }
+        if !projectSettingsOnly {
+            let configured = modelID.flatMap { catalog?.model($0)?.levels }
+            return NativeThinkingLevel.live(store.thinkingLevels, engine: harness, catalog: configured)
+        }
         guard let model = modelID.flatMap({ catalog?.model($0) }) else { return NativeThinkingLevel.fallback }
         return model.levels.isEmpty ? [] : NativeThinkingLevel.levels(model.levels)
     }
@@ -1213,7 +1217,7 @@ struct Composer: View, Equatable {
     private var thinkingAvailable: Bool {
         if projectSettingsOnly { return projectSend?.model?.chooseThinking != nil && NativeThinkingLevel.reasons(shownThinkingLevels) }
         return store.thinking != nil && store.supportedActions.contains("setThinking") && reasoningAvailable
-            && NativeThinkingLevel.reasons(store.thinkingLevels)
+            && NativeThinkingLevel.reasons(shownThinkingLevels)
     }
 
     /// Unknown models (a catalog that did not load) keep the chip.
@@ -1750,10 +1754,10 @@ struct ComposerControls: View, Equatable {
     /// Marks the controls that open a menu, so a click on one is its own and never a click away.
     /// A constant of the composer, outside `==`.
     var dismissal: ComposerMenuDismissal? = nil
-    /// Which of the row it draws: all of it, or the thread card's attach plus before the words and the rest after them.
-    var part: Part = .all
+    /// Which of the row it draws: the thread card's attach plus before the words, or the rest after them.
+    let part: Part
 
-    enum Part { case all, leading, trailing }
+    enum Part { case leading, trailing }
 
     @Environment(\.shComposerSize) private var size
 
@@ -1775,24 +1779,20 @@ struct ComposerControls: View, Equatable {
         }
     }
 
-    @ViewBuilder private var row: some View {
-        if part == .trailing {
-            // After the words on the thread card's line, laid out before them (the priority) so the words take the rest.
-            // Through `ComposerControlsMinimum` like the full row, so a keystroke's minimum-size pass never measures the chips.
-            ComposerControlsMinimum {
-                HStack(spacing: SH.Space.xxs) {
-                    ViewThatFits(in: .horizontal) {
-                        chips(compact: size == .compact, startingLabel: true)
-                        chips(compact: true, startingLabel: false)
-                    }
-                    .shAnimation(.content, value: [model.model, model.thinking, model.speedShown ? model.speed.rawValue : nil])
-                    meterAndPrimary
+    private var row: some View {
+        // After the words on the thread card's line, laid out before them (the priority) so the words take the rest.
+        // Through `ComposerControlsMinimum`, so a keystroke's minimum-size pass never measures the chips.
+        ComposerControlsMinimum {
+            HStack(spacing: SH.Space.xxs) {
+                ViewThatFits(in: .horizontal) {
+                    chips(compact: size == .compact, startingLabel: true)
+                    chips(compact: true, startingLabel: false)
                 }
+                .shAnimation(.content, value: [model.model, model.thinking, model.speedShown ? model.speed.rawValue : nil])
+                meterAndPrimary
             }
-            .layoutPriority(1)
-        } else {
-            fullRow
         }
+        .layoutPriority(1)
     }
 
     private var meterAndPrimary: some View {
@@ -1813,37 +1813,11 @@ struct ComposerControls: View, Equatable {
         }
     }
 
-    private var fullRow: some View {
-        ComposerControlsMinimum {
-            HStack(spacing: SH.Space.xxs) {
-                ViewThatFits(in: .horizontal) {
-                    // At the compact size the chips never show their words: only "Starting…" can drop its own.
-                    chips(compact: size == .compact, startingLabel: true)
-                    // "Starting…" gives up its words before the chips do.
-                    chips(compact: size == .compact, startingLabel: false)
-                    if size == .regular { chips(compact: true, startingLabel: false) }
-                }
-                // A new model or level cross-fades. Only these: typing and width changes stay instant.
-                .shAnimation(.content, value: [model.model, model.thinking, model.speedShown ? model.speed.rawValue : nil])
-                // The ring and Send keep their place outside the fitting candidates.
-                meterAndPrimary
-            }
-        }
-    }
-
     private func chips(compact: Bool, startingLabel: Bool) -> some View {
         let _ = SHRenderProbe.tick("composer.chips")
         return HStack(spacing: SH.Space.xxs) {
-            if model.canAttach, part == .all {
-                Button(action: actions.attach) { Image(systemName: "paperclip") }
-                    .buttonStyle(.shIcon(size: SHComposerMetrics.chipHeight))
-                    .disabled(model.attachFull)
-                    .help("Attach images (drop or paste also works), up to \(NativeImage.maxPerSend)")
-                    .accessibilityLabel("Attach file")
-            }
             // Narrow, "Starting…" has no room for its words: the model chip's own shimmer says it.
             modelChip(compact: compact, shimmers: model.startingShown && !startingLabel && !model.busy)
-            if part == .all { Spacer(minLength: SH.Space.m) }
             if model.startingLabelShown { startingIndicator(label: startingLabel).shTransition(.content) }
             if let hooks = model.hooks { HookComposerGlyph(indicator: hooks, open: actions.hooks) }
         }

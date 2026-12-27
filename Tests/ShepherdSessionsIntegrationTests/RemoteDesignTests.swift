@@ -461,6 +461,39 @@ struct RemoteDesignTests {
 
     // MARK: New design
 
+    @MainActor @Test func designEffortIsVerifiedBeforeCreationAndOmissionSurvives() async throws {
+        let dir = try makeScratchDirectory("design-effort")
+        try RefusedStartTests.install(.claude, in: dir)
+        let pi = PiSetup(engine: PiSetup.app.engine, home: dir.appendingPathComponent("pi"), userHome: dir.path)
+        let host = try ScratchServer(dir: dir, pi: pi)
+        defer { host.stop() }
+        let server = host.server
+        server.harnesses[.claude] = StubbedHarness(id: .claude)
+        server.setHarnesses(["claude": true])
+        let model = "claude:fixture/fixture"
+        server.serveHostedDesigns(ThreadHosting(defaults: {
+            .init(model: model, thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        let create = try #require(server.onRemoteCreateDesign)
+        func send(_ effort: ThinkingLevel?) async throws -> RemoteDesignCreated {
+            let request = RemoteDesignCreate(brief: "Draw a square", options: .init(model: model, thinking: effort))
+            return try await withCheckedThrowingContinuation { continuation in
+                create(request) { continuation.resume(with: $0) }
+            }
+        }
+        let before = server.state.designs
+        do {
+            _ = try await send(.off)
+            Issue.record("Accepted Off without effort metadata")
+        } catch let error as RemoteCreateAgentError {
+            #expect(error.message == LaunchInventory.Problem.unknownThinking.localizedDescription)
+        }
+        #expect(server.state.designs == before)
+        let made = try await send(nil)
+        let agent = try #require(server.state.agents.first { $0.id == made.agentID })
+        #expect(agent.engine == .claude && agent.thinkingLevel == nil)
+    }
+
     /// Another device's New design is made by the host's app, with the brief trimmed and the
     /// system's name checked first; a host without the app to make it refuses.
     @Test func aRemoteNewDesignIsMadeByTheHostsApp() async throws {

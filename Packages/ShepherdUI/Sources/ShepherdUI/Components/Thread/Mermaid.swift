@@ -15,8 +15,6 @@ import UIKit
 extension EnvironmentValues {
     /// Opens a diagram in the owning window without replacing a callback on every layout.
     @Entry public var shDiagramPresentation: SHDiagramPresentation? = nil
-    /// An explicit callback takes precedence over window-owned presentation; retained for existing clients.
-    @Entry public var shPresentDiagram: ((String) -> Void)? = nil
 }
 
 /// A finished Mermaid fence. Source stays copyable even when WebKit or Mermaid cannot render it.
@@ -25,7 +23,6 @@ public struct SHMermaidBlock: View {
     let source: String
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.shProseSize) private var proseSize
-    @Environment(\.shPresentDiagram) private var presentDiagram
     @Environment(\.shDiagramPresentation) private var diagramPresentation
     @ScaledMetric(relativeTo: .body) private var dynamicTypeScale: CGFloat = 1
     @State private var height = SHMermaidMetrics.initialHeight
@@ -52,8 +49,7 @@ public struct SHMermaidBlock: View {
                     .overlay(alignment: .topTrailing) {
                         if canExpand {
                             Button {
-                                if let presentDiagram { presentDiagram(source) }
-                                else if let diagramPresentation { diagramPresentation.source = source }
+                                if let diagramPresentation { diagramPresentation.source = source }
                                 else { expanded = true }
                             } label: {
                                 Label("Full screen", systemImage: "arrow.up.left.and.arrow.down.right")
@@ -82,7 +78,7 @@ public struct SHMermaidBlock: View {
         #if os(iOS)
         true
         #else
-        presentDiagram != nil || diagramPresentation != nil
+        diagramPresentation != nil
         #endif
     }
 }

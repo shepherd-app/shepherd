@@ -26,7 +26,6 @@ public struct SHDesignCanvas<Slot: View, Popover: View>: View {
     let boards: [SHCanvasBoard]
     @Binding var viewport: SHCanvasViewport
     @Binding var tool: SHCanvasTool
-    let disabledTools: Set<SHCanvasTool>
     let selection: [SHCanvasElement]
     let hover: SHCanvasElement?
     let pick: (SHCanvasPick) -> Void
@@ -59,7 +58,7 @@ public struct SHDesignCanvas<Slot: View, Popover: View>: View {
     @State private var actionsSize: CGSize = .zero
 
     public init(boards: [SHCanvasBoard], viewport: Binding<SHCanvasViewport>, tool: Binding<SHCanvasTool>,
-                disabledTools: Set<SHCanvasTool> = [], selection: [SHCanvasElement] = [], hover: SHCanvasElement? = nil,
+                selection: [SHCanvasElement] = [], hover: SHCanvasElement? = nil,
                 pins: [SHCanvasPin] = [], openPin: @escaping (String) -> Void = { _ in }, popoverAnchor: SHCanvasElement? = nil,
                 notes: [SHCanvasNote] = [], actions: SHCanvasActions? = nil, anotherDirection: (() -> Void)? = nil,
                 move: ((SHBoardMove) -> Void)? = nil, contextMenu: ((SHCanvasPick) async -> [SHCanvasMenuItem])? = nil,
@@ -69,7 +68,6 @@ public struct SHDesignCanvas<Slot: View, Popover: View>: View {
         self.boards = boards
         _viewport = viewport
         _tool = tool
-        self.disabledTools = disabledTools
         self.selection = selection
         self.hover = hover
         self.pins = pins
@@ -110,7 +108,7 @@ public struct SHDesignCanvas<Slot: View, Popover: View>: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .overlay(alignment: .bottomLeading) {
-            SHCanvasToolbar(tool: $tool, zoom: viewport.percent, disabled: disabledTools)
+            SHCanvasToolbar(tool: $tool, zoom: viewport.percent)
                 .padding(SHDesignMetrics.toolbarInset)
         }
         .clipped()
@@ -322,22 +320,6 @@ extension View {
     fileprivate func placed(x: CGFloat, y: CGFloat) -> some View {
         frame(width: 0, height: 0, alignment: .topLeading)
             .offset(x: x, y: y)
-    }
-}
-
-extension SHDesignCanvas where Popover == EmptyView {
-    public init(boards: [SHCanvasBoard], viewport: Binding<SHCanvasViewport>, tool: Binding<SHCanvasTool>,
-                disabledTools: Set<SHCanvasTool> = [], selection: [SHCanvasElement] = [], hover: SHCanvasElement? = nil,
-                pins: [SHCanvasPin] = [], openPin: @escaping (String) -> Void = { _ in },
-                notes: [SHCanvasNote] = [], actions: SHCanvasActions? = nil, anotherDirection: (() -> Void)? = nil,
-                move: ((SHBoardMove) -> Void)? = nil,
-                pick: @escaping (SHCanvasPick) -> Void, point: @escaping (SHCanvasPick?) -> Void = { _ in },
-                resized: @escaping (CGSize) -> Void = { _ in }, zooming: @escaping (Bool) -> Void = { _ in },
-                @ViewBuilder slot: @escaping (SHCanvasBoard) -> Slot) {
-        self.init(boards: boards, viewport: viewport, tool: tool, disabledTools: disabledTools, selection: selection,
-                  hover: hover, pins: pins, openPin: openPin, popoverAnchor: nil, notes: notes, actions: actions,
-                  anotherDirection: anotherDirection, move: move, pick: pick, point: point, resized: resized,
-                  zooming: zooming, slot: slot) { EmptyView() }
     }
 }
 

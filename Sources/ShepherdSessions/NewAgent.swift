@@ -14,6 +14,17 @@ public struct AgentStartFailure: Error, CustomStringConvertible {
     public var description: String { message }
 }
 
+extension AgentEngine {
+    /// These adapters can omit effort. A host or space preference isn't evidence that
+    /// this account's model accepts it. Other engines keep their inherited defaults.
+    func launchThinking(_ requested: ThinkingLevel?, inherited: ThinkingLevel?) -> ThinkingLevel? {
+        switch self {
+        case .codex, .muse, .claude: requested
+        default: requested ?? inherited
+        }
+    }
+}
+
 /// What a new agent starts from: New thread (⌘N), a worktree, a design, an automation.
 public struct NewAgentConfig: Sendable {
     public var spaceID: SpaceID
@@ -21,7 +32,7 @@ public struct NewAgentConfig: Sendable {
     public var reservedAgentID: AgentID?
     public var coordinatorFor: ProjectID?
     public var model: String?
-    public var thinking: ThinkingLevel
+    public var thinking: ThinkingLevel?
     public var initialPrompt: String?
     /// Go to pi with the opening prompt (the New thread page's attachments).
     public var initialImages: [NativeImage] = []
@@ -72,7 +83,7 @@ public struct NewAgentConfig: Sendable {
     public var lastActiveAt: Double?
 
     public init(spaceID: SpaceID, workingDirectory: String, reservedAgentID: AgentID? = nil, coordinatorFor: ProjectID? = nil,
-                model: String? = nil, thinking: ThinkingLevel, initialPrompt: String? = nil, initialImages: [NativeImage] = [],
+                model: String? = nil, thinking: ThinkingLevel?, initialPrompt: String? = nil, initialImages: [NativeImage] = [],
                 openingReferencesPending: Bool = false, initialName: String? = nil, worktreeBranch: String? = nil,
                 worktreeBase: String? = nil, worktreePath: String? = nil, isAutomation: Bool = false,
                 piSessionID: String? = nil, designID: DesignID? = nil, serviceTier: ServiceTier? = nil,

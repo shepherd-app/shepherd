@@ -67,7 +67,12 @@ final class MuseBridge: ToolHookAdapter {
     private var nextID = 0
     private var ready = false
     private var waiting: [MuseFrame] = []
-    static let levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+    // Only the current session's own model/list can authorize a live change.
+    private var modelEfforts: (model: String, levels: [String])?
+    var currentEfforts: [String] {
+        guard let modelEfforts, modelEfforts.model == model else { return [] }
+        return modelEfforts.levels
+    }
 
     init(configuration: MuseConfiguration, host: @escaping Sink, server: @escaping Sink) throws {
         var configuration = configuration
@@ -386,6 +391,7 @@ final class MuseBridge: ToolHookAdapter {
             var data: MuseFrame = ["sessionId": history.session, "sessionFile": history.file.path,
                                    "model": ["provider": "meta", "id": model], "isStreaming": turn != nil || settling != nil || waitingEnding != nil]
             data["thinkingLevel"] = thinking
+            data["thinkingLevels"] = currentEfforts
             try respond(frame, data)
         case "get_messages": try respond(frame, history.page(frame))
         case "get_session_stats": try respond(frame, stats)
@@ -394,7 +400,17 @@ final class MuseBridge: ToolHookAdapter {
             try respond(frame)
         case "get_commands": try respond(frame, ["commands": commands + MuseSkills(configuration.skillRoots).commands])
         case "refresh_skills": try respond(frame, ["changed": true])
-        case "get_available_thinking_levels": try respond(frame, ["levels": Self.levels])
+        case "get_available_thinking_levels":
+            if modelEfforts?.model == model { return try respond(frame, ["levels": currentEfforts]) }
+            let selected = model
+            try request("model/list", [:]) { bridge, result, error in
+                guard selected == bridge.model else { return try bridge.respond(frame, error: "Model changed.") }
+                let rows = error == nil ? result["models"] as? [MuseFrame] : nil
+                if let rows, let levels = MuseHarness.listing(rows).thinkingLevels?["meta/" + selected] {
+                    bridge.modelEfforts = (selected, levels)
+                }
+                try bridge.respond(frame, ["levels": bridge.currentEfforts])
+            }
         case "prompt": try prompt(frame)
         case "abort", "abort_retry":
             // A report held for a turn of its own must not restart what was stopped; its words go with the next prompt.
@@ -446,10 +462,12 @@ final class MuseBridge: ToolHookAdapter {
                 try bridge.respond(frame, error: error)
             }
         case "set_thinking_level":
-            guard let level = frame["level"] as? String, Self.levels.contains(level) else {
+            guard let level = frame["level"] as? String, currentEfforts.contains(level) else {
                 return try respond(frame, error: "Unsupported Muse Code reasoning level.")
             }
+            let selected = model
             try command("session/setReasoningEffort", ["reasoningEffort": level == "off" ? "none" : level]) { bridge, _, error in
+                guard selected == bridge.model else { return try bridge.respond(frame, error: "Model changed.") }
                 if error == nil { bridge.thinking = level }
                 try bridge.respond(frame, error: error)
             }

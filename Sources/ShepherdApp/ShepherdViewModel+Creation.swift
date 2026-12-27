@@ -210,7 +210,7 @@ extension ShepherdViewModel {
         }
         // The prompt shows while the host's pi starts, as the row the host's first snapshot carries.
         let empty = PiSessionPreview.empty(sessionID: "", model: config.model ?? PiConfig.defaultModel(in: pi.home),
-                                           thinking: config.thinking.rawValue)
+                                           thinking: config.thinking?.rawValue)
         threadStores.store(for: id).preview(opening.map { $0.preview(empty) } ?? empty)
         let start = RemoteThreadStart(
             spaceID: space?.id, cwd: space == nil ? nil : config.workingDirectory, model: config.model, thinking: config.thinking,

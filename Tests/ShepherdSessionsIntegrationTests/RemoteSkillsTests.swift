@@ -94,7 +94,6 @@ struct RemoteSkillsTests {
         // A change afterwards is heard, so the two reads before it weren't.
         _ = try await client.skills(.configure(autoUpdate: true))
         try await eventually("the GUI to hear the change") { heard.current == 1 }
-        #expect(heard.current == 1)
     }
 
     /// The host's daily update check finds a newer commit: this Mac's app is told, so its Skills

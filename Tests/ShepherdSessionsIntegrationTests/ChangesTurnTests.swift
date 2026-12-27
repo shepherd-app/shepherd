@@ -139,11 +139,8 @@ struct ChangesTurnTests {
         try repo.write("a.txt", "first turn\n")
         let running = try await pi.snapshot { $0.running }
         #expect(try await pi.send("tools:1 second", from: running).failureCode == nil)
-        let release = DispatchSemaphore(value: 0)
+        let release = await host.holdCapture(pi.agent.id)
         defer { release.signal() }
-        await withCheckedContinuation { continuation in
-            changes.captureQueue(pi.agent.id).async { continuation.resume(); release.wait() }
-        }
         FileManager.default.createFile(atPath: repo.url.appendingPathComponent("tool-1").path, contents: nil)
         let settled = try await pi.snapshot("settled while capture waits") { !$0.running }
         #expect(try await pi.send("tools:0 third", from: settled).failureCode == nil)
@@ -170,11 +167,8 @@ struct ChangesTurnTests {
         let pi = try await PiAgent.launch(on: host, cwd: repo.url)
         let idle = try await pi.ready()
         let changes = host.server.changes
-        let release = DispatchSemaphore(value: 0)
+        let release = await host.holdCapture(pi.agent.id)
         defer { release.signal() }
-        await withCheckedContinuation { continuation in
-            changes.captureQueue(pi.agent.id).async { continuation.resume(); release.wait() }
-        }
         let sending = Task { try await pi.send("tools:0 capture failure", from: idle) }
         _ = try await pi.snapshot("pending send while baseline is held") { $0.provisional.contains { $0.status == "pending" && $0.blocks.first?.text == "tools:0 capture failure" } }
         #expect(pi.stdin("prompt").isEmpty)
@@ -222,11 +216,8 @@ struct ChangesTurnTests {
         defer { host.stop() }
         let pi = try await PiAgent.launch(on: host, cwd: repo.url)
         let idle = try await pi.ready()
-        let release = DispatchSemaphore(value: 0)
+        let release = await host.holdCapture(pi.agent.id)
         defer { release.signal() }
-        await withCheckedContinuation { continuation in
-            host.server.changes.captureQueue(pi.agent.id).async { continuation.resume(); release.wait() }
-        }
         let send = Task { try await pi.send("tools:0 cancelled", from: idle) }
         _ = try await pi.snapshot("the held pending prompt") { $0.provisional.contains { $0.status == "pending" } }
 
@@ -246,11 +237,8 @@ struct ChangesTurnTests {
         defer { host.stop() }
         let pi = try await PiAgent.launch(on: host, cwd: repo.url)
         let idle = try await pi.ready()
-        let release = DispatchSemaphore(value: 0)
+        let release = await host.holdCapture(pi.agent.id)
         defer { release.signal() }
-        await withCheckedContinuation { continuation in
-            host.server.changes.captureQueue(pi.agent.id).async { continuation.resume(); release.wait() }
-        }
         let send = Task { try await pi.send("tools:0 cancelled by shutdown", from: idle) }
         _ = try await pi.snapshot("held prompt before shutdown") { $0.provisional.contains { $0.status == "pending" } }
         host.stop()
@@ -702,10 +690,9 @@ struct ChangesTurnTests {
         #expect(working.summary == ["M a.txt"])
         try repo.expectUnchanged(since: before)
         #expect(try Data(contentsOf: url) == damaged)
-        let disabled = try await pi.snapshot("the existing turn card with Undo disabled during damage") {
+        _ = try await pi.snapshot("the existing turn card with Undo disabled during damage") {
             $0.turnChanges?.last?.id == turnID && $0.turnChanges?.last?.canUndo == false
         }
-        #expect(disabled.turnChanges?.last?.id == turnID)
         try backup.write(to: url, options: .atomic)
 
         guard case .changesOverview(let overview) = try await client.agentQuery(agentID: pi.agent.id, query: .changesOverview()) else {

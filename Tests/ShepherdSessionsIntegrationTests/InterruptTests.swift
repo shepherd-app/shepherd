@@ -460,11 +460,8 @@ struct InterruptTests {
         try status.send(.setAgentStatus(agentID: pi.agent.id, status: .working))
         try await eventually("working") { agentStatus() == .working }
         // The settled run's capture is held, so the message cannot have gone yet.
-        let release = DispatchSemaphore(value: 0)
+        let release = await h.holdCapture(pi.agent.id)
         defer { release.signal() }
-        await withCheckedContinuation { continuation in
-            h.server.changes.captureQueue(pi.agent.id).async { continuation.resume(); release.wait() }
-        }
         let op = UUID()
         _ = try await pi.send("tools:0 now", delivery: .interrupt, operationID: op, from: running)
         let stopped = try await pi.snapshot("the stopped run to settle, the message waiting") { s in

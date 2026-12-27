@@ -118,7 +118,6 @@ struct DesignSystemPageTests {
         #expect(model.type.map(\.spec) == ["26/700", "12/600"])
         #expect(model.steps.map(\.detail) == ["16px · tokens.css:20", "8px"])
         #expect(model.components.map(\.template) == ["partials/button.html", "partials/chip.html", "partials/card.html"])
-        #expect(model.components.map(\.specimen) == ["components/Button.html", "components/Chip.html", nil])
         #expect(model.boards.map(\.name) == ["Checkout", "Onboarding"] && model.boards.map(\.detail) == ["4 boards", "2 boards"])
     }
 
@@ -182,6 +181,18 @@ struct DesignSystemPageTests {
         #expect(!hostile.contains("red;") && !hostile.contains("tokens.css") && hostile.contains("<title>&lt;b&gt;</title>"))
     }
 
+
+    @Test func designEffortDoesNotInventAHiddenDefaultOrClampAnExplicitRequest() throws {
+        #expect(try NewDesignState.designThinking(.medium, edited: false, levels: []) == nil)
+        #expect(try NewDesignState.designThinking(.medium, edited: false, levels: [.high]) == .high)
+        #expect(try NewDesignState.designThinking(.high, edited: true, levels: [.high]) == .high)
+        #expect(throws: LaunchInventory.Problem.unknownThinking) {
+            try NewDesignState.designThinking(.off, edited: true, levels: [])
+        }
+        #expect(throws: LaunchInventory.Problem.unsupportedThinking) {
+            try NewDesignState.designThinking(.low, edited: true, levels: [.high])
+        }
+    }
 
     /// A new design starts in the system changed last among those built here, else Shepherd Design:
     /// no project picks it.

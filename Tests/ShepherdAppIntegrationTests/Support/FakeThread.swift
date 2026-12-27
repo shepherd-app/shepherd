@@ -43,8 +43,7 @@ final class FakeThread {
             VStack(spacing: 0) {
                 if header {
                     ThreadHeader(store: store, project: "project", title: "Thread",
-                                 branch: AgentBranchLabel(kind: .worktree, branch: "pi/thread", changedFiles: 2),
-                                 togglePane: {}, showChanges: {}, rename: {})
+                                 togglePane: {}, rename: {})
                 }
                 ThreadView(store: store, active: visibility.active, isFocused: visibility.focused, request: request, commandKey: "fake",
                            inspectSubagent: showsTray ? { _ in } : nil, listModels: { .empty }, designChat: designCards != nil,

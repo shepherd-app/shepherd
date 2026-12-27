@@ -23,7 +23,7 @@ struct AgentStartProblemTests {
     }
 
     /// The stub pi's history, as pi would have written it into the agent's session file.
-    private static func writeStubHistory(sessionID: String, cwd: String, sessionsRoot: URL) throws {
+    static func writeStubHistory(sessionID: String, cwd: String, sessionsRoot: URL) throws {
         let directory = PiSessionFile.projectDirectory(forCwd: cwd, sessionsRoot: sessionsRoot)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let lines = [

@@ -32,14 +32,6 @@ extension ShepherdViewModel {
         return runs
     }
 
-    /// The Automations page as it stands. Only a host's changes wait; this Mac's land at once.
-    func automationsPageModel(now: Date = Date()) -> AutomationsPageModel {
-        AutomationsPageModel.make(hosts: automationHosts, runs: automationRunsByKey, selection: automationsPageSelection,
-                                  filter: automationsPageFilter, pending: remoteAutomationsPending,
-                                  triggers: automationTriggersByKey, allPaused: automationTriggersAllPaused,
-                                  runProblems: automationRunProblems, loops: loopsPageInput, now: now, names: ModelNames.shared.lookup)
-    }
-
     /// The Loops list's loops and digest.
     var loopsPageInput: LoopsPageInput {
         LoopsPageInput(records: loopRecords, digest: loopDigest)

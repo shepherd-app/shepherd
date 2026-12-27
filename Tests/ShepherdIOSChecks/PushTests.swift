@@ -142,7 +142,7 @@ struct PushTests {
 
         memory.save(credential, host: hostID)
         var locked = PushKeychainAccess.memory(memory)
-        locked.remove = { _ in throw PushError.keychainFailure("locked") }
+        locked.remove = { _ in throw PushError.network("locked") }
         let failed = PushManager(defaults: defaults, keychain: locked, session: session, registerToken: {})
         RelayStub.set([(204, "")])
         await failed.disable(hostID: hostID)
@@ -231,7 +231,7 @@ struct PushTests {
         host.enablePushFixture()
         let intentMemory = PushKeychainMemory()
         var failingSave = PushKeychainAccess.memory(intentMemory)
-        failingSave.save = { _, _ in throw PushError.keychainFailure("locked") }
+        failingSave.save = { _, _ in throw PushError.network("locked") }
         let noSave = PushManager(defaults: defaults, keychain: failingSave, session: session,
                                  authorize: { true }, registerToken: {})
         noSave.setDeviceToken(Data([0x55]))
@@ -256,7 +256,7 @@ struct PushTests {
         assert(retry.isEnabled(host: hostID) && retry.hostStates[hostID]?.error == nil)
 
         var hostTokens = HostTokens.memory()
-        hostTokens.remove = { _ in throw PushError.keychainFailure("host token locked") }
+        hostTokens.remove = { _ in throw PushError.network("host token locked") }
         let retryableHosts = MobileHosts(defaults: defaults, tokens: hostTokens)
         RelayStub.set([(204, "")])
         do {

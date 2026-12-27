@@ -32,7 +32,6 @@ public enum SHCardSheetMetrics {
     public static let footGap: CGFloat = 18
     public static let pillHeight: CGFloat = 26
     public static let pillPadding: CGFloat = 11
-    public static let checkbox: CGFloat = 14
 }
 
 /// The sheet: `title`, an optional `message`, the content, and the foot's actions (right-aligned, the last one the pill).

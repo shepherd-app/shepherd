@@ -109,7 +109,6 @@ struct ComponentGallery: View {
             }
             HStack(spacing: SH.Space.l) {
                 SHDiffStat(added: 58, removed: 41)
-                SHInlineCode("Color.sh.lantern")
             }
         }
     }

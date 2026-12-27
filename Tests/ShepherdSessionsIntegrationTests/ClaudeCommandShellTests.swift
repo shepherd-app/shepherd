@@ -7,11 +7,6 @@ import Testing
 /// Made-up homes throughout: nothing here reads this Mac's git or gh settings.
 @Suite("Claude Code thread commands")
 struct ClaudeCommandShellTests {
-    private struct NoKeys: ClaudeAPIKeyStore {
-        func read() -> String? { nil }
-        func write(_ key: String?) throws {}
-    }
-
     private struct Mac {
         let dir: URL
         var person: URL { dir.appendingPathComponent("person", isDirectory: true) }
@@ -43,7 +38,7 @@ struct ClaudeCommandShellTests {
             """
             try PiHome.write(Data(script.utf8), to: cli, mode: 0o700)
             let person = ClaudePerson(home: person, shell: shell)
-            let account = ClaudeAccount(executable: cli, root: root, keys: NoKeys(), person: { person })
+            let account = ClaudeAccount(executable: cli, root: root, keys: ClaudeAdapterTests.EmptyKeys(), person: { person })
             let adapter = try ClaudeAdapter(["--model", "sonnet", "--session", dir.appendingPathComponent("messages.jsonl").path,
                                              "--executable", cli.path, "--workspace", dir.path, "--instructions", cli.path,
                                              "--tools", "default", "--mcp-config", dir.appendingPathComponent("mcp.json").path],
@@ -121,7 +116,7 @@ struct ClaudeCommandShellTests {
         let mac = Mac(dir: try scratch.make())
         try mac.write("", to: mac.person.appendingPathComponent(".gitconfig"))
         let person = ClaudePerson(home: mac.person, shell: [:])
-        let account = ClaudeAccount(executable: mac.dir.appendingPathComponent("cli"), root: mac.root, keys: NoKeys(), person: { person })
+        let account = ClaudeAccount(executable: mac.dir.appendingPathComponent("cli"), root: mac.root, keys: ClaudeAdapterTests.EmptyKeys(), person: { person })
         #expect(try account.environment()["CLAUDE_CODE_SHELL_PREFIX"] == nil)
         #expect(try account.isolatedEnvironment()["CLAUDE_CODE_SHELL_PREFIX"] == nil)
         #expect(try account.threadEnvironment()["CLAUDE_CODE_SHELL_PREFIX"] != nil)

@@ -25,7 +25,7 @@ extension ListPerformanceTests {
             ListPerf.settle(window)
         }
         defer { window.close() }
-        let onScreen = Int(size.height / AppLayout.subagentRowHeight) + 1
+        let onScreen = Int(size.height / 60) + 1
         #expect(model.visible.count == 304)
         #expect(rows["settings.subagent.row", default: 0] > 0, "\(rows)")
         #expect(rows["settings.subagent.row", default: 0] <= 2 * onScreen, "\(rows)")

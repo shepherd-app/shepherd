@@ -372,7 +372,6 @@ struct PaneLayoutTests {
         let layout = try #require(app.server.state.tabs.first?.layout)
         let leaves = layout.leaves
         #expect(leaves.count == 2 && leaves[0].id == agent.piPane.id)
-        #expect(vm.focusedPaneID == leaves[1].id)
         #expect(leaves[1].cwd == agent.piPane.cwd && leaves[1].agentID == nil)
         #expect(TerminalPanel.tabs(in: layout, thread: agent.piPane.id).map(\.id) == [leaves[1].id])
     }

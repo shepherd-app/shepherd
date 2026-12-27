@@ -410,9 +410,9 @@ public struct RPCResponse: Decodable, Hashable, Sendable {
     }
 
     /// `get_available_thinking_levels`' levels, in pi's order; nil when it failed (a pi without
-    /// the command) or named none.
+    /// the command). A successful empty list explicitly offers no control.
     public var thinkingLevels: [String]? {
-        guard success, let levels = data?["levels"]?.arrayValue?.compactMap(\.stringValue), !levels.isEmpty else { return nil }
+        guard success, let levels = data?["levels"]?.arrayValue?.compactMap(\.stringValue) else { return nil }
         return levels
     }
 

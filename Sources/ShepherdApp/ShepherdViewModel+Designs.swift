@@ -329,6 +329,7 @@ final class NewDesignState {
     }
 
     func setModel(_ id: String) {
+        if model != id { edited.thinking = false }
         model = id
         edited.model = true
     }
@@ -340,7 +341,26 @@ final class NewDesignState {
 
     /// The levels the chosen model takes before its agent starts; empty when it takes none.
     func thinkingLevels() -> [ThinkingLevel] {
-        ThinkingLevel.offered(model: model, listing: listing, hostTakesAllLevels: true)
+        guard let listing else { return [] }
+        let id = model.isEmpty ? listing.defaultModel : model
+        guard let id else { return [] }
+        switch AgentEngine.parse(id).engine {
+        case .claude, .codex, .muse:
+            guard listing.thinkingLevels?[id] != nil else { return [] }
+        default: break
+        }
+        return listing.offeredThinkingLevels(id)
+    }
+
+    /// An edited value is a request. A preference, unlike a request, may be
+    /// clamped to known choices. With none to show, don't send a hidden default.
+    static func designThinking(_ preference: ThinkingLevel, edited: Bool, levels: [ThinkingLevel]) throws -> ThinkingLevel? {
+        if edited {
+            guard !levels.isEmpty else { throw LaunchInventory.Problem.unknownThinking }
+            guard levels.contains(preference) else { throw LaunchInventory.Problem.unsupportedThinking }
+            return preference
+        }
+        return levels.isEmpty ? nil : preference.clamped(to: levels)
     }
 
     /// The harness the chip names before the model ("Kestrel gpt-6"), where the picker offers more than one; nil where pi is all.
@@ -522,7 +542,13 @@ final class NewDesignState {
         let submittedImages = attachments.ids
         let system = systemToInstall(vm)
         let chosenModel = model.trimmingCharacters(in: .whitespaces)
-        let level = thinking.clamped(to: thinkingLevels())
+        let level: ThinkingLevel?
+        do {
+            level = host == nil ? try Self.designThinking(thinking, edited: edited.thinking, levels: thinkingLevels()) : nil
+        } catch {
+            self.error = error.localizedDescription
+            return
+        }
         starting = true
         error = nil
         let host = host

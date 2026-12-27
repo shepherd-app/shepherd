@@ -192,6 +192,17 @@ struct NewThreadRulesTests {
 
     // MARK: Start
 
+    @Test func unknownEffortDoesNotSendTheDraftDefault() throws {
+        var draft = Self.draft()
+        let id = "claude:anthropic/claude-opus"
+        draft.defaults.edit(model: id)
+        let listing = ModelListing(models: [id], defaultModel: id, thinkingLevels: [id: []])
+        let creation = try #require(NewThreadRules.creation(draft, listing: listing))
+        #expect(creation.thinking == nil)
+        #expect(NativeModelChoices.thinkingLines(listing, hostTakesAllLevels: true)[id] == nil)
+        #expect(ThinkingLevel.offered(model: id, listing: listing, hostTakesAllLevels: true).isEmpty)
+    }
+
     @Test func aReadyDraftBuildsTheRequestTheMacSends() throws {
         let creation = try #require(NewThreadRules.creation(Self.draft()))
         #expect(creation == NewThreadCreation(spaceID: Self.shepherd.id, cwd: "/Users/dev/code/shepherd", model: "anthropic/claude-opus",
@@ -292,6 +303,15 @@ struct NewThreadRulesTests {
         #expect(NewThreadRules.worktreeSummary(repo: "shepherd", worktree: true) == "New worktree on shepherd")
         #expect(NewThreadRules.worktreeSummary(repo: "shepherd", worktree: false) == "In shepherd's checkout")
         #expect(NewThreadRules.worktreeSummary(repo: nil, worktree: true) == "Choose a repo")
+    }
+
+    @Test func worktreePickerLabelNamesTheBaseBranch() {
+        #expect(NewThreadRules.worktreePickerLabel(repo: "Shepherd", worktree: true, base: "origin/nightly") == "New worktree from nightly")
+        #expect(NewThreadRules.worktreePickerLabel(repo: "Shepherd", worktree: true, base: "main") == "New worktree from main")
+        #expect(NewThreadRules.worktreePickerLabel(repo: "Shepherd", worktree: true, base: "") == "New worktree")
+        #expect(NewThreadRules.worktreePickerLabel(repo: "Shepherd", worktree: false, base: "nightly") == "In Shepherd's checkout")
+        #expect(NewThreadRules.worktreePickerLabel(repo: nil, worktree: true, base: "nightly") == "Choose a repo")
+        #expect(NewThreadRules.worktreePickerLabel(repo: nil, worktree: true, base: "nightly", noSpace: true) == "In its own scratch folder")
     }
 
     @Test(arguments: [

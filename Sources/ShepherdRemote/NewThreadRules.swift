@@ -345,7 +345,7 @@ public struct NewThreadCreation: Equatable, Sendable {
     public var spaceID: SpaceID
     public var cwd: String?
     public var model: String?
-    public var thinking: ThinkingLevel
+    public var thinking: ThinkingLevel?
     /// The prompt the host sends as the thread's first message (the Mac's opening prompt).
     public var initialPrompt: String?
     public var worktreeBranch: String?
@@ -382,16 +382,21 @@ public enum NewThreadRules {
 
     /// The request Start sends, or nil while something blocks it. The prompt is trimmed and
     /// dropped when empty, and a blank model means the host's default, as on the Mac.
-    public static func creation(_ draft: NewThreadDraft) -> NewThreadCreation? {
+    public static func creation(_ draft: NewThreadDraft, listing: ModelListing? = nil) -> NewThreadCreation? {
         guard blocker(draft) == nil, let spaceID = draft.noSpace ? noSpace : draft.space?.id else { return nil }
         let model = draft.defaults.model.trimmingCharacters(in: .whitespaces)
         let prompt = draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let worktree = draft.usesWorktree
+        let thinking: ThinkingLevel? = if let listing {
+            listing.launchThinking(draft.defaults.thinking, model: model)
+        } else {
+            draft.defaults.thinking
+        }
         return NewThreadCreation(
             spaceID: spaceID,
             cwd: draft.cwd,
             model: model.isEmpty ? nil : model,
-            thinking: draft.defaults.thinking,
+            thinking: thinking,
             initialPrompt: prompt.isEmpty ? nil : prompt,
             worktreeBranch: worktree ? draft.branch.trimmingCharacters(in: .whitespaces) : nil,
             worktreeBase: worktree ? draft.base.base : nil,
@@ -416,6 +421,17 @@ public enum NewThreadRules {
         if noSpace { return "In its own scratch folder" }
         guard let repo else { return "Choose a repo" }
         return worktree ? "New worktree on \(repo)" : "In \(repo)'s checkout"
+    }
+
+    /// Compact worktree picker under the New thread card (DuoRedesignClosedNewThread): names the
+    /// base branch without its remote ("New worktree from nightly").
+    public static func worktreePickerLabel(repo: String?, worktree: Bool, base: String, noSpace: Bool = false) -> String {
+        if noSpace { return "In its own scratch folder" }
+        guard let repo else { return "Choose a repo" }
+        guard worktree else { return "In \(repo)'s checkout" }
+        let trimmed = base.trimmingCharacters(in: .whitespaces)
+        let branch = trimmed.hasPrefix("origin/") ? String(trimmed.dropFirst("origin/".count)) : trimmed
+        return branch.isEmpty ? "New worktree" : "New worktree from \(branch)"
     }
 
     /// Under the New worktree switch: what the worktree keeps clean (the base's branch, without

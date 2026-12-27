@@ -2203,18 +2203,20 @@ final class RPCThreadState {
 
     func refreshState(timeout: TimeInterval = 10, acceptLateResponse: Bool = false,
                       done: ((Result<RPCResponse, RPCError>) -> Void)? = nil) {
-        // The levels follow the model, so they are asked with the state. pi answers stdin in
-        // order, so they land just before it and ride its commit: no revision of their own.
+        // pi answers in order. An adapter consulting its own catalog can reply after get_state.
+        var stateArrived = false
         let generation = generation
         let receiveLevels: (Result<RPCResponse, RPCError>) -> Void = { [weak self] result in
             guard let self, (!acceptLateResponse || self.generation == generation),
                   case .success(let response) = result, let levels = response.thinkingLevels,
                   levels != self.thinkingLevels else { return }
             self.thinkingLevels = levels
+            if stateArrived { self.commit() }
         }
         session.request(.getAvailableThinkingLevels, timeout: timeout,
                         onLateResponse: acceptLateResponse ? { receiveLevels(.success($0)) } : nil, completion: receiveLevels)
         let receive: (Result<RPCResponse, RPCError>) -> Void = { [weak self] result in
+            stateArrived = true
             var waitsForOrigins = false
             defer {
                 if !waitsForOrigins { done?(result); self?.refreshSkillsIfIdle() }
@@ -2270,6 +2272,9 @@ final class RPCThreadState {
             self.checkpointRecovery = data["checkpointRecovery"].flatMap { value in
                 (try? JSONEncoder().encode(value)).flatMap { try? JSONDecoder().decode(NativeCheckpointRecovery.self, from: $0) }
             }
+            // Muse can still be waiting for model/list after a switch. Drop the
+            // preceding model's menu until the new model's response arrives.
+            if let levels = data["thinkingLevels"]?.arrayValue { self.thinkingLevels = levels.compactMap(\.stringValue) }
             self.thinking = data["thinkingLevel"]?.stringValue
             self.autoCompaction = data["autoCompactionEnabled"]?.boolValue
             self.updateContext()

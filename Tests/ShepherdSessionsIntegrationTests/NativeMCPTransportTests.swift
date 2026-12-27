@@ -5,11 +5,7 @@ import ShepherdTestSupport
 
 @Suite("MCP transport without pi", .integrationTimeLimit)
 struct NativeMCPTransportTests {
-    @Test func stdioListAndCallUseOnlyConfiguredCommand() async throws {
-        let root = try makeScratchDirectory()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let setup = PiSetup(engine: .missing(app: root), home: root, userHome: root.path)
-        let script = #"""
+    private static let script = #"""
         read -r init || exit 1
         echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}'
         read -r ready || exit 1
@@ -19,7 +15,12 @@ struct NativeMCPTransportTests {
           *call*) echo '{"jsonrpc":"2.0","id":2,"result":{"structuredContent":{"count":17}}}' ;;
         esac
         """#
-        let document = ["mcpServers": ["example-server": ["command": "/bin/sh", "args": ["-c", script]]]] as [String: Any]
+
+    @Test func stdioListAndCallUseOnlyConfiguredCommand() async throws {
+        let root = try makeScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let setup = PiSetup(engine: .missing(app: root), home: root, userHome: root.path)
+        let document = ["mcpServers": ["example-server": ["command": "/bin/sh", "args": ["-c", Self.script]]]] as [String: Any]
         try JSONSerialization.data(withJSONObject: document).write(to: setup.files.mcpConfig)
         let report = try await NativeMCP.list(home: setup.files, environment: [:], timeout: 5)
         let rootObject = try JSONSerialization.jsonObject(with: Data(report.utf8)) as? [String: Any]
@@ -42,14 +43,7 @@ struct NativeMCPTransportTests {
         try #"""
         #!/bin/sh
         [ "$TOKEN" = example ] || exit 1
-        read -r init || exit 1
-        echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}'
-        read -r ready || exit 1
-        read -r action || exit 1
-        case "$action" in
-          *list*) echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"metric"}]}}' ;;
-          *call*) echo '{"jsonrpc":"2.0","id":2,"result":{"structuredContent":{"count":17}}}' ;;
-        esac
+        \#(Self.script)
         """#.write(to: program, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: program.path)
         let document = ["mcpServers": ["sample": ["command": "fixture-mcp-server", "env": ["TOKEN": "${FIXTURE_LOGIN_TOKEN}"]]]] as [String: Any]
