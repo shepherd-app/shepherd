@@ -56,6 +56,14 @@ extension NativeUserBubble {
     }
 }
 
+extension NativeQueuedMessage {
+    /// How it reads in Up next: a capture as its note, a delivery of reports as its card's title, anything else as typed.
+    public var queueLine: String {
+        let reports = workReports
+        return reports.isEmpty ? NativeCaptureCard.queuePreview(text) : nativeWorkReportsTitle(reports)
+    }
+}
+
 /// Which reports in a thread are open, and which long ones show in full. Kept by the store, so a row the list rebuilds keeps them;
 /// its own object, so a toggle redraws only the cards. Each opens on its own: closing another would move the one just pressed.
 @MainActor

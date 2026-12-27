@@ -117,4 +117,14 @@ struct WorkReportPresentationTests {
         #expect(try await ThreadTranscript.copy(fetch: { _ in .snapshot(value: page) }, to: { copied = $0 }))
         #expect(copied == "user: Fix it\n\nreports: W14 Fix folding\ndone")
     }
+
+    /// A delivery waiting behind other messages is still not the person's; edited, it is their message.
+    @Test func aWaitingDeliveryReadsAsItsReports() {
+        let sent = Self.delivery([Self.report("done"), Self.report("ok", work: 15)])
+        var waiting = NativeQueuedMessage(id: UUID(), text: sent.blocks[0].text, sentAt: 0)
+        waiting.workReportBatch = sent.workReportBatch
+        #expect(NativeQueueStack.rows([waiting]).map(\.text) == ["2 threads reported back"])
+        waiting.text += " and mine"
+        #expect(NativeQueueStack.rows([waiting]).map(\.text) == [waiting.text])
+    }
 }
