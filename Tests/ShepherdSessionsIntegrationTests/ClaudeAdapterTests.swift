@@ -87,7 +87,9 @@ struct ClaudeAdapterTests {
         // Suggestions aren't authority. No subscription download or invented effort for a key.
         let offered = ClaudeHarness.listing(try account.reportedModels())
         #expect(offered.models == ["anthropic/claude-opus-5-6"])
-        #expect(offered.withoutThinking == [] && offered.thinkingLevels?.isEmpty == true)
+        #expect(offered.withoutThinking == [] && offered.thinkingLevels == ["anthropic/claude-opus-5-6": []])
+        #expect(offered.offeredThinkingLevels(nil).isEmpty)
+        #expect(offered.launchThinking(.medium, model: nil) == nil)
     }
 
     @Test func attachedSkillReachesClaudeAndRendersAsAnAttachment() async throws {

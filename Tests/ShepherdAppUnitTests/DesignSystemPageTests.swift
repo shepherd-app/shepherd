@@ -182,6 +182,18 @@ struct DesignSystemPageTests {
     }
 
 
+    @Test func designEffortDoesNotInventAHiddenDefaultOrClampAnExplicitRequest() throws {
+        #expect(try NewDesignState.designThinking(.medium, edited: false, levels: []) == nil)
+        #expect(try NewDesignState.designThinking(.medium, edited: false, levels: [.high]) == .high)
+        #expect(try NewDesignState.designThinking(.high, edited: true, levels: [.high]) == .high)
+        #expect(throws: LaunchInventory.Problem.unknownThinking) {
+            try NewDesignState.designThinking(.off, edited: true, levels: [])
+        }
+        #expect(throws: LaunchInventory.Problem.unsupportedThinking) {
+            try NewDesignState.designThinking(.low, edited: true, levels: [.high])
+        }
+    }
+
     /// A new design starts in the system changed last among those built here, else Shepherd Design:
     /// no project picks it.
     @Test func aNewDesignStartsInTheLatestSystemBuiltHereElseTheBuiltIn() {

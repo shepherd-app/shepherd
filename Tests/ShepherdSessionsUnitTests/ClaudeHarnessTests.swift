@@ -6,6 +6,35 @@ import Testing
 @testable import ShepherdSessions
 
 struct ClaudeHarnessTests {
+    @Test func liveEffortIsRestrictedToTheChosenClaudeRow() throws {
+        let root = try makeScratchDirectory("claude-effort")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let rows = ClaudeAccount.models(from: [
+            ["value": "opus", "supportedEffortLevels": ["high", "ultra"]],
+            ["value": "other", "supportedEffortLevels": ["low"]],
+            ["value": "future", "supportedEffortLevels": ["ultra"]],
+            ["value": "unknown"],
+        ])
+        for row in rows {
+            let frames = Locked<[Data]>([])
+            let relay = ClaudeToolRelay { data in frames.withValue { $0.append(data) } }
+            let adapter = try ClaudeAdapter(["--model", row.id, "--session", root.appendingPathComponent(row.id).path,
+                                             "--effort-levels", row.effortLevels.joined(separator: ",")], relay: relay)
+            func response(_ command: ClaudeAdapter.Frame) throws -> ClaudeAdapter.Frame {
+                try adapter.receive(command)
+                let data = try #require(frames.withValue { $0.last })
+                return try #require(JSONSerialization.jsonObject(with: data) as? ClaudeAdapter.Frame)
+            }
+            let reply = try response(["type": "get_available_thinking_levels"])
+            let expected = row.id == "opus" ? ["high"] : row.id == "other" ? ["low"] : []
+            #expect((reply["data"] as? ClaudeAdapter.Frame)?["levels"] as? [String] == expected)
+            for level in ["off", "low", "high", "ultra"] {
+                let result = try response(["type": "set_thinking_level", "level": level])
+                #expect(result["success"] as? Bool == expected.contains(level))
+            }
+        }
+    }
+
     @Test func modelNamesAreScopedToTheirHarness() {
         let id = "anthropic/claude-opus-5-6"
         var listing = ModelListing(models: [id], defaultModel: id, names: [id: "Other name"])

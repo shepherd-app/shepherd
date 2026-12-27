@@ -288,7 +288,93 @@ struct LaunchReadinessTests {
         let listing = ClaudeHarness.listing(ClaudeAccount.models(from: rows))
         let choices = try LaunchSource(engine: .claude, read: { listing }).probe().get()
         #expect(choices.map(\.model) == ["anthropic/claude-opus-5-6", "anthropic/claude-sonnet-5-6", "anthropic/plain"])
-        #expect(choices.map(\.levels) == [[.off, .low], nil, [.off]])
+        #expect(choices.map(\.levels) == [[.low], nil, [.off]])
+    }
+
+    @Test func legacyPickerFallbackIsNotLaunchEvidence() throws {
+        let data = Data(#"{"models":["legacy/model"],"defaultModel":"legacy/model"}"#.utf8)
+        let legacy = try JSONDecoder().decode(ModelListing.self, from: data)
+        #expect(legacy.offeredThinkingLevels(nil) == ThinkingLevel.supported(reasoning: true))
+        #expect(legacy.launchThinking(.medium, model: nil) == .medium)
+        let choices = try LaunchSource(engine: .pi, read: { legacy }).probe().get()
+        #expect(choices.first?.levels == nil)
+        #expect(throws: LaunchInventory.Problem.unknownThinking) {
+            try LaunchInventory(choices: choices).resolve("legacy/model", thinking: .off)
+        }
+    }
+
+    @Test func effortEvidenceSurvivesDiscoveryPickerWireAndLaunch() throws {
+        let fixtures: [(AgentEngine, ModelListing)] = [
+            (.codex, CodexHarness.listing([
+                ["model": "future", "supportedReasoningEfforts": [["reasoningEffort": "ultra"]]],
+                ["model": "missing"],
+                ["model": "plain", "supportedReasoningEfforts": [[String: Any]]()],
+                ["model": "mixed", "supportedReasoningEfforts": [["reasoningEffort": "ultra"], ["reasoningEffort": "high"]]],
+            ])),
+            (.muse, MuseHarness.listing([
+                ["modelId": "future", "variants": ["ultra"]],
+                ["modelId": "missing"],
+                ["modelId": "plain", "variants": [String]()],
+                ["modelId": "mixed", "variants": ["high", "ultra"]],
+                ["modelId": "optional", "variants": ["none", "high", "ultra"]],
+            ])),
+            (.claude, ClaudeHarness.listing(ClaudeAccount.models(from: [
+                ["value": "future", "supportsEffort": true, "supportedEffortLevels": ["ultra"]],
+                ["value": "missing"],
+                ["value": "plain", "supportsEffort": false],
+                ["value": "mixed", "supportedEffortLevels": ["high", "ultra"]],
+                ["value": "unspecified", "supportsEffort": true],
+            ]))),
+        ]
+        for (engine, listing) in fixtures {
+            let inventory = LaunchInventory(choices: try LaunchSource(engine: engine, read: { listing }).probe().get())
+            var combined = ModelListing(models: [], defaultModel: nil)
+            combined.add(listing, of: engine)
+            let picker = combined.forNewThreads
+            let reply = RemoteReply.models(id: 1, models: picker.models, defaultModel: picker.defaultModel,
+                                           withoutThinking: picker.withoutThinking, thinkingLevels: picker.thinkingLevels)
+            let decoded = try JSONDecoder().decode(RemoteReply.self, from: JSONEncoder().encode(reply))
+            guard case let .models(_, ids, preferred, plain, levels, _, _, _, _, _, _, _) = decoded else {
+                Issue.record("Expected catalog"); return
+            }
+            let remote = ModelListing(models: ids, defaultModel: preferred, withoutThinking: plain, thinkingLevels: levels)
+            #expect(ids.count == listing.models.count && ids.count >= 4)
+            for id in ids {
+                let expected: [ThinkingLevel]? = switch id.split(separator: "/").last {
+                case "plain": [.off]
+                case "mixed": [.high]
+                case "optional": [.off, .high]
+                default: nil
+                }
+                let offered = expected == [.off] ? [] : expected ?? []
+                #expect(remote.offeredThinkingLevels(id) == offered)
+                #expect(picker.offeredThinkingLevels(id) == offered)
+                #expect(remote.launchThinking(.medium, model: id) == expected?.last)
+                #expect(SessionServer.handOffLevel(.medium, model: id, listing: remote) == expected?.last)
+                let omitted = try inventory.resolve(id)
+                #expect(omitted.thinking == nil && omitted.choice.levels == expected)
+                for level in ThinkingLevel.allCases {
+                    if expected?.contains(level) == true {
+                        #expect(try inventory.resolve(id, thinking: level).thinking == level)
+                    } else {
+                        let error: LaunchInventory.Problem = expected == nil ? .unknownThinking : .unsupportedThinking
+                        #expect(throws: error) { try inventory.resolve(id, thinking: level) }
+                    }
+                }
+                let selected = remote.launchThinking(.medium, model: id)
+                let start = RemoteRequest.createAgent(id: 1, spaceID: SpaceID(rawValue: "test"), cwd: nil,
+                                                      model: id, thinking: selected, initialPrompt: nil)
+                let request = try JSONDecoder().decode(RemoteRequest.self, from: JSONEncoder().encode(start))
+                guard case let .createAgent(_, space, _, model, thinking, _, _, _, _, _, _, _) = request else {
+                    Issue.record("Expected start"); return
+                }
+                let config = NewAgentConfig(spaceID: space, workingDirectory: "/fixture", model: model,
+                                            thinking: engine.launchThinking(thinking, inherited: .low))
+                let agent = config.thread(id: AgentID(), in: ShepherdState(), defaultServiceTier: .standard).agent
+                #expect(engine.launchThinking(agent.thinkingLevel, inherited: .low) == expected?.last)
+            }
+        }
+        #expect(AgentEngine.pi.launchThinking(nil, inherited: .low) == .low)
     }
 
     @Test func authoritativePiOnly() throws {

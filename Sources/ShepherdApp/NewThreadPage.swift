@@ -499,8 +499,9 @@ struct NewThreadPage: View {
         ZStack(alignment: .topTrailing) {
             if menu == .settings {
                 let tiers = draft.serviceTiers(vm)
+                let levels = draft.thinkingLevels(vm)
                 HarnessPicker(state: picker,
-                              thinking: NativeThinkingLevel.levels(draft.thinkingLevels(vm).map(\.rawValue)).map {
+                              thinking: levels.isEmpty ? [] : NativeThinkingLevel.levels(levels.map(\.rawValue)).map {
                                   SHThinkingOption(id: $0.id, title: $0.title, note: $0.note)
                               },
                               currentThinking: draft.thinkingLevel(vm).rawValue,
