@@ -34,6 +34,8 @@ final class HostChildren: @unchecked Sendable {
         /// How long a helper's process has to open its session (`get_state`) before the host stops it. It bounds the start,
         /// never a turn: no model request exists yet.
         var startBound: TimeInterval = 20
+        /// How long a helper has to acknowledge its prompt. Past it the host looks at what the helper did, not at the clock.
+        var promptBound: TimeInterval = 10
         /// How long a start waits for the launch inventory. Past it the model reads as unverified and the start is refused.
         var resolveBound: TimeInterval = 40
         /// What a helper's silence is measured on, in milliseconds: time awake, so a sleeping Mac is not a silent model.
@@ -69,11 +71,11 @@ final class HostChildren: @unchecked Sendable {
         /// What Kestrel's own model list says of the models a helper on Kestrel runs (`KestrelHarness.models`), for which can't
         /// view a relayed picture. Blocking: asked on a relayed call's own thread.
         var kestrelModels: () -> ModelListing = { ModelListing(models: [], defaultModel: nil) }
-        /// The enabled, installed and signed-in harness that offers a model someone named, as it is now
-        /// (`SessionServer.resolveLaunch`). A nil engine is a bare `provider/id`: the one ready harness that has it, the
-        /// parent's among several. Unanswered reads as unverified, which refuses the start: there is no harness to fall back to.
-        var resolveLaunch: @Sendable (_ model: String, _ engine: AgentEngine?, _ parent: AgentEngine?) async
-            -> Result<LaunchInventory.Resolution, LaunchInventory.Problem> = { _, _, _ in .failure(.checking) }
+        /// Whether `engine`, enabled, installed and signed in as it is now, offers a model someone named, and the levels it
+        /// reports for it (`SessionServer.resolveLaunch`). Only helper harnesses are asked (`helperEngines`), each by name.
+        /// Unanswered reads as unverified, which refuses the start: there is no harness to fall back to.
+        var resolveLaunch: @Sendable (_ model: String, _ engine: AgentEngine) async
+            -> Result<LaunchInventory.Resolution, LaunchInventory.Problem> = { _, _ in .failure(.checking) }
     }
 
     /// One question to the launch inventory, shared by the starts that ask it at once (a workflow's helpers on one model).
@@ -121,7 +123,11 @@ final class HostChildren: @unchecked Sendable {
         var failure: Error?
     }
     var queueStarts: [String: QueueStart] = [:]
+    /// The lookups a new start may join, and how many starts wait on any lookup (`askInventory`).
     var resolving: [String: LaunchAnswer] = [:]
+    var lookupWaiters = 0
+    /// A command the helper never answered in time, and one it left unanswered by exiting (`Failure.code`).
+    static let unanswered = "unanswered", exitedUnanswered = "exited_unanswered"
 
     enum Delivery { case accepted, rejected, unknown }
     var sending = false
@@ -359,6 +365,9 @@ extension HostChildren {
         /// The host stopped it itself (silence, a limit, or a start that never opened), so it reads failed, not stopped.
         var stalled = false
         var preparing = false
+        /// A turn's own signal (a message, a tool, a settlement) since the prompt was sent. Read only while `launch` waits
+        /// on that prompt, which holds an update off (`handoffBlocker`).
+        var promptConsumed = false
         var stderr = ""
         /// On `Configuration.awakeClock`, not wall time.
         var lastOutputAt = HostChildren.awake()

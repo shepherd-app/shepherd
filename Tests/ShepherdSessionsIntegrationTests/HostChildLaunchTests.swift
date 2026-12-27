@@ -14,7 +14,8 @@ struct HostChildLaunchTests {
     private let scratch = ScratchDirectories()
 
     /// Speaks just enough of the RPC wire to open a session, take one prompt and settle; `HELPER_FIXTURE` makes it leave
-    /// at once (`exit`) or never answer (`hang`).
+    /// at once (`exit`), never answer (`hang`), finish its turn without acknowledging the prompt (`noack`) or take the prompt
+    /// and say nothing (`mute`).
     private static let helper = #"""
         #!/bin/sh
         case "$HELPER_FIXTURE" in
@@ -29,7 +30,8 @@ struct HostChildLaunchTests {
             get_state) printf '{"type":"response","id":"%s","success":true,"data":{"model":{"provider":"fixture","id":"fixture"}}}\n' "$id";;
             get_available_models) printf '{"type":"response","id":"%s","success":true,"data":{"models":[{"provider":"fixture","id":"fixture"}]}}\n' "$id";;
             prompt)
-              printf '{"type":"response","id":"%s","success":true}\n' "$id"
+              if [ "$HELPER_FIXTURE" = mute ]; then continue; fi
+              if [ "$HELPER_FIXTURE" != noack ]; then printf '{"type":"response","id":"%s","success":true}\n' "$id"; fi
               printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"fixture done"}],"stopReason":"stop"}}'
               printf '%s\n' '{"type":"agent_settled"}';;
             *) printf '{"type":"response","id":"%s","success":true}\n' "$id";;
@@ -44,16 +46,17 @@ struct HostChildLaunchTests {
         var all: [String] { questions.withLock { $0 } }
     }
 
-    private static func choice(_ engine: AgentEngine, _ model: String = "fixture/fixture") -> LaunchInventory.Choice {
-        .init(engine: engine, model: model, levels: nil)
+    private static func choice(_ engine: AgentEngine, _ model: String = "fixture/fixture", levels: [ThinkingLevel]? = nil) -> LaunchInventory.Choice {
+        .init(engine: engine, model: model, levels: levels)
     }
 
     /// A parent thread on `parent` whose host has the script as Kestrel (unless `kestrel` is off) and `inventory` as what is
     /// ready now.
-    private func runtime(parent: String = "kestrel:fixture/fixture", mode: String = "", piModels: [String] = ["fixture/fixture"], kestrel: Bool = true, command: String? = nil,
+    private func runtime(parent: String = "kestrel:fixture/fixture", mode: String = "", kestrel: Bool = true, command: String? = nil,
                          defaults: ChildProfiles.Defaults = .init(), inventory: LaunchInventory = .init(choices: []),
                          asked: Asked = Asked(), slow: Duration? = nil, startBound: TimeInterval = 0.5,
-                         unverifiedFirst: Bool = false) throws -> HostChildren {
+                         unverifiedFirst: Bool = false, piModels: [String] = ["fixture/fixture"], codex: Bool = false,
+                         promptBound: TimeInterval = 0.5, resolveBound: TimeInterval? = nil, hold: ChildGate? = nil) throws -> HostChildren {
         let root = try scratch.make("child-launch")
         let profiles = root.appendingPathComponent("profiles")
         try FileManager.default.createDirectory(at: profiles, withIntermediateDirectories: true)
@@ -69,19 +72,25 @@ struct HostChildLaunchTests {
             engine.endpointProviders = ["fixture"]
             launcher.kestrel = engine
         }
+        if codex {
+            let found = CodexInstallation.Status.ready(version: "0.154.0", binary: URL(fileURLWithPath: "/fixture/bin/codex"))
+            launcher.codex = CodexHarness(home: root.appendingPathComponent("codex"), discovery: CodexDiscovery(found: found))
+        }
         let parentEngine = AgentEngine.parse(parent).engine
         var configuration = HostChildren.Configuration(agentID: AgentID(), parentEngine: parentEngine, owner: "fixture", cwd: root.path,
             root: root.appendingPathComponent("children"), subagents: profiles, defaults: defaults, userHome: root.path, display: false,
             launcher: launcher, workflowWorker: [])
         configuration.startBound = startBound
-        configuration.resolveBound = slow == nil ? 10 : 0.2
+        configuration.promptBound = promptBound
+        configuration.resolveBound = resolveBound ?? (slow == nil ? 10 : 0.2)
         var host = HostChildren.Host(parentModel: { (parent, nil) }, piModels: { piModels }, parentMessages: { [] },
                                      publish: { _ in }, deliver: { _, _, done in done(.accepted) })
-        host.resolveLaunch = { model, engine, hint in
-            let count = asked.questions.withLock { $0.append("\(engine?.rawValue ?? "any") \(model) parent=\(hint?.rawValue ?? "none")"); return $0.count }
+        host.resolveLaunch = { model, engine in
+            let count = asked.questions.withLock { $0.append("\(engine.rawValue) \(model)"); return $0.count }
             if unverifiedFirst, count == 1 { return .failure(.checking) }
+            if let hold, count == 1 { while !hold.isOpen { try? await Task.sleep(for: .milliseconds(5)) } }
             if let slow { try? await Task.sleep(for: slow) }
-            do throws(LaunchInventory.Problem) { return .success(try inventory.resolve(model, engine: engine, parent: hint)) }
+            do throws(LaunchInventory.Problem) { return .success(try inventory.resolve(model, engine: engine)) }
             catch { return .failure(error) }
         }
         let runtime = HostChildren(configuration: configuration, host: host)
@@ -105,6 +114,34 @@ struct HostChildLaunchTests {
         }
     }
 
+    /// Where a call's model and thinking would start a helper, without starting one.
+    private func resolve(_ runtime: HostChildren, _ model: String?, thinking: String? = nil) async -> Result<String, HostChildren.Failure> {
+        await withCheckedContinuation { continuation in
+            Thread.detachNewThread {
+                do {
+                    let route = try runtime.resolveModel(profile: nil, explicit: model, effort: thinking)
+                    continuation.resume(returning: .success(route.engine.rawValue + ":" + route.model))
+                } catch let failure as HostChildren.Failure {
+                    continuation.resume(returning: .failure(failure))
+                } catch {
+                    continuation.resume(returning: .failure(HostChildren.Failure(String(describing: error))))
+                }
+            }
+        }
+    }
+
+    private func ask(_ runtime: HostChildren, _ model: String = "fixture/fixture", cancellation: ToolCallCancellation? = nil) async -> Answer {
+        await withCheckedContinuation { continuation in
+            Thread.detachNewThread { continuation.resume(returning: runtime.askInventory(model, engine: .kestrel, cancellation: cancellation)) }
+        }
+    }
+
+    private func refusal(_ result: Result<String, HostChildren.Failure>) -> String {
+        if case .failure(let failure) = result { return failure.description }
+        Issue.record("it was accepted: \(result)")
+        return ""
+    }
+
     private func only(_ runtime: HostChildren) throws -> HostChildren.Run {
         try #require(runtime.lock.withLock { runtime.runs.values.first })
     }
@@ -117,7 +154,7 @@ struct HostChildLaunchTests {
 
     @Test func emptyPiCatalogDoesNotDescribeOtherHarnesses() async throws {
         let asked = Asked()
-        let runtime = try runtime(parent: "", piModels: [], inventory: .init(choices: [Self.choice(.kestrel)]), asked: asked)
+        let runtime = try runtime(parent: "", inventory: .init(choices: [Self.choice(.kestrel)]), asked: asked, piModels: [])
         defer { runtime.shutdown() }
         for (model, reason) in [("inherit", "none to inherit"), ("pi:fixture/fixture:high", "provider \"fixture\" isn't loaded in this Pi"),
                                 ("antigravity:google/fixture", "thread-only"), ("unknown:fixture/fixture", "can't start helpers")] {
@@ -148,7 +185,7 @@ struct HostChildLaunchTests {
         try await settled(runtime, run)
         #expect(run.id == id && run.engine == .kestrel && run.model == "kestrel:fixture/fixture")
         #expect(run.state == "complete" && run.output == "fixture done")
-        #expect(asked.all == ["any fixture/fixture parent=claude"])
+        #expect(asked.all.sorted() == ["kestrel fixture/fixture", "pi fixture/fixture"], "only the harnesses a helper can run on here")
     }
 
     @Test func severalReadyHarnessesAreBrokenByTheParentsOrRefused() async throws {
@@ -195,7 +232,7 @@ struct HostChildLaunchTests {
             return
         }
         #expect(failure.description.contains("No models are available") && failure.description.contains("fixture/fixture"))
-        #expect(asked.all == ["pi fixture/fixture parent=kestrel"])
+        #expect(asked.all == ["pi fixture/fixture"])
         #expect(runtime.lock.withLock { runtime.runs.isEmpty })
     }
 
@@ -279,6 +316,151 @@ struct HostChildLaunchTests {
         // Both joined the first question, or the second came after it was answered: never more than two, never zero.
         _ = await (first, second)
         #expect((1...2).contains(asked.all.count))
+    }
+
+    // MARK: - Thread-only harnesses
+
+    @Test func aThreadOnlyHarnessNeitherCompetesForNorBlocksAHelpersModel() async throws {
+        // Pi and Antigravity both list it: only Pi can run a helper, so there is nothing ambiguous.
+        let asked = Asked()
+        let both = try runtime(parent: "claude:anthropic/fixture",
+                               inventory: .init(choices: [Self.choice(.pi, "google/fixture"), Self.choice(.antigravity, "google/fixture")]),
+                               asked: asked, piModels: ["google/fixture"])
+        defer { both.shutdown() }
+        #expect(try await resolve(both, "google/fixture").get() == "pi:google/fixture")
+        #expect(!asked.all.contains { $0.hasPrefix("antigravity") })
+
+        // Antigravity can't be verified right now, and is the parent: Pi's route stands, and Antigravity is never asked.
+        let again = Asked()
+        let unverified = try runtime(parent: "antigravity:google/fixture",
+                                     inventory: .init(choices: [Self.choice(.pi, "google/fixture")], problems: [.antigravity: .checking]),
+                                     asked: again, piModels: ["google/fixture"])
+        defer { unverified.shutdown() }
+        #expect(try await resolve(unverified, "google/fixture").get() == "pi:google/fixture")
+        #expect(!again.all.contains { $0.hasPrefix("antigravity") })
+    }
+
+    @Test(arguments: ["antigravity:google/fixture", "custom:google/fixture"])
+    func aNamedHarnessThatCannotRunHelpersIsRefusedWithoutAsking(_ model: String) async throws {
+        let asked = Asked()
+        let runtime = try runtime(inventory: .init(choices: [Self.choice(.antigravity, "google/fixture"), Self.choice(.pi, "google/fixture")]),
+                                  asked: asked, piModels: ["google/fixture"])
+        defer { runtime.shutdown() }
+        let refused = await start(runtime, ["model": model])
+        #expect(throws: HostChildren.Failure.self) { try refused.get() }
+        #expect(asked.all.isEmpty && runtime.lock.withLock { runtime.runs.isEmpty })
+    }
+
+    @Test func aParentOnAThreadOnlyHarnessHasNothingToInherit() async throws {
+        let runtime = try runtime(parent: "antigravity:google/fixture")
+        defer { runtime.shutdown() }
+        #expect(refusal(await resolve(runtime, nil)).contains("Antigravity"))
+    }
+
+    // MARK: - The call's thinking level
+
+    @Test func aLevelTheCallAsksForIsRefusedUnlessTheHarnessReportsIt() async throws {
+        let known = try runtime(inventory: .init(choices: [Self.choice(.kestrel, levels: [.off, .low, .high])]))
+        defer { known.shutdown() }
+        #expect(try await resolve(known, "kestrel:fixture/fixture", thinking: "high").get() == "kestrel:fixture/fixture")
+        #expect(try await resolve(known, "kestrel:fixture/fixture:low").get() == "kestrel:fixture/fixture")
+        #expect(refusal(await resolve(known, "kestrel:fixture/fixture", thinking: "max")).contains("doesn't support"))
+        #expect(refusal(await resolve(known, "kestrel:fixture/fixture:max")).contains("off, low, high"))
+        // The argument, not the model's suffix, is the level that runs.
+        #expect(refusal(await resolve(known, "kestrel:fixture/fixture:low", thinking: "max")).contains("doesn't support"))
+        let refused = await start(known, ["model": "kestrel:fixture/fixture", "thinking": "max"])
+        #expect(throws: HostChildren.Failure.self) { try refused.get() }
+        #expect(known.lock.withLock { known.runs.isEmpty }, "refused before anything started")
+
+        let unknown = try runtime(inventory: .init(choices: [Self.choice(.kestrel)]))
+        defer { unknown.shutdown() }
+        #expect(refusal(await resolve(unknown, "kestrel:fixture/fixture", thinking: "high")).contains("hasn't reported"))
+        #expect(try await resolve(unknown, "kestrel:fixture/fixture").get() == "kestrel:fixture/fixture", "omitted stays omitted")
+    }
+
+    @Test func codexIsNotStartedOnALevelItWouldDrop() async throws {
+        let runtime = try runtime(inventory: .init(choices: [Self.choice(.codex, "openai/fixture", levels: [.low, .medium, .high, .xhigh])]), codex: true)
+        defer { runtime.shutdown() }
+        #expect(try await resolve(runtime, "codex:openai/fixture", thinking: "xhigh").get() == "codex:openai/fixture")
+        #expect(refusal(await resolve(runtime, "codex:openai/fixture", thinking: "max")).contains("on Codex doesn't support"))
+        #expect(refusal(await resolve(runtime, "codex:openai/fixture:max")).contains("on Codex doesn't support"))
+        let refused = await start(runtime, ["model": "codex:openai/fixture", "thinking": "max"])
+        #expect(throws: HostChildren.Failure.self) { try refused.get() }
+        #expect(runtime.lock.withLock { runtime.runs.isEmpty })
+    }
+
+    @Test func theLevelNeverChoosesTheHarness() async throws {
+        // Pi could do max and the parent's Kestrel can't: the route is Kestrel's, so the level is refused, not moved to Pi.
+        let runtime = try runtime(inventory: .init(choices: [Self.choice(.pi, levels: [.max]), Self.choice(.kestrel, levels: [.low])]))
+        defer { runtime.shutdown() }
+        #expect(try await resolve(runtime, "fixture/fixture").get() == "kestrel:fixture/fixture")
+        #expect(refusal(await resolve(runtime, "fixture/fixture", thinking: "max")).contains("on Kestrel doesn't support"))
+    }
+
+    @Test func aLevelOnAnInheritedModelIsCheckedWithTheParentsHarness() async throws {
+        let asked = Asked()
+        let runtime = try runtime(inventory: .init(choices: [Self.choice(.kestrel, levels: [.low])]), asked: asked)
+        defer { runtime.shutdown() }
+        #expect(try await resolve(runtime, nil, thinking: "low").get() == "kestrel:fixture/fixture")
+        #expect(refusal(await resolve(runtime, nil, thinking: "high")).contains("doesn't support"))
+        #expect(asked.all == ["kestrel fixture/fixture", "kestrel fixture/fixture"])
+    }
+
+    // MARK: - A lookup that outlives its waiters
+
+    @Test func aTimedOutLookupExpiresSoTheNextStartAsksAfresh() async throws {
+        let asked = Asked(), hold = ChildGate()
+        let runtime = try runtime(inventory: .init(choices: [Self.choice(.kestrel)]), asked: asked, resolveBound: 0.2, hold: hold)
+        defer { hold.open(); runtime.shutdown() }
+        #expect(await ask(runtime) == .failure(.checking))
+        #expect(runtime.handoffBlocker == nil && runtime.lock.withLock { runtime.resolving.isEmpty && runtime.lookupWaiters == 0 },
+                "nothing waits on it, so it holds nothing")
+        // The first question is still unanswered. This one is its own, and is answered.
+        #expect(try await ask(runtime).get().choice.engine == .kestrel)
+        #expect(asked.all.count == 2)
+        // The late answer reaches nobody and replaces nothing.
+        hold.open()
+        #expect(try await ask(runtime).get().choice.engine == .kestrel)
+        #expect(runtime.handoffBlocker == nil && runtime.lock.withLock { runtime.resolving.isEmpty })
+    }
+
+    @Test func aWaiterThatLeavesDoesNotTakeTheAnswerFromOneStillWaiting() async throws {
+        let asked = Asked(), hold = ChildGate(), cancellation = ToolCallCancellation()
+        let runtime = try runtime(inventory: .init(choices: [Self.choice(.kestrel)]), asked: asked, hold: hold)
+        defer { hold.open(); runtime.shutdown() }
+        async let first = ask(runtime, cancellation: cancellation)
+        try await eventually("the first waiter") { runtime.lock.withLock { runtime.lookupWaiters == 1 } }
+        async let second = ask(runtime)
+        try await eventually("the second waiter") { runtime.lock.withLock { runtime.lookupWaiters == 2 } }
+        cancellation.cancel()
+        #expect(await first == .failure(.checking))
+        #expect(runtime.lock.withLock { runtime.lookupWaiters == 1 } && runtime.handoffBlocker != nil, "one start still waits")
+        hold.open()
+        #expect(try await second.get().choice.engine == .kestrel)
+        #expect(asked.all.count == 1 && runtime.handoffBlocker == nil)
+    }
+
+    // MARK: - A prompt nobody acknowledged
+
+    @Test func aTurnThatFinishesBeforeItsPromptIsAcknowledgedCountsAsStarted() async throws {
+        let runtime = try runtime(mode: "noack")
+        defer { runtime.shutdown() }
+        let id = try await start(runtime).get()
+        let run = try only(runtime)
+        try await settled(runtime, run)
+        #expect(run.id == id && run.state == "complete" && run.output == "fixture done" && run.error == nil)
+    }
+
+    @Test func anUnacknowledgedPromptWithNoSignOfATurnIsStoppedAsUncertain() async throws {
+        let runtime = try runtime(mode: "mute", promptBound: 0.3)
+        defer { runtime.shutdown() }
+        let said = refusal(await start(runtime))
+        let run = try only(runtime)
+        try await settled(runtime, run)
+        #expect(said.contains("Whether it began the task is unknown") && said.contains(run.sessionFile))
+        #expect(!said.contains("before") || said.contains("before deciding"), "no claim that nothing ran")
+        #expect(!said.lowercased().contains("retry") && !said.lowercased().contains("again"))
+        #expect(run.state == "failed" && run.error == said && !run.live)
     }
 
     // MARK: - A helper that never starts

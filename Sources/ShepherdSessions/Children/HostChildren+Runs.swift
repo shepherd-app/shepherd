@@ -357,7 +357,7 @@ extension HostChildren {
         let remaining = Double(deadline.uptimeNanoseconds) - Double(DispatchTime.now().uptimeNanoseconds)
         let arrived = gate.wait(timeout: max(0, remaining / 1e9))
         let result = lock.withLock { run.waiting.removeValue(forKey: id)?.result }
-        guard arrived, let result else { throw Failure("Child \(type) acknowledgement timed out") }
+        guard arrived, let result else { throw Failure("Child \(type) acknowledgement timed out", code: Self.unanswered) }
         switch result {
         case .success(let data): return data
         case .failure(let failure): throw failure
@@ -443,7 +443,7 @@ extension HostChildren {
                 }
             } else { run.state = "complete" }
             for (id, waiter) in run.waiting where waiter.result == nil {
-                run.waiting[id] = (waiter.gate, .failure(Failure(run.error ?? "Child exited")))
+                run.waiting[id] = (waiter.gate, .failure(Failure(run.error ?? "Child exited", code: Self.exitedUnanswered)))
                 waiter.gate.open()
             }
             run.endedAt = Self.now(); run.currentTool = nil; run.runningTools = []; run.paused = false
@@ -472,6 +472,9 @@ extension HostChildren {
             let closed = run.closed
             guard !run.exited, expected == nil || expected === closed else { return }
             run.lastOutputAt = configuration.awakeClock()
+            if ["tool_execution_start", "tool_execution_end", "message_start", "message_end", "agent_settled"].contains(event["type"] as? String ?? "") {
+                run.promptConsumed = true
+            }
             switch event["type"] as? String {
             case "response":
                 guard let id = event["id"] as? String, let waiter = run.waiting[id] else { return }
