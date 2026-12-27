@@ -6,6 +6,25 @@ import ShepherdProtocol
 @testable import ShepherdSessions
 
 struct LaunchReadinessTests {
+    @Test func codexAccountReadRequiresSupportedAccountOrBooleanWaiver() throws {
+        func ready(_ json: String) throws -> Bool {
+            let result = try JSONSerialization.jsonObject(with: Data(json.utf8))
+            return try CodexHarness.accountReady(#require(result as? [String: Any]))
+        }
+        #expect(try ready(#"{"account":{"type":"chatgpt","email":"user@example.invalid","planType":"plus"},"requiresOpenaiAuth":true}"#))
+        #expect(try ready(#"{"account":{"type":"apiKey"},"requiresOpenaiAuth":true}"#))
+        #expect(try ready(#"{"account":null,"requiresOpenaiAuth":false}"#))
+        #expect(try !ready(#"{"account":null,"requiresOpenaiAuth":true}"#))
+        for json in [
+            #"{"account":{"type":"future"},"requiresOpenaiAuth":true}"#,
+            #"{"account":{"type":42}}"#, #"{"account":{}}"#, #"{"requiresOpenaiAuth":true}"#,
+            #"{"account":null,"requiresOpenaiAuth":0}"#, #"{"account":null,"requiresOpenaiAuth":1}"#,
+            #"{"requiresOpenaiAuth":"false"}"#
+        ] {
+            #expect(throws: CodexHarness.Problem.self) { try ready(json) }
+        }
+    }
+
     @Test func providerAuthIsNotGuessed() throws {
         #expect(try CodexHarness.accountReady(["requiresOpenaiAuth": false]))
         #expect(try CodexHarness.accountReady(["account": ["type": "chatgpt"]]))
@@ -27,15 +46,33 @@ struct LaunchReadinessTests {
         let newer = LaunchProbes.Key(engine: .pi, revision: 2, runtime: nil)
         let replies = OSAllocatedUnfairLock(initialState: [LaunchProbes.Answer]())
         let reply: LaunchProbes.Reply = { value in replies.withLock { $0.append(value) } }
-        #expect(probes.join(key, reply: reply))
-        #expect(!probes.join(key, reply: reply))
-        #expect(probes.join(newer, reply: reply))
-        probes.finish(key, with: .failure(.checking))
-        probes.finish(newer, with: .success([]))
+        let first = LaunchProbes.Waiter(probes), second = LaunchProbes.Waiter(probes)
+        #expect(first.join(key, reply: reply))
+        #expect(!LaunchProbes.Waiter(probes).join(key, reply: reply))
+        #expect(second.join(newer, reply: reply))
+        first.finish(with: .failure(.checking))
+        second.finish(with: .success([]))
         #expect(replies.withLock { $0 } == [.failure(.checking), .failure(.checking), .success([])])
-        #expect(probes.join(newer, reply: reply), "completed authorization isn't cached")
-        probes.finish(newer, with: .failure(.noModels))
+        let fresh = LaunchProbes.Waiter(probes)
+        #expect(fresh.join(newer, reply: reply), "completed authorization isn't cached")
+        fresh.finish(with: .failure(.noModels))
         #expect(replies.withLock { $0.last } == .failure(.noModels))
+    }
+
+    @Test func admissionAuthorityIsTheRevisionThatProducedTheSelection() async throws {
+        let nowhere = URL(fileURLWithPath: "/nonexistent/launch-readiness")
+        let offer = HarnessOffer(pi: PiSetup(engine: .missing(app: nowhere), home: nowhere))
+        let source = offer.launchSource(.pi, compatible: true, read: {
+            ModelListing(models: ["local/x"], defaultModel: nil)
+        })
+        let snapshot = await LaunchSource.snapshot([source])
+        let resolution = try snapshot.inventory.resolve("pi:local/x")
+        let key = try #require(snapshot.keys[resolution.choice.engine])
+        #expect(key.current(on: offer) && resolution.thinking == nil)
+        offer.invalidate(.pi)
+        #expect(!key.current(on: offer))
+        let fresh = await LaunchSource.snapshot([source])
+        #expect(fresh.keys[.pi] != key)
     }
 
     @Test func invalidatedDuringReadIsNotReady() async {
@@ -53,12 +90,14 @@ struct LaunchReadinessTests {
     private struct Gate: Sendable {
         let offer: HarnessOffer
         let key: LaunchProbes.Key
+        let leader: LaunchProbes.Waiter
 
         init(_ offer: HarnessOffer, _ engine: AgentEngine) {
             self.offer = offer
             key = LaunchProbes.Key(engine: engine, revision: offer.revision(of: engine), runtime: nil,
                                    catalog: engine == .pi ? offer.piCatalog.launchIdentity : nil)
-            #expect(offer.launchProbes.join(key) { _ in })
+            leader = LaunchProbes.Waiter(offer.launchProbes)
+            #expect(leader.join(key) { _ in })
         }
 
         var source: LaunchSource {
@@ -77,7 +116,7 @@ struct LaunchReadinessTests {
         }
 
         func release() {
-            offer.launchProbes.finish(key, with: .success([.init(engine: key.engine, model: "local/x", levels: nil)]))
+            leader.finish(with: .success([.init(engine: key.engine, model: "local/x", levels: nil)]))
         }
     }
 
@@ -113,7 +152,7 @@ struct LaunchReadinessTests {
         #expect(throws: LaunchInventory.Problem.checking) { try result.resolve("local/x") }
     }
 
-    @Test(arguments: ["create", "update", "replace", "invalidate", "invalidateWhilePreparing", "metadataError", "lateMetadataError"])
+    @Test(arguments: ["create", "update", "replace", "invalidate", "invalidateWhilePreparing", "changeAccountWhilePreparing", "metadataError", "lateMetadataError"])
     func preparedFlightFencesActualProbe(scenario: String) async throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
@@ -130,7 +169,7 @@ struct LaunchReadinessTests {
             }
             return try PiModelCatalog.FileIdentity.read(url)
         }, rpc: {
-            #expect(scenario != "metadataError" && scenario != "invalidateWhilePreparing")
+            #expect(scenario != "metadataError" && scenario != "invalidateWhilePreparing" && scenario != "changeAccountWhilePreparing")
             #expect(FileManager.default.fileExists(atPath: settings.path))
             switch scenario {
             case "replace":
@@ -144,6 +183,9 @@ struct LaunchReadinessTests {
         }, ready: {
             do {
                 try Data(#"{"fixture":true}"#.utf8).write(to: settings, options: .atomic)
+                if scenario == "changeAccountWhilePreparing" {
+                    try Data("{}".utf8).write(to: home.appendingPathComponent("auth.json"))
+                }
                 duringPreparation.withLock { $0?() }
                 return true
             } catch { return false }
@@ -165,13 +207,13 @@ struct LaunchReadinessTests {
 
     private static let piReply = #"{"type":"response","id":"shepherd-models","command":"get_available_models","success":true,"data":{"models":[{"provider":"local","id":"x","reasoning":true}]}}"#
 
-    @Test(arguments: [true, false])
-    func transientPiAccountFailsBothWaiters(beforeRPC: Bool) async throws {
+    @Test(arguments: [true, false], ["auth.json", "models.json"])
+    func transientPiAccountFailsBothWaiters(beforeRPC: Bool, file: String) async throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: home) }
         let setup = PiSetup(engine: .missing(app: home), home: home, userHome: home.path)
-        let models = home.appendingPathComponent("models.json")
+        let input = home.appendingPathComponent(file)
         let offer = HarnessOffer(pi: setup)
         let local = AgentEngine(rawValue: "local")
         _ = offer.set(["local": true])
@@ -185,7 +227,7 @@ struct LaunchReadinessTests {
             if call == 1 {
                 #expect(unblock.wait(timeout: .now() + 10) == .success)
             } else if !beforeRPC {
-                do { try Data("{}".utf8).write(to: models) }
+                do { try Data("{}".utf8).write(to: input) }
                 catch { Issue.record(error) }
             }
             return Self.piReply
@@ -207,13 +249,13 @@ struct LaunchReadinessTests {
         let tasks = (0..<2).map { _ in Task { await LaunchSource.inventory([source, other.source]) } }
         try await other.waitForCallers(2)
         try await waitUntil { offer.launchProbes.waiterCount(key) == 2 }
-        if beforeRPC { try Data("{}".utf8).write(to: models) }
+        if beforeRPC { try Data("{}".utf8).write(to: input) }
         unblock.signal()
         try await waitUntil { offer.launchProbes.waiterCount(key) == 0 }
         #expect(calls.withLock { $0 } == (beforeRPC ? 1 : 2))
 
         // Restore the original identity before either inventory can assemble.
-        try FileManager.default.removeItem(at: models)
+        try FileManager.default.removeItem(at: input)
         #expect(catalog.launchIdentity == prepared)
         other.release()
         for task in tasks {
@@ -249,6 +291,38 @@ struct LaunchReadinessTests {
         #expect(try ready.resolve("pi:local/x").choice.engine == .pi)
     }
 
+    @Test func lastCancellationRetiresFlightAndLateAnswerCannotFinishRetry() async throws {
+        let nowhere = URL(fileURLWithPath: "/nonexistent/launch-readiness")
+        let offer = HarnessOffer(pi: PiSetup(engine: .missing(app: nowhere), home: nowhere))
+        let old = Gate(offer, .pi)
+        let last = Task { await LaunchSource.inventory([old.source]) }
+        try await old.waitForCallers(1)
+        old.leader.cancel()
+        #expect(offer.launchProbes.waiterCount(old.key) == 1)
+        last.cancel()
+        #expect(await last.value.problems[.pi] == .checking)
+        #expect(offer.launchProbes.waiterCount(old.key) == 0)
+
+        let retry = Gate(offer, .pi)
+        let waiting = Task { await LaunchSource.inventory([retry.source]) }
+        try await retry.waitForCallers(1)
+        old.leader.finish(with: .failure(.noModels))
+        #expect(offer.launchProbes.waiterCount(retry.key) == 2)
+        retry.release()
+        #expect(await waiting.value.choices.map(\.model) == ["local/x"])
+    }
+
+    @Test func cancellationBeforeRegistrationDoesNotStartAnOrphan() {
+        let probes = LaunchProbes()
+        let key = LaunchProbes.Key(engine: .pi, revision: 0, runtime: nil)
+        let waiter = LaunchProbes.Waiter(probes)
+        waiter.cancel()
+        let answers = OSAllocatedUnfairLock(initialState: [LaunchProbes.Answer]())
+        #expect(!waiter.join(key) { result in answers.withLock { $0.append(result) } })
+        #expect(answers.withLock { $0 } == [.failure(.checking)])
+        #expect(probes.waiterCount(key) == 0)
+    }
+
     @Test func freshProbeBypassesPickerAnswerButUsesSameCache() throws {
         let cache = AntigravityModelCache()
         let binary = URL(fileURLWithPath: "/nonexistent/launch-readiness/agy")
@@ -269,7 +343,94 @@ struct LaunchReadinessTests {
         let listing = ClaudeHarness.listing(ClaudeAccount.models(from: rows))
         let choices = try LaunchSource(engine: .claude, read: { listing }).probe().get()
         #expect(choices.map(\.model) == ["anthropic/claude-opus-5-6", "anthropic/claude-sonnet-5-6", "anthropic/plain"])
-        #expect(choices.map(\.levels) == [[.off, .low], nil, [.off]])
+        #expect(choices.map(\.levels) == [[.low], nil, [.off]])
+    }
+
+    @Test func legacyPickerFallbackIsNotLaunchEvidence() throws {
+        let data = Data(#"{"models":["legacy/model"],"defaultModel":"legacy/model"}"#.utf8)
+        let legacy = try JSONDecoder().decode(ModelListing.self, from: data)
+        #expect(legacy.offeredThinkingLevels(nil) == ThinkingLevel.supported(reasoning: true))
+        #expect(legacy.launchThinking(.medium, model: nil) == .medium)
+        let choices = try LaunchSource(engine: .pi, read: { legacy }).probe().get()
+        #expect(choices.first?.levels == nil)
+        #expect(throws: LaunchInventory.Problem.unknownThinking) {
+            try LaunchInventory(choices: choices).resolve("legacy/model", thinking: .off)
+        }
+    }
+
+    @Test func effortEvidenceSurvivesDiscoveryPickerWireAndLaunch() throws {
+        let fixtures: [(AgentEngine, ModelListing)] = [
+            (.codex, CodexHarness.listing([
+                ["model": "future", "supportedReasoningEfforts": [["reasoningEffort": "ultra"]]],
+                ["model": "missing"],
+                ["model": "plain", "supportedReasoningEfforts": [[String: Any]]()],
+                ["model": "mixed", "supportedReasoningEfforts": [["reasoningEffort": "ultra"], ["reasoningEffort": "high"]]],
+            ])),
+            (.muse, MuseHarness.listing([
+                ["modelId": "future", "variants": ["ultra"]],
+                ["modelId": "missing"],
+                ["modelId": "plain", "variants": [String]()],
+                ["modelId": "mixed", "variants": ["high", "ultra"]],
+                ["modelId": "optional", "variants": ["none", "high", "ultra"]],
+            ])),
+            (.claude, ClaudeHarness.listing(ClaudeAccount.models(from: [
+                ["value": "future", "supportsEffort": true, "supportedEffortLevels": ["ultra"]],
+                ["value": "missing"],
+                ["value": "plain", "supportsEffort": false],
+                ["value": "mixed", "supportedEffortLevels": ["high", "ultra"]],
+                ["value": "unspecified", "supportsEffort": true],
+            ]))),
+        ]
+        for (engine, listing) in fixtures {
+            let inventory = LaunchInventory(choices: try LaunchSource(engine: engine, read: { listing }).probe().get())
+            var combined = ModelListing(models: [], defaultModel: nil)
+            combined.add(listing, of: engine)
+            let picker = combined.forNewThreads
+            let reply = RemoteReply.models(id: 1, models: picker.models, defaultModel: picker.defaultModel,
+                                           withoutThinking: picker.withoutThinking, thinkingLevels: picker.thinkingLevels)
+            let decoded = try JSONDecoder().decode(RemoteReply.self, from: JSONEncoder().encode(reply))
+            guard case let .models(_, ids, preferred, plain, levels, _, _, _, _, _, _, _, reason) = decoded else {
+                Issue.record("Expected catalog"); return
+            }
+            #expect(reason == nil, "Missing effort metadata is not a Muse account failure")
+            let remote = ModelListing(models: ids, defaultModel: preferred, withoutThinking: plain, thinkingLevels: levels, museEmptyReason: reason)
+            #expect(ids.count == listing.models.count && ids.count >= 4)
+            for id in ids {
+                let expected: [ThinkingLevel]? = switch id.split(separator: "/").last {
+                case "plain": [.off]
+                case "mixed": [.high]
+                case "optional": [.off, .high]
+                default: nil
+                }
+                let offered = expected == [.off] ? [] : expected ?? []
+                #expect(remote.offeredThinkingLevels(id) == offered)
+                #expect(picker.offeredThinkingLevels(id) == offered)
+                #expect(remote.launchThinking(.medium, model: id) == expected?.last)
+                #expect(SessionServer.handOffLevel(.medium, model: id, listing: remote) == expected?.last)
+                let omitted = try inventory.resolve(id)
+                #expect(omitted.thinking == nil && omitted.choice.levels == expected)
+                for level in ThinkingLevel.allCases {
+                    if expected?.contains(level) == true {
+                        #expect(try inventory.resolve(id, thinking: level).thinking == level)
+                    } else {
+                        let error: LaunchInventory.Problem = expected == nil ? .unknownThinking : .unsupportedThinking
+                        #expect(throws: error) { try inventory.resolve(id, thinking: level) }
+                    }
+                }
+                let selected = remote.launchThinking(.medium, model: id)
+                let start = RemoteRequest.createAgent(id: 1, spaceID: SpaceID(rawValue: "test"), cwd: nil,
+                                                      model: id, thinking: selected, initialPrompt: nil)
+                let request = try JSONDecoder().decode(RemoteRequest.self, from: JSONEncoder().encode(start))
+                guard case let .createAgent(_, space, _, model, thinking, _, _, _, _, _, _, _) = request else {
+                    Issue.record("Expected start"); return
+                }
+                let config = NewAgentConfig(spaceID: space, workingDirectory: "/fixture", model: model,
+                                            thinking: engine.launchThinking(thinking, inherited: .low))
+                let agent = config.thread(id: AgentID(), in: ShepherdState(), defaultServiceTier: .standard).agent
+                #expect(engine.launchThinking(agent.thinkingLevel, inherited: .low) == expected?.last)
+            }
+        }
+        #expect(AgentEngine.pi.launchThinking(nil, inherited: .low) == .low)
     }
 
     @Test func authoritativePiOnly() throws {

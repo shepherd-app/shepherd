@@ -14,7 +14,8 @@ struct StubbedHarness: AgentHarness {
     /// Run as each engine's line is made.
     var starting: @Sendable () -> Void = {}
     func runs(_ config: NewAgentConfig) -> Bool { true }
-    func models() -> ModelListing { ModelListing(models: ["fixture/fixture"], defaultModel: "fixture/fixture") }
+    var listing = ModelListing(models: ["fixture/fixture"], defaultModel: "fixture/fixture")
+    func models() -> ModelListing { listing }
     func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
         starting()
         return SessionCommand(argv: StubPi.command, env: environment.merging(["SHEPHERD_AGENT_ID": agent.id.rawValue]) { $1 })

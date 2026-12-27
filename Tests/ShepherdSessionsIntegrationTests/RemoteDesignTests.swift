@@ -461,6 +461,94 @@ struct RemoteDesignTests {
 
     // MARK: New design
 
+    @MainActor @Test(arguments: [AgentEngine.claude, .muse])
+    func designResolvesBareRequestedAndSavedModelsBeforeWriting(engine: AgentEngine) async throws {
+        let dir = try makeScratchDirectory("design-route")
+        try RefusedStartTests.install(engine, in: dir)
+        let pi = PiSetup(engine: PiSetup.app.engine, home: dir.appendingPathComponent("pi"), userHome: dir.path)
+        let host = try ScratchServer(dir: dir, pi: pi)
+        defer { host.stop() }
+        let server = host.server
+        let model = engine == .claude ? "anthropic/opus" : "meta/spark"
+        let listing = ModelListing(models: [model], defaultModel: model, thinkingLevels: [model: ["low"]])
+        server.harnesses = [engine: StubbedHarness(id: engine, listing: listing)]
+        server.setHarnesses(["pi": false, engine.rawValue: true])
+        func send(_ selected: String?, saved: String? = nil, effort: ThinkingLevel? = nil) async throws -> RemoteDesignCreated {
+            server.serveHostedDesigns(ThreadHosting(defaults: {
+                .init(model: saved, thinking: .high, serviceTier: .standard, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+            }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+            let create = try #require(server.onRemoteCreateDesign)
+            let request = RemoteDesignCreate(brief: "Draw", options: .init(model: selected, thinking: effort))
+            return try await withCheckedThrowingContinuation { continuation in
+                create(request) { continuation.resume(with: $0) }
+            }
+        }
+        let before = server.state.designs
+        for (selection, effort, problem) in [(nil as String?, nil as ThinkingLevel?, LaunchInventory.Problem.invalidModel),
+                                             (model, .high, .unsupportedThinking),
+                                             (engine.rawValue + ":" + model + "-missing", nil, .unavailable)] {
+            do {
+                _ = try await send(selection, effort: effort)
+                Issue.record("Created a design without an authorized choice")
+            } catch let error as RemoteCreateAgentError {
+                #expect(error.message == problem.localizedDescription)
+            }
+            #expect(server.state.designs == before && server.state.agents.isEmpty)
+        }
+        let saved = try await send(nil, saved: model)
+        let first = try #require(server.state.agents.first { $0.id == saved.agentID })
+        #expect(first.engine == engine && first.model == model && first.thinkingLevel == nil)
+        let explicit = try await send(model, saved: "pi:missing/model", effort: .low)
+        let second = try #require(server.state.agents.first { $0.id == explicit.agentID })
+        #expect(second.engine == engine && second.model == model && second.thinkingLevel == .low)
+    }
+
+    @MainActor @Test(arguments: ["claude:fixture/fixture", "fixture/fixture"])
+    func designEffortIsVerifiedBeforeCreationAndOmissionSurvives(model: String) async throws {
+        let dir = try makeScratchDirectory("design-effort")
+        try RefusedStartTests.install(.claude, in: dir)
+        let pi = PiSetup(engine: PiSetup.app.engine, home: dir.appendingPathComponent("pi"), userHome: dir.path)
+        let host = try ScratchServer(dir: dir, pi: pi)
+        defer { host.stop() }
+        let server = host.server
+        server.harnesses = [.claude: StubbedHarness(id: .claude)]
+        server.setHarnesses(["pi": false, "claude": true])
+        server.serveThreads(ThreadHosting(defaults: {
+            .init(model: model, thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        let create = try #require(server.onRemoteCreateDesign)
+        func send(_ effort: ThinkingLevel?) async throws -> RemoteDesignCreated {
+            let request = RemoteDesignCreate(brief: "Draw a square", options: .init(model: model, thinking: effort))
+            return try await withCheckedThrowingContinuation { continuation in
+                create(request) { continuation.resume(with: $0) }
+            }
+        }
+        let before = server.state.designs
+        if model == "fixture/fixture" {
+            try RefusedStartTests.install(.muse, in: dir)
+            server.harnesses[.muse] = StubbedHarness(id: .muse)
+            server.setHarnesses(["pi": false, "claude": true, "muse": true])
+            do {
+                _ = try await send(nil)
+                Issue.record("Started an ambiguous design without an explicit harness")
+            } catch let error as RemoteCreateAgentError {
+                #expect(error.message == LaunchInventory.Problem.ambiguous.localizedDescription)
+            }
+            #expect(server.state.designs == before)
+            server.setHarnesses(["pi": false, "claude": true, "muse": false])
+        }
+        do {
+            _ = try await send(.off)
+            Issue.record("Accepted Off without effort metadata")
+        } catch let error as RemoteCreateAgentError {
+            #expect(error.message == LaunchInventory.Problem.unknownThinking.localizedDescription)
+        }
+        #expect(server.state.designs == before)
+        let made = try await send(nil)
+        let agent = try #require(server.state.agents.first { $0.id == made.agentID })
+        #expect(agent.engine == .claude && agent.thinkingLevel == nil)
+    }
+
     /// Another device's New design is made by the host's app, with the brief trimmed and the
     /// system's name checked first; a host without the app to make it refuses.
     @Test func aRemoteNewDesignIsMadeByTheHostsApp() async throws {

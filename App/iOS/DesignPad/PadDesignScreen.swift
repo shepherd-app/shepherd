@@ -154,8 +154,7 @@ struct PadDesignScreen: View {
     /// The header's page popup's widest, by the canvas's width: nil for its glyph alone.
     private static func pageMenuWidth(canvas width: CGFloat) -> CGFloat? {
         if width < MobileLayout.padDesignPageLabelMinWidth { return nil }
-        return width < MobileLayout.padDesignSideBySideMinWidth ? MobileLayout.padDesignPageMenuNarrowMaxWidth
-            : MobileLayout.padDesignPageMenuMaxWidth
+        return MobileLayout.padDesignPageMenuNarrowMaxWidth
     }
 
     /// The canvas's view record as the chat's sends read it, holding the canvas weakly.

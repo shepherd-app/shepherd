@@ -173,15 +173,7 @@ public struct SHGlanceAgo: View {
             .fixedSize()
     }
 
-    public static func text(_ date: Date, now: Date) -> String {
-        let seconds = max(0, now.timeIntervalSince(date))
-        switch seconds {
-        case ..<60: return "now"
-        case ..<3600: return "\(Int(seconds / 60))m"
-        case ..<86_400: return "\(Int(seconds / 3600))h"
-        default: return "\(Int(seconds / 86_400))d"
-        }
-    }
+    public static func text(_ date: Date, now: Date) -> String { shAge(seconds: now.timeIntervalSince(date)) }
 }
 
 /// "+67 −48" (mono, in `done` and `failed`).

@@ -66,7 +66,10 @@ final class InstructionsModel {
 
     /// Reads This Mac's files (the page opening).
     func refresh() async {
-        await reloadLocal()
+        await localFilesChanged()
+        if let piHome {
+            imported = await Task.detached(priority: .userInitiated) { Self.imported(in: piHome) }.value
+        }
     }
 
     /// This Mac's files changed outside the editor (a remote client's save, a suggestion added or
@@ -181,13 +184,6 @@ final class InstructionsModel {
             try await body()
         } catch {
             problem = Self.describe(error)
-        }
-    }
-
-    private func reloadLocal() async {
-        await localFilesChanged()
-        if let piHome {
-            imported = await Task.detached(priority: .userInitiated) { Self.imported(in: piHome) }.value
         }
     }
 

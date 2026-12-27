@@ -41,11 +41,19 @@ struct MuseModelListingTests {
             while IFS= read -r line; do
               case "$line" in
                 *'"method":"initialize"'*) reply 1 '{"experimentalApi":true}' ;;
-                *'"method":"account/read"'*) reply 2 "{\"state\":\"$(cat "$here/account")\"}" ;;
+                *'"method":"account/read"'*)
+                  if [ "$asked" -gt 1 ]; then
+                    account="$here/account"
+                    if [ -f "$here/changed" ]; then account="$here/changed"; fi
+                    reply 5 "{\"state\":\"$(cat "$account")\"}"
+                  elif [ -f "$here/unreadable" ]; then
+                    echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"private fixture"}}'
+                  else reply 2 "{\"state\":\"$(cat "$here/account")\"}"; fi ;;
                 *'"method":"model/list"'*)
                   asked=$((asked + 1))
                   echo ask >> "$here/asks"
                   cat "$here/stderr" >&2 2>/dev/null
+                  if [ "$asked" -gt 1 ] && [ -f "$here/saved-only" ]; then exit 0; fi
                   if [ $asked -gt 1 ] && [ -f "$here/newer" ]; then reply $((asked + 2)) "$(listed "$here/newer")"
                   else reply $((asked + 2)) "$(listed "$here/models")"; fi ;;
               esac
@@ -77,6 +85,82 @@ struct MuseModelListingTests {
         }
     }
 
+    @Test(arguments: [nil, "low"] as [String?])
+    func museModelAndOptionalEffortSurviveRestart(level: String?) async throws {
+        let muse = try StubMuse()
+        let setup = PiSetup(engine: .missing(app: muse.dir), home: muse.dir.appendingPathComponent("pi"), userHome: muse.dir.path)
+        let host = try ScratchServer(dir: muse.dir, pi: setup)
+        let space = Space(name: "model", path: muse.dir.path)
+        var fixture = Fixture.agent(in: space)
+        fixture.agent.engine = .muse
+        fixture.agent.model = "meta/old"
+        fixture.agent.thinkingLevel = .high
+        let id = fixture.agent.id
+        do {
+            try await host.seed(Fixture.workspace([fixture], space: space))
+            try await host.server.enqueue {
+                host.server.rememberHarnessSetting(agentID: id, model: "meta/new", thinking: level)
+            }
+        } catch {
+            host.stop()
+            throw error
+        }
+        host.stop(keepFiles: true)
+        let reopened = try ScratchServer(dir: muse.dir, pi: setup)
+        defer { reopened.stop() }
+        let saved = try #require(reopened.server.state.agents.first { $0.id == id })
+        #expect(saved.model == "meta/new" && saved.thinkingLevel?.rawValue == level)
+        let effort = AgentEngine.muse.launchThinking(saved.thinkingLevel, inherited: .high)
+        let launch = AgentHarnessLaunch(model: saved.model, thinking: effort, userHome: muse.dir.path,
+                                        socketPath: reopened.socketPath, instructionsDirectory: muse.dir)
+        let command = try MuseHarness(home: muse.home).command(for: saved, cwd: muse.dir.path, launch: launch)
+        #expect(command.env["SHEPHERD_MUSE_MODEL"] == "new")
+        #expect(command.env["SHEPHERD_MUSE_THINKING"] == level)
+    }
+
+    @Test func malformedAccountReplyThenRecovery() throws {
+        let muse = try StubMuse()
+        let accounts = MuseAccounts(home: muse.home, executable: { muse.binary }, readKey: { nil }, writeKey: { _ in })
+        try muse.says(account: "accountLogin")
+        #expect(accounts.inventory()[0].auth == .signedIn)
+        try muse.says(account: "bad\"json")
+        let failed = accounts.inventory()[0]
+        #expect(failed.auth == .checkFailed && failed.problem != nil && !failed.isSignedIn)
+        try muse.says(account: "loggedOut")
+        #expect(accounts.inventory()[0].auth == .notSignedIn)
+        try muse.says(account: "accountLogin")
+        #expect(accounts.inventory()[0].auth == .signedIn)
+    }
+
+    @Test func discoveryWithoutConfirmationPreservesModelsButCannotAuthorizeLaunch() throws {
+        let muse = try StubMuse()
+        try muse.says(account: "unknown")
+        try muse.lists("saved")
+        var environment = MuseHarness.environment(home: muse.home, inherited: ["HOME": muse.dir.path])
+        func ready() throws -> ModelListing {
+            try MuseHarness.catalog(binary: muse.binary, home: muse.home, environment: environment, refreshWait: .milliseconds(20), forLaunch: true)
+        }
+        #expect(throws: MuseHarness.Problem.self) { try ready() }
+        #expect(muse.count("asks") == 0)
+        let discovery = try muse.catalog()
+        #expect(discovery.models == ["meta/saved"] && discovery.failedHarnesses == ["muse"])
+        #expect(discovery.museEmptyReason == nil)
+        let failure = muse.dir.appendingPathComponent("unreadable")
+        try Data().write(to: failure)
+        let unread = try muse.catalog()
+        #expect(unread.models == ["meta/saved"] && unread.failedHarnesses == ["muse"])
+        #expect(throws: MuseHarness.Problem.self) { try ready() }
+        try FileManager.default.removeItem(at: failure)
+        try muse.says(account: "accountLogin")
+        #expect(try ready().failedHarnesses == nil)
+        environment["META_API_KEY"] = "synthetic"
+        #expect(throws: MuseHarness.Problem.self) { try ready() }
+        try muse.says(account: "envKey")
+        #expect(try ready().models == ["meta/saved"])
+        try muse.says(account: "loggedOut")
+        #expect(try ready().models.isEmpty)
+    }
+
     @Test(arguments: ["accountLogin", "envKey", "apiKey"])
     func aSignedInMuseListsItsModels(account: String) throws {
         let muse = try StubMuse()
@@ -85,12 +169,37 @@ struct MuseModelListingTests {
         #expect(try muse.catalog().models == ["meta/fixture-large"])
     }
 
+    @Test func museLaunchRequiresRefreshedRowsAndTheSameAccount() throws {
+        let muse = try StubMuse()
+        try muse.says(account: "accountLogin")
+        try muse.lists("old")
+        try muse.lists("new", file: "newer")
+        let env = MuseHarness.environment(home: muse.home, inherited: ["HOME": muse.dir.path])
+        func launch() throws -> ModelListing {
+            try MuseHarness.catalog(binary: muse.binary, home: muse.home, environment: env,
+                                    refreshWait: .milliseconds(20), forLaunch: true)
+        }
+        #expect(try muse.catalog().models == ["meta/old"])
+        #expect(try launch().models == ["meta/new"])
+        try muse.lists("loggedOut", file: "changed")
+        #expect(throws: MuseHarness.Problem.self) { try launch() }
+        try muse.lists("accountLogin", file: "changed")
+        try muse.lists("", file: "newer")
+        #expect(throws: MuseHarness.Problem.self) { try launch() }
+        try muse.lists("old", file: "newer")
+        try muse.logs("startup model-catalog fetch failed")
+        #expect(throws: MuseHarness.Problem.self) { try launch() }
+        try muse.logs("")
+        try muse.lists("", file: "saved-only")
+        #expect(throws: MuseHarness.Problem.self) { try launch() }
+    }
+
     @Test func launchRequiresTheSelectedMuseAccountButDiscoveryCanStillList() throws {
         let muse = try StubMuse()
         try muse.lists("fixture-large")
         let environment = MuseHarness.environment(home: muse.home, inherited: ["HOME": muse.dir.path])
         func launch() throws -> ModelListing {
-            try MuseHarness.catalog(binary: muse.binary, home: muse.home, environment: environment, forLaunch: true)
+            try MuseHarness.catalog(binary: muse.binary, home: muse.home, environment: environment, refreshWait: .milliseconds(20), forLaunch: true)
         }
         for account in ["unknown", "envKey"] {
             try muse.says(account: account)
@@ -107,6 +216,7 @@ struct MuseModelListingTests {
         try muse.lists("saved-from-before")
         #expect(try muse.catalog(revised: { _ in Issue.record("Signed out, there is no newer list") }).models.isEmpty)
         #expect(muse.count("asks") == 0)
+        #expect(try muse.catalog().museEmptyReason == .loggedOut)
     }
 
     @Test func anEmptyListFromASignedInMuseIsAFailureNotASignOut() throws {
@@ -127,7 +237,8 @@ struct MuseModelListingTests {
         try muse.lists("")
         try muse.logs("tbh serve: startup model-catalog fetch rejected the credential (failed to fetch model catalog: "
                       + "authentication failed) — composing the logged-out fallback")
-        #expect(try muse.catalog().models.isEmpty)
+        let refused = try muse.catalog()
+        #expect(refused.models.isEmpty && refused.museEmptyReason == .rejected)
         #expect(try muse.catalog(revised: { _ in Issue.record("There is no newer list") }).models.isEmpty)
     }
 

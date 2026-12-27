@@ -24,15 +24,17 @@ extension ShepherdViewModel {
         return home
     }
 
+    /// The connected host a Project's requests go to; throws until This Mac's background host is up.
+    private func projectHostID(_ home: LogicalProjectHome) throws -> UUID {
+        switch projectOwner(home) {
+        case .local: throw BackgroundHostClient.HostStarting()
+        case .host(let id): return id
+        }
+    }
+
     /// The hosts the Project's OWNER knows: the owning host answers for itself.
     func projectHostOptions(of home: LogicalProjectHome) async throws -> [ProjectHostOption] {
-        var result: ProjectRuntimeResult = .hosts([])
-        switch projectOwner(home) {
-        case .local:
-            throw BackgroundHostClient.HostStarting()
-        case .host(let id):
-            result = try await remoteHosts.projectRuntime(hostID: id, request: ProjectRuntimeTransport.hosts)
-        }
+        let result = try await remoteHosts.projectRuntime(hostID: projectHostID(home), request: ProjectRuntimeTransport.hosts)
         guard case .hosts(let options) = result else { return [] }
         return options
     }
@@ -46,10 +48,7 @@ extension ShepherdViewModel {
 
     /// One owner request: the connected host that owns the Project (the background host for This Mac's).
     private func sendLogicalProjects(_ home: LogicalProjectHome, _ request: LogicalProjectsRequest) async throws -> LogicalProjectsResult {
-        switch projectOwner(home) {
-        case .local: throw BackgroundHostClient.HostStarting()
-        case .host(let id): return try await remoteHosts.logicalProjects(hostID: id, request: request)
-        }
+        try await remoteHosts.logicalProjects(hostID: projectHostID(home), request: request)
     }
 
     /// What each owner last pushed in its state snapshot.
@@ -71,31 +70,23 @@ extension ShepherdViewModel {
     /// A Project action at the revision shown, run by the Project's owning host (the background host for This Mac's) through
     /// `ProjectRuntimeTransport.action`. A host that does not serve it (an older one) says `update_required`, and nothing runs here.
     private func performProjectRuntime(_ ref: LogicalProjectRef, _ revision: UInt64, _ request: ProjectRuntimeRequest) async throws -> Project {
-        switch projectOwner(ref.home) {
-        case .local:
-            throw BackgroundHostClient.HostStarting()
-        case .host(let id):
-            let transport = ProjectRuntimeTransport.action(projectID: ref.id, expectedRevision: revision, request: request)
-            guard case .project(let project) = try await remoteHosts.projectRuntime(hostID: id, request: transport) else {
-                throw LogicalProjectsError("protocol", "The host answered with something other than the Project.")
-            }
-            return project
+        let id = try projectHostID(ref.home)
+        let transport = ProjectRuntimeTransport.action(projectID: ref.id, expectedRevision: revision, request: request)
+        guard case .project(let project) = try await remoteHosts.projectRuntime(hostID: id, request: transport) else {
+            throw LogicalProjectsError("protocol", "The host answered with something other than the Project.")
         }
+        return project
     }
 
     /// A worker's question answered through the Project's owner, fenced by the Project revision and the worker's own dialog.
     private func answerProjectQuestion(_ ref: LogicalProjectRef, _ revision: UInt64, _ task: ProjectTaskID,
                                        _ request: NativeThreadRequest) async throws -> NativeThreadResult {
-        switch projectOwner(ref.home) {
-        case .local:
-            throw BackgroundHostClient.HostStarting()
-        case .host(let id):
-            let transport = ProjectRuntimeTransport.answer(projectID: ref.id, expectedRevision: revision, taskID: task, request: request)
-            guard case .native(let result) = try await remoteHosts.projectRuntime(hostID: id, request: transport) else {
-                throw LogicalProjectsError("protocol", "The host answered with something other than the question's result.")
-            }
-            return result
+        let id = try projectHostID(ref.home)
+        let transport = ProjectRuntimeTransport.answer(projectID: ref.id, expectedRevision: revision, taskID: task, request: request)
+        guard case .native(let result) = try await remoteHosts.projectRuntime(hostID: id, request: transport) else {
+            throw LogicalProjectsError("protocol", "The host answered with something other than the question's result.")
         }
+        return result
     }
 
     private func makeLogicalProjectsModel() -> LogicalProjectsModel {
@@ -249,11 +240,7 @@ extension ShepherdViewModel {
         { [weak self] native in
             guard let self else { throw LogicalProjectsError("unavailable", "Shepherd is closing.") }
             let transport = ProjectRuntimeTransport.worker(projectID: ref.id, taskID: task, request: native)
-            let result: ProjectRuntimeResult
-            switch self.projectOwner(ref.home) {
-            case .local: throw BackgroundHostClient.HostStarting()
-            case .host(let host): result = try await self.remoteHosts.projectRuntime(hostID: host, request: transport)
-            }
+            let result = try await self.remoteHosts.projectRuntime(hostID: self.projectHostID(ref.home), request: transport)
             guard case .native(let value) = result else {
                 throw LogicalProjectsError("protocol", "The host answered with something other than the thread.")
             }
@@ -382,12 +369,6 @@ extension ShepherdViewModel {
     }
 
     // MARK: Spaces a project may link
-
-    /// The Spaces on the owner a new project can link: existing, not hidden, not reserved. A
-    /// viewer never offers another host's Space for a project this Mac owns.
-    var linkableLogicalProjectSpaces: [Space] {
-        state.spaces.filter { !$0.hidden }
-    }
 
     /// The owner's Spaces, by ID, for a project's links (owner-relative).
     func ownerSpaces(of home: LogicalProjectHome) -> [Space] {

@@ -194,9 +194,7 @@ public struct SHMentionPicker: View {
         let M = SHMentionMetrics.self
         let rows = sections.flatMap(\.rows)
         let headers = sections.filter { !$0.title.isEmpty }.reduce(0) { $0 + $1.headerHeight }
-        let full = headers + rows.reduce(0) { $0 + $1.height }
-        let cap = headers + rows.prefix(M.maxRows).reduce(0) { $0 + $1.height }
-        var height = min(full, cap)
+        var height = headers + rows.prefix(M.maxRows).reduce(0) { $0 + $1.height }
         if let room, room.isFinite { height = min(height, max(M.rowHeight + M.headerHeight, room)) }
         return height
     }

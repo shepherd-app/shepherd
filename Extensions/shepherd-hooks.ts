@@ -215,7 +215,6 @@ export function spaceRoot(cwd) {
   const start = real(cwd);
   for (let dir = start; !atOrAboveHome(dir); dir = path.dirname(dir)) {
     if (fs.existsSync(path.join(dir, ".git"))) return dir;
-    if (path.dirname(dir) === dir) break;
   }
   return start;
 }
@@ -290,7 +289,6 @@ export function readSettings(hooksDir) {
     }
     return damaged(String(error?.message ?? error));
   }
-  const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
   // A `value` key marks the envelope; extra keys are tolerated, never read as a bare file (a missing `off` would mean all on).
   if (isObject(raw) && Object.hasOwn(raw, "value")) {
     if (raw.version !== 1) return damaged("unsupported version");

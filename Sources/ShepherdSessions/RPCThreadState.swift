@@ -34,7 +34,7 @@ final class RPCThreadState {
     static let widgetAggregateBytes = 32 * 1024
     static let operationTableSize = 256
     static let supportedActions = ["send", "abort", "answer", "setModel", "setThinking", "sendImages", "subagents", "queue", "compact", "designContext",
-                                   "designReferences", "browserElements", "retry", "interrupt", "setServiceTier", "images", "replyImages", "queueSubagent"]
+                                   "designReferences", "browserElements", "retry", "interrupt", "setServiceTier", "images", "replyImages", "questionPreview", "queueSubagent"]
     /// pi answers `compact` only once the summary is written, which takes as long as a reply.
     static let compactTimeout: TimeInterval = 600
     /// Bytes of a child session file the transcript reader will scan (tail); older is unreachable.
@@ -410,6 +410,13 @@ final class RPCThreadState {
                 questionPictureData = questionPictureData.filter { open.contains($0.key) }
                 questionPictureDrawings = questionPictureDrawings.filter { open.contains($0.key) }
             }
+            if !previewSources.isEmpty {
+                let tokens = Set(dialogs.flatMap { $0.pictures?.compactMap(\.previewToken) ?? [] })
+                for token in previewSources.keys where !tokens.contains(token) {
+                    previewSources[token] = nil
+                    Self.previewCache.remove(owner: readCacheOwner, name: token.uuidString)
+                }
+            }
             if dialogReasons.count > dialogs.count {
                 let open = Set(dialogs.map(\.id))
                 dialogReasons = dialogReasons.filter { open.contains($0.key) }
@@ -428,6 +435,11 @@ final class RPCThreadState {
     /// Each open question's drawing, by dialog id: a finished drawing lands only on the question it was started
     /// for, never on one that replaced it under the same id, nor after pi exited.
     private var questionPictureDrawings: [String: UUID] = [:]
+    private var previewSources: [UUID: QuestionPreviewSource] = [:]
+    var drawQuestionPreview: ((QuestionPreviewSource, @escaping @Sendable (QuestionPictureDrawn?) -> Void) -> Void)?
+    // One active raster job and four transfers across threads; never evict history reads.
+    private static let previewCache = ThreadReadCache(byteLimit: 4 * NativeQuestionPreview.maxBytes,
+                                                      inFlightLimit: 1, entryLimit: 4)
     /// Draws an `ask_user` question's pictures (the server's renderer), off this queue: each option
     /// number's picture, none for one that couldn't be drawn. Nil leaves every option without one.
     var drawQuestionPictures: (([QuestionPictureSpec?], @escaping @Sendable ([Int: QuestionPictureDrawn]) -> Void) -> Void)?
@@ -867,7 +879,10 @@ final class RPCThreadState {
         session.onRecordDropped = { [weak self] in self?.recordDropped() }
     }
 
-    deinit { readCache.remove(owner: readCacheOwner) }
+    deinit {
+        readCache.remove(owner: readCacheOwner)
+        Self.previewCache.remove(owner: readCacheOwner)
+    }
 
     /// pi may not read stdin until startup finishes. Bound readiness, not its lifetime: keep
     /// late answers so a slow pi can still serve and take its opening prompt, without retries.
@@ -1547,6 +1562,8 @@ final class RPCThreadState {
             } else { completion(snapshot(beforeEntryID: beforeEntryID)) }
         case .transcriptSnapshot:
             completion(.failure(code: "invalid", message: "A transcript copy requires the host's saved session."))
+        case .questionPreview(let preview):
+            serveQuestionPreview(preview, authorized: inputAuthorization, completion: completion)
         case .image(let expectedSessionID, let imageID, let offset):
             guard expectedSessionID == piSessionID else {
                 completion(.failure(code: "stale_session", message: "Refresh the thread before acting."))
@@ -1704,7 +1721,9 @@ final class RPCThreadState {
             refreshState { [weak self] read in
                 // What the engine says it now runs with; when it can't be read back, what it accepted.
                 let read = (try? read.get())?.success == true
-                if case .setModel(_, _, _, let model) = request { self?.onSettingChanged?(read ? self?.model : model, nil) }
+                if case .setModel(_, _, _, let model) = request {
+                    self?.onSettingChanged?(read ? self?.model ?? model : model, read ? self?.thinking : nil)
+                }
                 if case .setThinking(_, _, _, let level) = request { self?.onSettingChanged?(nil, read ? self?.thinking : level) }
                 settle(result)
             }
@@ -1900,12 +1919,53 @@ final class RPCThreadState {
         case .retry(_, _, _, let entryID, let checkpoint):
             retryTurn(entryID: entryID, checkpoint: checkpoint, operationID: operationID, binding: recoveryBinding,
                       authorized: recoveryAuthorization, completion: completion)
-        case .snapshot, .transcriptSnapshot, .subagentTranscript, .image, .backgroundOutput:
+        case .snapshot, .transcriptSnapshot, .subagentTranscript, .image, .questionPreview, .backgroundOutput:
             completion(.failure(code: "invalid", message: "Not an action."))
         }
     }
 
     // MARK: - Images
+
+    private func serveQuestionPreview(_ request: NativeQuestionPreview, authorized: @escaping () -> Bool,
+                                      completion: @escaping (NativeThreadResult) -> Void) {
+        let unavailable = NativeThreadResult.failure(code: NativeImageCode.unknown, message: "Question preview unavailable.")
+        let token = request.token
+        func current() -> NativeQuestionPicture? {
+            guard authorized(), request.sessionID == piSessionID, request.generation == generation,
+                  let dialog = dialogs.first, dialog.id == request.dialogID, dialog.unavailable == nil,
+                  request.option > 0, request.option <= (dialog.options?.count ?? 0) else { return nil }
+            return dialog.pictures?.first { $0.option == request.option && $0.previewToken == token }
+        }
+        func reply(_ data: Data) {
+            let chunk = ThreadImages.chunk(token.uuidString, mimeType: "image/png", data: data, offset: request.offset)
+            completion(chunk.map { .imageChunk(value: $0) } ?? unavailable)
+        }
+        guard let picture = current(), let source = previewSources[token], let drawQuestionPreview,
+              (0..<NativeQuestionPreview.maxBytes).contains(request.offset),
+              request.offset.isMultiple(of: NativeImage.chunkBytes) else { return completion(unavailable) }
+        if request.offset != 0 {
+            guard case .image(let held) = Self.previewCache.value(owner: readCacheOwner, name: token.uuidString) else {
+                return completion(unavailable)
+            }
+            return reply(held.data)
+        }
+        guard let reservation = Self.previewCache.reserve(bytes: 1) else { return completion(unavailable) }
+        drawQuestionPreview(source) { [self, reservation] drawn in
+            queue.async { [self, reservation] in
+                defer { withExtendedLifetime(reservation) {} }
+                guard current() == picture, previewSources[token] != nil, let drawn,
+                      drawn.png.count <= NativeQuestionPreview.maxBytes,
+                      max(drawn.width, drawn.height) > max(picture.width ?? 0, picture.height ?? 0) else {
+                    return completion(unavailable)
+                }
+                if drawn.png.count > NativeImage.chunkBytes {
+                    Self.previewCache.insert(.image(("image/png", drawn.png)), bytes: drawn.png.count,
+                                             owner: readCacheOwner, name: token.uuidString)
+                }
+                reply(drawn.png)
+            }
+        }
+    }
 
     /// Whether the thread's history names `imageID`: an image pi saved, or a file one of its replies shows.
     private func names(_ imageID: String) -> Bool {
@@ -2203,18 +2263,20 @@ final class RPCThreadState {
 
     func refreshState(timeout: TimeInterval = 10, acceptLateResponse: Bool = false,
                       done: ((Result<RPCResponse, RPCError>) -> Void)? = nil) {
-        // The levels follow the model, so they are asked with the state. pi answers stdin in
-        // order, so they land just before it and ride its commit: no revision of their own.
+        // pi answers in order. An adapter consulting its own catalog can reply after get_state.
+        var stateArrived = false
         let generation = generation
         let receiveLevels: (Result<RPCResponse, RPCError>) -> Void = { [weak self] result in
             guard let self, (!acceptLateResponse || self.generation == generation),
                   case .success(let response) = result, let levels = response.thinkingLevels,
                   levels != self.thinkingLevels else { return }
             self.thinkingLevels = levels
+            if stateArrived { self.commit() }
         }
         session.request(.getAvailableThinkingLevels, timeout: timeout,
                         onLateResponse: acceptLateResponse ? { receiveLevels(.success($0)) } : nil, completion: receiveLevels)
         let receive: (Result<RPCResponse, RPCError>) -> Void = { [weak self] result in
+            stateArrived = true
             var waitsForOrigins = false
             defer {
                 if !waitsForOrigins { done?(result); self?.refreshSkillsIfIdle() }
@@ -2270,6 +2332,9 @@ final class RPCThreadState {
             self.checkpointRecovery = data["checkpointRecovery"].flatMap { value in
                 (try? JSONEncoder().encode(value)).flatMap { try? JSONDecoder().decode(NativeCheckpointRecovery.self, from: $0) }
             }
+            // Muse can still be waiting for model/list after a switch. Drop the
+            // preceding model's menu until the new model's response arrives.
+            if let levels = data["thinkingLevels"]?.arrayValue { self.thinkingLevels = levels.compactMap(\.stringValue) }
             self.thinking = data["thinkingLevel"]?.stringValue
             self.autoCompaction = data["autoCompactionEnabled"]?.boolValue
             self.updateContext()
@@ -3942,6 +4007,11 @@ final class RPCThreadState {
             var picture = picture
             let id = "q:\(dialogID)|\(picture.option - 1)|\(image.sha256)"
             data[id] = image.png
+            if let source = image.source, drawQuestionPreview != nil {
+                let token = UUID()
+                previewSources[token] = source
+                picture.previewToken = token
+            }
             picture.imageID = id
             picture.width = image.width
             picture.height = image.height

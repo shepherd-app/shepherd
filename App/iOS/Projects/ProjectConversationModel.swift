@@ -23,9 +23,9 @@ struct ProjectConversationModel {
     }
 
     /// Only an Orchestrator lead has its own catalog. Keep the rows and accepted IDs in sync.
-    static func picker(_ source: ModelListing, lead: Lead?) -> (listing: ModelListing, models: HarnessModelPicker) {
+    static func picker(_ source: ModelListing, lead: Lead?, current: String? = nil) -> (listing: ModelListing, models: HarnessModelPicker) {
         if lead != nil { return (source, HarnessModelPicker(entries: HarnessModelPicker.entries(source))) }
-        let listing = source.everyHarness
+        let listing = source.forRunningThread(current: current)
         return (listing, HarnessModelPicker(listing: listing))
     }
 
@@ -65,8 +65,10 @@ struct ProjectConversationModel {
     func levels(_ store: NativeThreadStore, engine: AgentEngine, listing: ModelListing?, allLevels: Bool) -> [NativeThinkingLevel] {
         if let lead { return lead.levels }
         if serving(store) {
+            let id = modelID(store, engine: engine)
+            let levels = NativeThinkingLevel.live(store.thinkingLevels, engine: engine, catalog: id.flatMap { listing?.thinkingLevels?[$0] })
             return NativeThinkingLevel.offered(thinking: store.thinking, supportedActions: store.supportedActions,
-                                               model: modelID(store, engine: engine), listing: listing, levels: store.thinkingLevels) ? store.thinkingLevels : []
+                                               model: id, listing: listing, levels: levels, reported: store.snapshot?.thinkingLevels != nil) ? levels : []
         }
         guard chooseThinking != nil else { return [] }
         guard let id = modelID(store, engine: engine), let listing, listing.models.contains(id) else { return NativeThinkingLevel.fallback }

@@ -549,7 +549,7 @@ public final class AppProcesses: @unchecked Sendable {
 
     private static func alive(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 && !exitedUnreaped(pid) }
 
-    private static func exitedUnreaped(_ pid: pid_t) -> Bool {
+    static func exitedUnreaped(_ pid: pid_t) -> Bool {
         var info = siginfo_t()
         return waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_pid == pid
     }

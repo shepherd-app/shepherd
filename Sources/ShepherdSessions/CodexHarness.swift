@@ -71,10 +71,7 @@ struct CodexHarness: AgentHarness {
     /// Whether a codex that threads can run on is installed; nil until the first look at one finishes.
     var installed: Bool? { discovery.snapshot.map { $0.reason == nil } }
 
-    struct Problem: LocalizedError, CustomStringConvertible {
-        let description: String
-        var errorDescription: String? { description }
-    }
+    typealias Problem = HarnessProblem
 
     func runs(_ config: NewAgentConfig) -> Bool { true }
 
@@ -175,9 +172,12 @@ struct CodexHarness: AgentHarness {
 
     /// A local backend can explicitly waive OpenAI auth. A missing reply cannot.
     static func accountReady(_ result: [String: Any]) throws -> Bool {
-        if result["requiresOpenaiAuth"] as? Bool == false { return true }
-        if let account = result["account"] as? [String: Any], let type = account["type"] as? String, !type.isEmpty { return true }
-        if result["requiresOpenaiAuth"] as? Bool == true, result["account"] is NSNull { return false }
+        if CodexAccounts.hasSupportedAccount(result) { return true }
+        // NSNumber also bridges JSON 0 and 1 to Bool.
+        if let required = result["requiresOpenaiAuth"] as? NSNumber, CFGetTypeID(required) == CFBooleanGetTypeID() {
+            if !required.boolValue { return true }
+            if result["account"] is NSNull { return false }
+        }
         throw Problem(description: "Codex didn’t report its sign-in status.")
     }
 
@@ -192,6 +192,7 @@ struct CodexHarness: AgentHarness {
             "clientInfo": ["name": "shepherd", "title": "Shepherd", "version": "1"],
             "capabilities": ["experimentalApi": false, "requestAttestation": false],
         ] as [String: Any]])
+        var cursors = Set<String>()
         var pending = Data(), asked = 1, rows: [[String: Any]] = [], listing: ModelListing?
         _ = try BoundedCommand.run([binary.path] + CodexConfiguration.serviceArguments,
             directory: home, directoryFD: nil, environment: environment, input: hello,
@@ -222,10 +223,14 @@ struct CodexHarness: AgentHarness {
                     default:
                         guard let page = result["data"] as? [[String: Any]] else { return nil }
                         rows += page
-                        // A cursor that never ends is cut off; what arrived is offered.
-                        if let cursor = result["nextCursor"] as? String, asked < 24 {
+                        // The picker can offer partial results. Launch routing needs proof
+                        // that no later page could offer the same model as another harness.
+                        let next = result["nextCursor"]
+                        if let cursor = next as? String, asked < 24 {
+                            if forLaunch, cursor.isEmpty || !cursors.insert(cursor).inserted { return nil }
                             reply.append(try line(["id": asked, "method": "model/list", "params": ["cursor": cursor]]))
                         } else {
+                            if forLaunch, let next, !(next is NSNull) { return nil }
                             listing = Self.listing(rows)
                             return nil
                         }
@@ -250,10 +255,9 @@ struct CodexHarness: AgentHarness {
             models.append(id)
             named.append((id, row["displayName"] as? String))
             if row["isDefault"] as? Bool == true { preferred = id }
-            if let efforts = row["supportedReasoningEfforts"] as? [[String: Any]] {
-                levels[id] = efforts.compactMap { $0["reasoningEffort"] as? String }.filter { ThinkingLevel(rawValue: $0) != nil }
-                if levels[id]?.isEmpty == true { plain.append(id) }
-            }
+            let efforts = row["supportedReasoningEfforts"] as? [[String: Any]]
+            if efforts?.isEmpty == true { plain.append(id) }
+            levels[id] = (efforts ?? []).compactMap { $0["reasoningEffort"] as? String }.filter { ThinkingLevel(rawValue: $0) != nil }
             if let offered = row["serviceTiers"] as? [[String: Any]], offered.contains(where: { $0["id"] as? String == "priority" }) {
                 tiers[id] = [ServiceTier.standard.rawValue, ServiceTier.fast.rawValue]
             }

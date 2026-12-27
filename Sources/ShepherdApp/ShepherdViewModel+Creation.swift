@@ -97,14 +97,15 @@ extension ShepherdViewModel {
         }
     }
 
+    static func canonicalSpacePath(_ path: String) -> String {
+        URL(fileURLWithPath: (path as NSString).expandingTildeInPath).resolvingSymlinksInPath().standardized.path
+    }
+
     /// The Space a Project links for a folder the person chose: the one already registered at that path, else a new one. Neither opens a
     /// thread, so New project and Project settings stay where they are.
     func spaceForProject(at url: URL) async -> SpaceID? {
-        func canonical(_ path: String) -> String {
-            URL(fileURLWithPath: (path as NSString).expandingTildeInPath).resolvingSymlinksInPath().standardized.path
-        }
-        let wanted = canonical(url.path)
-        if let existing = state.spaces.first(where: { !$0.hidden && canonical($0.path) == wanted }) { return existing.id }
+        let wanted = Self.canonicalSpacePath(url.path)
+        if let existing = state.spaces.first(where: { !$0.hidden && Self.canonicalSpacePath($0.path) == wanted }) { return existing.id }
         return await addSpace(at: url, select: false)
     }
 
@@ -210,7 +211,7 @@ extension ShepherdViewModel {
         }
         // The prompt shows while the host's pi starts, as the row the host's first snapshot carries.
         let empty = PiSessionPreview.empty(sessionID: "", model: config.model ?? PiConfig.defaultModel(in: pi.home),
-                                           thinking: config.thinking.rawValue)
+                                           thinking: config.thinking?.rawValue)
         threadStores.store(for: id).preview(opening.map { $0.preview(empty) } ?? empty)
         let start = RemoteThreadStart(
             spaceID: space?.id, cwd: space == nil ? nil : config.workingDirectory, model: config.model, thinking: config.thinking,

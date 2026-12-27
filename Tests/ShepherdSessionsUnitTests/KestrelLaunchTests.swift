@@ -265,7 +265,7 @@ struct KestrelLaunchTests {
         var sideChat = plain; sideChat.sideChatOf = AgentID()
         var moved = plain; moved.movedFrom = MovedFrom(hostID: UUID(), hostName: "Studio", at: 0, moveID: UUID())
         var design = plain; design.designID = DesignID()
-        for runs in [plain, automation, resumed, sideChat, moved, design] { #expect(KestrelLaunch.runs(runs)) }
+        for runs in [plain, automation, resumed, sideChat, moved, design] { #expect(KestrelHarness().runs(runs)) }
     }
 
     /// A design's agent gets what pi's design agent loads: its own design's tools (no designID to pass, and none of a thread's
@@ -342,7 +342,7 @@ struct KestrelLaunchTests {
         let script = command.argv.joined(separator: " ")
         #expect(script.contains(" --no-builtin-tools") && script.contains("--host-tool-timeout"))
         #expect(!script.contains("--append-system-prompt-file"), "no thread rules or folder instructions")
-        #expect(KestrelLaunch.runs(NewAgentConfig(spaceID: SpaceID(), workingDirectory: "/tmp", coordinatorFor: ProjectID(), thinking: .off)))
+        #expect(KestrelHarness().runs(NewAgentConfig(spaceID: SpaceID(), workingDirectory: "/tmp", coordinatorFor: ProjectID(), thinking: .off)))
     }
 
     /// A side chat (`/btw`) reads and searches: Kestrel's `--read-only`, with no Shepherd tools, MCP servers or thread rules.

@@ -29,14 +29,7 @@ public struct SHProseTaskLinks: Equatable, Sendable {
     func link(_ url: URL) -> Link? { url.scheme == Self.scheme ? links[url.absoluteString] : nil }
 
     /// `text` with every reference reduced to its plain words.
-    static func inert(_ text: AttributedString) -> AttributedString {
-        var text = text
-        for run in text.runs where run.link?.scheme == scheme {
-            text[run.range].link = nil
-            text[run.range].foregroundColor = nil
-        }
-        return text
-    }
+    static func inert(_ text: AttributedString) -> AttributedString { SHLinkSchemes.dropping(text) { $0.scheme == scheme } }
 }
 
 extension EnvironmentValues {

@@ -59,7 +59,7 @@ final class UnsavedFiles {
         waiting.removeAll { $0.agent == agent && $0.root == root }
         var left: [Entry] = []
         for entry in waiting {
-            guard entry.agent == agent, !ShepherdViewModel.folderExists(entry.root),
+            guard entry.agent == agent, !SessionServer.folderExists(entry.root),
                   let path = SessionServer.relocated(entry.path, from: entry.root, to: root),
                   FileManager.default.fileExists(atPath: path),
                   !taken.contains(where: { $0.path == path }) else { left.append(entry); continue }

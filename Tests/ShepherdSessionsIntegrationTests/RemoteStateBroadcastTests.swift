@@ -47,7 +47,7 @@ struct RemoteStateBroadcastTests {
         }
 
         func checkout(_ files: Int, branch: String = "main") async {
-            await remote.server.setAgentCheckout(agents[0], AgentCheckout(branch: branch, changedFiles: files))
+            await remote.server.setAgentCheckouts([agents[0]], AgentCheckout(branch: branch, changedFiles: files))
         }
 
         /// The workspaces pushed to the client before the reply to a fetch made now, and that reply's.

@@ -43,27 +43,18 @@ public enum FleetSyncPresentation {
         let tone: FleetSyncLine.Tone
         if !catching.isEmpty {
             tone = .catchingUp
-            lead = "Catching up with \(list(catching))"
+            lead = "Catching up with \(nativeJoinedList(catching))"
         } else if !inSync.isEmpty {
             tone = .inSync
-            lead = "In sync on \(list(["This Mac"] + inSync))"
+            lead = "In sync on \(nativeJoinedList(["This Mac"] + inSync))"
         } else {
             tone = .alone
         }
-        if !catching.isEmpty, !inSync.isEmpty { tail.append("In sync on \(list(["This Mac"] + inSync))") }
+        if !catching.isEmpty, !inSync.isEmpty { tail.append("In sync on \(nativeJoinedList(["This Mac"] + inSync))") }
         if !away.isEmpty {
             tail.append(away.count == 1 ? "\(away[0]) is asleep and catches up when it wakes"
-                                        : "\(list(away)) are asleep and catch up when they wake")
+                                        : "\(nativeJoinedList(away)) are asleep and catch up when they wake")
         }
         return FleetSyncLine(tone: tone, lead: lead, tail: tail.isEmpty ? nil : tail.joined(separator: " · "), notice: status.notice)
-    }
-
-    /// "Mac mini", "Mac mini and Mac Studio", "A, B and C".
-    static func list(_ names: [String]) -> String {
-        switch names.count {
-        case 0: ""
-        case 1: names[0]
-        default: names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
-        }
     }
 }

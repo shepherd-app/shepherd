@@ -8,6 +8,8 @@ public struct DesignHosting {
     /// Starts `design`'s agent with `brief` as its first message, on New design's choices, with
     /// nothing selected.
     public var startAgent: @MainActor (Design, String?, RemoteDesignCreate.Options) async throws -> AgentID
+    /// Resolve the route and explicit effort before creating the design, not inside its retryable start.
+    fileprivate var prepare: @MainActor (RemoteDesignCreate.Options) async throws -> RemoteDesignCreate.Options = { $0 }
     /// A design was made or imported here, before its agent starts.
     public var changed: @MainActor () async -> Void
 
@@ -42,6 +44,7 @@ extension SessionServer {
             Task { @MainActor in
                 guard let self else { return completion(.failure(RemoteCreateAgentError("host is shutting down"))) }
                 do { completion(.success(try await self.createRequestedDesign(request, hosting: hosting))) }
+                catch let problem as LaunchInventory.Problem { completion(.failure(RemoteCreateAgentError(problem.localizedDescription))) }
                 catch { completion(.failure(RemoteCreateAgentError(String(describing: error)))) }
             }
         }
@@ -82,11 +85,42 @@ extension SessionServer {
         }
     }
 
+    @MainActor
+    func serveHostedDesigns(_ hosting: ThreadHosting) {
+        var designs = DesignHosting(startAgent: { [weak self] design, brief, options in
+            guard let self else { throw RemoteCreateAgentError("host is shutting down") }
+            return try await self.startPreparedDesign(design, brief: brief, options: options, hosting: hosting)
+        })
+        designs.prepare = { [weak self] options in
+            guard let self else { throw RemoteCreateAgentError("host is shutting down") }
+            return try await self.prepareDesign(options, hosting: hosting)
+        }
+        serveDesigns(designs)
+    }
+
+    @MainActor
+    private func prepareDesign(_ options: RemoteDesignCreate.Options, hosting: ThreadHosting) async throws -> RemoteDesignCreate.Options {
+        let model = options.model ?? hosting.defaults().model
+        // An unqualified ID is not a Pi selection. Resolve even without effort and
+        // carry the exact route through creation so startup cannot reinterpret it.
+        let resolution = try await resolveLaunch(model, thinking: options.thinking)
+        var pinned = options
+        pinned.model = resolution.choice.qualified
+        return pinned
+    }
+
     /// A design's agent started by the host with no app: in the reserved designs space, working
     /// in the design's own folder (a system build: in the project it reads), on the host's defaults.
     @MainActor
     public func startDesignAgent(_ design: Design, brief: String?, options: RemoteDesignCreate.Options = .init(),
                                  hosting: ThreadHosting) async throws -> AgentID {
+        let prepared = try await prepareDesign(options, hosting: hosting)
+        return try await startPreparedDesign(design, brief: brief, options: prepared, hosting: hosting)
+    }
+
+    @MainActor
+    private func startPreparedDesign(_ design: Design, brief: String?, options: RemoteDesignCreate.Options,
+                                     hosting: ThreadHosting) async throws -> AgentID {
         let folder: String
         if design.buildsSystem {
             guard let space = design.sourceSpaceID.flatMap({ id in state.spaces.first { $0.id == id } }) else {
@@ -97,9 +131,15 @@ extension SessionServer {
             guard let own = designs.folder(for: design.id) else { throw AgentStartFailure(message: "That design has no folder.") }
             folder = own.path
         }
+        // Reopen and import have no prepared selection. Resolve their saved default
+        // here; a prepared creation must never re-read a changed model preference.
+        let prepared = options.model == nil ? try await prepareDesign(options, hosting: hosting) : options
+        guard let model = prepared.model, let engine = AgentEngine.parseLaunch(model).engine else {
+            throw LaunchInventory.Problem.invalidModel
+        }
         let defaults = hosting.defaults()
-        var config = NewAgentConfig(spaceID: try await designsSpaceID(), workingDirectory: folder, model: options.model ?? defaults.model,
-                                    thinking: options.thinking ?? defaults.thinking, initialPrompt: brief)
+        var config = NewAgentConfig(spaceID: try await designsSpaceID(), workingDirectory: folder, model: model,
+                                    thinking: engine.launchThinking(options.thinking, inherited: defaults.thinking), initialPrompt: brief)
         config.initialImages = options.images
         config.initialName = design.name
         config.designID = design.id
@@ -113,11 +153,12 @@ extension SessionServer {
     /// so the design is answered either way.
     @MainActor
     func createRequestedDesign(_ request: RemoteDesignCreate, hosting: DesignHosting) async throws -> RemoteDesignCreated {
+        let prepared = try await hosting.prepare(request.options ?? .init())
         let design = Design(name: NewAgentConfig.provisionalName(for: request.brief), createdAt: Self.nowMilliseconds())
         _ = try await createDesign(design)
         if let system = request.systemNamespace { _ = try await installDesignSystem(design.id, namespace: system) }
         await hosting.changed()
-        let agent = try? await hosting.startAgent(design, request.brief, request.options ?? .init())
+        let agent = try? await hosting.startAgent(design, request.brief, prepared)
         return RemoteDesignCreated(designID: design.id, agentID: agent)
     }
 
@@ -213,10 +254,11 @@ extension SessionServer {
         }
         guard startingSystemBuilds.insert(spaceID).inserted else { throw AgentStartFailure(message: "Its build is starting. Try again in a moment.") }
         defer { startingSystemBuilds.remove(spaceID) }
+        let prepared = try await hosting.prepare(.init())
         let design = Design(name: space.name, createdAt: Self.nowMilliseconds(), buildsSystem: true, sourceSpaceID: space.id)
         _ = try await createDesign(design)
         await hosting.changed()
-        let agent = try? await hosting.startAgent(design, DesignBrief.systemBuild, .init())
+        let agent = try? await hosting.startAgent(design, DesignBrief.systemBuild, prepared)
         return RemoteDesignCreated(designID: design.id, agentID: agent)
     }
 }

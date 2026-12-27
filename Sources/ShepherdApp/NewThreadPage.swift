@@ -499,8 +499,9 @@ struct NewThreadPage: View {
         ZStack(alignment: .topTrailing) {
             if menu == .settings {
                 let tiers = draft.serviceTiers(vm)
+                let levels = draft.thinkingLevels(vm)
                 HarnessPicker(state: picker,
-                              thinking: NativeThinkingLevel.levels(draft.thinkingLevels(vm).map(\.rawValue)).map {
+                              thinking: levels.isEmpty ? [] : NativeThinkingLevel.levels(levels.map(\.rawValue)).map {
                                   SHThinkingOption(id: $0.id, title: $0.title, note: $0.note)
                               },
                               currentThinking: draft.thinkingLevel(vm).rawValue,
@@ -610,8 +611,6 @@ struct NewThreadPage: View {
         menu = menu == next ? nil : next
     }
 
-    /// A slash row chosen: "/name" becomes the prompt and starts the thread when it can, as the
-    /// thread composer sends it.
     /// A row picked: a skill becomes an inline chip and the person keeps typing; a command starts
     /// the thread, unless words came before it, which become its arguments for the person to send.
     private func choose(_ command: NativeCommand) {

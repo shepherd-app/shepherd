@@ -21,6 +21,17 @@ struct ProjectConversationModelCheck {
         restricted.newThreadModels = [other]
         restricted.enabledHarnesses = ["kestrel"]
         precondition(ProjectConversationModel.picker(restricted, lead: nil).models.tabs == [.recent, .harness(.kestrel)])
+        let spark = "muse:meta/muse-spark-1.3"
+        let unavailable = ModelListing(models: [], defaultModel: nil, newThreadModels: [],
+                                       enabledHarnesses: ["muse"], failedHarnesses: ["muse"])
+        let running = ProjectConversationModel.picker(unavailable, lead: nil, current: spark)
+        precondition(running.listing.models == [spark] && running.models.failedBeside(.muse))
+        precondition(running.models.rail().last?.signIn == false && unavailable.forNewThreads.models.isEmpty)
+        var signedOut = unavailable
+        signedOut.failedHarnesses = nil
+        signedOut.museEmptyReason = .loggedOut
+        let logout = ProjectConversationModel.picker(signedOut, lead: nil, current: spark)
+        precondition(logout.listing.models.isEmpty && logout.models.rail().last?.signIn == true)
         let legacy = ModelListing(models: [first], defaultModel: first)
         precondition(ProjectConversationModel.picker(legacy, lead: nil).listing == legacy)
         precondition(ProjectConversationModel.engine(agent: nil, saved: other) == .kestrel)
@@ -127,6 +138,31 @@ struct ProjectConversationModelCheck {
         precondition(events == ["save \(second) unchanged", "save high"], "The lead's client alone clamps and applies its pending choices")
         run.cancel()
         await run.value
+        let unset = NativeThreadSnapshot(piSessionID: "unset", generation: "unset", revision: 1, running: true,
+                                         model: "meta/spark", thinking: nil, thinkingLevels: ["low"],
+                                         supportedActions: ["setModel", "setThinking"], dialogsSupported: false,
+                                         dialogs: [], messages: [], provisional: [], clipped: false)
+        let muse = NativeThreadStore()
+        let session = Task {
+            await muse.run { request in
+                switch request {
+                case .snapshot: return .snapshot(value: unset)
+                case .setThinking(_, _, let operation, let level):
+                    events.append("unset " + level)
+                    return .accepted(operationID: operation)
+                default: preconditionFailure("Unexpected action")
+                }
+            }
+        }
+        let until = ContinuousClock.now + .seconds(5)
+        while !muse.ready && ContinuousClock.now < until { await Task.yield() }
+        project.lead = nil
+        precondition(muse.ready && muse.thinking == nil)
+        precondition(project.levels(muse, engine: .muse, listing: nil, allLevels: true).map(\.id) == ["low"])
+        await muse.setThinking("low")
+        precondition(events.last == "unset low")
+        session.cancel()
+        await session.value
         print("PASS: Project picker catalogs, saved and live settings, refusal, compatibility and lead ownership")
     }
 }

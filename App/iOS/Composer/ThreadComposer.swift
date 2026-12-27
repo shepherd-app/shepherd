@@ -142,7 +142,7 @@ struct ThreadComposer: View {
             if let error = state.attachmentError {
                 banner(error, failed: true)
             }
-            if dictates, let problem = MobileDictation.shared.problems[dictationKey] {
+            if dictates, let problem = MobileDictation.shared.driver.problems[dictationKey] {
                 banner(problem, failed: true)
             }
             ForEach(store.widgets) { widget in
@@ -235,7 +235,7 @@ struct ThreadComposer: View {
         }
         .onDisappear {
             state.saveDraft(store)
-            MobileDictation.shared.leave(dictationKey)
+            MobileDictation.shared.driver.leave(dictationKey)
             navigator.composerLeft(field: fieldID)
         }
         // iPad keeps a thread mounted behind the one shown: one no longer shown, or under the side pane, gives up the
@@ -243,7 +243,7 @@ struct ThreadComposer: View {
         .onChange(of: !detailActive || covered) { _, unseen in
             guard unseen else { return }
             focused = false
-            MobileDictation.shared.leave(dictationKey)
+            MobileDictation.shared.driver.leave(dictationKey)
         }
         // This host's shared vocabulary, for the next dictation here (never waited on).
         .task(id: host?.phase.isConnected == true && dictates) {
@@ -284,8 +284,8 @@ struct ThreadComposer: View {
             if let takes, project == nil { hosts.noteTakesImages(takes, host: ref.host) }
         }
         // Whether the thread's model takes a thinking level: the host's catalog, once per connection.
-        .task(id: ModelsAsk(session: host?.modelCatalogID, thinking: store.thinking != nil && store.supportedActions.contains("setThinking"))) {
-            if store.thinking != nil && store.supportedActions.contains("setThinking") { await state.loadModels(host: host) }
+        .task(id: ModelsAsk(session: host?.modelCatalogID, thinking: store.supportedActions.contains("setThinking"))) {
+            if store.supportedActions.contains("setThinking") { await state.loadModels(host: host) }
         }
         .sheet(isPresented: Binding(get: { presentation.showingContext }, set: { presentation.showingContext = $0 }).whenActive(detailActive)) {
             ContextDetailsSheet(store: store, live: live) { id in presentation.find(id) }
@@ -376,12 +376,16 @@ struct ThreadComposer: View {
         let stacked = stacks(narrow: narrow, compact: compact, suggesting: suggesting)
         let suggestion = suggests && state.attachments.isEmpty && state.pendingImports == 0 ? store.composerSuggestion : nil
         // A command draft shows in mono while its list is open (iPadPortrait).
-        let listening = dictates ? MobileDictation.shared.live(for: dictationKey) : nil
+        let listening = dictates ? MobileDictation.shared.driver.live(for: dictationKey) : nil
         let fieldView = field(store: store, state: state, live: live, placeholder: placeholder, command: state.matches != nil,
                               dictation: listening?.display, suggestion: listening == nil ? suggestion : nil, suggestionFills: stacked)
-        let micView = SHDictationButton(listening: false) { MobileDictation.shared.toggle(dictationComposer(store: store, state: state)) }
+        let micView = SHDictationButton(listening: false) { MobileDictation.shared.driver.toggle(dictationComposer(store: store, state: state)) }
         // Stacked, the mic sits beside the + (DuoComposerA); otherwise inside the field, before the model (DictationAPhoneIdle).
         let micLeads = stacked && plus.drawn
+        let attachButton = AttachButton(state: state, enabled: live, offersImages: plus.offersImages, commands: offersCommands ? {
+            if store.draft.isEmpty { store.draft = "/" }
+            focused = true
+        } : nil)
         let trailingView = HStack(spacing: 0) {
             if dictates && !micLeads { micView }
             if offersModel(store) {
@@ -416,26 +420,18 @@ struct ThreadComposer: View {
                     fieldView
                     DictationListeningRow(live: listening)
                 }
-                let controls = DictationTouchControls(cancel: { MobileDictation.shared.cancel() }, insert: { MobileDictation.shared.stop() })
+                let controls = DictationTouchControls(cancel: { MobileDictation.shared.driver.cancel() }, insert: { MobileDictation.shared.driver.stop() })
                     .padding(.vertical, SH.Space.s)
                 // The + stays where it is (DictationAPhone keeps it at the left while listening).
                 if plus.drawn {
-                    SHCapsuleComposer {
-                        AttachButton(state: state, enabled: live, offersImages: plus.offersImages, commands: offersCommands ? {
-                            if store.draft.isEmpty { store.draft = "/" }
-                            focused = true
-                        } : nil)
-                    } field: { words } trailing: { controls } action: { EmptyView() }
+                    SHCapsuleComposer { attachButton } field: { words } trailing: { controls } action: { EmptyView() }
                 } else {
                     SHCapsuleComposer { words } trailing: { controls } action: { EmptyView() }
                 }
             } else if plus.drawn {
                 SHCapsuleComposer {
                     HStack(spacing: 0) {
-                        AttachButton(state: state, enabled: live, offersImages: plus.offersImages, commands: offersCommands ? {
-                            if store.draft.isEmpty { store.draft = "/" }
-                            focused = true
-                        } : nil)
+                        attachButton
                         if dictates && micLeads { micView }
                     }
                 } field: { fieldView } trailing: { trailingView } action: { actionView }
@@ -535,7 +531,7 @@ struct ThreadComposer: View {
             return true
         case .send:
             // While dictation listens there is no Send: ✓ keeps the words first.
-            guard MobileDictation.shared.live(for: dictationKey) == nil, canSend(store: store, state: state, live: live) else { return true }
+            guard MobileDictation.shared.driver.live(for: dictationKey) == nil, canSend(store: store, state: state, live: live) else { return true }
             if let conversation { sendToProject(conversation, store: store, state: state) }
             else { submit(NativeSendChoice.wait.delivery, store: store, state: state) }
             return true
@@ -563,7 +559,7 @@ struct ThreadComposer: View {
     // MARK: Dictation
 
     /// Dictation's experiment is on here (never a design's chat).
-    private var dictates: Bool { MobileDictation.shared.enabled && !designChat }
+    private var dictates: Bool { MobileDictation.shared.driver.enabled && !designChat }
 
     private var dictationKey: String { MobileDictation.key(ref, window: window.id) }
 
@@ -812,18 +808,23 @@ struct ThreadComposer: View {
             store.draft = draft
         case .pick(let reference, let draft)?:
             store.draft = draft
-            let designs = MobileDesigns.of(hosts)
-            let state = project?.composer ?? ComposerStates.shared.state(for: ref)
-            let host = ref.host
-            Task {
-                do { try await designs.attachReference(reference, to: store, host: host) } catch {
-                    state.attachmentError = "That design reference didn't attach: \(MobileDesignsError.words(error))"
-                }
-            }
+            attach([reference], to: store, state: project?.composer ?? ComposerStates.shared.state(for: ref))
         case .link(let draft)?:
             store.draft = draft
         case nil:
             break
+        }
+    }
+
+    private func attach(_ references: [DesignReference], to store: NativeThreadStore, state: ComposerState) {
+        let designs = MobileDesigns.of(hosts)
+        let host = ref.host
+        Task {
+            for reference in references {
+                do { try await designs.attachReference(reference, to: store, host: host) } catch {
+                    state.attachmentError = "That design reference didn't attach: \(MobileDesignsError.words(error))"
+                }
+            }
         }
     }
 
@@ -832,15 +833,7 @@ struct ThreadComposer: View {
     private func pasteReferences(store: NativeThreadStore, state: ComposerState, from old: String, to new: String) {
         guard store.supports("designReferences"), conversation == nil, let pasted = ComposerReferencePaste.extract(new, previous: old) else { return }
         store.draft = pasted.draft
-        let designs = MobileDesigns.of(hosts)
-        let host = ref.host
-        Task {
-            for reference in pasted.references {
-                do { try await designs.attachReference(reference, to: store, host: host) } catch {
-                    state.attachmentError = "That design reference didn't attach: \(MobileDesignsError.words(error))"
-                }
-            }
-        }
+        attach(pasted.references, to: store, state: state)
     }
 
     private func banner(_ text: String, failed: Bool = false) -> some View {

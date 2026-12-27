@@ -850,6 +850,6 @@ struct ThreadProjectionTests {
         ("plain", "plain"),
     ])
     func ansiIsStrippedFromWidgetText(input: String, expected: String) {
-        #expect(RPCThreadState.stripANSI(input) == expected)
+        #expect(AppProcesses.stripANSI(input) == expected)
     }
 }

@@ -517,7 +517,7 @@ final class NewThreadModel {
     /// only while the initiating presentation still owns completion.
     @discardableResult
     func start() -> Task<Void, Never>? {
-        guard let creation = NewThreadRules.creation(draft), let hostID, let client = hosts.host(hostID)?.connectedClient else { return nil }
+        guard let creation = NewThreadRules.creation(draft, listing: models), let hostID, let client = hosts.host(hostID)?.connectedClient else { return nil }
         if let modelBlocker { errorText = modelBlocker; return nil }
         starting = true
         errorText = nil
@@ -537,7 +537,7 @@ final class NewThreadModel {
             keptPrompt.opened()
             // The prompt shows while the host's pi starts, as the row the host's first snapshot carries.
             if let opening = OpeningPrompt(creation.initialPrompt, agentID: agentID) {
-                threads.store(for: ref).preview(opening.preview(model: creation.model, thinking: creation.thinking.rawValue))
+                threads.store(for: ref).preview(opening.preview(model: creation.model, thinking: creation.thinking?.rawValue))
             }
             starting = false
             guard let presentationID, navigator.presented?.id == presentationID else { return }

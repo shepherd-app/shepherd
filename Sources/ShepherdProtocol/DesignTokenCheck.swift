@@ -361,13 +361,7 @@ public enum DesignTokenCheck {
         }
 
         func line(_ offset: Int) -> Int {
-            var low = 0
-            var high = starts.count - 1
-            while low < high {
-                let mid = (low + high + 1) >> 1
-                if starts[mid] <= offset { low = mid } else { high = mid - 1 }
-            }
-            return low + 1
+            DesignMarkupScan.line(at: offset, in: starts)
         }
     }
 }

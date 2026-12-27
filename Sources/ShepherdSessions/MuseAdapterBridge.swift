@@ -50,7 +50,11 @@ final class MuseBridge: ToolHookAdapter {
     private var instructions = [String: String]()
     var sentInstructions = [String: String]()
     var history: MuseHistory
-    var model: String
+    var model: String {
+        didSet {
+            if oldValue != model { invalidateEfforts() }
+        }
+    }
     var thinking: String?
     var turn: String?
     var started = false
@@ -63,11 +67,21 @@ final class MuseBridge: ToolHookAdapter {
     var queued: [(turn: String, command: String, text: String)] = []
     var stats: MuseFrame = [:]
     var capabilities: [String] = []
-    private var pending: [Int: Reply] = [:]
+    private var pending: [Int: (method: String, reply: Reply)] = [:]
     private var nextID = 0
     private var ready = false
     private var waiting: [MuseFrame] = []
-    static let levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+    // Only the current session's own model/list can authorize a live change.
+    private var switchingModel = false
+    private var selectionRevision = 0
+    private var modelEfforts: [String]?
+
+    private func invalidateEfforts() {
+        selectionRevision += 1
+        modelEfforts = nil
+    }
+
+    var currentEfforts: [String] { switchingModel ? [] : modelEfforts ?? [] }
 
     init(configuration: MuseConfiguration, host: @escaping Sink, server: @escaping Sink) throws {
         var configuration = configuration
@@ -110,7 +124,7 @@ final class MuseBridge: ToolHookAdapter {
 
     func request(_ method: String, _ params: MuseFrame, reply: @escaping Reply) throws {
         nextID += 1
-        pending[nextID] = reply
+        pending[nextID] = (method, reply)
         var frame: MuseFrame = ["jsonrpc": "2.0", "id": nextID, "method": method]
         if !params.isEmpty { frame["params"] = params }
         try server(frame)
@@ -168,8 +182,15 @@ final class MuseBridge: ToolHookAdapter {
                     throw MuseFailure("Update Muse Code to verify the subscription before starting a thread.")
                 }
                 try bridge.request("account/read", [:]) { bridge, result, error in
-                    guard error == nil, result["state"] as? String == "accountLogin" else {
+                    guard error == nil, let state = result["state"] as? String,
+                          ["accountLogin", "loggedOut", "apiKey", "envKey"].contains(state) else {
+                        throw MuseFailure("Couldn’t check the Muse Code account. Try again.")
+                    }
+                    if state == "loggedOut" {
                         throw MuseFailure("Sign in to a subscription or add a key in Shepherd Settings ▸ Muse Code.")
+                    }
+                    guard state == "accountLogin" else {
+                        throw MuseFailure("A Muse Code API key takes priority on this Mac. Check your Muse Code account settings.")
                     }
                     bridge.initialized = true
                     try bridge.openWhenRegistered()
@@ -269,6 +290,7 @@ final class MuseBridge: ToolHookAdapter {
             try destination.bind(id)
             // A subagent of the session left behind can still have a card up.
             if replacing != nil { for key in Array(bridge.dialogs.keys) { try bridge.settled(key, timedOut: nil) } }
+            bridge.invalidateEfforts()
             bridge.history = destination
             bridge.reports.removeAll()
             bridge.sentInstructions.removeAll()
@@ -323,15 +345,24 @@ final class MuseBridge: ToolHookAdapter {
         }
     }
 
+    /// An MSP authRequired on a send isn't account/read: neither logout nor the
+    /// underlying reason is known. Point at the billing lane this adapter used.
+    var sendAuthenticationFailure: String {
+        let access = configuration.subscription ? "Meta subscription" : "saved Meta key"
+        return "Muse Code couldn’t authenticate this request. Check your \(access) in Settings ▸ Muse Code, then send your message again."
+    }
+
     func receiveServer(_ frame: MuseFrame) throws {
         guard let method = frame["method"] as? String else {
-            guard let id = frame["id"] as? Int, let reply = pending.removeValue(forKey: id) else { return }
+            guard let id = frame["id"] as? Int, let (method, reply) = pending.removeValue(forKey: id) else { return }
             let error = frame["error"] as? MuseFrame
             let result = frame["result"] as? MuseFrame
             let failure: String?
             // Do not proxy arbitrary error.data or diagnostics: invalid MCP configuration
             // can include credentials. Branch on the stable category, not server prose.
             switch (error?["data"] as? MuseFrame)?["kind"] as? String {
+            case "authRequired" where method == "turn/start" || method == "turn/steer":
+                failure = sendAuthenticationFailure
             case "inputTooLarge": failure = "The message is too large for Muse Code. Shorten it or remove an attachment."
             case "backpressured", "overloaded": failure = "Muse Code is busy. Try again shortly."
             case "sessionInUse": failure = "This Muse Code session is already open."
@@ -386,6 +417,7 @@ final class MuseBridge: ToolHookAdapter {
             var data: MuseFrame = ["sessionId": history.session, "sessionFile": history.file.path,
                                    "model": ["provider": "meta", "id": model], "isStreaming": turn != nil || settling != nil || waitingEnding != nil]
             data["thinkingLevel"] = thinking
+            data["thinkingLevels"] = currentEfforts
             try respond(frame, data)
         case "get_messages": try respond(frame, history.page(frame))
         case "get_session_stats": try respond(frame, stats)
@@ -394,7 +426,17 @@ final class MuseBridge: ToolHookAdapter {
             try respond(frame)
         case "get_commands": try respond(frame, ["commands": commands + MuseSkills(configuration.skillRoots).commands])
         case "refresh_skills": try respond(frame, ["changed": true])
-        case "get_available_thinking_levels": try respond(frame, ["levels": Self.levels])
+        case "get_available_thinking_levels":
+            if switchingModel || modelEfforts != nil { return try respond(frame, ["levels": currentEfforts]) }
+            let revision = selectionRevision
+            try request("model/list", [:]) { bridge, result, error in
+                guard revision == bridge.selectionRevision else { return try bridge.respond(frame, error: "Model changed.") }
+                let rows = error == nil ? result["models"] as? [MuseFrame] : nil
+                if let rows, let levels = MuseHarness.listing(rows).thinkingLevels?["meta/" + bridge.model] {
+                    bridge.modelEfforts = levels
+                }
+                try bridge.respond(frame, ["levels": bridge.currentEfforts])
+            }
         case "prompt": try prompt(frame)
         case "abort", "abort_retry":
             // A report held for a turn of its own must not restart what was stopped; its words go with the next prompt.
@@ -441,15 +483,24 @@ final class MuseBridge: ToolHookAdapter {
             guard frame["provider"] as? String == "meta", let id = frame["modelId"] as? String, !id.isEmpty else {
                 return try respond(frame, error: "Choose a Muse Code model.")
             }
+            guard !switchingModel else { return try respond(frame, error: "Model change in progress.") }
+            // The server may switch before acknowledging. Block effort writes now,
+            // not just when the reply or modelChanged event arrives. A rejection
+            // leaves the old evidence intact unless an event changed the model.
+            switchingModel = true
+            selectionRevision += 1
             try command("session/setModel", ["model": ["modelId": id, "providerId": "meta"]]) { bridge, _, error in
+                bridge.switchingModel = false
                 if error == nil { try bridge.changeContextModel(id) }
                 try bridge.respond(frame, error: error)
             }
         case "set_thinking_level":
-            guard let level = frame["level"] as? String, Self.levels.contains(level) else {
+            guard let level = frame["level"] as? String, currentEfforts.contains(level) else {
                 return try respond(frame, error: "Unsupported Muse Code reasoning level.")
             }
+            let revision = selectionRevision
             try command("session/setReasoningEffort", ["reasoningEffort": level == "off" ? "none" : level]) { bridge, _, error in
+                guard revision == bridge.selectionRevision else { return try bridge.respond(frame, error: "Model changed.") }
                 if error == nil { bridge.thinking = level }
                 try bridge.respond(frame, error: error)
             }
@@ -559,13 +610,9 @@ final class MuseBridge: ToolHookAdapter {
         }
     }
 
-    private static func contextText(_ rows: [MuseFrame]) -> [String] {
-        rows.compactMap { $0["context"] as? Bool == false ? nil : $0["content"] as? String }
-    }
-
     /// Rows the model reads with whatever it is sent next.
     private func keepForModel(_ rows: [MuseFrame]) {
-        reports += Self.contextText(rows).map { Self.reportHeader + $0 }
+        reports += AdapterGates.contextText(rows).map { Self.reportHeader + $0 }
     }
 
     /// What the session spent since the host was last told.
@@ -584,7 +631,7 @@ final class MuseBridge: ToolHookAdapter {
             let timedOut = answer["timedOut"] as? Bool == true
             let rows = timedOut ? [gates.timeoutNote("before the turn ended")] : answer["messages"] as? [MuseFrame] ?? []
             try say(rows)
-            let back = Self.contextText(rows.filter { !AdapterGates.isHelperReport($0) }).joined(separator: "\n")
+            let back = AdapterGates.contextText(rows.filter { !AdapterGates.isHelperReport($0) }).joined(separator: "\n")
             if outcome == "completed", answer["continue"] as? Bool == true, !back.isEmpty {
                 keepForModel(rows.filter(AdapterGates.isHelperReport))
                 try submit(["type": "custom_message", "content": back, "message": back, Self.carried: true,

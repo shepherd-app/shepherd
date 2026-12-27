@@ -122,19 +122,6 @@ enum CaptureVideo {
         return (drawn, drawn.cropping(to: rect) ?? drawn)
     }
 
-    /// `image` no wider or taller than `longest` pixels.
-    static func scaled(_ image: CGImage, longest: Int) -> CGImage {
-        let scale = Double(longest) / Double(max(image.width, image.height))
-        guard scale < 1 else { return image }
-        let width = max(1, Int(Double(image.width) * scale)), height = max(1, Int(Double(image.height) * scale))
-        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return image }
-        context.interpolationQuality = .high
-        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-        return context.makeImage() ?? image
-    }
-
     /// The sheet the agent reads: `images` in a grid, each with its label chip at the top left and
     /// its time chip at the bottom right (CaptureSheet).
     static let sheetWidth: CGFloat = 2000
@@ -220,7 +207,7 @@ enum CaptureBuilder {
 
     /// The longest side a key frame keeps for the contact sheet: its cell's width, no more.
     static func sheetCellPixels(frames: Int) -> Int {
-        Int(CaptureVideo.sheetWidth) / CaptureSheetLayout.columns(frames)
+        Int(CaptureVideo.sheetWidth) / CaptureSheetGeometry.columns(frames)
     }
 
     /// The moments that could be key frames: marks finished, flag words said, clicks, the front
@@ -248,7 +235,7 @@ enum CaptureBuilder {
         let picks = CaptureKeyframes.select(candidates(manifest, visual: changes.map(\.at)), duration: manifest.duration)
         let reader = try await CaptureVideo.FrameReader(asset, manifest: manifest)
         // The person's poster: the first frame as it was recorded, no ink, never sent to the agent.
-        let poster = CaptureVideo.scaled(try await reader.frame(at: 0), longest: posterPixels)
+        let poster = CapturePoster.scaled(try await reader.frame(at: 0), longest: posterPixels)
         if let jpeg = CaptureShot.jpeg(poster) { try CapturePaths.write(jpeg, as: posterFile, in: folder) }
         let framesDir = try CapturePaths.directory("frames", in: folder)
         let events = manifest.timeline
@@ -285,7 +272,7 @@ enum CaptureBuilder {
             }
             frames.append(.init(number: number, at: pick.at, file: "frames/" + name, reasons: pick.reasons,
                                 crop: crop.map(CaptureRect.init), full: fullFile))
-            cells.append(CaptureVideo.scaled(image, longest: sheetCellPixels(frames: picks.count)))
+            cells.append(CapturePoster.scaled(image, longest: sheetCellPixels(frames: picks.count)))
         }
         manifest.frames = frames
         guard let sheet = CaptureVideo.sheet(cells, labels: frames.map { "#\($0.number)" },

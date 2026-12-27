@@ -18,11 +18,7 @@ struct DesignLayoutView: View {
     var body: some View {
         let _ = SHRenderProbe.tick("layout.design")
         HStack(spacing: 0) {
-            DesignCanvasPane(screen: vm.designScreen(designID), vm: vm, showsGitNotices: true, designName: vm.design(designID)?.name ?? "",
-                             anotherDirection: { [vm, designID, agent = thread.agentID, pane = thread.paneID] in
-                                 vm.designScreen(designID).draftAnotherDirection(store: vm.threadStores.store(for: agent),
-                                                                                  input: vm.threadStores.input(for: agent)) { vm.focusedPaneID = pane }
-                             })
+            DesignCanvasPane(screen: vm.designScreen(designID), vm: vm, showsGitNotices: true, designName: vm.design(designID)?.name ?? "")
             DesignChatPane(vm: vm, screen: vm.designScreen(designID), model: model, thread: thread)
                 .designChatCard()
         }
@@ -50,9 +46,6 @@ struct DesignCanvasPane: View {
     var vm: ShepherdViewModel? = nil
     var showsGitNotices = false
     var designName = ""
-    /// "Ask for another direction" (the dashed tile after the last board): puts the words in the
-    /// design chat's composer. nil where the canvas has no chat beside it.
-    var anotherDirection: (() -> Void)?
 
     /// The notices over the canvas that come and go: one arriving slides the others along.
     private var noticeIDs: [UUID] {
@@ -66,7 +59,7 @@ struct DesignCanvasPane: View {
         SHDesignCanvas(boards: screen.boards, viewport: $screen.viewport, tool: $screen.tool,
                        selection: screen.selectionRings, hover: screen.hoverRing,
                        pins: screen.pins, openPin: { screen.openThread($0) }, popoverAnchor: screen.popoverAnchor,
-                       notes: screen.notes, actions: actions, anotherDirection: screen.canAsk ? anotherDirection : nil,
+                       notes: screen.notes, actions: actions,
                        move: { screen.move($0) },
                        contextMenu: referencing ? { [designName] pick in
                            await screen.contextMenu(for: pick, designName: designName, keys: KeybindingsStore.shared)
@@ -140,17 +133,6 @@ struct DesignCanvasPane: View {
             duplicate: { screen.duplicate(path) },
             play: screen.isInteractive(path) ? { screen.present(path) } : nil,
             implement: screen.referenceActions == nil ? nil : { screen.implementSelection(designName: designName) }))
-    }
-}
-
-extension DesignScreenModel {
-    /// "Ask for another direction": the chat's tab with "Draw another direction" in its composer
-    /// (after what is already drafted), which takes the keyboard. Nothing is sent until the person sends it.
-    func draftAnotherDirection(store: NativeThreadStore, input: ThreadInput, focus: () -> Void) {
-        store.draft = ComposerInsertion.inserting(Self.anotherDirectionDraft, into: store.draft)
-        paneTab = .chat
-        focus()
-        input.focus()
     }
 }
 

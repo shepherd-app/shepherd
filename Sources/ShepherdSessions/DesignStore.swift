@@ -485,9 +485,7 @@ public final class DesignStore: @unchecked Sendable {
             try Self.compare(baseRevision, design.revision)
             let files = try self.files(of: id, &design)
             guard files[path] != nil else { throw DesignStoreError.noSuchBoard(path) }
-            let data: Data
-            do { data = try Data(contentsOf: self.fileURL(id, path)) } catch { throw DesignStoreError.noSuchBoard(path) }
-            let old = String(decoding: data, as: UTF8.self)
+            let old = try self.boardText(id, path)
             let applied: DesignBoardEdits.Applied
             switch Result(catching: { () throws(DesignBoardEdits.Failure) in
                 try DesignBoardEdits.apply(edits, to: old)
@@ -2212,9 +2210,7 @@ public final class DesignStore: @unchecked Sendable {
                     throw DesignStoreError.noSuchBoard(draft.board)
                 }
                 if templates[draft.board] == nil {
-                    let data: Data
-                    do { data = try Data(contentsOf: try self.fileURL(id, draft.board)) } catch { throw DesignStoreError.noSuchBoard(draft.board) }
-                    templates[draft.board] = DesignTemplate(board: String(decoding: data, as: UTF8.self))
+                    templates[draft.board] = DesignTemplate(board: try self.boardText(id, draft.board))
                 }
                 guard let element = DesignElementID(board: draft.board.viewName, tid: draft.tid, path: draft.path),
                       let template = templates[draft.board], template.element(for: element) != nil else {

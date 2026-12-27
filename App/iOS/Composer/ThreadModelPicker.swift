@@ -66,9 +66,11 @@ struct ThreadModelPicker: View {
 
     private var levels: [NativeThinkingLevel] {
         if let conversation { return conversation.levels(store, engine: engine, listing: listing, allLevels: allLevels) }
+        let catalog = listing ?? state.models
+        let levels = NativeThinkingLevel.live(store.thinkingLevels, engine: engine, catalog: current.flatMap { catalog?.thinkingLevels?[$0] })
         let offered = NativeThinkingLevel.offered(thinking: store.thinking, supportedActions: store.supportedActions, model: current,
-                                                  listing: listing ?? state.models, levels: store.thinkingLevels)
-        return offered ? store.thinkingLevels : []
+                                                  listing: catalog, levels: levels, reported: store.snapshot?.thinkingLevels != nil)
+        return offered ? levels : []
     }
 
     private var settings: HarnessPickerSettings {
@@ -148,7 +150,7 @@ struct ThreadModelPicker: View {
     private func adopt(_ source: ModelListing) {
         failure = nil
         if conversation?.lead == nil { state.adoptModels(source) }
-        let (listing, next) = ProjectConversationModel.picker(source, lead: conversation?.lead)
+        let (listing, next) = ProjectConversationModel.picker(source, lead: conversation?.lead, current: conversation == nil && engine == .muse ? current : nil)
         self.listing = listing
         if next != models { models = next }
     }
