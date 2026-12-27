@@ -85,9 +85,8 @@ extension FleetDispatch {
                 }
             } else {
                 // This host doesn't keep an index of that checkout (a thread's worktree it hasn't been told of yet): scan it now.
-                let overrides = FleetExclusions.Overrides(excluded: excludes.excluded, included: excludes.included)
                 let scratch = FleetContentIndex(root: pin.root, storage: outgoing.appendingPathComponent("index-\(id.uuidString.lowercased())", isDirectory: true),
-                                                exclusions: FleetExclusions(overrides: overrides), isCheckout: isCheckout, latency: 0.05)
+                                                exclusions: FleetExclusions(overrides: excludes), isCheckout: isCheckout, latency: 0.05)
                 scratch.queue.sync { scratch.start() }
                 temporary = scratch
                 index = scratch

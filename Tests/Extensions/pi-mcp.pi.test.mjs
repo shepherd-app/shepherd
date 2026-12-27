@@ -34,7 +34,6 @@ test("a deferred server costs a tool_search declaration and a line of prompt, no
     assert.ok(!direct.tools.includes("tool_search"));
   });
   const deferredCost = total(deferred) - total(none), directCost = total(direct) - total(none);
-  console.log(`prompt cost over no MCP: deferred +${deferredCost} chars, direct +${directCost} chars (26 tools)`);
   assert.ok(deferredCost < 1200, `deferred adds ${deferredCost} characters`);
   assert.ok(directCost > 12 * deferredCost, `direct adds ${directCost} characters, deferred ${deferredCost}`);
 });

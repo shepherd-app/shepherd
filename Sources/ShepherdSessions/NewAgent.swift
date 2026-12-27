@@ -29,6 +29,8 @@ public struct NewAgentConfig: Sendable {
     public var requestedThinking: ThinkingLevel?
     /// The thread had no level where it came from (a moved thread): it keeps none, and its harness decides, instead of `thinking`.
     public var leavesThinkingUnset = false
+    /// Only the incoming conversation can prove resume, never the locally added move note.
+    var resumesMovedPi = false
     /// Set for a saved engine/picker identity, including a legacy bare Pi row.
     public var launchEngine: AgentEngine?
     /// A stated preference pins only an otherwise unqualified request.

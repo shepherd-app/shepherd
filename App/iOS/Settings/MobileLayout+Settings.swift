@@ -113,8 +113,6 @@ extension MobileLayout {
 
     // MARK: Hooks
 
-    /// A hook's row on the phone (MobileHooks): two lines of command over its matcher and source.
-    static let hookRowHeight: CGFloat = 64
     /// A hook's row on the iPad and a file's row in Sources (iPadHooks, MobileHookSources).
     static let hookCompactRowHeight: CGFloat = 56
     /// The matcher chip's height on the iPad and in Matches.

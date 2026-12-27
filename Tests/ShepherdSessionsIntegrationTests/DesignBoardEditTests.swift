@@ -11,6 +11,7 @@ import ShepherdTestSupport
 struct DesignBoardEditStoreTests {
     static let a = try! DesignPath.validate("A.dc.html")
     static let b = try! DesignPath.validate("B.dc.html")
+    private let store = DesignToolsStoreTests()
 
     /// A board with `lines` paragraphs `<p>line-N</p>`, one per line.
     static func board(lines: Int = 3, head: String = DesignBoardCheck.supportScript) -> String {
@@ -34,17 +35,8 @@ struct DesignBoardEditStoreTests {
         """
     }
 
-    private func serverWithDesign() async throws -> (h: ScratchServer, design: Design) {
-        let h = try ScratchServer.fresh()
-        return (h, try await h.emptyDesign())
-    }
-
-    private func files(_ h: ScratchServer, _ design: Design) -> [String: Data] {
-        DesignTests.contents(of: h.server.designs.projectFolder(for: design.id))
-    }
-
     @Test func anEditChangesOnlyWhatItNamesKeepsTheOldVersionAndBroadcastsOnce() async throws {
-        let (h, design) = try await serverWithDesign()
+        let (h, design) = try await store.serverWithDesign()
         defer { h.stop() }
         let before = try await h.server.writeDesignBoard(design.id, path: Self.a, source: Self.board())
         await drainMainQueue()
@@ -76,7 +68,7 @@ struct DesignBoardEditStoreTests {
     }
 
     @Test func anEditThatChangesNothingKeepsTheRevisionAndPushesNothing() async throws {
-        let (h, design) = try await serverWithDesign()
+        let (h, design) = try await store.serverWithDesign()
         defer { h.stop() }
         let written = try await h.server.writeDesignBoard(design.id, path: Self.a, source: Self.board())
         await drainMainQueue()
@@ -96,13 +88,13 @@ struct DesignBoardEditStoreTests {
         ("no edits", [], "invalid_edit"),
     ] as [(String, [DesignBoardEdit], String)])
     func aFailedEditChangesNothing(_ why: String, _ edits: [DesignBoardEdit], _ code: String) async throws {
-        let (h, design) = try await serverWithDesign()
+        let (h, design) = try await store.serverWithDesign()
         defer { h.stop() }
         _ = try await h.server.writeDesignBoard(design.id, path: Self.a, source: Self.board())
         _ = try await h.server.writeDesignBoard(design.id, path: Self.a, source: Self.board(lines: 4))
         await drainMainQueue()
         h.broadcasts.withValue { $0.removeAll() }
-        let project = files(h, design), snapshot = try await h.server.designSnapshot(design.id)
+        let project = store.files(h, design), snapshot = try await h.server.designSnapshot(design.id)
         let versions = try await h.server.designVersions(design.id, path: Self.a)
 
         do {
@@ -113,18 +105,18 @@ struct DesignBoardEditStoreTests {
             #expect(error.description.contains("nothing was changed"), "\(why): \(error)")
         }
         await drainMainQueue()
-        #expect(files(h, design) == project, "\(why): the files")
+        #expect(store.files(h, design) == project, "\(why): the files")
         #expect(try await h.server.designSnapshot(design.id) == snapshot, "\(why): the revision")
         #expect(try await h.server.designVersions(design.id, path: Self.a) == versions, "\(why): the versions")
         #expect(h.broadcasts.current.isEmpty, "\(why): no broadcast")
     }
 
     @Test func anEditOfAMissingBoardOrAStaleRevisionIsRefused() async throws {
-        let (h, design) = try await serverWithDesign()
+        let (h, design) = try await store.serverWithDesign()
         defer { h.stop() }
         let written = try await h.server.writeDesignBoard(design.id, path: Self.a, source: Self.board())
         _ = try await h.server.writeDesignBoard(design.id, path: Self.a, source: Self.board(lines: 4))
-        let project = files(h, design)
+        let project = store.files(h, design)
         await #expect(throws: DesignStoreError.noSuchBoard(Self.b)) {
             try await h.server.editDesignBoard(design.id, path: Self.b, edits: [DesignBoardEdit(find: "a", replace: "b")])
         }
@@ -136,7 +128,7 @@ struct DesignBoardEditStoreTests {
         await #expect(throws: SessionServerError.self) {
             try await h.server.editDesignBoard(DesignID(), path: Self.a, edits: [DesignBoardEdit(find: "a", replace: "b")])
         }
-        #expect(files(h, design) == project)
+        #expect(store.files(h, design) == project)
     }
 
     /// The edit's result passes through the checks a whole-board write does, and is refused whole.
@@ -147,12 +139,12 @@ struct DesignBoardEditStoreTests {
         ("resizes the root only", DesignBoardEdit(find: "width: 390px; height: 844px", replace: "width: 400px; height: 844px"), "size_mismatch"),
     ] as [(String, DesignBoardEdit, String)])
     func aResultTheBoardChecksRefuseIsRefusedWhole(_ what: String, _ edit: DesignBoardEdit, _ code: String) async throws {
-        let (h, design) = try await serverWithDesign()
+        let (h, design) = try await store.serverWithDesign()
         defer { h.stop() }
         _ = try await h.server.writeDesignBoard(design.id, path: Self.a, source: Self.board())
         await drainMainQueue()
         h.broadcasts.withValue { $0.removeAll() }
-        let project = files(h, design), snapshot = try await h.server.designSnapshot(design.id)
+        let project = store.files(h, design), snapshot = try await h.server.designSnapshot(design.id)
         do {
             _ = try await h.server.editDesignBoard(design.id, path: Self.a, edits: [DesignBoardEdit(find: "<p>line-3</p>", replace: "<p>3</p>"), edit])
             Issue.record("an edit that \(what) was written")
@@ -161,12 +153,12 @@ struct DesignBoardEditStoreTests {
             #expect(error.description.contains("the edited A.dc.html can't be written"), "\(what): \(error)")
         }
         await drainMainQueue()
-        #expect(files(h, design) == project && h.broadcasts.current.isEmpty, "\(what): nothing changed")
+        #expect(store.files(h, design) == project && h.broadcasts.current.isEmpty, "\(what): nothing changed")
         #expect(try await h.server.designSnapshot(design.id) == snapshot)
     }
 
     @Test func anEditWarnsAsABoardWriteDoes() async throws {
-        let (h, design) = try await serverWithDesign()
+        let (h, design) = try await store.serverWithDesign()
         defer { h.stop() }
         _ = try await h.server.writeDesignBoard(design.id, path: Self.a, source: Self.board())
         let edited = try await h.server.editDesignBoard(design.id, path: Self.a, edits: [
@@ -178,7 +170,7 @@ struct DesignBoardEditStoreTests {
     /// Two edits to one board in flight together each apply to what the other left: they
     /// serialize on the store's queue, read, edit and write in one step, and neither is lost.
     @Test func concurrentEditsToOneBoardSerializeAndNeitherIsLost() async throws {
-        let (h, design) = try await serverWithDesign()
+        let (h, design) = try await store.serverWithDesign()
         defer { h.stop() }
         let count = 24
         let written = try await h.server.writeDesignBoard(design.id, path: Self.a, source: Self.board(lines: count))
@@ -207,7 +199,7 @@ struct DesignBoardEditStoreTests {
 
     /// An edit and a whole-board write to another board race without harm.
     @Test func editsToOneBoardAndWritesToAnotherDoNotDisturbEachOther() async throws {
-        let (h, design) = try await serverWithDesign()
+        let (h, design) = try await store.serverWithDesign()
         defer { h.stop() }
         _ = try await h.server.writeDesignBoard(design.id, path: Self.a, source: Self.board(lines: 8))
         try await withThrowingTaskGroup(of: Void.self) { group in

@@ -4,9 +4,9 @@ import ShepherdCore
 import ShepherdRemote
 
 extension MobileLayout {
-    /// New thread's prompt (the boards' 15pt) and its card's least height.
+    /// New thread's prompt (the boards' 15pt) and its card's least height (DuoRedesignClosedNewThread: 238pt).
     static let newThreadPromptSize: CGFloat = 15
-    static let newThreadCardHeight: CGFloat = 250
+    static let newThreadCardHeight: CGFloat = 238
     /// A Where it runs row's least height (the boards' 52).
     static let choiceRowHeight: CGFloat = 52
     /// An attached image's thumbnail.

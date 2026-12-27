@@ -9,7 +9,6 @@ import ShepherdRemote
 /// change shows once the host has made it. Removing forgets a space in Shepherd's record and stops its threads; no folder is touched.
 struct SpacesOrganizeScreen: View {
     @Environment(MobileHosts.self) private var hosts
-    @Environment(\.settingsColumn) private var inColumn
     @State private var problem: String?
     @State private var busy = false
 

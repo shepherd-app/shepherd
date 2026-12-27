@@ -80,7 +80,7 @@ final class ThreadHistoryAnchor {
 
     func cancel() {
         if rowID != nil {
-            ThreadScrollTrace.write("thread.write.M5", "history.cancel", in: scroll, target: rowID)
+            SHRenderProbe.scrollEvent("thread.write.M5", "history.cancel", from: scroll, target: rowID)
             position = ScrollPosition(idType: String.self)
         }
         generation &+= 1
@@ -178,7 +178,7 @@ final class ThreadHistoryAnchor {
         let clip = scroll.contentView
         var bounds = clip.bounds
         bounds.origin.y += delta
-        ThreadScrollTrace.write(actor, caller, in: scroll, target: rowID)
+        SHRenderProbe.scrollEvent(actor, caller, from: scroll, target: rowID)
         clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
         scroll.reflectScrolledClipView(clip)
     }

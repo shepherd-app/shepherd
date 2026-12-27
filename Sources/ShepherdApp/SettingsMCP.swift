@@ -59,7 +59,7 @@ struct MCPSettings<Extras: View>: View {
                                               note: store.connectedCount > 0 ? "\(store.connectedCount) connected" : nil)
                         }
                         if rows.isEmpty {
-                            SettingsRow(title: query.isEmpty ? emptyMessage : "No servers match") { EmptyView() }
+                            SettingsRow(title: query.isEmpty ? "No MCP servers yet." : "No servers match") { EmptyView() }
                         }
                         ForEach(rows) { row in
                             MCPListRow(row: row, hint: hint(row), tone: tone(row), actions: rowActions(row.name)).equatable()
@@ -214,10 +214,6 @@ struct MCPSettings<Extras: View>: View {
         entry.endpoint.isEmpty ? nil : "\(entry.kind == .remote ? "Remote" : "Local") · \(entry.endpoint)"
     }
 
-    private var emptyMessage: String {
-        "No MCP servers yet."
-    }
-
     private func importFile() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
@@ -337,7 +333,7 @@ struct MCPSignInSheetHost: View {
             openBrowser: { flow.openBrowserAgain() },
             cancel: close,
             done: close,
-            tryAgain: { flow.tryAgain() }))
+            tryAgain: { flow.start() }))
             .task(id: flow.succeeded) {
                 guard flow.succeeded else { return }
                 try? await Task.sleep(for: .seconds(1.5))

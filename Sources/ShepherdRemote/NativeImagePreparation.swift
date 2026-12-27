@@ -76,7 +76,7 @@ public enum NativeImagePreparation {
         return max(width, height)
     }
 
-    private static func encode(_ image: CGImage, as type: UTType, quality: Double? = nil) -> Data? {
+    public static func encode(_ image: CGImage, as type: UTType, quality: Double? = nil) -> Data? {
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil) else { return nil }
         var properties: [CFString: Any] = [:]

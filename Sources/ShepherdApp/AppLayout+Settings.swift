@@ -41,19 +41,14 @@ extension AppLayout {
     static let settingsTitleLine: CGFloat = 27
     /// A group's label line.
     static let settingsGroupHeaderHeight: CGFloat = 18
-    /// A row's content, density-scaled; the row adds 6pt above and below (`SHCardRowFrame`).
-    @MainActor static var settingsRowMinHeight: CGFloat { SH.Height.scaled(SHCardRowMetrics.settingsMinHeight) }
     /// Settings ▸ Keyboard: a changed shortcut's Reset, in Geist 12.
     static let shortcutResetSize: CGFloat = 12
     /// The page's explanation: 13.5/1.5.
-    static let settingsExplanationLineHeight: CGFloat = 1.5
     /// Text fields in a row (the Settings boards' 240pt, a port 100).
     static let settingsFieldWidth: CGFloat = SHSettingsControlMetrics.fieldWidth
     /// A popup's least width in a sheet (the Controls board's); on a Settings page a popup fits
     /// its value.
     static let settingsPopupWidth: CGFloat = 200
-    /// Wide pages fill the detail area, this far in from its sides.
-    static let settingsWideSides: CGFloat = 40
 
     // Settings ▸ Instructions.
     /// The editor: mono 12.5 on 21pt lines, 10pt above and below, a 34pt gutter of mono 10.5
@@ -147,22 +142,6 @@ extension AppLayout {
     static let mcpToolsSheetWidth: CGFloat = 460
     static let mcpToolsSheetHeight: CGFloat = 520
 
-    /// An experiment's card: a 36pt tile holding an 18pt glyph, the name in Geist 14/600 beside a
-    /// mono 10.5 tag 18pt tall, and a 12.5/1.5 description at most 620pt wide.
-    static let experimentTileSize: CGFloat = 36
-    static let experimentGlyphSize: CGFloat = 18
-    static let experimentNameSize: CGFloat = 14
-    static let experimentTagSize: CGFloat = 10.5
-    static let experimentTagHeight: CGFloat = 18
-    static let experimentDescriptionSize: CGFloat = 12.5
-    static let experimentDescriptionLineHeight: CGFloat = 1.5
-    static let experimentDescriptionWidth: CGFloat = 620
-    /// Its options: rows whose content is at least 48pt (68 with their padding), a 13/500 title over a 12/1.45 note, checkboxes 14pt apart.
-    static let experimentOptionMinHeight: CGFloat = 48
-    static let experimentOptionTitleSize: CGFloat = 13
-    static let experimentOptionNoteSize: CGFloat = 12
-    static let experimentOptionNoteLineHeight: CGFloat = 1.45
-    static let experimentCheckboxSpacing: CGFloat = 14
     /// A suggestion: a 13pt source glyph, the name in 12.5/600, where and when in 12, a 24pt
     /// target chip in Geist 11.5 with 11pt glyphs and a 9pt chevron, the line in mono 12.5/1.5, the
     /// reason in 12/1.45.
@@ -191,9 +170,6 @@ extension AppLayout {
     /// The thread's branch card (the boards' `.bk` in its 340pt `.bcol`): its width and its rows' side inset.
     static let branchCardWidth: CGFloat = 324
     static let branchCardInset: CGFloat = 14
-    /// The base row's branch in mono 12.5; the "asked you" dot.
-    static let branchCardCodeSize: CGFloat = 12.5
-    static let branchCardDot: CGFloat = 7
     /// The branch card's sheets (GXBranchCommit, GXBranchConflict): Commit…, Update from the base, New and Rename branch.
     static let branchSheetWidth: CGFloat = SHCardSheetMetrics.width
     static let branchCommitSheetWidth: CGFloat = SHCardSheetMetrics.width

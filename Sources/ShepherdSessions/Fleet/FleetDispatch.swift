@@ -183,7 +183,6 @@ struct FleetThreadFacts: Sendable {
 /// keep work here when no other Mac has more room. Nothing here re-sends by itself after a restart
 /// (docs/rules.md, Features that act on their own): unplaced records come back held.
 final class FleetDispatch: @unchecked Sendable {
-    /// What a restart does to a record: the held ones stay held, `heldRestart` explains why.
     struct Inbound: Codable, Hashable {
         var record: FleetDispatchRecord
         /// The thread's next settled turn is a result to send back.
@@ -460,17 +459,22 @@ final class FleetDispatch: @unchecked Sendable {
             inbound[id]?.record.move?.stage = .staged
             changed = true
         }
-        // A create whose thread was made, and whose engine hadn't yet said it started, has a thread to follow: it is read as a
-        // running one is (`takeUpEndedRuns`), never made again and never dropped.
+        // The receipt died with the old host. Follow only a live turn or evidence of
+        // completion; otherwise keep the thread and fail the record below, never resend.
         let agents = Set(host.state().agents.map(\.id))
         for (id, entry) in inbound where entry.record.state == .preparing && entry.record.kind != .move {
-            guard let agent = entry.record.remoteAgentID, agents.contains(agent) else { continue }
+            guard let agent = entry.record.remoteAgentID, agents.contains(agent), let facts = host.threadFacts(agent),
+                  facts.stopProblem == nil else { continue }
+            let completed = facts.status == .done && (facts.completedAt ?? 0) > entry.acceptedAt
+            guard completed || (facts.alive && facts.status == .working) else { continue }
+            inbound[id]?.startedWorking = true
+            inbound[id]?.record.activity = Self.activity(facts)
             inbound[id]?.record.state = .running
             inbound[id]?.expectsResult = true
             inbound[id]?.unsent = true
             changed = true
         }
-        // A create that was still being made when the host went down has no thread to follow.
+        // No confirmed start. Keep the idempotency record, including any created thread.
         for (id, entry) in inbound where entry.record.state == .preparing && !(entry.record.kind == .move && entry.record.move?.stage == .staged) {
             // A clone that was running has left a folder. One under Shepherd's own `repos` goes. One in `~/Developer` stays:
             // the person may have finished it, or put their own work there, while the host was down.
@@ -478,6 +482,7 @@ final class FleetDispatch: @unchecked Sendable {
             inbound[id]?.cloneDirectory = nil
             inbound[id]?.record.clone = nil
             inbound[id]?.record.state = .failed
+            inbound[id]?.expectsResult = false
             inbound[id]?.record.failure = FleetDispatchCode.restarted
             // A sender on an older Shepherd shows the detail: "It wasn't sent: restarted".
             inbound[id]?.record.failureDetail = "restarted"
@@ -710,6 +715,7 @@ final class FleetDispatch: @unchecked Sendable {
             return reply(.success(existing))
         }
         if placing.contains(id) { waiters[id, default: []].append(reply); return }
+        if let problem = Self.thinkingProblem(thinking) { return reply(.failure(problem)) }
         let trimmedTask = task.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedTask.isEmpty, trimmedTask.utf8.count <= FleetDispatchProtocol.maxTaskBytes else {
             return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "The task is empty or longer than \(FleetDispatchProtocol.maxTaskBytes / 1024) KiB.")))
@@ -1026,9 +1032,6 @@ final class FleetDispatch: @unchecked Sendable {
         return FleetDispatchRefusal(code: code, message: message, detail: detail)
     }
 
-    /// A branch as the form names it ("origin/x" for a remote one): its local name.
-    static func localName(_ branch: String) -> String { branch.hasPrefix("origin/") ? String(branch.dropFirst("origin/".count)) : branch }
-
     // MARK: Create
 
     /// Sends `id`'s create to its target (this Mac included). The target answers at once with the record it
@@ -1102,7 +1105,7 @@ final class FleetDispatch: @unchecked Sendable {
         let repo = FleetRepoSource(origin: record.origin, spaceID: record.spaceID, name: space?.name, worktreeBase: space?.worktreeBase)
         let create = FleetDispatchCreate(
             dispatchID: id, kind: record.kind, task: record.task, title: record.title, repoKey: record.repoKey, commitSHA: record.commitSHA,
-            subdir: record.subdir, branch: record.branch ?? record.start?.branch.map { record.start?.place == .existingBranch ? Self.localName($0) : $0 },
+            subdir: record.subdir, branch: record.branch ?? record.start?.branch.map { record.start?.place == .existingBranch ? ($0.hasPrefix("origin/") ? String($0.dropFirst("origin/".count)) : $0) : $0 },
             model: record.model, thinking: record.thinking,
             from: FleetDispatchSender(hostID: hostID, hostName: hostName(), agentID: record.parentAgentID, agentTitle: record.parentTitle, depth: record.parentDepth),
             snapshot: snapshots[id]?.header, repo: repo, start: record.start, move: record.kind == .move ? handoff(for: record) : nil,

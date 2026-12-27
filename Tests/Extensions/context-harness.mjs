@@ -197,7 +197,6 @@ export async function startThread(options = {}) {
       continue;
     }
     if (name === "context" && options.trim === false) continue;
-    if (!fs.existsSync(extension(file))) continue;
     args.push("-e", extension(file));
   }
   if (helper) {

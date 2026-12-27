@@ -19,8 +19,6 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
 
     /// Payloads from taps that arrived before the router was wired.
     private(set) var pendingPayloads: [PushPayload] = []
-    /// Whether `configure` has been called.
-    private var configured = false
     private var earlyToken: Data?
     private var earlyTokenError: Error?
 
@@ -60,7 +58,6 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
         pushRouter = router
         mobileHosts = hosts
         mobileWindows = windows
-        configured = true
         if let earlyToken { push.setDeviceToken(earlyToken) }
         if let earlyTokenError { push.setTokenError(earlyTokenError) }
         earlyToken = nil
@@ -71,7 +68,7 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
     /// Attempt to route buffered payloads. Only clears a payload when routing succeeds.
     @MainActor
     func flushPending() {
-        guard configured, let router = pushRouter, let hosts = mobileHosts, let windows = mobileWindows else { return }
+        guard let router = pushRouter, let hosts = mobileHosts, let windows = mobileWindows else { return }
         for payload in pendingPayloads { router.route(payload, hosts: hosts, windows: windows) }
         pendingPayloads.removeAll()
         router.drainPending(hosts: hosts, windows: windows)

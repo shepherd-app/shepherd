@@ -209,12 +209,6 @@ enum ModelCatalog {
         guard let host else { return nil }
         return await ComposerStates.shared.retryListing(for: host)
     }
-
-    /// The catalog, with the current model kept even when the catalog lacks it.
-    static func options(_ models: [String], current: String?) -> [String] {
-        guard let current, !current.isEmpty, !models.contains(current) else { return models }
-        return [current] + models
-    }
 }
 
 /// Settings ▸ Git ▸ Worktree storage: the settings host's own folders.
@@ -630,6 +624,23 @@ struct SettingsMenuLabel: View {
         // The cap is where a value truncates; a wrapping one takes what its row leaves it.
         .frame(maxWidth: wraps ? nil : MobileLayout.settingsMenuMaxWidth, alignment: .trailing)
         .contentShape(Rectangle())
+    }
+}
+
+/// A page's problem: one that stands until it is fixed, else the last action's, dismissed with OK.
+struct SettingsProblemBanner: View {
+    let standing: String?
+    let problem: String?
+    let dismiss: () -> Void
+
+    var body: some View {
+        if let standing {
+            SHBanner(.failed, title: standing)
+        } else if let problem {
+            SHBanner(.failed, title: problem) {
+                Button("OK", action: dismiss).buttonStyle(.shTouchPill)
+            }
+        }
     }
 }
 

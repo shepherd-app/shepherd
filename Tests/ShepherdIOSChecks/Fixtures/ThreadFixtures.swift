@@ -201,6 +201,16 @@ extension FixtureCatalog {
             // A Kestrel thread's picker (the boards' state): on Kestrel, gpt-6 checked, its Thinking and Speed pinned under the list.
             FixtureScreen(name: "thread-models-kestrel", hosts: ThreadFixtures.harnesses(kestrelThread: true), routes: [.thread(preview)],
                           prepare: { app in app.navigator.composerPresentation.state(for: preview).choosingModel = true }),
+            FixtureScreen(name: "thread-muse-current", hosts: ThreadFixtures.museCurrent(), routes: [.thread(preview)],
+                          prepare: { app in
+                              app.navigator.composerPresentation.state(for: preview).choosingModel = true
+                              await FixtureWindows.wait("the thread’s active Muse model", seconds: 10) {
+                                  MobileHarnessPicker.active?.sections.first?.rows.first?.isCurrent == true
+                              }
+                              let picker = MobileHarnessPicker.active
+                              FixtureCheck.check(picker?.sections.first?.rows.first?.id == "muse:meta/muse-spark-1.3"
+                                                  && picker?.rail.last?.signIn == false, "current Muse model without a catalog")
+                          }),
         ] + ResponseVisibilityFixtures.screens
     }
 }
@@ -247,10 +257,6 @@ extension FixtureCatalog {
                              prepare: { app in await run(app, turn: turn) })
     }
 
-    private static func check(_ ok: Bool, _ what: String) {
-        FixtureCheck.report("FIXTURE CHECK \(ok ? "ok" : "FAILED"): \(what)")
-    }
-
     private static func offered() -> Bool {
         SidebarAutomationsCheck.all.contains { $0.accessibilityLabel == "Use suggestion: \(words)" }
     }
@@ -266,9 +272,9 @@ extension FixtureCatalog {
         guard app.navigator.layout == .phone, let window = FollowFixture.composerField()?.window,
               window.bounds.width < MobileLayout.thinkingPillWidth,
               !window.traitCollection.preferredContentSizeCategory.isAccessibilityCategory else {
-            return check(true, "not run, this needs an upright iPhone at an ordinary text size")
+            return FixtureCheck.check(true, "not run, this needs an upright iPhone at an ordinary text size")
         }
-        check(!MobileDictation.shared.enabled, "dictation is off")
+        FixtureCheck.check(!MobileDictation.shared.driver.enabled, "dictation is off")
 
         await FixtureCheck.wait("the composer to take the keyboard", seconds: 20) {
             guard let field = FollowFixture.composerField() else { return false }
@@ -276,8 +282,8 @@ extension FixtureCatalog {
             return field.isFirstResponder
         }
         try? await Task.sleep(for: .seconds(1))
-        guard let oneRow = FollowFixture.composerField() else { return check(false, "the composer has a field") }
-        check(oneRow.isFirstResponder && oneRow.text.isEmpty && !offered(), "working, the empty composer has the keyboard and no suggestion")
+        guard let oneRow = FollowFixture.composerField() else { return FixtureCheck.check(false, "the composer has a field") }
+        FixtureCheck.check(oneRow.isFirstResponder && oneRow.text.isEmpty && !offered(), "working, the empty composer has the keyboard and no suggestion")
         if app.navigator.hingeClosed == true || window.bounds.width - 2 * MobileLayout.gutter < MobileLayout.narrowPillWidth {
             return await runOnTwoRows(oneRow, turn: turn)
         }
@@ -291,9 +297,9 @@ extension FixtureCatalog {
         }
         // Past the time the composer allows the new field to take over (`MobileNavigator.focusReleaseDelay`).
         try? await Task.sleep(for: .seconds(1))
-        guard let twoRows = FollowFixture.composerField() else { return check(false, "the composer has a field") }
-        check(twoRows.isFirstResponder, "the turn ends with a suggestion, the composer keeps the keyboard")
-        check(offered(), "the suggestion is offered")
+        guard let twoRows = FollowFixture.composerField() else { return FixtureCheck.check(false, "the composer has a field") }
+        FixtureCheck.check(twoRows.isFirstResponder, "the turn ends with a suggestion, the composer keeps the keyboard")
+        FixtureCheck.check(offered(), "the suggestion is offered")
         let wide = twoRows.bounds.width
 
         turn.change(running: true, suggestion: nil)
@@ -302,7 +308,7 @@ extension FixtureCatalog {
             return field !== twoRows && field.bounds.width < wide && !offered()
         }
         try? await Task.sleep(for: .seconds(1))
-        check(FollowFixture.composerField()?.isFirstResponder == true, "the suggestion goes, the composer keeps the keyboard")
+        FixtureCheck.check(FollowFixture.composerField()?.isFirstResponder == true, "the suggestion goes, the composer keeps the keyboard")
     }
 
     /// A pill too narrow for one row: the suggestion comes and goes in the same field.
@@ -313,19 +319,19 @@ extension FixtureCatalog {
             }) else { return false }
             return attach.accessibilityFrame.midY > UIAccessibility.convertToScreenCoordinates(field.bounds, in: field).maxY
         }
-        check(onTwoRows(), "a narrow pill draws the words over its buttons before any suggestion")
+        FixtureCheck.check(onTwoRows(), "a narrow pill draws the words over its buttons before any suggestion")
 
         turn.change(running: false, suggestion: words)
         await FixtureCheck.wait("the suggestion in the narrow pill", seconds: 20) { offered() }
         try? await Task.sleep(for: .seconds(1))
-        check(offered() && onTwoRows(), "the suggestion is offered on two rows")
-        check(FollowFixture.composerField() === field && field.isFirstResponder, "the turn ends with a suggestion, the same field keeps the keyboard")
+        FixtureCheck.check(offered() && onTwoRows(), "the suggestion is offered on two rows")
+        FixtureCheck.check(FollowFixture.composerField() === field && field.isFirstResponder, "the turn ends with a suggestion, the same field keeps the keyboard")
 
         turn.change(running: true, suggestion: nil)
         await FixtureCheck.wait("the suggestion to go from the narrow pill", seconds: 20) { !offered() }
         try? await Task.sleep(for: .seconds(1))
-        check(!offered() && onTwoRows(), "the suggestion goes, the narrow pill stays two rows")
-        check(FollowFixture.composerField() === field && field.isFirstResponder, "the suggestion goes, the same field keeps the keyboard")
+        FixtureCheck.check(!offered() && onTwoRows(), "the suggestion goes, the narrow pill stays two rows")
+        FixtureCheck.check(FollowFixture.composerField() === field && field.isFirstResponder, "the suggestion goes, the same field keeps the keyboard")
     }
 }
 
@@ -335,7 +341,6 @@ enum ThreadFixtures {
     static let second = UUID(uuidString: "5E0A0000-0000-4000-8000-0000000000A3")!
     static let deleted = UUID(uuidString: "5E0A0000-0000-4000-8000-0000000000A4")!
 
-    /// The default hosts, with Studio's preview, extensions and dock threads replaced.
     /// The suggesting thread's hosts, answering the switch from one state as a host does.
     static func suggestionSwitch() -> [FixtureHostData] {
         final class Switch: @unchecked Sendable {
@@ -424,8 +429,6 @@ enum ThreadFixtures {
         return hosts
     }
 
-    /// Studio's catalog with a model that takes no thinking level and one models.json gives
-    /// Extra high and Max.
     /// The thread's host with Kestrel on, as New thread's harness fixture has it (`NewThreadFixtures.harnessHosts`): pi's models and
     /// Kestrel's. With `kestrelThread`, the preview thread runs on Kestrel's gpt-6 at Medium, Standard or Fast.
     static func harnesses(kestrelThread: Bool) -> [FixtureHostData] {
@@ -459,6 +462,21 @@ enum ThreadFixtures {
             snapshot.thinking = "high"
         }
         hosts[0].threads[FixtureData.preview] = snapshot
+        return hosts
+    }
+
+    static func museCurrent() -> [FixtureHostData] {
+        var snapshot = thread()
+        snapshot.model = "meta/muse-spark-1.3"
+        snapshot.thinking = "max"
+        snapshot.running = true
+        var hosts = hosts(preview: snapshot)
+        if let index = hosts[0].state.agents.firstIndex(where: { $0.id == FixtureData.preview }) {
+            hosts[0].state.agents[index].engine = .muse
+        }
+        hosts[0].enabledHarnesses = ["pi", "muse"]
+        hosts[0].newThreadModels = hosts[0].models
+        hosts[0].names = ["muse:meta/muse-spark-1.3": "Spark 1.3"]
         return hosts
     }
 

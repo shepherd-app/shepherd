@@ -117,10 +117,7 @@ extension SessionServer {
         let note = moved.note
         // A Kestrel thread's conversation arrives packed, and Kestrel makes it its own for this folder (`KestrelSessionFile.install`).
         let (engine, model) = request.model.map(AgentEngine.parse) ?? (.pi, "")
-        if engine == .claude { throw RemoteCreateAgentError("Switch this Claude Code thread to Pi before moving it to another Mac.") }
-        if engine == .muse { throw RemoteCreateAgentError("Switch this Muse Code thread to Pi before moving it to another Mac.") }
-        if engine == .codex { throw RemoteCreateAgentError("Switch this Codex thread to Pi before moving it to another Mac.") }
-        if engine == .antigravity { throw RemoteCreateAgentError("Switch this Antigravity thread to Pi before moving it to another Mac.") }
+        if let problem = FleetDispatch.harnessMoveProblem(engine) { throw RemoteCreateAgentError(problem) }
         if engine == .kestrel {
             guard let kestrel = kestrelEngine else { throw RemoteCreateAgentError("This Mac's Shepherd doesn't have Kestrel, which this thread runs on.") }
             if let packed = moved.transcript {
@@ -129,29 +126,14 @@ extension SessionServer {
                 } catch { throw RemoteCreateAgentError("This Mac couldn't keep the conversation: \(error)") }
             }
         }
-        let installed = engine == .kestrel ? true : await Task.detached { () -> Bool in
-            var source = moved.transcript
-            if source == nil {
-                // A thread that never ran has no conversation: pi's own header for it is the start of one.
-                PiSessionFile.seedIfMissing(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
-                source = PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
-            }
-            guard let source else { return false }
-            return PiSessionFile.install(source, sessionID: sessionID, cwd: cwd, sessionsRoot: root, note: note)
-        }.value
-        guard installed else { throw RemoteCreateAgentError("This Mac couldn't keep the conversation.") }
-        let defaults = hosting.defaults()
-        if existing != nil {
-            try await reviveMovedThread(agentID, request: request, moved: moved, space: space, cwd: cwd, branch: branch)
-            await startThreadPi(agentID, hosting: hosting)
-            return agentID
-        }
-        // The conversation that arrived, by the id it is kept under (the thread's own when it names no other), is what pi resumes: its
-        // model is the conversation's, so a thread that named none is given none. A seeded header alone is no conversation.
         var resumes = false
-        if engine == .pi, moved.transcript != nil {
-            resumes = await Task.detached { PiSessionFile.hasRuntimeState(sessionID: sessionID, cwd: cwd, sessionsRoot: root) }.value
+        if engine == .pi {
+            guard let history = await Task.detached(operation: {
+                PiSessionFile.installMove(moved.transcript, sessionID: sessionID, cwd: cwd, sessionsRoot: root, note: note)
+            }).value else { throw RemoteCreateAgentError("This Mac couldn't keep the conversation.") }
+            resumes = history
         }
+        let defaults = hosting.defaults()
         // Resuming skips the host's check of the model (`admittedLaunch`), so a model the thread does name is checked here, before
         // any thread is made: one this Mac can't start is refused and stays live where it was.
         if resumes, !model.isEmpty {
@@ -170,6 +152,7 @@ extension SessionServer {
                                     thinking: thinking, initialPrompt: nil, serviceTier: request.serviceTier)
         // The harness it ran on is a saved choice, a bare model's pi included: no other harness that lists the model takes it.
         config.launchEngine = engine
+        config.resumesMovedPi = resumes
         config.leavesThinkingUnset = request.thinking == nil
         config.reservedAgentID = agentID
         config.initialName = request.name
@@ -183,6 +166,13 @@ extension SessionServer {
         config.nameIsFinal = moved.nameIsFinal
         config.pushMuted = moved.pushMuted
         config.lastActiveAt = moved.lastActiveAt
+        if existing != nil {
+            let (admitted, harness) = try await admittedLaunch(config)
+            try await reviveMovedThread(agentID, request: request, moved: moved, space: space, cwd: cwd, branch: branch,
+                                        admitted: admitted, engine: harness)
+            await startThreadPi(agentID, hosting: hosting)
+            return agentID
+        }
         do {
             return try await startNewAgent(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp)
         } catch {
@@ -195,10 +185,12 @@ extension SessionServer {
     /// A thread this Mac gave up comes back: the same agent and tab, now in the worktree it arrived in, no longer a tombstone.
     @MainActor
     private func reviveMovedThread(_ agentID: AgentID, request: RemoteCreateAgentRequest, moved: RemoteCreateAgentRequest.Moved, space: Space,
-                                   cwd: String, branch: String) async throws {
+                                   cwd: String, branch: String, admitted: NewAgentConfig, engine: AgentEngine) async throws {
         try await enqueue { [self] in
+            guard let index = store.state.agents.firstIndex(where: { $0.id == agentID }), store.state.agents[index].movedTo != nil else {
+                throw RemoteCreateAgentError("The moved thread changed while it was starting.")
+            }
             try mutateState { state in
-                guard let index = state.agents.firstIndex(where: { $0.id == agentID }) else { return }
                 let tabID = state.agents[index].tabID
                 state.agents[index].movedTo = nil
                 state.agents[index].movedFrom = moved.from
@@ -207,14 +199,10 @@ extension SessionServer {
                 state.agents[index].lastFailure = nil
                 state.agents[index].name = request.name ?? state.agents[index].name
                 state.agents[index].nameIsFinal = moved.nameIsFinal
-                // The harness the thread runs on comes back with it (`AgentEngine.qualified`).
-                if let named = request.model.map(AgentEngine.parse) {
-                    state.agents[index].model = named.model.isEmpty ? state.agents[index].model : named.model
-                    state.agents[index].engine = named.engine == .pi ? nil : named.engine
-                }
-                // As it arrives, a missing level included: the level this copy had when it left is not the thread's any more.
-                state.agents[index].thinkingLevel = request.thinking
-                state.agents[index].serviceTier = request.serviceTier ?? state.agents[index].serviceTier
+                state.agents[index].model = admitted.model
+                state.agents[index].engine = engine == .pi ? nil : engine
+                state.agents[index].thinkingLevel = admitted.leavesThinkingUnset ? nil : admitted.thinking
+                state.agents[index].serviceTier = request.serviceTier ?? .standard
                 state.agents[index].piSessionID = request.piSessionID
                 state.agents[index].worktreeBranch = branch
                 state.agents[index].worktreeOriginalBranch = nil

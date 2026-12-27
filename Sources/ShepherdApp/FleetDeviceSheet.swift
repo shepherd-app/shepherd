@@ -83,13 +83,9 @@ struct FleetQRCode: View {
         guard let code = filter.outputImage else { return nil }
         let quiet: CGFloat = 4
         let canvas = code.extent.insetBy(dx: -quiet, dy: -quiet)
-        let scale = (AppLayout.fleetQRSize * pixelsPerPoint / canvas.width).rounded(.down).clamped(min: 1)
+        let scale = max(1, (AppLayout.fleetQRSize * pixelsPerPoint / canvas.width).rounded(.down))
         let page = CIImage(color: .white).cropped(to: canvas)
         let composed = code.composited(over: page).transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         return CIContext().createCGImage(composed, from: composed.extent)
     }
-}
-
-private extension CGFloat {
-    func clamped(min lower: CGFloat) -> CGFloat { Swift.max(self, lower) }
 }

@@ -11,6 +11,16 @@ import Testing
 struct FleetUserThreadTests {
     typealias D = FleetDispatchTests
 
+    @Test func qualifiedProviderIsHeldEvenWhenNamedForThisMac() async throws {
+        let (a, b, _) = try await D.pair(isolatedPi: true)
+        defer { a.stop(); b.stop() }
+        a.server.queue.sync { a.server.fleet?.providerFailed(provider: "anthropic", error: FleetLimitsTests.rateLimited) }
+        let thread = FleetUserThread(spaceID: a.space.id, task: "Review", host: "MacBook Pro", model: "pi:anthropic/model")
+        let record = try #require(try await a.local.fleetAction(.sendThread(thread)).dispatch)
+        #expect(record.state == .waitingRoom && record.limitProvider == "anthropic")
+        #expect(b.taken().isEmpty && a.dispatched.isEmpty)
+    }
+
     @Test func autoStartsTheThreadOnTheMacWithMoreRoomAndItShowsAsSentByYou() async throws {
         let (a, b, _) = try await D.pair(busyA: 90, busyB: 10)
         defer { a.stop(); b.stop() }

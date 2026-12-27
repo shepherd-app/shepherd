@@ -21,6 +21,13 @@ struct FleetPlacementTests {
         return nil
     }
 
+    @Test(arguments: ["pi:anthropic/model", "kestrel:anthropic/model", "anthropic/model:variant"])
+    func providerEligibilityUsesTheProviderNotTheHarness(_ model: String) {
+        let mac = Self.mac(Self.mini, "Mac mini", lacks: [.provider("anthropic")])
+        #expect(FleetPlacement.provider(ofModel: model) == "anthropic")
+        #expect(FleetPlacement.place(host: "Mac mini", macs: [mac], model: model) == .refuse(code: FleetDispatchCode.hostNotReady, detail: "anthropic models"))
+    }
+
     // MARK: Auto
 
     @Test func autoSendsWorkToAMacWithAtLeastTheMarginMoreRoom() throws {

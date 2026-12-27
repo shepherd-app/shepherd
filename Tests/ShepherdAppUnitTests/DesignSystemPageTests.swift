@@ -118,7 +118,6 @@ struct DesignSystemPageTests {
         #expect(model.type.map(\.spec) == ["26/700", "12/600"])
         #expect(model.steps.map(\.detail) == ["16px · tokens.css:20", "8px"])
         #expect(model.components.map(\.template) == ["partials/button.html", "partials/chip.html", "partials/card.html"])
-        #expect(model.components.map(\.specimen) == ["components/Button.html", "components/Chip.html", nil])
         #expect(model.boards.map(\.name) == ["Checkout", "Onboarding"] && model.boards.map(\.detail) == ["4 boards", "2 boards"])
     }
 

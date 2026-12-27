@@ -162,7 +162,7 @@ struct AutomationInboxActionTests {
         // The page reads the host's inbox, and previews schedules in its time zone.
         #expect(vm.automationHostTimeZone(connection.id) == TimeZone.current)
         vm.automationsPageSelection = key
-        #expect(vm.automationsPageModel().detail?.pending.count == 2)
+        #expect(vm.automationsPage.detail?.pending.count == 2)
 
         // Run now on a waiting event, then Dismiss the other.
         let waiting = try #require(vm.remoteAutomationTriggerStatuses[key]?.pending)
@@ -178,7 +178,7 @@ struct AutomationInboxActionTests {
         try await eventuallyOnMain("the change to land") { !vm.remoteAutomationsPending.contains(key) }
         vm.pauseAutomationTrigger(key)
         try await eventuallyOnMain("the host's trigger to pause") { vm.remoteAutomationTriggerStatuses[key]?.state == .paused }
-        #expect(vm.automationsPageModel().detail?.paused == true)
+        #expect(vm.automationsPage.detail?.paused == true)
         try await eventuallyOnMain("the change to land") { !vm.remoteAutomationsPending.contains(key) }
         vm.resumeAutomationTrigger(key)
         try await eventuallyOnMain("the host's trigger to resume") { vm.remoteAutomationTriggerStatuses[key]?.state == .active }
@@ -187,7 +187,7 @@ struct AutomationInboxActionTests {
         try await eventuallyOnMain("the change to land") { !vm.remoteAutomationsPending.contains(key) }
         vm.setAllAutomationTriggersPaused(host: connection.id, true)
         try await eventuallyOnMain("every trigger on the host to pause") { vm.remoteAutomationTriggerStatuses[key]?.allPaused == true }
-        #expect(vm.automationsPageModel().hostPauses.first?.paused == true)
+        #expect(vm.automationsPage.hostPauses.first?.paused == true)
         #expect(!vm.automationTriggersAllPaused, "This Mac's own switch is untouched")
         try await eventuallyOnMain("the change to land") { !vm.remoteAutomationsPending.contains(key) }
         vm.setAllAutomationTriggersPaused(host: connection.id, false)

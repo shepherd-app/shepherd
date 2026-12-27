@@ -23,7 +23,7 @@ extension ListPerformanceTests {
             ListPerf.settle(window)
         }
         defer { window.close() }
-        let onScreen = Int(size.height / AppLayout.projectsRowHeight) + 1
+        let onScreen = Int(size.height / 64) + 1
         #expect(model.visible.count == 300)
         #expect(rows["settings.project.row", default: 0] > 0, "\(rows)")
         #expect(rows["settings.project.row", default: 0] <= 2 * onScreen, "\(rows)")

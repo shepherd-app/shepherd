@@ -3,11 +3,12 @@ import SwiftUI
 private struct AddressPreview: View {
     let host: String?
     let path: String?
+    var hostChip = "This Mac"
     @State private var text = ""
     @FocusState private var focused: Bool
 
     var body: some View {
-        SHBrowserAddressField(host: host, path: path, hostChip: "This Mac", text: $text, isFocused: $focused, submit: {})
+        SHBrowserAddressField(host: host, path: path, hostChip: hostChip, text: $text, isFocused: $focused, submit: {})
     }
 }
 
@@ -30,24 +31,13 @@ private struct AddressPreview: View {
     SHPreviewBoth {
         VStack(spacing: SH.Space.l) {
             SHBrowserToolbar(state: SHBrowserToolbarState(canGoBack: true, canReload: true, canOpenExternally: true), actions: .init()) {
-                RemoteAddressPreview(host: "localhost:5173", path: "/checkout")
+                AddressPreview(host: "localhost:5173", path: "/checkout", hostChip: "build-01")
             }
             SHBrowserNotice(message: "Port 5173 is in use on this Mac, so build-01’s 5173 can’t be forwarded. Stop what is using it and try again.",
                             dismiss: {})
                 .padding(.horizontal, SH.Space.l)
         }
         .frame(width: 600)
-    }
-}
-
-private struct RemoteAddressPreview: View {
-    let host: String?
-    let path: String?
-    @State private var text = ""
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        SHBrowserAddressField(host: host, path: path, hostChip: "build-01", text: $text, isFocused: $focused, submit: {})
     }
 }
 

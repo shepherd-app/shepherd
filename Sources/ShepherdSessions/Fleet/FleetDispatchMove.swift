@@ -70,11 +70,12 @@ extension FleetDispatch {
         if state.isDesignAgent(agent) { return "A design's agent stays on this Mac." }
         if unattended.contains(agent.id) { return "A loop run stays on this Mac." }
         // Its conversation is bound to this Mac: refused before anything is stopped for the move.
-        if agent.engine == .muse { return "Switch this Muse Code thread to Pi before moving it to another Mac." }
-        if agent.engine == .codex { return "Switch this Codex thread to Pi before moving it to another Mac." }
-        if agent.engine == .claude { return "Switch this Claude Code thread to Pi before moving it to another Mac." }
-        if agent.engine == .antigravity { return "Switch this Antigravity thread to Pi before moving it to another Mac." }
-        return nil
+        return harnessMoveProblem(agent.engine ?? .pi)
+    }
+
+    static func harnessMoveProblem(_ engine: AgentEngine) -> String? {
+        [.claude, .muse, .codex, .antigravity].contains(engine)
+            ? "Switch this \(HarnessModelPicker.name(of: engine)) thread to Pi before moving it to another Mac." : nil
     }
 
     // MARK: Asking

@@ -356,20 +356,7 @@ struct KeyChord: Codable, Hashable {
 
     /// Pure token mapping, separated from NSEvent for testability.
     static func token(keyCode: UInt16, characters: String?) -> String? {
-        switch keyCode {
-        case 123: return "left"
-        case 124: return "right"
-        case 125: return "down"
-        case 126: return "up"
-        case 36, 76: return "return"
-        case 48: return "tab"
-        default: break
-        }
-        guard let ch = characters?.lowercased().first,
-              "abcdefghijklmnopqrstuvwxyz0123456789[],./;'\\-=`".contains(ch) else {
-            return nil
-        }
-        return String(ch)
+        ListNavigation.token(keyCode: keyCode, characters: characters)
     }
 }
 

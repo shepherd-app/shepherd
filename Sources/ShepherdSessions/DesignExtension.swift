@@ -10,18 +10,14 @@ import ShepherdProtocol
 public enum DesignExtension {
     public static func installedPath() throws -> String {
         let directory = ShepherdPaths.supportDirectory()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try EmbeddedExtensions.install("shepherd-lines.mjs", at: directory.appendingPathComponent("shepherd-lines.mjs"))
-        let url = directory.appendingPathComponent("shepherd-design.ts")
-        try writeIfChanged(extensionSource, to: url)
-        return url.path
+        return try EmbeddedExtensions.install("shepherd-design.ts", at: directory.appendingPathComponent("shepherd-design.ts")).path
     }
 
     /// `<support>/design-skill/`: `SKILL.md` and `format.md`, rewritten whenever they differ
     /// from the literals.
     public static func installedSkillDirectory() throws -> String {
         let directory = ShepherdPaths.supportDirectory().appendingPathComponent("design-skill", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try writeSkill(into: directory)
         return directory.path
     }
@@ -31,7 +27,6 @@ public enum DesignExtension {
     public static func installedSkillFolder() throws -> URL {
         let folder = skillFolder
         let directory = folder.appendingPathComponent(skillName, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try writeSkill(into: directory)
         return folder
     }
@@ -42,16 +37,10 @@ public enum DesignExtension {
     static let skillName = "shepherd-design"
 
     private static func writeSkill(into directory: URL) throws {
-        try writeIfChanged(skillSource, to: directory.appendingPathComponent("SKILL.md"))
-        try writeIfChanged(formatSource, to: directory.appendingPathComponent("format.md"))
+        try EmbeddedExtensions.install("design-skill/SKILL.md", at: directory.appendingPathComponent("SKILL.md"))
+        try EmbeddedExtensions.install("design-skill/format.md", at: directory.appendingPathComponent("format.md"))
     }
 
-    static func writeIfChanged(_ text: String, to url: URL) throws {
-        let data = Data(text.utf8)
-        if (try? Data(contentsOf: url)) != data {
-            try data.write(to: url, options: .atomic)
-        }
-    }
     public static var extensionSource: String { EmbeddedExtensions.source("shepherd-design.ts") }
     public static var skillSource: String { EmbeddedExtensions.source("design-skill/SKILL.md") }
     public static var formatSource: String { EmbeddedExtensions.source("design-skill/format.md") }

@@ -27,7 +27,6 @@ struct ThreadMotionTests {
 
     // MARK: Turns
 
-
     /// A sent message brightens in place once pi has it (70% → 100%), and a queued follow-up
     /// turns into a sent one in place when its turn ends. The bubble is one view throughout
     /// (the echo and the saved message have different entries): its fill eases from its first
@@ -334,15 +333,6 @@ struct ThreadMotionTests {
         let onScreen = await MotionProbe.record(shown.window) { shown.serve(Self.grownQueue) }
         #expect(!onScreen.inBetween.isEmpty)
     }
-
-
-    // MARK: Composer
-
-
-
-
-
-
 }
 
 // MARK: Components
@@ -425,7 +415,7 @@ struct ThreadComponentMotionTests {
         let toggle: Toggle
 
         var body: some View {
-            SHThinking("Thought for 4s", text: "Where do the labels render? The desktop thread view and the iOS bubble both draw them.",
+            SHThinking("Thought for 4s", blocks: [.paragraph("Where do the labels render? The desktop thread view and the iOS bubble both draw them.")],
                        isExpanded: Binding(get: { toggle.on }, set: { toggle.on = $0 }))
                 .frame(width: 400, height: 120, alignment: .topLeading)
                 .padding(20)

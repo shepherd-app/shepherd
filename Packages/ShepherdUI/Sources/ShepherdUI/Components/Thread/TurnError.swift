@@ -15,12 +15,7 @@ public enum SHTurnErrorMetrics {
     @MainActor static var foldedTitleColor: Color { Color.sh.textPrimary }
     @MainActor static var foldedMetaFont: Font { .shMono(11) }
     #else
-    public static let radius: CGFloat = 10
-    public static let horizontalPadding: CGFloat = 16
-    public static let titleSize: CGFloat = 14
-    public static let messageSize: CGFloat = 13
     public static let foldedHeight: CGFloat = 26
-    public static let bodySize: CGFloat = 11.5
     @MainActor static var foldedTitleFont: Font { .sh(.ui, weight: .regular) }
     @MainActor static var foldedTitleColor: Color { Color.sh.textSecondary }
     @MainActor static var foldedMetaFont: Font { .sh(.ui, weight: .regular) }
@@ -28,10 +23,9 @@ public enum SHTurnErrorMetrics {
     public static let verticalPadding: CGFloat = 14
     public static let lineGap: CGFloat = 5
     public static let titleGap: CGFloat = 10
-    /// A link's size in the message, and its arrow's.
+    /// A link's size in the message.
     public static let linkSize: CGFloat = 12.5
     public static let actionsTop: CGFloat = 6
-    public static let actionGap: CGFloat = 6
     /// Details on touch: the facts (labels 70pt wide) above the raw body.
     public static let factLabelWidth: CGFloat = 70
     public static let factRowGap: CGFloat = 7
@@ -145,6 +139,28 @@ public struct SHTurnError: View {
         if let detailsState { detailsState.wrappedValue.toggle() } else { ownDetails.toggle() }
     }
 
+    func detailsButton(size: CGFloat) -> some View {
+        Button {
+            toggleDetails()
+        } label: {
+            HStack(spacing: SH.Space.xs) {
+                Text("Details").font(.shSans(size)).foregroundStyle(Color.sh.textSecondary)
+                SHTurningChevron(isOpen: detailsOpen)
+                    .font(.system(size: SHThreadMetrics.chevron - 1, weight: .semibold))
+                    .foregroundStyle(Color.sh.textSecondary)
+                    .frame(width: SHThreadMetrics.chevron)
+            }
+            #if os(iOS)
+            .touchRow()
+            #else
+            .contentShape(Rectangle())
+            #endif
+        }
+        .buttonStyle(.plain)
+        .shHelp("Everything the provider sent back")
+        .accessibilityLabel(detailsOpen ? "Hide details" : "Show details")
+    }
+
     @ViewBuilder public var body: some View {
         if folded, !unfolded {
             foldedLine
@@ -189,6 +205,7 @@ public struct SHTurnError: View {
 
     // MARK: Card
 
+    #if os(iOS)
     private var card: some View {
         let sh = Color.sh
         let shape = RoundedRectangle(cornerRadius: SHTurnErrorMetrics.radius)
@@ -233,7 +250,7 @@ public struct SHTurnError: View {
         }
     }
 
-    /// The provider's words: code spans in mono, links in the link color with their arrow.
+    /// The provider's words: code spans in mono, links in ink and underlined.
     private var message: some View {
         let sh = Color.sh
         var text = Text(verbatim: "")
@@ -302,21 +319,7 @@ public struct SHTurnError: View {
             .shHelp("Copy the error")
             .accessibilityLabel(copied ? "Copied" : "Copy error")
             Spacer(minLength: 0)
-            Button {
-                toggleDetails()
-            } label: {
-                HStack(spacing: SH.Space.xs) {
-                    Text("Details").font(.shSans(size)).foregroundStyle(sh.textSecondary)
-                    SHTurningChevron(isOpen: detailsOpen)
-                        .font(.system(size: SHThreadMetrics.chevron - 1, weight: .semibold))
-                        .foregroundStyle(sh.textSecondary)
-                        .frame(width: SHThreadMetrics.chevron)
-                }
-                .touchRow()
-            }
-            .buttonStyle(.plain)
-            .shHelp("Everything the provider sent back")
-            .accessibilityLabel(detailsOpen ? "Hide details" : "Show details")
+            detailsButton(size: size)
         }
         .shAnimation(.content, value: retry != nil)
     }
@@ -391,6 +394,7 @@ public struct SHTurnError: View {
             .background(sh.bgSunken, in: RoundedRectangle(cornerRadius: SH.Radius.m))
             .shBorder(sh.lineSubtle, radius: SH.Radius.m)
     }
+    #endif
 }
 
 /// pi retrying a request that failed (TurnErrors › While it retries): the kind's glyph, "OpenAI
@@ -444,15 +448,13 @@ public struct SHRetryLine: View {
     }
 }
 
+#if os(iOS)
 private extension View {
     /// A word-button's touch target: 44pt tall across, without taking the card's room (the rows are the boards' 20pt).
     func touchRow() -> some View {
-        #if os(iOS)
         padding(.vertical, (SH.Height.touch - SHTurnErrorMetrics.touchGlyph - SH.Space.xs) / 2)
             .contentShape(Rectangle())
             .padding(.vertical, -(SH.Height.touch - SHTurnErrorMetrics.touchGlyph - SH.Space.xs) / 2)
-        #else
-        self
-        #endif
     }
 }
+#endif

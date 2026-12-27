@@ -5,7 +5,6 @@ import ShepherdRemote
 /// Routes into subagents, for the thread's footer link and options menu.
 enum SubagentHooks {
     static func list(thread: AgentRef) -> MobileRoute { .subagents(.list(thread)) }
-    static func run(thread: AgentRef, runID: String) -> MobileRoute { .subagents(.run(thread, runID: runID)) }
 }
 
 /// The phone pushes the list (MobileSubagents) and a run (MobileSubagent); on regular width the

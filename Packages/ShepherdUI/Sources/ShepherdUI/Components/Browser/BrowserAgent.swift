@@ -12,8 +12,6 @@ public enum SHBrowserAgentMetrics {
     public static let pointerHeight: CGFloat = 20
     /// Where the arrow's tip is inside the glyph's box.
     public static let pointerTip = CGPoint(x: 2, y: 2)
-    /// The notice card sits this far from the pane's sides and under the toolbar.
-    public static let cardInset: CGFloat = SH.Space.l
     public static let cardGlyph: CGFloat = 12
     public static let cardGap: CGFloat = 10
     public static let cardLeading: CGFloat = SH.Space.l

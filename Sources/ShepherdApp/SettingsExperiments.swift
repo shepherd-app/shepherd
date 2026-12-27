@@ -7,13 +7,13 @@ import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSpeech
+import ShepherdViews
 
 /// Settings ▸ Experiments (SettingsExperiments): features still being tried, each off until the
 /// user turns it on. Suggested instructions, the Design tool, conversation Goals, Projects (or Orchestrators on an updated host), Loops and Computer use each
 /// keep their own switch. What waits for the user, the allowed apps, screen capture and dictation are drill-ins.
 struct ExperimentsSettings: View {
     var model: SuggestionsModel
-    var instructions: InstructionsModel
     /// This Mac's experiment switches.
     var settings: AppSettings
     let showsProjects: Bool
@@ -26,11 +26,10 @@ struct ExperimentsSettings: View {
     @State private var permissions = ComputerUsePermissions()
     @Bindable private var bindable: AppSettings
 
-    init(model: SuggestionsModel, instructions: InstructionsModel, settings: AppSettings, showsProjects: Bool = true,
+    init(model: SuggestionsModel, settings: AppSettings, showsProjects: Bool = true,
          orchestrators: OrchestratorsExperimentRow? = nil, page: Binding<ExperimentsPage?> = .constant(nil),
          openInstructions: @escaping () -> Void) {
         self.model = model
-        self.instructions = instructions
         self.settings = settings
         self.showsProjects = showsProjects
         self.orchestrators = orchestrators
@@ -194,7 +193,7 @@ struct ExperimentsSettings: View {
     }
 }
 
-private extension String {
+extension String {
     var nonEmpty: String? { isEmpty ? nil : self }
 }
 
@@ -409,122 +408,6 @@ final class ComputerUsePermissions {
     }
 }
 
-/// Suggested instructions' card: its tile, name, "on since" tag, description and switch, and
-/// while it is on, what it learns from, what it may suggest for, and where the lines go.
-private struct SuggestedInstructionsCard: View {
-    var model: SuggestionsModel
-    var instructions: InstructionsModel
-    let openInstructions: () -> Void
-
-    var body: some View {
-        let sh = Color.sh
-        VStack(spacing: 0) {
-            HStack(alignment: .top, spacing: SH.Space.l + SH.Space.xxs) {
-                RoundedRectangle(cornerRadius: SH.Radius.m)
-                    .fill(sh.lanternTint)
-                    .frame(width: AppLayout.experimentTileSize, height: AppLayout.experimentTileSize)
-                    .overlay {
-                        Image(systemName: "flask")
-                            .font(.shSans(AppLayout.experimentGlyphSize))
-                            .foregroundStyle(sh.lanternText)
-                    }
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: SH.Space.xxs) {
-                    HStack(spacing: SH.Space.m) {
-                        Text("Suggested instructions")
-                            .font(.shSans(AppLayout.experimentNameSize, .semibold))
-                            .foregroundStyle(sh.textPrimary)
-                        if let since = SuggestionsPresentation.sinceTag(model.settings) {
-                            Text(since)
-                                .font(.shMono(AppLayout.experimentTagSize))
-                                .foregroundStyle(sh.lanternText)
-                                .padding(.horizontal, SH.Space.s)
-                                .frame(height: AppLayout.experimentTagHeight)
-                                .background(sh.lanternTint, in: RoundedRectangle(cornerRadius: SH.Radius.xs))
-                                .shTransition(.disclosure)
-                        }
-                    }
-                    Text("Agents suggest rules after corrections or failed checks. Nothing is written until you approve it.")
-                        .shText(size: AppLayout.experimentDescriptionSize, lineHeight: AppLayout.experimentDescriptionLineHeight)
-                        .foregroundStyle(sh.textSecondary)
-                        .frame(maxWidth: AppLayout.experimentDescriptionWidth, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: SH.Space.xxl)
-                SettingsSwitch(label: "Suggested instructions",
-                               isOn: Binding(get: { model.settings.enabled }, set: { on in Task { await model.setEnabled(on) } }))
-                    .disabled(model.busy)
-            }
-            .padding(.vertical, SH.Space.l + SH.Space.xxs)
-            .padding(.horizontal, SH.Space.xl)
-
-            if model.settings.enabled {
-                VStack(spacing: 0) {
-                    ExperimentOptionRow(title: "Learn from", note: "Where agents may notice a lesson.") {
-                        checkbox("Threads", on: model.settings.sources.contains(.thread)) { await model.setLearns(from: .thread, $0) }
-                        checkbox("Loops", on: model.settings.sources.contains(.automation)) { await model.setLearns(from: .automation, $0) }
-                    }
-                    ExperimentOptionRow(title: "Can suggest for",
-                                        note: "APPEND_SYSTEM.md is in harness settings.") {
-                        ForEach(InstructionFile.allCases, id: \.self) { file in
-                            checkbox(file.fileName, on: model.settings.files.contains(file)) { await model.setSuggests(for: file, $0) }
-                        }
-                    }
-                    ExperimentOptionRow(title: "Hosts",
-                                        note: "Both files sync across your fleet.") {
-                        Button("Open Instructions", action: openInstructions)
-                            .buttonStyle(.shLink(font: .shSans(AppLayout.experimentOptionNoteSize)))
-                    }
-                }
-                .disabled(model.busy)
-                .background(sh.bgBase)
-                .shTransition(.disclosure)
-            }
-        }
-        .shCard(fill: sh.bgWindow, line: sh.lineStrong)
-    }
-
-    private func checkbox(_ title: String, on: Bool, change: @escaping (Bool) async -> Void) -> some View {
-        Toggle(isOn: Binding(get: { on }, set: { value in Task { await change(value) } })) {
-            Text(title)
-                .font(.shSans(AppLayout.suggestionNameSize))
-                .foregroundStyle(Color.sh.textPrimary)
-        }
-        .toggleStyle(.shCheckbox)
-    }
-}
-
-/// One of an experiment's options: a 13/500 title over a 12 note, the controls trailing, a
-/// hairline above each (the first one parts the options from the card's top).
-private struct ExperimentOptionRow<Control: View>: View {
-    let title: String
-    let note: String
-    @ViewBuilder var control: Control
-
-    var body: some View {
-        let sh = Color.sh
-        HStack(spacing: SH.Space.xxl) {
-            VStack(alignment: .leading, spacing: SH.Space.xxs) {
-                Text(title)
-                    .font(.shSans(AppLayout.experimentOptionTitleSize, .medium))
-                    .foregroundStyle(sh.textPrimary)
-                Text(note)
-                    .shText(size: AppLayout.experimentOptionNoteSize, lineHeight: AppLayout.experimentOptionNoteLineHeight)
-                    .foregroundStyle(sh.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-            HStack(spacing: AppLayout.experimentCheckboxSpacing) { control }
-        }
-        // As a Settings row: the content at least 48pt, 10pt inside the top and bottom.
-        .frame(minHeight: AppLayout.experimentOptionMinHeight)
-        .padding(.vertical, SHCardRowMetrics.settingsVerticalPadding)
-        .padding(.horizontal, SH.Space.xl)
-        .overlay(alignment: .top) { SHHairline() }
-        .accessibilityElement(children: .contain)
-    }
-}
-
 // MARK: Waiting for you
 
 /// The drafted lines, newest first, with Add all.
@@ -596,7 +479,7 @@ private struct SuggestionCard: View {
                     .onAppear { fieldFocused = true }
                     .onSubmit { Task { await model.add(suggestion) } }
             } else {
-                Text(Self.addedLine(suggestion.line))
+                Text(SuggestionLine.added(suggestion.line))
                     .shText(size: AppLayout.suggestionLineSize, mono: true, lineHeight: AppLayout.suggestionLineHeight)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, SH.Space.s)
@@ -672,28 +555,5 @@ private struct SuggestionCard: View {
         .fixedSize()
         .accessibilityLabel("Adds to \(file.fileName), \(hosts)")
         .help("Choose the file this line goes to")
-    }
-
-    /// "+ " in `done`, then the line's light Markdown: its bullet in `lanternText`, code spans in
-    /// `synString`, the rest `textPrimary`.
-    @MainActor static func addedLine(_ line: String) -> AttributedString {
-        var result = AttributedString("+ ")
-        result.foregroundColor = Color.sh.done
-        var body = AttributedString(line)
-        body.foregroundColor = Color.sh.textPrimary
-        let units = line.utf16
-        for span in InstructionsText.highlight(line: line) {
-            guard let lower = units.index(units.startIndex, offsetBy: span.range.lowerBound, limitedBy: units.endIndex),
-                  let upper = units.index(units.startIndex, offsetBy: span.range.upperBound, limitedBy: units.endIndex),
-                  let from = AttributedString.Index(lower, within: body),
-                  let to = AttributedString.Index(upper, within: body) else { continue }
-            switch span.role {
-            case .bullet, .headingMarker: body[from..<to].foregroundColor = Color.sh.lanternText
-            case .code: body[from..<to].foregroundColor = Color.sh.synString
-            case .heading: break
-            }
-        }
-        result.append(body)
-        return result
     }
 }

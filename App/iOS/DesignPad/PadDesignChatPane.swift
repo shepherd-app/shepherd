@@ -26,7 +26,7 @@ struct PadDesignChatPane: View {
         let tab = canvas.paneTab
         let chat = tab == .chat
         VStack(spacing: 0) {
-            SHDesignPaneTabs(Self.tabs(open: canvas.openComments.count), selection: tab.rawValue, size: .touch) { id in
+            SHDesignPaneTabs(Self.tabs(open: canvas.openComments.count), selection: tab.rawValue) { id in
                 canvas.paneTab = PadDesignPaneTab(rawValue: id) ?? .chat
             }
             ZStack {
@@ -116,7 +116,7 @@ private struct PadDesignChat: View {
                         ThreadComposer(ref: ref)
                         // Scribble is the iPad's with a Pencil: the iPhone and iPhone Duo have no such line.
                         if UIDevice.current.userInterfaceIdiom == .pad {
-                            Text(MobileLayout.padDesignScribbleHint)
+                            Text(PadMarkupProposalsView.footnote)
                                 .font(.shSans(MobileLayout.padDesignSubtitle))
                                 .foregroundStyle(Color.sh.textTertiary)
                                 .multilineTextAlignment(.center)

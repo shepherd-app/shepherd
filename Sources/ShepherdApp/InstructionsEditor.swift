@@ -233,8 +233,6 @@ struct InstructionsEditorStyles {
     let code: [NSAttributedString.Key: Any]
     let numbers: [NSAttributedString.Key: Any]
 
-    static var current: InstructionsEditorStyles { InstructionsEditorStyles(scale: ThemeStore.shared.textScale) }
-
     init(scale: CGFloat, project: Bool = false, plain: Bool = false, quiet: Bool = false) {
         let size = (project ? AppLayout.projectsHostSize : AppLayout.instructionsEditorTextSize) * scale
         let font = SHFonts.platform(mono: true, weight: .regular, size: size)

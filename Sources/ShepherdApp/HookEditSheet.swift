@@ -21,7 +21,6 @@ final class HookEditorModel: Identifiable {
     let id = UUID()
     let mode: Mode
     let targets: [Target]
-    let home: String
     /// Codex's config.toml, or an event Shepherd doesn't know: shown, never written.
     let readOnly: Bool
     /// The file it is in, as the page labels it (read-only and JSON's caption).
@@ -47,10 +46,9 @@ final class HookEditorModel: Identifiable {
     /// Runs after a save that wrote (a proposal's Edit…: answers the proposal). Cancel never runs it.
     @ObservationIgnored var saved: (@MainActor () -> Void)?
 
-    init(adding draft: HookDraft?, target: Target, targets: [Target], home: String) {
+    init(adding draft: HookDraft?, target: Target, targets: [Target]) {
         mode = .add
         self.targets = targets
-        self.home = home
         readOnly = false
         sourceLabel = target.label
         event = draft.flatMap { HookEvent(rawValue: $0.event) } ?? .preToolUse
@@ -60,10 +58,9 @@ final class HookEditorModel: Identifiable {
         matched = HookMatcher.agentTools(matching: matcher)
     }
 
-    init(editing entry: HookEntry, targets: [Target], label: String, home: String) {
+    init(editing entry: HookEntry, targets: [Target], label: String) {
         mode = .edit(entry)
         self.targets = targets
-        self.home = home
         readOnly = !entry.editable || entry.hookEvent == nil
         sourceLabel = label
         event = entry.hookEvent ?? .preToolUse
@@ -147,11 +144,7 @@ final class HookEditorModel: Identifiable {
         testing = true
         let timeout = Double(handler.timeout.trimmingCharacters(in: .whitespaces))
         Task {
-            do {
-                testResult = try await model.test(command: handler.command, event: event, matcher: matcher, timeout: timeout, root: targetRoot)
-            } catch {
-                problem = settingsProblem(error)
-            }
+            testResult = await model.test(command: handler.command, event: event, matcher: matcher, timeout: timeout, root: targetRoot)
             testing = false
         }
     }
@@ -364,16 +357,13 @@ struct HookField<Control: View>: View {
     let help: String?
     @ViewBuilder var control: Control
 
-    var openIn: Binding<String>?
-    var file = "draft.txt"
-
-    init(_ label: String, help: String? = nil, openIn: Binding<String>? = nil, file: String = "draft.txt", @ViewBuilder control: () -> Control) {
-        self.label = label; self.help = help; self.openIn = openIn; self.file = file; self.control = control()
+    init(_ label: String, help: String? = nil, @ViewBuilder control: () -> Control) {
+        self.label = label; self.help = help; self.control = control()
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: SH.Space.s) {
-            SettingsSheetLabel(title: label, openIn: openIn, file: file)
+            SettingsSheetLabel(title: label)
             control
             if let help { HookHelp(help) }
         }

@@ -103,7 +103,7 @@ public enum PiSessionPreview {
         let sent = originSnapshot?.entries ?? []
         let references = Dictionary(sent.compactMap { entry in entry.record.references.map { (entry.id, $0) } }, uniquingKeysWith: { $1 })
         let metadata = Dictionary(sent.map { ($0.id, $0.record) }, uniquingKeysWith: { $1 })
-        var value = base(sessionID: sessionID, model: model, thinking: thinking)
+        var value = empty(sessionID: sessionID, model: model, thinking: thinking)
         let history = RPCThreadState.projectHistory(messages, sentReferences: references) { row, message in
             if message.role == "user" {
                 row.typedCommand = metadata[row.entryID]?.command
@@ -129,7 +129,11 @@ public enum PiSessionPreview {
     /// A thread known to have nothing in it yet (a new agent), with the model and thinking level
     /// its pi is launched with, when known.
     public static func empty(sessionID: String, model: String?, thinking: String?) -> NativeThreadSnapshot {
-        base(sessionID: sessionID, model: model, thinking: thinking)
+        NativeThreadSnapshot(
+            piSessionID: sessionID, generation: generation, revision: 0, running: false, model: model, thinking: thinking,
+            supportedActions: RPCThreadState.supportedActions, dialogsSupported: true, dialogs: [], widgets: [],
+            messages: [], provisional: [], clipped: false, runtime: "rpc"
+        )
     }
 
     // MARK: - Reading
@@ -225,6 +229,8 @@ public enum PiSessionPreview {
     /// The entries of pi's current path found in a window, oldest first.
     struct Walk {
         var path: [Entry] = []
+        /// The raw JSONL line for each entry in `path`, in the same order.
+        var rawLines: [Data.SubSequence] = []
         /// The path reached the session's first entry, or the start of what a compaction kept.
         var reachedStart = false
         /// The path has a page (or reached its start): no need to read further back.
@@ -233,10 +239,17 @@ public enum PiSessionPreview {
         var oldestOffset: Int?
     }
 
+    /// One message in pi's active context together with the raw JSONL line holding its content.
+    struct ActiveMessage {
+        let message: RPCMessage
+        let rawLine: Data.SubSequence?
+        let isEdited: Bool
+    }
+
     /// Follows the path from the newest entry back through `lines` (oldest first, read from
     /// `offset` in the file), as pi does from its leaf, and stops once it holds a page or reaches
-    /// the start of pi's context.
-    static func walk(_ lines: [Data.SubSequence], at offset: Int = 0) -> Walk {
+    /// the start of pi's context. A move checks the entire context, not just the preview page.
+    static func walk(_ lines: [Data.SubSequence], at offset: Int = 0, visibleLimit: Int = RPCThreadState.pageSize + contextMargin) -> Walk {
         var result = Walk()
         var wanted: String?
         var started = false
@@ -244,6 +257,7 @@ public enum PiSessionPreview {
         /// Set at the newest compaction on the path: its kept entries follow it back to here.
         var keptFrom: String?
         var reversed: [Entry] = []
+        var reversedLines: [Data.SubSequence] = []
         for line in lines.reversed() {
             guard let entry = try? decoder.decode(Entry.self, from: line), let id = entry.id, entry.type != "session" else { continue }
             if !started {
@@ -252,6 +266,7 @@ public enum PiSessionPreview {
                 continue
             }
             reversed.append(entry)
+            reversedLines.append(line)
             result.oldestOffset = offset + line.startIndex
             wanted = entry.parentId
             if entry.type == "compaction", keptFrom == nil {
@@ -266,39 +281,55 @@ public enum PiSessionPreview {
                 result.reachedStart = true
                 break
             }
-            if visible >= RPCThreadState.pageSize + contextMargin { break }
+            if visible >= visibleLimit { break }
         }
-        result.complete = result.reachedStart || visible >= RPCThreadState.pageSize + contextMargin
+        result.complete = result.reachedStart || visible >= visibleLimit
         result.path = reversed.reversed()
+        result.rawLines = reversedLines.reversed()
         return result
     }
 
     /// pi's context messages for a path: messages, custom messages, summaries, with context
     /// edits applied (as pi's `buildSessionProjection` does).
     static func messages(_ path: [Entry]) -> [RPCMessage] {
-        var edits: [String: Entry.Replacement?] = [:]
-        for entry in path where entry.type == "context_edit" {
-            if let target = entry.targetId, let replacement = entry.replacement { edits[target] = replacement }
+        activeMessages(path: path, rawLines: []).map(\.message)
+    }
+
+    /// `messages(_:)` keeping the raw JSONL line that supplies each active message's content.
+    static func activeMessages(_ walk: Walk) -> [ActiveMessage] {
+        activeMessages(path: walk.path, rawLines: walk.rawLines)
+    }
+
+    private static func activeMessages(path: [Entry], rawLines: [Data.SubSequence]) -> [ActiveMessage] {
+        let entries: [(entry: Entry, rawLine: Data.SubSequence?)] = path.enumerated().map { index, entry in
+            (entry, rawLines.indices.contains(index) ? rawLines[index] : nil)
         }
-        let newestCompaction = path.lastIndex { $0.type == "compaction" }
+        var edits: [String: (replacement: Entry.Replacement?, rawLine: Data.SubSequence?)] = [:]
+        for item in entries where item.entry.type == "context_edit" {
+            if let target = item.entry.targetId, let replacement = item.entry.replacement {
+                edits[target] = (replacement, item.rawLine)
+            }
+        }
+        let newestCompaction = entries.lastIndex { $0.entry.type == "compaction" }
         // The newest compaction comes first in pi's context, then what it kept, then what followed.
-        var ordered = path
+        var ordered = entries
         if let newestCompaction {
-            let compaction = path[newestCompaction]
+            let compaction = entries[newestCompaction]
             // The walk stops at the first kept entry, or earlier with a page in hand: then all it
             // found before the compaction was kept.
-            var kept = path[..<newestCompaction]
-            if let from = compaction.firstKeptEntryId, let index = kept.firstIndex(where: { $0.id == from }) {
+            var kept = entries[..<newestCompaction]
+            if let from = compaction.entry.firstKeptEntryId, let index = kept.firstIndex(where: { $0.entry.id == from }) {
                 kept = kept[index...]
-            } else if path.first?.parentId == nil {
+            } else if entries.first?.entry.parentId == nil {
                 kept = []
             }
-            ordered = [compaction] + kept.filter { !($0.type == "message" && $0.message?.role == "system") }
-                + path[(newestCompaction + 1)...]
+            ordered = [compaction] + kept.filter { !($0.entry.type == "message" && $0.entry.message?.role == "system") }
+                + entries[(newestCompaction + 1)...]
         }
-        var result: [RPCMessage] = []
-        for (index, entry) in ordered.enumerated() {
-            var messages: [RPCMessage]
+        var result: [ActiveMessage] = []
+        for (index, item) in ordered.enumerated() {
+            let entry = item.entry
+            let messages: [RPCMessage]
             switch entry.type {
             case "message":
                 messages = entry.message.map { [$0] } ?? []
@@ -315,15 +346,19 @@ public enum PiSessionPreview {
                 messages = []
             }
             if let id = entry.id, let edit = edits[id] {
-                guard let replacement = edit else { continue }
-                messages = messages.map { message in
-                    guard ["user", "assistant", "toolResult", "custom"].contains(message.role) else { return message }
+                guard let replacement = edit.replacement else { continue }
+                for message in messages {
+                    guard ["user", "assistant", "toolResult", "custom"].contains(message.role) else {
+                        result.append(ActiveMessage(message: message, rawLine: item.rawLine, isEdited: false))
+                        continue
+                    }
                     var edited = message
                     edited.content = replacement.content?.blocks ?? []
-                    return edited
+                    result.append(ActiveMessage(message: edited, rawLine: edit.rawLine, isEdited: true))
                 }
+            } else {
+                result += messages.map { ActiveMessage(message: $0, rawLine: item.rawLine, isEdited: false) }
             }
-            result += messages
         }
         return result
     }
@@ -385,14 +420,6 @@ public enum PiSessionPreview {
             upper = lower == 0 ? 0 : lower + searchOverlap
         }
         return nil
-    }
-
-    private static func base(sessionID: String, model: String?, thinking: String?) -> NativeThreadSnapshot {
-        NativeThreadSnapshot(
-            piSessionID: sessionID, generation: generation, revision: 0, running: false, model: model, thinking: thinking,
-            supportedActions: RPCThreadState.supportedActions, dialogsSupported: true, dialogs: [], widgets: [],
-            messages: [], provisional: [], clipped: false, runtime: "rpc"
-        )
     }
 
     private static let isoFormatter: ISO8601DateFormatter = {

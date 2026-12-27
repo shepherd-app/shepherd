@@ -155,7 +155,7 @@ struct SpaceTests {
         let text = try String(contentsOf: file, encoding: .utf8)
         let first = try #require(text.split(separator: "\n").first)
         let parsed = try #require(try JSONSerialization.jsonObject(with: Data(first.utf8)) as? [String: Any])
-        #expect(parsed["cwd"] as? String == PiSessionFile.realPath(moved.path) && text.contains("hi"))
+        #expect(parsed["cwd"] as? String == PiSessionFolder.realPath(moved.path) && text.contains("hi"))
         #expect(PiSessionFile.file(sessionID: sessionID, cwd: space.path, sessionsRoot: root) == nil)
     }
 

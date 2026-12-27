@@ -112,8 +112,6 @@ public enum SHKeySource: Equatable, Sendable {
     case copiedFromYourPi
     /// A `$NAME` reference, read from the login shell when an agent starts.
     case variable(String)
-    /// A `!command`, run when the key is first needed.
-    case command(String)
 
     /// The status line's parts for it, joined to the key before them.
     public var parts: [SHProviderStatus.Part] {
@@ -121,7 +119,6 @@ public enum SHKeySource: Equatable, Sendable {
         case .copiedFromYourPi: [.init("copied from pi", tone: .tertiary, separated: false)]
         case .variable(let name): [.init("reads", tone: .tertiary, separated: false),
                                    .init("$" + name, mono: true, small: true, separated: false)]
-        case .command: [.init("command not supported", tone: .tertiary, separated: false)]
         }
     }
 }

@@ -29,7 +29,7 @@ struct LocalHostPlacementTests {
 
         // The app pairs with build-01; the host hears of it and lists it with its Space.
         s.hosts.addHost(name: "build-01", host: "127.0.0.1", port: port, token: token)
-        let paired = try #require(s.hosts.pairedConnections.first)
+        let paired = try #require(s.hosts.connections.first)
         let host = ProjectHostReference.remote(hostID: paired.id, bindingID: paired.config.bindingID)
         let server = s.host.server
         try await eventuallyAsync("the host to know the app's paired Mac", timeout: .seconds(30)) {

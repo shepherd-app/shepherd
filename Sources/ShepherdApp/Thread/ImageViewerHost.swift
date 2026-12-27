@@ -79,11 +79,7 @@ struct ViewerImage: Identifiable, Equatable {
 
     /// A transcript thumbnail: the picture decoded no larger than `longestSide` pixels (ImageIO scales while decoding, so a
     /// 4096 × 4096 image never becomes a full bitmap just to be drawn at 240 points).
-    static func thumbnail(_ data: Data, longestSide: CGFloat) -> NSImage? {
-        decodedThumbnail(data, longestSide: longestSide).map { NSImage(cgImage: $0.image, size: $0.size) }
-    }
-
-    /// The decoding half of `thumbnail`, safe off the main actor; the `NSImage` is made where it is drawn.
+    /// Safe off the main actor; the `NSImage` is made where it is drawn.
     static func decodedThumbnail(_ data: Data, longestSide: CGFloat) -> (image: CGImage, size: NSSize)? {
         guard let size = acceptedSize(data), let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
@@ -98,12 +94,7 @@ struct ViewerImage: Identifiable, Equatable {
 
     /// "PNG", "JPEG".
     var format: String {
-        switch mimeType {
-        case "image/jpeg": "JPEG"
-        case "image/gif": "GIF"
-        case "image/webp": "WebP"
-        default: "PNG"
-        }
+        NativeImageRef.format(mimeType: mimeType)
     }
 
     /// "1170 × 2532 · PNG · 1.4 MB".

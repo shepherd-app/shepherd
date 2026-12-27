@@ -319,3 +319,249 @@ struct PiSessionPreviewTests {
         #expect(preview.messages.contains { $0.entryID == "user:1" })
     }
 }
+
+/// Regression tests for `PiSessionFile.installMove` and `PiSessionFile.hasMoveHistory` across
+/// opaque/encrypted reasoning blocks, prior move dividers, and image payload validation.
+@Suite("Pi move history")
+struct PiMoveHistoryTests {
+    private static let sessionID = "move-history-session"
+    private static let validPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    private static let validGIF = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+    private static let validJPEG = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q=="
+    private static let validWebP = "UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA="
+    private static let validPNGHash = "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
+
+    private func runMove(_ body: String) throws -> (installResumes: Bool, reopenResumes: Bool, file: URL, remove: () -> Void) {
+        let dir = try makeTempDirectory()
+        let cwd = dir.appendingPathComponent("work", isDirectory: true)
+        let root = dir.appendingPathComponent("sessions", isDirectory: true)
+        try FileManager.default.createDirectory(at: cwd, withIntermediateDirectories: true)
+        let source = dir.appendingPathComponent("source.jsonl")
+        let header = #"{"type":"session","version":3,"id":"\#(Self.sessionID)","timestamp":"2026-09-24T00:00:00.000Z","cwd":"/origin"}"#
+        let contents = body.isEmpty ? header + "\n" : header + "\n" + body + "\n"
+        try Data(contents.utf8).write(to: source)
+        let installed = try #require(PiSessionFile.installMove(source, sessionID: Self.sessionID, cwd: cwd.path, sessionsRoot: root, note: "Moved to Mac mini"))
+        let dest = try #require(PiSessionFile.file(sessionID: Self.sessionID, cwd: cwd.path, sessionsRoot: root))
+        let reopen = PiSessionFile.hasMoveHistory(dest, sessionID: Self.sessionID)
+        return (installed, reopen, dest, { try? FileManager.default.removeItem(at: dir) })
+    }
+
+    private func hasHistoryDirectly(_ body: String) throws -> Bool {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("2026-09-24T00-00-00-000Z_\(Self.sessionID).jsonl")
+        let header = #"{"type":"session","version":3,"id":"\#(Self.sessionID)","timestamp":"2026-09-24T00:00:00.000Z","cwd":"/w"}"#
+        try Data((header + "\n" + body + "\n").utf8).write(to: file)
+        return PiSessionFile.hasMoveHistory(file, sessionID: Self.sessionID)
+    }
+
+    // MARK: Opaque / encrypted reasoning blocks
+
+    @Test(arguments: [
+        ("anthropic redacted",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"[Reasoning redacted]","thinkingSignature":"EmwKAhgBEgyQ3Zb0","redacted":true}]}}"#),
+        ("anthropic omitted",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"","thinkingSignature":"ErUBCkYIBxgCKkDx"}]}}"#),
+        ("openai responses encrypted",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"","thinkingSignature":"{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[],\"encrypted_content\":\"gAAAAB\"}"}]}}"#),
+        ("chat completions encrypted details",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"","thinkingSignature":"[{\"type\":\"reasoning.encrypted\",\"id\":\"r1\",\"data\":\"gAAAAB\",\"format\":\"openai-responses-v1\",\"index\":0}]"}]}}"#),
+        ("openai responses summary in signature",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"","thinkingSignature":"{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"Plan the fix.\"}]}"}]}}"#),
+        ("chat completions summary detail",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"","thinkingSignature":"[{\"type\":\"reasoning.summary\",\"summary\":\"Read the config.\",\"index\":0}]"}]}}"#),
+        ("context edit adds opaque reasoning",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[]}}"# + "\n"
+             + #"{"type":"context_edit","id":"e","parentId":"m","targetId":"m","replacement":{"content":[{"type":"thinking","thinking":"","thinkingSignature":"ErUBCkYIBxgCKkDx"}]}}"#),
+    ] as [(String, String)])
+    func validOpaqueReasoningCountsAsResumeHistory(name: String, body: String) throws {
+        let outcome = try runMove(body)
+        defer { outcome.remove() }
+        #expect(outcome.installResumes, "\(name) on install")
+        #expect(outcome.reopenResumes, "\(name) on reopen")
+    }
+
+    @Test(arguments: [
+        ("missing fields",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking"}]}}"#),
+        ("empty signature",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"","thinkingSignature":""}]}}"#),
+        ("whitespace signature",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"","thinkingSignature":"   "}]}}"#),
+        ("redacted without signature",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"[Reasoning redacted]","redacted":true}]}}"#),
+        ("redacted with whitespace signature",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"[Reasoning redacted]","thinkingSignature":"  ","redacted":true}]}}"#),
+        ("bare redacted placeholder",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"[Reasoning redacted]"}]}}"#),
+        ("openai reasoning without encrypted content",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"","thinkingSignature":"{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[]}"}]}}"#),
+        ("openai reasoning with blank encrypted content",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"","thinkingSignature":"{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[],\"encrypted_content\":\"  \"}"}]}}"#),
+        ("wrong json object type",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"","thinkingSignature":"{\"type\":\"other\",\"encrypted_content\":\"gAAAAB\"}"}]}}"#),
+        ("malformed json object",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"","thinkingSignature":"{bad"}]}}"#),
+        ("malformed json array",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"","thinkingSignature":"[bad"}]}}"#),
+        ("empty json object",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"","thinkingSignature":"{}"}]}}"#),
+        ("empty json array",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"","thinkingSignature":"[]"}]}}"#),
+        ("encrypted detail with empty data",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"","thinkingSignature":"[{\"type\":\"reasoning.encrypted\",\"data\":\"  \"}]"}]}}"#),
+        ("non-reasoning detail array",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"","thinkingSignature":"[{\"type\":\"other\",\"data\":\"gAAAAB\"}]"}]}}"#),
+        ("plaintext reasoning_content field marker",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"","thinkingSignature":"reasoning_content"}]}}"#),
+        ("plaintext reasoning field marker",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"","thinkingSignature":"reasoning"}]}}"#),
+        ("plaintext reasoning_text field marker",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"","thinkingSignature":"reasoning_text"}]}}"#),
+        ("non-string signature",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"","thinkingSignature":123}]}}"#),
+        ("user message opaque thinking",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":[{"type":"thinking","thinking":"","thinkingSignature":"ErUBCkYIBxgCKkDx"}]}}"#),
+        ("context edit deletes opaque reasoning",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"","thinkingSignature":"ErUBCkYIBxgCKkDx"}]}}"# + "\n"
+             + #"{"type":"context_edit","id":"e","parentId":"m","targetId":"m","replacement":null}"#),
+        ("context edit clears opaque reasoning",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"","thinkingSignature":"ErUBCkYIBxgCKkDx"}]}}"# + "\n"
+             + #"{"type":"context_edit","id":"e","parentId":"m","targetId":"m","replacement":{"content":[]}}"#),
+    ] as [(String, String)])
+    func emptyOrMalformedReasoningDoesNotProveResume(name: String, body: String) throws {
+        let outcome = try runMove(body)
+        defer { outcome.remove() }
+        #expect(!outcome.installResumes, "\(name) on install")
+        #expect(!outcome.reopenResumes, "\(name) on reopen")
+    }
+
+    // MARK: Prior move markers and branch isolation
+
+    @Test(arguments: [
+        ("legacy rows before linked prior move marker",
+         #"{"type":"message","id":"m","message":{"role":"user","content":"earlier work"}}"# + "\n"
+             + #"{"type":"thinking_level_change","id":"level","thinkingLevel":"high"}"# + "\n"
+             + #"{"type":"custom_message","id":"mv1","parentId":"level","customType":"shepherd.move","content":[{"type":"text","text":"Moved"}],"display":true}"#),
+        ("legacy v1 row without id before null-parented move marker",
+         #"{"type":"message","message":{"role":"user","content":"earlier work"}}"# + "\n"
+             + #"{"type":"custom_message","id":"mv1","parentId":null,"customType":"shepherd.move","content":[{"type":"text","text":"Moved"}],"display":true}"#),
+        ("tree history before null-parented move marker",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":"earlier work"}}"# + "\n"
+             + #"{"type":"message","id":"a","parentId":"m","message":{"role":"assistant","content":"done"}}"# + "\n"
+             + #"{"type":"custom_message","id":"mv1","parentId":null,"customType":"shepherd.move","content":[{"type":"text","text":"Moved"}],"display":true}"#),
+        ("tree history before unparented move marker",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":"earlier work"}}"# + "\n"
+             + #"{"type":"message","id":"a","parentId":"m","message":{"role":"assistant","content":"done"}}"# + "\n"
+             + #"{"type":"custom_message","id":"mv1","customType":"shepherd.move","content":"Moved"}"#),
+        ("null-parented move marker followed by settings change",
+         #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":"earlier work"}}"# + "\n"
+             + #"{"type":"custom_message","id":"mv1","parentId":null,"customType":"shepherd.move","content":[{"type":"text","text":"Moved"}],"display":true}"# + "\n"
+             + #"{"type":"thinking_level_change","id":"level","parentId":"mv1","thinkingLevel":"high"}"#),
+        ("legacy row then linked move marker then legacy settings change",
+         #"{"type":"message","id":"m","message":{"role":"user","content":"earlier work"}}"# + "\n"
+             + #"{"type":"custom_message","id":"mv1","parentId":"m","customType":"shepherd.move","content":[{"type":"text","text":"Moved"}],"display":true}"# + "\n"
+             + #"{"type":"thinking_level_change","id":"level","thinkingLevel":"high"}"#),
+    ] as [(String, String)])
+    func priorMoveMarkersNeverHideGenuineEarlierHistory(name: String, body: String) throws {
+        #expect(try hasHistoryDirectly(body), "\(name) directly on disk")
+        let outcome = try runMove(body)
+        defer { outcome.remove() }
+        #expect(outcome.installResumes, "\(name) on install")
+        #expect(outcome.reopenResumes, "\(name) on reopen")
+        #expect(PiSessionFile.transcript(file: outcome.file)?.contains("earlier work") == true, "\(name) transcript")
+    }
+
+    @Test(arguments: [
+        ("hidden sibling branch before linked move marker",
+         #"{"type":"model_change","id":"root","parentId":null}"# + "\n"
+             + #"{"type":"message","id":"hidden","parentId":"root","message":{"role":"user","content":"not on this branch"}}"# + "\n"
+             + #"{"type":"thinking_level_change","id":"leaf","parentId":"root","thinkingLevel":"high"}"# + "\n"
+             + #"{"type":"custom_message","id":"mv1","parentId":"leaf","customType":"shepherd.move","content":[{"type":"text","text":"Moved"}],"display":true}"#),
+        ("hidden sibling branch before null-parented move marker",
+         #"{"type":"model_change","id":"root","parentId":null}"# + "\n"
+             + #"{"type":"message","id":"hidden","parentId":"root","message":{"role":"user","content":"not on this branch"}}"# + "\n"
+             + #"{"type":"thinking_level_change","id":"leaf","parentId":"root","thinkingLevel":"high"}"# + "\n"
+             + #"{"type":"custom_message","id":"mv1","parentId":null,"customType":"shepherd.move","content":[{"type":"text","text":"Moved"}],"display":true}"#),
+        ("hidden separate root before linked move marker",
+         #"{"type":"message","id":"hidden","parentId":null,"message":{"role":"user","content":"another root"}}"# + "\n"
+             + #"{"type":"thinking_level_change","id":"leaf","parentId":null,"thinkingLevel":"high"}"# + "\n"
+             + #"{"type":"custom_message","id":"mv1","parentId":"leaf","customType":"shepherd.move","content":[{"type":"text","text":"Moved"}],"display":true}"#),
+        ("hidden separate root before null-parented move marker",
+         #"{"type":"message","id":"hidden","parentId":null,"message":{"role":"user","content":"another root"}}"# + "\n"
+             + #"{"type":"thinking_level_change","id":"leaf","parentId":null,"thinkingLevel":"high"}"# + "\n"
+             + #"{"type":"custom_message","id":"mv1","parentId":null,"customType":"shepherd.move","content":[{"type":"text","text":"Moved"}],"display":true}"#),
+        ("separate non-move root after earlier history and move marker",
+         #"{"type":"message","id":"hidden","parentId":null,"message":{"role":"user","content":"old root"}}"# + "\n"
+             + #"{"type":"custom_message","id":"mv1","parentId":null,"customType":"shepherd.move","content":[{"type":"text","text":"Moved"}],"display":true}"# + "\n"
+             + #"{"type":"thinking_level_change","id":"leaf","parentId":null,"thinkingLevel":"high"}"#),
+        ("orphaned branch before separate root and move marker",
+         #"{"type":"message","id":"orphan","parentId":"missing","message":{"role":"user","content":"orphaned"}}"# + "\n"
+             + #"{"type":"thinking_level_change","id":"leaf","parentId":null,"thinkingLevel":"high"}"# + "\n"
+             + #"{"type":"custom_message","id":"mv1","parentId":null,"customType":"shepherd.move","content":[{"type":"text","text":"Moved"}],"display":true}"#),
+        ("only prior move markers",
+         #"{"type":"custom_message","id":"mv1","parentId":null,"customType":"shepherd.move","content":[{"type":"text","text":"Moved 1"}],"display":true}"# + "\n"
+             + #"{"type":"custom_message","id":"mv2","parentId":"mv1","customType":"shepherd.move","content":[{"type":"text","text":"Moved 2"}],"display":true}"#),
+    ] as [(String, String)])
+    func hiddenAndOrphanedBranchesStayExcludedAcrossMoveMarkers(name: String, body: String) throws {
+        #expect(try !hasHistoryDirectly(body), "\(name) directly on disk")
+        let outcome = try runMove(body)
+        defer { outcome.remove() }
+        #expect(!outcome.installResumes, "\(name) on install")
+        #expect(!outcome.reopenResumes, "\(name) on reopen")
+    }
+
+    // MARK: Image payload & RPCImageRef validation
+
+    @Test(arguments: [
+        ("valid png", #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":[{"type":"image","mimeType":"image/png","data":"\#(validPNG)"}]}}"#),
+        ("valid gif", #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":[{"type":"image","mimeType":"image/gif","data":"\#(validGIF)"}]}}"#),
+        ("valid jpeg", #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":[{"type":"image","mimeType":"image/jpeg","data":"\#(validJPEG)"}]}}"#),
+        ("valid webp", #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":[{"type":"image","mimeType":"image/webp","data":"\#(validWebP)"}]}}"#),
+        ("valid rpc image ref", #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":[{"type":"image","mimeType":"image/png","sha256":"\#(validPNGHash)","byteCount":68,"width":1,"height":1}]}}"#),
+    ] as [(String, String)])
+    func validImagesAndRefsCountAsResumeHistory(name: String, body: String) throws {
+        let outcome = try runMove(body)
+        defer { outcome.remove() }
+        #expect(outcome.installResumes, "\(name) on install")
+        #expect(outcome.reopenResumes, "\(name) on reopen")
+    }
+
+    @Test func inlineImageWithMatchingRefPassesAndMismatchedRefFails() throws {
+        let pngData = try #require(Data(base64Encoded: Self.validPNG))
+        let meta = try #require(ThreadImages.inspect(pngData))
+        let matching = #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":[{"type":"image","mimeType":"image/png","data":"\#(Self.validPNG)","sha256":"\#(meta.hash)","byteCount":\#(meta.byteCount),"width":\#(meta.width),"height":\#(meta.height)}]}}"#
+        let mismatchedHash = #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":[{"type":"image","mimeType":"image/png","data":"\#(Self.validPNG)","sha256":"\#(String(repeating: "0", count: 64))","byteCount":\#(meta.byteCount),"width":\#(meta.width),"height":\#(meta.height)}]}}"#
+        let forgedDataWithRef = #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":[{"type":"image","mimeType":"image/png","data":"YQ==","sha256":"\#(meta.hash)","byteCount":\#(meta.byteCount),"width":\#(meta.width),"height":\#(meta.height)}]}}"#
+
+        let ok = try runMove(matching)
+        defer { ok.remove() }
+        #expect(ok.installResumes && ok.reopenResumes)
+
+        for bad in [mismatchedHash, forgedDataWithRef] {
+            let outcome = try runMove(bad)
+            defer { outcome.remove() }
+            #expect(!outcome.installResumes && !outcome.reopenResumes)
+        }
+    }
+
+    @Test(arguments: [
+        ("arbitrary base64 claiming png", #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":[{"type":"image","mimeType":"image/png","data":"YQ=="}]}}"#),
+        ("plain text base64 claiming jpeg", #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":[{"type":"image","mimeType":"image/jpeg","data":"aGVsbG8gd29ybGQ="}]}}"#),
+        ("truncated png signature only", #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":[{"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="}]}}"#),
+        ("png bytes claiming jpeg", #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":[{"type":"image","mimeType":"image/jpeg","data":"\#(validPNG)"}]}}"#),
+        ("gif bytes claiming png", #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":[{"type":"image","mimeType":"image/png","data":"\#(validGIF)"}]}}"#),
+        ("svg mime type", #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":[{"type":"image","mimeType":"image/svg+xml","data":"PHN2Zz48L3N2Zz4="}]}}"#),
+        ("ref with short hash", #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":[{"type":"image","mimeType":"image/png","sha256":"abcd","byteCount":68,"width":1,"height":1}]}}"#),
+        ("ref with uppercase hash", #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":[{"type":"image","mimeType":"image/png","sha256":"\#(validPNGHash.uppercased())","byteCount":68,"width":1,"height":1}]}}"#),
+        ("ref with zero byteCount", #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":[{"type":"image","mimeType":"image/png","sha256":"\#(validPNGHash)","byteCount":0,"width":1,"height":1}]}}"#),
+        ("ref with zero dimensions", #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":[{"type":"image","mimeType":"image/png","sha256":"\#(validPNGHash)","byteCount":68,"width":0,"height":1}]}}"#),
+        ("ref over max bytes", #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":[{"type":"image","mimeType":"image/png","sha256":"\#(validPNGHash)","byteCount":\#(NativeImage.maxBytes + 1),"width":1,"height":1}]}}"#),
+    ] as [(String, String)])
+    func nonImageBytesAndInvalidRefsCannotProveResume(name: String, body: String) throws {
+        let outcome = try runMove(body)
+        defer { outcome.remove() }
+        #expect(!outcome.installResumes, "\(name) on install")
+        #expect(!outcome.reopenResumes, "\(name) on reopen")
+    }
+}

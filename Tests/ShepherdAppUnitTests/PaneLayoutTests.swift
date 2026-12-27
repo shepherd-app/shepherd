@@ -140,8 +140,8 @@ struct PaneFocusMemoryTests {
 
         memory.prune(liveTabs: [b.tab])
 
-        #expect(memory.remembered(forTab: a.tab) == nil)
-        #expect(memory.remembered(forTab: b.tab) == b.shell.id)
+        #expect(memory.focus(enteringTab: a.tab, layout: a.node, fallback: a.pi.id) == a.pi.id)
+        #expect(memory.focus(enteringTab: b.tab, layout: b.node, fallback: b.pi.id) == b.shell.id)
     }
 }
 

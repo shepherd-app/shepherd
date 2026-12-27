@@ -54,7 +54,6 @@ struct NestedProjectsFlowTests {
         try await eventuallyOnMain("the collapsed parent to hide its child") {
             !window.controls().contains { $0.label == "Hub, 1 thread" }
         }
-        #expect(!window.controls().contains { $0.label == "Hub, 1 thread" })
         try window.press("Platform, 1 thread")
         try await eventuallyOnMain("the reopened parent to show its child") {
             window.controls().contains { $0.label == "Hub, 1 thread" }
@@ -73,7 +72,6 @@ struct NestedProjectsFlowTests {
         try await eventuallyOnMain("selection to reveal the child project") {
             window.controls().contains { $0.label == "Hub, 1 thread" }
         }
-        #expect(window.controls().contains { $0.label == "Hub, 1 thread" })
         try ControlPress.perform("New thread in Hub", onLabelContaining: "Hub, 1 thread", under: window.host)
         #expect(vm.selectedSpaceID == child.id)
     }

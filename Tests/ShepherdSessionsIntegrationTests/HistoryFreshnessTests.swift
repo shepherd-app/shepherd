@@ -11,12 +11,7 @@ struct HistoryFreshnessTests {
     private func fixture() async throws -> (ScratchServer, PiAgent, NativeThreadSnapshot) {
         let h = try ScratchServer.fresh()
         do {
-            let file = h.dir.appendingPathComponent("history.json")
-            let history: [[String: Any]] = [
-                ["role": "user", "content": [["type": "text", "text": "look"], ["type": "image", "data": ThreadImagesTests.png(side: 16).base64EncodedString(), "mimeType": "image/png"]], "timestamp": 1_733_234_000_000],
-                ["role": "assistant", "content": [["type": "text", "text": "seen"]], "stopReason": "stop", "timestamp": 1_733_234_000_001],
-            ]
-            try JSONSerialization.data(withJSONObject: history).write(to: file)
+            let file = try PiAgent.pictureHistory(in: h.dir)
             let pi = try await PiAgent.launch(on: h, env: ["STUB_PI_MESSAGES_FILE": file.path])
             _ = try await pi.send("tools:2 original", from: try await pi.ready())
             let running = try await pi.snapshot("first tool running") { $0.running && $0.provisional.contains { $0.toolCallID != nil && $0.status == "running" } }
@@ -81,12 +76,7 @@ struct HistoryFreshnessTests {
     private func idleImageFixture() async throws -> (ScratchServer, PiAgent, NativeThreadSnapshot, URL) {
         let h = try ScratchServer.fresh()
         do {
-            let file = h.dir.appendingPathComponent("history.json"), gate = h.dir.appendingPathComponent("history-gate")
-            let history: [[String: Any]] = [
-                ["role": "user", "content": [["type": "text", "text": "look"], ["type": "image", "data": ThreadImagesTests.png(side: 16).base64EncodedString(), "mimeType": "image/png"]], "timestamp": 1_733_234_000_000],
-                ["role": "assistant", "content": [["type": "text", "text": "seen"]], "stopReason": "stop", "timestamp": 1_733_234_000_001],
-            ]
-            try JSONSerialization.data(withJSONObject: history).write(to: file)
+            let file = try PiAgent.pictureHistory(in: h.dir), gate = h.dir.appendingPathComponent("history-gate")
             try Data().write(to: gate)
             let pi = try await PiAgent.launch(on: h, env: ["STUB_PI_MESSAGES_FILE": file.path, "STUB_PI_HISTORY_GATE": gate.path])
             return (h, pi, try await pi.ready(), gate)
@@ -194,7 +184,6 @@ struct HistoryFreshnessTests {
         try await eventually("old answer applied") { oldFinished.current }
         let stale = try #require(try await pi.request(.snapshot()).snapshotValue)
         let visible = (stale.messages + stale.provisional).filter { $0.operationID == op && $0.role == "user" }
-        print("OUT_OF_ORDER_IMAGE_HISTORY canonicalID=\(canonicalID) freshHistoryRows=\(fresh.messages.count) oldAppliedRows=\(stale.messages.count) visibleInterrupts=\(visible.count) running=\(stale.running)")
         #expect(visible.count == 1, "A late old image answer must not erase a message already admitted by newer canonical history")
         #expect(visible.first?.entryID == canonicalID)
         #expect(pi.stdin("prompt").filter { $0["message"] as? String == text }.count == 1, "no duplicate send")

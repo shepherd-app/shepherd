@@ -196,7 +196,10 @@ final class FleetPressure: @unchecked Sendable {
         let known = (key: readinessKey, at: readinessAt)
         Task { [weak self] in
             let made = await self?.makeReadiness(facts, known: known, now: now, force: recheck)
-            self?.queue.async { self?.remade(made?.report, key: made?.key ?? "") }
+            self?.queue.async {
+                self?.makingReport = false
+                self?.apply(made?.report, key: made?.key ?? "")
+            }
         }
     }
 
@@ -217,11 +220,6 @@ final class FleetPressure: @unchecked Sendable {
         return (await FleetReadiness.report(commands: commands, needsXcode: FleetReadiness.needsXcode(spaces: facts.spaces),
                                             spaces: facts.spaces, repoKeys: facts.repoKeys, models: offered?.models, unverified: offered?.unverified ?? [],
                                             probe: probe, hardware: hardware), key)
-    }
-
-    private func remade(_ report: FleetReadinessReport?, key: String) {
-        makingReport = false
-        apply(report, key: key)
     }
 
     /// Keeps a report; the peers hear of it, and the Fleet page reads again, only when it differs from the one held.

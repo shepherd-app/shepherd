@@ -12,6 +12,13 @@ import ShepherdTestSupport
 /// Small builders for workspace records. An "agent" here is always a top-level agent with its
 /// own single-pane layout, the shape the app creates.
 enum Fixture {
+    /// Runtime discovery looks beside the Pi home. A concurrent install in the process-wide
+    /// scratch home must not change which harnesses a discovery test sees.
+    static func isolatedHarnessHome() throws -> PiSetup {
+        let root = try makeScratchDirectory("discovery")
+        return PiSetup(engine: PiSetup.app.engine, home: root.appendingPathComponent("pi"), userHome: root.path)
+    }
+
     static func space(_ name: String = "demo", path: String? = nil) -> Space {
         Space(name: name, path: path ?? "/tmp/\(name)")
     }

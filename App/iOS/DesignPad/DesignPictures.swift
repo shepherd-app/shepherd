@@ -2,7 +2,6 @@ import Foundation
 import ImageIO
 import ShepherdRemote
 import UIKit
-import UniformTypeIdentifiers
 
 /// Finished board pictures on this device's disk (Caches, so the system may clear them), shared by the
 /// iPad canvas, the Designs cards and the iPhone's board tiles. A board's picture is read back
@@ -43,11 +42,8 @@ enum DesignPictures {
     /// Keeps a drawn picture, encoded off the main thread.
     static func save(_ image: CGImage, as key: BoardPictureKey) {
         Task.detached(priority: .utility) {
-            let data = NSMutableData()
-            guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { return }
-            CGImageDestinationAddImage(destination, image, nil)
-            guard CGImageDestinationFinalize(destination) else { return }
-            cache.store(data as Data, for: key)
+            guard let data = NativeImagePreparation.encode(image, as: .png) else { return }
+            cache.store(data, for: key)
         }
     }
 }

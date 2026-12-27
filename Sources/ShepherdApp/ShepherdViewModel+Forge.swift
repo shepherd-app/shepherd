@@ -194,12 +194,9 @@ extension ShepherdViewModel {
     /// The space a brief's folder belongs to: the one at that path, the space of the agent working
     /// there, else a new one.
     private func forgeSpace(for cwd: String) async -> SpaceID? {
-        func canonical(_ path: String) -> String {
-            URL(fileURLWithPath: (path as NSString).expandingTildeInPath).resolvingSymlinksInPath().standardized.path
-        }
-        let wanted = canonical(cwd)
-        if let space = state.spaces.first(where: { !$0.hidden && canonical($0.path) == wanted }) { return space.id }
-        if let agent = state.agents.first(where: { $0.worktreePath.map(canonical) == wanted }) { return agent.spaceID }
+        let wanted = Self.canonicalSpacePath(cwd)
+        if let space = state.spaces.first(where: { !$0.hidden && Self.canonicalSpacePath($0.path) == wanted }) { return space.id }
+        if let agent = state.agents.first(where: { $0.worktreePath.map(Self.canonicalSpacePath) == wanted }) { return agent.spaceID }
         return await spaceForProject(at: URL(fileURLWithPath: cwd))
     }
 }

@@ -253,8 +253,6 @@ public struct DesignMentionCatalog: Hashable, Sendable, Codable {
         let details = DesignElementSummary(template: template, names: names, roles: roles, styles: styles,
                                           loopLists: DesignStyleEdit.attributes("list", in: source),
                                           loopItems: DesignStyleEdit.attributes("as", in: source))
-        var parents = Set<Int>()
-        for element in template.elements { if let parent = element.parent { parents.insert(parent) } }
         let scaffold = DesignElementSummary.scaffold
         var inside = [Int](repeating: 0, count: template.elements.count)
         for element in template.elements.reversed() {
@@ -270,7 +268,7 @@ public struct DesignMentionCatalog: Hashable, Sendable, Codable {
                   let reference = DesignReference(designID: board.designID, board: path, element: id) else { continue }
             out.append(DesignMentionItem(kind: .element, reference: reference,
                                          title: DesignReferenceReading.elementTitle(
-                                             name: name ?? DesignReferenceReading.elementNoun(element, children: parents.contains(element.tid),
+                                             name: name ?? DesignReferenceReading.elementNoun(element, children: inside[element.tid] > 0,
                                                                                               words: label != nil, style: styles[element.tid],
                                                                                               role: roles[element.tid]),
                                              label: label, tag: element.name),

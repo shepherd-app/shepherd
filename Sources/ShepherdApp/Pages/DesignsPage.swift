@@ -117,10 +117,6 @@ struct DesignsPage: View {
                                               visibility: { actions.visibility(.local($0), $1) })
                                     .equatable()
                                     .padding(.top, first ? 0 : SHDesignsHomeMetrics.gap)
-                            case .hostSystems(let row, let first):
-                                DesignSystemCardRow(systems: row, open: actions.openSystem, menu: actions.systemMenu)
-                                    .equatable()
-                                    .padding(.top, first ? 0 : SHDesignsHomeMetrics.gap)
                             case .hostCards(let host, let row, let first):
                                 DesignCardRow(slots: row.map(DesignsPageModel.Slot.design),
                                               open: { actions.openRemote(RemoteDesignRef(hostID: host, designID: $0)) },
@@ -159,8 +155,6 @@ struct DesignsPage: View {
         /// "Design systems" with "Build one from a repo" at its right: this Mac's (`host` nil), or a
         /// host's, where the host builds for other devices (`projects` is then its spaces).
         case systemsLabel(host: UUID?, projects: [DesignsPageModel.Project]?, first: Bool)
-        /// A row of a host's design systems (and builds still reading).
-        case hostSystems([DesignsPageModel.System], first: Bool)
         /// A row of system cards.
         case systems([DesignsPageModel.System], first: Bool)
 
@@ -171,7 +165,6 @@ struct DesignsPage: View {
             case .cards(let row, _): "row.\(row.first?.id ?? "")"
             case .hostCards(let host, let row, _): "host.\(host.uuidString).\(row.first?.id.rawValue ?? "")"
             case .systemsLabel(let host, _, _): "label.systems.\(host?.uuidString ?? "")"
-            case .hostSystems(let row, _): "host.systems.\(row.first.map { "\($0.id)" } ?? "")"
             case .systems(let row, _): "systems.\(row.first.map { "\($0.id)" } ?? "")"
             }
         }
@@ -189,7 +182,7 @@ struct DesignsPage: View {
             items += host.rows.enumerated().map { .hostCards(host.id, $1, first: $0 == 0) }
             if !host.systems.isEmpty || host.projects != nil {
                 items.append(.systemsLabel(host: host.id, projects: host.projects, first: false))
-                items += host.systemRows.enumerated().map { .hostSystems($1, first: $0 == 0) }
+                items += host.systemRows.enumerated().map { .systems($1, first: $0 == 0) }
             }
         }
         items.append(.systemsLabel(host: nil, projects: model.projects, first: items.isEmpty))

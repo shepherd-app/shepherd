@@ -81,7 +81,6 @@ struct DesignPerformanceTests {
                 window.layout()
                 return screen.isDrawn && host.liveCount == DesignLivePlan.liveCap
             }
-            #expect(host.liveCount <= DesignLivePlan.liveCap)
             #expect(host.liveBoards.isSubset(of: Set(screen.visibleBoards)), "live views follow the view")
             seen.formUnion(host.liveBoards)
         }

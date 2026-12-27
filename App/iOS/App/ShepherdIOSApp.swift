@@ -38,16 +38,11 @@ struct ShepherdIOSApp: App {
             switch phase {
             case .active:
                 Task {
-                    // Sync push-enabled hosts into GoalNotifications to suppress duplicates.
-                    GoalNotifications.shared.pushEnabledHosts = Set(
-                        app.push.hostStates.filter(\.value.enabled).map(\.key)
-                    )
                     // Renew relay registrations once per foreground, request token for enabled hosts.
                     // Hosts that connect later get renewed via onHostConnected.
                     await app.push.renewOnForeground(hosts: app.hosts.hosts)
                     // Flush any pending notification taps (window may have appeared by now).
                     appDelegate.flushPending()
-                    app.pushRouter.drainPending(hosts: app.hosts, windows: app.windows)
                 }
             case .background:
                 app.push.resetSession()

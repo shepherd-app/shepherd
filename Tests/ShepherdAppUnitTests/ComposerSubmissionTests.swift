@@ -380,7 +380,7 @@ extension ComposerSubmissionTests {
         let manifest = CaptureManifest(id: "c1", createdAt: Date(timeIntervalSince1970: 0), duration: 14, target: .init(app: "Browser"),
                                        frames: [], strokes: [], pins: [])
         return CaptureDraft(CaptureResult(id: "c1", folder: URL(fileURLWithPath: "/tmp/c1.capture"), manifest: manifest,
-                                          thumbnails: [], sheetImage: picture, images: [image("sheet.png").image], commands: nil,
+                                          images: [image("sheet.png").image], commands: nil,
                                           poster: picture))
     }
 

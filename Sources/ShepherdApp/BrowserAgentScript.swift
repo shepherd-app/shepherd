@@ -335,7 +335,7 @@ extension BrowserScripts {
         if (options.selector) scope(root.parentNode || root, 0, false, root); else scope(root, 0, false);
         let text = lines.join('\n');
         if (truncated) text += '\n[Snapshot truncated. Read one part with selector, or scroll and read again.]';
-        return { text, truncated, refs: issued, title: document.title, url: location.href };
+        return { text };
       };
 
       // ---- refs ---------------------------------------------------------------------------
@@ -587,7 +587,7 @@ extension BrowserScripts {
           return { error: 'invalid', message: label + ' (' + ref + ') does not take text.' };
         }
         const result = { ok: true, target: targetOf(el), rect: topRect(el) };
-        if (submit) { const pressed = pressKey({ key: 'Enter', code: 'Enter' }); result.submitted = !!pressed.ok; }
+        if (submit) pressKey({ key: 'Enter', code: 'Enter' });
         return result;
       };
 
@@ -673,14 +673,9 @@ extension BrowserScripts {
         return {
           filled: fields.filter((el) => el.value).length,
           rects: fields.filter(isVisible).map(topRect),
-          viewport: { width: window.innerWidth, height: window.innerHeight },
         };
       };
-      const info = () => ({
-        title: document.title, url: location.href, ready: document.readyState,
-        width: window.innerWidth, height: window.innerHeight, y: Math.round(window.scrollY),
-        maxY: Math.round(Math.max(0, document.documentElement.scrollHeight - window.innerHeight)),
-      });
+      const info = () => ({ ready: document.readyState });
 
       Object.defineProperty(window, '__shepherdAgent', { value: Object.freeze({
         read, peek, click, type, pressKey, scroll, check, rectOf, info, secrets,

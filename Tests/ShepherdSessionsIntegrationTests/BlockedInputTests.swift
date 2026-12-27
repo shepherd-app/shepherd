@@ -6,25 +6,21 @@ import ShepherdTestSupport
 
 @Suite("Input preflights", .integrationTimeLimit)
 struct BlockedInputTests {
+    private func input(_ t: ThreadEventTests.Thread, _ prompt: String, timeout: TimeInterval = RPCThreadState.promptTimeout) async -> NativeThreadResult? {
+        await withCheckedContinuation { continuation in
+            t.queue.async {
+                t.state.requestInput(prompt: prompt, images: [], delivery: .followUp, timeout: timeout) { continuation.resume(returning: $0) }
+            }
+        }
+    }
+
     @Test func aPreflightTimeoutFencesLaterInputsWithoutAnAnswer() async throws {
         let t = try ThreadEventTests.Thread()
         defer { t.stop() }
         _ = try await t.ready()
-        let failure: NativeThreadResult? = await withCheckedContinuation { continuation in
-            t.queue.async {
-                t.state.requestInput(prompt: "hang", images: [], delivery: .followUp, timeout: 1) {
-                    continuation.resume(returning: $0)
-                }
-            }
-        }
+        let failure = await input(t, "hang", timeout: 1)
         #expect(failure == RPCThreadState.dispatchFailure(.failure(.timeout)))
-        let next: NativeThreadResult? = await withCheckedContinuation { continuation in
-            t.queue.async {
-                t.state.requestInput(prompt: "must not send", images: [], delivery: .followUp) {
-                    continuation.resume(returning: $0)
-                }
-            }
-        }
+        let next = await input(t, "must not send")
         guard case .failure(let code, _) = next else { Issue.record("Expected fenced input, got \(String(describing: next))"); return }
         #expect(code == "input_pending")
         #expect(t.queue.sync { t.state.waitingInputs.isEmpty })
@@ -96,13 +92,7 @@ struct BlockedInputTests {
         try await eventually("compaction to finish before the prompt answers") {
             try await t.snapshot().context?.compacting == nil
         }
-        let fenced: NativeThreadResult? = await withCheckedContinuation { continuation in
-            t.queue.async {
-                t.state.requestInput(prompt: "must not send", images: [], delivery: .followUp) {
-                    continuation.resume(returning: $0)
-                }
-            }
-        }
+        let fenced = await input(t, "must not send")
         guard case .failure(let code, _) = fenced else { Issue.record("Expected fenced input"); return }
         #expect(code == "input_pending")
 
@@ -114,13 +104,7 @@ struct BlockedInputTests {
             t.queue.sync { !t.state.dispatches.contains { $0.id == dispatchID } }
         }
         if refused { #expect(retired.current == [dispatchID]) }
-        let next: NativeThreadResult? = await withCheckedContinuation { continuation in
-            t.queue.async {
-                t.state.requestInput(prompt: "/session-name info next input", images: [], delivery: .followUp) {
-                    continuation.resume(returning: $0)
-                }
-            }
-        }
+        let next = await input(t, "/session-name info next input")
         #expect(next == nil)
         #expect(completions.current == 1, "the timed-out operation must not complete again")
         let log = try String(contentsOf: t.dir.appendingPathComponent("inputs.jsonl"), encoding: .utf8)
