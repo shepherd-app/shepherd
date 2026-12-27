@@ -1,5 +1,17 @@
 import Foundation
 
+/// The local checkout verified when this producer was claimed. A space can
+/// later be repointed, so its current repo key alone cannot authorize export.
+public struct OrchestratorRepository: Codable, Hashable, Sendable {
+    public let key: String
+    public let path: String
+
+    public init(key: String, path: String) {
+        self.key = key
+        self.path = path
+    }
+}
+
 public enum OrchestratorPlacement: Codable, Hashable, Sendable {
     case local
     case fleet(OrchestratorRemote)
@@ -69,6 +81,8 @@ extension OrchestratorLead {
         guard record.id == dispatch, record.orchestratorWork == id, record.targetHostID == remote.hostID,
               record.repoKey == remote.repoKey, record.commitSHA == remote.commit,
               remote.agentID == nil || remote.agentID == record.remoteAgentID,
+              remote.branch == nil || remote.branch == record.branch,
+              record.resultBranchFacts == nil || record.resultBranchFacts?.branch == record.branch,
               (record.workerRevision ?? 0) >= (remote.revision ?? 0) else { return false }
         if remote.uncertain == true {
             guard [.running, .delivering, .done, .failed, .cancelled].contains(record.state) else { return false }
@@ -82,8 +96,7 @@ extension OrchestratorLead {
         case .delivering, .done:
             guard let text = record.resultText else { return false }
             if let facts = record.resultBranchFacts, let head = facts.head,
-               (head.count == 40 || head.count == 64), head.allSatisfy(\.isHexDigit) {
-                remote.branch = facts.branch
+               (head.count == 40 || head.count == 64), head.allSatisfy({ $0.isASCII && $0.isHexDigit }) {
                 remote.head = head
             }
             remote.result = String(text.suffix(OrchestratorUpdate.textLimit))

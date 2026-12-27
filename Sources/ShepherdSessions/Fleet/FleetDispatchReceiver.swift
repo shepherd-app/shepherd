@@ -311,6 +311,7 @@ extension FleetDispatch {
             // commit, starts where this Mac's Settings ▸ Worktrees say.
             worktreeFetchFirst: (startPoint ?? record.commitSHA) == nil ? nil : false)
         // A snapshot's worktree is already made: the thread works in it.
+        if record.orchestratorWork != nil { request.requiredReviewHead = record.commitSHA }
         request.worktreePath = worktree
         request.name = record.title
         request.subdirectory = record.subdir

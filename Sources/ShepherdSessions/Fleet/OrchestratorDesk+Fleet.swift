@@ -7,6 +7,10 @@ extension OrchestratorDesk {
     func startOnFleet(_ item: OrchestratorWork, parent: Agent, lead: OrchestratorLead, space: Space?,
                       model: String?, defaults: ThreadHosting.Defaults) async throws -> Bool {
         let revision = try OrchestratorRevision.required(for: item, in: lead)
+        let reviewPin: FleetDispatchGit.Pin?
+        if let revision, item.reviews != nil {
+            reviewPin = try await revision.verifyReview(in: space, links: server.pullRequestLinks)
+        } else { reviewPin = nil }
         guard let requested = item.requestedHost, requested != "local", item.placement != .local else { return false }
         let auto = FleetPlacement.isAuto(requested)
         guard let space, !space.hidden, !space.holdsThreads, let key = space.repoKey, let model,
@@ -16,6 +20,7 @@ extension OrchestratorDesk {
         }
         let pin = try await Task.detached { () throws -> FleetDispatchGit.Pin? in
             let path = (space.path as NSString).expandingTildeInPath
+            if let reviewPin { return reviewPin }
             if let revision { return try revision.pin(in: path, repoKey: key) }
             guard FleetRepoKeys.key(folder: path) == key else { return nil }
             let base = GitWorktree.resolveBase(repo: path, mode: defaults.worktreeBaseMode,
@@ -36,7 +41,7 @@ extension OrchestratorDesk {
                                          thinking: thinking, task: task, named: UUID(uuidString: requested))
         }
         guard let flight else { return false }
-        let claimed = try? await change(parent.id) { lead, now in
+        let claimed = try? await change(parent.id, checking: [space]) { lead, now in
             guard try OrchestratorRevision.required(for: item, in: lead) == revision else { return false }
             return lead.claimRemote(item.id, remote: flight.remote, model: model, thinking: thinking, at: now)
         }

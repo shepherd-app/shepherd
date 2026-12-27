@@ -1,11 +1,23 @@
 import Foundation
 import ShepherdCore
+import ShepherdProtocol
+
+extension OrchestratorRepository {
+    static func verified(_ space: Space) -> Self? {
+        let path = (space.path as NSString).expandingTildeInPath
+        guard !space.hidden, !space.holdsThreads, let key = space.repoKey,
+              FleetRepoKeys.key(folder: path) == key else { return nil }
+        return Self(key: key, path: path)
+    }
+}
 
 /// Resolve board references before placement. A missing dependency is not an
 /// independent task, and a receiver branch is not a ref in the lead's repo.
 struct OrchestratorRevision: Equatable, Sendable {
     let source: Int
     let branch: String
+    let repository: OrchestratorRepository?
+    let review: OrchestratorPullRequest?
 
     static func required(for item: OrchestratorWork, in lead: OrchestratorLead) throws -> Self? {
         var sources = Set(item.after)
@@ -21,9 +33,30 @@ struct OrchestratorRevision: Equatable, Sendable {
             guard revision == nil else {
                 throw OrchestratorRefusal("Multiple unmerged starting branches. Choose one prerequisite.")
             }
-            revision = Self(source: id, branch: branch)
+            let review = item.reviews == id ? work.pullRequest : nil
+            if item.reviews == id {
+                guard let head = item.reviewingHead, GitWorktree.isCommitOID(head),
+                      review?.merged == false, review?.head == head else {
+                    throw OrchestratorRefusal("W\(id) needs a current, verified pull request head.")
+                }
+            }
+            revision = Self(source: id, branch: branch, repository: work.repository, review: review)
         }
         return revision
+    }
+
+    @MainActor
+    func verifyReview(in space: Space?, links: PullRequestLinks?) async throws -> FleetDispatchGit.Pin {
+        guard let space, let repository, let review, let head = review.head,
+              let ref = ForgeItemRef(link: review.url), ref.kind == .pullRequest,
+              ref.number == review.number, ref.url == review.url,
+              "github.com/" + ref.repo.lowercased() == repository.key,
+              await Task.detached(operation: { OrchestratorRepository.verified(space) }).value == repository,
+              let fresh = await links?.reviewLookup(ref, cwd: repository.path),
+              fresh.isOpen, fresh.ref == ref, fresh.headRefName == branch, fresh.headRefOid == head else {
+            throw OrchestratorRefusal("Cannot confirm W\(source)'s open pull request, branch and head. Refresh before reviewing.")
+        }
+        return try await Task.detached { try pin(in: repository.path, repoKey: repository.key) }.value
     }
 
     /// Off queue. Resolve only an exact local head, never a tag, revision
@@ -31,9 +64,22 @@ struct OrchestratorRevision: Equatable, Sendable {
     /// Fleet also checks the resulting bundle tip against this immutable SHA.
     func pin(in path: String, repoKey: String) throws -> FleetDispatchGit.Pin {
         let ref = "refs/heads/" + branch
-        guard FleetRepoKeys.key(folder: path) == repoKey,
-              FleetDispatchGit.run(["check-ref-format", ref], in: path)?.status == 0,
-              let head = FleetDispatchGit.run(["show-ref", "--verify", "--hash", ref], in: path),
+        guard repository == OrchestratorRepository(key: repoKey, path: path),
+              FleetRepoKeys.key(folder: path) == repoKey,
+              FleetDispatchGit.run(["check-ref-format", ref], in: path)?.status == 0 else {
+            throw OrchestratorRefusal("W\(source)'s original repository or branch cannot be verified.")
+        }
+        if let review {
+            // Never bundle the worker's newer local tip for a review. The
+            // receiver must already have or fetch the published GitHub object.
+            guard let head = review.head, GitWorktree.isCommitOID(head),
+                  case .success(let pin) = FleetDispatchGit.pin(cwd: path, rev: head),
+                  pin.subdir == nil, pin.sha == head else {
+                throw OrchestratorRefusal("W\(source)'s pull request commit is unavailable.")
+            }
+            return pin
+        }
+        guard let head = FleetDispatchGit.run(["show-ref", "--verify", "--hash", ref], in: path),
               head.status == 0, FleetDispatchGit.isCommit(head.output),
               case .success(let pin) = FleetDispatchGit.pin(cwd: path, rev: ref),
               pin.subdir == nil, pin.sha == head.output else {

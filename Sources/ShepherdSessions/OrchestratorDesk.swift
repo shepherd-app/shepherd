@@ -76,11 +76,11 @@ final class OrchestratorDesk {
     /// Changes one lead's record and saves it before anything acts on it. One at a time and in the order asked, so what a later change
     /// says is never undone by an earlier one that was slower to save.
     @discardableResult
-    func change<T: Sendable>(_ id: AgentID, _ body: @escaping @Sendable (inout OrchestratorLead, Date) throws -> T) async throws -> T {
+    func change<T: Sendable>(_ id: AgentID, checking projects: [Space] = [], _ body: @escaping @Sendable (inout OrchestratorLead, Date) throws -> T) async throws -> T {
         let before = saving, now = Date()
         let save = Task { @MainActor [server] in
             await before?.value
-            return try await Self.save(id, on: server) { try body(&$0, now) }
+            return try await Self.save(id, on: server, checking: projects) { try body(&$0, now) }
         }
         saving = Task { _ = await save.result }
         return try await save.value
@@ -88,13 +88,16 @@ final class OrchestratorDesk {
 
     /// A save that lost to other writes is made again: what a thread did happens once, so dropping it would leave its work standing
     /// still. `body` runs more than once for one save and must decide the same each time, so it is given the time.
-    private static func save<T: Sendable>(_ id: AgentID, on server: SessionServer, _ body: @escaping @Sendable (inout OrchestratorLead) throws -> T) async throws -> T {
+    private static func save<T: Sendable>(_ id: AgentID, on server: SessionServer, checking projects: [Space], _ body: @escaping @Sendable (inout OrchestratorLead) throws -> T) async throws -> T {
         var attempt = 1
         while true {
             do {
                 return try await server.commitStateOffQueue { state in
                     guard let index = state.agents.firstIndex(where: { $0.id == id }), var lead = state.agents[index].orchestrator else {
                         throw OrchestratorRefusal("This thread is not an Orchestrator.")
+                    }
+                    guard projects.allSatisfy({ state.spaces.contains($0) }) else {
+                        throw OrchestratorRefusal("The project changed during validation.")
                     }
                     let answer = try body(&lead)
                     state.agents[index].orchestrator = lead
@@ -141,9 +144,25 @@ final class OrchestratorDesk {
             }
             guard !ready.isEmpty else { throw OrchestratorRefusal("Name at least one piece of work.") }
             let asked = ready
+            // Preflight on a copy so a failed lookup cannot charge a review
+            // round or publish any siblings. Replays don't perform a new lookup.
+            var preview = current
+            let numbers = try preview.dispatch(asked, callID: callID, at: Date())
+            let reviews = numbers.compactMap { current[$0] == nil ? preview[$0] : nil }.filter { $0.reviews != nil }
+            for review in reviews {
+                let project = state.spaces.first { $0.id == review.spaceID }
+                guard let revision = try OrchestratorRevision.required(for: review, in: current) else {
+                    throw OrchestratorRefusal("Missing review revision.")
+                }
+                _ = try await revision.verifyReview(in: project, links: server.pullRequestLinks)
+            }
             // All or none: a refused item leaves nothing half dispatched.
-            let made = try await change(id) { lead, now in
+            let projects = state.spaces.filter { space in reviews.contains { $0.spaceID == space.id } }
+            let made = try await change(id, checking: projects) { lead, now in
                 guard !lead.stopped else { throw OrchestratorRefusal("The person stopped this work.") }
+                guard reviews.isEmpty || lead == current else {
+                    throw OrchestratorRefusal("Work changed while validating the review. Refresh and retry.")
+                }
                 return try lead.dispatch(asked, callID: callID, at: now).compactMap { lead[$0] }
             }
             pump(id)
@@ -267,8 +286,12 @@ final class OrchestratorDesk {
         }
         let thread = AgentID()
         let branch = space.flatMap { GitWorktree.isRepo($0.path) ? "orchestrator/w\(item.id)-\(GitWorktree.generatedBranch())" : nil }
+        let repository = await Task.detached { space.flatMap(OrchestratorRepository.verified) }.value
         do {
-            guard try await change(id, { lead, now in lead.claim(item.id, thread: thread, branch: branch, at: now) }) else { return }
+            guard try await change(id, checking: [space].compactMap { $0 }, { lead, now in
+                if item.reviews != nil { _ = try OrchestratorRevision.required(for: item, in: lead) }
+                return lead.claim(item.id, thread: thread, branch: branch, repository: repository, at: now)
+            }) else { return }
         } catch {
             // Still waiting, so the next tick tries again.
             ShepherdLog.warning("orchestrator \(id): W\(item.id) could not be claimed: \(error)")
@@ -287,7 +310,12 @@ final class OrchestratorDesk {
                                           asksFirst: server.startsAskingThreads(sender, in: server.state))
             request.worktreeBranch = branch
             // An earlier worker's branch is local, so work that follows it needs no push and no merge.
-            if branch != nil { request.worktreeBase = current.base(of: item) }
+            if let head = item.reviewingHead {
+                guard branch != nil else { throw OrchestratorRefusal("Cannot create a pinned review checkout.") }
+                request.requiredReviewHead = head
+                request.worktreeBase = head
+                request.worktreeFetchFirst = false
+            } else if branch != nil { request.worktreeBase = current.base(of: item) }
             _ = try await withCheckedThrowingContinuation { (done: CheckedContinuation<AgentID, Error>) in
                 create(request) { done.resume(with: $0.mapError { $0 as Error }) }
             }
@@ -338,7 +366,7 @@ final class OrchestratorDesk {
         } else {
             let text = server.lastAssistantText(agent) ?? ""
             let link = await server.pullRequestLinks?.refresh(agent)
-            let seen = link.map { OrchestratorPullRequest(number: $0.ref.number, url: $0.ref.url, merged: $0.state == .merged) }
+            let seen = link.map { OrchestratorPullRequest(number: $0.ref.number, url: $0.ref.url, merged: $0.state == .merged, head: $0.headRefOid) }
             await note(id) { lead, now in lead.turnEnded(agent, text: text, pullRequest: seen, at: now) }
         }
         tell(id)
@@ -373,7 +401,7 @@ final class OrchestratorDesk {
     /// GitHub's word on a worker's pull request, from `PullRequestLinks`.
     func pullRequestSeen(_ agent: AgentID, _ link: ThreadPullRequest?) {
         guard let link, let id = leadID(of: agent) else { return }
-        let seen = OrchestratorPullRequest(number: link.ref.number, url: link.ref.url, merged: link.state == .merged)
+        let seen = OrchestratorPullRequest(number: link.ref.number, url: link.ref.url, merged: link.state == .merged, head: link.headRefOid)
         noting = Task {
             guard (try? await change(id, { lead, now in lead.pullRequestSeen(agent, seen, at: now) })) == true else { return }
             await close(agent, of: id)

@@ -28,10 +28,14 @@ struct OrchestratorPlacementTests {
         #expect(lead.updates.isEmpty, "wrong destination")
         record.targetHostID = remote.hostID
         let head = String(repeating: "b", count: 40)
-        record.resultBranchFacts = .init(branch: "fleet/actual", head: head)
+        record.resultBranchFacts = .init(branch: "fleet/other", head: head)
+        let before = lead
+        lead.observeRemote(1, dispatch: remote.dispatchID, record: record, at: now)
+        #expect(lead == before)
+        record.resultBranchFacts = .init(branch: "fleet/ship", head: head)
         lead.observeRemote(1, dispatch: remote.dispatchID, record: record, at: now)
         #expect(lead[1]?.state == .inReview && lead.updates.map(\.work) == [1])
-        #expect(lead[1]?.branch == nil && lead[1]?.placement?.remote?.branch == "fleet/actual")
+        #expect(lead[1]?.branch == nil && lead[1]?.placement?.remote?.branch == "fleet/ship")
         lead.updates.removeAll()
         lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
         lead.observeRemote(1, dispatch: remote.dispatchID, record: record, at: now)
@@ -89,6 +93,25 @@ struct OrchestratorPlacementTests {
             try lead.dispatch([(source, []), (consumer, ["Source", "W1"])], at: now)
         }
         #expect(lead == saved)
+    }
+
+    @Test func ambiguousTitleAndWorkingReviewerTargetRefuseTheWholeBatch() throws {
+        let space = SpaceID()
+        let source = OrchestratorWork.Draft(title: "Source", brief: "Run", spaceID: space)
+        var lead = OrchestratorLead()
+        let id = try lead.add(source, at: now)
+        let thread = AgentID()
+        _ = lead.claim(id, thread: thread, branch: "source", at: now)
+        let saved = lead
+        let collision = OrchestratorWork.Draft(title: "W1", brief: "Run", spaceID: space)
+        #expect(throws: OrchestratorRefusal.self) {
+            try lead.dispatch([(collision, []), (source, ["w1"])], at: now)
+        }
+        let review = OrchestratorWork.Draft(title: "Review", brief: "Run", spaceID: space, reviews: 1)
+        #expect(throws: OrchestratorRefusal.self) {
+            try lead.dispatch([(source, []), (review, [])], at: now)
+        }
+        #expect(lead == saved && lead[1]?.reviewRounds == 0)
     }
 
     @Test func checkingIsReservedAndAConfirmedTurnCanResolveUncertainty() throws {

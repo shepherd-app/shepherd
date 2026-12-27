@@ -66,23 +66,42 @@ struct OrchestratorFleetTests {
     }
 
     @Test(arguments: [false, true])
-    func namedWorkerUsesUnpushedPrerequisiteInsteadOfCheckout(review: Bool) async throws {
+    func reviewUsesPublishedHeadWhileDependencyUsesUnpushedBranch(review: Bool) async throws {
         let (a, b, origin) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
         defer { a.stop(); b.stop() }
         for mac in [a, b] { try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/web.git"], in: mac.folder) }
         let branch = "orchestrator/w1-agent/example"
         try git(["switch", "-c", branch], in: a.folder)
         try git(["commit", "--allow-empty", "-m", "Prerequisite"], in: a.folder)
-        let sha = try Fleet.head(a.folder)
+        let unpublished = try Fleet.head(a.folder)
+        let sha = review ? origin.sha : unpublished
         try git(["switch", "-"], in: a.folder)
-        #expect(try Fleet.head(a.folder) == origin.sha)
+        try git(["commit", "--allow-empty", "-m", "Unrelated default"], in: a.folder)
+        let checkout = try Fleet.head(a.folder)
+        #expect(checkout != sha && unpublished != origin.sha)
         let (parent, desk) = try await lead(on: a)
         let id = parent.agent.id, space = a.space.id, worker = AgentID()
+        let binding = try #require(OrchestratorRepository.verified(a.space))
+        let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/web", number: 7)
+        var hosting = a.server.headlessPullRequestHosting(closeOnMerge: { false })
+        hosting.lookup = { _ in nil }
+        var answer = unpublished
+        hosting.lookupURL = { _, _ in .init(ref: ref, state: .open, headRefName: branch, headRefOid: answer) }
+        _ = a.server.servePullRequestLinks(hosting)
         try await desk.change(id) { lead, now in
             let source = try lead.add(.init(title: "Source", brief: "Change", spaceID: space), at: now)
-            _ = lead.claim(source, thread: worker, branch: branch, at: now)
-            lead.turnEnded(worker, text: "Committed", pullRequest: nil, at: now)
+            _ = lead.claim(source, thread: worker, branch: branch, repository: binding, at: now)
+            lead.turnEnded(worker, text: "Committed", pullRequest: .init(number: 7, url: ref.url, merged: false, head: origin.sha), at: now)
             lead.updates.removeAll()
+        }
+        if review {
+            let before = desk.lead(id)
+            await #expect(throws: OrchestratorRefusal.self) {
+                try await desk.perform(.dispatch(work: [.init(title: "Sibling", brief: "stall"),
+                    .init(title: "Stale", brief: "stall", reviews: 1, host: b.name)]), from: id)
+            }
+            #expect(desk.lead(id) == before && a.sent().isEmpty)
+            answer = origin.sha
         }
         _ = try await desk.perform(.dispatch(work: [.init(title: "Verify", brief: "stall", kind: .research,
             after: review ? nil : ["W1"], reviews: review ? 1 : nil, host: b.name)]), from: id)
@@ -92,15 +111,24 @@ struct OrchestratorFleetTests {
         let thread = try await b.runningThread(dispatch: sent.id)
         let path = try #require(thread.worktreePath)
         #expect(try Fleet.head(URL(fileURLWithPath: path)) == sha)
-        #expect(try Fleet.head(a.folder) == origin.sha)
+        #expect(try Fleet.head(a.folder) == checkout)
+        if review {
+            #expect(desk.lead(id)?[2]?.reviewingHead == origin.sha)
+            #expect(!FleetDispatchGit.hasCommit(unpublished, in: path, fetching: false))
+        }
         let key = try #require(a.space.repoKey)
         for bad in ["missing", "bad..name", "HEAD", branch + "^"] {
             #expect(throws: OrchestratorRefusal.self) {
-                try OrchestratorRevision(source: 1, branch: bad).pin(in: a.folder.path, repoKey: key)
+                try OrchestratorRevision(source: 1, branch: bad, repository: binding, review: nil).pin(in: a.folder.path, repoKey: key)
             }
         }
         #expect(throws: OrchestratorRefusal.self) {
-            try OrchestratorRevision(source: 1, branch: branch).pin(in: a.folder.path, repoKey: "other")
+            try OrchestratorRevision(source: 1, branch: branch, repository: nil, review: nil).pin(in: binding.path, repoKey: key)
+        }
+        try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/replacement.git"], in: a.folder)
+        #expect(throws: OrchestratorRefusal.self) {
+            try OrchestratorRevision(source: 1, branch: branch, repository: binding, review: nil)
+                .pin(in: binding.path, repoKey: "github.com/acme/replacement")
         }
     }
 
