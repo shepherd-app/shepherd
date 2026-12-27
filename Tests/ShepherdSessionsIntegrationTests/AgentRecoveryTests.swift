@@ -17,6 +17,26 @@ struct AgentRecoveryTests {
         AgentRecoveryStore(directory: host.dir.appendingPathComponent("agent-recovery"))
     }
 
+    /// Copies only the durable files, before any shutdown: the snapshot gets no graceful-quit callbacks.
+    private func crashCopy(of h: ScratchServer) throws -> URL {
+        let directory = try makeScratchDirectory("recover")
+        try FileManager.default.copyItem(at: h.stateURL, to: directory.appendingPathComponent("state.json"))
+        try FileManager.default.copyItem(at: h.dir.appendingPathComponent("agent-recovery"),
+                                        to: directory.appendingPathComponent("agent-recovery"))
+        return directory
+    }
+
+    /// An idle pi whose saved checkpoint says a turn was running, and the server started again over its files.
+    private func restartedMidTurn(background: String? = nil) async throws -> (pi: PiAgent, restarted: ScratchServer) {
+        let h = try ScratchServer.fresh()
+        let pi = try await PiAgent.launch(on: h)
+        _ = try await pi.ready()
+        h.stop(keepFiles: true)
+        try store(h).save(.init(sessionID: "stub-session", active: true, items: [], pending: [], paused: false,
+                               mode: .oneAtATime, background: background), for: pi.agent.id)
+        return (pi, try ScratchServer(dir: h.dir))
+    }
+
     private func resume(_ original: PiAgent, on host: ScratchServer, env: [String: String] = [:]) async throws -> PiAgent {
         let log = host.dir.appendingPathComponent("resumed-\(UUID().uuidString).log")
         let session = try await host.server.createSession(params: CreateSessionParams(
@@ -255,11 +275,7 @@ struct AgentRecoveryTests {
         _ = try await pi.snapshot { $0.running && $0.provisional.contains { $0.entryID.hasPrefix("pending:") } }
         let checkpoint = try #require(try store(h).checkpoint(for: pi.agent.id))
         #expect(checkpoint.pending.first?.entry.text == "tools:0 hold-start")
-        // Copy only durable files before shutdown: the snapshot gets no graceful-quit callbacks.
-        let crashDirectory = try makeScratchDirectory("recover")
-        try FileManager.default.copyItem(at: h.stateURL, to: crashDirectory.appendingPathComponent("state.json"))
-        try FileManager.default.copyItem(at: h.dir.appendingPathComponent("agent-recovery"),
-                                        to: crashDirectory.appendingPathComponent("agent-recovery"))
+        let crashDirectory = try crashCopy(of: h)
         h.stop(keepFiles: true)
         let restarted = try ScratchServer(dir: crashDirectory)
         defer { restarted.stop() }
@@ -287,10 +303,7 @@ struct AgentRecoveryTests {
         let saved = try #require(checkpoint.pending.first)
         #expect(saved.entry.text == "tools:0 hold-start" && saved.entry.elements == [element.withoutHTML])
         #expect(saved.goesAlone && saved.context != nil)
-        let crashDirectory = try makeScratchDirectory("recover")
-        try FileManager.default.copyItem(at: h.stateURL, to: crashDirectory.appendingPathComponent("state.json"))
-        try FileManager.default.copyItem(at: h.dir.appendingPathComponent("agent-recovery"),
-                                        to: crashDirectory.appendingPathComponent("agent-recovery"))
+        let crashDirectory = try crashCopy(of: h)
         h.stop(keepFiles: true)
         let restarted = try ScratchServer(dir: crashDirectory)
         defer { restarted.stop() }
@@ -438,20 +451,14 @@ struct AgentRecoveryTests {
 
     @Test(arguments: [false, true])
     func restartReservationPrecedesPreparationAndStopCanCancelIt(stop: Bool) async throws {
-        let h = try ScratchServer.fresh()
-        let pi = try await PiAgent.launch(on: h)
-        _ = try await pi.ready()
-        h.stop(keepFiles: true)
-        try store(h).save(.init(sessionID: "stub-session", active: true, items: [], pending: [], paused: false,
-                               mode: .oneAtATime), for: pi.agent.id)
-        let restarted = try ScratchServer(dir: h.dir)
+        let (pi, restarted) = try await restartedMidTurn()
         defer { restarted.stop() }
         let restored = try await resume(pi, on: restarted, env: ["STUB_PI_STARTUP_GATE": "restart-boot"])
         let gate = RestartPreparationGate()
         try await restarted.server.enqueue {
             restarted.server.rpcThread(forAgent: pi.agent.id)?.beforePrompt = { gate.pending = $0 }
         }
-        FileManager.default.createFile(atPath: h.dir.appendingPathComponent("restart-boot").path, contents: nil)
+        FileManager.default.createFile(atPath: restarted.dir.appendingPathComponent("restart-boot").path, contents: nil)
         try await eventually("restart preparation") { try await restarted.server.enqueue { gate.pending != nil } }
         let saved = try #require(try store(restarted).checkpoint(for: pi.agent.id))
         #expect(saved.operationID != nil && saved.token != nil && saved.fence != nil && saved.active)
@@ -473,13 +480,7 @@ struct AgentRecoveryTests {
     }
 
     @Test func aRefusedContinuationWithNothingQueuedSaysSoInTheThread() async throws {
-        let h = try ScratchServer.fresh()
-        let pi = try await PiAgent.launch(on: h)
-        _ = try await pi.ready()
-        h.stop(keepFiles: true)
-        try store(h).save(.init(sessionID: "stub-session", active: true, items: [], pending: [], paused: false,
-                               mode: .oneAtATime), for: pi.agent.id)
-        let restarted = try ScratchServer(dir: h.dir)
+        let (pi, restarted) = try await restartedMidTurn()
         defer { restarted.stop() }
         let restored = try await resume(pi, on: restarted, env: ["STUB_PI_RESTART_REFUSAL": "recovery_unsupported"])
         _ = try await restored.snapshot("the reason in the thread") { s in
@@ -491,13 +492,7 @@ struct AgentRecoveryTests {
     /// A turn whose reply was over, waiting on background work, is not an interrupted turn: the restart ended the work,
     /// and the thread says which.
     @Test func aRestartDuringABackgroundWaitNamesTheWorkAndContinuesNothing() async throws {
-        let h = try ScratchServer.fresh()
-        let pi = try await PiAgent.launch(on: h)
-        _ = try await pi.ready()
-        h.stop(keepFiles: true)
-        try store(h).save(.init(sessionID: "stub-session", active: true, items: [], pending: [], paused: false,
-                               mode: .oneAtATime, background: "slow build"), for: pi.agent.id)
-        let restarted = try ScratchServer(dir: h.dir)
+        let (pi, restarted) = try await restartedMidTurn(background: "slow build")
         defer { restarted.stop() }
         let restored = try await resume(pi, on: restarted)
         let s = try await restored.snapshot("the work the restart ended") { s in
@@ -508,7 +503,7 @@ struct AgentRecoveryTests {
         #expect(restored.stdin("resume_session").isEmpty && restored.stdin("get_restart_recovery").isEmpty && restored.stdin("prompt").isEmpty)
         // The next restart has no work to name; the line stays in the thread's record.
         restarted.stop(keepFiles: true)
-        let again = try ScratchServer(dir: h.dir)
+        let again = try ScratchServer(dir: restarted.dir)
         defer { again.stop() }
         let reopened = try await resume(pi, on: again)
         _ = try await reopened.snapshot("the line after a second restart") { s in
@@ -563,15 +558,9 @@ struct AgentRecoveryTests {
 
     @Test(arguments: [false, true])
     func stopOrNewInputFencesADelayedEngineRecoveryCheck(stop: Bool) async throws {
-        let h = try ScratchServer.fresh()
-        let pi = try await PiAgent.launch(on: h)
-        _ = try await pi.ready()
-        h.stop(keepFiles: true)
-        try store(h).save(.init(sessionID: "stub-session", active: true, items: [], pending: [], paused: false,
-                               mode: .oneAtATime), for: pi.agent.id)
-        let restarted = try ScratchServer(dir: h.dir)
+        let (pi, restarted) = try await restartedMidTurn()
         defer { restarted.stop() }
-        let gate = h.dir.appendingPathComponent("release-recovery")
+        let gate = restarted.dir.appendingPathComponent("release-recovery")
         let restored = try await resume(pi, on: restarted, env: ["STUB_PI_RESTART_CHECK_GATE": gate.path])
         _ = try await restored.waitForStdin("get_restart_recovery")
         let ready = try await restored.ready()
@@ -627,10 +616,7 @@ struct AgentRecoveryTests {
             }
         }
         #expect(try store(h).checkpoint(for: pi.agent.id)?.active != true, "A late agent_start cannot undo Stop")
-        let crashDirectory = try makeScratchDirectory("stoprace")
-        try FileManager.default.copyItem(at: h.stateURL, to: crashDirectory.appendingPathComponent("state.json"))
-        try FileManager.default.copyItem(at: h.dir.appendingPathComponent("agent-recovery"),
-                                        to: crashDirectory.appendingPathComponent("agent-recovery"))
+        let crashDirectory = try crashCopy(of: h)
         h.stop(keepFiles: true)
         _ = try? await stopping.value
         let restarted = try ScratchServer(dir: crashDirectory)

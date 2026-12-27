@@ -521,8 +521,6 @@ struct SidebarActivityFlowTests {
             let tops = labels.compactMap { header($0)?.frame.maxY }
             return tops.count == labels.count && tops == tops.sorted(by: >)
         }
-        let order = try labels.map { try #require(header($0), "\($0) is drawn").frame.maxY }
-        #expect(order == order.sorted(by: >), "Designs, Projects, Needs you, Working, Done, Pinned from the top: \(order)")
         // Its header is a real control: it folds and opens the group, and the folded group still sits above the threads.
         let projects = try #require(header("Projects, 0, expanded"))
         #expect(projects.frame.height >= HitArea.desktop.minimum)
@@ -532,8 +530,6 @@ struct SidebarActivityFlowTests {
             guard let projects = header("Projects, 0, collapsed"), let needsYou = header("Needs you, 1, expanded") else { return false }
             return projects.frame.maxY > needsYou.frame.maxY
         }
-        #expect(try #require(header("Projects, 0, collapsed")).frame.maxY > #require(header("Needs you, 1, expanded")).frame.maxY,
-                "folded, Projects still sit above Needs you")
         try window.press("Projects, 0, collapsed")
         #expect(!vm.collapsedActivitySections.contains(.projects))
         // Every other group has one row in this fixture, but Groups, which sits behind Settings ▸ Experiments ▸ Thread groups.

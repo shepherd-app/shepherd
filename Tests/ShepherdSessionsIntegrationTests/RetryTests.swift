@@ -469,7 +469,3 @@ struct RecoveryIntentTests {
         #expect(try second.existing(in: dir) == first)
     }
 }
-
-private extension NativeThreadResult {
-    var wasAccepted: Bool { if case .accepted = self { true } else { false } }
-}

@@ -11,6 +11,7 @@ struct StreamingThinkingTests {
         " \u{0301}word\n\t\u{0301}next",
         "  👩🏽‍💻 thinks: cafe\u{0301}\n\nDone.  ",
         "\t\n\r\n  ",
+        "word word \n\nword word \n\n",
     ])
     func everyScalarBoundaryMatchesSettledThinking(_ text: String) {
         var accumulator = StreamingThinking()

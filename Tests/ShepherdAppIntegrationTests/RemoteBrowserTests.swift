@@ -110,7 +110,6 @@ struct RemoteBrowserTests {
 
         b.load(try url(portB, "/cookie"))
         try await eventuallyAsync("the shared cookie to reach the second page") { (try? await Self.bodyText(b)) == "sid=from-a" }
-        #expect(try await Self.bodyText(b) == "sid=from-a")
         #expect(a.webView !== b.webView)
         #expect(a.webView?.configuration.websiteDataStore === b.webView?.configuration.websiteDataStore)
         let projectID = try #require(s.connection.state.agents.first { $0.id == refs[0].agentID }).spaceID

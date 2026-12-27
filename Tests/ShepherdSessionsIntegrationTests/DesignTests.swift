@@ -47,17 +47,6 @@ struct DesignTests {
         return (h, try #require(h.server.state.designs.first, sourceLocation: sourceLocation), worker.agent)
     }
 
-    /// The committed state after one mutation: on disk and broadcast exactly once.
-    @discardableResult
-    private func committed(_ h: ScratchServer, sourceLocation: SourceLocation = #_sourceLocation) async throws -> ShepherdState {
-        await drainMainQueue()
-        let state = h.server.state
-        #expect(try h.persisted() == state.persisted, "state.json matches memory", sourceLocation: sourceLocation)
-        #expect(h.broadcasts.current == [state], "one broadcast of the committed state", sourceLocation: sourceLocation)
-        h.broadcasts.withValue { $0.removeAll() }
-        return state
-    }
-
     /// Live state after one change: broadcast exactly once, state.json untouched.
     @discardableResult
     private func broadcastLive(_ h: ScratchServer, onDisk: Data?, sourceLocation: SourceLocation = #_sourceLocation) async throws -> ShepherdState {

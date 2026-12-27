@@ -188,10 +188,8 @@ struct FleetMoveTests {
         #expect(await parent.nextMessage()?.text.contains("Result from \(info.title)") == true)
     }
 
-    @Test func stopAndMoveStopsARunningTurnAndItsPiAndMovesTheThread() async throws {
-        let (a, b, _) = try await Self.pair()
-        defer { a.stop(); b.stop() }
-        let (agent, worktree) = try await Self.thread(on: a)
+    /// Starts `agent`'s pi on `a` and leaves it in a turn that does not end.
+    private static func holdTurn(of agent: Agent, on a: Mac) async throws -> SessionInfo {
         let spawned = try #require(try await a.server.respawnAgent(AgentSpawn(agent: agent, cwd: "", settings: AgentLaunchSettings())))
         try await FleetDispatchTests.wait("pi to serve") {
             await a.server.enqueueValue { @Sendable in a.server.rpcThread(forAgent: agent.id)?.isServable == true }
@@ -202,8 +200,16 @@ struct FleetMoveTests {
         try a.report(agent.id, .working)
         try await FleetDispatchTests.wait("the held turn to start") {
             let running = await a.server.enqueueValue { @Sendable in a.server.rpcThread(forAgent: agent.id)?.running == true }
-            return running && Self.copy(of: agent.id, on: a)?.status == .working
+            return running && copy(of: agent.id, on: a)?.status == .working
         }
+        return spawned
+    }
+
+    @Test func stopAndMoveStopsARunningTurnAndItsPiAndMovesTheThread() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let (agent, worktree) = try await Self.thread(on: a)
+        let spawned = try await Self.holdTurn(of: agent, on: a)
 
         let started = try await Self.move(agent.id, from: a, to: "Mac mini", when: .now)
         try await FleetDispatchTests.wait("the turn to abort before the move grace expires", timeout: .seconds(5)) {
@@ -227,18 +233,7 @@ struct FleetMoveTests {
         let (a, b, _) = try await Self.pair()
         defer { a.stop(); b.stop() }
         let (agent, _) = try await Self.thread(on: a)
-        _ = try #require(try await a.server.respawnAgent(AgentSpawn(agent: agent, cwd: "", settings: AgentLaunchSettings())))
-        try await FleetDispatchTests.wait("pi to serve") {
-            await a.server.enqueueValue { @Sendable in a.server.rpcThread(forAgent: agent.id)?.isServable == true }
-        }
-        await a.server.enqueueValue { @Sendable in
-            a.server.rpcThread(forAgent: agent.id)?.send(id: UUID(), text: "slow", delivery: .followUp, images: []) { _ in }
-        }
-        try a.report(agent.id, .working)
-        try await FleetDispatchTests.wait("the held turn to start") {
-            let running = await a.server.enqueueValue { @Sendable in a.server.rpcThread(forAgent: agent.id)?.running == true }
-            return running && Self.copy(of: agent.id, on: a)?.status == .working
-        }
+        _ = try await Self.holdTurn(of: agent, on: a)
         await a.server.enqueueValue { @Sendable in
             a.server.rpcThread(forAgent: agent.id)?.send(id: UUID(), text: "then the docs", delivery: .followUp, images: []) { _ in }
         }
