@@ -233,7 +233,9 @@ extension SessionServer {
         if let engine, let prefix = parsed?.engine, engine != prefix {
             throw AgentStartFailure(message: LaunchInventory.Problem.conflictingHarness.localizedDescription)
         }
-        if let session = config.piSessionID, !session.isEmpty, engine == nil || engine == .pi {
+        // A moved thread whose session is named by its own id carries no separate session id (`Agent.effectivePiSessionID`).
+        let known = config.piSessionID ?? (config.movedFrom != nil ? config.reservedAgentID?.rawValue : nil)
+        if let session = known, !session.isEmpty, engine == nil || engine == .pi {
             let cwd = (config.workingDirectory as NSString).expandingTildeInPath
             let resumes = await Task.detached { [pi] in
                 PiSessionFile.hasRuntimeState(sessionID: session, cwd: cwd, sessionsRoot: pi.sessionsRoot)

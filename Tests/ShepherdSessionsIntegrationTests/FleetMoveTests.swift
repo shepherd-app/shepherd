@@ -118,6 +118,9 @@ struct FleetMoveTests {
         let moved = try #require(Self.copy(of: agent.id, on: b))
         #expect(moved.name == "Speed up checkout CI" && moved.worktreeBranch == Self.branch && moved.movedTo == nil)
         #expect(moved.movedFrom?.hostID == aID && moved.movedFrom?.hostName == "MacBook Pro" && moved.movedFrom?.uncommittedFiles == 2)
+        // Its conversation is kept under its own id, so no session id travels: it is still that conversation pi resumes, and a
+        // thread that named no model is not given the Mac mini's default in its place.
+        #expect(moved.piSessionID == nil && moved.model == nil && moved.engine == nil)
         let there = URL(fileURLWithPath: try #require(moved.worktreePath))
         // The worktree is the one it was, byte for byte: the commit, the edit, the new file and the ignored one.
         let built = try FleetSnapshotTransferTests.tree(of: there)

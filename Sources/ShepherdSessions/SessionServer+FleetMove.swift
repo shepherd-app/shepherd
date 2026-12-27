@@ -146,8 +146,23 @@ extension SessionServer {
             await startThreadPi(agentID, hosting: hosting)
             return agentID
         }
-        // A thread that named no model takes this host's default only on its own harness: the conversation just installed is pi's.
-        let ownDefault = defaults.model.map(AgentEngine.parseLaunch).flatMap { $0.engine == nil || $0.engine == .pi ? "pi:" + $0.model : nil }
+        // The conversation that arrived, by the id it is kept under (the thread's own when it names no other), is what pi resumes: its
+        // model is the conversation's, so a thread that named none is given none. A seeded header alone is no conversation.
+        var resumes = false
+        if engine == .pi, moved.transcript != nil {
+            resumes = await Task.detached { PiSessionFile.hasRuntimeState(sessionID: sessionID, cwd: cwd, sessionsRoot: root) }.value
+        }
+        // Resuming skips the host's check of the model (`admittedLaunch`), so a model the thread does name is checked here, before
+        // any thread is made: one this Mac can't start is refused and stays live where it was.
+        if resumes, !model.isEmpty {
+            do {
+                _ = try await resolveLaunch(model, engine: .pi)
+            } catch {
+                throw AgentStartFailure(message: error.localizedDescription, launchProblem: error)
+            }
+        }
+        // A thread that named no model and has no conversation takes this host's default only on its own harness, pi.
+        let ownDefault = resumes ? nil : defaults.model.map(AgentEngine.parseLaunch).flatMap { $0.engine == nil || $0.engine == .pi ? "pi:" + $0.model : nil }
         // The level it had is what it was left at, not a new choice: it is fitted to its model here (`admittedLaunch`), never a
         // reason to refuse the thread after its sender gave it up. One that had none keeps none: this host's default isn't its level.
         let thinking = request.thinking ?? defaults.thinking
