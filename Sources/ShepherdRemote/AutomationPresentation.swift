@@ -174,6 +174,7 @@ public struct AutomationListRow: Identifiable, Equatable, Sendable {
     public var unread: Int = 0
     /// "build-01 · a new thread each run".
     public var runsOn: String = ""
+    public var startup = AutomationStartup()
 
     public enum Clock: Equatable, Sendable {
         case elapsed(since: Date)
@@ -214,7 +215,34 @@ public struct AutomationDetail: Equatable, Sendable {
     /// A triggered automation's trigger, status and pending events; nil for a manual one.
     public var trigger: AutomationTriggerDetail? = nil
 
+    /// Don't present an earlier failure as the state of a new attempt.
+    public var startupFailure: String? {
+        guard !row.offline, !row.live, runsProblem == nil, lastRun?.tone == .failed else { return nil }
+        return lastRun?.failure
+    }
+
     public static let chartLimit = 14
+}
+
+/// The run log folds pending, ready and working into running. Only a linked idle
+/// thread before its first turn is evidence of startup (AutomationRun.isLive).
+public struct AutomationStartup: Equatable, Sendable {
+    public init() {}
+    var startingRuns: Set<UUID> = []
+    var startingSteps: Set<AgentID> = []
+    var failedSteps: Set<AgentID> = []
+
+    init(runs: [AutomationRun], agents: [AgentID: Agent]) {
+        for run in runs {
+            guard let id = run.agentID, run.settledAt == nil else { continue }
+            if run.result == .running, run.endedAt == nil, agents[id]?.status == .idle {
+                startingRuns.insert(run.id)
+                if run.step != nil { startingSteps.insert(id) }
+            } else if run.result == .failed, run.step != nil {
+                failedSteps.insert(id)
+            }
+        }
+    }
 }
 
 /// Every host's automations, derived once per change.
@@ -237,8 +265,9 @@ public struct AutomationsModel: Equatable, Sendable {
             let agents = Dictionary(host.state.agents.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             for automation in host.state.automations {
                 let key = AutomationKey(host: host.id, automation: automation.id)
+                let startup = AutomationStartup(runs: host.connected ? runs[key] ?? [] : [], agents: agents)
                 var row = Self.row(automation, key: key, host: host, agent: automation.agentID.flatMap { agents[$0] },
-                                   runs: runs[key], tag: tags ? host.name : nil)
+                                   runs: runs[key], tag: tags ? host.name : nil, startup: startup)
                 Self.addTrigger(&row, automation, host: host, agents: agents, runs: runs[key], status: statuses[key])
                 rows.append(row)
             }
@@ -254,7 +283,7 @@ public struct AutomationsModel: Equatable, Sendable {
     }
 
     static func row(_ automation: Automation, key: AutomationKey, host: AutomationHost, agent: Agent?,
-                    runs: [AutomationRun]?, tag: String?) -> AutomationListRow {
+                    runs: [AutomationRun]?, tag: String?, startup: AutomationStartup) -> AutomationListRow {
         let current = agent.flatMap { agent in runs?.last(where: { $0.agentID == agent.id }) }
         let last = runs?.last
         var status: String
@@ -265,18 +294,18 @@ public struct AutomationsModel: Equatable, Sendable {
             if agent.status == .blocked {
                 (status, tone) = ("Asked you", .attention)
             } else if live {
-                (status, tone) = ("Running", .running)
+                (status, tone) = (current.map { startup.startingRuns.contains($0.id) } == true ? "Starting" : "Running", .running)
                 clock = current.map { .elapsed(since: Date(timeIntervalSince1970: $0.startedAt)) }
             } else if let current, let ended = current.endedAt {
                 // Its pi stopped on its own: the run is over though its thread stays.
-                (status, tone) = (current.result == .failed ? "Failed" : Self.word(current.result).capitalizedFirst, Self.tone(current.result))
+                (status, tone) = (current.result == .failed ? "Can't start" : Self.word(current.result).capitalizedFirst, Self.tone(current.result))
                 clock = .ago(Date(timeIntervalSince1970: ended))
             } else {
                 (status, tone) = ("Finished", .done)
                 clock = current.flatMap { $0.settledAt }.map { .ago(Date(timeIntervalSince1970: $0)) }
             }
         } else if let last {
-            (status, tone) = (Self.word(last.result).capitalizedFirst, Self.tone(last.result))
+            (status, tone) = (last.result == .failed ? "Can't start" : Self.word(last.result).capitalizedFirst, Self.tone(last.result))
             clock = (last.endedAt ?? last.settledAt).map { .ago(Date(timeIntervalSince1970: $0)) }
         } else if runs != nil {
             (status, tone) = automation.enabled ? ("Not run yet", .stopped) : ("Off", .off)
@@ -298,7 +327,7 @@ public struct AutomationsModel: Equatable, Sendable {
             run: agent.map { FleetRef(host: host.id, agent: $0.id) }, hostName: host.name, hostTag: tag,
             offline: !host.connected, abilities: automation.projectID == nil ? AutomationAbilities(host: host, running: live)
                 : AutomationAbilities(toggle: false, run: false, stop: false, edit: false,
-                                      readOnlyReason: "Manage this loop in its Project settings."))
+                                      readOnlyReason: "Manage this loop in its Project settings."), startup: startup)
     }
 
     /// The detail of one automation; nil once it is gone from its host. `now`, `timeZone` and
@@ -314,7 +343,7 @@ public struct AutomationsModel: Equatable, Sendable {
                               now: Date = Date(), timeZone: TimeZone = .current, locale: Locale = .current) -> AutomationDetail {
         let key = row.key
         let dates = RunDates(timeZone: timeZone, locale: locale)
-        let rows = (runs ?? []).reversed().map { Self.runRow($0, host: key.host, dates: dates) }
+        let rows = (runs ?? []).reversed().map { Self.runRow($0, host: key.host, dates: dates, starting: row.startup.startingRuns.contains($0.id)) }
         let charted = Array(rows.prefix(AutomationDetail.chartLimit).reversed())
         let longest = charted.compactMap(\.seconds).max() ?? 0
         let bars = charted.map { row in
@@ -360,7 +389,14 @@ public struct AutomationsModel: Equatable, Sendable {
         if live.contains(where: { $0.result == .needsYou }) {
             (row.status, row.tone, row.clock) = ("Asked you", .attention, nil)
         } else if let first = live.min(by: { $0.startedAt < $1.startedAt }) {
-            row.status = live.count == 1 ? "Running" : "\(live.count) running"
+            let starting = row.startup.startingRuns.count
+            if starting == 0 {
+                row.status = live.count == 1 ? "Running" : "\(live.count) running"
+            } else if starting == live.count {
+                row.status = starting == 1 ? "Starting" : "\(starting) starting"
+            } else {
+                row.status = "\(live.count - starting) running · \(starting) starting"
+            }
             row.tone = .running
             row.clock = .elapsed(since: Date(timeIntervalSince1970: first.startedAt))
         } else if let status {
@@ -423,10 +459,10 @@ public struct AutomationsModel: Equatable, Sendable {
 
     static let minimumBar = 0.08
 
-    private static func runRow(_ run: AutomationRun, host: UUID, dates: RunDates) -> AutomationRunRow {
+    private static func runRow(_ run: AutomationRun, host: UUID, dates: RunDates, starting: Bool) -> AutomationRunRow {
         let started = Date(timeIntervalSince1970: run.startedAt)
         return AutomationRunRow(id: run.id, started: dates.stamp(started), startedAt: started,
-                                word: word(run.result), tone: tone(run.result),
+                                word: starting ? "starting" : word(run.result), tone: tone(run.result),
                                 duration: run.duration.map(Self.duration), seconds: run.duration,
                                 agent: run.agentID.map { FleetRef(host: host, agent: $0) },
                                 trigger: run.trigger, triggerURL: run.triggerURL.flatMap(URL.init(string:)),

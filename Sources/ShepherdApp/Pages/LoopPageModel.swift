@@ -111,7 +111,7 @@ struct LoopPageModel: Equatable {
     // MARK: Making it
 
     static func make(key: AutomationKey, automation: Automation, record: LoopRecord?, runCount: Int, canEdit: Bool, canRun: Bool,
-                     paused: Bool?, hostName: String?, sources: [LoopSourceStatus] = [], now: Date = Date(),
+                     paused: Bool?, hostName: String?, sources: [LoopSourceStatus] = [], startup: AutomationStartup = .init(), now: Date = Date(),
                      calendar: Calendar = .current) -> LoopPageModel? {
         guard let spec = automation.loop else { return nil }
         let cycles = record?.cycles ?? []
@@ -134,7 +134,7 @@ struct LoopPageModel: Equatable {
             model.cycle = cycle
             model.cycleStarted = LoopWords.started(cycle, now: now, calendar: calendar) + " · "
                 + LoopWords.placement(spec.placement, hostName: hostName)
-            model.steps = LoopWords.steps(cycle, now: now)
+            model.steps = LoopWords.steps(cycle, now: now, startup: startup)
             model.canStop = !cycle.phase.isEnded && canEdit
             model.suggestions = LoopSuggestionLine.make(cycle, canEdit: canEdit)
         }

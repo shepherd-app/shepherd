@@ -21,6 +21,24 @@ struct LoopPresentationTests {
                          options: [LoopOption(id: "b", suggestionID: "s1", letter: "B", title: "In-memory cache", recommended: true)])
     }
 
+    @Test func stepStartupMatchesTheAttemptAndPreservesRetry() throws {
+        var cycle = Self.picking
+        let id = try #require(cycle.steps[1].agentID)
+        cycle.phase = .solving
+        cycle.steps[1].state = .running
+        var startup = AutomationStartup()
+        startup.startingSteps.insert(id)
+        #expect(LoopWords.steps(cycle, startup: startup)[1].word == "Starting")
+        cycle.steps[1].state = .failed
+        cycle.steps[1].failure = "Kestrel timed out"
+        #expect(LoopWords.steps(cycle, startup: startup)[1].word == "Failed: Kestrel timed out")
+        startup.failedSteps.insert(id)
+        let cell = LoopWords.steps(cycle, startup: startup)[1]
+        #expect(cell.word == "Can't start: Kestrel timed out")
+        #expect(cell.action == .retry)
+        #expect(LoopWords.last(Self.latency, cycle: cycle, goal: nil, startup: startup).0 == "Can't start Solutions, cycle 7")
+    }
+
     @Test func resettingAStepModelKeepsItsOwnThinking() throws {
         var form = LoopSpecForm(Self.latency)
         form.setStepModel(.suggest, model: "kestrel:openai/gpt-5", thinking: .low)

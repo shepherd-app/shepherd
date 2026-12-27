@@ -51,9 +51,12 @@ struct LoopStepLine: Equatable, Identifiable {
     var word: String?
     var id: LoopStep { cell.step }
 
-    static func make(_ cycle: LoopCycle, now: Date = Date()) -> [LoopStepLine] {
-        LoopWords.steps(cycle, now: now).map { cell in
+    static func make(_ cycle: LoopCycle, now: Date = Date(), startup: AutomationStartup = .init()) -> [LoopStepLine] {
+        LoopWords.steps(cycle, now: now, startup: startup).map { cell in
             guard cell.state != .later else { return LoopStepLine(cell: cell, detail: cell.word, word: nil) }
+            if cell.state == .failed {
+                return LoopStepLine(cell: cell, detail: cell.word, word: cell.actionTitle)
+            }
             let picked = cycle.pick?.optionID.flatMap { id in cycle.options.first { $0.id == id } }
             let detail: String
             switch cell.step {

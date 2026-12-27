@@ -227,11 +227,11 @@ public struct LoopGoalLine: Equatable, Sendable {
         self.lastTone = lastTone
     }
 
-    public static func make(_ spec: LoopSpec, record: LoopRecord?, now: Date = Date()) -> LoopGoalLine {
+    public static func make(_ spec: LoopSpec, record: LoopRecord?, now: Date = Date(), startup: AutomationStartup = .init()) -> LoopGoalLine {
         let readings = record?.readings ?? []
         let latest = LoopWords.values(readings).last
         let goal = LoopWords.goalState(spec, cycles: record?.cycles ?? [], readings: readings)
-        let (last, tone) = LoopWords.last(spec, cycle: record?.latest, goal: goal, now: now)
+        let (last, tone) = LoopWords.last(spec, cycle: record?.latest, goal: goal, now: now, startup: startup)
         return LoopGoalLine(goal: spec.goal, now: latest.map { LoopWords.number($0.value) }, unit: latest == nil ? nil : spec.metric?.unit,
                             last: record == nil ? nil : last, lastTone: tone)
     }

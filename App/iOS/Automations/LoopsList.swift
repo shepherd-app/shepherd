@@ -102,7 +102,7 @@ struct LoopsList: View {
     }
 
     private func goalRow(_ row: AutomationListRow, selected: Bool) -> some View {
-        let line = store.saved(row.key)?.loop.map { LoopGoalLine.make($0, record: store.loops[row.key]) }
+        let line = store.saved(row.key)?.loop.map { LoopGoalLine.make($0, record: store.loops[row.key], startup: row.startup) }
             ?? LoopGoalLine(goal: "")
         return LoopGoalRow(row: row, line: line, isOn: store.isOn(row), busy: store.busy.contains(row.key), selected: selected,
                            toggle: { store.setEnabled(row.key, $0) }, open: { open(row.key) })

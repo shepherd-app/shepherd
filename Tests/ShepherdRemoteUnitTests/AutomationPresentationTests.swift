@@ -36,6 +36,33 @@ struct AutomationPresentationTests {
                       agentID: agent.map { AgentID(rawValue: $0) })
     }
 
+    @Test func startupTracksOnlyTheLinkedAttempt() throws {
+        let key = Self.key("a")
+        let run = Self.run(0, .running, agent: "run")
+        var previous = Self.run(-60, .failed, ended: 10, agent: "old", id: 1)
+        previous.failure = "Kestrel isn't signed in to OpenAI"
+        for status in [AgentStatus.idle, .working] {
+            let host = Self.host([Self.automation("a", agent: "run")], agents: [("run", status)])
+            let model = AutomationsModel(hosts: [host], runs: [key: [previous, run]])
+            let detail = try #require(model.detail(key, runs: [previous, run]))
+            #expect(detail.lastRun?.word == (status == .idle ? "starting" : "running"))
+            #expect(detail.runs.last?.failure == previous.failure)
+            #expect(detail.startupFailure == nil)
+            #expect(!detail.row.abilities.run && detail.row.abilities.stop)
+        }
+    }
+
+    @Test func concurrentTriggersCountStartingSeparately() throws {
+        var automation = Self.automation("a")
+        automation.trigger = .schedule(AutomationSchedule(rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0"))
+        let host = Self.host([automation], agents: [("one", .working), ("two", .idle)])
+        let runs = [Self.run(0, .running, agent: "one"), Self.run(5, .running, agent: "two", id: 1)]
+        let model = AutomationsModel(hosts: [host], runs: [Self.key("a"): runs])
+        let detail = try #require(model.detail(Self.key("a"), runs: runs))
+        #expect(detail.row.status == "1 running · 1 starting")
+        #expect(detail.runs.map(\.word) == ["starting", "running"])
+    }
+
     @Test func automationInputsIgnoreUnrelatedStateButKeepRunAndDestinationChanges() {
         var automation = Self.automation("a", agent: "run")
         automation.destination = .thread(AgentID(rawValue: "destination"))
@@ -81,7 +108,7 @@ struct AutomationPresentationTests {
 
     @Test(arguments: [
         ("working", AgentStatus.working, "Running", AutomationTone.running),
-        ("starting", .idle, "Running", .running),
+        ("starting", .idle, "Starting", .running),
         ("asking", .blocked, "Asked you", .attention),
         ("finished", .done, "Finished", .done),
     ])
@@ -105,7 +132,7 @@ struct AutomationPresentationTests {
     /// finished, and one whose runs are not read yet counts as live until they are.
     @Test(arguments: [
         (AgentStatus.idle, 43.0 as Double?, true, "Finished", AutomationTone.done),
-        (.idle, nil, true, "Running", .running),
+        (.idle, nil, true, "Starting", .running),
         (.idle, nil, false, "Running", .running),
         (.working, 43, true, "Running", .running),
         (.done, nil, false, "Finished", .done),
@@ -128,7 +155,7 @@ struct AutomationPresentationTests {
         let model = AutomationsModel(hosts: [Self.host([Self.automation("a", agent: "run")], agents: [("run", .idle)])],
                                      runs: [Self.key("a"): [stopped]])
         let row = try #require(model.rows.first)
-        #expect(row.status == "Failed" && row.tone == .failed)
+        #expect(row.status == "Can't start" && row.tone == .failed)
         #expect(row.clock == .ago(Date(timeIntervalSince1970: Self.t0 + 30)))
         #expect(!row.live && row.abilities.run && !row.abilities.stop)
         #expect(row.run == FleetRef(host: Self.studio, agent: AgentID(rawValue: "run")), "it still opens its thread")

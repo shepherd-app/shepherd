@@ -94,7 +94,7 @@ public enum LoopWords {
     // MARK: Steps
 
     /// The cycle's five steps as its strip shows them. `now` times a running step.
-    public static func steps(_ cycle: LoopCycle, now: Date = Date()) -> [LoopStepCell] {
+    public static func steps(_ cycle: LoopCycle, now: Date = Date(), startup: AutomationStartup = .init()) -> [LoopStepCell] {
         let current = current(cycle.phase)
         let reached = Set(cycle.steps.map(\.step)).union(cycle.pick == nil ? [] : [.pick])
         return strip.map { step in
@@ -112,6 +112,9 @@ public enum LoopWords {
                 if step == .build, cycle.phase == .reviewing, let pr = pullRequestNumber(cycle.pullRequestURL) {
                     return LoopStepCell(step: step, title: title, word: "PR #\(pr) open", state: .current, action: open)
                 }
+                if let id = record.agentID, startup.startingSteps.contains(id) {
+                    return LoopStepCell(step: step, title: title, word: "Starting", state: .current, action: open)
+                }
                 // A step another Mac of the Fleet runs says where: "Working on Mac mini, 4m".
                 return LoopStepCell(step: step, title: title, word: record.host.map { "Working on \($0), \(elapsed)" } ?? "Working, \(elapsed)",
                                     state: .current, action: open)
@@ -126,7 +129,8 @@ public enum LoopWords {
                 }
                 return LoopStepCell(step: step, title: title, word: took.map { "Done, \($0)" } ?? "Done", state: .done, action: open)
             case .failed:
-                let word = record.failure.map { "Failed: \($0)" } ?? "Failed"
+                let label = record.agentID.map(startup.failedSteps.contains) == true ? "Can't start" : "Failed"
+                let word = record.failure.map { "\(label): \($0)" } ?? label
                 return LoopStepCell(step: step, title: title, word: word, state: .failed, action: cycle.phase.isEnded ? open : .retry)
             case .stopped:
                 // Its thread may be gone. Past the pick, another Solutions would only take the cycle back.
@@ -296,10 +300,20 @@ public enum LoopWords {
     /// The Last column for a Goal loop: what its newest cycle waits on, else how its goal stands,
     /// else how the cycle ended. "Pick waits on you, 2h", "Building, cycle 4", "Goal met, watching",
     /// "PR #311 merged, 3h ago".
-    public static func last(_ loop: LoopSpec, cycle: LoopCycle?, goal: LoopGoalState?, now: Date = Date()) -> (String, LoopTone) {
+    public static func last(_ loop: LoopSpec, cycle: LoopCycle?, goal: LoopGoalState?, now: Date = Date(),
+                            startup: AutomationStartup = .init()) -> (String, LoopTone) {
         guard let cycle else {
             if goal == .met { return (loop.afterDone == .keepWatching ? "Goal met, watching" : "Goal met", .normal) }
             return ("No cycles yet", .quiet)
+        }
+        if let step = current(cycle.phase), let attempt = cycle.steps.last(where: { $0.step == step }),
+           let id = attempt.agentID {
+            if attempt.state == .running, startup.startingSteps.contains(id) {
+                return ("Starting \(title(step)), cycle \(cycle.number)", .normal)
+            }
+            if attempt.state == .failed, startup.failedSteps.contains(id) {
+                return ("Can't start \(title(step)), cycle \(cycle.number)", .failed)
+            }
         }
         let since = { (at: Double) in duration(now.timeIntervalSince1970 - at) }
         switch cycle.phase {

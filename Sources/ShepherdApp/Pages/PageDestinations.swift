@@ -84,7 +84,7 @@ struct AutomationsDestination: View {
         return LoopPageModel.make(key: key, automation: automation, record: vm.loopRecords[key],
                                   runCount: vm.automationRunsByKey[key]?.count ?? 0, canEdit: row?.canEdit ?? false,
                                   canRun: row?.canRun ?? false, paused: status.map { $0.state == .paused }, hostName: hostName,
-                                  sources: status?.sources ?? [])
+                                  sources: status?.sources ?? [], startup: row?.startup ?? .init())
     }
 
     /// The loop's runs as the Automations detail lists them: each step thread, newest first.

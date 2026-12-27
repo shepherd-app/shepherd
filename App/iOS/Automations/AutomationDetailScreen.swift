@@ -74,6 +74,9 @@ struct AutomationDetailContent: View {
                         Button("OK") { store.failure = nil }.buttonStyle(.shTouchPill)
                     }
                 }
+                if let reason = detail.startupFailure {
+                    SHBanner(.failed, title: "Can't start", message: reason, stacked: true) { EmptyView() }
+                }
                 if let trigger = detail.trigger {
                     // The inbox first: how the trigger stands, what waits, what ran; then its settings.
                     triggerBanner(trigger, row: row)
@@ -416,7 +419,7 @@ struct AutomationInboxRunRow: View, Equatable {
                 .font(.sh(.caption))
                 .lineLimit(1)
                 if let failure = run.failure {
-                    Text(failure).font(.sh(.caption)).foregroundStyle(sh.failed).lineLimit(3)
+                    Text(failure).font(.sh(.caption)).foregroundStyle(sh.failed).fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: SH.Space.s)

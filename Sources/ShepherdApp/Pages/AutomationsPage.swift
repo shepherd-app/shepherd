@@ -252,9 +252,9 @@ struct AutomationDetailPane: View, Equatable {
                 .foregroundStyle(Color.sh.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
-            Text(detail.summary)
+            Text(detail.startupFailure.map { "Can't start: \($0)" } ?? detail.summary)
                 .font(.sh(.ui, weight: .regular))
-                .foregroundStyle(Color.sh.textSecondary)
+                .foregroundStyle(detail.startupFailure == nil ? Color.sh.textSecondary : AgentState.failed.textColor)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.top, M.headerTop)
@@ -282,8 +282,15 @@ struct AutomationDetailPane: View, Equatable {
             } else {
                 VStack(spacing: 0) {
                     ForEach(detail.runs) { run in
-                        SHAutomationRunLine(started: run.started, word: run.word, state: run.state, duration: run.duration,
-                                            open: run.thread.map { thread in { actions.openThread(thread) } })
+                        VStack(alignment: .leading, spacing: SH.Space.xxs) {
+                            SHAutomationRunLine(started: run.started, word: run.word, state: run.state, duration: run.duration,
+                                                open: run.thread.map { thread in { actions.openThread(thread) } })
+                            if let reason = run.failure {
+                                Text(reason).font(.sh(.caption)).foregroundStyle(AgentState.failed.textColor)
+                                    .padding(.horizontal, SHAutomationDetailMetrics.side)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
                     }
                 }
             }
@@ -311,7 +318,7 @@ struct AutomationDetailPane: View, Equatable {
                 action("Run now", "play.fill", main: true) { actions.run(key) }
                     .disabled(!detail.canRun)
             }
-            action("Edit", nil, main: false) { actions.edit(key) }
+            action(detail.triggered && detail.startupFailure != nil ? "Edit model" : "Edit", nil, main: false) { actions.edit(key) }
                 .disabled(!detail.canEdit)
             if let reason = detail.readOnlyReason {
                 Text(reason)
@@ -600,7 +607,7 @@ struct LoopListCard: View, Equatable {
                                     Text(step.title).foregroundStyle(Color.sh.textSecondary).frame(width: M.factLabel + SH.Space.xxl, alignment: .leading)
                                     Text(step.word)
                                         .foregroundStyle(step.attention ? Color.sh.lanternText : step.later ? Color.sh.textTertiary : Color.sh.textPrimary)
-                                        .lineLimit(1)
+                                        .fixedSize(horizontal: false, vertical: true)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                     if let took = step.took { Text(took).foregroundStyle(Color.sh.textTertiary) }
                                 }

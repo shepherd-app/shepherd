@@ -35,6 +35,7 @@ struct AutomationsPageRow: Identifiable, Equatable {
     var live: Bool
     /// Its run's thread, live or settled, while it exists.
     var run: FleetRef?
+    var startup = AutomationStartup()
     var canRun: Bool
     var canStop: Bool
     /// Edit and Delete: the host is connected and serves automations.
@@ -180,6 +181,7 @@ struct AutomationsPageDetail: Equatable {
     var summary: String
     /// A schedule or GitHub trigger: runs are an inbox, and Pause or Resume take Stop's place.
     var triggered = false
+    var startupFailure: String?
     var banner: AutomationsPageBanner?
     var pending: [AutomationsPageEvent] = []
     /// The trigger is paused (Resume), else watching (Pause); nil where it can't be told.
@@ -266,6 +268,7 @@ struct AutomationsPageModel: Equatable {
                 live: row.live, run: row.run, canRun: row.abilities.run && !busy, canStop: row.abilities.stop && !busy,
                 canEdit: row.abilities.edit && !busy, disabledReason: row.abilities.edit ? (busy ? "Working…" : nil) : row.abilities.readOnlyReason)
             page.offline = row.offline
+            page.startup = row.startup
             if let automation = saved[row.key] {
                 (page.trigger, page.triggerGlyph) = Self.triggerKind(automation.trigger)
                 // The row says only what is wrong or waiting; Next run and the day's count are in the detail.
@@ -309,7 +312,8 @@ struct AutomationsPageModel: Equatable {
         for index in rows.indices {
             let key = rows[index].key
             guard let automation = saved[key] else { continue }
-            rows[index].loop = Self.loopColumns(automation, record: input.records[key], fallbackGlyph: rows[index].triggerGlyph, now: now)
+            rows[index].loop = Self.loopColumns(automation, record: input.records[key], fallbackGlyph: rows[index].triggerGlyph,
+                                                   now: now, startup: rows[index].startup)
             let runsOn = Self.runsOn(automation.loop?.placement, host: rows[index].host, hostNames: hostNames)
             rows[index].loop?.runsOn = runsOn
             // A cycle read before the host went away is stale: Last says "Host offline", as the Automations table did.
@@ -328,12 +332,13 @@ struct AutomationsPageModel: Equatable {
         }
     }
 
-    static func loopColumns(_ automation: Automation, record: LoopRecord?, fallbackGlyph: String, now: Date) -> LoopListColumns {
+    static func loopColumns(_ automation: Automation, record: LoopRecord?, fallbackGlyph: String, now: Date,
+                            startup: AutomationStartup = .init()) -> LoopListColumns {
         guard let spec = automation.loop else {
             return LoopListColumns(isGoal: false, goal: "One thread per event", trigger: triggerKind(automation.trigger).0,
                                    triggerGlyph: fallbackGlyph)
         }
-        let line = LoopGoalLine.make(spec, record: record, now: now)
+        let line = LoopGoalLine.make(spec, record: record, now: now, startup: startup)
         return LoopListColumns(isGoal: true, goal: line.goal, now: line.now, nowUnit: line.unit, trigger: LoopWords.trigger(automation),
                                triggerGlyph: spec.onSlip ? SHGlyph.loops.symbolName : fallbackGlyph, last: line.last, lastTone: line.lastTone)
     }
@@ -371,7 +376,7 @@ struct AutomationsPageModel: Equatable {
         if let cycle {
             card.cycleTitle = "Cycle \(cycle.number), " + LoopWords.started(cycle, now: now).prefix(1).lowercased()
                 + LoopWords.started(cycle, now: now).dropFirst()
-            card.steps = LoopWords.steps(cycle, now: now).map { cell in
+            card.steps = LoopWords.steps(cycle, now: now, startup: row.startup).map { cell in
                 let record = cycle.steps.last { $0.step == cell.step }
                 let took = record.flatMap { record in record.endedAt.map { LoopWords.duration($0 - record.startedAt) } }
                 let word = cell.state == .done ? LoopWords.outcome(cell.step, of: cycle) ?? cell.word : cell.word
@@ -531,7 +536,7 @@ struct AutomationsPageModel: Equatable {
         }
         let runs = detail.runs.map { run in
             AutomationsPageRun(id: run.id, started: Self.comma(run.started), word: run.word, state: state(run.tone),
-                               duration: run.duration, thread: run.agent)
+                               duration: run.duration, thread: run.agent, failure: run.failure)
         }
         let note: String? = if detail.runsProblem != nil {
             "Runs can't be read from this host."
@@ -545,7 +550,7 @@ struct AutomationsPageModel: Equatable {
         return AutomationsPageDetail(
             key: row.key, name: row.name,
             summary: "Starts a thread on \(place) " + (row.enabled ? "when Shepherd starts" : "when you run it"),
-            prompt: row.prompt, facts: facts, runs: runs, runsNote: note, live: row.live,
+            startupFailure: detail.startupFailure, prompt: row.prompt, facts: facts, runs: runs, runsNote: note, live: row.live,
             canRun: row.abilities.run && !busy, canStop: row.abilities.stop && !busy, canEdit: row.abilities.edit && !busy,
             readOnlyReason: row.abilities.readOnlyReason)
 
@@ -604,7 +609,6 @@ extension AutomationsPageDetail {
             guard let saved = raw[run.id] else { return run }
             run.trigger = saved.trigger ?? "Run now"
             run.unread = saved.unread
-            run.failure = saved.failure
             // A run that never started has no length worth showing.
             if saved.result == .failed { run.duration = nil }
             run.pullRequest = saved.pullRequestURL.flatMap(URL.init(string:))

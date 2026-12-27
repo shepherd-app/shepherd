@@ -59,6 +59,9 @@ extension FixtureCatalog {
             FixtureScreen(name: "automation-detail-finished", hosts: AutomationsFixtureData.fleet(bumpLatest: .finished),
                           routes: [.home(.automations), .automations(.detail(host: FixtureData.buildBox, automation: AutomationsFixtureData.bump))],
                           prepare: settle),
+            FixtureScreen(name: "automation-startup-failure", hosts: AutomationsFixtureData.fleet(bumpLatest: .failed),
+                          routes: [.home(.automations), .automations(.detail(host: FixtureData.buildBox, automation: AutomationsFixtureData.bump))],
+                          prepare: choose(bump)),
             FixtureScreen(name: "automation-detail-interrupted", hosts: AutomationsFixtureData.fleet(bumpLatest: .interrupted),
                           routes: [.home(.automations), .automations(.detail(host: FixtureData.buildBox, automation: AutomationsFixtureData.bump))],
                           prepare: settle),
@@ -216,7 +219,8 @@ enum AutomationsFixtureData {
             let id = UUID(uuidString: "A0000000-0000-4000-8000-000000000099")!
             kept[bump, default: []].append(bumpFinished
                 ? AutomationRun(id: id, startedAt: now - 340, settledAt: now - 60, result: .finished, agentID: bumpRun)
-                : AutomationRun(id: id, startedAt: now - 340, endedAt: now - 60, result: bumpLatest))
+                : AutomationRun(id: id, startedAt: now - 340, endedAt: now - 60, result: bumpLatest,
+                                failure: bumpLatest == .failed ? "Kestrel isn't signed in to OpenAI on build-01." : nil))
         }
         let runs = kept
         return HomeFixtureData.fleet().map { host in
