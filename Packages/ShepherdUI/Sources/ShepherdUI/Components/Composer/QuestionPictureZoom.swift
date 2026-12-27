@@ -125,6 +125,9 @@ private struct SHZoomScroll: NSViewRepresentable {
 
 /// Keeps a document smaller than the view in its middle.
 private final class SHCenteringClipView: NSClipView {
+    // Looking takes no keyboard: whoever has it when the picture leaves is someone else.
+    override var acceptsFirstResponder: Bool { false }
+
     override func constrainBoundsRect(_ proposed: NSRect) -> NSRect {
         var rect = super.constrainBoundsRect(proposed)
         guard let document = documentView else { return rect }
@@ -137,6 +140,8 @@ private final class SHCenteringClipView: NSClipView {
 /// The picture itself: a drag pans it, and never moves the window.
 private final class SHPictureCanvas: NSImageView {
     private var last: NSPoint?
+
+    override var acceptsFirstResponder: Bool { false }
 
     override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
@@ -179,6 +184,8 @@ private final class SHPictureCanvas: NSImageView {
 /// An `NSScrollView` that magnifies one picture: the trackpad pinches and scrolls it as it does any document.
 final class SHPictureScrollView: NSScrollView {
     private let canvas = SHPictureCanvas()
+
+    override var acceptsFirstResponder: Bool { false }
     private var picture: CGImage?
     private var zoom: SHPictureZoom = .fit
     private var inset: CGFloat = 0

@@ -46,6 +46,8 @@ struct QuestionDock: View {
     @Environment(\.questionFullScreen) private var fullScreen
     /// The full screen picture this dock opened, while it is up: the window's keys are its.
     @State private var presented: QuestionFullScreenState?
+    /// Where the dock is now, for what runs after full screen closes.
+    @State private var place = QuestionDockPlace()
 
     /// `picks`: what is already picked and typed (previews); else nothing, and an open
     /// question's prefill.
@@ -116,6 +118,9 @@ struct QuestionDock: View {
             keys.watch(inputs.focused && !inputs.covered)
             if inputs.hidden { field = nil }
         }
+        .onChange(of: [focused, active, hidden], initial: true) {
+            place.holdsKeyboard = focused && active && !hidden
+        }
         // The full screen picture follows the question, and goes when the dock or its thread does.
         .onChange(of: prompt) { _, prompt in
             presented?.prompt = prompt
@@ -146,7 +151,9 @@ struct QuestionDock: View {
             // Where several can be picked, ↩ waits for the person's own.
             if selection.picked == nil, prompt.multiple == nil { selection.picked = prompt.options.first?.number }
         }
+        .onAppear { place.gone = false }
         .onDisappear {
+            place.gone = true
             closeFullScreen()
             keys.watch(false)
             pictures.cancel()
@@ -168,7 +175,8 @@ struct QuestionDock: View {
     }
 
     /// Shows option `number`'s picture over the window. The keyboard leaves the dock's field and comes back
-    /// to where it was; the pick, the words and the transcript's place are untouched.
+    /// to where it was, if the dock still has its place and nothing else has taken the keyboard; the pick,
+    /// the words and the transcript's place are untouched.
     private func openFullScreen(_ number: Int, in center: QuestionFullScreenCenter) {
         guard presented == nil else { return }
         let window = keys.window
@@ -185,18 +193,26 @@ struct QuestionDock: View {
         } : nil
         let state = QuestionFullScreenState(
             prompt: prompt, pictures: pictures, looking: number, picked: selection.picked, fetch: preview, pick: picking,
-            closed: { [presented = $presented, field = $field, weak window, weak responder] in
+            closed: { [presented = $presented, field = $field, place, weak window, weak responder] in
                 presented.wrappedValue = nil
                 Task { @MainActor in
+                    // Asked as it runs: a switch of thread, pane or question may have come since.
+                    guard place.holdsKeyboard, !place.gone, let window, Self.nobodyHasKeyboard(window) else { return }
                     if let held { return field.wrappedValue = held }
                     // A field editor is gone with its field; anything else takes the keyboard back.
                     if let view = responder as? NSView, view.window === window, !((view as? NSText)?.isFieldEditor ?? false) {
-                        window?.makeFirstResponder(view)
+                        window.makeFirstResponder(view)
                     }
                 }
             })
         presented = state
         center.present(state)
+    }
+
+    /// The window itself holds the keyboard when no view does.
+    private static func nobodyHasKeyboard(_ window: NSWindow) -> Bool {
+        let current = window.firstResponder
+        return current == nil || current === window || current === window.contentView
     }
 
     private func closeFullScreen() {
@@ -266,6 +282,14 @@ struct QuestionDock: View {
             allowsText: prompt.allowsText,
             maximumPicks: prompt.multiple.map { $0.maximum ?? prompt.options.count })
     }
+}
+
+/// Whether the dock's thread and pane still have the keyboard, and the dock is still there. One per dock, and a
+/// dock is one question's, so a new question has its own.
+@MainActor
+final class QuestionDockPlace {
+    var holdsKeyboard = false
+    var gone = false
 }
 
 // MARK: Keys

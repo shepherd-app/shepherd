@@ -173,7 +173,7 @@ struct QuestionDockIntegrationTests {
 
         _ = try ControlPress.press("Look closer at Floating pill", under: window.host)
         try await eventuallyOnMain("the closer look at Floating pill") { window.element("Picture of Floating pill") != nil }
-        #expect(window.element("Floating pill")?.isSelected == true, "looking at it picks it")
+        #expect(window.element("Floating pill")?.isSelected == true, "the tab in view")
         #expect(keys.handle(thread.key("3", keyCode: 20)))
         try await eventuallyOnMain("the view to follow the pick") { window.element("Picture of Talk mode") != nil }
         _ = try ControlPress.press("Words in the box", under: window.host)
@@ -189,7 +189,8 @@ struct QuestionDockIntegrationTests {
         try await eventuallyOnMain("the dock back, still looking closer") { window.element("Picture of Floating pill") != nil }
         #expect(thread.responses.isEmpty)
         #expect(keys.handle(thread.key("↩", keyCode: 36)))
-        #expect(try await thread.response()["value"] as? String == QuestionThread.pictureOptions[1], "the tab on screen, as offered")
+        // 3 was a key, which picks; the tabs after it only looked.
+        #expect(try await thread.response()["value"] as? String == QuestionThread.pictureOptions[2], "the pick, not the tab on screen")
     }
 
     /// VoiceOver lands on a card's button, so the button says which option is picked.
@@ -249,7 +250,7 @@ struct QuestionDockIntegrationTests {
 
         _ = try ControlPress.press("Full screen", under: window.host)
         let state = try #require(center.state)
-        #expect(state.looking == 2 && state.picked == 2)
+        #expect(state.looking == 2 && state.picked == 1, "looking closer did not pick")
         try await eventuallyOnMain("the sharper drawing") { window.layout(); return state.image?.width == 3200 }
         try await eventuallyOnMain("the window to take the keys") {
             window.layout()
@@ -258,6 +259,8 @@ struct QuestionDockIntegrationTests {
         let keys = try #require(thread.keyMonitor)
 
         let stage = try #require(thread.views(SHPictureScrollView.self).first)
+        #expect([stage, stage.contentView, stage.documentView].allSatisfy { $0?.acceptsFirstResponder == false },
+                "a click or drag on the picture takes no keyboard")
         try await eventuallyOnMain("the whole picture") { window.layout(); return abs(stage.shownScale - 884.0 / 1600) < 0.001 }
         _ = try ControlPress.press("100%", under: window.host)
         try await eventuallyOnMain("its own size") { window.layout(); return abs(stage.shownScale - 1) < 0.001 }
@@ -270,7 +273,7 @@ struct QuestionDockIntegrationTests {
         #expect(keys.handle(thread.key("3", keyCode: 20)))
         #expect(state.looking == 3)
         try await eventuallyOnMain("Pick this for another option") { window.layout(); return window.element("Pick this") != nil }
-        #expect(state.picked == 2, "looking is not picking")
+        #expect(state.picked == 1, "looking is not picking")
         #expect(thread.responses.isEmpty)
 
         _ = try ControlPress.press("Pick this", under: window.host)
@@ -291,6 +294,111 @@ struct QuestionDockIntegrationTests {
         #expect(thread.responses.isEmpty)
         #expect(dockKeys.handle(thread.key("↩", keyCode: 36)))
         #expect(try await thread.response()["value"] as? String == QuestionThread.pictureOptions[2])
+    }
+
+    /// Words typed before Look closer are still the answer after tabs, full screen, Esc and Back: looking picks nothing.
+    @Test func lookingKeepsTheWordsTypedFirst() async {
+        await #expect(processExitsWith: .success) {
+            await recordingErrors { try await QuestionDockIntegrationTests.wordsThenLooking() }
+        }
+    }
+
+    static func wordsThenLooking() async throws {
+        AccessibilityNode.enable()
+        let center = QuestionFullScreenCenter()
+        let thread = try await QuestionThread(fullScreen: center)
+        defer { thread.close() }
+        let dockKeys = try await thread.askWithPictures()
+        let window = thread.window
+        #expect(dockKeys.handle(thread.key("4", keyCode: 21)), "Something else…")
+        try await eventuallyOnMain("its field to take the keyboard") { thread.focusedEditor != nil }
+        thread.type("a ticker instead")
+
+        _ = try ControlPress.press("Look closer at Floating pill", under: window.host)
+        try await eventuallyOnMain("the closer look") { window.layout(); return window.element("Full screen") != nil }
+        _ = try ControlPress.press("Talk mode", under: window.host)
+        try await eventuallyOnMain("another tab") { window.layout(); return window.element("Picture of Talk mode") != nil }
+        _ = try ControlPress.press("Full screen", under: window.host)
+        let state = try #require(center.state)
+        #expect(state.picked == nil, "the words are the answer: no option is")
+        try await eventuallyOnMain("the window to take the keys") { window.layout(); return !dockKeys.watching && thread.keyMonitor != nil }
+        let keys = try #require(thread.keyMonitor)
+        #expect(keys.handle(thread.key("1", keyCode: 18)))
+        #expect(keys.handle(thread.key("\u{1b}", keyCode: 53)))
+        try await eventuallyOnMain("the dock's keys back") { window.layout(); return dockKeys.watching }
+
+        _ = try ControlPress.press("Back", under: window.host)
+        func card(_ label: String) -> Control? {
+            window.controls().first { $0.role == ControlRole.button && $0.label == label }
+        }
+        let names = ["Words in the box", "Floating pill", "Talk mode"]
+        try await eventuallyOnMain("the cards") { window.layout(); return names.allSatisfy { card($0) != nil } }
+        #expect(names.allSatisfy { card($0)?.isSelected == false }, "nothing was picked by looking")
+        #expect(thread.views(NSTextField.self).contains { $0.stringValue == "a ticker instead" }, "the words are still there")
+        #expect(thread.responses.isEmpty)
+        #expect(dockKeys.handle(thread.key("↩", keyCode: 36)))
+        #expect(try await thread.response()["value"] as? String == "a ticker instead")
+    }
+
+    /// Full screen left for another pane or thread, or left just before another view took the keyboard: the field it
+    /// would give back is not taken from whoever has it now.
+    @Test func fullScreenNeverTakesTheKeyboardFromTheNextView() async {
+        await #expect(processExitsWith: .success) {
+            await recordingErrors { try await QuestionDockIntegrationTests.switchingAway() }
+        }
+    }
+
+    static func switchingAway() async throws {
+        AccessibilityNode.enable()
+        let center = QuestionFullScreenCenter()
+        let thread = try await QuestionThread(fullScreen: center)
+        defer { thread.close() }
+        let dockKeys = try await thread.askWithPictures()
+        let window = thread.window
+        _ = try ControlPress.press("Look closer at Floating pill", under: window.host)
+        try await eventuallyOnMain("the closer look") { window.layout(); return window.element("Full screen") != nil }
+
+        func writeInTheField() async throws {
+            try await eventuallyOnMain("the dock's keys") { window.layout(); return dockKeys.watching }
+            #expect(dockKeys.handle(thread.key("4", keyCode: 21)))
+            try await eventuallyOnMain("the dock's field to take the keyboard") { thread.focusedEditor != nil }
+        }
+        func openFullScreen() async throws {
+            _ = try ControlPress.press("Full screen", under: window.host)
+            try await eventuallyOnMain("the window to take the keys") {
+                window.layout()
+                return thread.focusedEditor == nil && !dockKeys.watching && thread.keyMonitor != nil
+            }
+        }
+        /// Long enough for anything queued as the picture closed to have run.
+        func settle() async throws {
+            for _ in 0..<20 {
+                window.layout()
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+
+        // Another pane of this thread, then another thread: each takes the keyboard as this one loses it.
+        for (place, active) in [("another pane", true), ("another thread", false)] {
+            try await writeInTheField()
+            try await openFullScreen()
+            thread.place.active = active
+            thread.place.focused = false
+            try await eventuallyOnMain("the picture to leave with \(place)") { window.layout(); return center.state == nil }
+            try await settle()
+            #expect(thread.otherViewHasKeyboard, "\(place) keeps the keyboard")
+            thread.place.active = true
+            thread.place.focused = true
+            window.window.makeFirstResponder(nil)
+        }
+
+        // Left with Esc, and something else takes the keyboard before the queued restore runs.
+        try await writeInTheField()
+        try await openFullScreen()
+        #expect(try #require(thread.keyMonitor).handle(thread.key("\u{1b}", keyCode: 53)))
+        #expect(thread.claimKeyboardElsewhere())
+        try await settle()
+        #expect(thread.otherViewHasKeyboard, "what took the keyboard keeps it")
     }
 
     /// Words typed in "Something else…" and the field's keyboard are as they were after full screen; a question
@@ -421,6 +529,10 @@ final class QuestionThread {
     static let size = CGSize(width: 900, height: 700)
     /// Where a picture opens full screen, drawn over the thread as the window draws it; nil draws none.
     let fullScreen: QuestionFullScreenCenter?
+    /// Whether the thread is on screen and has the keyboard, as a switch of thread or pane moves them.
+    let place = ThreadPlace()
+    /// Where the next pane's or thread's keyboard goes.
+    private let otherView = OtherView()
 
     init(fullScreen: QuestionFullScreenCenter? = nil) async throws {
         self.fullScreen = fullScreen
@@ -432,8 +544,8 @@ final class QuestionThread {
         agentID = agent.agent.id
         store = vm.threadStores.store(for: agent.agent.id)
         let server = app.server, id = agent.agent.id
-        let thread = ThreadView(store: store, active: true, isFocused: true,
-                                request: { try await server.nativeThread(agentID: id, request: $0) }, commandKey: "question")
+        let thread = PlacedThread(place: place, other: otherView, store: store,
+                                  request: { try await server.nativeThread(agentID: id, request: $0) })
         window = if let fullScreen {
             OffscreenWindow(size: Self.size, dark: true, thread
                 .overlay { QuestionFullScreenOverlay(center: fullScreen) }
@@ -444,6 +556,10 @@ final class QuestionThread {
         let store = store
         try await eventuallyOnMain("the thread to connect") { store.ready }
     }
+
+    var otherViewHasKeyboard: Bool { window.window.firstResponder === otherView }
+
+    func claimKeyboardElsewhere() -> Bool { window.window.makeFirstResponder(otherView) }
 
     /// Speaks as the agent's children extension: publishes `runs` as its subagents.
     func publish(_ runs: [ChildRun]) throws {
@@ -578,5 +694,44 @@ final class QuestionThread {
         store.stop()
         window.close()
         app.stop()
+    }
+}
+
+@MainActor @Observable
+final class ThreadPlace {
+    var active = true
+    var focused = true
+}
+
+/// Stands in for the next pane or thread: a view that takes the keyboard in the same update the thread loses it.
+final class OtherView: NSView {
+    override var acceptsFirstResponder: Bool { true }
+}
+
+private struct PlacedThread: View {
+    let place: ThreadPlace
+    let other: OtherView
+    let store: NativeThreadStore
+    let request: NativeThreadStore.Request
+
+    var body: some View {
+        ThreadView(store: store, active: place.active, isFocused: place.focused, request: request, commandKey: "question")
+            .background(alignment: .bottomTrailing) { OtherPane(view: other, takes: !place.focused).frame(width: 1, height: 1) }
+    }
+}
+
+private struct OtherPane: NSViewRepresentable {
+    let view: OtherView
+    let takes: Bool
+
+    final class Coordinator { var took = false }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeNSView(context: Context) -> OtherView { view }
+
+    func updateNSView(_ view: OtherView, context: Context) {
+        // Once, as it gets the place: a later update must not take the keyboard back for it.
+        if takes, !context.coordinator.took { view.window?.makeFirstResponder(view) }
+        context.coordinator.took = takes
     }
 }
