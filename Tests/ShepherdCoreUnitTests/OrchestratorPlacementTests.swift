@@ -28,11 +28,35 @@ struct OrchestratorPlacementTests {
         #expect(lead.updates.isEmpty, "wrong destination")
         record.targetHostID = remote.hostID
         let head = String(repeating: "b", count: 40)
-        record.resultBranchFacts = .init(branch: "fleet/other", head: head)
-        let before = lead
-        lead.observeRemote(1, dispatch: remote.dispatchID, record: record, at: now)
-        #expect(lead == before)
+        let incomplete = record
+        record.remoteAgentID = AgentID()
+        record.workerStarted = true
+        record.workerRevision = 3
         record.resultBranchFacts = .init(branch: "fleet/ship", head: head)
+        for state in [FleetDispatchState.delivering, .done] {
+            let omissions: [(inout FleetDispatchRecord) -> Void] = [
+                { $0 = incomplete }, { $0.workerStarted = nil }, { $0.workerStarted = false },
+                { $0.remoteAgentID = nil }, { $0.workerRevision = nil }, { $0.workerRevision = 0 },
+                { $0.branch = nil }, { $0.resultBranchFacts = nil }, { $0.resultText = nil },
+                { $0.resultBranchFacts?.branch = "fleet/other" }, { $0.resultBranchFacts?.head = "HEAD" }
+            ]
+            for omit in omissions {
+                var legacy = record
+                omit(&legacy)
+                legacy.state = state
+                let replay = try JSONDecoder().decode(FleetDispatchRecord.self, from: JSONEncoder().encode(legacy))
+                var rejected = lead
+                rejected.observeRemote(1, dispatch: remote.dispatchID, record: replay, at: now)
+                #expect(rejected[1]?.state == .failed && rejected[1]?.followsRemote == false)
+                let receipt = rejected[1]?.placement?.remote
+                #expect(receipt?.branch == nil && receipt?.head == nil && receipt?.result == nil && receipt?.agentID == nil)
+                #expect(rejected.updates.map(\.kind) == [.failed])
+                rejected.updates.removeAll()
+                rejected = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(rejected))
+                rejected.observeRemote(1, dispatch: remote.dispatchID, record: replay, at: now)
+                #expect(rejected.updates.isEmpty && rejected.startable.isEmpty)
+            }
+        }
         lead.observeRemote(1, dispatch: remote.dispatchID, record: record, at: now)
         #expect(lead[1]?.state == .inReview && lead.updates.map(\.work) == [1])
         #expect(lead[1]?.branch == nil && lead[1]?.placement?.remote?.branch == "fleet/ship")
@@ -132,6 +156,7 @@ struct OrchestratorPlacementTests {
         lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
         report.state = .running
         report.workerRevision = 3
+        report.branch = "fleet/ship"
         report.remoteAgentID = AgentID()
         lead.observeRemote(1, dispatch: remote.dispatchID, record: report, at: now)
         #expect(lead[1]?.state == .waiting && lead.updates.isEmpty)
@@ -141,6 +166,7 @@ struct OrchestratorPlacementTests {
         #expect(lead[1]?.state == .working)
         report.state = .delivering
         report.resultText = "Complete"
+        report.resultBranchFacts = .init(branch: "fleet/ship", head: remote.commit)
         report.workerRevision = 2
         lead.observeRemote(1, dispatch: remote.dispatchID, record: report, at: now)
         #expect(lead[1]?.state == .working)

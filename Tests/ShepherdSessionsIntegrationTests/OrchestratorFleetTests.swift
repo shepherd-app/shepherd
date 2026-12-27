@@ -159,6 +159,38 @@ struct OrchestratorFleetTests {
         await mac.server.queue.run { mac.server.fleet?.dispatch.writeLedger = FleetStore.write }
     }
 
+    @Test func incompleteStoredDeliveryIsRetiredOnceWithoutPublishingItsText() async throws {
+        let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
+        defer { a.stop(); b.stop() }
+        let (parent, desk) = try await lead(on: a)
+        let owner = parent.agent.id, space = a.space.id
+        let remote = OrchestratorRemote(dispatchID: UUID(), hostID: try await b.hostID(), name: b.name,
+            repoKey: Fleet.repoKey, commit: try Fleet.head(a.folder))
+        try await desk.change(owner) { lead, now in
+            let number = try lead.add(.init(title: "Verify", brief: "Check", spaceID: space, host: remote.name), at: now)
+            _ = lead.claimRemote(number, remote: remote, model: "stub/model-a", thinking: .off, at: now)
+        }
+        let sender = try await a.hostID()
+        try await a.server.queue.runThrowing {
+            let engine = try #require(a.server.fleet?.dispatch)
+            var legacy = FleetDispatchRecord(id: remote.dispatchID, parentAgentID: owner, parentHostID: sender,
+                parentHostName: a.name, targetHostID: remote.hostID, state: .delivering, title: "Verify", task: "Check",
+                repoKey: remote.repoKey, commitSHA: remote.commit, branch: "fleet/unverified",
+                resultText: "unverified success", createdAt: engine.now)
+            legacy.orchestratorWork = 1
+            engine.outbound[legacy.id] = try JSONDecoder().decode(FleetDispatchRecord.self, from: JSONEncoder().encode(legacy))
+        }
+        await desk.workerChanged(owner, remote.dispatchID)
+        let message = try #require(await parent.nextMessage())
+        #expect(message.text.contains("failed") && !message.text.contains("unverified success"))
+        #expect(desk.lead(owner)?[1]?.state == .failed && desk.lead(owner)?[1]?.placement?.remote?.branch == nil)
+        let retired = try #require(a.sent().first)
+        #expect(retired.state == .failed && retired.resultText == nil && retired.branch == nil)
+        await desk.workerChanged(owner, remote.dispatchID)
+        let duplicate = await parent.nextMessage(timeout: .milliseconds(200))
+        #expect(duplicate == nil && b.dispatched.isEmpty)
+    }
+
     @Test func workerRejectsGenericControlsAndForgedPushes() async throws {
         let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
         defer { a.stop(); b.stop() }
