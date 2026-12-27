@@ -58,27 +58,6 @@ final class NavigationFlows: FlowCase {
         }
     }
 
-    /// Asks the harness's host loop (run-ui-flows.sh) to sweep the hinge to `position`, and returns once it has. Only on a Duo.
-    func setPose(_ position: String, seconds: Double = 1) {
-        posed = true
-        let request = out.appendingPathComponent("pose-request"), done = out.appendingPathComponent("pose-done")
-        try? FileManager.default.removeItem(at: done)
-        let staging = out.appendingPathComponent("pose-request.tmp")
-        try? "\(position) \(seconds)".write(to: staging, atomically: true, encoding: .utf8)
-        try? FileManager.default.moveItem(at: staging, to: request)
-        let deadline = Date().addingTimeInterval(120)
-        while !FileManager.default.fileExists(atPath: done.path), Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
-        XCTAssertTrue(FileManager.default.fileExists(atPath: done.path), "the pose did not change to \(position)")
-    }
-
-    /// Set once a flow has changed the pose: the run's device is put back as it was for the flows after it.
-    private var posed = false
-
-    override func tearDown() {
-        if posed, let pose = environment["FLOW_POSE"], ["closed", "book", "open"].contains(pose) { setPose(pose, seconds: 0) }
-        super.tearDown()
-    }
-
     /// The poses after the one the run started in, round to it and on once more: every change (closed to open, open to book, book to
     /// closed, and back the other way where a sweep goes) with the app open.
     var poseSequence: [String] {

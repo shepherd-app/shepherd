@@ -31,13 +31,13 @@ struct LogicalProjectSidebarTests {
             local: ShepherdState(spaces: [space], agents: [asking, working, done, idle], designs: [design]), designs: true))
     }
 
-    /// The user's order: Designs, Projects, Needs you, Working, Done, Recents (Pinned after Done).
-    @Test func activityListsDesignsProjectsNeedsYouWorkingDoneRecents() {
+    /// Needs you, then the standard order: Designs, Projects, Working, Done, Recents.
+    @Test func activityListsNeedsYouDesignsProjectsWorkingDoneRecents() {
         let items = lists().items(collapsed: [], projects: [project("Sample App")])
         let headers = items.compactMap { item -> SidebarActivitySection? in
             if case .header(let section, _, _) = item { section } else { nil }
         }
-        #expect(headers == [.designs, .projects, .needsYou, .working, .done, .recents])
+        #expect(headers == [.needsYou, .designs, .projects, .working, .done, .recents])
     }
 
     @Test func projectsSitUnderDesignsAboveEveryThreadGroupEvenWithNone() {
@@ -46,7 +46,7 @@ struct LogicalProjectSidebarTests {
             if case .header(let section, let count, _) = item { (section, count) } else { nil }
         }
         let index = try! #require(headers.firstIndex { $0.0 == .projects })
-        #expect(headers[index - 1].0 == .designs && headers[index + 1].0 == .needsYou)
+        #expect(headers[index - 1].0 == .designs && headers[index + 1].0 == .working)
         #expect(headers[index].1 == 0, "the header and its New project chip are how the first one is made")
     }
 
