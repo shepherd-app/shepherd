@@ -9997,6 +9997,7 @@ public final class SessionServer: @unchecked Sendable {
                     for item in waiting { thread.hold(item) }
                 }
             }
+            if let sessionID { self.sessions[sessionID]?.thread?.startupBound() }
             // A pi that exited before its pane was bound (a refused launch) had no agent to tell this
             // Mac's app why (`sessionDidExit`): say so now.
             if let sessionID, let kept = self.keptStarts[sessionID], !kept.retrying, let problem = kept.problem,
@@ -12120,7 +12121,7 @@ public final class SessionServer: @unchecked Sendable {
         let (updates, events) = AsyncStream<AgentStartupReceipt.Status>.makeStream(bufferingPolicy: .bufferingNewest(16))
         var spawn = AgentSpawn(agent: agent, cwd: "", settings: launch)
         spawn.mcp = mcp
-        spawn.startup = AgentStartup(opening: nil, events: events, transferredOpeningID: previous.openingID)
+        spawn.startup = AgentStartup(opening: nil, events: events, waitsForBinding: true, transferredOpeningID: previous.openingID)
         spawn.stillWanted = { [weak self] in
             guard !Task.isCancelled, let pane = agent.paneID else { return false }
             return self?.state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: pane)?.sessionID == sid
@@ -12857,7 +12858,7 @@ public final class SessionServer: @unchecked Sendable {
                 server.executionUserStarted(agentID: agentID, session: thread.piSessionID, generation: thread.generation, operation: operation, entryID: entry)
             }
             thread.onUnconsumedDispatchRetired = { [weak serverWeak, weak thread] deliveryID in
-                thread?.startup?.refused(deliveryID, reason: "The harness did not start the opening message.")
+                thread?.startup?.retired(deliveryID)
                 guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid),
                       server.rpcThread(forAgent: agentID) === thread else { return }
                 server.projectPromptRetired(agentID: agentID, deliveryID: deliveryID, thread: thread)
@@ -12912,6 +12913,7 @@ public final class SessionServer: @unchecked Sendable {
                 return session.info
             }
             if let startup {
+                thread.awaitingStartupBinding = startup.waitsForBinding
                 thread.startup = RPCThreadState.Startup(startup, thread: thread)
                 if let opening = startup.opening {
                     thread.sendOpeningPrompt(opening.text, images: opening.images, id: opening.operationID)

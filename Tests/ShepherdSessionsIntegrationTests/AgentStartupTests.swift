@@ -40,6 +40,83 @@ struct AgentStartupTests {
         #expect(agent.id == receipt.agentID && agent.engine == nil && agent.model == "anthropic/claude-opus-4-5")
     }
 
+    private struct Catalog: AgentHarness {
+        let id = AgentEngine.kestrel
+        let name = "Kestrel"
+        let note = "scripted"
+        func runs(_ config: NewAgentConfig) -> Bool { true }
+        func models() -> ModelListing {
+            ModelListing(models: ["fixture/fixture", "other/same", "third/same", "only/plain"], defaultModel: nil, withoutThinking: ["only/plain"])
+        }
+        func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
+            SessionCommand(argv: StubPi.command, env: [:])
+        }
+    }
+
+    @Test @MainActor func validateOnlyExplicitIntentAndPreserveIdentity() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let server = host.server
+        server.harnesses = [.kestrel: Catalog()]
+        server.setHarnesses(["kestrel": true])
+        let space = Space(name: "scratch", path: host.dir.path)
+        var parent = Fixture.agent(in: space)
+        parent.agent.model = "fixture/fixture"
+        try await host.seed(Fixture.workspace([parent], space: space))
+        var config = NewAgentConfig(spaceID: space.id, workingDirectory: space.path, model: "kestrel:only/plain", thinking: .high)
+        let fallback = try await server.admittedLaunch(config)
+        #expect(fallback.0.thinking == .off)
+        config.requestedThinking = .high
+        await #expect(throws: AgentStartFailure.self) { try await server.admittedLaunch(config) }
+        config.model = "kestrel:fixture/fixture"
+        await #expect(throws: AgentStartFailure.self) { try await server.admittedLaunch(config) }
+        config.requestedThinking = nil
+        config.model = "kestrel:same"
+        await #expect(throws: AgentStartFailure.self) { try await server.admittedLaunch(config) }
+        config.model = "fixture/fixture"
+        await #expect(throws: AgentStartFailure.self) { try await server.admittedLaunch(config) }
+        config.launchEngine = .pi
+        #expect(try await server.admittedLaunch(config).1 == .pi)
+        config.launchEngine = nil
+        config.sideChatOf = parent.agent.id
+        config.model = "kestrel:other/same"
+        let chat = try await server.admittedLaunch(config)
+        #expect(chat.1 == .pi && chat.0.model == parent.agent.model)
+    }
+
+    @Test @MainActor func provisioningThrowsLeaveNoEmptyRetryOrDuplicate() async throws {
+        struct Refused: Error {}
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await host.server.addSpace(space)
+        let id = AgentID()
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: space.path, reservedAgentID: id,
+                                    model: "pi:stub/model-a", thinking: .low, initialPrompt: "tools:0 once")
+        await #expect(throws: Refused.self) {
+            _ = try await host.server.startNewAgent(config, launch: .init(), defaultServiceTier: .standard,
+                                                    mcp: { _, _, _, _, _ in throw Refused() })
+        }
+        #expect(host.server.state.agents.isEmpty && host.server.state.tabs.isEmpty)
+        let cancelled = Task { @MainActor in
+            try await host.server.startNewAgent(config, launch: .init(), defaultServiceTier: .standard,
+                                                prepare: { _ in withUnsafeCurrentTask { $0?.cancel() } })
+        }
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+        #expect(host.server.state.agents.isEmpty && host.server.state.tabs.isEmpty)
+        let log = host.dir.appendingPathComponent("opening.log")
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_LOG": log.path]
+        let receipt = try await host.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
+        #expect(await statuses(receipt.updates) == [.pending, .working])
+        await #expect(throws: SessionServerError.self) {
+            _ = try await host.server.startNewAgent(config, launch: launch, defaultServiceTier: .standard)
+        }
+        #expect(host.server.state.agents.map(\.id) == [id])
+        let pi = PiAgent(host: host, agent: try #require(host.server.state.agents.first), sessionID: receipt.sessionID, log: log)
+        #expect(pi.stdin("prompt").filter { $0["message"] as? String == config.initialPrompt }.count == 1)
+    }
+
     @Test @MainActor func onlyAnExistingPiConversationCanOmitItsModel() async throws {
         let host = try isolatedHost()
         defer { host.stop() }
@@ -132,6 +209,27 @@ struct AgentStartupTests {
         if mode == "delivery" { #expect(reason.contains("uncertain")) }
         if mode == "refuse" { #expect(reason.contains("refused")) }
         #expect(pi.stdin("prompt").count == (mode == "delivery" || mode == "refuse" ? 1 : 0))
+    }
+
+    @Test func acknowledgedRewriteAndCommandsNeedNoMatchingBubble() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let (_, rewritten) = try await launch(host, "scripted-rewrite", env: ["STUB_PI_REWRITE": "1"])
+        #expect(await statuses(rewritten) == [.pending, .working])
+        let (_, handled) = try await launch(host, "/session-name info done")
+        #expect(await statuses(handled) == [.pending, .handled])
+        let (_, failed) = try await launch(host, "/session-name fail boom")
+        #expect(await statuses(failed) == [.pending, .failed("boom")])
+    }
+
+    @Test func uncertainDeliveryDoesNotKillOrReplayTheTurn() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let (pi, events) = try await launch(host, "late-start", timeout: 1)
+        guard case .failed = await statuses(events).last else { Issue.record("expected uncertainty"); return }
+        try Data().write(to: host.dir.appendingPathComponent("late-start"))
+        _ = try await pi.snapshot("delayed turn still running") { $0.running }
+        #expect(pi.stdin("prompt").count == 1)
     }
 
     @Test func startupDialogPausesAndRearmsDeadline() async throws {

@@ -23,7 +23,11 @@ public struct NewAgentConfig: Sendable {
     public var reservedAgentID: AgentID?
     public var coordinatorFor: ProjectID?
     public var model: String?
+    /// A caller's fallback (also used for previews), not evidence of an explicit pick.
     public var thinking: ThinkingLevel
+    public var requestedThinking: ThinkingLevel?
+    /// Set for a saved engine/picker identity, including a legacy bare Pi row.
+    public var launchEngine: AgentEngine?
     public var initialPrompt: String?
     /// Go to pi with the opening prompt (the New thread page's attachments).
     public var initialImages: [NativeImage] = []
@@ -78,7 +82,10 @@ public struct NewAgentConfig: Sendable {
                 openingReferencesPending: Bool = false, initialName: String? = nil, worktreeBranch: String? = nil,
                 worktreeBase: String? = nil, worktreePath: String? = nil, isAutomation: Bool = false,
                 piSessionID: String? = nil, designID: DesignID? = nil, serviceTier: ServiceTier? = nil,
-                automationOrigin: AutomationOrigin? = nil) {
+                automationOrigin: AutomationOrigin? = nil, requestedThinking: ThinkingLevel? = nil,
+                launchEngine: AgentEngine? = nil) {
+        self.requestedThinking = requestedThinking
+        self.launchEngine = launchEngine
         self.spaceID = spaceID
         self.workingDirectory = workingDirectory
         self.reservedAgentID = reservedAgentID
