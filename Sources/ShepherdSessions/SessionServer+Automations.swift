@@ -135,7 +135,7 @@ extension SessionServer {
             try Task.checkCancellation()
             try await updatePaneSession(tabID: tab.id, paneID: pane.id, sessionID: info.id)
             StartTimeline.mark("thread.bound", id.rawValue)
-            return AgentStartupReceipt(agentID: id, sessionID: info.id, openingID: opening?.operationID, updates: updates, isRetry: false)
+            return AgentStartupReceipt(agentID: id, sessionID: info.id, openingID: opening?.operationID, updates: updates, isRetry: false, fence: spawn.fence)
         } catch {
             // A throw means the caller still owns the unsent opening. Never
             // leave a second, empty Retry target beside its next creation.

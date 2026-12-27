@@ -40,16 +40,71 @@ final class LaunchProbes: @unchecked Sendable {
 /// Pi's Fleet file writes don't invalidate the harness cache. Include their
 /// generation in coalescing and admission without reading any credential.
 struct FileStamp: Hashable, Sendable {
+    let device: dev_t
     let inode: ino_t
+    let size: off_t
     let seconds: Int
     let nanos: Int
 
     init?(_ url: URL) {
         var info = stat()
         guard stat(url.path, &info) == 0 else { return nil }
+        device = info.st_dev
         inode = info.st_ino
+        size = info.st_size
         seconds = info.st_ctimespec.tv_sec
         nanos = info.st_ctimespec.tv_nsec
+    }
+}
+
+/// Only admission needs this stronger proof. The ordinary Pi freshness probe
+/// intentionally counts partial writes, to avoid clobbering a running session.
+struct PiResume: Sendable {
+    let file: URL
+    let stamp: FileStamp
+
+    var current: Bool { PiSessionFile.isOwnFile(file) && FileStamp(file) == stamp }
+
+    static func capture(session: String, cwd: String, root: URL) -> Self? {
+        guard PiSessionFile.writableProjectDirectory(forCwd: cwd, sessionsRoot: root) != nil,
+              let file = PiSessionFile.file(sessionID: session, cwd: cwd, sessionsRoot: root),
+              PiSessionFile.isOwnFile(file), let stamp = FileStamp(file),
+              let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+        defer { try? handle.close() }
+        let proof = Self(file: file, stamp: stamp)
+        let decoder = JSONDecoder()
+        var pending = Data()
+        var header = true
+        // Read through the first real event, not the entire conversation.
+        while let chunk = try? handle.read(upToCount: PiSessionFile.runtimeStateProbeBytes), !chunk.isEmpty {
+            pending.append(chunk)
+            while let end = pending.firstIndex(of: 10) {
+                let line = pending[..<end]
+                pending = pending[pending.index(after: end)...]
+                guard let entry = try? decoder.decode(PiSessionPreview.Entry.self, from: line) else { return nil }
+                if header {
+                    guard entry.type == "session", entry.id == session else { return nil }
+                    header = false
+                    continue
+                }
+                let runtime: Bool
+                switch entry.type {
+                case "model_change":
+                    runtime = entry.provider?.isEmpty == false && entry.modelId?.isEmpty == false
+                case "thinking_level_change":
+                    runtime = entry.thinkingLevel.flatMap(ThinkingLevel.init(rawValue:)) != nil
+                case "message":
+                    runtime = entry.message.map { !$0.role.isEmpty && !$0.content.isEmpty } ?? false
+                case "compaction", "branch_summary":
+                    runtime = entry.summary?.isEmpty == false
+                case "custom_message":
+                    runtime = entry.content?.blocks.isEmpty == false
+                default: continue
+                }
+                return runtime && proof.current ? proof : nil
+            }
+        }
+        return nil
     }
 }
 
@@ -252,7 +307,7 @@ extension SessionServer {
         let config: NewAgentConfig
         let engine: AgentEngine
         let key: LaunchProbes.Key?
-        let resume: URL?
+        let resume: PiResume?
     }
 
     func launchAdmission(_ input: NewAgentConfig, id: AgentID) async throws -> Admission {
@@ -272,10 +327,8 @@ extension SessionServer {
         let session = config.piSessionID ?? id.rawValue
         if !session.isEmpty, engine == nil || engine == .pi {
             let cwd = (config.workingDirectory as NSString).expandingTildeInPath
-            let transcript = await Task.detached { [pi] () -> URL? in
-                guard let file = PiSessionFile.file(sessionID: session, cwd: cwd, sessionsRoot: pi.sessionsRoot),
-                      PiSessionFile.hasRuntimeState(at: file) else { return nil }
-                return file
+            let transcript = await Task.detached { [pi] in
+                PiResume.capture(session: session, cwd: cwd, root: pi.sessionsRoot)
             }.value
             if let transcript {
                 if harnessOffer.runtimeStore(for: .pi) != nil, !harnessOffer.isOn(.pi) {

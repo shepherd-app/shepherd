@@ -223,6 +223,50 @@ struct AgentStartupTests {
         #expect(prepared && server.state.agents.isEmpty && server.state.tabs.isEmpty)
     }
 
+    @Test @MainActor func queuedLaunchCannotOvertakeFleetWriteInvalidation() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let server = host.server
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await server.addSpace(space)
+        server.harnesses = [.kestrel: Catalog()]
+        server.setHarnesses(["kestrel": true])
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: space.path, model: "kestrel:only/plain", thinking: .off)
+        let id = AgentID()
+        let admission = try await server.launchAdmission(config, id: id)
+        var (agent, tab, pane) = admission.config.thread(id: id, in: server.state, defaultServiceTier: .standard)
+        agent.engine = admission.engine
+        try await server.addAgent(agent, withTab: tab)
+        let fence = LaunchFence(agent: agent, pane: pane, key: try #require(admission.key), resume: nil)
+        try fence.check(in: server.state, offer: server.harnessOffer)
+        let auth = host.dir.appendingPathComponent("account.json")
+        let exclusions = host.dir.appendingPathComponent("excluded.json")
+        let params = CreateSessionParams(cwd: space.path, command: StubPi.command, runtime: .rpc)
+        let refused: Bool = await withCheckedContinuation { result in
+            server.queue.async {
+                // FleetMaterializer's write runs in this turn. The launch is already next;
+                // a revision bump dispatched by onWrite would run too late.
+                server.queue.async {
+                    do {
+                        _ = try server.launchOnQueue(params: params, resuming: nil, startup: nil, fence: fence)
+                        result.resume(returning: false)
+                    } catch {
+                        result.resume(returning: error is AgentStartFailure)
+                    }
+                }
+                let source = FleetHarnessAuthSource(file: auth, kind: .kestrelOpenAI, exclusions: exclusions) {
+                    server.harnessAuthSyncWrote(.kestrel)
+                }
+                let value = Data(#"{"registration":{"id":"fixture"},"tokens":{"access":"rotated"}}"#.utf8)
+                do { try source.write(FleetHarnessAuthSource.Kind.kestrelOpenAI.unit, value, origin: "fixture") }
+                catch { Issue.record(error) }
+            }
+        }
+        #expect(refused)
+        #expect(FileManager.default.fileExists(atPath: auth.path))
+        #expect(await server.listSessions().isEmpty)
+    }
+
     @Test @MainActor func synchronizedRotationInvalidatesProbeBeforeSpawn() async throws {
         let host = try isolatedHost()
         defer { host.stop() }
@@ -287,6 +331,87 @@ struct AgentStartupTests {
         let agent = try #require(host.server.state.agents.first)
         #expect(agent.piSessionID == config.piSessionID && agent.effectivePiSessionID == id)
         #expect(agent.engine == nil && agent.model == nil)
+    }
+
+    @Test @MainActor func resumeRequiresValidHistoryAndOriginalFile() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let server = host.server
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await server.addSpace(space)
+        let id = AgentID()
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: space.path, reservedAgentID: id, thinking: .low)
+        let root = server.pi.sessionsRoot
+        try #require(PiSessionFile.seedIfMissing(sessionID: id.rawValue, cwd: space.path, sessionsRoot: root))
+        let file = try #require(PiSessionFile.file(sessionID: id.rawValue, cwd: space.path, sessionsRoot: root))
+        let header = try Data(contentsOf: file)
+        for invalid in ["\n", "  \n", "{\"type\":\"message\",", "{\"type\":\"message\"}\n", "{}\n"] {
+            try (header + Data(invalid.utf8)).write(to: file)
+            await #expect(throws: AgentStartFailure.self) {
+                _ = try await server.startNewAgent(config, launch: .init(), defaultServiceTier: .standard,
+                                                   prepare: { _ in Issue.record("invalid history reached preparation") })
+            }
+        }
+        let event = Data("{\"type\":\"thinking_level_change\",\"thinkingLevel\":\"low\"}\n".utf8)
+        let otherHeader = Data("{\"type\":\"session\",\"id\":\"other\"}\n".utf8)
+        try (otherHeader + event).write(to: file)
+        await #expect(throws: AgentStartFailure.self) { try await server.admittedLaunch(config) }
+        let transcript = header + event
+        try transcript.write(to: file)
+        var replaced = false
+        await #expect(throws: AgentStartFailure.self) {
+            _ = try await server.startNewAgent(config, launch: .init(), defaultServiceTier: .standard, prepare: { _ in
+                try transcript.write(to: file, options: .atomic)
+                replaced = true
+            })
+        }
+        #expect(replaced && server.state.agents.isEmpty && server.state.tabs.isEmpty)
+        #expect(await server.listSessions().isEmpty)
+    }
+
+    @Test(arguments: ["remove", "replace", "rewrite", "unchanged"]) @MainActor
+    func resumeRetryNeverTransfersOpeningToAnotherConversation(_ mutation: String) async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let server = host.server
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await server.addSpace(space)
+        let id = AgentID()
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: space.path, reservedAgentID: id,
+                                    thinking: .low, initialPrompt: "tools:0 retained")
+        let root = server.pi.sessionsRoot
+        try #require(PiSessionFile.seedIfMissing(sessionID: id.rawValue, cwd: space.path, sessionsRoot: root))
+        let file = try #require(PiSessionFile.file(sessionID: id.rawValue, cwd: space.path, sessionsRoot: root))
+        let header = try Data(contentsOf: file)
+        let history = header + Data("{\"type\":\"thinking_level_change\",\"thinkingLevel\":\"low\"}\n".utf8)
+        try history.write(to: file)
+        let log = host.dir.appendingPathComponent("retry-input.log")
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_EXIT": "1", "STUB_PI_LOG": log.path, "STUB_PI_SESSION_ID": id.rawValue]
+        let receipt = try await server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
+        guard case .failed = await statuses(receipt.updates).last else { Issue.record("missed exit"); return }
+        launch.childEnvironment["STUB_PI_STARTUP_EXIT"] = nil
+        let original = try #require(server.state.agents.first)
+        let pi = PiAgent(host: host, agent: original, sessionID: receipt.sessionID, log: log)
+        switch mutation {
+        case "remove": try FileManager.default.removeItem(at: file)
+        case "replace": try history.write(to: file, options: .atomic)
+        case "rewrite":
+            let handle = try FileHandle(forWritingTo: file)
+            defer { try? handle.close() }
+            try handle.seekToEnd()
+            try handle.write(contentsOf: Data("{\"type\":\"thinking_level_change\",\"thinkingLevel\":\"high\"}\n".utf8))
+        default:
+            let retry = try #require(try await server.retryStartup(receipt, launch: launch))
+            #expect(retry.openingID == receipt.openingID)
+            #expect(await statuses(retry.updates) == [.pending, .working])
+            #expect(pi.stdin("prompt").filter { $0["message"] as? String == config.initialPrompt }.count == 1)
+            return
+        }
+        await #expect(throws: AgentStartFailure.self) { try await server.retryStartup(receipt, launch: launch) }
+        #expect(server.state.tabs.first?.layout.firstLeaf.sessionID == receipt.sessionID)
+        #expect(pi.stdin("prompt").isEmpty)
+        if mutation == "remove" { #expect(!FileManager.default.fileExists(atPath: file.path)) }
     }
 
     @Test @MainActor func retryTransfersOnlyUnreadOpeningOnce() async throws {

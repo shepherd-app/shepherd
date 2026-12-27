@@ -8,9 +8,10 @@ struct LaunchFence: Sendable {
     let agent: Agent
     let pane: LeafPane
     let key: LaunchProbes.Key?
-    let resume: URL?
+    let resume: PiResume?
+    var replacing: SessionID?
 
-    static func prepared(_ original: Agent, in state: ShepherdState) throws -> (Agent, LeafPane) {
+    static func prepared(_ original: Agent, in state: ShepherdState, replacing: SessionID? = nil) throws -> (Agent, LeafPane) {
         guard let current = state.agents.first(where: { $0.id == original.id }),
               current.tabID == original.tabID, current.spaceID == original.spaceID,
               current.engine == original.engine, current.model == original.model,
@@ -23,14 +24,17 @@ struct LaunchFence: Sendable {
               current.movedTo == nil, (current.orchestrator == nil) == (original.orchestrator == nil),
               let id = current.paneID,
               let tab = state.tabs.first(where: { $0.id == current.tabID && $0.spaceID == current.spaceID }),
-              let pane = tab.layout.leaf(withID: id), pane.agentID == current.id, pane.sessionID == nil else {
+              let pane = tab.layout.leaf(withID: id), pane.agentID == current.id, pane.sessionID == replacing else {
             throw AgentStartFailure(message: "The thread or its launch selection changed while starting.")
         }
         return (current, pane)
     }
 
     func check(in state: ShepherdState, offer: HarnessOffer) throws {
-        let (_, current) = try Self.prepared(agent, in: state)
+        let (_, current) = try Self.prepared(agent, in: state, replacing: replacing)
+        if let resume, !resume.current {
+            throw AgentStartFailure(message: "The original Pi conversation changed or is no longer available.")
+        }
         guard current.id == pane.id, current.cwd == pane.cwd, key?.current(on: offer) != false else {
             throw AgentStartFailure(message: "The folder, harness or sign-in changed while starting. Try again.")
         }
@@ -110,6 +114,7 @@ extension SessionServer {
         guard respawningAgents.insert(agentID).inserted else { return nil }
         defer { respawningAgents.remove(agentID) }
         var spawn = spawn
+        try spawn.fence?.check(in: state, offer: harnessOffer)
         spawn.agent = agent
         spawn.cwd = AgentLaunch.resolvedCwd(pane.cwd)
         // A scheduled run's engine starting again is still unattended, so it still asks first.
@@ -199,7 +204,7 @@ extension SessionServer {
             // Ready Shepherd's pi home, and give pi a session to find, so --session-id does not warn.
             (fresh, problem) = await AgentLaunch.prepare(for: agent, cwd: cwd, pi: pi, codemode: spawn.settings.codemode,
                                                          requiredHistoryEntryID: spawn.requiredHistoryEntryID,
-                                                         requiredResume: spawn.fence?.resume)
+                                                         requiredResume: spawn.fence?.resume?.file)
             if spawn.fence?.resume != nil, fresh || problem != nil {
                 throw AgentStartFailure(message: problem?.description ?? "The original Pi conversation is no longer available.")
             }
@@ -246,8 +251,8 @@ extension SessionServer {
         }
         if let transcript = spawn.fence?.resume {
             let present = await Task.detached { [pi] in
-                PiSessionFile.file(sessionID: agent.effectivePiSessionID, cwd: cwd, sessionsRoot: pi.sessionsRoot) == transcript
-                    && PiSessionFile.hasRuntimeState(at: transcript)
+                PiSessionFile.file(sessionID: agent.effectivePiSessionID, cwd: cwd, sessionsRoot: pi.sessionsRoot) == transcript.file
+                    && transcript.current
             }.value
             guard present else { throw AgentStartFailure(message: "The original Pi conversation is no longer available.") }
         }
