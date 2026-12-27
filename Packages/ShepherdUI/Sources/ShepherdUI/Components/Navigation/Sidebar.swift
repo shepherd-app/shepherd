@@ -585,7 +585,11 @@ public struct SHSidebarRow: View, Equatable {
         /// When set, the line ends with how long since then ("mini · running 4m"), counting on by itself.
         public let since: Date?
 
-        public init(_ text: String, tone: Tone = .quiet, since: Date? = nil) {
+        /// Keep a status that must stay legible out of the trailing badge's width budget.
+        public let ownLine: Bool
+
+        public init(_ text: String, tone: Tone = .quiet, since: Date? = nil, ownLine: Bool = false) {
+            self.ownLine = ownLine
             self.text = text
             self.tone = tone
             self.since = since
@@ -698,7 +702,7 @@ public struct SHSidebarRow: View, Equatable {
 
     // Groups spanning multiple spaces already supplied the space as a subtitle.
     private var trailingSubtitle: Subtitle? {
-        guard hasDetails || elbow, let subtitle, subtitle.text != context?.space else { return nil }
+        guard hasDetails || elbow, let subtitle, !subtitle.ownLine, subtitle.text != context?.space else { return nil }
         return subtitle
     }
 
@@ -794,7 +798,7 @@ public struct SHSidebarRow: View, Equatable {
                         .truncationMode(.tail)
                         .shContentTransition(.crossFade)
                         .shAnimation(.content, value: title)
-                    if !elbow, !hasDetails, let subtitle { SHSidebarSubtitleView(subtitle: subtitle) }
+                    if !elbow, !hasDetails, let subtitle, !subtitle.ownLine { SHSidebarSubtitleView(subtitle: subtitle) }
                     if stacked { HStack(spacing: density.sidebarRowGap) { accessories } }
                 }
                 // Let a Mac name use a third of the row, or sent progress up to half.
@@ -825,6 +829,9 @@ public struct SHSidebarRow: View, Equatable {
                     .buttonStyle(.plain)
                     .accessibilityLabel(fold.open ? "Hide threads it started" : "Show threads it started")
                 }
+            }
+            if let subtitle, subtitle.ownLine {
+                SHSidebarSubtitleView(subtitle: subtitle)
             }
             if hasDetails, !compactChild {
                 contextLine(context, stacked: stacked)
