@@ -103,13 +103,28 @@ public struct MuseAccounts: Sendable {
     package func login(challenge: @escaping @Sendable (String, String) -> Void) throws {
         MuseUsage.clear(home: home)
         Self.clearKeychainMetaSlot(home: home)
-        _ = try exchange(.login, challenge: challenge)
+        let before = LoginEvidence()
+        _ = try exchange(.login, challenge: challenge, evidence: before)
         // Meta granting the login is not Muse having saved it. Ask a fresh process, once: on any
         // other answer say so, and neither touch what Muse saved nor start another login.
         try Task.checkCancellation()
         let saved: Frame.Payload
         do { saved = try exchange(.read) } catch is CancellationError { throw CancellationError() } catch { throw Self.unverified }
         guard saved.state == "accountLogin" else { throw Self.unverified }
+        // An account that was already signed in reads the same whether or not the new grant was
+        // saved. Only what Muse saved having changed since the challenge tells them apart.
+        guard before.state == "loggedOut" || savedLogin() != before.saved else { throw Self.unverified }
+    }
+
+    /// What the login's own process saw before the grant. Never logged, sent or kept.
+    private final class LoginEvidence {
+        var state: String?
+        var saved: SHA256Digest?
+    }
+
+    /// A digest of Muse's saved login (see `MuseHarness.environment`), only to compare; nil when unreadable.
+    private func savedLogin() -> SHA256Digest? {
+        (try? Data(contentsOf: home.appendingPathComponent("config/muse/auth.json"))).map { SHA256.hash(data: $0) }
     }
 
     package func logout() throws {
@@ -161,7 +176,8 @@ public struct MuseAccounts: Sendable {
         let error: RPCError?
     }
 
-    private func exchange(_ operation: Operation, challenge: (@Sendable (String, String) -> Void)? = nil) throws -> Frame.Payload {
+    private func exchange(_ operation: Operation, challenge: (@Sendable (String, String) -> Void)? = nil,
+                          evidence: LoginEvidence? = nil) throws -> Frame.Payload {
         guard let executable = executable() else { throw RemoteCreateAgentError("Install Muse Code on the host first.") }
         var environment = MuseHarness.environment(home: home, inherited: ProcessInfo.processInfo.environment)
         environment.removeValue(forKey: "META_API_KEY")
@@ -205,6 +221,7 @@ public struct MuseAccounts: Sendable {
                         switch operation {
                         case .read: answer = result; return nil
                         case .login:
+                            evidence?.state = result.state
                             outgoing.append(Data(#"{"jsonrpc":"2.0","id":3,"method":"account/loginStart","params":{"type":"deviceCode"}}"#.utf8) + [10])
                         case .logout:
                             guard result.state == "accountLogin" else { answer = result; return nil }
@@ -219,6 +236,7 @@ public struct MuseAccounts: Sendable {
                               !code.isEmpty, code.utf8.count <= 64, code.utf8.allSatisfy({ (32...126).contains($0) }) else {
                             throw RemoteCreateAgentError("Muse Code returned an invalid Meta sign-in challenge. Try again.")
                         }
+                        evidence?.saved = savedLogin()
                         challenge?(url, code)
                     default: throw Self.unsupported
                     }
