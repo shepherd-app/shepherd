@@ -753,10 +753,14 @@ extension FleetDispatch {
         pushPending()
     }
 
-    /// A dispatched thread was deleted here: its dispatch ends.
+    /// Thread deletion ends active work, not delivery of an already captured worker result.
     func agentRemoved(_ agentID: AgentID) {
         moveAgentRemoved(agentID)
         guard let (id, found) = inbound.first(where: { $0.value.record.remoteAgentID == agentID && $0.value.record.state.isLive }) else { return }
+        // The sender may already have saved this exact revision. Leave the payload
+        // and pending push intact; only its acknowledgement can advance it to done.
+        if found.record.orchestratorWork != nil, found.record.state == .delivering,
+           found.record.resultText != nil, !found.expectsResult, found.finishingRun == nil { return }
         var entry = found
         if entry.record.orchestratorWork != nil {
             entry.record.state = .failed

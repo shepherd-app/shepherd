@@ -296,6 +296,61 @@ struct OrchestratorFleetTests {
         try await Fleet.wait("coordinated cancellation") { b.taken().first?.state == .cancelled }
     }
 
+    @Test func workerDeletionBeforeAckPreservesDeliveryAcrossReloadAndReplay() async throws {
+        let (a, b, origin) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true)
+        defer { a.stop(); b.stop() }
+        let sender = try await a.hostID(), target = try await b.hostID()
+        let agent = AgentID(), id = UUID()
+        let pending = try await b.server.queue.runThrowing {
+            let engine = try #require(b.server.fleet?.dispatch)
+            var record = FleetDispatchRecord(id: id, parentAgentID: AgentID(), parentHostID: sender,
+                parentHostName: a.name, targetHostID: target, state: .delivering, title: "Read", task: "Read",
+                repoKey: Fleet.repoKey, commitSHA: origin.sha, branch: "fleet/read", remoteAgentID: agent,
+                resultText: "Finished", resultBranchFacts: .init(branch: "fleet/read"), createdAt: 1)
+            record.orchestratorWork = 1
+            // Hold the push until after deletion; no timer or socket race can acknowledge it.
+            engine.pushing.insert(id)
+            engine.inbound[id] = .init(record: record, expectsResult: false, startedWorking: true, unsent: true)
+            try #require(engine.commitLedger())
+            let saved = try #require(engine.inbound[id])
+            engine.agentRemoved(agent)
+            try #require(engine.inbound[id] == saved)
+            engine.inbound[id] = nil
+            engine.load()
+            try #require(engine.inbound[id] == saved)
+            return saved.record
+        }
+        try await a.server.queue.runThrowing {
+            let engine = try #require(a.server.fleet?.dispatch)
+            var running = pending
+            running.state = .running
+            running.workerRevision = nil
+            running.workerResultRevision = nil
+            running.resultText = nil
+            running.resultBranchFacts = nil
+            engine.outbound[id] = running
+            // Simulate a lost acknowledgement after the sender committed delivery.
+            try #require(engine.changed(pending, from: target))
+            try #require(engine.record(id)?.state == .delivering)
+        }
+        await b.server.queue.run {
+            b.server.fleet?.dispatch.pushing.remove(id)
+            b.server.fleet?.dispatch.pushPending()
+        }
+        try await Fleet.wait("the exact replay to be acknowledged") { b.taken().first?.state == .done }
+        let final = try #require(b.taken().first)
+        #expect(final.resultText == pending.resultText && final.resultBranchFacts == pending.resultBranchFacts)
+        #expect(final.failure == nil && final.closeReport == nil)
+        try await a.server.queue.runThrowing {
+            let engine = try #require(a.server.fleet?.dispatch)
+            let accepted = try #require(engine.record(id))
+            #expect(accepted.state == .delivering && accepted.resultText == pending.resultText)
+            #expect(accepted.resultBranchFacts == pending.resultBranchFacts)
+            #expect(engine.changed(pending, from: target))
+            #expect(engine.record(id) == accepted)
+        }
+    }
+
     @Test func workerReceiptIsAtomicAndExactAcrossLedgerRoundTrip() async throws {
         let (a, b, origin) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true)
         defer { a.stop(); b.stop() }
