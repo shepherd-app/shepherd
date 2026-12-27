@@ -322,30 +322,36 @@ extension SessionServer {
         let attempt = reservedID ?? AgentID()
         config.reservedAgentID = attempt
         config.automationOrigin = origin
+        var checkout: WorktreeStorage.LoopCheckout?
         let isRepository = await Task.detached { (try? GitWorktree.primaryCheckout(at: cwd)) != nil }.value
         if automation.workspace == .worktree, isRepository {
             // Check before creating a branch. Admission checks again after checkout.
             _ = try await admittedLaunch(config)
             let fetchFirst = defaults.worktreeFetchBeforeCreate
             let projectBase = state.spaces.first { $0.id == spaceID }?.worktreeBase
-            let (path, base) = try await Task.detached {
-                let resolution = GitWorktree.resolveBase(repo: cwd, mode: .fresh, fetchFirst: fetchFirst, projectBase: projectBase)
-                return (try GitWorktree.add(repo: cwd, branch: branch, from: resolution.startPoint), resolution.display)
+            let base = await Task.detached {
+                let base = GitWorktree.resolveBase(repo: cwd, mode: .fresh, fetchFirst: fetchFirst, projectBase: projectBase)
+                return (startPoint: base.startPoint, display: base.display)
             }.value
-            config.workingDirectory = path
+            let created = try await worktreeStorage.addLoopCheckout(repo: cwd, branch: branch, from: base.startPoint)
+            checkout = created
+            config.workingDirectory = created.path
             config.worktreeBranch = branch
-            config.worktreeBase = base
-            config.worktreePath = path
+            config.worktreeBase = base.display
+            config.worktreePath = created.path
         }
-        // A Goal loop's step can be stopped while the fetch and checkout above run.
-        if await !stepStillWanted(origin, reservedID) {
-            if let path = config.worktreePath {
-                _ = try? await Task.detached { try GitWorktree.remove(repo: cwd, branch: branch, worktree: path) }.value
+        let receipt: AgentStartupReceipt
+        do {
+            guard await stepStillWanted(origin, reservedID) else {
+                throw AgentStartFailure(message: "the step was stopped")
             }
-            // The step is over, so the caller's `.stepFailed` changes nothing.
-            throw AgentStartFailure(message: "the step was stopped")
+            receipt = try await hosting.startAgent(config)
+        } catch {
+            // A throw precedes opening delivery. A failed receipt, on the other
+            // hand, can still have a live process and must keep the checkout.
+            if let checkout { await rollbackLoopCheckout(checkout) }
+            throw error
         }
-        let receipt = try await hosting.startAgent(config)
         let id = receipt.agentID
         // Stopped while the thread started: the Stop may have found no thread. It is stopped now rather than
         // deleted, since its row has been there for a person to send to.
@@ -353,6 +359,21 @@ extension SessionServer {
         followAutomationStartup(receipt, automation: automation)
         hosting.triggersChanged()
         return id
+    }
+
+    @MainActor
+    private func rollbackLoopCheckout(_ checkout: WorktreeStorage.LoopCheckout) async {
+        let path = PiHome.canonical(checkout.path)
+        let queries = storageQueries ?? WorktreeQueries(server: self)
+        do {
+            try queries.verifyCheckoutAvailable(path)
+            try queries.verifyCheckoutUnused(path, except: AgentID())
+            queries.busy.insert(path)
+            defer { queries.busy.remove(path) }
+            try await worktreeStorage.rollbackLoopCheckout(checkout) { self.state }
+        } catch {
+            ShepherdLog.warning("Loop checkout rollback refused; inspect \(path) before retrying.")
+        }
     }
 
     /// True for a Run loop's run, which has no step.

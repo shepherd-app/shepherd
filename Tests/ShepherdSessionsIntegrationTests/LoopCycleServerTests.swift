@@ -476,6 +476,70 @@ struct LoopCycleServerTests {
         #expect(!h.server.state.agents.contains { $0.automationOrigin?.loopStep?.cycleID == first.id })
     }
 
+    @Test func aMissingStepPinNeverCreatesACheckoutOrUsesTheLoopModel() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let (original, repo) = try await goalLoop(on: h)
+        var automation = original
+        automation.model = "stub/model-a"
+        let branch = "automation/missing-pin"
+        let failure = await #expect(throws: AgentStartFailure.self) {
+            try await h.server.startLoopThread(automation, prompt: "Suggest", name: nil, branch: branch,
+                                               origin: AutomationOrigin(automationID: automation.id), model: "pi:stub/missing")
+        }
+        #expect(failure?.automationAdmission?.phase == .admissionFailed)
+        #expect(try git(["branch", "--list", branch], in: repo).isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: GitWorktree.destination(repo: repo.path, branch: branch)))
+        #expect(h.server.state.agents.isEmpty)
+    }
+
+    @Test(arguments: ["clean", "dirty", "ignored", "committed", "shared", "locked", "replaced"])
+    func lateAdmissionRefusalOnlyRollsBackItsOwnUnusedCheckout(_ use: String) async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let (automation, repo) = try await goalLoop(on: h)
+        let branch = "automation/late-refusal"
+        let path = GitWorktree.destination(repo: repo.path, branch: branch)
+        let checkout = URL(fileURLWithPath: path)
+        let server = h.server
+        var hosting = try #require(server.automationHosting)
+        let start = hosting.startAgent
+        hosting.startAgent = { config in
+            #expect(config.launchEngine == .pi && config.requestedThinking == .low)
+            #expect(config.worktreePath == path)
+            switch use {
+            case "dirty":
+                try Data("keep".utf8).write(to: checkout.appendingPathComponent("README.md"))
+            case "ignored":
+                try FileManager.default.createDirectory(at: repo.appendingPathComponent(".git/info"), withIntermediateDirectories: true)
+                try "ignored.txt\n".write(to: repo.appendingPathComponent(".git/info/exclude"), atomically: true, encoding: .utf8)
+                try Data("keep".utf8).write(to: checkout.appendingPathComponent("ignored.txt"))
+            case "committed":
+                try git(["commit", "--allow-empty", "-qm", "keep"], in: checkout)
+            case "shared":
+                try await server.addSpace(Space(name: "Other", path: path))
+            case "locked":
+                try git(["worktree", "lock", path], in: repo)
+            case "replaced":
+                try git(["worktree", "remove", "--", path], in: repo)
+                try git(["worktree", "add", "-q", path, branch], in: repo)
+            default: break
+            }
+            // The same pinned harness passed the real preflight but is now off.
+            _ = server.harnessOffer.set(["pi": false])
+            return try await start(config)
+        }
+        server.automationHosting = hosting
+        let failure = await #expect(throws: AgentStartFailure.self) {
+            try await server.startLoopThread(automation, prompt: "Suggest", name: nil, branch: branch,
+                                             origin: AutomationOrigin(automationID: automation.id), model: "stub/model-a", thinking: .low)
+        }
+        #expect(failure?.automationAdmission?.recovery == .enableHarness)
+        #expect(server.state.agents.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: path) == (use != "clean"))
+        #expect(try git(["branch", "--list", branch], in: repo).isEmpty == (use == "clean"))
+    }
+
     @Test func aStopWhileAStepsWorktreeIsMadeRemovesItAndStartsNoThread() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
