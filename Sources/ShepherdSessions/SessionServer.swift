@@ -2589,7 +2589,7 @@ public final class SessionServer: @unchecked Sendable {
         let id: Int, agentID: AgentID
         switch message {
         case .fleetListHosts(let value, let agent), .fleetDispatch(let value, let agent, _, _, _, _, _, _), .fleetDispatchStatus(let value, let agent, _),
-             .fleetDispatchMessage(let value, let agent, _, _, _), .fleetDispatchCancel(let value, let agent, _), .fleetDispatchClose(let value, let agent, _),
+             .fleetDispatchMessage(let value, let agent, _, _, _, _), .fleetDispatchCancel(let value, let agent, _), .fleetDispatchClose(let value, let agent, _),
              .fleetDispatchRename(let value, let agent, _, _), .fleetListDispatches(let value, let agent):
             (id, agentID) = (value, agent)
         default: return
@@ -2618,8 +2618,8 @@ public final class SessionServer: @unchecked Sendable {
             fleet.dispatch.dispatch(from: agentID, key: key, task: task, title: title, host: host, model: model, thinking: thinking, reply: answer)
         case .fleetDispatchStatus(_, _, let key):
             fleet.dispatch.agentControl(from: agentID, key: key, .status, reply: answer)
-        case .fleetDispatchMessage(_, _, let key, let text, let delivery):
-            fleet.dispatch.agentControl(from: agentID, key: key, .message(text: text, delivery: delivery), reply: answer)
+        case .fleetDispatchMessage(_, _, let key, let text, let delivery, let operationID):
+            fleet.dispatch.agentControl(from: agentID, key: key, .message(text: text, delivery: delivery), operationID: operationID, reply: answer)
         case .fleetDispatchCancel(_, _, let key):
             fleet.dispatch.agentControl(from: agentID, key: key, .cancel, reply: answer)
         case .fleetDispatchClose(_, _, let key):

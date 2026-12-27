@@ -115,7 +115,7 @@ extension ShepherdTools {
             ) { arguments, host in
                 let dispatch = try text(arguments, "dispatch")
                 let delivery = try optionalWord(arguments, "delivery", in: ["followUp", "steer"]) == "steer" ? "steer" : "followUp"
-                let message = payload("fleetDispatchMessage", ["dispatchID": dispatch, "text": try text(arguments, "text"), "delivery": delivery])
+                let message = payload("fleetDispatchMessage", ["operationID": UUID().uuidString, "dispatchID": dispatch, "text": try text(arguments, "text"), "delivery": delivery])
                 // Bound when we start new attempts, without shortening the timeout of a send already on the wire.
                 let deadline = ProcessInfo.processInfo.systemUptime + fleetSendRetry
                 var backoff = 0.2
