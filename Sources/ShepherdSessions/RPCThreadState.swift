@@ -1721,7 +1721,9 @@ final class RPCThreadState {
             refreshState { [weak self] read in
                 // What the engine says it now runs with; when it can't be read back, what it accepted.
                 let read = (try? read.get())?.success == true
-                if case .setModel(_, _, _, let model) = request { self?.onSettingChanged?(read ? self?.model : model, nil) }
+                if case .setModel(_, _, _, let model) = request {
+                    self?.onSettingChanged?(read ? self?.model ?? model : model, read ? self?.thinking : nil)
+                }
                 if case .setThinking(_, _, _, let level) = request { self?.onSettingChanged?(nil, read ? self?.thinking : level) }
                 settle(result)
             }

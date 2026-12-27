@@ -486,8 +486,10 @@ public struct NativeThinkingLevel: Equatable, Identifiable, Sendable {
     /// (DESIGN › Composer). A catalog still loading, an older host's, or one that does not know
     /// the model keeps it.
     public static func offered(thinking: String?, supportedActions: Set<String>, model: String?, listing: ModelListing?,
-                               levels: [NativeThinkingLevel] = fallback) -> Bool {
-        guard thinking != nil, supportedActions.contains("setThinking"), reasons(levels) else { return false }
+                               levels: [NativeThinkingLevel] = fallback, reported: Bool = false) -> Bool {
+        // A model may default its effort without selecting a level. Only a
+        // real live list, never the legacy fallback, can enable that first pick.
+        guard thinking != nil || reported, supportedActions.contains("setThinking"), reasons(levels) else { return false }
         guard let model, let listing else { return true }
         return !listing.offeredThinkingLevels(model).isEmpty
     }

@@ -69,7 +69,7 @@ struct ThreadModelPicker: View {
         let catalog = listing ?? state.models
         let levels = NativeThinkingLevel.live(store.thinkingLevels, engine: engine, catalog: current.flatMap { catalog?.thinkingLevels?[$0] })
         let offered = NativeThinkingLevel.offered(thinking: store.thinking, supportedActions: store.supportedActions, model: current,
-                                                  listing: catalog, levels: levels)
+                                                  listing: catalog, levels: levels, reported: store.snapshot?.thinkingLevels != nil)
         return offered ? levels : []
     }
 

@@ -475,12 +475,15 @@ extension SessionServer {
     func rememberHarnessSetting(agentID: AgentID, model: String?, thinking: String?) {
         guard let agent = store.state.agents.first(where: { $0.id == agentID }), !agent.runsOnPi else { return }
         let level = thinking.flatMap(ThinkingLevel.init(rawValue:))
-        guard (model != nil && model != agent.model) || (level != nil && level != agent.thinkingLevel) else { return }
+        // Muse clears unsupported effort on a model switch. Persist that absence
+        // in the same mutation; otherwise reopening resends the previous model's level.
+        let replaceEffort = agent.engine == .muse && model != nil
+        guard (model != nil && model != agent.model) || ((replaceEffort || level != nil) && level != agent.thinkingLevel) else { return }
         if agent.engine == .kestrel, let model, model != agent.model { kestrelModelChanged(agentID: agentID, model: model) }
         try? mutateState { state in
             guard let index = state.agents.firstIndex(where: { $0.id == agentID }) else { return }
             if let model { state.agents[index].model = model }
-            if let level { state.agents[index].thinkingLevel = level }
+            if replaceEffort || level != nil { state.agents[index].thinkingLevel = level }
         }
     }
 

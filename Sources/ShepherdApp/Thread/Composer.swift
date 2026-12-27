@@ -1216,8 +1216,8 @@ struct Composer: View, Equatable {
     /// The thinking chip shows while pi reports a level it can set and the model takes one.
     private var thinkingAvailable: Bool {
         if projectSettingsOnly { return projectSend?.model?.chooseThinking != nil && NativeThinkingLevel.reasons(shownThinkingLevels) }
-        return store.thinking != nil && store.supportedActions.contains("setThinking") && reasoningAvailable
-            && NativeThinkingLevel.reasons(shownThinkingLevels)
+        return reasoningAvailable && NativeThinkingLevel.offered(thinking: store.thinking, supportedActions: store.supportedActions,
+            model: modelID, listing: nil, levels: shownThinkingLevels, reported: store.snapshot?.thinkingLevels != nil)
     }
 
     /// Unknown models (a catalog that did not load) keep the chip.

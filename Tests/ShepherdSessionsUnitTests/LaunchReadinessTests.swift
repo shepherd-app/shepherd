@@ -59,6 +59,22 @@ struct LaunchReadinessTests {
         #expect(replies.withLock { $0.last } == .failure(.noModels))
     }
 
+    @Test func admissionAuthorityIsTheRevisionThatProducedTheSelection() async throws {
+        let nowhere = URL(fileURLWithPath: "/nonexistent/launch-readiness")
+        let offer = HarnessOffer(pi: PiSetup(engine: .missing(app: nowhere), home: nowhere))
+        let source = offer.launchSource(.pi, compatible: true, read: {
+            ModelListing(models: ["local/x"], defaultModel: nil)
+        })
+        let snapshot = await LaunchSource.snapshot([source])
+        let resolution = try snapshot.inventory.resolve("pi:local/x")
+        let key = try #require(snapshot.keys[resolution.choice.engine])
+        #expect(key.current(on: offer) && resolution.thinking == nil)
+        offer.invalidate(.pi)
+        #expect(!key.current(on: offer))
+        let fresh = await LaunchSource.snapshot([source])
+        #expect(fresh.keys[.pi] != key)
+    }
+
     @Test func invalidatedDuringReadIsNotReady() async {
         let nowhere = URL(fileURLWithPath: "/nonexistent/launch-readiness")
         let offer = HarnessOffer(pi: PiSetup(engine: .missing(app: nowhere), home: nowhere))

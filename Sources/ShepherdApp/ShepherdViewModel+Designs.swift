@@ -334,6 +334,14 @@ final class NewDesignState {
         edited.model = true
     }
 
+    /// Only a deliberate picker selection gives a legacy bare row Pi identity.
+    /// A saved or externally requested provider/model remains unqualified.
+    var launchModel: String? {
+        let id = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty else { return nil }
+        return edited.model && AgentEngine.parseLaunch(id).engine == nil ? "pi:" + id : id
+    }
+
     func setThinking(_ level: ThinkingLevel) {
         thinking = level
         edited.thinking = true
@@ -541,7 +549,7 @@ final class NewDesignState {
         let images = attachments.images
         let submittedImages = attachments.ids
         let system = systemToInstall(vm)
-        let chosenModel = model.trimmingCharacters(in: .whitespaces)
+        let chosenModel = launchModel
         let level: ThinkingLevel?
         do {
             level = host == nil ? try Self.designThinking(thinking, edited: edited.thinking, levels: thinkingLevels()) : nil
@@ -560,7 +568,7 @@ final class NewDesignState {
                     try await vm.createDesign(onHost: host, brief: text, system: system)
                 } else {
                     try await vm.createDesign(brief: text, images: images, system: system,
-                                              model: chosenModel.isEmpty ? nil : chosenModel, thinking: level)
+                                              model: chosenModel, thinking: level)
                 }
                 // Only what went: words typed and images added while it was being made stay for the next one.
                 if brief == submittedBrief { brief = "" }

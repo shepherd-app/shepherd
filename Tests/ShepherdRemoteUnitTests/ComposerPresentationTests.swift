@@ -149,6 +149,19 @@ struct ComposerPresentationTests {
         #expect(NativeThinkingLevel.live(broad, engine: .pi, catalog: []) == broad)
     }
 
+    @Test func unsetEffortOffersOnlyLiveSupportedChoices() {
+        for engine in [AgentEngine.claude, .muse] {
+            let levels = NativeThinkingLevel.live(NativeThinkingLevel.levels(["low", "high"]), engine: engine, catalog: ["low"])
+            #expect(levels.map(\.id) == ["low"])
+            #expect(NativeThinkingLevel.offered(thinking: nil, supportedActions: ["setThinking"], model: nil,
+                                                listing: nil, levels: levels, reported: true))
+            #expect(!NativeThinkingLevel.offered(thinking: nil, supportedActions: ["setThinking"], model: nil,
+                                                 listing: nil, levels: [], reported: true))
+            #expect(!NativeThinkingLevel.offered(thinking: nil, supportedActions: [], model: nil,
+                                                 listing: nil, levels: levels, reported: true))
+        }
+    }
+
     @Test func draftHarnessComesFromTheSelectionEvenWhenModelsMatch() {
         let shared = "anthropic/claude-opus-5-6"
         #expect(NativeModelChoices.selectedHarness(shared) == .pi)

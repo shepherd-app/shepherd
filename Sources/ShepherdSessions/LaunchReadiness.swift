@@ -11,6 +11,28 @@ final class LaunchProbes: @unchecked Sendable {
         let revision: Int
         let runtime: URL?
         var catalog: PiModelCatalog.LaunchIdentity? = nil
+        var claudeGeneration: Int?
+        var museAccount: PiModelCatalog.FileIdentity?
+
+        static func museIdentity(_ host: HarnessOffer) throws -> PiModelCatalog.FileIdentity? {
+            let home = MuseSessionFile.home(beside: host.piCatalog.home)
+            return try PiModelCatalog.FileIdentity.read(home.appendingPathComponent("config/muse/auth.json"))
+        }
+
+        /// Reuse the *observed* key at admission and at commitment. Never stamp
+        /// an old answer with the host's revision after the lookup completed.
+        func current(on host: HarnessOffer, pi: PiModelCatalog? = nil) -> Bool {
+            guard host.enabled(engine), revision == host.revision(of: engine),
+                  runtime == host.runtimeStore(for: engine)?.active(engine.rawValue) else { return false }
+            switch engine {
+            case .pi: return catalog != nil && catalog == (pi ?? host.piCatalog).launchIdentity
+            case .claude: return claudeGeneration == ClaudeHarness.accountGeneration
+            case .muse:
+                do { return try museAccount == Self.museIdentity(host) }
+                catch { return false }
+            default: return true
+            }
+        }
     }
 
     typealias Answer = Result<[LaunchInventory.Choice], LaunchInventory.Problem>
@@ -98,6 +120,11 @@ struct LaunchSource: Sendable {
         // First discovery may itself invalidate a previously unknown Codex installation.
         if engine == .codex, host.codex.snapshot == nil { host.codex.refresh() }
         var key = LaunchProbes.Key(engine: engine, revision: host.revision(of: engine), runtime: runtime)
+        if engine == .claude { key.claudeGeneration = ClaudeHarness.accountGeneration }
+        if engine == .muse {
+            do { key.museAccount = try LaunchProbes.Key.museIdentity(host) }
+            catch { return reply(.failure(.checking), nil) }
+        }
         if engine == .pi {
             if let executable, !FileManager.default.isExecutableFile(atPath: executable) {
                 return reply(.failure(.notInstalled), nil)
@@ -114,9 +141,7 @@ struct LaunchSource: Sendable {
     /// take seconds to answer, during which this account or installation can change.
     private func current(_ key: LaunchProbes.Key?) -> Bool {
         guard let key, let host else { return true }
-        return host.enabled(engine) && key.revision == host.revision(of: engine)
-            && key.runtime == host.runtimeStore(for: engine)?.active(engine.rawValue)
-            && (engine != .pi || key.catalog == (piForLaunch ?? host.piCatalog).launchIdentity)
+        return key.current(on: host, pi: piForLaunch)
     }
 
     func probe(expected: PiModelCatalog.LaunchIdentity? = nil) -> Result<[LaunchInventory.Choice], Problem> {
@@ -156,13 +181,19 @@ struct LaunchSource: Sendable {
     }
 
     static func inventory(_ sources: [Self]) async -> LaunchInventory {
-        func cancelled() -> LaunchInventory {
-            LaunchInventory(choices: [], problems: Dictionary(uniqueKeysWithValues: sources.map { ($0.engine, .checking) }))
+        await snapshot(sources).inventory
+    }
+
+    typealias Snapshot = (inventory: LaunchInventory, keys: [AgentEngine: LaunchProbes.Key])
+
+    static func snapshot(_ sources: [Self]) async -> Snapshot {
+        func cancelled() -> Snapshot {
+            (LaunchInventory(choices: [], problems: Dictionary(uniqueKeysWithValues: sources.map { ($0.engine, .checking) })), [:])
         }
         guard !Task.isCancelled else { return cancelled() }
         // Each caller waits on its own stream. Cancellation ends only this wait,
         // never the shared GCD read or another caller's delivery.
-        let stream = AsyncStream<LaunchInventory> { continuation in
+        let stream = AsyncStream<Snapshot> { continuation in
             let answers = OSAllocatedUnfairLock(initialState: [AgentEngine: (LaunchProbes.Answer, LaunchProbes.Key?)]())
             let group = DispatchGroup()
             let waiters = sources.map { $0.host.map { LaunchProbes.Waiter($0.launchProbes) } }
@@ -180,6 +211,7 @@ struct LaunchSource: Sendable {
             }
             group.notify(queue: .global(qos: .userInitiated)) {
                 let results = answers.withLock { $0 }
+                var keys: [AgentEngine: LaunchProbes.Key] = [:]
                 var choices: [LaunchInventory.Choice] = []
                 var problems: [AgentEngine: Problem] = [:]
                 var providers: [AgentEngine: Set<String>] = [:]
@@ -190,11 +222,13 @@ struct LaunchSource: Sendable {
                         continue
                     }
                     switch answer {
-                    case .success(let rows): choices += rows
+                    case .success(let rows):
+                        keys[source.engine] = key
+                        choices += rows
                     case .failure(let problem): problems[source.engine] = problem
                     }
                 }
-                continuation.yield(LaunchInventory(choices: choices, problems: problems, providers: providers))
+                continuation.yield((LaunchInventory(choices: choices, problems: problems, providers: providers), keys))
                 continuation.finish()
             }
         }
@@ -263,10 +297,10 @@ extension SessionServer {
     /// For a new launch only. Capture thread-kind restrictions before crossing queues.
     /// No prompt, account material or working directory goes to discovery.
     public func launchInventory(for config: NewAgentConfig? = nil) async -> LaunchInventory {
-        await launchInventory(for: config, engine: nil, provider: nil)
+        await launchSnapshot(for: config, engine: nil, provider: nil).inventory
     }
 
-    private func launchInventory(for config: NewAgentConfig?, engine: AgentEngine?, provider: String?) async -> LaunchInventory {
+    func launchSnapshot(for config: NewAgentConfig?, engine: AgentEngine?, provider: String?) async -> LaunchSource.Snapshot {
         var sources: [LaunchSource] = []
         if engine == nil || engine == .pi {
             sources.append(LaunchSource(engine: .pi, host: harnessOffer, piForLaunch: pi.catalog, executable: pi.engine.command.first ?? ""))
@@ -280,7 +314,7 @@ extension SessionServer {
             source.providers = harness.launchProviders
             sources.append(source)
         }
-        return await LaunchSource.inventory(sources.sorted { $0.engine.rawValue < $1.engine.rawValue })
+        return await LaunchSource.snapshot(sources.sorted { $0.engine.rawValue < $1.engine.rawValue })
     }
 
     /// An explicit choice probes only its own harness. Pass the user's requested thinking
@@ -288,11 +322,20 @@ extension SessionServer {
     public func resolveLaunch(_ model: String?, engine: AgentEngine? = nil, thinking: ThinkingLevel? = nil,
                               preference: AgentEngine? = nil, parent: AgentEngine? = nil,
                               for config: NewAgentConfig? = nil) async throws(LaunchInventory.Problem) -> LaunchInventory.Resolution {
+        try await resolvedSnapshot(model, engine: engine, thinking: thinking, preference: preference, parent: parent, for: config).0
+    }
+
+    func resolvedSnapshot(_ model: String?, engine: AgentEngine?, thinking: ThinkingLevel?, preference: AgentEngine?,
+                          parent: AgentEngine?, for config: NewAgentConfig?) async throws(LaunchInventory.Problem)
+        -> (LaunchInventory.Resolution, LaunchSource.Snapshot) {
         guard !Task.isCancelled else { throw .checking }
         let request = try LaunchInventory.request(model, engine: engine)
         let provider = String(request.model.prefix { $0 != "/" })
-        let inventory = await launchInventory(for: config, engine: request.engine ?? preference, provider: provider)
+        let snapshot = await launchSnapshot(for: config, engine: request.engine ?? preference, provider: provider)
         guard !Task.isCancelled else { throw .checking }
-        return try inventory.resolve(request.model, engine: request.engine, thinking: thinking, preference: preference, parent: parent)
+        let result = try snapshot.inventory.resolve(request.model, engine: request.engine, thinking: thinking,
+                                                    preference: preference, parent: parent)
+        guard let key = snapshot.keys[result.choice.engine], key.current(on: harnessOffer) else { throw .checking }
+        return (result, snapshot)
     }
 }

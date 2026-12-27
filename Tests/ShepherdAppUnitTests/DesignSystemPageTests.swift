@@ -182,6 +182,17 @@ struct DesignSystemPageTests {
     }
 
 
+    @MainActor @Test func explicitPiDesignRowKeepsItsHarnessAtLaunch() {
+        let draft = NewDesignState()
+        #expect(draft.launchModel == nil)
+        draft.setModel("anthropic/opus")
+        #expect(draft.model == "anthropic/opus" && draft.launchModel == "pi:anthropic/opus")
+        draft.setModel("claude:anthropic/opus")
+        #expect(draft.launchModel == "claude:anthropic/opus")
+        draft.setModel("")
+        #expect(draft.launchModel == nil)
+    }
+
     @Test func designEffortDoesNotInventAHiddenDefaultOrClampAnExplicitRequest() throws {
         #expect(try NewDesignState.designThinking(.medium, edited: false, levels: []) == nil)
         #expect(try NewDesignState.designThinking(.medium, edited: false, levels: [.high]) == .high)
