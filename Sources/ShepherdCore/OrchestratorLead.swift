@@ -158,6 +158,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     public func blocker(of item: OrchestratorWork) -> String? {
         for id in item.after {
             guard let earlier = self[id] else { continue }
+            if earlier.needsOutcomeValidation { return "Verifying W\(id) on Fleet" }
             switch earlier.state {
             case .merged, .done, .inReview: continue
             case .waiting, .working: return "Waiting for W\(id)"
@@ -276,7 +277,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     /// No synthetic worker turn: keep any report still awaiting delivery, even on merge.
     @discardableResult
     public mutating func observeRemotePull(_ item: OrchestratorWork, _ seen: OrchestratorPullRequest?, at now: Date) -> Bool {
-        guard !stopped, let i = index(item.id), work[i].placement == item.placement,
+        guard !stopped, !item.needsOutcomeValidation, let i = index(item.id), work[i].placement == item.placement,
               work[i].state == .inReview, work[i].kind == .change, work[i].pullRequest == item.pullRequest,
               let remote = item.placement?.remote, let head = remote.head else { return false }
         var next = seen
@@ -352,7 +353,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     /// Finished turns the lead was told of and has done nothing about, each named once.
     public mutating func unattended() -> [OrchestratorWork] {
         guard updates.isEmpty, !work.contains(where: { $0.state == .working }) else { return [] }
-        let left = work.indices.filter { [.inReview, .failed].contains(work[$0].state) && !work[$0].reminded }
+        let left = work.indices.filter { [.inReview, .failed].contains(work[$0].state) && !work[$0].reminded && !work[$0].needsOutcomeValidation }
         for index in left { work[index].reminded = true }
         return left.map { work[$0] }
     }

@@ -125,7 +125,7 @@ final class OrchestratorDesk {
         case .status(let work):
             for item in current.work where work == nil || work == item.id {
                 if let remote = item.placement?.remote {
-                    if item.followsRemote { await workerChanged(id, remote.dispatchID) }
+                    if item.followsRemote || item.needsOutcomeValidation { await workerChanged(id, remote.dispatchID) }
                     await refreshRemotePull(id, item.id)
                 }
             }
@@ -492,7 +492,8 @@ final class OrchestratorDesk {
     func tell(_ id: AgentID) {
         guard let agent = server.state.agents.first(where: { $0.id == id }), let current = agent.orchestrator, !current.stopped,
               !current.updates.isEmpty, agent.status == .done || agent.status == .idle, telling.insert(id).inserted else { return }
-        let sent = current.updates
+        let sent = current.updates.filter { current[$0.work]?.needsOutcomeValidation != true }
+        guard !sent.isEmpty else { telling.remove(id); return }
         Task {
             defer { telling.remove(id) }
             guard await deliver(OrchestratorText.updates(sent, in: current), to: id) else { return }
@@ -548,7 +549,7 @@ final class OrchestratorDesk {
             guard let current = leadAgent.orchestrator else { continue }
             for item in current.work {
                 if let remote = item.placement?.remote {
-                    if item.followsRemote || item.state == .stopped || remote.result != nil {
+                    if item.followsRemote || item.needsOutcomeValidation || item.state == .stopped || remote.result != nil {
                         await workerChanged(leadAgent.id, remote.dispatchID)
                     }
                     continue

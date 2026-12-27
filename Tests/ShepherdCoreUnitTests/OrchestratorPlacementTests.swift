@@ -68,6 +68,50 @@ struct OrchestratorPlacementTests {
         #expect(lead.updates.isEmpty)
     }
 
+    @Test func legacyResultsRequireAnExactStoredReceiptWithoutRecreatingConsumedReports() throws {
+        var record = FleetDispatchRecord(id: remote.dispatchID, parentHostID: UUID(), parentHostName: "sender",
+            targetHostID: remote.hostID, state: .delivering, title: "Ship", task: "Run", repoKey: remote.repoKey,
+            commitSHA: remote.commit, branch: "fleet/ship", remoteAgentID: AgentID(), resultText: "report", createdAt: 0)
+        record.orchestratorWork = 1
+        record.workerRevision = 5
+        record.workerStarted = true
+        record.resultBranchFacts = .init(branch: "fleet/ship", head: String(repeating: "d", count: 40))
+        for kind in [OrchestratorWork.Kind.change, .research, .review] {
+            for consumed in [true, false] {
+                var lead = try claimed()
+                lead.work[0].kind = kind
+                lead.observeRemote(1, dispatch: remote.dispatchID, record: record, at: now)
+                if consumed { lead.updates.removeAll() }
+                var legacy = try #require(lead[1]?.placement?.remote)
+                legacy.verifiedOutcome = nil
+                lead.work[0].placement = .fleet(legacy)
+                lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+                let item = lead.work[0]
+                #expect(item.needsOutcomeValidation)
+                let changes: [(inout FleetDispatchRecord) -> Void] = [
+                    { $0.workerStarted = nil }, { $0.workerRevision = 6 }, { $0.resultText = "different" },
+                    { $0.resultBranchFacts?.head = nil }, { $0.branch = "fleet/other" }, { $0.repoKey = "other" }
+                ]
+                for change in changes {
+                    var bad = record
+                    change(&bad)
+                    var rejected = lead
+                    rejected.validateOutcome(item, record: bad, at: now)
+                    rejected.validateOutcome(item, record: record, at: now)
+                    #expect(rejected[1]?.state == .failed && rejected[1]?.placement?.remote?.result == nil)
+                    #expect(rejected.updates.map(\.kind) == (consumed ? [] : [.failed]))
+                    let reminders = rejected.unattended()
+                    #expect(reminders.isEmpty)
+                }
+                let before = lead.updates
+                lead.validateOutcome(item, record: record, at: now)
+                lead.validateOutcome(item, record: record, at: now)
+                #expect(lead.updates == before && lead[1]?.needsOutcomeValidation == false)
+                #expect(lead[1]?.state == (kind == .change ? .inReview : .done))
+            }
+        }
+    }
+
     @Test func stopThenResumeDoesNotRedispatch() throws {
         var lead = try claimed()
         _ = lead.stop(at: now)
@@ -170,6 +214,11 @@ struct OrchestratorPlacementTests {
         report.workerRevision = 2
         lead.observeRemote(1, dispatch: remote.dispatchID, record: report, at: now)
         #expect(lead[1]?.state == .working)
+        lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        report.workerRevision = 4
+        let running = lead
+        lead.observeRemote(1, dispatch: remote.dispatchID, record: report, at: now)
+        #expect(lead == running && lead.updates.isEmpty)
         report.workerRevision = 5
         for _ in 0..<2 {
             lead.observeRemote(1, dispatch: remote.dispatchID, record: report, at: now)

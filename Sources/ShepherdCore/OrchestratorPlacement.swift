@@ -35,6 +35,8 @@ public struct OrchestratorRemote: Codable, Hashable, Sendable {
     /// Receiver-observed branch tip, distinct from the immutable dispatch base.
     public var head: String?
     public var result: String?
+    /// Legacy successes were projected without checking the execution receipt.
+    public var verifiedOutcome: Bool?
     public var revision: UInt64?
     /// Distinguishes interrupted delivery from a user-set needsYou outcome.
     public var uncertain: Bool?
@@ -56,17 +58,33 @@ extension OrchestratorRemote {
         guard record.state == .delivering || record.state == .done,
               record.id == dispatchID, record.orchestratorWork == work,
               record.targetHostID == hostID, record.repoKey == repoKey, record.commitSHA == commit else { return record }
-        if let sequence = record.workerRevision, sequence > 0, sequence < (revision ?? 0) { return record } // stale
+        if let sequence = record.workerRevision, sequence > 0, sequence <= (revision ?? 0) { return record } // stale
+        return complete(record) ? record : refusedOutcome(record)
+    }
+
+    private func complete(_ record: FleetDispatchRecord) -> Bool {
         if record.kind == .agentDispatch, record.movedOn == nil,
            record.failure == nil, record.failureDetail == nil,
-           record.workerStarted == true, (record.workerRevision ?? 0) > (revision ?? 0),
+           record.workerStarted == true, (record.workerRevision ?? 0) > 0,
            let agent = record.remoteAgentID, agentID == nil || agentID == agent,
            let assigned = record.branch, !assigned.isEmpty, branch == nil || branch == assigned,
            let facts = record.resultBranchFacts, facts.branch == assigned, record.resultText != nil,
            facts.head.map({ ($0.count == 40 || $0.count == 64) && $0.allSatisfy { $0.isASCII && $0.isHexDigit } }) ?? true {
-            return record
+            return true
         }
+        return false
+    }
 
+    /// Already projected work needs an exact replay, not a new completion.
+    public func matchesOutcome(_ record: FleetDispatchRecord, work: Int) -> Bool {
+        guard record.state == .delivering || record.state == .done, complete(record),
+              record.id == dispatchID, record.orchestratorWork == work, record.targetHostID == hostID,
+              record.repoKey == repoKey, record.commitSHA == commit, let text = record.resultText else { return false }
+        return revision == record.workerRevision && agentID == record.remoteAgentID && branch == record.branch &&
+            head == record.resultBranchFacts?.head && result == String(text.suffix(OrchestratorUpdate.textLimit))
+    }
+
+    public func refusedOutcome(_ record: FleetDispatchRecord) -> FleetDispatchRecord {
         var failed = record
         failed.state = .failed
         failed.failure = FleetDispatchCode.turnFailed
@@ -81,6 +99,11 @@ extension OrchestratorRemote {
 }
 
 extension OrchestratorWork {
+    public var needsOutcomeValidation: Bool {
+        guard let remote = placement?.remote, remote.verifiedOutcome != true else { return false }
+        return state == .inReview || (state == .done && remote.result != nil)
+    }
+
     public var followsRemote: Bool {
         guard let remote = placement?.remote else { return false }
         return state == .waiting || state == .working || (state == .needsYou && remote.uncertain == true)
@@ -97,6 +120,26 @@ extension OrchestratorLead {
         work[i].brief = nil
         work[i].set(.waiting, "Preparing dispatch", at: now)
         return true
+    }
+
+    /// Migrate the projection and any pending report together. Never regenerate consumed news.
+    public mutating func validateOutcome(_ item: OrchestratorWork, record: FleetDispatchRecord?, at now: Date) {
+        guard let i = work.firstIndex(where: { $0.id == item.id }), work[i].needsOutcomeValidation,
+              work[i].placement == item.placement, var remote = item.placement?.remote else { return }
+        let pending = updates.firstIndex { $0.work == item.id && $0.kind == .finished }
+        if let record, remote.matchesOutcome(record, work: item.id) {
+            remote.verifiedOutcome = true
+            if let pending, let text = remote.result { updates[pending].text = text }
+        } else {
+            remote.result = nil
+            remote.head = nil
+            work[i].pullRequest = nil
+            let reason = "Fleet could not verify the stored worker outcome."
+            work[i].set(.failed, reason, at: now)
+            work[i].reminded = pending == nil
+            if pending != nil { tell(item.id, .failed, reason, at: now) }
+        }
+        work[i].placement = .fleet(remote)
     }
 
     /// State, receipt and lead news commit together. A replay after a save or restart cannot recreate
@@ -116,6 +159,7 @@ extension OrchestratorLead {
               remote.branch == nil || remote.branch == record.branch,
               record.resultBranchFacts == nil || record.resultBranchFacts?.branch == record.branch,
               (record.workerRevision ?? 0) >= (remote.revision ?? 0) else { return false }
+        if [.delivering, .done].contains(record.state), record.workerRevision == remote.revision { return false }
         if remote.uncertain == true {
             guard [.running, .delivering, .done, .failed, .cancelled].contains(record.state) else { return false }
             updates.removeAll { $0.work == id && $0.kind == .needsYou }
@@ -128,6 +172,7 @@ extension OrchestratorLead {
         case .delivering, .done:
             guard let text = record.resultText else { return false }
             remote.head = record.resultBranchFacts?.head
+            remote.verifiedOutcome = true
             remote.result = String(text.suffix(OrchestratorUpdate.textLimit))
             work[i].set(work[i].kind == .change ? .inReview : .done, OrchestratorWork.firstLine(text), at: now)
             tell(id, .finished, text, at: now)

@@ -13,7 +13,7 @@ struct RemoteWorkerPull: Sendable {
     let pin: Int?
 
     init?(_ item: OrchestratorWork) {
-        guard item.kind == .change, item.state == .inReview, let remote = item.placement?.remote,
+        guard item.kind == .change, item.state == .inReview, !item.needsOutcomeValidation, let remote = item.placement?.remote,
               remote.repoKey.hasPrefix("github.com/"), let branch = remote.branch, !branch.isEmpty,
               !branch.utf8.contains(0), let head = remote.head, [40, 64].contains(head.count),
               head.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
