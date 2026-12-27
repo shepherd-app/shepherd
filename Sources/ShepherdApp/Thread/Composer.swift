@@ -530,8 +530,9 @@ struct Composer: View, Equatable {
                 } else if let dialog = dialogs.first, let session = store.session, let questionKey {
                     QuestionDock(prompt: NativeQuestionPrompt(dialog: dialog), count: dialogs.count,
                                  enabled: active && store.supports("answer") && workerStyle?.answerHeld != true, hidden: questionHiding.isHidden(questionKey),
-                                 focused: active && isFocused, landing: input.landsInQuestion,
-                                 landed: { [input] in input.landsInQuestion = false }) { answer in
+                                 focused: active && isFocused, active: active, landing: input.landsInQuestion,
+                                 landed: { [input] in input.landsInQuestion = false },
+                                 preview: { [store] option in await store.questionPreview(dialogID: dialog.id, option: option) }) { answer in
                         guard let reply = NativeQuestionPrompt(dialog: dialog).dialogAnswer(answer) else { return }
                         Task {
                             await store.answer(dialogID: dialog.id, sessionID: session.piSessionID,

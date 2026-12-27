@@ -35,6 +35,8 @@ extension ThreadPreviewTests {
                          pictures: pictures, answer: { _ in }, setHidden: { _ in })
                 // Open whole board opens through the thread's references, as a board card's Open in design does.
                 .environment(\.designReferences, DesignReferenceChips(agentID: AgentID(rawValue: "a"), io: .init()))
+                // And the picture, or Full screen, opens it over the window.
+                .environment(\.questionFullScreen, QuestionFullScreenCenter())
                 .frame(width: 718)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .padding(.leading, 59).padding(.top, 20)
@@ -53,6 +55,26 @@ extension ThreadPreviewTests {
                 .padding(.leading, 59).padding(.top, 20)
                 .background(Color.sh.bgWindow)
         }
+    }
+
+    /// AskFullMac: one option's picture over the window. Fit for another option than the picked one (Pick this),
+    /// 100%, a crop enlarged by Fit, a standalone portrait image, and a narrow window.
+    func questionPicturesFullScreen() async throws {
+        let (prompt, pictures) = QuestionPictureFixtures.prompt(size: CGSize(width: 1440, height: 900))
+        let options = QuestionDock.content(prompt, pictures: pictures).options
+        let board = { (number: Int) in QuestionPictureFixtures.window(number - 1) }
+        func screen(_ name: String, width: CGFloat = 1150, looking: Int, picked: Int, image: CGImage,
+                    zoom: SHPictureZoom = .fit) async throws {
+            try await Preview.render(name, size: CGSize(width: width, height: 665)) {
+                SHQuestionPictureFullScreen(question: prompt.question, options: options, looking: looking, picked: picked,
+                                            image: image, zoom: .constant(zoom), look: { _ in }, pick: { }, exit: {})
+            }
+        }
+        try await screen("question-full-fit", looking: 2, picked: 1, image: board(2))
+        try await screen("question-full-actual", looking: 1, picked: 1, image: board(1), zoom: .actual)
+        try await screen("question-full-crop", looking: 1, picked: 1, image: QuestionPictureFixtures.board(0, size: CGSize(width: 620, height: 260)))
+        try await screen("question-full-image", looking: 3, picked: 1, image: QuestionPictureFixtures.phone(2))
+        try await screen("question-full-narrow", width: 720, looking: 2, picked: 1, image: board(2))
     }
 
     /// Edge states: pictures still being drawn and one that couldn't be (the recommended one picked as it opens), and five
@@ -119,9 +141,85 @@ enum QuestionPictureFixtures {
     }
 
     static func board(_ variant: Int, size: CGSize = wide) -> CGImage {
-        let renderer = ImageRenderer(content: ComposerBoard(variant: variant, size: size).environment(\.colorScheme, .light))
+        draw(ComposerBoard(variant: variant, size: size))
+    }
+
+    /// A whole Mac window as a board draws it, 1440 × 900: what full screen is for.
+    static func window(_ variant: Int) -> CGImage { draw(WindowBoard(variant: variant)) }
+
+    /// A phone's screen as an image file shows it: a standalone picture taller than it is wide.
+    static func phone(_ variant: Int) -> CGImage { draw(PhoneBoard(variant: variant)) }
+
+    private static func draw(_ view: some View) -> CGImage {
+        let renderer = ImageRenderer(content: view.environment(\.colorScheme, .light))
         renderer.scale = 2
         return renderer.cgImage!
+    }
+}
+
+/// The imaginary app's window: the threads, the last of the chat and the composer.
+private struct WindowBoard: View {
+    let variant: Int
+
+    var body: some View {
+        let sh = Color.sh
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 18) {
+                ForEach(["New thread", "Designs", "Loops", "Issues & PRs"], id: \.self) { Text($0) }
+                Text("Working").foregroundStyle(sh.textTertiary).padding(.top, 20)
+                Text("Retry failed webhooks").fontWeight(.semibold)
+                Text("Fix the checkout layout")
+                Text("Payments metrics audit")
+                Spacer(minLength: 0)
+            }
+            .padding(20)
+            .frame(width: 260, alignment: .leading)
+            .background(sh.bgSunken, in: RoundedRectangle(cornerRadius: 14))
+            .padding(10)
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Retry failed webhooks").fontWeight(.semibold)
+                Text("Webhook deliveries that fail should retry instead of being dropped.")
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(sh.bgSunken, in: Capsule())
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                Text("Failed deliveries now go back on the queue and retry with exponential backoff, starting at 2 seconds.")
+                Text("The tests in webhook_retry_test.go pass.")
+                Text("Right now there's no limit on attempts. Want me to cap them, and should each retry be logged?")
+                Spacer(minLength: 0)
+                ComposerBoard(variant: variant, size: CGSize(width: 900, height: 180))
+                    .frame(maxWidth: .infinity)
+            }
+            .padding(30)
+        }
+        .font(.sh(.ui))
+        .foregroundStyle(sh.textPrimary)
+        .frame(width: 1440, height: 900)
+        .background(sh.bgWindow)
+    }
+}
+
+private struct PhoneBoard: View {
+    let variant: Int
+
+    var body: some View {
+        let sh = Color.sh
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Retry failed webhooks").fontWeight(.semibold).frame(maxWidth: .infinity).padding(.top, 40)
+            Text("Webhook deliveries that fail should retry instead of being dropped.")
+                .padding(14)
+                .background(sh.bgSunken, in: RoundedRectangle(cornerRadius: 18))
+                .padding(.leading, 50)
+            Text("Failed deliveries now retry with backoff, starting at 2 seconds. The tests pass.")
+            Text("Want me to cap the attempts?")
+            Spacer(minLength: 0)
+            ComposerBoard(variant: variant, size: CGSize(width: 390, height: 190))
+                .padding(.horizontal, -18)
+        }
+        .font(.sh(.ui))
+        .foregroundStyle(sh.textPrimary)
+        .padding(18)
+        .frame(width: 390, height: 844)
+        .background(sh.bgWindow)
     }
 }
 

@@ -188,6 +188,7 @@ struct ThreadComposer: View {
                 } else {
                     QuestionPanel(prompt: prompt, count: store.dialogs.count, enabled: live && store.supports("answer"),
                                   images: store.supportedActions.contains("images") ? store.images : nil,
+                                  preview: { [store] option in await store.questionPreview(dialogID: dialog.id, option: option) },
                                   hide: { withSHAnimation(.disclosure) { state.questionHiding.hide(key) } },
                                   draft: Binding(get: { state.questionDrafts[key] }, set: { state.questionDrafts[key] = $0 })) { answer in
                         guard let reply = prompt.dialogAnswer(answer) else { return }
