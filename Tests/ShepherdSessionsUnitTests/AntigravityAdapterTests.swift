@@ -483,6 +483,36 @@ struct AntigravityAdapterTests {
         #expect(content["checks"] as? [String] == ["unit", "docs"])
     }
 
+    @Test func missingNativeSessionRebudgetsEvenATinyDelta() throws {
+        let fixture = Fixture()
+        let first = try fixture.open()
+        try fixture.prompt(first, "No push")
+        let long = "Decision: keep SQLite. " + String(repeating: "log ", count: 5000)
+        try fixture.say(first, long)
+        try fixture.reply(first, "session/prompt", ["stopReason": "end_turn"])
+        let file = fixture.directory.appendingPathComponent("sessions/thread.harness-transcript")
+        let held = try Data(contentsOf: file)
+        var rows = try held.split(separator: 10).map { try #require(try JSONSerialization.jsonObject(with: $0) as? AntigravityFrame) }
+        rows.append(["role": "user", "content": "Verify schema", "timestamp": 3_000_000_000_000.0])
+        let data = try JSONSerialization.data(withJSONObject: ["messages": rows])
+        let sizes = HarnessHistory.handoverSizes(seed: data, held: held)
+        #expect(sizes.new < 500 && sizes.whole > 6000)
+        let transfer = HarnessHistory.Transfer.choose(sizes: sizes, waiting: (0, false, false), limit: 6000)
+        let seed = fixture.directory.appendingPathComponent("seed.json")
+        try transfer.prepare(data).write(to: seed)
+        let bridge = try fixture.make(["SHEPHERD_ANTIGRAVITY_SEED": seed.path])
+        try bridge.initialize()
+        try fixture.reply(bridge, "initialize", ["protocolVersion": 1])
+        try fixture.fail(bridge, "session/resume", code: -32002)
+        try fixture.reply(bridge, "session/new", ["sessionId": "replacement", "configOptions": Fixture.options()])
+        try fixture.prompt(bridge, "go on")
+        let quote = try #require(fixture.prompts.last?.first)
+        #expect(quote.utf8.count <= 6000 && quote.contains("Local excerpts"))
+        #expect(quote.contains("No push") && quote.contains("keep SQLite") && quote.contains("Verify schema"))
+        #expect(fixture.prompts.last?.last == "go on")
+        #expect(try String(contentsOf: file, encoding: .utf8).contains(long))
+    }
+
     @Test func aLostConversationIsHandedShepherdsCopyAndSaysSo() throws {
         let fixture = Fixture()
         var bridge = try fixture.open()

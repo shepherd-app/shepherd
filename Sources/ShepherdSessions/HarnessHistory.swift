@@ -158,6 +158,54 @@ enum HarnessHistory {
         return Handover(messages: fresh, context: context.map(withoutImages), whole: whole)
     }
 
+    /// A fresh native session must never mistake excerpts for a delta. Only its model
+    /// input changes; messages (including media, tool IDs and timestamps) remain intact.
+    enum Transfer: Equatable {
+        case unmeasured, delta(Int), whole, digest(Int)
+
+        static func choose(sizes: (new: Int, whole: Int), waiting: (bytes: Int, refused: Bool, startsOver: Bool),
+                           limit: Int) -> Self {
+            // Allow for the adapters' quotation and a smaller window than advertised after refusal.
+            let budget = max(0, (waiting.refused ? limit / 2 : limit) - 256)
+            if !waiting.refused, !waiting.startsOver, sizes.new <= budget - waiting.bytes { return .delta(budget) }
+            return sizes.whole <= budget ? .whole : .digest(budget)
+        }
+
+        func prepare(_ seed: Data) throws -> Data {
+            switch self {
+            case .unmeasured: return seed
+            case .delta(let budget):
+                // Resume can fail after the old engine stops. The adapter must
+                // size the full replacement against the same destination.
+                guard var document = try JSONSerialization.jsonObject(with: seed) as? [String: Any] else {
+                    throw Failure(description: "Could not read the conversation. Retry the switch.")
+                }
+                document[fallbackKey] = budget
+                return try JSONSerialization.data(withJSONObject: document, options: .withoutEscapingSlashes)
+            case .whole: return HarnessHistory.whole(seed)
+            case .digest(let budget):
+                guard var document = try JSONSerialization.jsonObject(with: seed) as? [String: Any],
+                      let history = handover(document, after: nil) else {
+                    throw Failure(description: "Could not read the conversation. Retry the switch.")
+                }
+                document[wholeKey] = true
+                document["context"] = try digestContext(history.context, budget: budget)
+                return try JSONSerialization.data(withJSONObject: document, options: .withoutEscapingSlashes)
+            }
+        }
+    }
+
+    static let fallbackKey = "fallbackContextBytes"
+
+    /// On missing native state the delta no longer represents the thread. Rebuild
+    /// from effective history, still reserving the adapter's quotation overhead.
+    static func fallbackContext(_ messages: [[String: Any]], budget: Int?) throws -> [[String: Any]] {
+        let context = handover(["messages": messages], after: nil)?.context ?? []
+        let limit = budget ?? (handoverLimit(window: nil) - 256)
+        if try JSONSerialization.data(withJSONObject: context, options: .withoutEscapingSlashes).count <= limit { return context }
+        return try digestContext(context, budget: limit)
+    }
+
     /// The host's word in a seed that the harness starts over with all of it.
     static let wholeKey = "whole"
 
@@ -206,7 +254,7 @@ enum HarnessHistory {
     }
 
     /// Whether a compaction counts a message among those it kept: its model was given it, and it is no summary.
-    private static func canBeKept(_ message: [String: Any]) -> Bool {
+    static func canBeKept(_ message: [String: Any]) -> Bool {
         let role = message["role"] as? String, details = message["details"] as? [String: Any]
         return role != "compactionSummary" && role != "branchSummary"
             && reachesModel(role: role, customType: message["customType"] as? String, kind: details?["kind"] as? String, event: details?["event"] as? String)

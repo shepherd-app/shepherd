@@ -705,6 +705,39 @@ struct CodexAdapterTests {
         #expect(handovers(fixture).count == count)
     }
 
+    @Test func refusalOfATinyInjectionDoesNotRetryWithALargerQuote() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.bridge(seed(fixture))
+        try fixture.greet(bridge)
+        try fixture.answer(bridge, "thread/start", Fixture.opened("tiny"))
+        #expect(throws: CodexFailure.self) {
+            try fixture.refuse(bridge, "thread/inject_items", "too long", data: ["codexErrorInfo": "contextWindowExceeded"])
+        }
+        #expect(fixture.requests("thread/start").count == 1 && handovers(fixture).count == 1)
+        #expect(fixture.requests("turn/start").isEmpty)
+    }
+
+    @Test func contextRefusalDuringInjectionOpensOnceWithExcerptsBeforeServing() throws {
+        let fixture = Fixture()
+        let env = try seed(fixture)
+        let path = try #require(env["SHEPHERD_CODEX_SEED"])
+        let long = "pick a day " + String(repeating: "logs ", count: 2000)
+        try JSONSerialization.data(withJSONObject: ["messages": [["role": "user", "content": long]]])
+            .write(to: URL(fileURLWithPath: path))
+        let bridge = try fixture.bridge(env)
+        try fixture.greet(bridge)
+        try fixture.answer(bridge, "thread/start", Fixture.opened("too-long"))
+        try fixture.refuse(bridge, "thread/inject_items", "too long", data: ["codexErrorInfo": "contextWindowExceeded"])
+        #expect(fixture.requests("thread/start").count == 2)
+        try fixture.answer(bridge, "thread/start", Fixture.opened("fresh"))
+        let quote = try #require(handovers(fixture).last)
+        #expect(quote.contains("Local excerpts") && quote.contains("pick a day"))
+        let original = try #require(handovers(fixture).first)
+        #expect(quote.utf8.count < original.utf8.count)
+        try fixture.answer(bridge, "thread/inject_items", [:])
+        #expect(bridge.threadID == "fresh" && fixture.requests("turn/start").isEmpty)
+    }
+
     @Test func aHandoverInterruptedOnAnExistingThreadMovesToANewOne() throws {
         let fixture = Fixture()
         let first = try fixture.open()

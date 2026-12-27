@@ -50,6 +50,14 @@ final class MuseHistory {
         if handoff != nil || !transcript.exists { try transcript.save() }
     }
 
+    func reduceHandoff() throws -> Bool {
+        guard let handoff, let nativeID else { return false }
+        guard let quote = try HarnessHistory.repacked(transcript.lines, bytes: handoff.utf8.count, resumed: false) else { return false }
+        self.handoff = quote
+        try bind(nativeID)
+        return true
+    }
+
     func append(_ message: MuseFrame) throws {
         try transcript.append(message)
         if message["role"] as? String == "user", handoff != nil, let nativeID {

@@ -332,6 +332,27 @@ struct MuseAdapterTests {
         #expect((decision["requirementId"] as? MuseFrame)?["sourceIndex"] as? Int == 1)
     }
 
+    @Test func rejectedHandoffRetriesOnlyBeforeAcceptanceAndOnlyOnce() throws {
+        let fixture = Fixture()
+        let seed = fixture.directory.appendingPathComponent("handoff.json")
+        try FileManager.default.createDirectory(at: fixture.directory, withIntermediateDirectories: true)
+        let long = "keep this" + String(repeating: " context", count: 5000)
+        try JSONSerialization.data(withJSONObject: ["messages": [["role": "user", "content": long]]]).write(to: seed)
+        let bridge = try fixture.open(["SHEPHERD_MUSE_SEED": seed.path])
+        try bridge.receiveHost(["type": "prompt", "id": "once", "message": "continue"])
+        func reject() throws {
+            let id = try #require(fixture.server.last?["id"] as? Int)
+            try bridge.receiveServer(["id": id, "error": ["data": ["kind": "inputTooLarge"]]])
+        }
+        try reject()
+        let quote = try #require(bridge.history.handoff)
+        #expect(quote.contains("keep this") && quote.utf8.count < long.utf8.count)
+        #expect(try fixture.params("turn/start")["displayText"] as? String == "continue")
+        try reject()
+        #expect(fixture.server.filter { $0["method"] as? String == "turn/start" }.count == 2)
+        #expect(fixture.host.filter { $0["id"] as? String == "once" }.count == 1)
+    }
+
     @Test func handoffIsDataAndNeverAnAutomaticTurn() throws {
         let fixture = Fixture()
         let seed = fixture.directory.appendingPathComponent("handoff.json")

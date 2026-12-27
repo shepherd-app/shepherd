@@ -373,10 +373,10 @@ final class CodexBridge: ToolHookAdapter {
         }
     }
 
-    private func open(_ destination: CodexConversation, replacing: CodexFrame?, lost: Bool, hooks: [String]?) throws {
+    private func open(_ destination: CodexConversation, replacing: CodexFrame?, lost: Bool, hooks: [String]?, retryQuote: String? = nil) throws {
         let binding = destination.binding
         // A thread that may or may not have taken the earlier conversation is not trusted with it.
-        let resume = lost || binding.injecting == true ? nil : binding.threadID
+        let resume = lost || retryQuote != nil || binding.injecting == true ? nil : binding.threadID
         var servers: CodexFrame = configuration.mcpServers.mapValues { server in
             var server = server
             // With no approval prompts Codex refuses a tool that would need one; elsewhere its prompt reaches the person.
@@ -435,7 +435,7 @@ final class CodexBridge: ToolHookAdapter {
                         : "It may ask before acting, or refuse."))
             }
             try bridge.adopt(destination, thread: id, resumed: resume != nil, lost: lost && binding.written == true,
-                             replacing: replacing, notices: notices)
+                             replacing: replacing, notices: notices, hooks: hooks, retryQuote: retryQuote)
         }
     }
 
@@ -466,12 +466,12 @@ final class CodexBridge: ToolHookAdapter {
 
     /// Gives Codex's thread what it lacks of the conversation, exactly once, then serves it.
     private func adopt(_ destination: CodexConversation, thread: String, resumed: Bool, lost: Bool,
-                       replacing: CodexFrame?, notices: [String]) throws {
+                       replacing: CodexFrame?, notices: [String], hooks: [String]?, retryQuote: String?) throws {
         let binding = destination.binding
         let digest = CodexBinding.digest(configuration.instructions)
         // A thread's first handover is what was seeded; one that replaces another takes the whole conversation.
         let first = binding.threadID == nil && binding.injecting != true
-        var handover = resumed || first ? binding.pending : nil
+        var handover = retryQuote ?? (resumed || first ? binding.pending : nil)
         if handover == nil, !resumed { handover = try destination.transcript.quotedConversation() }
         // What Codex never read came before what was said elsewhere since. The whole conversation holds it already.
         if resumed, let later = handover, let unread = binding.unread {
@@ -484,6 +484,9 @@ final class CodexBridge: ToolHookAdapter {
         // Codex applies developer instructions to a first turn and after a compaction only.
         let changed = resumed && binding.written == true && binding.instructions != digest && !configuration.instructions.isEmpty
         var notices = notices
+        if retryQuote != nil {
+            notices.append("Codex rejected the earlier context. It received local excerpts instead. Full history is unchanged.")
+        }
         if lost, handover != nil {
             notices.append("Codex couldn't find this conversation's saved history, so Shepherd handed it to a new one.")
         }
@@ -502,6 +505,11 @@ final class CodexBridge: ToolHookAdapter {
         let item: CodexFrame = ["type": "message", "role": "user", "content": [["type": "input_text", "text": handover]]]
         try request("thread/inject_items", ["threadId": thread, "items": [item]], limit: Self.openLimit) { bridge, _, error in
             guard error == nil else {
+                // Injection precedes serving and cannot have run the person's turn.
+                if retryQuote == nil, error?.problem == .contextFull || error?.problem == .inputTooLarge,
+                   let quote = try? HarnessHistory.repacked(destination.transcript.lines, bytes: handover.utf8.count, resumed: resumed) {
+                    return try bridge.open(destination, replacing: replacing, lost: false, hooks: hooks, retryQuote: quote)
+                }
                 if let replacing { return try bridge.respond(replacing, error: "Could not start a new Codex session.") }
                 throw CodexFailure("Codex couldn't take the earlier conversation. Retry the thread.")
             }
