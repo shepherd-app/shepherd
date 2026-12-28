@@ -68,6 +68,42 @@ struct GitWorktreeAddTests {
         #expect(!FileManager.default.fileExists(atPath: GitWorktree.destination(repo: repo.path, branch: "agent/taken")))
     }
 
+    @Test func concurrentAddsAndBaseMovesLeaveEveryBranchWhole() async throws {
+        let repo = try makeScratchRepo()
+        defer { try? FileManager.default.removeItem(at: repo) }
+        // Base tips the main branch names over the test: every new branch must start at one of
+        // these, never at torn state, however the adds interleave with the moves.
+        let locked = Locked(try [git(["rev-parse", "HEAD"], in: repo).trimmingCharacters(in: .whitespacesAndNewlines)])
+        let names = (0..<8).map { "agent/race-\($0)" }
+        try await withThrowingTaskGroup(of: String.self) { group in
+            for name in names {
+                group.addTask {
+                    try GitWorktree.add(repo: repo.path, branch: name, from: "main")
+                }
+            }
+            group.addTask {
+                for step in 0..<8 {
+                    try "move \(step)\n".write(to: repo.appendingPathComponent("move.txt"), atomically: true, encoding: .utf8)
+                    _ = try git(["add", "move.txt"], in: repo)
+                    _ = try git(["commit", "-qm", "move \(step)"], in: repo)
+                    let oid = try git(["rev-parse", "HEAD"], in: repo).trimmingCharacters(in: .whitespacesAndNewlines)
+                    locked.withValue { $0.append(oid) }
+                }
+                return ""
+            }
+            var paths: [String] = []
+            for try await path in group where !path.isEmpty { paths.append(path) }
+            #expect(paths.count == names.count, "every concurrent add lands")
+            let tips = Set(locked.withValue { $0 })
+            for name in names {
+                let tip = try git(["rev-parse", "refs/heads/\(name)"], in: repo).trimmingCharacters(in: .whitespacesAndNewlines)
+                #expect(tips.contains(tip), "\(name) starts at a base tip it actually named")
+                _ = try? git(["worktree", "remove", "--force", GitWorktree.destination(repo: repo.path, branch: name)], in: repo)
+                _ = try? git(["branch", "-D", name], in: repo)
+            }
+        }
+    }
+
     @Test func addFromAnIDOrTagStartsExactlyThere() throws {
         let repo = try makeScratchRepo()
         defer { try? FileManager.default.removeItem(at: repo) }
