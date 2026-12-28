@@ -231,6 +231,29 @@ import Testing
         #expect(lead[1]?.threadID == nil)
     }
 
+    @Test func onlyAChangeAttachesAPullRequest() throws {
+        var lead = OrchestratorLead()
+        let research = try lead.add(draft("Look into it", kind: .research), at: now)
+        let thread = AgentID()
+        _ = lead.claim(research, thread: thread, branch: "research", at: now)
+        let seen = lead.pullRequestSeen(thread, .init(number: 4, url: "u", merged: true), at: now)
+        #expect(!seen)
+        #expect(lead[research]?.pullRequest == nil && lead[research]?.state == .working)
+
+        var lead2 = OrchestratorLead()
+        let change = try lead2.add(draft(), at: now)
+        let worker = AgentID()
+        _ = lead2.claim(change, thread: worker, branch: "fix/badge", at: now)
+        _ = lead2.started(change, thread: worker, model: nil)
+        lead2.turnEnded(worker, text: "Opened the pull request", pullRequest: nil, at: now)
+        let review = try lead2.add(draft("Review", reviews: 1), at: now)
+        let reader = AgentID()
+        _ = lead2.claim(review, thread: reader, branch: "review", at: now)
+        let read = lead2.pullRequestSeen(reader, .init(number: 4, url: "u", merged: true), at: now)
+        #expect(!read)
+        #expect(lead2[review]?.pullRequest == nil && lead2[review]?.state == .working)
+    }
+
     @Test func anOlderOrNewerRecordStillLoads() throws {
         let empty = try JSONDecoder().decode(OrchestratorLead.self, from: Data("{}".utf8))
         #expect(empty == OrchestratorLead())
@@ -339,6 +362,35 @@ import Testing
         #expect(lead.clearPastWork() == 1)
         #expect(lead.work.isEmpty)
         #expect(lead.clearedThreads == [heardThread, pendingThread])
+    }
+
+    @Test func acceptedReplySurvivesClearAndEligibilityReturnsWhenSafe() throws {
+        var (lead, targetThread) = try inReview()
+        let reviewer = try lead.add(draft("Read", reviews: 1), at: now), reader = AgentID()
+        _ = lead.claim(reviewer, thread: reader, branch: "review", at: now)
+        _ = lead.started(reviewer, thread: reader, model: nil)
+        lead.turnEnded(reader, text: "Findings", pullRequest: nil, at: now)
+        try lead.settle(1, .done, note: "", at: now)
+        lead.updates.removeAll()
+        #expect(lead.clearablePastWork.map(\.id) == [1, reviewer])
+        // A reserved follow-up protects the reviewer and pins its target through capture.
+        let reserved = UUID()
+        try lead.reserveReviewSend(reader, token: reserved)
+        #expect(lead.clearablePastWork.isEmpty)
+        #expect(lead.clearPastWork() == 0)
+        #expect(lead[reviewer]?.reviewSending == reserved && lead[1] != nil)
+        lead.resolveReviewSend(reader, token: reserved, accepted: false, at: now)
+        #expect(lead.clearablePastWork.map(\.id) == [1, reviewer])
+        let followUp = UUID()
+        try lead.reserveReviewSend(reader, token: followUp)
+        lead.resolveReviewSend(reader, token: followUp, accepted: true, at: now)
+        #expect(lead[reviewer]?.state == .working && lead.clearablePastWork.isEmpty)
+        lead.turnEnded(reader, text: "Reply", pullRequest: nil, at: now)
+        lead.updates.removeAll { $0.work == reviewer }
+        #expect(lead.clearablePastWork.map(\.id) == [1, reviewer])
+        #expect(lead.clearPastWork() == 2)
+        #expect(lead.work.isEmpty)
+        #expect(lead.clearedThreads == [targetThread, reader])
     }
 
     @Test func stopAllClearReloadResumePreservesParkedWorkAndEdges() throws {

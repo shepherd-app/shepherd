@@ -785,6 +785,12 @@ final class RPCThreadState {
     var beforePrompt: ((@escaping () -> Void) -> Void)?
     var captureSettledTurn: ((@escaping () -> Void) -> Void)?
     var onUserMessageConsumed: ((UUID?, String) -> Void)?
+    // Some adapters send an empty agent_end; pi can omit an oversized one. Hold only
+    // the reviewer's last visible reply until the boundary, never the transcript.
+    var collectingReview: ((ReviewDispatch) -> Bool)?
+    var onReviewWithdrawn: ((ReviewDispatch) -> Void)?
+    var onFinalReply: ((ReviewDispatch, RPCMessage?, Bool) -> Void)?
+    private var reviewPass = ReviewPass()
     var onActualTurnSettled: (() -> Void)?
     /// The engine started a run (true) or settled (false). pi's status extension reports the same over the socket;
     /// an engine with no extensions (Kestrel) has only this.
@@ -1108,6 +1114,23 @@ final class RPCThreadState {
 
     // MARK: - Events (session queue)
 
+    func reviewPassContinued() {
+        guard reviewPass.candidate?.stopReason == "stop" else { return }
+        finishReviewPass(final: false)
+    }
+
+    func bindReview(_ dispatch: ReviewDispatch?) {
+        if let previous = reviewPass.dispatch, previous != dispatch { onReviewWithdrawn?(previous) }
+        reviewPass = ReviewPass(dispatch: dispatch.flatMap { collectingReview?($0) == true ? $0 : nil })
+    }
+
+    private func finishReviewPass(final: Bool = true) {
+        guard let dispatch = reviewPass.dispatch else { return }
+        let reply = reviewPass.candidate
+        reviewPass = ReviewPass(dispatch: final ? nil : dispatch)
+        onFinalReply?(dispatch, reply, final)
+    }
+
     func handle(_ event: RPCEvent) {
         lastEventAt = .now
         lastEventAwake = awakeNow()
@@ -1128,6 +1151,8 @@ final class RPCThreadState {
         case .backgroundWait(let work):
             backgroundSince = work == nil ? nil : backgroundWork == nil ? Date().timeIntervalSince1970 * 1000 : backgroundSince
             backgroundWork = work.map { String($0.prefix(Self.backgroundWorkLimit)) }
+            // The adapter has finished a pass even when only the host has queued input.
+            if backgroundWork != nil, reviewPass.candidate?.stopReason == "stop" { finishReviewPass() }
             takeQueuedWhileWaiting()
         case .backgroundTasks(let tasks):
             // The newest matter most: one still running is never the one left out for one that ended.
@@ -1148,6 +1173,7 @@ final class RPCThreadState {
             diagnosticTimings.removeAll(keepingCapacity: true)
             beginDiagnostic("agent.turn", operation: "agent.turn")
             lastTurnAssistant = nil
+            reviewPass.candidate = nil
             pushFinalText = nil
             lastTurnResult = nil
             lastTurnResultDeliveryID = nil
@@ -1173,7 +1199,10 @@ final class RPCThreadState {
             } else if goalYieldsToMove {
                 yieldGoalToQueue()
             }
-        case .agentEnd(let messages, _):
+        case .agentEnd(let messages, let willRetry):
+            // The run-wide messages may belong to earlier (including private) turns.
+            if !willRetry { finishReviewPass() }
+            reviewPass.candidate = nil
             pushFinalText = nil
             if let final = messages.last(where: { $0.role == "assistant" }),
                final.stopReason == "stop", final.content.allSatisfy({
@@ -1191,6 +1220,7 @@ final class RPCThreadState {
             refreshState()
             refreshStats(verifiesHistory: true)
         case .agentSettled:
+            finishReviewPass()
             // A stalled run pi ended without a failed reply still failed.
             if let stallMessage, !runFailed { runFailed = true; runError = stallMessage }
             stallMessage = nil
@@ -1329,6 +1359,7 @@ final class RPCThreadState {
             upsertAssistant(ended, ended: true)
             requestDone(ended)
             lastTurnAssistant = live.last(where: { $0.value.role == "assistant" })?.value
+            reviewPass.observe(ended)
             captureResult(ended)
             currentAssistant = nil
             // A reply pi stopped, or that failed, runs none of its calls: those still being
@@ -1434,6 +1465,8 @@ final class RPCThreadState {
         case .autoRetryEnd(let success):
             retry = nil
             if success, request == nil { beginHarnessStep() }
+        case .queuedTurnCompleted:
+            finishReviewPass()
         case .turnStart:
             beginDiagnostic("model.response", operation: "model.response")
             if request == nil { beginHarnessStep() }
@@ -2513,9 +2546,9 @@ final class RPCThreadState {
     /// A new agent's opening prompt (`OpeningPrompt`), sent the moment the thread serves: in the
     /// same queue turn, before any request is answered, so the first snapshot a client gets shows
     /// it (pending until pi starts it) and none shows the thread without it.
-    func sendOpeningPrompt(_ text: String, images: [NativeImage] = [], id: UUID) {
+    func sendOpeningPrompt(_ text: String, images: [NativeImage] = [], id: UUID, review: ReviewDispatch? = nil) {
         hold(QueueItem(entry: NativeQueuedMessage(id: id, text: text, images: images.map { NativeQueuedImage(mimeType: $0.mimeType, name: $0.name) },
-                                                  sentAt: Date().timeIntervalSince1970 * 1000), images: images))
+                                                  sentAt: Date().timeIntervalSince1970 * 1000), images: images, goesAlone: review != nil, review: review))
     }
 
     /// A Goal loop's step stopped before its thread serves: there is no turn to abort, and its opening prompt (`id`) must
@@ -2523,6 +2556,9 @@ final class RPCThreadState {
     func withdrawOpeningPrompt(id: UUID) {
         if startup?.openingID == id { startup?.finish(.cancelled) }
         sendingOpenings.remove(id)
+        for item in openingPrompts + stagingOpenings where item.entry.id == id {
+            if let review = item.review { onReviewWithdrawn?(review) }
+        }
         openingPrompts.removeAll { $0.entry.id == id }
         if stagingOpenings.contains(where: { $0.entry.id == id }) {
             stagingOpenings.removeAll { $0.entry.id == id }
@@ -2668,7 +2704,7 @@ final class RPCThreadState {
         pushAwaitingStart = !running
         sendingOpenings.insert(id)
         send(id: id, text: item.entry.text, delivery: .followUp, images: item.images, alone: item.goesAlone, context: item.context,
-             designPayloads: item.designPayloads, elements: item.entry.elements) { [weak self] result in
+             designPayloads: item.designPayloads, elements: item.entry.elements, review: item.review) { [weak self] result in
             // A withdrawn opening no longer owns a retry, even if cancellation
             // synchronously completes a pending checkpoint with false.
             guard self?.sendingOpenings.remove(id) != nil else {
@@ -2684,6 +2720,8 @@ final class RPCThreadState {
             if case .failure(let code, let message) = result {
                 if code != "outcome_unknown" {
                     self?.startup?.refused(id, reason: message.isEmpty ? code : message)
+                    // An unknown outcome may still land (or transfer to a retry): keep its binding.
+                    if let review = item.review { self?.onReviewWithdrawn?(review) }
                 }
                 ShepherdLog.warning("rpc session \(sessionID) refused its opening prompt: \(code) \(message)")
                 let words = item.entry.text.isEmpty ? "" : "\n\nYour message: \(item.entry.text)"
@@ -4946,6 +4984,8 @@ extension RPCThreadState {
         var turnSequence: Int?
         var automationTurnIDs: Set<UUID>?
         var actualTurnSettled: Bool?
+        var reviewCandidate: RPCMessage?
+        var reviewDispatch: ReviewDispatch?
         /// The suggested prompt, and the turn it was asked for: the next build shows it and asks for no other.
         var suggestedPrompt: String?
         var suggestedTurn: Int?
@@ -5058,6 +5098,8 @@ extension RPCThreadState {
         out.turnSequence = turnSequence
         out.automationTurnIDs = automationTurnIDs.isEmpty ? nil : automationTurnIDs
         out.actualTurnSettled = actualTurnSettled
+        out.reviewCandidate = reviewPass.candidate
+        out.reviewDispatch = reviewPass.dispatch
         out.suggestedPrompt = suggestedPrompt
         // An answer still on its way ends with this build: the next asks again.
         out.suggestedTurn = suggestionAsk == nil ? suggestedTurn : nil
@@ -5149,6 +5191,8 @@ extension RPCThreadState {
         turnSequence = saved.turnSequence ?? 0
         automationTurnIDs = saved.automationTurnIDs ?? []
         actualTurnSettled = saved.actualTurnSettled ?? false
+        reviewPass = ReviewPass(dispatch: saved.reviewDispatch)
+        if let candidate = saved.reviewCandidate { reviewPass.observe(candidate) }
         suggestedPrompt = saved.suggestedPrompt
         suggestedTurn = saved.suggestedTurn ?? 0
         doneHeld = saved.doneHeld ?? false

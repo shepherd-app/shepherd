@@ -148,6 +148,13 @@
             "type": "integer",
             "minimum": 1,
             "description": "One piece of work in full."
+          },
+          "report": {
+            "type": "integer", "minimum": 1,
+            "description": "With work (reviewer or target), read retained review reports from 1. Follow returned report and offset."
+          },
+          "offset": {
+            "type": "integer", "minimum": 0, "description": "UTF-8 byte offset within report."
           }
         }
       }

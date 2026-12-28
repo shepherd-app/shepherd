@@ -995,6 +995,26 @@ struct MuseAdapterTests {
         #expect(gated.ends == [1, 1, 1])
     }
 
+    @Test func queuedReviewHasItsOwnBoundaryBeforeNextInput() throws {
+        let gated = try Gated()
+        try gated.run()
+        gated.bridge.queued.append(("t2", "second", "next"))
+        try gated.turn("turn/completed", "t1", "completed")
+        #expect(gated.ends == [1, 0, 0])
+        #expect(gated.events("settle_gate_request").isEmpty)
+        let frames = gated.events("queued_turn_completed")
+        #expect(frames.count == 1)
+        let bytes = try JSONSerialization.data(withJSONObject: #require(frames.first))
+        guard case .queuedTurnCompleted = try JSONDecoder().decode(RPCEvent.self, from: bytes) else {
+            Issue.record("Missing RPC pass boundary")
+            return
+        }
+        try gated.turn("turn/started", "t2")
+        try gated.turn("turn/completed", "t2", "completed")
+        #expect(gated.events("queued_turn_completed").count == 1)
+        #expect(gated.events("settle_gate_request").count == 1)
+    }
+
     @Test func aPassSaysWhatItSpent() throws {
         let gated = try Gated()
         try gated.run()

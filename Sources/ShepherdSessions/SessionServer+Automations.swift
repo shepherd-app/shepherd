@@ -181,7 +181,8 @@ extension SessionServer {
             spawn.mcp = mcp
             let opening = OpeningPrompt(config.initialPrompt, images: config.initialImages, agentID: id)
             let (updates, events) = AsyncStream<AgentStartupReceipt.Status>.makeStream(bufferingPolicy: .bufferingNewest(16))
-            spawn.startup = AgentStartup(opening: opening, events: events, waitsForBinding: true, withdrawFailedOpening: config.isAutomation)
+            spawn.startup = AgentStartup(opening: opening, review: config.openingReview, events: events, waitsForBinding: true,
+                                         withdrawFailedOpening: config.isAutomation)
             spawn.stillWanted = { [weak self] in
                 !Task.isCancelled && self?.state.agents.contains(where: { $0.id == id && $0.tabID == tab.id }) == true
             }
