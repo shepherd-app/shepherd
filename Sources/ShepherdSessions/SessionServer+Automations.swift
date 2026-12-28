@@ -373,7 +373,7 @@ extension SessionServer {
             guard let server else { throw AgentStartFailure(message: "Shepherd is shutting down") }
             try await server.enqueue { try server.checkDelivery(scope) }
         }
-        host.reviewedStart = { try await start($0, $1, $2, nil) }
+        host.reviewedStart = { try await start($0, $1, $2, $3) }
         host.loopReading = { id, reading in await server?.loopReading(id, reading) }
         startLoopClock()
         let triggers = automationTriggers
@@ -686,6 +686,12 @@ extension SessionServer {
         guard automation?.projectID == nil else {
             throw LogicalProjectsError("project_scope", "Use the Project's revision-checked loop controls.")
         }
+        stoppingAutomations[id, default: 0] += 1
+        defer {
+            let remaining = stoppingAutomations[id, default: 0] - 1
+            if remaining <= 0 { stoppingAutomations.removeValue(forKey: id) }
+            else { stoppingAutomations[id] = remaining }
+        }
         if startingAutomationRuns.contains(id) { cancelledAutomationRuns.insert(id) }
         // Atomically fence any in-flight start and withdraw pending deliveries on the server queue.
         await enqueueValue { self.stopPendingAutomationWork(id) }
@@ -746,6 +752,26 @@ extension SessionServer {
         return agent.status == .working || agent.status == .blocked ? .busy : .idle
     }
 
+    /// Captures the same stop authority before a non-Goal Run chooses its destination.
+    @MainActor
+    private func triggeredRunStopFence(_ id: AutomationID,
+                                       authority: AutomationTriggers.LaunchAuthority?) async throws -> AutomationStopFence {
+        guard stoppingAutomations[id, default: 0] <= 0 else { throw AgentStartFailure(message: "the automation was stopped") }
+        let (fence, savedAtCapture) = await enqueueValue {
+            let saved = self.store.state.automations.contains { $0.id == id }
+            return (AutomationStopFence(automationID: id, generation: self.automationStopGeneration[id, default: 0]), saved)
+        }
+        if let authority {
+            let current = await automationTriggers.currentEpoch(for: id)
+            guard authority.epoch == current else { throw AgentStartFailure(message: "the automation was stopped") }
+        }
+        guard stoppingAutomations[id, default: 0] <= 0 else { throw AgentStartFailure(message: "the automation was stopped") }
+        if savedAtCapture || authority != nil {
+            try await enqueue { try self.checkStopFence(fence) }
+        }
+        return fence
+    }
+
     /// One run: a new thread (worktree by default), a message to the automation's thread, or a
     /// Project task.
     @MainActor
@@ -755,6 +781,9 @@ extension SessionServer {
         guard let hosting = automationHosting else { throw AgentStartFailure(message: "loops aren't served") }
         // A Goal loop's event starts a cycle; a Run loop's starts one run, as always.
         if automation.loop != nil { return try await startCycle(automation, events: events, scope: scope, authority: authority) }
+        // Keep the claim's authority for every Run destination. Capturing a new stop
+        // fence after Stop is safe only when this claim's epoch still matches.
+        let stopFence = try await triggeredRunStopFence(automation.id, authority: authority)
         if let problem = await automationRunHistoryProblem() { throw AgentStartFailure(message: problem) }
         let prompt = AutomationRunText.prompt(automation, events: events, now: Date())
         if let projectID = automation.projectID {
@@ -764,7 +793,8 @@ extension SessionServer {
             let title = events.first.map { e in e.number.map { "#\($0) \(e.title)" } ?? e.title } ?? automation.name
             let taskID = try await runProjectAutomation(projectID: projectID, expectedRevision: project.revision,
                                                         automationID: automation.id, title: String(title.prefix(200)),
-                                                        prompt: AutomationRunText.bounded(prompt, bytes: AutomationRunText.projectPromptLimit))
+                                                        prompt: AutomationRunText.bounded(prompt, bytes: AutomationRunText.projectPromptLimit),
+                                                        stopFence: stopFence)
             // The run follows its task in the automation's log, by the task's reserved worker.
             if let worker = state.projects.first(where: { $0.id == projectID })?.tasks.first(where: { $0.id == taskID })?.workerAgentID {
                 await openAutomationThreadRun(automation.id, agentID: worker, trigger: AutomationRunText.summary(events),
@@ -780,9 +810,6 @@ extension SessionServer {
                 }
             }
             try requireThread()
-            let stopFence = await enqueueValue {
-                AutomationStopFence(automationID: automation.id, generation: self.automationStopGeneration[automation.id, default: 0])
-            }
             guard await startThreadForAutomation(agentID) else {
                 throw AgentStartFailure(message: "The loop's thread isn't running")
             }
@@ -795,9 +822,6 @@ extension SessionServer {
             return
         }
         let event = events.first
-        let stopFence = await enqueueValue {
-            AutomationStopFence(automationID: automation.id, generation: self.automationStopGeneration[automation.id, default: 0])
-        }
         try await startLoopThread(automation, prompt: prompt, name: event.flatMap { e in e.number.map { "#\($0) \(e.title)" } },
                                   branch: AutomationRunText.branch(automation, event: event, now: Date()),
                                   origin: AutomationOrigin(automationID: automation.id, eventID: event?.id,

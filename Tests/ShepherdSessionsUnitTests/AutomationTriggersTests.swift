@@ -1587,7 +1587,7 @@ struct AutomationTriggersTests {
         )
         var guarded = host
         guarded.validateDelivery = { _ in }
-        guarded.reviewedStart = { _, _, _ in
+        guarded.reviewedStart = { _, _, _, _ in
             throw AgentStartFailure(message: AutomationDeliveryReview.changed)
         }
         await engine.install(guarded)

@@ -63,7 +63,7 @@ public actor AutomationTriggers {
         /// Start one run. New-thread destinations get one event (or none: Run now); a thread
         /// destination gets every event delivered at once.
         public var start: @Sendable (Automation, [AutomationEvent], LaunchAuthority) async throws -> Void
-        var reviewedStart: (@Sendable (Automation, [AutomationEvent], AutomationDeliveryScope) async throws -> Void)?
+        var reviewedStart: (@Sendable (Automation, [AutomationEvent], AutomationDeliveryScope, LaunchAuthority) async throws -> Void)?
         var validateDelivery: (@Sendable (AutomationDeliveryScope) async throws -> Void)?
         /// Record a run that never started.
         public var recordFailure: @Sendable (AutomationID, AutomationEvent?, String) async -> Void
@@ -536,11 +536,14 @@ public actor AutomationTriggers {
         do {
             if let scope {
                 guard let start = host.reviewedStart else { throw AgentStartFailure(message: "The host cannot verify this delivery.") }
-                try await start(automation, [pending.event], scope)
+                try await start(automation, [pending.event], scope, authority)
             } else {
                 try await host.start(automation, [pending.event], authority)
             }
         } catch {
+            // Pause/Resume may have replaced the trigger state while this claimed
+            // launch was outside the actor. Its refusal must not overwrite Resume.
+            guard authority.epoch == claimEpoch[automation.id.rawValue, default: 0] else { throw error }
             // A delivery-guard rejection prevented any launch: restore the pending event
             // and do not record a spurious failed run.
             if scope != nil, (error as? AgentStartFailure)?.message == AutomationDeliveryReview.changed {
@@ -998,6 +1001,9 @@ public actor AutomationTriggers {
             } catch {
                 let message = "\(error)"
                 let unchanged = await host.automations().contains(automation)
+                // Resume owns the record once it advances the epoch. A refusal from
+                // the older claimed launch must not pause it again or edit its state.
+                guard authority.epoch == claimEpoch[id, default: 0] else { continue }
                 guard var current = file.records[id] else { return }
                 if !unchanged || error is AgentStartFailure || error is RecordedAutomationFailure {
                     // A launch refusal needs intervention. Don't retry the same

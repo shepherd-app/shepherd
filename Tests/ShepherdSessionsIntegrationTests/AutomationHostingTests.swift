@@ -323,6 +323,145 @@ struct AutomationHostingTests {
         #expect(runs.count == 2 && runs.last?.agentID == next && runs.last?.result == .running)
     }
 
+    @Test func scheduledPauseResumeAfterClaimKeepsResumeAndFreshRunsWork() async throws {
+        let t0 = ISO8601DateFormatter().date(from: "2026-10-30T08:00:00Z")!
+        try await pauseResumeAfterClaim(
+            trigger: .schedule(AutomationSchedule(rrule: "FREQ=HOURLY;BYMINUTE=0")),
+            baseline: { h in await h.server.automationTriggers.setTestClock({ t0 }) },
+            first: { h in await h.server.automationTriggers.setTestClock({ t0.addingTimeInterval(3_700) }) },
+            fresh: { h in await h.server.automationTriggers.setTestClock({ t0.addingTimeInterval(7_300) }) })
+    }
+
+    @Test func githubPauseResumeAfterClaimKeepsResumeAndFreshRunsWork() async throws {
+        let t0 = ISO8601DateFormatter().date(from: "2026-10-30T08:00:00Z")!
+        let firstAt = t0.addingTimeInterval(115)
+        let first = GitHubItem(repo: "acme/app", number: 1, isPullRequest: false, title: "Issue 1", body: "please fix",
+                               url: "https://github.com/acme/app/issues/1", createdAt: t0,
+                               author: "stranger", association: "NONE", labels: ["shepherd"], headOID: nil, updatedAt: firstAt,
+                               events: [.init(id: "L1-\(Int(firstAt.timeIntervalSince1970))", at: firstAt,
+                                              activity: .labeled(label: "shepherd", actor: "maintainer"))])
+        let secondAt = t0.addingTimeInterval(200)
+        let second = GitHubItem(repo: "acme/app", number: 2, isPullRequest: false, title: "Issue 2", body: "also fix",
+                                url: "https://github.com/acme/app/issues/2", createdAt: t0,
+                                author: "stranger", association: "NONE", labels: ["shepherd"], headOID: nil, updatedAt: secondAt,
+                                events: [.init(id: "L2-\(Int(secondAt.timeIntervalSince1970))", at: secondAt,
+                                               activity: .labeled(label: "shepherd", actor: "maintainer"))])
+        let trigger = AutomationTrigger.github([GitHubTrigger(events: [.issueLabeled], labels: ["shepherd"])])
+        try await pauseResumeAfterClaim(
+            trigger: trigger,
+            baseline: { h in
+                await h.server.automationTriggers.setTestClock({ t0 })
+                await h.server.automationTriggers.setTestSource(.init(activity: { _, _ in [] }, originRepo: { _ in "acme/app" }))
+            },
+            first: { h in
+                await h.server.automationTriggers.setTestClock({ t0.addingTimeInterval(120) })
+                await h.server.automationTriggers.setTestSource(.init(activity: { _, _ in [first] }, originRepo: { _ in "acme/app" }))
+            },
+            fresh: { h in
+                await h.server.automationTriggers.setTestClock({ t0.addingTimeInterval(210) })
+                await h.server.automationTriggers.setTestSource(.init(activity: { _, _ in [second] }, originRepo: { _ in "acme/app" }))
+            })
+    }
+
+    private func pauseResumeAfterClaim(trigger: AutomationTrigger,
+                                       baseline: (ScratchServer) async -> Void,
+                                       first: (ScratchServer) async -> Void,
+                                       fresh: (ScratchServer) async -> Void) async throws {
+        try StubPi.installAsEngine()
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let good = Automation(name: "fresh", prompt: "tools:0 fresh", cwd: h.dir.path, trigger: trigger, workspace: .local)
+        let gone = h.dir.appendingPathComponent("gone").path
+        let failing = Automation(name: "failure", prompt: "tools:0 fail", cwd: gone, trigger: trigger, workspace: .local)
+        try await h.server.addAutomation(good)
+        try await h.server.addAutomation(failing)
+        serve(h)
+        await baseline(h)
+        await h.server.automationTriggers.tick()
+
+        var reaches = 0
+        var release: CheckedContinuation<Void, Never>?
+        h.server.triggeredStartGate = {
+            reaches += 1
+            guard reaches == 1 else { return }
+            await withCheckedContinuation { release = $0 }
+        }
+        await first(h)
+        let claimed = Task { await h.server.automationTriggers.tick() }
+        try await eventuallyOnMain("a claimed start to reach the gate") { release != nil }
+        for automation in [good, failing] {
+            try await h.server.pauseAutomationTriggers(automation.id)
+            try await h.server.automationTriggers.resume(automation.id)
+        }
+        release?.resume()
+        release = nil
+        await claimed.value
+        h.server.triggeredStartGate = nil
+
+        #expect((await h.server.automationTriggers.status(of: good)).state == .active)
+        #expect((await h.server.automationTriggers.status(of: failing)).state == .active)
+        let goodRuns = await h.server.automationRuns(good.id)
+        let failingRuns = await h.server.automationRuns(failing.id)
+        #expect(goodRuns.isEmpty && failingRuns.isEmpty)
+        #expect(h.server.state.agents.isEmpty, "a refusal from the stale claim starts nothing")
+        await h.server.automationTriggers.tick()
+        let replayedGoodRuns = await h.server.automationRuns(good.id)
+        let replayedFailingRuns = await h.server.automationRuns(failing.id)
+        #expect(replayedGoodRuns.isEmpty && replayedFailingRuns.isEmpty, "the claimed event is not replayed")
+
+        await fresh(h)
+        await h.server.automationTriggers.tick()
+        try await eventuallyOnMain("the fresh valid event to start") {
+            h.server.state.agents.contains { $0.automationOrigin?.automationID == good.id }
+        }
+        try await eventually("the current genuine launch failure to pause") { @Sendable in
+            await h.server.automationTriggers.status(of: failing).state == .paused
+        }
+        #expect((await h.server.automationTriggers.status(of: good)).state == .active)
+        let failure = try #require(await h.server.automationRuns(failing.id).last)
+        #expect(failure.result == .failed && failure.failure?.contains(gone) == true)
+    }
+
+    @Test(arguments: [false, true])
+    func stopAfterScheduledClaimBeforeRunFenceCaptureRefusesDestination(existingThread: Bool) async throws {
+        try StubPi.installAsEngine()
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let existing: PiAgent?
+        if existingThread { existing = try await PiAgent.launch(on: h) } else { existing = nil }
+        if let existing { _ = try await existing.ready() }
+        let t0 = ISO8601DateFormatter().date(from: "2026-10-30T08:00:00Z")!
+        var automation = Automation(name: "claimed run", prompt: "tools:0 claimed", cwd: h.dir.path,
+                                    trigger: .schedule(AutomationSchedule(rrule: "FREQ=HOURLY;BYMINUTE=0")),
+                                    workspace: .local)
+        if let existing { automation.destination = .thread(existing.agent.id) }
+        try await h.server.addAutomation(automation)
+        serve(h)
+        await h.server.automationTriggers.setTestClock({ t0 })
+        await h.server.automationTriggers.tick()
+        await h.server.automationTriggers.setTestClock({ t0.addingTimeInterval(3_700) })
+        var release: CheckedContinuation<Void, Never>?
+        h.server.triggeredStartGate = {
+            await withCheckedContinuation { release = $0 }
+        }
+        let tick = Task { await h.server.automationTriggers.tick() }
+        try await eventuallyOnMain("the scheduled claim to reach the Run gate") { release != nil }
+        try await h.server.stopAutomation(automation.id)
+        release?.resume()
+        release = nil
+        await tick.value
+        h.server.triggeredStartGate = nil
+
+        #expect(await h.server.automationRuns(automation.id).isEmpty)
+        if let existing {
+            #expect(h.server.state.agents.map(\.id) == [existing.agent.id], "Stop cannot start or replace the existing thread")
+        } else {
+            #expect(h.server.state.agents.isEmpty, "Stop cannot create a new thread")
+        }
+        await h.server.automationTriggers.tick()
+        #expect(await h.server.automationRuns(automation.id).isEmpty, "the stopped claim never replays")
+    }
+
     /// Without `SHEPHERD_AUTOMATION` a Muse, Codex or Antigravity run would start again with full access.
     @Test func aScheduledRunWhoseEngineStartsAgainIsStillUnattended() async throws {
         let (h, _, agent) = try await startedRun()
