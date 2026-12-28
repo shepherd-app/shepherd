@@ -134,28 +134,52 @@ struct KestrelResume: Sendable {
               let sessionStamp = FileStamp(file),
               let transcriptStamp = FileStamp(transcript) else { throw failure }
         let proof = Self(file: file, sessionStamp: sessionStamp, transcriptStamp: transcriptStamp)
-        guard proof.current, firstRecord(in: file, skippingHeader: true) != nil,
-              let line = firstRecord(in: transcript),
-              let message = try? JSONDecoder().decode(RPCMessage.self, from: line),
-              !message.role.isEmpty, !message.content.isEmpty, proof.current else { throw failure }
+        guard proof.current, hasRecord(in: file, session: true), hasRecord(in: transcript, session: false),
+              proof.current else { throw failure }
         return proof
     }
 
-    private static func firstRecord(in url: URL, skippingHeader: Bool = false) -> Data? {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+    private static func hasRecord(in url: URL, session: Bool) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? handle.close() }
-        var pending = Data()
-        var header = skippingHeader
-        while let chunk = try? handle.read(upToCount: PiSessionFile.runtimeStateProbeBytes), !chunk.isEmpty {
-            pending.append(chunk)
-            while let end = pending.firstIndex(of: 10) {
-                guard end > pending.startIndex else { return nil }
-                if !header { return pending[..<end] }
-                header = false
-                pending = pending[pending.index(after: end)...]
+        return hasRecord(in: handle, session: session)
+    }
+
+    // SessionStore.newest probes 64 KiB including the header LF. Allow a full
+    // Shepherd RPC history record (including large images) plus its committing LF.
+    static let headerBytes = 64 * 1024
+
+    static func hasRecord(in handle: FileHandle, session: Bool, recordLimit: Int = RPCSession.maxRecordBytes) -> Bool {
+        var headerLeft = session ? headerBytes : 0
+        var remaining = recordLimit
+        var message = Data()
+        while true {
+            // Even when the header ends at the first byte, read at most one
+            // record plus its terminator. Never search accumulated bytes again.
+            let count = min(16 * 1024, remaining + 1, headerLeft > 0 ? headerLeft : Int.max)
+            guard var chunk = try? handle.read(upToCount: count), !chunk.isEmpty else { return false }
+            if headerLeft > 0 {
+                guard let lf = chunk.firstIndex(of: 10) else {
+                    headerLeft -= chunk.count
+                    if headerLeft == 0 { return false }
+                    continue
+                }
+                if headerLeft == headerBytes && lf == chunk.startIndex { return false }
+                headerLeft = 0
+                chunk = chunk[chunk.index(after: lf)...]
             }
+            let end = chunk.firstIndex(of: 10) ?? chunk.endIndex
+            let bytes = chunk[..<end]
+            guard bytes.count <= remaining else { return false }
+            remaining -= bytes.count
+            // Only the transcript needs decoding. Kestrel reads its own session.
+            if !session { message.append(bytes) }
+            if end == chunk.endIndex { continue }
+            guard remaining < recordLimit else { return false }
+            if session { return true }
+            guard let decoded = try? JSONDecoder().decode(RPCMessage.self, from: message) else { return false }
+            return !decoded.role.isEmpty && !decoded.content.isEmpty
         }
-        return nil
     }
 }
 

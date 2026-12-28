@@ -113,6 +113,40 @@ struct KestrelSessionsTests {
         #expect(tools.isSuperset(of: ["read", "search"]) && tools.isSubset(of: ["read", "search", "read_output", "skill"]), "a side chat only reads: \(tools)")
     }
 
+    @Test func nativeHistoryProbeStopsAtTheHeaderAndRecordBounds() throws {
+        let dir = try makeScratchDirectory("kestrel-probe")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("history")
+        // Exercise multiple reads without allocating a production-sized RPC record.
+        let limit = 32 * 1024 + 7
+        let lf = Data([10])
+        let header = Data(repeating: 104, count: KestrelResume.headerBytes - 1)
+        let json = Data(#"{"role":"user","content":[{"type":"text","text":"hello"}]}"#.utf8)
+        let record = json.dropLast() + Data(repeating: 32, count: limit - json.count) + Data("}".utf8)
+        func check(_ data: Data, session: Bool, accepted: Bool, read: Int) throws {
+            try data.write(to: file)
+            let handle = try FileHandle(forReadingFrom: file)
+            defer { try? handle.close() }
+            #expect(KestrelResume.hasRecord(in: handle, session: session, recordLimit: limit) == accepted)
+            #expect(try handle.offset() == UInt64(read))
+        }
+
+        try check(header, session: true, accepted: false, read: header.count)
+        try check(header + header, session: true, accepted: false, read: KestrelResume.headerBytes)
+        try check(header + Data([104]) + lf + record + lf, session: true, accepted: false, read: KestrelResume.headerBytes)
+        for session in [false, true] {
+            let prefix = session ? header + lf : Data()
+            let bound = prefix.count + limit + 1
+            try check(prefix + record + lf, session: session, accepted: true, read: bound)
+            try check(prefix + record, session: session, accepted: false, read: bound - 1)
+            try check(prefix + record + Data([32]) + lf + record, session: session, accepted: false, read: bound)
+            try check(prefix + record + record, session: session, accepted: false, read: bound)
+        }
+        // The header LF and the first bytes of the record share a chunk.
+        let mixed = Data("header\n".utf8) + record + lf
+        try check(mixed, session: true, accepted: true, read: mixed.count)
+    }
+
     @Test @MainActor func aKestrelForkRequiresBothFilesThroughLaunch() async throws {
         let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }
