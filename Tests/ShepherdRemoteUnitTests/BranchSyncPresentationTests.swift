@@ -73,11 +73,16 @@ struct BranchSyncPresentationTests {
         // The picker carries full refs where the engine answers shorthand: the same base either way.
         #expect(changesComparisonReset(.branch(base: "refs/remotes/origin/nightly"), overview: feature, preference: nil) == nil)
         #expect(changesComparisonReset(.branch(base: "origin/nightly"), overview: feature, preference: nil) == nil)
+        let localDefault = Self.overview(branch: "agent/x", base: "main", scope: .branch(base: nil))
+        #expect(changesComparisonReset(.branch(base: "refs/heads/main"), overview: localDefault, preference: nil) == nil)
         // Genuinely different refs still offer the way back.
         let reset = changesComparisonReset(.branch(base: "refs/remotes/origin/master"), overview: feature, preference: nil)
         #expect(reset == ChangesComparisonReset(title: "Back to origin/nightly", scope: .branch(base: nil), onBase: false))
         let local = changesComparisonReset(.branch(base: "refs/heads/nightly"), overview: feature, preference: nil)
         #expect(local == ChangesComparisonReset(title: "Back to origin/nightly", scope: .branch(base: nil), onBase: false))
+        // A local branch literally named "origin/nightly" is not origin's nightly.
+        let collision = changesComparisonReset(.branch(base: "refs/heads/origin/nightly"), overview: feature, preference: nil)
+        #expect(collision == ChangesComparisonReset(title: "Back to origin/nightly", scope: .branch(base: nil), onBase: false))
     }
 
     @Test func aFeatureWithoutItsBaseSaysSoRatherThanShowingUncommitted() {

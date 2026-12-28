@@ -86,13 +86,14 @@ public enum BranchChangesRow: Equatable, Sendable {
 /// "origin/main" reads "main": the branch a base names, wherever its copy is.
 public func changesBaseBranch(_ base: String) -> String { base.hasPrefix("origin/") ? String(base.dropFirst("origin/".count)) : base }
 
-/// The same base in any spelling: "refs/remotes/origin/main" and "origin/main" read alike, as do
-/// "refs/heads/main" and "main". Anything else (tags stay qualified) compares as itself, so genuinely
-/// different refs never match.
+/// The same base in any spelling, resolved as the engine resolves it: full refs compare as
+/// themselves, "origin/…" reads "refs/remotes/origin/…" (remote-only, never a local namesake), and
+/// anything else reads "refs/heads/…" (the engine tries local first). A local branch literally named
+/// "origin/nightly" stays "refs/heads/origin/nightly", never origin's nightly.
 public func changesCanonicalBase(_ ref: String) -> String {
-    if ref.hasPrefix("refs/remotes/") { return String(ref.dropFirst("refs/remotes/".count)) }
-    if ref.hasPrefix("refs/heads/") { return String(ref.dropFirst("refs/heads/".count)) }
-    return ref
+    if ref.hasPrefix("refs/") { return ref }
+    if ref.hasPrefix("origin/") { return "refs/remotes/" + ref }
+    return "refs/heads/" + ref
 }
 
 /// The picker's "The PR's base"; nil on the base branch itself, whose open pull request (a release) is not this review's.
