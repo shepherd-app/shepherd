@@ -127,17 +127,27 @@ struct ThreadEventTests {
         #expect(afterLevels.1 > afterState.1, "a changed late response commits its published levels")
     }
 
-    @Test func delayedLevelsClearPersistedHighOnlyOnTheActiveModel() async throws {
+    @Test(arguments: ["legacy-low", "low", "high", "empty", "failed"])
+    func delayedLevelsClearPersistedHighOnlyOnTheActiveModel(reply: String) async throws {
         let host = try ScratchServer.fresh()
-        defer { host.stop() }
-        let gate = "low-only"
-        let thread = try await PiAgent.launch(on: host, env: [
+        var restarted: ScratchServer?
+        defer { (restarted ?? host).stop() }
+        let gate = "release-levels"
+        var env = [
             "STUB_PI_MODEL": #"{"provider":"meta","id":"first"}"#,
             "STUB_PI_MODEL_APIS": #"{"meta/second":"muse-api"}"#,
-            "STUB_PI_THINKING_LEVELS": #"{"first":["high"],"second":["low"]}"#,
             "STUB_PI_THINKING_LEVELS_GATE_MODEL": "second",
             "STUB_PI_THINKING_LEVELS_GATE": gate,
-        ], engine: .muse)
+        ]
+        let levels = reply == "high" ? ["high"] : reply.hasSuffix("low") ? ["low"] : []
+        let table = try JSONEncoder().encode(["first": ["high"], "second": levels])
+        env["STUB_PI_THINKING_LEVELS"] = String(decoding: table, as: UTF8.self)
+        if reply != "legacy-low" {
+            env["STUB_PI_STATE_THINKING_LEVELS"] = "[]"
+            env["STUB_PI_LEVELS_PENDING"] = "1"
+        }
+        if reply == "failed" { env["STUB_PI_LEVELS_FAILURE"] = "1" }
+        let thread = try await PiAgent.launch(on: host, env: env, engine: .muse)
         let s = try await thread.ready()
         let pick = try await thread.request(.setThinking(expectedSessionID: s.piSessionID, generation: s.generation,
                                                         operationID: UUID(), level: "high"))
@@ -148,10 +158,25 @@ struct ThreadEventTests {
         let before = try #require(host.server.state.agents.first { $0.id == thread.agent.id })
         #expect(before.model == "meta/second" && before.thinkingLevel == .high)
         try Data().write(to: host.dir.appendingPathComponent(gate))
-        let updated = try await thread.snapshot("late effort reconciliation") { $0.thinkingLevels == ["low"] }
-        #expect(updated.thinking == nil)
+        try await eventually("the delayed response") {
+            FileManager.default.fileExists(atPath: host.dir.appendingPathComponent(gate + ".replied").path)
+        }
+        let fenced = await withCheckedContinuation { continuation in
+            host.server.queue.async {
+                guard let active = host.server.rpcThread(forAgent: thread.agent.id) else { return continuation.resume(returning: false) }
+                active.session.request(.getState) { continuation.resume(returning: (try? $0.get().success) == true) }
+            }
+        }
+        #expect(fenced)
+        let expected: ThinkingLevel? = reply == "high" || reply == "failed" ? .high : nil
+        let updated = try await thread.snapshot("late effort reconciliation") { $0.thinkingLevels == levels }
+        #expect(updated.thinking == expected?.rawValue)
         let after = try #require(host.server.state.agents.first { $0.id == thread.agent.id })
-        #expect(after.model == "meta/second" && after.thinkingLevel == nil)
+        #expect(after.model == "meta/second" && after.thinkingLevel == expected)
+        host.stop(keepFiles: true)
+        restarted = try ScratchServer(dir: host.dir)
+        let restored = try #require(restarted?.server.state.agents.first { $0.id == thread.agent.id })
+        #expect(restored.model == "meta/second" && restored.thinkingLevel == expected)
     }
 
     @Test func modelSwitchRejectsStaleDelayedMuseLevels() async throws {

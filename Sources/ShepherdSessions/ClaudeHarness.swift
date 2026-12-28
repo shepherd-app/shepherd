@@ -378,7 +378,7 @@ public struct ClaudeHarness: AgentHarness {
                     "--workspace", run.cwd, "--tools", native, "--helper", selected.joined(separator: ",")]
         if let seed = run.seed { argv += ["--seed-history", seed.path] }
         let effort = run.thinking == "minimal" ? "low" : run.thinking
-        if ClaudeAdapter.effortLevels.contains(effort) { argv += ["--thinking", effort] }
+        if let effort, effort == "off" || ClaudeAdapter.effortLevels.contains(effort) { argv += ["--thinking", effort] }
         // Helpers (including read-only profiles) only get the parent relay, never external servers.
         try Self.writeMCP([:], folder: run.dir, app: app, environment: &env)
         return .init(argv: argv, environment: env)

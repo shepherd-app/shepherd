@@ -312,7 +312,7 @@ struct ClaudeAdapterTests {
         let adapter: ClaudeAdapter
         let frames = Locked<[Data]>([])
 
-        init(_ root: URL, tools: String = "default", thread: String = ".", thinking: String? = nil) throws {
+        init(_ root: URL, tools: String = "default", thread: String = ".", thinking: String? = nil, helperModel: String? = nil) throws {
             self.root = root
             let cli = root.appendingPathComponent("fixture-cli")
             // Records each turn's arguments and environment, then says what the model's window is.
@@ -335,11 +335,30 @@ struct ClaudeAdapterTests {
             try PiHome.write(Data("Work.".utf8), to: instructions, mode: 0o600)
             let folder = root.appendingPathComponent(thread, isDirectory: true)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            adapter = try ClaudeAdapter(["--model", "sonnet", "--session", folder.appendingPathComponent("messages.jsonl").path,
-                                         "--executable", cli.path, "--workspace", root.path, "--instructions", instructions.path,
-                                         "--tools", tools, "--mcp-config", root.appendingPathComponent("mcp.json").path]
-                                        + (thinking.map { ["--thinking", $0] } ?? []),
-                                        account: account, relay: ClaudeToolRelay { [frames] data in frames.withValue { $0.append(data) } })
+            let arguments: [String]
+            if let helperModel {
+                let runtime = root.appendingPathComponent("harnesses/claude")
+                let version = runtime.appendingPathComponent("versions/1.0.0")
+                try FileManager.default.createDirectory(at: version, withIntermediateDirectories: true)
+                try FileManager.default.copyItem(at: cli, to: version.appendingPathComponent("claude"))
+                try Data(#"{"active":"1.0.0"}"#.utf8).write(to: runtime.appendingPathComponent("current.json"))
+                try Data("Review.".utf8).write(to: folder.appendingPathComponent("prompt.md"))
+                let suffix = helperModel.firstMatch(of: HostChildren.thinkingSuffix)
+                let model = suffix.map { String(helperModel[..<$0.range.lowerBound]) } ?? helperModel
+                let run = ChildLauncher.Run(id: "helper", dir: folder, cwd: root.path, engine: .claude,
+                                            model: model, thinking: suffix.map { String($0.output.1) }, tools: ["read"],
+                                            inheritProjectContext: false, skills: [], extensions: [])
+                let command = try ClaudeHarness(support: root).helper(run, instructions: root, userHome: root.path)
+                #expect(command.argv.contains("--helper"))
+                arguments = Array(command.argv.dropFirst(2)) + ["--mcp-config", folder.appendingPathComponent("mcp.json").path]
+            } else {
+                arguments = ["--model", "sonnet", "--session", folder.appendingPathComponent("messages.jsonl").path,
+                             "--executable", cli.path, "--workspace", root.path, "--instructions", instructions.path,
+                             "--tools", tools, "--mcp-config", root.appendingPathComponent("mcp.json").path]
+                    + (thinking.map { ["--thinking", $0] } ?? [])
+            }
+            adapter = try ClaudeAdapter(arguments, account: account,
+                                        relay: ClaudeToolRelay { [frames] data in frames.withValue { $0.append(data) } })
         }
 
         /// One turn with `options` chosen: the CLI's arguments, its settings and its environment.
@@ -359,6 +378,17 @@ struct ClaudeAdapterTests {
             }, uniquingKeysWith: { $1 })
             return (args, settings, env)
         }
+    }
+
+    @Test func helperOffReachesTheCLIAndOmissionStaysOmitted() async throws {
+        let off = try OptionsFixture(scratch.make(), helperModel: "anthropic/sonnet:off")
+        let disabled = try await off.turn(["thinkingSummaries": "on"]).args
+        let index = try #require(disabled.firstIndex(of: "--thinking"))
+        #expect(disabled[index + 1] == "disabled")
+        #expect(!disabled.contains("--effort") && !disabled.contains("--thinking-display"))
+        let omitted = try OptionsFixture(scratch.make(), helperModel: "anthropic/sonnet")
+        let defaults = try await omitted.turn(["thinkingSummaries": "on"]).args
+        #expect(!defaults.contains("--thinking") && !defaults.contains("--effort"))
     }
 
     @Test(arguments: [false, true])

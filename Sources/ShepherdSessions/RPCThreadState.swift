@@ -260,6 +260,8 @@ final class RPCThreadState {
     /// The levels pi offers `model` (`get_available_thinking_levels`); nil until pi answers, or
     /// from a pi without the command.
     private(set) var thinkingLevels: [String]?
+    // Pending Muse discovery hides the control but cannot invalidate a saved choice.
+    private var thinkingLevelsPending = false
     /// The agent's service tier as the host keeps it (`Agent.serviceTier`): the server sets it
     /// whenever its state changes, and the snapshot shows it beside `serviceTiers`.
     var serviceTier: ServiceTier = .standard {
@@ -1771,7 +1773,8 @@ final class RPCThreadState {
                     // A successful read carries the new model and its effective level together.
                     // Never reuse the previous model's level when the read fails.
                     if success, let current = self.model {
-                        self.onSettingChanged?(current, .reported(self.thinking, levels: self.thinkingLevels))
+                        let update: ThinkingUpdate = self.thinkingLevelsPending ? .unchanged : .reported(self.thinking, levels: self.thinkingLevels)
+                        self.onSettingChanged?(current, update)
                     } else {
                         self.onSettingChanged?(model, .replace(nil))
                     }
@@ -2344,6 +2347,7 @@ final class RPCThreadState {
             guard !stateReportedLevels, let model = stateModel,
                   let current = Self.thinkingLevelsForActiveModel(levels, reportedFor: model, activeModel: self.model) else { return }
             // Even an unchanged empty list can be the final answer after a pending placeholder.
+            self.thinkingLevelsPending = false
             self.onLevelsChanged?(model, current)
             guard current != self.thinkingLevels || self.thinking.map({ !current.contains($0) }) == true else { return }
             self.thinkingLevels = current
@@ -2412,7 +2416,9 @@ final class RPCThreadState {
             stateArrived = true
             stateModel = activeModel
             let reported = data["thinkingLevels"]?.arrayValue
-            stateReportedLevels = reported != nil && !(reported?.isEmpty == true && data["thinkingLevelsPending"]?.boolValue == true)
+            let pending = reported?.isEmpty == true && data["thinkingLevelsPending"]?.boolValue == true
+            stateReportedLevels = reported != nil && !pending
+            self.thinkingLevelsPending = pending && earlyLevels == nil
             if activeModel != nil, let reported {
                 self.thinkingLevels = stateReportedLevels ? reported.compactMap(\.stringValue) : earlyLevels ?? []
             } else if activeModel == nil {
@@ -2426,6 +2432,12 @@ final class RPCThreadState {
                 (try? JSONEncoder().encode(value)).flatMap { try? JSONDecoder().decode(NativeCheckpointRecovery.self, from: $0) }
             }
             self.thinking = data["thinkingLevel"]?.stringValue
+            // A resumed Muse session can resolve discovery before state, or
+            // include its cached list directly. Apply the same check as a late reply.
+            if let activeModel, let levels = self.thinkingLevels, reported != nil, !self.thinkingLevelsPending {
+                if let level = self.thinking, !levels.contains(level) { self.thinking = nil }
+                self.onLevelsChanged?(activeModel, levels)
+            }
             self.autoCompaction = data["autoCompactionEnabled"]?.boolValue
             self.updateContext()
             if let streaming = data["isStreaming"]?.boolValue, streaming != self.running {

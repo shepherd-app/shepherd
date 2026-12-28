@@ -77,12 +77,26 @@ final class MuseBridge: ToolHookAdapter {
     private var effortRequest = 0
     private var modelEfforts: [String]?
 
-    private func invalidateEfforts() {
+    // A fresh launch can carry an admitted choice. After a switch or resume it
+    // remains a preference until this selection's list confirms it.
+    private var needsEffortConfirmation = false
+
+    private func invalidateEfforts(confirm: Bool = true) {
+        needsEffortConfirmation = confirm
         selectionRevision += 1
         modelEfforts = nil
     }
 
     var currentEfforts: [String] { switchingModel ? [] : modelEfforts ?? [] }
+
+    func receiveEffort(_ params: MuseFrame) {
+        guard !switchingModel, !needsEffortConfirmation,
+              (params["modelId"] as? String ?? model) == model,
+              let raw = params["reasoningEffort"] as? String else { return }
+        let level = raw == "none" ? "off" : raw
+        guard currentEfforts.contains(level) else { return }
+        thinking = level
+    }
 
     init(configuration: MuseConfiguration, host: @escaping Sink, server: @escaping Sink) throws {
         var configuration = configuration
@@ -291,7 +305,7 @@ final class MuseBridge: ToolHookAdapter {
             try destination.bind(id)
             // A subagent of the session left behind can still have a card up.
             if replacing != nil { for key in Array(bridge.dialogs.keys) { try bridge.settled(key, timedOut: nil) } }
-            bridge.invalidateEfforts()
+            bridge.invalidateEfforts(confirm: resume || replacing != nil)
             bridge.history = destination
             bridge.reports.removeAll()
             bridge.sentInstructions.removeAll()
@@ -423,7 +437,7 @@ final class MuseBridge: ToolHookAdapter {
             data["thinkingLevels"] = currentEfforts
             // Suppress fallback controls while model/list is outstanding. Its reply can
             // still fill this placeholder for the same selection.
-            if !switchingModel && modelEfforts == nil { data["thinkingLevelsPending"] = true }
+            if switchingModel || modelEfforts == nil { data["thinkingLevelsPending"] = true }
             try respond(frame, data)
         case "get_messages": try respond(frame, history.page(frame))
         case "get_session_stats": try respond(frame, stats)
@@ -433,19 +447,23 @@ final class MuseBridge: ToolHookAdapter {
         case "get_commands": try respond(frame, ["commands": commands + MuseSkills(configuration.skillRoots).commands])
         case "refresh_skills": try respond(frame, ["changed": true])
         case "get_available_thinking_levels":
-            if switchingModel || modelEfforts != nil { return try respond(frame, ["levels": currentEfforts]) }
+            guard !switchingModel else { return try respond(frame, error: "Model change in progress.") }
+            if let modelEfforts { return try respond(frame, ["levels": modelEfforts]) }
+            needsEffortConfirmation = true
             effortRequest += 1
             let revision = selectionRevision, lookup = effortRequest
             try request("model/list", [:]) { bridge, result, error in
                 guard revision == bridge.selectionRevision, lookup == bridge.effortRequest else {
                     return try bridge.respond(frame, error: "Model lookup superseded.")
                 }
-                let rows = error == nil ? result["models"] as? [MuseFrame] : nil
-                if let rows, let levels = MuseHarness.listing(rows).thinkingLevels?["meta/" + bridge.model] {
-                    bridge.modelEfforts = levels
-                    if let thinking = bridge.thinking, !levels.contains(thinking) { bridge.thinking = nil }
+                guard error == nil, let rows = result["models"] as? [MuseFrame],
+                      let levels = MuseHarness.listing(rows).thinkingLevels?["meta/" + bridge.model] else {
+                    return try bridge.respond(frame, error: "Could not verify Muse Code reasoning levels.")
                 }
-                try bridge.respond(frame, ["levels": bridge.currentEfforts])
+                bridge.modelEfforts = levels
+                bridge.needsEffortConfirmation = false
+                if let thinking = bridge.thinking, !levels.contains(thinking) { bridge.thinking = nil }
+                try bridge.respond(frame, ["levels": levels])
             }
         case "prompt": try prompt(frame)
         case "abort", "abort_retry":
@@ -727,7 +745,9 @@ final class MuseBridge: ToolHookAdapter {
             input.append(["type": "image", "mediaType": mime, "base64Data": data])
         }
         var fields: MuseFrame = ["commandId": id, "input": input]
-        if let thinking, modelEfforts?.contains(thinking) != false { fields["reasoningEffort"] = thinking == "off" ? "none" : thinking }
+        if !switchingModel, !needsEffortConfirmation, let thinking, modelEfforts?.contains(thinking) != false {
+            fields["reasoningEffort"] = thinking == "off" ? "none" : thinking
+        }
         if steering { fields["expectedTurnId"] = turn }
         else {
             fields["workspaceRoots"] = [configuration.cwd]

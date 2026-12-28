@@ -362,7 +362,10 @@ def respond(cmd, command, success=True, data=None, error=None):
 
 def delayed_thinking_levels_reply(cmd, levels, gate):
     wait_for_file(gate, timeout=60.0)
-    respond(cmd, "get_available_thinking_levels", data={"levels": levels})
+    if os.environ.get("STUB_PI_LEVELS_FAILURE"):
+        respond(cmd, "get_available_thinking_levels", success=False, error="offline")
+    else:
+        respond(cmd, "get_available_thinking_levels", data={"levels": levels})
     with open(gate + ".replied", "w") as marker:
         marker.write("sent\n")
 

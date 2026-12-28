@@ -812,6 +812,55 @@ struct MuseAdapterTests {
         #expect(try #require(cached["levels"] as? [String]) == ["high"])
     }
 
+    @Test(arguments: [["high"], ["low"], []])
+    func switchedMuseEffortRequiresEvidenceAndSurvivesRestart(levels: [String]) throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        func lookup(_ b: MuseBridge, fails: Bool = false) throws {
+            try b.receiveHost(["type": "get_available_thinking_levels"])
+            let id = try #require(fixture.server.last?["id"] as? Int)
+            if fails {
+                try b.receiveServer(["id": id, "error": ["code": -1, "message": "offline"]])
+                #expect(fixture.host.last?["success"] as? Bool == false)
+            } else {
+                let rows: [MuseFrame] = [["modelId": "second", "variants": levels]]
+                try b.receiveServer(["id": id, "result": ["models": rows]])
+                #expect(fixture.host.last?["success"] as? Bool == true)
+            }
+        }
+        func prompt(_ b: MuseBridge, expecting expected: String?) throws {
+            let count = fixture.server.count
+            try b.receiveHost(["type": "prompt", "message": "next"])
+            #expect(fixture.server.count > count)
+            #expect(try fixture.params("turn/start")["reasoningEffort"] as? String == expected)
+            let id = try #require(fixture.server.last?["id"] as? Int)
+            try b.receiveServer(["id": id, "result": ["status": "accepted", "turnId": "t", "disposition": "started"]])
+            try b.event("turn/started", ["turnId": "t"])
+            try b.event("turn/completed", ["turnId": "t", "terminal": "completed"])
+        }
+        try bridge.receiveHost(["type": "set_model", "provider": "meta", "modelId": "second"])
+        let change = try #require(fixture.server.last?["id"] as? Int)
+        try bridge.event("session/reasoningEffortChanged", ["reasoningEffort": "high"])
+        try prompt(bridge, expecting: nil)
+        try bridge.receiveServer(["id": change, "result": ["status": "accepted"]])
+        try bridge.event("session/reasoningEffortChanged", ["reasoningEffort": "high"])
+        try lookup(bridge, fails: true)
+        #expect(bridge.thinking == "high")
+        try prompt(bridge, expecting: nil)
+        try lookup(bridge)
+        try bridge.event("session/reasoningEffortChanged", ["reasoningEffort": "high"])
+        let expected: String? = levels.contains("high") ? "high" : nil
+        #expect(bridge.thinking == expected)
+        try prompt(bridge, expecting: expected)
+
+        // Even an old host reopening with High cannot apply it before confirmation.
+        let reopened = try fixture.open(["SHEPHERD_MUSE_MODEL": "second"])
+        try prompt(reopened, expecting: nil)
+        try lookup(reopened)
+        #expect(reopened.thinking == expected)
+        try prompt(reopened, expecting: expected)
+    }
+
     @Test func newerMuseListWinsForTheSameSelection() throws {
         let fixture = Fixture()
         let bridge = try fixture.open()
