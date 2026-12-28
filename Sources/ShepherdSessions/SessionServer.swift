@@ -12604,37 +12604,6 @@ public final class SessionServer: @unchecked Sendable {
     public func retryStartup(_ previous: AgentStartupReceipt, launch: AgentLaunchSettings,
                              mcp: @escaping AgentSpawn.MCP = { _, _, _, _, _ in nil }) async throws -> AgentStartupReceipt? {
         let sid = previous.sessionID
-        guard !previous.isRetry, let agent = await enqueueValue({ () -> Agent? in
-            guard self.agentID(forSession: sid) == previous.agentID,
-                  let kept = self.keptStarts[sid], kept.problem != nil, !kept.retrying else { return nil }
-            if let id = previous.openingID, !kept.openingPrompts.contains(where: { $0.entry.id == id }) { return nil }
-            return self.store.state.agents.first { $0.id == previous.agentID }
-        }) else { return nil }
-
-        let (updates, events) = AsyncStream<AgentStartupReceipt.Status>.makeStream(bufferingPolicy: .bufferingNewest(16))
-        var spawn = AgentSpawn(agent: agent, cwd: "", settings: launch)
-        spawn.mcp = mcp
-        spawn.startup = AgentStartup(opening: nil, events: events, waitsForBinding: true, transferredOpeningID: previous.openingID)
-        spawn.stillWanted = { [weak self] in
-            guard !Task.isCancelled, let pane = agent.paneID else { return false }
-            return self?.state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: pane)?.sessionID == sid
-        }
-        do {
-            guard let info = try await respawnAgent(spawn) else { return nil }
-            return AgentStartupReceipt(agentID: agent.id, sessionID: info.id, openingID: previous.openingID,
-                                       updates: updates, isRetry: true)
-        } catch let error as PaneBindingFailed {
-            killSession(error.sessionID)
-            throw error
-        }
-    }
-
-    /// Opt-in, at most one retry of a stopped attempt. A missing held opening
-    /// means delivery could have happened: never reconstruct it from caller text.
-    @MainActor
-    public func retryStartup(_ previous: AgentStartupReceipt, launch: AgentLaunchSettings,
-                             mcp: @escaping AgentSpawn.MCP = { _, _, _, _, _ in nil }) async throws -> AgentStartupReceipt? {
-        let sid = previous.sessionID
         guard !previous.isRetry, let claimed = await enqueueValue({ () -> (agent: Agent, unattended: Bool)? in
             guard self.agentID(forSession: sid) == previous.agentID,
                   let kept = self.keptStarts[sid], kept.problem != nil, !kept.retrying else { return nil }

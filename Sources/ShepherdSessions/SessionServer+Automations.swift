@@ -450,6 +450,10 @@ extension SessionServer {
                 guard state.automations.contains(where: { $0.id == automationID }) else {
                     return .failed(code: "not_found", message: "unknown loop \(automationID)")
                 }
+                // A Goal loop's cycles' threads stop before its run does: the run's stop
+                // withdraws openings, which records startup-cancelled on the cycle; a Stop
+                // applied after that finds no running step and aborts no live thread.
+                await enqueueValue { self.stopLoopCycles(automationID) }
                 // Stop the run too: a skill deleting an automation means
                 // "make it gone", not "orphan its agent".
                 do {
@@ -457,8 +461,6 @@ extension SessionServer {
                 } catch is AutomationTriggers.Damaged {
                     // The trigger already cannot fire. Deleting its definition doesn't need to rewrite its state.
                 }
-                // A Goal loop's stop above only pauses its triggers; its cycles' threads stop here.
-                await enqueueValue { self.stopLoopCycles(automationID) }
                 try await removeAutomation(automationID)
                 await automationTriggers.forget(automationID)
                 automationHosting?.stateChanged()
