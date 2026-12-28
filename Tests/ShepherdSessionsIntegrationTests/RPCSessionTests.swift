@@ -51,6 +51,7 @@ struct RPCSessionTests {
             case .skillsWatchError: "skills_watch_error"
             case .turnStart: "turn_start"
             case .turnEnd: "turn_end"
+            case .queuedTurnCompleted: "queued_turn_completed"
             case .messageStart: "message_start"
             case .messageUpdate: "message_update"
             case .messageEnd: "message_end"

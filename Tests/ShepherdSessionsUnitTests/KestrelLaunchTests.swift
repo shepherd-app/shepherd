@@ -60,8 +60,7 @@ struct KestrelLaunchTests {
     }
 
     @Test func aProviderKestrelDoesNotServeOrNoModelIsRefusedWithWhatToDo() {
-        #expect(throws: KestrelLaunch.Unsupported(description: "Kestrel can't use github-copilot models yet. Pick an Anthropic, OpenAI, DeepSeek, Kimi or OpenCode Go model, "
-                                                   + "or pick a Pi model.")) {
+        #expect(throws: KestrelLaunch.Unsupported(description: "Kestrel can't use github-copilot models yet. Check the provider in Settings ▸ Kestrel.")) {
             _ = try KestrelLaunch.model("github-copilot/gpt-6")
         }
         for none in [nil, "", "sonnet", "/sonnet", "anthropic/"] {

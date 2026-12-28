@@ -18,6 +18,14 @@ struct HostChildrenTests {
         return settings
     }
 
+    /// A host whose Settings have Kestrel on, as one with a Kestrel thread does: a helper's named model starts only on a
+    /// harness that is on (`HostChildren.resolveModel`).
+    static func kestrelHost(pi: PiSetup = .app) async throws -> KestrelHost {
+        let kestrel = try await KestrelHost.launch(pi: pi)
+        kestrel.host.server.setHarnesses(["kestrel": true])
+        return kestrel
+    }
+
     static func json(_ value: Any) -> String {
         String(decoding: try! JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .withoutEscapingSlashes]), as: UTF8.self)
     }
@@ -36,7 +44,7 @@ struct HostChildrenTests {
     }
 
     @Test func goalContinuationConsumesTheChildResultBeforeTheNextModelRequest() async throws {
-        let kestrel = try await KestrelHost.launch()
+        let kestrel = try await Self.kestrelHost()
         defer { kestrel.stop() }
         kestrel.host.server.setGoalsEnabled(true)
         var launch = Self.subagents
@@ -57,7 +65,7 @@ struct HostChildrenTests {
     /// With subagent display off no row says a helper is running: the runtime does. A report-only result then starts no
     /// turn, and the restart still follows its delivery.
     @Test func aReplacedKeyWaitsForAHelperNoRowShows() async throws {
-        let kestrel = try await KestrelHost.launch()
+        let kestrel = try await Self.kestrelHost()
         defer { kestrel.stop() }
         let server = kestrel.host.server
         var launch = Self.subagents
@@ -89,7 +97,7 @@ struct HostChildrenTests {
     }
 
     @Test func aKestrelThreadsKestrelHelperAsksItsParentAndFinishesWithTheAnswer() async throws {
-        let kestrel = try await KestrelHost.launch()
+        let kestrel = try await Self.kestrelHost()
         defer { kestrel.stop() }
         let thread = try await kestrel.startThread(launch: Self.subagents)
         let ready = try await thread.ready()
@@ -137,7 +145,7 @@ struct HostChildrenTests {
         let engine = try #require(BundledPiEngine(contents: staged.package.deletingLastPathComponent().deletingLastPathComponent()))
         let pi = PiSetup(engine: .bundled(engine),
                          home: directory.appendingPathComponent("pi"), userHome: directory.appendingPathComponent("home").path)
-        let kestrel = try await KestrelHost.launch(pi: pi)
+        let kestrel = try await Self.kestrelHost(pi: pi)
         defer { kestrel.stop() }
         try kestrel.installPiFixture()
 
@@ -148,11 +156,13 @@ struct HostChildrenTests {
         let thread = try await kestrel.startThread(launch: settings)
         let ready = try await thread.ready()
         var call = ["task": "tool run", "agent": "picked"]
-        if source == "call" { call["model"] = piModel }
+        // A profile's and Settings' bare id is a picker's Pi row. A call names Pi: bare, it would be this thread's Kestrel,
+        // which offers the same model (`HostChildLaunchTests`).
+        if source == "call" { call["model"] = "pi:" + piModel }
         _ = try await thread.send(Self.call("shepherd_child_start", call), from: ready)
         let done = try await thread.settled("the pi helper's result") { Self.row($0)?.state == "complete" && $0.messages.count >= 5 }
         let run = try #require(Self.row(done))
-        #expect(run.model == "fixture/fixture", "a bare model runs on pi")
+        #expect(run.model == "fixture/fixture", "it runs on pi")
         #expect(run.sessionFile?.hasSuffix("session.jsonl") == true)
         #expect(run.output == "tool done")
         #expect(run.result?.tools == 1, "its bash call")
@@ -161,7 +171,7 @@ struct HostChildrenTests {
     }
 
     @Test func aWorkflowOnAKestrelThreadRunsItsHelpersAndReportsBack() async throws {
-        let kestrel = try await KestrelHost.launch()
+        let kestrel = try await Self.kestrelHost()
         defer { kestrel.stop() }
         let thread = try await kestrel.startThread(launch: Self.subagents)
         let ready = try await thread.ready()
@@ -182,7 +192,7 @@ struct HostChildrenTests {
     }
 
     @Test func aCutAnswerAndWorkflowResultSayWhereTheRestIs() async throws {
-        let kestrel = try await KestrelHost.launch()
+        let kestrel = try await Self.kestrelHost()
         defer { kestrel.stop() }
         let thread = try await kestrel.startThread(launch: Self.subagents)
         let ready = try await thread.ready()
@@ -208,7 +218,7 @@ struct HostChildrenTests {
     }
 
     @Test func theCardsStopAndMessageAHelperOnAKestrelThread() async throws {
-        let kestrel = try await KestrelHost.launch()
+        let kestrel = try await Self.kestrelHost()
         defer { kestrel.stop() }
         let thread = try await kestrel.startThread(launch: Self.subagents)
         let ready = try await thread.ready()
@@ -247,7 +257,10 @@ struct HostChildrenTests {
             emit({type:"extension_ui_request", method:"notify", message:JSON.stringify({shepherdChildTools:tools})});
             for await (const line of createInterface({input:process.stdin})) {
               const {type,id} = JSON.parse(line);
-              emit({type:"response", id, success:true, data:{model, models:[model]}});
+              const data = type === "get_state" ? {model, models:[model], thinkingLevel:value("--thinking")}
+                : type === "get_available_thinking_levels" ? {levels:["off","low","medium","high","xhigh","max"]}
+                : {model, models:[model]};
+              emit({type:"response", id, success:true, data});
               if (type === "prompt") {
                 const text = [args[0], model.id, value("--tools"), value("--thinking")].join(" ");
                 const message = {role:"assistant", stopReason:"stop", content:[{type:"text",text}]};
@@ -261,7 +274,9 @@ struct HostChildrenTests {
         try script.write(to: adapter, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: adapter.path)
         let setup = Self.json(["command": adapter.path, "binary": "/fixture/claude", "home": dir.path, "tools": ClaudeHarness.helperTools] as [String: Any])
-        let parent = try await RealPi.launch(engine: engine, nativeChildren: true, environment: ["SHEPHERD_CLAUDE_CHILD": setup])
+        // The adapter stands in pi-side only: no host could verify this route, so the thread keeps local routing.
+        let parent = try await RealPi.launch(engine: engine, nativeChildren: true,
+                                             environment: ["SHEPHERD_CLAUDE_CHILD": setup, "SHEPHERD_CHILD_MODEL_ROUTE": "0"])
         defer { parent.stop() }
         // No default profiles ship: a space's own read-only one, as the profile form saves it.
         let agents = parent.project.appendingPathComponent(".shepherd/agents", isDirectory: true)
@@ -293,7 +308,7 @@ struct HostChildrenTests {
     func aPiThreadRunsAKestrelHelperThatAsksAndIsAnswered(_ source: String) async throws {
         let staged = try #require(StagedPiEngine.found)
         let engine = try #require(BundledPiEngine(contents: staged.package.deletingLastPathComponent().deletingLastPathComponent()))
-        let kestrel = try await KestrelHost.launch()
+        let kestrel = try await Self.kestrelHost()
         defer { kestrel.stop() }
         let picked = "kestrel:fixture/fixture", other = "fixture/fixture"
         let profiles = kestrel.host.dir.appendingPathComponent("profiles")
@@ -326,7 +341,7 @@ struct HostChildrenTests {
     }
 
     @Test func aKestrelThreadsHelpersAreThereAfterTheHostRestartsAndResume() async throws {
-        let kestrel = try await KestrelHost.launch()
+        let kestrel = try await Self.kestrelHost()
         defer { kestrel.stop() }
         let thread = try await kestrel.startThread(launch: Self.subagents)
         _ = try await thread.send(Self.call("shepherd_child_start", ["task": "first task", "name": "keeper", "model": "kestrel:fixture/fixture"]),
@@ -351,7 +366,7 @@ struct HostChildrenTests {
     }
 
     @Test func settingsShapeAKestrelThreadsHelpersAndAForkCarriesItsConversation() async throws {
-        let kestrel = try await KestrelHost.launch()
+        let kestrel = try await Self.kestrelHost()
         defer { kestrel.stop() }
         var settings = Self.subagents
         // Settings ▸ Agents ▸ Subagents: on Kestrel's fixture model, with the parent's conversation.
@@ -378,7 +393,7 @@ struct HostChildrenTests {
 
     /// Run in subagent: a message queued behind a Kestrel thread's turn starts a helper instead of reaching the parent.
     @Test func aQueuedMessageRunsInASubagentOnAKestrelThread() async throws {
-        let kestrel = try await KestrelHost.launch()
+        let kestrel = try await Self.kestrelHost()
         defer { kestrel.stop() }
         var settings = Self.subagents
         settings.childEnvironment = ["SHEPHERD_CHILD_MODEL": "kestrel:fixture/fixture"]
@@ -404,7 +419,7 @@ struct HostChildrenTests {
     /// they and the turn their result started are done. (Admission itself is the server's `admitProjectChild`, shared with
     /// pi's children extension; here the helpers are placed in the activation directly.)
     @Test func aKestrelProjectWorkersHelpersStopAndDrainWithTheirActivation() async throws {
-        let kestrel = try await KestrelHost.launch()
+        let kestrel = try await Self.kestrelHost()
         defer { kestrel.stop() }
         let server = kestrel.host.server
         let thread = try await kestrel.startThread(launch: Self.subagents)

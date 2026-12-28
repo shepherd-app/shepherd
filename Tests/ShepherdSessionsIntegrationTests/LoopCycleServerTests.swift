@@ -438,6 +438,100 @@ struct LoopCycleServerTests {
         #expect(asked.current == [url, url], "a merged one isn't asked about again")
     }
 
+    /// Exhausted automatic lookups are unavailability, not absence: while the budget rests the
+    /// Build keeps its grace without asking again, and an explicit refresh still recovers it.
+    @Test func anExhaustedBuildKeepsItsGraceWithoutAskingUntilExplicitRefresh() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let (automation, _) = try await goalLoop(on: h)
+        try await h.server.startAutomation(automation.id)
+        try await eventuallyOnMain("the Suggest thread") { step(.suggest, of: automation, on: h) != nil }
+        let suggest = try #require(step(.suggest, of: automation, on: h))
+        _ = try await ask(.loopSuggest(id: 1, agentID: suggest.id, suggestions: [LoopSuggestion(id: "x", title: "Cache tax rates")]), socket: h.socketPath)
+        try await eventuallyOnMain("the Solutions thread") { step(.solutions, of: automation, on: h) != nil }
+        let solutions = try #require(step(.solutions, of: automation, on: h))
+        _ = try await ask(.loopOptions(id: 2, agentID: solutions.id, options: [LoopOption(id: "1", suggestionID: "", letter: "", title: "Redis"),
+                                                                               LoopOption(id: "2", suggestionID: "", letter: "", title: "LRU")]), socket: h.socketPath)
+        let picking = try await cycle(automation, on: h)
+        try await h.server.enqueue { @Sendable in
+            try h.server.loopControl(automation.id, cycleID: picking.id, revision: picking.revision, .pick(optionID: "s1-b", text: nil, by: .person))
+        }
+        try await eventuallyOnMain("the Build thread") { step(.build, of: automation, on: h) != nil }
+        let build = try #require(step(.build, of: automation, on: h))
+        let path = try #require(build.worktreePath)
+        let answer = Locked<Result<ThreadPullRequest?, URLError>>(.failure(URLError(.notConnectedToInternet)))
+        let calls = Locked(0)
+        var hosting = h.server.headlessPullRequestHosting(closeOnMerge: { false })
+        hosting.lookup = { cwd in
+            guard cwd == path else { return nil }
+            calls.withValue { $0 += 1 }
+            return try answer.current.get()
+        }
+        let links = h.server.servePullRequestLinks(hosting)
+        let reporter = try ExtensionClient(path: h.socketPath)
+        defer { reporter.closeConnection() }
+        try reporter.send(.setAgentStatus(agentID: build.id, status: .working))
+        try await eventuallyOnMain("Build to work") { h.server.state.agents.first { $0.id == build.id }?.status == .working }
+        try reporter.send(.setAgentStatus(agentID: build.id, status: .done))
+        try await eventually("the grace to start over") { @Sendable in
+            await h.server.enqueueValue { (h.server.loopRuntime.buildSettled[build.id] ?? 0) > Date().timeIntervalSince1970 + 90 }
+        }
+        for _ in 0..<3 { await links.poll() }
+        #expect(calls.withValue { $0 } == 4, "one turn-end ask and three polls exhaust the budget")
+        let held = await h.server.enqueueValue { @Sendable in h.server.loopRuntime.buildSettled[build.id] ?? 0 }
+        for _ in 0..<3 { await links.poll() }
+        #expect(calls.withValue { $0 } == 4, "resting asks nothing more")
+        let kept = await h.server.enqueueValue { @Sendable in h.server.loopRuntime.buildSettled[build.id] ?? 0 }
+        #expect(kept > held, "resting holds the Build's grace instead of failing it")
+        await h.server.enqueueValue { @Sendable in h.server.tickLoops(now: Date().addingTimeInterval(SessionServer.buildPullRequestGrace + 20)) }
+        #expect(try await cycle(automation, on: h).steps.last?.state == .running, "unavailable is not absence")
+
+        let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/checkout", number: 318)
+        answer.withValue { $0 = .success(ThreadPullRequest(ref: ref, state: .open)) }
+        await links.refresh(build.id)
+        try await eventually("the cycle to wait for review") { @Sendable in
+            (try? await h.server.enqueue { try h.server.loopStore.cycles(automation.id).last })??.phase == .reviewing
+        }
+    }
+
+    /// An authoritative absence still fails the Build past grace: only unavailability waits.
+    @Test func anAuthoritativeAbsenceStillFailsABuildPastGrace() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let (automation, _) = try await goalLoop(on: h)
+        try await h.server.startAutomation(automation.id)
+        try await eventuallyOnMain("the Suggest thread") { step(.suggest, of: automation, on: h) != nil }
+        let suggest = try #require(step(.suggest, of: automation, on: h))
+        _ = try await ask(.loopSuggest(id: 1, agentID: suggest.id, suggestions: [LoopSuggestion(id: "x", title: "Cache tax rates")]), socket: h.socketPath)
+        try await eventuallyOnMain("the Solutions thread") { step(.solutions, of: automation, on: h) != nil }
+        let solutions = try #require(step(.solutions, of: automation, on: h))
+        _ = try await ask(.loopOptions(id: 2, agentID: solutions.id, options: [LoopOption(id: "1", suggestionID: "", letter: "", title: "Redis"),
+                                                                               LoopOption(id: "2", suggestionID: "", letter: "", title: "LRU")]), socket: h.socketPath)
+        let picking = try await cycle(automation, on: h)
+        try await h.server.enqueue { @Sendable in
+            try h.server.loopControl(automation.id, cycleID: picking.id, revision: picking.revision, .pick(optionID: "s1-b", text: nil, by: .person))
+        }
+        try await eventuallyOnMain("the Build thread") { step(.build, of: automation, on: h) != nil }
+        let build = try #require(step(.build, of: automation, on: h))
+        let path = try #require(build.worktreePath)
+        var hosting = h.server.headlessPullRequestHosting(closeOnMerge: { false })
+        hosting.lookup = { cwd in
+            guard cwd == path else { return nil }
+            return nil
+        }
+        let links = h.server.servePullRequestLinks(hosting)
+        let reporter = try ExtensionClient(path: h.socketPath)
+        defer { reporter.closeConnection() }
+        try reporter.send(.setAgentStatus(agentID: build.id, status: .working))
+        try reporter.send(.setAgentStatus(agentID: build.id, status: .done))
+        try await eventuallyOnMain("Build to settle") { h.server.state.agents.first { $0.id == build.id }?.status == .done }
+        await links.poll()
+        await links.poll()
+        await h.server.enqueueValue { @Sendable in h.server.tickLoops(now: Date().addingTimeInterval(SessionServer.buildPullRequestGrace + 20)) }
+        #expect(try await cycle(automation, on: h).steps.last?.state == .failed)
+        #expect(try await cycle(automation, on: h).steps.last?.failure == "it ended without opening a pull request")
+    }
+
     private func stopCycle(_ cycle: LoopCycle, of automation: Automation, on h: ScratchServer) async throws {
         try await h.server.enqueue { @Sendable in
             try h.server.loopControl(automation.id, cycleID: cycle.id, revision: cycle.revision, .stop)

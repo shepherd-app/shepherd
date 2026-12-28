@@ -29,6 +29,7 @@ public struct AgentStartupReceipt: Sendable {
 /// Passed through both spawn paths, before the session starts reading the child's pipes.
 struct AgentStartup: Sendable {
     let opening: OpeningPrompt?
+    var review: ReviewDispatch?
     let events: AsyncStream<AgentStartupReceipt.Status>.Continuation
     var timeout: TimeInterval = 60
     var waitsForBinding = false

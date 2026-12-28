@@ -31,6 +31,13 @@ final class HostChildren: @unchecked Sendable {
         var launcher: ChildLauncher
         /// Tests shorten it, as they do a thread's stall bound.
         var stallBound: TimeInterval = HostChildren.stallBound
+        /// How long a helper's process has to open its session (`get_state`) before the host stops it. It bounds the start,
+        /// never a turn: no model request exists yet.
+        var startBound: TimeInterval = 20
+        /// How long a helper has to acknowledge its prompt. Past it the host looks at what the helper did, not at the clock.
+        var promptBound: TimeInterval = 10
+        /// How long a start waits for the launch inventory. Past it the model reads as unverified and the start is refused.
+        var resolveBound: TimeInterval = 40
         /// What a helper's silence is measured on, in milliseconds: time awake, so a sleeping Mac is not a silent model.
         var awakeClock: () -> Double = HostChildren.awake
         /// `SHEPHERD_OWNED_THREAD` of the parent, for its helpers' process ownership.
@@ -46,7 +53,7 @@ final class HostChildren: @unchecked Sendable {
     struct Host {
         /// The parent's model, qualified by harness (`kestrel:provider/id`), and thinking level.
         var parentModel: () -> (model: String?, thinking: String?)
-        /// The models pi has, for a `provider/id` a helper on pi would run.
+        /// Possibly stale picker rows, for diagnostics only after live Pi discovery refuses a model.
         var piModels: () -> [String]
         /// The parent's conversation as wire messages, for a fork.
         var parentMessages: () -> [[String: Any]]
@@ -67,6 +74,29 @@ final class HostChildren: @unchecked Sendable {
         }
         /// Kestrel's model listing for relayed pictures.
         var kestrelModels: () -> ModelListing = { ModelListing(models: [], defaultModel: nil) }
+        /// Whether `engine`, enabled, installed and signed in as it is now, offers a model someone named, and the levels it
+        /// reports for it (`SessionServer.resolveLaunch`). Only helper harnesses are asked (`helperEngines`), each by name.
+        /// Unanswered reads as unverified, which refuses the start: there is no harness to fall back to.
+        var resolveLaunch: @Sendable (_ model: String, _ engine: AgentEngine) async
+            -> Result<LaunchInventory.Resolution, LaunchInventory.Problem> = { _, _ in .failure(.checking) }
+    }
+
+    /// A command keeps its waiter after `finish()` removes it from the run table, so
+    /// exit diagnosis and waiter cleanup can commit together before any exit notice.
+    final class CommandWaiter: @unchecked Sendable {
+        let gate: ChildGate
+        var result: Result<[String: Any]?, Failure>?
+
+        init(_ gate: ChildGate) { self.gate = gate }
+    }
+
+    /// One question to the launch inventory, shared by the starts that ask it at once (a workflow's helpers on one model).
+    final class LaunchAnswer: @unchecked Sendable {
+        let gate = ChildGate()
+        /// Protected by the runtime lock. Only the last departing waiter retires the task.
+        var waiters: Set<UUID> = []
+        var task: Task<Void, Never>?
+        var result: Result<LaunchInventory.Resolution, LaunchInventory.Problem>?
     }
 
     static let keptRuns = 64
@@ -107,6 +137,11 @@ final class HostChildren: @unchecked Sendable {
         var failure: Error?
     }
     var queueStarts: [String: QueueStart] = [:]
+    /// The lookups a new start may join, and how many starts wait on any lookup (`askInventory`).
+    var resolving: [String: LaunchAnswer] = [:]
+    var lookupWaiters = 0
+    /// A command the helper never answered in time, and one it left unanswered by exiting (`Failure.code`).
+    static let unanswered = "unanswered", exitedUnanswered = "exited_unanswered"
 
     enum Delivery { case accepted, rejected, unknown }
     var sending = false
@@ -285,6 +320,9 @@ final class ChildWaiters: @unchecked Sendable {
 extension HostChildren {
     /// One helper: its record, and its process while it runs.
     final class Run {
+        enum Uncertainty: String { case launch, resumeAnswer }
+        enum LaunchSteerOutcome: Equatable { case pending, accepted, rejected }
+
         let id: String
         let dir: URL
         var owner: String
@@ -295,6 +333,7 @@ extension HostChildren {
         var engine: AgentEngine
         var cwd: String
         var thinking: String?
+        var requestedThinking: String?
         var speed: ServiceTier?
         var task: String
         var context: String
@@ -330,6 +369,10 @@ extension HostChildren {
         /// A queued steer is not proof that the harness consumed this answer.
         var pendingAnswer: (question: String, message: String)?
         var resumePrompt: (command: String, question: String)?
+        /// A negative answer acknowledgement waits for correlated turn evidence; no evidence preserves the refusal.
+        var resumeRejection: (command: String, question: String, failure: Failure)?
+        var uncertainty: Uncertainty?
+        var promptMayHaveBeenConsumed = false
         var attempt: String?
         var exitCode: Int32?
         var lastStop: String?
@@ -338,9 +381,18 @@ extension HostChildren {
         var settled = false
         var exited = true
         var cancelled = false
+        /// The host stopped it itself (silence, a limit, or a start that never opened), so it reads failed, not stopped.
         var stalled = false
         var preparing = false
-        var stderr = ""
+        /// Only while launch waits for the initial prompt (handoff is blocked). Never a steer.
+        var launchPromptID: String?
+        /// That prompt's negative acknowledgement, held without waking its waiter: a later acceptance or turn
+        /// settles instead, and the wait's end delivers this. Single flight, as `launchPromptID`. Never a steer.
+        var launchRejection: Failure?
+        /// Steer acknowledgements remain attributable until the opening prompt settles. Untagged turn evidence can
+        /// only override a held launch rejection when every steer pending at that evidence was rejected.
+        var launchSteerOutcomes: [String: LaunchSteerOutcome] = [:]
+        var launchUntaggedEvidenceCandidates: [Set<String>] = []
         /// On `Configuration.awakeClock`, not wall time.
         var lastOutputAt = HostChildren.awake()
         var launchCounts = (toolCalls: 0, turns: 0)
@@ -352,7 +404,7 @@ extension HostChildren {
         var controlsPending = false
         var process: ChildProcess?
         var token: String?
-        var waiting: [String: (gate: ChildGate, result: Result<[String: Any]?, Failure>?)] = [:]
+        var waiting: [String: CommandWaiter] = [:]
         var runningTools: [(id: String, name: String, args: [String: Any], activity: [String: Any])] = []
         var availableTools: [String]?
         var stopping: ChildGate?

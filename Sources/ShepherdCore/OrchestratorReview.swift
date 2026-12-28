@@ -77,6 +77,9 @@ extension OrchestratorLead {
     mutating func invalidateReview(of id: Int, preserveDelivery: Bool = false) {
         for index in work.indices {
             if work[index].id == id {
+                if work[index].reviews == nil, work[index].reviewArchive != nil {
+                    work[index].obsoleteReviewThrough = nextNumber - 1
+                }
                 work[index].reviewMark = nil
                 if !preserveDelivery { work[index].reminded = false }
             }
@@ -96,7 +99,9 @@ extension OrchestratorLead {
     }
 
     public mutating func lookupUnavailable(_ thread: AgentID) {
-        guard let index = work.firstIndex(where: { $0.threadID == thread }), work[index].state == .inReview else { return }
+        // The completion lookup runs before turnEnded enters review.
+        guard let index = work.firstIndex(where: { $0.threadID == thread }),
+              [.working, .needsYou, .inReview].contains(work[index].state) else { return }
         // Losing freshness revokes proof, not an accepted or in-flight delivery.
         if let checks = work[index].pullRequest?.checks {
             work[index].checksBeforeGap = checks

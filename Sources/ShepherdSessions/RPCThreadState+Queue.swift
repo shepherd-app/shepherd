@@ -61,6 +61,8 @@ extension RPCThreadState {
         var direct = false
         var fleetResultID: UUID?
         var workReportBatch: NativeWorkReportBatch?
+        /// Editing keeps the queue row ID, not the sender's permission to retain its reply.
+        var review: ReviewDispatch?
 
         /// Keep only one copy in the checkpoint. Expose provenance on outbound snapshots.
         var presented: NativeQueuedMessage {
@@ -79,6 +81,9 @@ extension RPCThreadState {
         let id: UUID
         /// What pi was handed: a design record's fence, if any, then the message.
         let text: String
+        var review: ReviewDispatch?
+        // A staged prompt awaiting authorization has not reached the harness.
+        var reviewAdmitted = false
         var images: [NativeImage] = []
         var sentAt: Double = 0
         /// From the queue: its parts, and the items to put back if pi refuses it.
@@ -109,7 +114,7 @@ extension RPCThreadState {
                                             sentAt: sentAt, elements: elements)
             // It was a prompt of its own, so it stays one.
             return QueueItem(entry: entry, images: images, goesAlone: true, context: context,
-                             designPayloads: designPayloads, fleetResultID: fleetResultID, workReportBatch: workReportBatch)
+                             designPayloads: designPayloads, fleetResultID: fleetResultID, workReportBatch: workReportBatch, review: review)
         }
     }
 
@@ -210,10 +215,15 @@ extension RPCThreadState {
     /// `fromPerson` is false for another agent's message, which never resumes a queue the person has waiting.
     func send(id: UUID, text: String, delivery: NativeThreadDelivery, images: [NativeImage], alone: Bool = false,
               context: String? = nil, designPayloads: [UUID] = [], elements: [BrowserElement] = [],
-              fleetResultID: UUID? = nil, workReportBatch: NativeWorkReportBatch? = nil, fromPerson: Bool = true, authorization: @escaping () -> Bool = { true },
+              fleetResultID: UUID? = nil, workReportBatch: NativeWorkReportBatch? = nil, fromPerson: Bool = true, review: ReviewDispatch? = nil, authorization: @escaping () -> Bool = { true },
               preparedItem: QueueItem? = nil, completion: @escaping (NativeThreadResult) -> Void) {
         guard workAdmission(), authorization() else {
             completion(.failure(code: "host_updating", message: "Host update in progress."))
+            return
+        }
+        if review == nil, dispatches.contains(where: { $0.id == id && $0.review != nil })
+            || items.contains(where: { $0.entry.id == id && $0.review != nil }) {
+            completion(.failure(code: "operation_in_use", message: "A message already owns this operation."))
             return
         }
         // From here the copies are pi's (a prompt) or wait in the queue, which withholds them.
@@ -268,13 +278,13 @@ extension RPCThreadState {
                 queueNotice = nil
             }
             dispatch(id: id, text: text, context: context, images: images, parts: nil, items: [], designPayloads: designPayloads,
-                     elements: elements, fleetResultID: fleetResultID, workReportBatch: workReportBatch, authorization: authorization, completion: completion)
+                     elements: elements, fleetResultID: fleetResultID, workReportBatch: workReportBatch, review: review, authorization: authorization, completion: completion)
             return
         }
         var item = preparedItem ?? QueueItem(
             entry: NativeQueuedMessage(id: id, text: text, images: images.map { NativeQueuedImage(mimeType: $0.mimeType, name: $0.name) },
                                        sentAt: Date().timeIntervalSince1970 * 1000, elements: elements),
-            images: images, goesAlone: alone, context: context, designPayloads: designPayloads, fleetResultID: fleetResultID, workReportBatch: workReportBatch)
+            images: images, goesAlone: alone, context: context, designPayloads: designPayloads, fleetResultID: fleetResultID, workReportBatch: workReportBatch, review: review)
         item.direct = delivery == .interrupt
         guard admitsQueue(items + [item]) else { completion(queueFull); return }
         // A pause over an empty queue holds nothing back: after a Stop, what is queued during a Continue or a goal's run
@@ -295,7 +305,7 @@ extension RPCThreadState {
                 guard saved else { completion(Self.recoverySaveFailure); return }
                 self.send(id: id, text: text, delivery: delivery, images: images, alone: alone, context: context,
                           designPayloads: designPayloads, elements: elements, fleetResultID: fleetResultID, workReportBatch: workReportBatch, fromPerson: fromPerson,
-                          authorization: authorization, preparedItem: item, completion: completion)
+                          review: item.review, authorization: authorization, preparedItem: item, completion: completion)
             }
             return
         }
@@ -416,6 +426,7 @@ extension RPCThreadState {
                 } else {
                     self.unknownQueueChildren.remove(id)
                     self.items.removeAll { $0.entry.id == id }
+                    if let review = item.review { self.onReviewWithdrawn?(review) }
                     self.parentInputWithdrawn()
                     self.unyieldGoalIfQueueEmpty()
                     completion(accepted)
@@ -440,10 +451,14 @@ extension RPCThreadState {
             guard admitsQueue(candidate) else { completion(queueFull); return }
             if let index = candidate.firstIndex(where: { $0.entry.id == id }) {
                 candidate[index].holdUntil = nil
-                if item.entry.text != text { candidate[index].fleetResultID = nil }
+                if item.entry.text != text {
+                    candidate[index].fleetResultID = nil
+                    candidate[index].review = nil
+                }
             }
             if stage(candidate) { return }
             items = candidate
+            if item.entry.text != text, let review = item.review { onReviewWithdrawn?(review) }
             completion(accepted)
             drainIfReady()
         case .delete(let id):
@@ -609,6 +624,7 @@ extension RPCThreadState {
         if !removed.isEmpty { parentInputWithdrawn() }
         let due = Date().addingTimeInterval(deletedPayloadWindow)
         for var entry in removed {
+            if let review = entry.item.review { onReviewWithdrawn?(review); entry.item.review = nil }
             if !entry.item.designPayloads.isEmpty { entry.item.holdUntil = due }
             deleted.append(entry)
         }
@@ -802,7 +818,7 @@ extension RPCThreadState {
     /// treats it as a plain prompt. A fenced design record (`context`) goes ahead of the text.
     func dispatch(id: UUID, text: String, context: String? = nil, images: [NativeImage], parts: [NativeQueuePart]?, items batch: [QueueItem],
                   designPayloads: [UUID] = [], elements: [BrowserElement] = [], delivery: RPCStreamingBehavior = .followUp, expiresAt: Double? = nil,
-                  fleetResultID: UUID? = nil, workReportBatch: NativeWorkReportBatch? = nil, authorization: @escaping () -> Bool = { true }, preparedAt: Double? = nil,
+                  fleetResultID: UUID? = nil, workReportBatch: NativeWorkReportBatch? = nil, review: ReviewDispatch? = nil, authorization: @escaping () -> Bool = { true }, preparedAt: Double? = nil,
                   completion: @escaping (NativeThreadResult) -> Void) {
         let boundaryExpired = NativeThreadResult.failure(code: "boundary_expired", message: "Queue delivery timed out before the next turn. Resume the queue to try again.")
         guard expiresAt.map({ $0.isFinite && $0 > Date().timeIntervalSince1970 * 1000 }) ?? true else {
@@ -822,7 +838,7 @@ extension RPCThreadState {
         stopRequested = false
         let expectsMessage = !isExtensionCommand(prompt)
         let sentAt = preparedAt ?? Date().timeIntervalSince1970 * 1000
-        let dispatched = Dispatch(id: id, text: prompt, images: images, sentAt: sentAt,
+        let dispatched = Dispatch(id: id, text: prompt, review: batch.count == 1 ? batch[0].review : review, images: images, sentAt: sentAt,
                                   parts: parts, items: batch, expectsMessage: expectsMessage,
                                   designPayloads: designPayloads + batch.flatMap(\.designPayloads), delivery: delivery,
                                   fleetResultID: fleetResultID, workReportBatch: workReportBatch, context: context, elements: elements)
@@ -837,7 +853,7 @@ extension RPCThreadState {
                 }
                 self.dispatch(id: id, text: text, context: context, images: images, parts: parts, items: batch,
                               designPayloads: designPayloads, elements: elements, delivery: delivery, expiresAt: expiresAt,
-                              fleetResultID: fleetResultID, workReportBatch: workReportBatch, authorization: authorization, preparedAt: sentAt, completion: completion)
+                              fleetResultID: fleetResultID, workReportBatch: workReportBatch, review: review, authorization: authorization, preparedAt: sentAt, completion: completion)
             }
             return
         }
@@ -897,6 +913,10 @@ extension RPCThreadState {
                               canSend: { !answered && authorization() && (expiresAt.map { $0 > Date().timeIntervalSince1970 * 1000 } ?? true) },
                               admitted: { [weak self] in
                 wasAdmitted = true
+                if let review = dispatched.review, let self,
+                   let index = self.dispatches.firstIndex(where: { $0.id == id && $0.review == review }) {
+                    self.dispatches[index].reviewAdmitted = true
+                }
                 self?.preparingPrompts.removeValue(forKey: id)
             }, accepted: { [weak self] disposition in
                 self?.startup?.accepted(id, disposition: disposition)
@@ -940,6 +960,7 @@ extension RPCThreadState {
                 return
             }
             self.dropDispatch(id)
+            if let review = dispatch.review { self.onReviewWithdrawn?(review) }
             self.discardPreparedTurn?()
             self.onUnconsumedDispatchRetired?(id)
             self.commit()
@@ -1022,7 +1043,8 @@ extension RPCThreadState {
                self.items[index].piText == nil {
                 // pi answered without queueing anything: it ran the message at once (an
                 // extension command), or an input handler took it.
-                self.items.remove(at: index)
+                let item = self.items.remove(at: index)
+                if let review = item.review { self.onReviewWithdrawn?(review) }
             }
             self.commit()
             // It may yet be queued when pi did not answer in time; settling sorts out one that
@@ -1440,6 +1462,7 @@ extension RPCThreadState {
     func settled() {
         for dispatch in dispatches where dispatch.responded && !inputOutcomeUnknown && dispatch.delivery == .followUp {
             dropDispatch(dispatch.id)
+            if let review = dispatch.review { onReviewWithdrawn?(review) }
             onUnconsumedDispatchRetired?(dispatch.id)
         }
         if runFailed, !stopRequested, !items.isEmpty {
@@ -1469,9 +1492,13 @@ extension RPCThreadState {
             // A boundary prompt consumed by an input handler left no message or queued text.
             for dispatch in self.dispatches where dispatch.delivery == .steer && dispatch.responded && !self.inputOutcomeUnknown {
                 self.dropDispatch(dispatch.id)
+                if let review = dispatch.review { self.onReviewWithdrawn?(review) }
                 self.onUnconsumedDispatchRetired?(dispatch.id)
             }
             // Steering that landed while the clear was on its way left no text behind.
+            for item in self.items where item.entry.state == .steering {
+                if let review = item.review { self.onReviewWithdrawn?(review) }
+            }
             self.items.removeAll { $0.entry.state == .steering }
             self.commit()
             self.drainIfReady()
@@ -1491,6 +1518,7 @@ extension RPCThreadState {
         var typed: String?
         var fleetResultID: UUID?
         var workReportBatch: NativeWorkReportBatch?
+        var reviewInput: ReviewDispatch?
         let dispatchIndex = boundDispatch(for: text)
         // Boundary admission requires pi's steering queue to be empty, so this batch precedes
         // any explicit steer subsequently added, even when their text is identical.
@@ -1501,6 +1529,8 @@ extension RPCThreadState {
             // Workers' reports too: read mid-run, they stay inside the reply. The batch says whose words they are.
             origin = .steered
             operationID = item.entry.id
+            if item.promptText == text { reviewInput = item.review }
+            else if let review = item.review { onReviewWithdrawn?(review) }
             kept = item.designPayloads
             fleetResultID = item.fleetResultID
             workReportBatch = item.workReportBatch
@@ -1509,6 +1539,10 @@ extension RPCThreadState {
             dropDispatch(dispatch.id)
             origin = dispatch.parts.map { .queue(parts: $0) }
             operationID = dispatch.id
+            // Looser template/skill matches are fine for row attribution, not for privacy.
+            if dispatch.reviewAdmitted, dispatch.text == text, dispatch.items.count <= 1 {
+                reviewInput = dispatch.review
+            } else if let review = dispatch.review { onReviewWithdrawn?(review) }
             kept = dispatch.designPayloads
             typed = Self.typedCommand(dispatch.text, expandedTo: text)
             fleetResultID = dispatch.fleetResultID
@@ -1550,6 +1584,7 @@ extension RPCThreadState {
                 $0.workReportBatch = batch
             })
         }
+        bindReview(reviewInput)
         onUserMessageConsumed?(operationID, id)
         unyieldGoalIfQueueEmpty()
     }

@@ -27,6 +27,9 @@
       "childCommand": [
         "{\"action\":\"message\",\"id\":1,\"mode\":\"steer\",\"runID\":\"native-1\",\"text\":\"Replace everywhere\",\"type\":\"childCommand\"}\n"
       ],
+      "childModel": [
+        "{\"id\":75,\"model\":\"codex:openai/fixture\",\"type\":\"childModel\"}\n"
+      ],
       "childScope": [
         "{\"id\":78,\"type\":\"childScope\"}\n",
         "{\"deadline\":1800000,\"id\":80,\"scope\":{\"epoch\":0,\"generation\":\"generation\",\"key\":{\"operationID\":\"00000000-0000-0000-0000-000000000002\",\"ownerID\":\"00000000-0000-0000-0000-000000000001\",\"projectID\":\"project\"},\"sessionID\":\"session\",\"workerAgentID\":\"worker\"},\"type\":\"childScope\"}\n"
@@ -225,6 +228,9 @@
       ],
       "cancelAgentRequest": [
         "{\"agentID\":\"a1\",\"id\":19,\"type\":\"cancelAgentRequest\"}\n"
+      ],
+      "cancelChildModel": [
+        "{\"agentID\":\"a1\",\"id\":74,\"type\":\"cancelChildModel\"}\n"
       ],
       "childCommandResult": [
         "{\"error\":\"Child is not running\",\"id\":2,\"type\":\"childCommandResult\"}\n"
@@ -428,6 +434,7 @@
       "orchestrator": [
         "{\"agentID\":\"a1\",\"id\":85,\"request\":{\"status\":{}},\"type\":\"orchestrator\"}\n",
         "{\"agentID\":\"a1\",\"id\":86,\"request\":{\"status\":{\"work\":3}},\"type\":\"orchestrator\"}\n",
+        "{\"agentID\":\"a1\",\"id\":92,\"request\":{\"status\":{\"offset\":8192,\"report\":2,\"work\":3}},\"type\":\"orchestrator\"}\n",
         "{\"agentID\":\"a1\",\"id\":87,\"request\":{\"dispatch\":{\"work\":[{\"brief\":\"Do it\",\"title\":\"Fix the badge\"},{\"after\":[\"Fix the badge\"],\"brief\":\"And this\",\"kind\":\"research\",\"model\":\"p/m\",\"project\":\"Shop\",\"speed\":\"standard\",\"thinking\":\"high\",\"title\":\"Then this\"},{\"brief\":\"Try it\",\"reviews\":1,\"speed\":\"fast\",\"title\":\"Check it\"}]}},\"type\":\"orchestrator\"}\n",
         "{\"agentID\":\"a1\",\"id\":88,\"request\":{\"send\":{\"text\":\"Fix line 4\",\"work\":1}},\"type\":\"orchestrator\"}\n",
         "{\"agentID\":\"a1\",\"id\":89,\"request\":{\"finish\":{\"note\":\"Which address?\",\"outcome\":\"needs_you\",\"work\":1}},\"type\":\"orchestrator\"}\n",
@@ -469,6 +476,10 @@
       ],
       "requestReview": [
         "{\"agentID\":\"a1\",\"cwd\":\"/tmp/repo\",\"id\":9,\"reference\":\"master..HEAD\",\"type\":\"requestReview\"}\n"
+      ],
+      "resolveChildModel": [
+        "{\"agentID\":\"a1\",\"id\":75,\"model\":\"openai/fixture\",\"thinking\":\"high\",\"type\":\"resolveChildModel\"}\n",
+        "{\"agentID\":\"a1\",\"id\":76,\"model\":\"pi:fixture/fixture\",\"type\":\"resolveChildModel\"}\n"
       ],
       "responseTiming": [
         "{\"agentID\":\"a1\",\"at\":1790744354772,\"mark\":\"sent\",\"seq\":3,\"type\":\"responseTiming\"}\n",
@@ -1996,6 +2007,13 @@
       {
         "reply": {
           "defaultModel": "stub/model-a",
+          "harnessProblems": {
+            "antigravity": "notInstalled",
+            "claude": "notInstalled",
+            "codex": "notInstalled",
+            "kestrel": "off",
+            "muse": "notInstalled"
+          },
           "id": 17,
           "models": [
             "stub/model-a",
