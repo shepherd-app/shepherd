@@ -53,6 +53,133 @@ test("without SHEPHERD_INSTRUCTIONS_DIR the extension registers nothing", () => 
   assert.deepEqual(handlers, []);
 });
 
+test("mcp_setup sends only the bounded draft to Shepherd and reports the user's saved outcome", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "shepherd-mcp-setup-"));
+  const socketPath = path.join(dir, "s.sock");
+  const saved = Object.fromEntries(["SHEPHERD_AGENT_ID", "SHEPHERD_SOCKET", "SHEPHERD_AUTOMATION", "SHEPHERD_CHILD",
+    "SHEPHERD_PROJECT_COORDINATOR", "SHEPHERD_DESIGN_ID", "SHEPHERD_ORCHESTRATOR"].map((key) => [key, process.env[key]]));
+  let received;
+  let outcome = "saved";
+  const server = net.createServer((socket) => {
+    let buffered = "";
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk) => {
+      buffered += chunk;
+      const newline = buffered.indexOf("\n");
+      if (newline < 0) return;
+      received = JSON.parse(buffered.slice(0, newline));
+      socket.end(JSON.stringify({ type: "mcpSetup", id: received.id, scope: { kind: "space", name: "Example" }, outcome }) + "\n");
+    });
+  });
+  try {
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(socketPath, resolve);
+    });
+    process.env.SHEPHERD_AGENT_ID = "agent-scratch";
+    process.env.SHEPHERD_SOCKET = socketPath;
+    delete process.env.SHEPHERD_AUTOMATION;
+    delete process.env.SHEPHERD_CHILD;
+    delete process.env.SHEPHERD_PROJECT_COORDINATOR;
+    delete process.env.SHEPHERD_DESIGN_ID;
+    delete process.env.SHEPHERD_ORCHESTRATOR;
+    let tool;
+    install({ on: () => {}, registerTool: (definition) => { if (definition.name === "mcp_setup") tool = definition; } });
+    assert.ok(tool, "interactive thread gets mcp_setup");
+    assert.deepEqual(Object.keys(tool.parameters.properties).sort(), ["args", "command", "destination", "name", "url"]);
+    assert.deepEqual(tool.parameters.required, ["name", "destination"]);
+    assert.equal(tool.parameters.properties.name.maxLength, 64);
+    assert.equal(tool.parameters.properties.url.maxLength, 2048);
+    assert.equal(tool.parameters.properties.command.maxLength, 1024);
+    assert.equal(tool.parameters.properties.args.maxItems, 64);
+    assert.equal(tool.parameters.properties.args.items.maxLength, 8192);
+    const result = await tool.execute("call-1", { name: "fixture-server", destination: "owning_space", command: "fixture-mcp", args: ["--mode", "scratch"] });
+    assert.deepEqual(received, { type: "mcpSetup", agentID: "agent-scratch", id: 1, request: {
+      name: "fixture-server", destination: "owning_space", command: "fixture-mcp", args: ["--mode", "scratch"],
+    } });
+    assert.match(result.content[0].text, /Saved in space Example on This Mac/);
+    assert.match(result.content[0].text, /did not confirm a live refresh; discovery and a first call are not verified/);
+
+    outcome = "needsSignIn";
+    const signIn = await tool.execute("call-2", { name: "fixture-server", destination: "owning_space", command: "fixture-mcp" });
+    assert.match(signIn.content[0].text, /Sign-in is needed/);
+    assert.match(signIn.content[0].text, /not verified/);
+    outcome = "refreshPending";
+    const refreshing = await tool.execute("call-3", { name: "fixture-server", destination: "owning_space", command: "fixture-mcp" });
+    assert.match(refreshing.content[0].text, /Live refresh is pending/);
+    assert.match(refreshing.content[0].text, /not verified/);
+    outcome = "ready";
+    const ready = await tool.execute("call-4", { name: "fixture-server", destination: "owning_space", command: "fixture-mcp" });
+    assert.match(ready.content[0].text, /Verified ready in space Example on This Mac/);
+  } finally {
+    server.close();
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("cancelling mcp_setup tells Shepherd to dismiss its pending review", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "shepherd-mcp-cancel-"));
+  const socketPath = path.join(dir, "s.sock");
+  const saved = Object.fromEntries(["SHEPHERD_AGENT_ID", "SHEPHERD_SOCKET", "SHEPHERD_AUTOMATION", "SHEPHERD_CHILD",
+    "SHEPHERD_PROJECT_COORDINATOR", "SHEPHERD_DESIGN_ID", "SHEPHERD_ORCHESTRATOR"].map((key) => [key, process.env[key]]));
+  const frames = [];
+  let seeRequest;
+  let seeCancellation;
+  const requestReceived = new Promise((resolve) => { seeRequest = resolve; });
+  const cancellationReceived = new Promise((resolve) => { seeCancellation = resolve; });
+  const server = net.createServer((socket) => {
+    let buffered = "";
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk) => {
+      buffered += chunk;
+      for (;;) {
+        const newline = buffered.indexOf("\n");
+        if (newline < 0) return;
+        const frame = JSON.parse(buffered.slice(0, newline));
+        buffered = buffered.slice(newline + 1);
+        frames.push(frame);
+        if (frame.type === "mcpSetup") seeRequest(frame);
+        if (frame.type === "cancelAgentRequest") seeCancellation(frame);
+      }
+    });
+  });
+  try {
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(socketPath, resolve);
+    });
+    process.env.SHEPHERD_AGENT_ID = "agent-scratch";
+    process.env.SHEPHERD_SOCKET = socketPath;
+    delete process.env.SHEPHERD_AUTOMATION;
+    delete process.env.SHEPHERD_CHILD;
+    delete process.env.SHEPHERD_PROJECT_COORDINATOR;
+    delete process.env.SHEPHERD_DESIGN_ID;
+    delete process.env.SHEPHERD_ORCHESTRATOR;
+    let tool;
+    install({ on: () => {}, registerTool: (definition) => { if (definition.name === "mcp_setup") tool = definition; } });
+    assert.ok(tool);
+    const controller = new AbortController();
+    const running = tool.execute("call-2", { name: "fixture-server", destination: "global", command: "fixture-mcp" }, controller.signal);
+    const rejected = assert.rejects(running, /cancelled/);
+    const request = await requestReceived;
+    assert.equal(request.type, "mcpSetup");
+    controller.abort();
+    const cancellation = await cancellationReceived;
+    await rejected;
+    assert.deepEqual(cancellation, { type: "cancelAgentRequest", id: request.id, agentID: request.agentID });
+    assert.equal(frames.length, 2);
+  } finally {
+    server.close();
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("AGENTS.md sits after pi's root file and before the repo's; APPEND_SYSTEM.md follows pi's own", () => {
   const agent = launch({ "AGENTS.md": "- Prefer small commits.\n", "APPEND_SYSTEM.md": "Never force-push.\n" });
   try {
@@ -236,8 +363,8 @@ async function withSuggestions(files, answer, body) {
 const suggestion = (outcome) => (frame) => ({ type: "suggestion", id: frame.id, outcome });
 
 test("suggest_instruction is offered only while the experiment is on for this agent", async () => {
-  await withSuggestions(undefined, suggestion("waiting"), async (tools) => assert.equal(tools.size, 0));
-  await withSuggestions("", suggestion("waiting"), async (tools) => assert.equal(tools.size, 0));
+  await withSuggestions(undefined, suggestion("waiting"), async (tools) => assert.equal(tools.has("suggest_instruction"), false));
+  await withSuggestions("", suggestion("waiting"), async (tools) => assert.equal(tools.has("suggest_instruction"), false));
   await withSuggestions("AGENTS.md", suggestion("waiting"), async (tools) => {
     const tool = tools.get("suggest_instruction");
     assert.ok(tool, "the tool is registered");

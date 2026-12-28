@@ -896,6 +896,10 @@ struct RemoteRequestTests {
         .appRelayAnswer(requestToken: 11, result: .projectExecution(result: ProjectExecutionResult(receipt: ProjectExecutionReceipt(
             key: ProjectExecutionKey(ownerID: UUID(uuidString: "00000000-0000-0000-0000-0000000000C1")!, projectID: ProjectID(rawValue: "acme-release"),
                                      operationID: UUID(uuidString: "00000000-0000-0000-0000-0000000000C2")!), phase: .settled, admittedAt: 1_790_000_000)))),
+        .appRelayAnswer(requestToken: 12, result: .mcpSetup(outcome: .needsSignIn)),
+        .appRelayAnswer(requestToken: 13, result: .mcpSetup(outcome: .refreshPending)),
+        .appRelayAnswer(requestToken: 14, result: .mcpSetup(outcome: .saved, config: MCPSetupConfigReceipt(
+            name: "vault", signature: String(repeating: "a", count: 64)))),
     ]
 
     @Test func samplesCoverEveryCase() {
@@ -936,6 +940,14 @@ struct RemoteRequestTests {
     @Test(arguments: wireSamples + roundTripOnly)
     func roundTripsThroughNDJSON(_ request: RemoteRequest) throws {
         #expect(try Wire.roundTrip(request) == request)
+    }
+
+    @Test func mcpSetupReceiptIsOptionalForOlderAppReplies() throws {
+        let olderReply = try JSONEncoder().encode(AppRelayResult.mcpSetup(outcome: .saved))
+        #expect(try JSONDecoder().decode(AppRelayResult.self, from: olderReply) == .mcpSetup(outcome: .saved))
+        let receipt = MCPSetupConfigReceipt(name: "vault", signature: String(repeating: "b", count: 64))
+        let currentReply = AppRelayResult.mcpSetup(outcome: .saved, config: receipt)
+        #expect(try NDJSON.decode(AppRelayResult.self, from: NDJSON.encode(currentReply)) == currentReply)
     }
 
     @Test(arguments: samples)
@@ -1242,6 +1254,13 @@ struct RemoteReplyTests {
         .appRelay(token: 10, job: .projectWorkerThread(
             host: .remote(hostID: UUID(uuidString: "00000000-0000-0000-0000-0000000000B1")!, bindingID: UUID(uuidString: "00000000-0000-0000-0000-0000000000B2")!),
             agentID: AgentID(rawValue: "a"), request: .snapshot())),
+        .appRelay(token: 11, job: .mcpSetup(proposal: MCPSetupProposal(
+            id: UUID(uuidString: "00000000-0000-0000-0000-0000000000A2")!, agentID: AgentID(rawValue: "a"),
+            ownerSpaceID: SpaceID(rawValue: "space-a"), sessionID: SessionID(rawValue: "session-a"),
+            scope: .space(SpaceID(rawValue: "space-a"), name: "Shop"),
+            draft: MCPSetupDraft(name: "fixture", destination: .owningSpace, command: "fixture-mcp", args: ["--stdio"]),
+            expiresAt: 1_800_000_000_000))),
+        .appRelay(token: 12, job: .mcpSetupCancelled(proposalID: UUID(uuidString: "00000000-0000-0000-0000-0000000000A2")!)),
         .designRelay(token: 3, jobFile: "/tmp/acme/design-relay/3.json"),
         .settingsChanged(page: .instructions),
         .settingsChanged(page: .slashCommands),

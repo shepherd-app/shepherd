@@ -432,6 +432,14 @@ final class ShepherdViewModel {
     var latestState: ShepherdState { adoption.latest(state) }
     /// The MCP server whose detail Tools has open (a search hit, a row).
     var mcpOpenServer: String?
+    /// One agent MCP proposal at a time; its result returns to the host's app relay.
+    var mcpSetupReview: MCPSetupReviewPresentation?
+    /// Routes this proposal's global OAuth sheet through the app root instead of SettingsMCP.
+    var mcpSetupGlobalSignIn = false
+    /// Keeps the original setup approval and session binding until its OAuth flow completes.
+    var mcpSetupPendingSignIn: MCPSetupReviewPresentation?
+    /// Keeps the target space model alive while its normal sign-in sheet is presented after saving.
+    var mcpSetupSpaceModel: ProjectsModel?
     /// The Experiments drill-in open (`waiting`, `apps`), nil for the list.
     var experimentsPage: ExperimentsPage?
     /// The skill whose detail Skills has open.

@@ -466,6 +466,9 @@ final class RemoteHostStore {
     /// The background host on this Mac, when the app is its client.
     var localHost: Connection? { allConnections.first(where: \.isLocalHost) }
 
+    /// Whether an app relay came over the currently connected background host on this Mac.
+    func isLocalHostClient(_ client: RemoteHostClient) -> Bool { localHost?.client === client }
+
     private let knownListings: KnownModels
     private let defaults: UserDefaults
     private let childRefreshInterval: Duration

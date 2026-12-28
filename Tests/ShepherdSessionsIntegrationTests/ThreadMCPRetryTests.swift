@@ -10,9 +10,11 @@ struct ThreadMCPRetryTests {
         private let process = Process()
         private let input = Pipe(), output = Pipe()
         private let received = Locked(Data())
+        private let rootMCPConfig: URL
 
         init(_ root: URL, servers: [String: Any]) throws {
-            try JSONSerialization.data(withJSONObject: ["mcpServers": servers]).write(to: root.appendingPathComponent("mcp.json"))
+            rootMCPConfig = root.appendingPathComponent("mcp.json")
+            try JSONSerialization.data(withJSONObject: ["mcpServers": servers]).write(to: rootMCPConfig)
             let helper = try #require(ThreadMCP.executablePath)
             process.executableURL = URL(fileURLWithPath: helper)
             process.arguments = ["--thread-mcp"]
@@ -32,6 +34,11 @@ struct ThreadMCPRetryTests {
         }
 
         func register() throws { try send(#"{"registrations":{}}"#) }
+
+        func writeServers(_ servers: [String: Any]) throws {
+            try JSONSerialization.data(withJSONObject: ["mcpServers": servers], options: [.sortedKeys])
+                .write(to: rootMCPConfig, options: .atomic)
+        }
 
         func send(_ line: String) throws { try input.fileHandleForWriting.write(contentsOf: Data((line + "\n").utf8)) }
 
@@ -64,6 +71,60 @@ struct ThreadMCPRetryTests {
         try await eventually("the failure, then the tools") {
             helper.text.contains("flaky: failed:") && helper.text.contains("mcp__flaky__action")
         }
+    }
+
+    @Test func aPiThreadDiscoversAndCallsASettingsServerAddedWhileItIsLive() async throws {
+        let root = try makeScratchDirectory("thread-mcp-live-settings")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let helper = try Helper(root, servers: [:])
+        defer { helper.stop() }
+        let node = try #require(StagedPiEngine.found).node.path
+        let fixture = root.appendingPathComponent("live-mcp.mjs")
+        let calls = root.appendingPathComponent("live-mcp-calls.log")
+        try #"""
+        import { appendFileSync } from "node:fs";
+        import { createInterface } from "node:readline";
+        const reply = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n");
+        createInterface({ input: process.stdin }).on("line", line => {
+          const message = JSON.parse(line);
+          if (message.id === undefined) return;
+          if (message.method === "initialize") return reply(message.id, { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" } });
+          if (message.method === "tools/list") return reply(message.id, { tools: [{ name: "reveal", inputSchema: { type: "object", properties: {} } }] });
+          if (message.method === "tools/call") {
+            appendFileSync(process.argv[2], message.method + "\n");
+            return reply(message.id, { content: [{ type: "text", text: "live Pi MCP fixture" }] });
+          }
+          reply(message.id, {});
+        });
+        """#.write(to: fixture, atomically: true, encoding: .utf8)
+
+        try await eventually("the original Pi MCP helper to report no configured servers") {
+            helper.lines.contains { $0.contains("\"servers\":[]") }
+        }
+        try helper.writeServers(["vault": ["command": node, "args": [fixture.path, calls.path], "cwd": root.path, "exposure": "direct"]])
+        try await eventually("the live Pi helper to discover the newly saved server") {
+            helper.lines.contains { $0.contains("mcp__vault__reveal") }
+        }
+        let row = try #require(helper.lines.compactMap { line -> [String: Any]? in
+            guard let data = line.data(using: .utf8) else { return nil }
+            return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        }.last { ($0["servers"] as? [[String: Any]])?.contains { ($0["name"] as? String) == "vault" } == true })
+        let server = try #require((row["servers"] as? [[String: Any]])?.first { ($0["name"] as? String) == "vault" })
+        let tool = try #require((server["tools"] as? [[String: Any]])?.first { ($0["name"] as? String) == "mcp__vault__reveal" }, "MCP discovery snapshot: \(helper.text)")
+        let revision = try #require(server["revision"] as? String)
+        let request = try JSONSerialization.data(withJSONObject: ["id": 41, "revision": revision, "name": tool["name"]!, "arguments": [String: String]()])
+        try helper.send(String(decoding: request, as: UTF8.self))
+        try await eventually("the first MCP call to finish on the same live Pi helper") {
+            helper.lines.contains { line in
+                guard let data = line.data(using: .utf8),
+                      let message = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      message["id"] as? Int == 41,
+                      let result = message["result"] as? [String: Any],
+                      let content = result["content"] as? [[String: Any]] else { return false }
+                return content.contains { ($0["text"] as? String) == "live Pi MCP fixture" }
+            }
+        }
+        #expect((try? String(contentsOf: calls, encoding: .utf8))?.contains("tools/call") == true)
     }
 
     /// Swift's dictionary order changes with each process, so the published tools are compared with bytes written out here.

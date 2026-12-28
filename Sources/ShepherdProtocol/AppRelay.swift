@@ -20,6 +20,10 @@ public enum AppRelayJob: Codable, Hashable, Sendable {
     /// A paired viewer claims the agent's browser (`RemoteRequest.browserClaim`): the address of
     /// the app's page for it, answered `.done(text:)`; anything else, no address.
     case browserPageURL(agentID: AgentID)
+    /// An agent asks the local app to review and save a bounded MCP server proposal in the normal add flow.
+    case mcpSetup(proposal: MCPSetupProposal)
+    /// The proposing tool call ended before the user made a decision.
+    case mcpSetupCancelled(proposalID: UUID)
 }
 
 /// The app's answer to an `AppRelayJob`: the text the agent is told, or why not.
@@ -31,6 +35,9 @@ public enum AppRelayResult: Codable, Hashable, Sendable {
     /// The paired Mac's answers, for `projectPlacement` and `projectWorkerThread`.
     case projectExecution(result: ProjectExecutionResult)
     case nativeThread(result: NativeThreadResult)
+    /// The user's decision and save stage for `AppRelayJob.mcpSetup`.
+    /// Older app clients omit the optional signature; the host keeps their existing review behavior.
+    case mcpSetup(outcome: MCPSetupOutcome, config: MCPSetupConfigReceipt? = nil)
 }
 
 /// This Mac's own app tells its background host what it knows of the paired Macs a Project may

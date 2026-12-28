@@ -26,6 +26,7 @@ struct ShepherdToolsExtensionsTests {
                                              "project_propose_space", "project_no_reply", "project_remember", "project_pin", "project_unpin",
                                              "project_set_reminder", "project_cancel_reminder", "project_ask_decision", "project_close_decision"]
     private static let orchestrator = ["orchestrator_dispatch", "orchestrator_send", "orchestrator_status", "orchestrator_finish", "orchestrator_fallbacks", "orchestrator_review"]
+    private static let mcpSetup = ["mcp_setup"]
     private static let project = #"{"projectID":"p1","goal":"ship"}"#
 
     /// A driver that lists a few of its tools, and one of its own that no thread is offered.
@@ -60,7 +61,7 @@ struct ShepherdToolsExtensionsTests {
     // MARK: Which tools
 
     @Test func reviewIsOfferedToEveryThreadButADesignsAgentAndACoordinator() {
-        #expect(names([:]).last == "review_diff")
+        #expect(names([:]).contains("review_diff"))
         #expect(names(["SHEPHERD_AUTOMATION": "1"]).contains("review_diff"))
         #expect(!names(["SHEPHERD_DESIGN_ID": "d1"]).contains("review_diff"))
         #expect(!names(["SHEPHERD_PROJECT_CONTEXT": Self.project, "SHEPHERD_PROJECT_COORDINATOR": "1"]).contains("review_diff"))
@@ -134,6 +135,34 @@ struct ShepherdToolsExtensionsTests {
         #expect(added(["SHEPHERD_ORCHESTRATOR": "1"]) == Self.orchestrator)
         #expect(added(["SHEPHERD_ORCHESTRATOR": ""]) == [])
         #expect(added(["SHEPHERD_ORCHESTRATOR": "1", "SHEPHERD_EXT_BROWSER": "/x"]).contains("browser_open"))
+    }
+
+    @Test func mcpSetupSchemaContainsOnlyReviewableServerFields() throws {
+        let setup = try tool("mcp_setup", [:])
+        #expect(try schema(setup)["additionalProperties"] as? Bool == false)
+        let properties = try properties(setup)
+        #expect(Set(properties.keys) == Set(["name", "destination", "url", "command", "args"]))
+        #expect(try schema(setup)["required"] as? [String] == ["name", "destination"])
+        let name = try #require(properties["name"] as? [String: Any])
+        let url = try #require(properties["url"] as? [String: Any])
+        let command = try #require(properties["command"] as? [String: Any])
+        #expect(name["maxLength"] as? Int == 64)
+        #expect(url["maxLength"] as? Int == 2048)
+        #expect(command["maxLength"] as? Int == 1024)
+        let args = try #require(properties["args"] as? [String: Any])
+        #expect(args["maxItems"] as? Int == 64)
+        let items = try #require(args["items"] as? [String: Any])
+        #expect(items["maxLength"] as? Int == 8192)
+    }
+
+    @Test func mcpSetupIsAvailableOnlyToInteractiveThreadsIncludingProjectWorkers() {
+        #expect(names([:]).filter { Self.mcpSetup.contains($0) } == Self.mcpSetup)
+        #expect(names(["SHEPHERD_PROJECT_CONTEXT": Self.project]).filter { Self.mcpSetup.contains($0) } == Self.mcpSetup)
+        for context in [["SHEPHERD_AUTOMATION": "1"], ["SHEPHERD_CHILD": "1"],
+                        ["SHEPHERD_PROJECT_CONTEXT": Self.project, "SHEPHERD_PROJECT_COORDINATOR": "1"],
+                        ["SHEPHERD_DESIGN_ID": "d1"], ["SHEPHERD_ORCHESTRATOR": "1"]] {
+            #expect(!names(context).contains("mcp_setup"), "\\(context)")
+        }
     }
 
     @Test func namesStayUniqueWhateverIsOn() {

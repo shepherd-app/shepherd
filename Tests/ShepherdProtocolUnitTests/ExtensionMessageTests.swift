@@ -22,6 +22,14 @@ struct ExtensionMessageTests {
     static let pane = PaneID(rawValue: "p1")
     static let automation = AutomationID(rawValue: "au1")
 
+    @Test(arguments: ["env", "headers", "credentials", "configPath", "json"])
+    func mcpSetupDraftRejectsFieldsOutsideTheReviewableShape(_ key: String) throws {
+        var object: [String: Any] = ["name": "fixture", "destination": "global", "command": "fixture-mcp", "args": []]
+        object[key] = "must not cross the proposal wire"
+        let data = try JSONSerialization.data(withJSONObject: object)
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode(MCPSetupDraft.self, from: data) }
+    }
+
     /// Exhaustive on purpose: a new case fails to compile here. Add it, bump `caseCount`, and
     /// give it a sample below.
     static func caseName(_ message: ExtensionMessage) -> String {
@@ -30,7 +38,7 @@ struct ExtensionMessageTests {
              .helloChildren, .stopBashProcesses, .childScope, .childFast, .childCommandResult, .prepareProjectConfiguration, .listPanes, .openPane, .closePane, .focusPane,
              .sendPaneInput, .readPane, .requestReview, .app, .generateTitle, .listAgents, .sendToAgent, .spawnAgent, .moveAgent, .renameAgent, .groupAgents, .peerMessageReceived,
              .coordinateAgent, .agentResponse, .cancelAgentRequest, .createAutomation, .listAutomations,
-             .updateAutomation, .deleteAutomation, .startAutomation, .stopAutomation, .suggestInstruction,
+             .updateAutomation, .deleteAutomation, .startAutomation, .stopAutomation, .suggestInstruction, .mcpSetup,
              .loopList, .loopRead, .loopSignal, .createLoop, .updateLoop, .loopPick, .loopSuggest, .loopOptions, .loopReflect, .loopMetric, .loopNote,
              .designList, .designRead, .designWriteBoard, .designEditBoard, .designUpdateIndex, .designComments, .designCommentReply,
              .designEditBoards, .designSearch, .designCheckpoint, .designRender, .designExport, .designExtract,
@@ -41,7 +49,7 @@ struct ExtensionMessageTests {
             return Wire.caseName(message)
         }
     }
-    static let caseCount = 93
+    static let caseCount = 94
     static let design = DesignID(rawValue: "d1")
 
     static let samples: [ExtensionMessage] = [
@@ -166,6 +174,7 @@ struct ExtensionMessageTests {
         .loopNote(id: 160, agentID: agent, text: "The payment SDK is frozen until Q1."),
         .suggestInstruction(id: 20, agentID: agent, line: "- Run `go mod tidy` with any dependency bump.",
                             reason: "CI failed twice on a stale go.sum.", file: .appendSystem),
+        .mcpSetup(id: 21, agentID: agent, request: MCPSetupDraft(name: "linear", destination: .global, url: "https://mcp.example.com/mcp")),
         .designList(id: 80, agentID: agent),
         .designCreate(id: 81, agentID: agent, name: "Checkout “funnel”", systemNamespace: "acme-web"),
         .designCreate(id: 82, agentID: agent, name: "Pricing", systemNamespace: nil),
@@ -374,6 +383,8 @@ struct ExtensionMessageTests {
          .suggestInstruction(id: 2, agentID: agent, line: "- Ask for join keys first.", reason: "Two services re-ran.", file: nil)),
         (#"{"type":"suggestInstruction","id":3,"agentID":"a1","line":"- Never force-push.","file":"APPEND_SYSTEM.md"}"#,
          .suggestInstruction(id: 3, agentID: agent, line: "- Never force-push.", reason: "", file: .appendSystem)),
+        (#"{"type":"mcpSetup","id":21,"agentID":"a1","request":{"name":"linear","destination":"global","url":"https://mcp.example.com/mcp","args":[]}}"#,
+         .mcpSetup(id: 21, agentID: agent, request: MCPSetupDraft(name: "linear", destination: .global, url: "https://mcp.example.com/mcp"))),
         (#"{"type":"designList","id":80,"agentID":"a1"}"#,
          .designList(id: 80, agentID: agent)),
         // design_create, design_list and system_create from an ordinary thread: no designID.
@@ -512,14 +523,14 @@ struct ExtensionReplyTests {
     static func caseName(_ reply: ExtensionReply) -> String {
         switch reply {
         case .parentInput, .drainingForUpdate, .stopManagedBash, .childCommand, .childStart, .childScope, .projectChildren, .ok, .error, .panes, .paneOpened, .paneContent, .reviewResult, .generatedTitle, .appResult, .loopResult, .automations,
-             .agents, .fleetHosts, .fleetDispatch, .fleetDispatches, .message, .agentRequest, .agentResult, .agentRenamed, .suggestion, .designList, .design, .designBoard, .designWritten, .designEdited,
+             .agents, .fleetHosts, .fleetDispatch, .fleetDispatches, .message, .agentRequest, .agentResult, .agentRenamed, .suggestion, .mcpSetup, .designList, .design, .designBoard, .designWritten, .designEdited,
              .designComments, .designComment, .designSystems, .designSystem, .designSystemWritten, .designProposals,
              .designBatchEdited, .designSearchResult, .designCheckpoints, .designRendered, .designExported, .designExtracted,
              .projectPublish, .projectContext, .orchestrator, .projectRuntime, .designReference, .designNote, .browserResult, .projectResult:
             return Wire.caseName(reply)
         }
     }
-    static let caseCount = 51
+    static let caseCount = 52
     static let system = DesignSystemSummary(
         info: DesignSystemInfo(namespace: "acme-web", title: "acme-web", revision: 3, createdAt: 1_000, updatedAt: 2_000,
                                syncedAt: 2_000, ownerDesignID: DesignID(rawValue: "d1"), spaceID: SpaceID(rawValue: "s1"),
@@ -573,6 +584,10 @@ struct ExtensionReplyTests {
         .childStart(id: 1, requestID: "queued-1", text: "Review this", images: [NativeImage(mimeType: "image/png", data: Data([1, 2]))]),
         .childCommand(id: 1, runID: "native-1", action: .message, text: "Replace everywhere", mode: .steer),
         .ok(id: 1),
+        .mcpSetup(id: 8, scope: .space(SpaceID(rawValue: "space-a"), name: "Shop"), outcome: .saved),
+        .mcpSetup(id: 9, scope: .global, outcome: .needsSignIn),
+        .mcpSetup(id: 10, scope: .global, outcome: .refreshPending),
+        .mcpSetup(id: 11, scope: .global, outcome: .ready),
         .error(id: 2, code: "no_such_pane", message: "pane is not in this agent's layout"),
         .panes(id: 3, panes: [pane]),
         .paneOpened(id: 4, pane: pane),

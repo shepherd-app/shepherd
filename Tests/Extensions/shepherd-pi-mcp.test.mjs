@@ -60,6 +60,23 @@ test('host discovery, calls, stale revision fencing, tool withdrawal and prompt'
   f.events.session_shutdown(); assert.equal(f.closes, 1);
 });
 
+test('a settings server discovered after Pi starts is callable in the same session', async () => {
+  const f = fixture();
+  const start = f.events.session_start({}, {});
+  f.receive({ servers: [] }); await start;
+  assert.equal(f.tools.has(tool.name), false);
+
+  // Pi's thread MCP helper watches the derived settings file. A later snapshot updates tools in
+  // place; Pi does not use the Kestrel/Codex session refresh request for this path.
+  const live = { ...row, revision: 'approved-live', prompt: '- mcp__docs (tool_search)' };
+  f.receive({ servers: [live] });
+  const call = f.tools.get(tool.name).execute('first-call', { id: 9 });
+  assert.deepEqual(f.sent.at(-1), { id: 1, name: tool.name, revision: 'approved-live', arguments: { id: 9 } });
+  f.receive({ id: 1, result: { content: [{ type: 'text', text: 'live settings fixture' }] } });
+  assert.deepEqual((await call).content, [{ type: 'text', text: 'live settings fixture' }]);
+  f.events.session_shutdown();
+});
+
 test('deferred discovery lets startup finish and search waits for the tool list', async () => {
   const f = fixture();
   const start = f.events.session_start({}, {});

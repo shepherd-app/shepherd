@@ -16,6 +16,10 @@ final class HarnessSwitchPending {
     var projectPick: ProjectModelPick?
     /// The same harness starting again for a replaced API key: no move, so the thread says nothing of one.
     var restart = false
+    /// Refreshing MCP keeps the thread's saved launch preferences unchanged.
+    var preserveSettings = false
+    /// A Project worker refresh belongs to the assignment that approved it, even if another task reuses this Agent.
+    var mcpRefreshAssignment: MCPRefreshAssignmentFence?
     /// The move began: the old engine is stopping or stopped. Before that, it waits for the run's next boundary.
     var started = false
     /// The pi held at its boundary for the move (`parkForUpdate`), answered if the move is called off.
@@ -386,6 +390,7 @@ extension SessionServer {
 
     /// Server queue: the run ended before a boundary held it: the thread moves as an idle one.
     func harnessTurnSettled(agentID: AgentID, thread: RPCThreadState) {
+        restartForMCPRefresh(agentID)
         if rpcThread(forAgent: agentID) === thread { restartForReplacedKey(agentID) }
         guard let pending = harnessSwitches[agentID], !pending.started, rpcThread(forAgent: agentID) === thread,
               !goalHoldsMove(pending, thread) else { return }
@@ -396,12 +401,81 @@ extension SessionServer {
     /// Server queue: the thread's helpers finished: a move that waited for them goes once their results are in and the
     /// run is over.
     func harnessChildrenSettled(_ agentID: AgentID) {
+        restartForMCPRefresh(agentID)
         restartForReplacedKey(agentID)
         recheckHeldMove(agentID)
     }
 
+    /// Server queue: accepts a refresh for the same live session that the trusted caller just revalidated.
+    @discardableResult
+    func acceptMCPRefresh(_ agentID: AgentID, sessionID: SessionID, assignment: MCPRefreshAssignmentFence) -> Bool {
+        guard boundSession(of: agentID) == sessionID, self.agentID(forSession: sessionID) == agentID,
+              let (session, _) = rpcSession(sessionID), session.isAlive, session.launchAgentID == agentID,
+              let agent = store.state.agents.first(where: { $0.id == agentID }), agent.engine != nil, agent.engine != .pi,
+              agent.sideChatOf == nil, agent.coordinatorFor == nil, agent.designID == nil, agent.automationOrigin == nil,
+              !store.state.isProjectCoordinator(agentID),
+              mcpRefreshAssignmentIsCurrent(agentID, expected: assignment, in: store.state) else { return false }
+        let refresh = PendingMCPRefresh(sessionID: sessionID, assignment: assignment)
+        pendingMCPRefreshes[agentID] = refresh
+        restartForMCPRefresh(agentID)
+        return pendingMCPRefreshes[agentID] == refresh || harnessSwitches[agentID]?.mcpRefreshAssignment == assignment
+    }
+
+    /// Server queue: resumes this engine with the current effective MCP configuration once no work can be interrupted.
+    func restartForMCPRefresh(_ agentID: AgentID) {
+        guard let pendingRefresh = pendingMCPRefreshes[agentID] else { return }
+        let requestedSession = pendingRefresh.sessionID
+        guard boundSession(of: agentID) == requestedSession, self.agentID(forSession: requestedSession) == agentID,
+              let (session, thread) = rpcSession(requestedSession), session.isAlive, session.launchAgentID == agentID,
+              let agent = store.state.agents.first(where: { $0.id == agentID }), let engine = agent.engine, engine != .pi,
+              agent.sideChatOf == nil, agent.coordinatorFor == nil, agent.designID == nil, agent.automationOrigin == nil,
+              !store.state.isProjectCoordinator(agentID),
+              mcpRefreshAssignmentIsCurrent(agentID, expected: pendingRefresh.assignment, in: store.state) else {
+            pendingMCPRefreshes.removeValue(forKey: agentID)
+            return
+        }
+        // A refresh never resumes work the person stopped. A later user send gets the saved configuration on its next launch.
+        guard !thread.stopRequested else {
+            pendingMCPRefreshes.removeValue(forKey: agentID)
+            return
+        }
+        guard !drainingForUpdate, harnessSwitches[agentID] == nil, harnesses[engine] != nil, harnessOffer.isOn(engine),
+              projectAllowsHandOff(agentID), thread.canRestartEngine, thread.runningTools.isEmpty,
+              session.handoffBlocker == nil, thread.handoffBlocker == nil, thread.kestrelFeatures?.handoffBlocker == nil,
+              HostChildren.runtime(for: agentID.rawValue)?.canEndWithParent != false,
+              let model = agent.model ?? thread.model else {
+            retryMCPRefreshesLater()
+            return
+        }
+
+        pendingMCPRefreshes.removeValue(forKey: agentID)
+        let pending = HarnessSwitchPending(operationID: UUID(), target: engine, model: model, source: thread)
+        pending.restart = true
+        pending.preserveSettings = true
+        pending.mcpRefreshAssignment = pendingRefresh.assignment
+        harnessSwitches[agentID] = pending
+        thread.heldForHandOff = true
+        beginHarnessSwitch(agentID, midTurn: false)
+    }
+
+    /// Server queue: a question, helper, active turn, or host handoff can defer refresh without losing its session fence.
+    func retryMCPRefreshesLater() {
+        guard !pendingMCPRefreshes.isEmpty, !mcpRefreshRetryScheduled else { return }
+        mcpRefreshRetryScheduled = true
+        queue.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self else { return }
+            self.mcpRefreshRetryScheduled = false
+            for agentID in Array(self.pendingMCPRefreshes.keys) { self.restartForMCPRefresh(agentID) }
+        }
+    }
+
     private func beginHarnessSwitch(_ agentID: AgentID, midTurn: Bool) {
         guard let pending = harnessSwitches[agentID], !pending.started, projectAllowsHandOff(agentID) else { return }
+        if let assignment = pending.mcpRefreshAssignment,
+           !mcpRefreshAssignmentIsCurrent(agentID, expected: assignment, in: store.state) {
+            stayOnHarness(agentID, operationID: pending.operationID, problem: nil)
+            return
+        }
         pending.started = true
         rpcThread(forAgent: agentID)?.movesTo = nil
         let operationID = pending.operationID
@@ -422,6 +496,7 @@ extension SessionServer {
         var thinking: ThinkingLevel?
         var projectPick: ProjectModelPick?
         var restart = false
+        var preserveSettings = false
         var transfer = HarnessHistory.Transfer.unmeasured
         var checkpoint: AgentRecoveryStore.Checkpoint?
         /// The goal that was working as the engine stopped, to be resumed on the next one.
@@ -461,16 +536,19 @@ extension SessionServer {
         do {
             let level = await handOffThinking(plan)
             let seed = try await carryConversation(plan, thinking: level)
-            try await enqueue {
-                guard let index = self.store.state.agents.firstIndex(where: { $0.id == agentID }) else { throw HarnessHistory.Failure(description: "The thread is gone.") }
-                try self.mutateState {
-                    $0.agents[index].engine = plan.target == .pi ? nil : plan.target
-                    $0.agents[index].model = plan.model
-                    $0.agents[index].thinkingLevel = level
+            if !plan.preserveSettings {
+                try await enqueue {
+                    guard let index = self.store.state.agents.firstIndex(where: { $0.id == agentID }) else { throw HarnessHistory.Failure(description: "The thread is gone.") }
+                    try self.mutateState {
+                        $0.agents[index].engine = plan.target == .pi ? nil : plan.target
+                        $0.agents[index].model = plan.model
+                        $0.agents[index].thinkingLevel = level
+                    }
                 }
             }
             if let seed { pendingSeeds[agentID] = seed }
-            let outcome = await startForHandOff(plan.agent.id, model: plan.model)
+            let outcome = await startForHandOff(plan.agent.id, model: plan.model,
+                                                thinking: plan.preserveSettings ? plan.thinking : nil)
             pendingSeeds[agentID] = nil
             if case .failed(let reason) = outcome { throw HarnessHistory.Failure(description: reason) }
             if let goal = plan.goal { await resumeCarriedGoal(agentID, goal) }
@@ -637,6 +715,11 @@ extension SessionServer {
         guard let pending = harnessSwitches[agentID], let agent = store.state.agents.first(where: { $0.id == agentID }),
               let tab = store.state.tabs.first(where: { $0.id == agent.tabID }), let paneID = agent.paneID,
               let leaf = tab.layout.leaf(withID: paneID) else { return nil }
+        if let assignment = pending.mcpRefreshAssignment,
+           !mcpRefreshAssignmentIsCurrent(agentID, expected: assignment, in: store.state) {
+            stayOnHarness(agentID, operationID: pending.operationID, problem: nil)
+            return nil
+        }
         if pending.restart, let sessionID = leaf.sessionID, let (session, thread) = rpcSession(sessionID), session.isAlive,
            !thread.canRestartEngine || HostChildren.runtime(for: agentID.rawValue)?.canEndWithParent == false {
             // A message came in since the restart began: this engine runs it, and restarts after it.
@@ -653,6 +736,7 @@ extension SessionServer {
                                previousModel: agent.model, thinking: agent.thinkingLevel, projectPick: pending.projectPick, restart: pending.restart, transfer: pending.transfer,
                                checkpoint: handOffCheckpoint(for: agentID),
                                at: Self.nowMilliseconds())
+        plan.preserveSettings = pending.preserveSettings
         if let sessionID = leaf.sessionID, let (session, thread) = rpcSession(sessionID), session.isAlive {
             plan.wasRunning = true
             plan.goal = thread.goal?.isActive == true ? thread.goal : nil
@@ -828,13 +912,14 @@ extension SessionServer {
     /// Starts the thread's engine as the move's own start, and waits until it serves the thread (its recovery restored)
     /// or stops before it does.
     @MainActor
-    private func startForHandOff(_ agentID: AgentID, model: String?) async -> StartOutcome {
+    private func startForHandOff(_ agentID: AgentID, model: String?, thinking: ThinkingLevel? = nil) async -> StartOutcome {
         guard let agent = state.agents.first(where: { $0.id == agentID }) else { return .failed("The thread is gone.") }
         var spawn = AgentSpawn(agent: agent, cwd: "", settings: harnessSwitchHosting?.launch() ?? AgentLaunchSettings())
         if let hosting = harnessSwitchHosting { spawn.mcp = hosting.mcp }
         spawn.handOff = true
         spawn.stillWanted = { !Task.isCancelled }
         if let model { spawn.takeModelOverride = { model } }
+        if let thinking { spawn.takeThinkingOverride = { thinking } }
         let started: SessionInfo
         do {
             guard let info = try await respawnAgent(spawn) else { return .failed("Its engine did not start.") }
@@ -875,7 +960,7 @@ extension SessionServer {
             if let index = self.store.state.agents.firstIndex(where: { $0.id == agentID }) {
                 try? self.mutateState {
                     $0.agents[index].engine = plan.agent.engine
-                    $0.agents[index].model = plan.previousModel ?? plan.agent.model
+                    $0.agents[index].model = plan.preserveSettings ? plan.agent.model : (plan.previousModel ?? plan.agent.model)
                     $0.agents[index].thinkingLevel = plan.agent.thinkingLevel
                 }
             }
@@ -889,7 +974,8 @@ extension SessionServer {
         var restored = false
         if plan.wasRunning {
             // pi's own session names its model; another harness is started on the one it ran.
-            switch await startForHandOff(agentID, model: plan.from == .pi ? nil : plan.previousModel) {
+            let model = plan.preserveSettings ? plan.model : (plan.from == .pi ? nil : plan.previousModel)
+            switch await startForHandOff(agentID, model: model, thinking: plan.preserveSettings ? plan.thinking : nil) {
             case .served: restored = true
             case .failed(let why): await keepRefusedStart(agentID, error: AgentStartFailure(message: why), silentOnly: true)
             }
@@ -916,5 +1002,6 @@ extension SessionServer {
         for waiter in pending.waiters { waiter.reply(answer) }
         if rpcThread(forAgent: agentID)?.session.isAlive == true { projectRuntimeReady(agentID: agentID) }
         else { projectRuntimeExited(agentID: agentID) }
+        restartForMCPRefresh(agentID)
     }
 }

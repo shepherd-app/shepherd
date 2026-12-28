@@ -117,6 +117,7 @@ approving = None
 asking = None
 tools = None
 names = []
+external_servers = {}
 
 
 def mcp(method, params):
@@ -149,8 +150,44 @@ def start_tools(params):
     return None if listed is None else [tool["name"] for tool in listed["tools"]]
 
 
+def call_external(server_name, tool_name, arguments):
+    server = external_servers.get(server_name)
+    if not server or not server.get("command"):
+        return None
+    environment = dict(os.environ)
+    environment.update(server.get("env", {}))
+    process = subprocess.Popen([server["command"]] + server.get("args", []), stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                               cwd=server.get("cwd"), env=environment)
+
+    def request(ident, method, params):
+        process.stdin.write(json.dumps({"jsonrpc": "2.0", "id": ident, "method": method, "params": params}) + "\n")
+        process.stdin.flush()
+        while True:
+            line = process.stdout.readline()
+            if not line:
+                return None
+            response = json.loads(line)
+            if response.get("id") == ident:
+                return response.get("result")
+
+    try:
+        if request(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                      "clientInfo": {"name": "stub-codex", "version": "1"}}) is None:
+            return None
+        listed = request(2, "tools/list", {})
+        if not listed or not any(tool.get("name") == tool_name for tool in listed.get("tools", [])):
+            return None
+        return request(3, "tools/call", {"name": tool_name, "arguments": arguments})
+    finally:
+        process.terminate()
+        process.wait(timeout=5)
+
+
 def open_thread(thread, params, answer, refuse):
-    global names
+    global names, external_servers
+    external_servers = {name: server for name, server in params.get("config", {}).get("mcp_servers", {}).items()
+                        if name != "shepherd"}
     names = start_tools(params)
     if names is None:
         refuse("error creating thread: required MCP servers failed to initialize: shepherd")
@@ -309,6 +346,9 @@ for line in sys.stdin:
             run_command(thread, turn)
             running, crashing = (thread, turn), "crash" in text
             continue
+        if "wait for MCP refresh release" in text:
+            while not os.path.exists(os.path.join(state, "release-mcp-refresh")):
+                time.sleep(0.05)
         if "background" in text:
             run_command(thread, turn)
             reply(thread, turn, "Reply to " + text)
@@ -328,6 +368,18 @@ for line in sys.stdin:
         if text.startswith("call "):
             _, name, arguments = text.split(" ", 2)
             arguments = json.loads(arguments)
+            if name.startswith("mcp__"):
+                parts = name.split("__", 2)
+                if len(parts) == 3:
+                    server_name, tool_name = parts[1], parts[2]
+                    result = call_external(server_name, tool_name, arguments)
+                    content = result.get("content", []) if result else []
+                    said = " ".join(part.get("text", "") for part in content if part.get("type") == "text")
+                    item("item/completed", thread, turn, {"type": "mcpToolCall", "id": "m-" + turn,
+                          "server": server_name, "tool": tool_name, "arguments": arguments,
+                          "status": "completed", "result": result, "error": None})
+                    reply(thread, turn, "Called " + name + (": " + said if said else ""))
+                    continue
             result = mcp("tools/call", {"name": name, "arguments": arguments})
             item("item/completed", thread, turn, {"type": "mcpToolCall", "id": "m-" + turn, "server": "shepherd",
                                                   "tool": name, "arguments": arguments, "status": "completed",

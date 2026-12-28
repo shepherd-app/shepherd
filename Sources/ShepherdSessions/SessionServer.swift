@@ -489,6 +489,11 @@ public final class SessionServer: @unchecked Sendable {
     @MainActor private var checkedBuild: (build: String, starts: Bool, at: ContinuousClock.Instant)?
     /// Sessions a previous build launched: each still runs that build's engine (`refreshAdoptedEngines`).
     private var adoptedSessions: Set<SessionID> = []
+    /// Approved MCP settings saved during a live thread turn, waiting for that exact session and Project assignment to reach a safe boundary.
+    var pendingMCPRefreshes: [AgentID: PendingMCPRefresh] = [:]
+    var mcpRefreshRetryScheduled = false
+    /// Test seam for moving a Project assignment after refresh enqueue but before server-queue acceptance.
+    var mcpRefreshAcceptanceGate: (@Sendable (AgentID, @escaping @Sendable () -> Void) -> Void)?
     /// The questions open as this build took its agents over, whose banners the build before posted. Written once by
     /// `adoptHandoff`, and read only after it returns.
     private(set) var adoptedQuestions: [AgentID: String] = [:]
@@ -1387,6 +1392,18 @@ public final class SessionServer: @unchecked Sendable {
     /// Jobs handed to the app's window (`relayToApp`), by token.
     private var appRelays: [Int: (fd: Int32, answer: (AppRelayResult?) -> Void)] = [:]
     private var nextAppRelayToken = 0
+    private struct PendingMCPSetup: Sendable {
+        var fd: Int32
+        var requestID: Int
+        var agentID: AgentID
+        var ownerSpaceID: SpaceID
+        var destinationSpaceID: SpaceID?
+        var sessionID: SessionID?
+        var refreshAssignment: MCPRefreshAssignmentFence
+    }
+    /// MCP setup proposals awaiting a decision, by proposal ID. Server queue only.
+    private var pendingMCPSetups: [UUID: PendingMCPSetup] = [:]
+    private var cancellingMCPSetups = Set<UUID>()
     /// How long a relay waits for the app to connect (or reconnect) before it fails.
     var designRelayReconnectWait: TimeInterval = 5
     /// How long a run may hear nothing from pi while it waits on the model (`RPCThreadState+Stall`).
@@ -6095,6 +6112,292 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
+    /// An agent's `mcp_setup`: validates bounded fields, resolves its owning space, and waits for the app's add flow.
+    private func mcpSetup(id: Int, agentID: AgentID, request: MCPSetupDraft, client: ExtensionConnection) {
+        func refuse(_ code: String, _ message: String) { reply(.error(id: id, code: code, message: message), to: client) }
+        // Pi's extension requests use a short-lived socket, so `client.agentID` is not set. The
+        // caller identity was checked from this socket's peer PID in `handleLine`.
+        let isBoundPi = client.hostTools == nil && connection(client, speaksFor: agentID)
+        let isBoundHostTool = client.hostTools.map { binding in
+            binding.agentID == agentID && hostToolsBindingLive(agentID: binding.agentID, sessionID: binding.sessionID)
+        } ?? false
+        guard isBoundPi || isBoundHostTool else {
+            refuse("not_requester", "MCP setup can only be requested by the bound interactive thread.")
+            return
+        }
+        guard !pendingMCPSetups.values.contains(where: { $0.agentID == agentID && $0.requestID == id }) else {
+            refuse("duplicate_request", "This MCP setup request is already waiting for a user decision.")
+            return
+        }
+        let state = store.state
+        guard let agent = state.agents.first(where: { $0.id == agentID }) else {
+            refuse("no_such_agent", "The requesting thread is no longer available.")
+            return
+        }
+        guard !state.isDesignAgent(agent), agent.designID == nil, agent.coordinatorFor == nil,
+              agent.startedBy == nil, agent.dispatchedFrom == nil, agent.automationOrigin == nil,
+              !Self.unattendedAgentIDs(in: state).contains(agentID) else {
+            refuse("not_interactive", "MCP setup proposals are available from an interactive thread.")
+            return
+        }
+        let sessionID = client.hostTools?.sessionID ?? mcpSetupBoundSessionID(agentID, state: state)
+        if let binding = client.hostTools, (binding.agentID != agentID || binding.sessionID != sessionID
+                                             || !hostToolsBindingLive(agentID: agentID, sessionID: binding.sessionID)) {
+            refuse("stale_request", "The requesting thread's live session changed. Submit the proposal again.")
+            return
+        }
+        if client.hostTools == nil, mcpSetupBoundSessionID(agentID, state: state) != sessionID {
+            refuse("stale_request", "The requesting thread's live session changed. Submit the proposal again.")
+            return
+        }
+        let nameScalars = request.name.unicodeScalars
+        let nameCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
+        guard (1...64).contains(request.name.utf8.count), nameScalars.allSatisfy(nameCharacters.contains) else {
+            refuse("invalid_name", "Use a server name with letters, digits, hyphens or underscores, up to 64 bytes.")
+            return
+        }
+        let remote = request.url != nil
+        let local = request.command != nil
+        guard remote != local else {
+            refuse("invalid_server", "Provide either a remote URL or a local command and arguments.")
+            return
+        }
+        if let urlText = request.url {
+            guard urlText == urlText.trimmingCharacters(in: .whitespacesAndNewlines), urlText.utf8.count <= 2048,
+                  let url = URL(string: urlText), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                  url.host != nil, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+                  request.command == nil, request.args.isEmpty else {
+                refuse("invalid_url", "Use an HTTP or HTTPS URL without embedded credentials, query or fragment.")
+                return
+            }
+        } else if let command = request.command {
+            let argumentBytes = request.args.reduce(0) { $0 + $1.utf8.count }
+            let hasControls = command.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+                || request.args.contains { value in value.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) } }
+            let credentialValues = [command] + request.args
+            let credentialFlags: Set<String> = ["--header", "--headers", "--http-header", "--env", "--env-file", "-e",
+                                                "--api-key", "--apikey", "--api_key", "--key", "--private-key", "--token",
+                                                "--access-token", "--auth-token", "--secret", "--password", "--passwd",
+                                                "--credential", "--credentials", "--authorization", "--client-secret"]
+            let credentialWords: Set<String> = ["token", "secret", "password", "passwd", "credential", "credentials",
+                                                "authorization", "apikey", "bearer", "basic", "accesskey", "clientsecret"]
+            let credentialArgument = credentialValues.contains { value in
+                let argument = value.lowercased()
+                if argument.contains("${") || argument.contains("keychain:") || argument.contains("bearer ") || argument.contains("basic ") {
+                    return true
+                }
+                let flag = String(argument.split(separator: "=", maxSplits: 1).first ?? "").trimmingCharacters(in: .whitespaces)
+                if value == "-H" || credentialFlags.contains(flag) { return true }
+                if argument.range(of: #"^[A-Z_][A-Z0-9_]{0,63}=.+$"#, options: .caseInsensitive) != nil { return true }
+                let words = argument.split { !$0.isLetter && !$0.isNumber }.map(String.init)
+                return words.contains(where: credentialWords.contains)
+            }
+            guard !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, command.utf8.count <= 1024,
+                  request.args.count <= 64, argumentBytes <= 8192, !hasControls, !credentialArgument else {
+                refuse("invalid_command", credentialArgument
+                       ? "Credential flags and values are not accepted in MCP setup arguments; add credentials in the user-reviewed fields."
+                       : "Use a local command up to 1,024 bytes and at most 64 plain arguments.")
+                return
+            }
+        }
+
+        let scope: MCPSetupScope
+        let spaceID: SpaceID?
+        switch request.destination {
+        case .global:
+            scope = .global
+            spaceID = nil
+        case .owningSpace:
+            guard let space = state.spaces.first(where: { $0.id == agent.spaceID && !$0.hidden }) else {
+                refuse("no_owning_space", "This thread has no editable owning space. Choose global MCP servers.")
+                return
+            }
+            scope = .space(space.id, name: space.name)
+            spaceID = space.id
+        }
+
+        let proposal = MCPSetupProposal(agentID: agentID, ownerSpaceID: agent.spaceID, sessionID: sessionID, scope: scope, draft: request,
+                                        expiresAt: Date().addingTimeInterval(300).timeIntervalSince1970 * 1000)
+        pendingMCPSetups[proposal.id] = PendingMCPSetup(fd: client.fd, requestID: id, agentID: agentID,
+                                                        ownerSpaceID: agent.spaceID, destinationSpaceID: spaceID,
+                                                        sessionID: sessionID,
+                                                        refreshAssignment: mcpRefreshAssignment(for: agentID, in: state))
+        relayToApp(.mcpSetup(proposal: proposal)) { [weak self, weak client] result in
+            guard let self, let pending = self.pendingMCPSetups[proposal.id],
+                  pending.fd == client?.fd, pending.requestID == id,
+                  let client, self.clients[client.fd] === client else { return }
+            let currentState = self.store.state
+            guard let current = currentState.agents.first(where: { $0.id == agentID }) else {
+                self.pendingMCPSetups.removeValue(forKey: proposal.id)
+                self.cancellingMCPSetups.remove(proposal.id)
+                self.reply(.error(id: id, code: "stale_request", message: "The requesting thread is no longer available."), to: client)
+                return
+            }
+            let stillOwnsScope = current.spaceID == pending.ownerSpaceID && (pending.destinationSpaceID.map { targetID in
+                current.spaceID == targetID && currentState.spaces.contains(where: { space in space.id == targetID && !space.hidden })
+            } ?? true)
+            guard !currentState.isDesignAgent(current), current.designID == nil, current.coordinatorFor == nil,
+                  current.startedBy == nil, current.dispatchedFrom == nil, current.automationOrigin == nil,
+                  !Self.unattendedAgentIDs(in: currentState).contains(agentID),
+                  stillOwnsScope, self.mcpSetupCallerSessionIsCurrent(pending, client: client, state: currentState) else {
+                self.pendingMCPSetups.removeValue(forKey: proposal.id)
+                self.cancellingMCPSetups.remove(proposal.id)
+                self.reply(.error(id: id, code: "stale_request", message: "The requesting thread or its MCP scope changed. Submit the proposal again."), to: client)
+                return
+            }
+            guard let result else {
+                self.pendingMCPSetups.removeValue(forKey: proposal.id)
+                self.cancellingMCPSetups.remove(proposal.id)
+                self.reply(.error(id: id, code: "review_unavailable", message: "The local Shepherd app did not complete MCP setup review."), to: client)
+                return
+            }
+            if case .failed("stale_request", _) = result {
+                self.pendingMCPSetups.removeValue(forKey: proposal.id)
+                self.cancellingMCPSetups.remove(proposal.id)
+                self.reply(.error(id: id, code: "stale_request", message: "The approved MCP configuration or requesting thread changed. Submit the proposal again."), to: client)
+                return
+            }
+            guard case .mcpSetup(let outcome, let configReceipt) = result else {
+                self.pendingMCPSetups.removeValue(forKey: proposal.id)
+                self.cancellingMCPSetups.remove(proposal.id)
+                self.reply(.error(id: id, code: "invalid_reply", message: "The local Shepherd app returned an unexpected MCP setup result."), to: client)
+                return
+            }
+            guard outcome == .saved else {
+                self.pendingMCPSetups.removeValue(forKey: proposal.id)
+                self.cancellingMCPSetups.remove(proposal.id)
+                self.reply(.mcpSetup(id: id, scope: proposal.scope, outcome: outcome), to: client)
+                return
+            }
+            let cancelled = self.cancellingMCPSetups.contains(proposal.id)
+            Task { @MainActor [weak self, weak client] in
+                guard let self, let client else { return }
+                let requested = cancelled ? false : await self.requestMCPSetupRefreshIfCurrent(
+                    pending, proposalID: proposal.id, scope: proposal.scope, configReceipt: configReceipt)
+                self.queue.async {
+                    guard let latest = self.pendingMCPSetups.removeValue(forKey: proposal.id),
+                          latest.fd == client.fd, latest.requestID == id,
+                          self.clients[client.fd] === client else { return }
+                    let cancelledDuringAcceptance = self.cancellingMCPSetups.contains(proposal.id)
+                    self.cancellingMCPSetups.remove(proposal.id)
+                    let finalState = self.store.state
+                    guard let finalAgent = finalState.agents.first(where: { $0.id == agentID }),
+                          finalAgent.spaceID == latest.ownerSpaceID,
+                          (latest.destinationSpaceID.map({ targetID in
+                              finalState.spaces.contains(where: { $0.id == targetID && !$0.hidden })
+                                  && finalAgent.spaceID == targetID
+                          }) ?? true),
+                          self.mcpSetupCallerSessionIsCurrent(latest, client: client, state: finalState) else {
+                        self.reply(.error(id: id, code: "stale_request", message: "The requesting thread or its MCP scope changed. Submit the proposal again."), to: client)
+                        return
+                    }
+                    let assignmentCurrent = self.mcpRefreshAssignmentIsCurrent(agentID, expected: latest.refreshAssignment, in: finalState)
+                    guard let finalOutcome = mcpSetupOutcomeAfterSavedConfig(
+                        refreshAccepted: requested, cancelled: cancelled || cancelledDuringAcceptance,
+                        assignmentCurrent: assignmentCurrent) else {
+                        self.reply(.error(id: id, code: "stale_request", message: "The requesting thread or its MCP scope changed. Submit the proposal again."), to: client)
+                        return
+                    }
+                    self.reply(.mcpSetup(id: id, scope: proposal.scope, outcome: finalOutcome), to: client)
+                }
+            }
+        }
+    }
+
+    /// Server queue: the Pi peer or host-tools session and its owner still match the proposal.
+    private func mcpSetupCallerSessionIsCurrent(_ pending: PendingMCPSetup, client: ExtensionConnection, state: ShepherdState) -> Bool {
+        if let binding = client.hostTools {
+            return binding.agentID == pending.agentID && binding.sessionID == pending.sessionID
+                && hostToolsBindingLive(agentID: pending.agentID, sessionID: binding.sessionID)
+        }
+        guard connection(client, speaksFor: pending.agentID) else { return false }
+        return mcpSetupBoundSessionID(pending.agentID, state: state) == pending.sessionID
+    }
+
+    /// Server queue: the requesting agent's live pane session, if it has been bound yet.
+    private func mcpSetupBoundSessionID(_ agentID: AgentID, state: ShepherdState) -> SessionID? {
+        guard let agent = state.agents.first(where: { $0.id == agentID }), let paneID = agent.paneID,
+              let sessionID = state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: paneID)?.sessionID,
+              self.agentID(forSession: sessionID) == agentID,
+              let (session, _) = rpcSession(sessionID), session.isAlive, session.launchAgentID == agentID else { return nil }
+        return sessionID
+    }
+
+    /// Main actor: revalidates the approved save against the live owner and session before requesting a refresh.
+    @MainActor
+    private func requestMCPSetupRefreshIfCurrent(_ pending: PendingMCPSetup, proposalID: UUID,
+                                                  scope: MCPSetupScope, configReceipt: MCPSetupConfigReceipt?) async -> Bool? {
+        let currentState = state
+        guard let current = currentState.agents.first(where: { $0.id == pending.agentID }),
+              current.spaceID == pending.ownerSpaceID, !currentState.isDesignAgent(current), current.designID == nil,
+              current.coordinatorFor == nil, current.startedBy == nil, current.dispatchedFrom == nil,
+              current.automationOrigin == nil, !Self.unattendedAgentIDs(in: currentState).contains(pending.agentID),
+              pending.destinationSpaceID.map({ targetID in
+                  current.spaceID == targetID && currentState.spaces.contains(where: { $0.id == targetID && !$0.hidden })
+              }) ?? true else { return nil }
+        let currentSessionID = current.paneID.flatMap { paneID in
+            currentState.tabs.first(where: { $0.id == current.tabID })?.layout.leaf(withID: paneID)?.sessionID
+        }
+        if let configReceipt,
+           !mcpSetupReceiptIsCurrent(configReceipt, proposalID: proposalID, scope: scope, pending: pending, state: currentState) {
+            return nil
+        }
+        guard let expectedSessionID = pending.sessionID else { return false }
+        guard currentSessionID == expectedSessionID else { return nil }
+        guard mcpRefreshAssignmentIsCurrent(pending.agentID, expected: pending.refreshAssignment, in: currentState) else { return false }
+        let acceptingIf: @Sendable () -> Bool = { [weak self] in
+            guard let self,
+                  let latest = self.pendingMCPSetups[proposalID],
+                  latest.fd == pending.fd, latest.requestID == pending.requestID, latest.agentID == pending.agentID,
+                  latest.ownerSpaceID == pending.ownerSpaceID, latest.destinationSpaceID == pending.destinationSpaceID,
+                  latest.sessionID == pending.sessionID, latest.refreshAssignment == pending.refreshAssignment,
+                  !self.cancellingMCPSetups.contains(proposalID),
+                  let client = self.clients[latest.fd] else { return false }
+            let latestState = self.store.state
+            guard let agent = latestState.agents.first(where: { $0.id == latest.agentID }),
+                  agent.spaceID == latest.ownerSpaceID, !latestState.isDesignAgent(agent), agent.designID == nil,
+                  agent.coordinatorFor == nil, agent.startedBy == nil, agent.dispatchedFrom == nil,
+                  agent.automationOrigin == nil, !Self.unattendedAgentIDs(in: latestState).contains(latest.agentID),
+                  (latest.destinationSpaceID.map { targetID in
+                      targetID == agent.spaceID && latestState.spaces.contains { $0.id == targetID && !$0.hidden }
+                  } ?? true),
+                  self.mcpSetupCallerSessionIsCurrent(latest, client: client, state: latestState),
+                  self.mcpRefreshAssignmentIsCurrent(latest.agentID, expected: latest.refreshAssignment, in: latestState) else { return false }
+            return true
+        }
+        return await requestMCPRefresh(for: pending.agentID, sessionID: expectedSessionID,
+                                       assignment: pending.refreshAssignment, acceptingIf: acceptingIf)
+    }
+
+    /// Main actor: a successful OAuth result may refresh only the exact entry the app says it saved.
+    /// Older clients omit the receipt and retain their existing non-OAuth save behavior.
+    private func mcpSetupReceiptIsCurrent(_ receipt: MCPSetupConfigReceipt, proposalID: UUID,
+                                          scope: MCPSetupScope, pending: PendingMCPSetup, state: ShepherdState) -> Bool {
+        guard receipt.signature.count == 64,
+              receipt.signature.allSatisfy({ $0.isHexDigit }) else { return false }
+        let file: MCPConfigFile
+        switch scope.kind {
+        case .global:
+            guard pending.destinationSpaceID == nil else { return false }
+            file = mcpConfigFile
+        case .space:
+            guard let spaceID = scope.spaceID, pending.destinationSpaceID == spaceID,
+                  pending.ownerSpaceID == spaceID,
+                  let space = state.spaces.first(where: { $0.id == spaceID && !$0.hidden }) else { return false }
+            let root = space.path == "~" ? hooks.home
+                : (space.path.hasPrefix("~/") ? hooks.home + space.path.dropFirst(1) : space.path)
+            file = MCPConfigFile(url: URL(fileURLWithPath: root, isDirectory: true)
+                .appendingPathComponent(".shepherd", isDirectory: true).appendingPathComponent("mcp.json"))
+        }
+        guard case .document(let document) = file.read(), let entry = document.server(receipt.name) else { return false }
+        let normalizedName = receipt.name.replacingOccurrences(of: "-", with: "_")
+        guard document.servers.filter({ $0.name.replacingOccurrences(of: "-", with: "_") == normalizedName }).count == 1 else {
+            return false
+        }
+        return receipt.signature == MCPSetupConfigSignature.make(proposalID: proposalID, scope: scope,
+                                                                  name: entry.name, entry: entry.json)
+    }
+
     /// Server queue: an agent's app tool. Its space and folder are read here; the apps files and
     /// processes off the queue (`AppTools`), and the answer comes back to the queue.
     private func appTool(id: Int, agentID: AgentID, action: AppToolAction, name: String?, lines: Int?, edit: AppToolEdit?, client: ExtensionConnection) {
@@ -7427,6 +7730,11 @@ public final class SessionServer: @unchecked Sendable {
                 + "(\(client.queuedReplyBytes) B unwritten)")
         }
         hostUpdateRequests[.client(client.fd)] = nil
+        for proposalID in pendingMCPSetups.filter({ $0.value.fd == client.fd }).map(\.key) {
+            pendingMCPSetups[proposalID] = nil
+            cancellingMCPSetups.remove(proposalID)
+            relayToApp(.mcpSetupCancelled(proposalID: proposalID)) { _ in }
+        }
         let parked = parkedForUpdate.filter { $0.value.fd == client.fd }.keys
         if !parked.isEmpty {
             for agentID in parked { parkedForUpdate[agentID] = nil }
@@ -7821,9 +8129,13 @@ public final class SessionServer: @unchecked Sendable {
             }
             finishAgentRequest(token, result: result)
         case .cancelAgentRequest(let id, let agentID):
-            guard client.agentID == agentID else { return }
+            guard connection(client, speaksFor: agentID) else { return }
             for (token, pending) in agentRequests where pending.caller === client && pending.id == id && !pending.deletionConfirmed {
                 finishAgentRequest(token, result: .init(text: "request cancelled", code: "cancelled"))
+            }
+            for proposalID in pendingMCPSetups.filter({ $0.value.fd == client.fd && $0.value.requestID == id && $0.value.agentID == agentID }).map(\.key) {
+                guard cancellingMCPSetups.insert(proposalID).inserted else { continue }
+                relayToApp(.mcpSetupCancelled(proposalID: proposalID)) { _ in }
             }
         case .editProject(let id, let agentID, let projectID, let request):
             routeProjectRequest(.edit(projectID: projectID, request: request), agentID: agentID, requestID: id, client: client)
@@ -8002,6 +8314,8 @@ public final class SessionServer: @unchecked Sendable {
             routeReviewRequest(.start(agentID: agentID, cwd: cwd, reference: reference), requestID: id, client: client)
         case .suggestInstruction(let id, let agentID, let line, let reason, let file):
             suggestInstruction(id: id, agentID: agentID, line: line, reason: reason, file: file, client: client)
+        case .mcpSetup(let id, let agentID, let request):
+            mcpSetup(id: id, agentID: agentID, request: request, client: client)
         case .designList(let id, let agentID):
             guard designsServed else {
                 reply(.error(id: id, code: "design_disabled", message: "The Design tool experiment is off."), to: client)
@@ -9356,6 +9670,7 @@ public final class SessionServer: @unchecked Sendable {
              .paneOpened(let id, _),
              .paneContent(let id, _, _),
              .reviewResult(let id, _), .generatedTitle(let id, _), .appResult(let id, _), .loopResult(let id, _),
+             .mcpSetup(let id, _, _),
              .automations(let id, _),
              .agents(let id, _, _),
              .fleetHosts(let id, _), .fleetDispatch(let id, _), .fleetDispatches(let id, _, _),
@@ -11751,16 +12066,22 @@ public final class SessionServer: @unchecked Sendable {
         queue.async { [self] in
             let confirmation: Bool
             if case .confirmFastSpawn = job { confirmation = true } else { confirmation = false }
-            guard let app = clients.values.first(where: {
-                $0.isLocal && $0.authenticated && $0.clientCapabilities.contains(RemoteProtocol.appRelayCapability)
-                    && (!confirmation || $0.clientCapabilities.contains(RemoteProtocol.fastSpawnConfirmationCapability))
+            let requiredCapability: String? = switch job {
+            case .mcpSetup, .mcpSetupCancelled: RemoteProtocol.mcpSetupCapability
+            default: nil
+            }
+            guard let app = clients.values.first(where: { client in
+                client.isLocal && client.authenticated && client.clientCapabilities.contains(RemoteProtocol.appRelayCapability)
+                    && (!confirmation || client.clientCapabilities.contains(RemoteProtocol.fastSpawnConfirmationCapability))
+                    && (requiredCapability.map { client.clientCapabilities.contains($0) } ?? true)
             }) else { return answer(nil) }
             nextAppRelayToken += 1
             let token = nextAppRelayToken
             appRelays[token] = (app.fd, answer)
             send(.appRelay(token: token, job: job), to: app)
-            if confirmation {
-                queue.asyncAfter(deadline: .now() + 60) { [weak self] in
+            let timeout: TimeInterval? = confirmation ? 60 : (requiredCapability == nil ? nil : 330)
+            if let timeout {
+                queue.asyncAfter(deadline: .now() + timeout) { [weak self] in
                     self?.appRelays.removeValue(forKey: token)?.answer(nil)
                 }
             }
@@ -14979,8 +15300,15 @@ extension SessionServer {
             nextDeliveryID: nextPeerDeliveryID,
             kept: keptStarts.map { HostHandoff.Kept(session: $0.key, problem: $0.value.problem, openingPrompts: $0.value.openingPrompts) },
             retired: retiredRPCSessions, waitingForEngine: waitingForPi,
-            moves: harnessSwitches.map { HostHandoff.Move(agentID: $0.key, operationID: $0.value.operationID, target: $0.value.target, model: $0.value.model) },
-            designMerges: designGitMerges, continueOnSwitchedAccount: continueOnSwitchedAccount)
+            moves: harnessSwitches.map {
+                HostHandoff.Move(agentID: $0.key, operationID: $0.value.operationID, target: $0.value.target, model: $0.value.model,
+                                 mcpRefreshAssignment: $0.value.mcpRefreshAssignment)
+            },
+            designMerges: designGitMerges, continueOnSwitchedAccount: continueOnSwitchedAccount,
+            mcpRefreshes: pendingMCPRefreshes.map {
+                HostHandoff.MCPRefresh(agentID: $0.key, sessionID: $0.value.sessionID, assignment: $0.value.assignment)
+            }
+                .sorted { $0.agentID.rawValue < $1.agentID.rawValue })
     }
 
     /// Server queue, once the agents and their connections are back.
@@ -15014,7 +15342,15 @@ extension SessionServer {
         waitingForPi.merge(held.waitingForEngine) { $1 + $0 }
         for move in held.moves {
             guard let thread = rpcThread(forAgent: move.agentID) else { continue }
+            if let assignment = move.mcpRefreshAssignment,
+               !mcpRefreshAssignmentIsCurrent(move.agentID, expected: assignment, in: store.state) {
+                thread.heldForHandOff = false
+                thread.handOffBegan = false
+                thread.drainIfReady()
+                continue
+            }
             let pending = HarnessSwitchPending(operationID: move.operationID, target: move.target, model: move.model, source: thread)
+            pending.mcpRefreshAssignment = move.mcpRefreshAssignment
             pending.projectPick = projectModelPick(move.agentID, model: move.target.qualified(move.model))
             harnessSwitches[move.agentID] = pending
             // Its engine was already asked to hold at its next boundary.
@@ -15029,6 +15365,15 @@ extension SessionServer {
             }
         }
         continueOnSwitchedAccount = held.continueOnSwitchedAccount
+        for refresh in held.mcpRefreshes ?? [] {
+            let assignment = refresh.assignment ?? mcpRefreshAssignment(for: refresh.agentID, in: store.state)
+            // Older handoffs had no assignment fence. Keep their ordinary-thread behavior, but never infer authority
+            // for a Project worker from whichever task happens to use its Agent now.
+            guard refresh.assignment != nil || assignment == .ordinary,
+                  mcpRefreshAssignmentIsCurrent(refresh.agentID, expected: assignment, in: store.state) else { continue }
+            pendingMCPRefreshes[refresh.agentID] = PendingMCPRefresh(sessionID: refresh.sessionID, assignment: assignment)
+        }
+        if !pendingMCPRefreshes.isEmpty { retryMCPRefreshesLater() }
     }
 
     private func adoptConnection(_ saved: HostHandoff.Connection) {

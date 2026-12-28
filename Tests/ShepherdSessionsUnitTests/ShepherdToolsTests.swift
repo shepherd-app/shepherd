@@ -33,9 +33,9 @@ struct ShepherdToolsTests {
     // MARK: Which tools
 
     @Test func aThreadGetsEveryTool() {
-        let expected = Self.terminals + ["notify"] + Self.apps + Self.projects + Self.agents + Self.fleet + Self.automations + Self.loops + Self.review
+        let expected = Self.terminals + ["notify"] + Self.apps + Self.projects + Self.agents + Self.fleet + Self.automations + Self.loops + Self.review + ["mcp_setup"]
         #expect(names([:]) == expected)
-        #expect(expected.count == 54, "every tool of the extension but a loop step's own, and the review tool")
+        #expect(expected.count == 55, "every tool of the extension but a loop step's own, and the review and MCP setup tools")
     }
 
     @Test func aWatchAgentGetsNoToolThatReachesOtherThreadsAutomationsOrLoops() {

@@ -23,7 +23,7 @@ extension ProjectsModel {
         }
     }
 
-    func beginMCPSignIn(_ name: String) {
+    func beginMCPSignIn(_ name: String, completed: @escaping @MainActor (Bool) -> Void = { _ in }) {
         guard mcpEditable, !dirty, let selected, selected.host.supportsMCP, let file = selectedFile,
               let entry = mcp.entries.first(where: { $0.name == name }), ProjectMCPConfiguration.usesOAuth(entry),
               let url = entry.url.flatMap(URL.init(string:)) else { return }
@@ -34,7 +34,7 @@ extension ProjectsModel {
                 return await self.runProjectMCP(host: selected.host, directory: selected.project.directory, file: file.path,
                                                 action: .login(server: name), onLine: onLine)
             }, openURL: openMCPURL, copy: copyMCPLink,
-            finished: { [weak self] in Task { await self?.refreshMCPCredentials() } })
+            finished: { [weak self] in Task { await self?.refreshMCPCredentials() } }, completed: completed)
         mcpSignIn = flow
         flow.start()
     }

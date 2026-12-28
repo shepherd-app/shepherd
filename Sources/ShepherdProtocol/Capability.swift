@@ -13,6 +13,8 @@ public struct Capability: RawRepresentable, Hashable, Sendable {
     public static let agentRestart = Capability("agent.restart.v1")
     public static let fastSpawnConfirmation = Capability("appRelay.fastSpawn.v1")
     public static let appRelay = Capability("appRelay.v1")
+    /// The local app can review an agent's bounded MCP server proposal in its normal add flow.
+    public static let mcpSetup = Capability("appRelay.mcpSetup.v1")
     public static let apps = Capability("apps.v1")
     public static let appsV2 = Capability("apps.v2")
     public static let automationTriggers = Capability("automationTriggers.v1")

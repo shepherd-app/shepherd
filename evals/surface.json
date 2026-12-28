@@ -3026,6 +3026,52 @@
       }
     },
     {
+      "description" : "Ask Shepherd to open its existing Add MCP server flow with a reviewable draft. Choose global or your owning space. Provide either a remote HTTP(S) URL or a local command with argv. The user sees the exact scope and server, may edit it, then saves or cancels. This proposal never writes config, probes a URL, or starts a command. No headers, credentials, environment values, config paths, or raw JSON are accepted.",
+      "name" : "mcp_setup",
+      "parameters" : {
+        "additionalProperties" : false,
+        "properties" : {
+          "args" : {
+            "description" : "Arguments for the local command (8,192 UTF-8 bytes total)",
+            "items" : {
+              "maxLength" : 8192,
+              "type" : "string"
+            },
+            "maxItems" : 64,
+            "type" : "array"
+          },
+          "command" : {
+            "description" : "Local executable command; use this or url",
+            "maxLength" : 1024,
+            "type" : "string"
+          },
+          "destination" : {
+            "description" : "Global MCP settings or the space that owns this thread",
+            "enum" : [
+              "global",
+              "owning_space"
+            ],
+            "type" : "string"
+          },
+          "name" : {
+            "description" : "Server name, letters/digits/hyphen/underscore, up to 64 bytes",
+            "maxLength" : 64,
+            "type" : "string"
+          },
+          "url" : {
+            "description" : "Remote HTTP(S) MCP URL without embedded credentials, query or fragment; use this or command",
+            "maxLength" : 2048,
+            "type" : "string"
+          }
+        },
+        "required" : [
+          "name",
+          "destination"
+        ],
+        "type" : "object"
+      }
+    },
+    {
       "description" : "Send the user a system notification through Shepherd. Use when something they asked to be told about has happened: a condition met, a watched process finished, a result ready.",
       "name" : "notify",
       "parameters" : {

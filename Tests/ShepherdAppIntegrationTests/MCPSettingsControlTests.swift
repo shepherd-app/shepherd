@@ -43,6 +43,18 @@ struct MCPSettingsControlTests {
         }
     }
 
+    @Test func aProposedRemoteServerIsNotProbedBeforeTheUserActs() async {
+        await #expect(processExitsWith: .success) {
+            await recordingErrors { try await Self.openingAnUnprobedProposal() }
+        }
+    }
+
+    @Test func anOAuthProposalWaitsForSuccessAndCancellationReportsNoRefresh() async {
+        await #expect(processExitsWith: .success) {
+            await recordingErrors { try await Self.anOAuthSetupReportsOnlyItsSavedConfigurationAfterSuccessfulFakeLogin() }
+        }
+    }
+
     // MARK: Fixtures
 
     /// pi's `mcp` subcommands, scripted: `list --json` answers `list`, `login` streams its address
@@ -96,14 +108,28 @@ struct MCPSettingsControlTests {
         func open(_ url: URL) { lock.withLock { opened.append(url) } }
     }
 
+    final class CountingHTTP: MCPHTTP, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _calls = 0
+        var calls: Int { lock.withLock { _calls } }
+        func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+            lock.withLock { _calls += 1 }
+            throw URLError(.cannotConnectToHost)
+        }
+        func headers(_ request: URLRequest) async throws -> HTTPURLResponse {
+            lock.withLock { _calls += 1 }
+            throw URLError(.cannotConnectToHost)
+        }
+    }
+
     @MainActor
     static func store(config: String, cli: RecordingCLI, pasteboard: Pasteboard, secrets: InMemorySecretStore = InMemorySecretStore(),
-                      auth: Data? = nil) throws -> MCPStore {
+                      auth: Data? = nil, http: MCPHTTP = URLSessionHTTP()) throws -> MCPStore {
         let directory = try makeScratchDirectory()
         let file = directory.appendingPathComponent("mcp.json")
         try Data(config.utf8).write(to: file)
         return MCPStore(dependencies: .init(
-            file: MCPConfigFile(url: file), secrets: secrets, http: URLSessionHTTP(), cli: cli, preparePi: { nil }, authData: { auth },
+            file: MCPConfigFile(url: file), secrets: secrets, http: http, cli: cli, preparePi: { nil }, authData: { auth },
             openURL: { pasteboard.open($0) }, copy: { pasteboard.copy($0) }, now: { Date() }))
     }
 
@@ -312,10 +338,13 @@ struct MCPSettingsControlTests {
         cli.blocksLogin = true
         let store = try store(config: "{}", cli: cli, pasteboard: Pasteboard())
         var closed = 0
+        var completedOAuth: [(MCPServerEntry, Bool)] = []
         // A pasted URL that answered and wants OAuth, as the sheet's check leaves it.
         let draft = AddMCPServerSheet.Draft(name: "notion", url: "https://mcp.notion.com/mcp", check: .oauth(name: "Notion MCP", provider: "Notion"))
         let window = OffscreenWindow(size: CGSize(width: 720, height: 700), dark: true,
-                                     AddMCPServerSheet(store: store, initialKind: .remote, editing: nil, draft: draft) { closed += 1 })
+                                     AddMCPServerSheet(store: store, initialKind: .remote, editing: nil, draft: draft,
+                                                       onSaved: { _ in },
+                                                       onOAuthCompleted: { entry, succeeded in completedOAuth.append((entry, succeeded)) }) { closed += 1 })
         defer { window.close() }
         try await eventuallyOnMain("the add sheet to draw") { window.controls().contains { $0.label == "Add and sign in" } }
         // The kinds and sign-in choices are segments; Header shows its fields.
@@ -335,11 +364,100 @@ struct MCPSettingsControlTests {
         let text = try String(contentsOf: store.dependencies.file.url, encoding: .utf8)
         #expect(text.contains("\"notion\"") && !text.contains("start"), "the entry carries nothing of the old start modes")
         store.closeSignIn()
+        try await eventuallyOnMain("the cancelled sign-in to report no authenticated refresh") { completedOAuth.count == 1 }
+        #expect(completedOAuth.first?.0.name == "notion" && completedOAuth.first?.0.url == "https://mcp.notion.com/mcp")
+        #expect(completedOAuth.first?.1 == false, "cancellation cannot mark the setup as authenticated")
 
         // Local and Paste JSON: the primary button follows what is typed (JSON is empty here).
         try window.press("Local", role: ControlRole.radioButton)
         try window.press("Paste JSON", role: ControlRole.radioButton)
         let add = try #require(window.controls().first { $0.label == "Add" })
         #expect(!add.isEnabled, "Add takes no press until the JSON holds servers")
+    }
+
+    @MainActor
+    static func openingAnUnprobedProposal() async throws {
+        AccessibilityNode.enable()
+        let http = CountingHTTP()
+        let cli = RecordingCLI()
+        let store = try store(config: "{}", cli: cli, pasteboard: Pasteboard(), http: http)
+        let draft = AddMCPServerSheet.Draft(name: "fixture", url: "http://127.0.0.1:1/mcp", deferInitialChecks: true)
+        var closed = 0
+        var validated = 0
+        var savedOutcome: MCPSetupOutcome?
+        var completedOAuth: [(MCPServerEntry, Bool)] = []
+        let window = OffscreenWindow(size: CGSize(width: 720, height: 700), dark: true,
+                                     AddMCPServerSheet(store: store, initialKind: .remote, editing: nil, draft: draft,
+                                                       scopeLabel: "Global MCP servers · This Mac",
+                                                       scopeNotice: { _ in "This is visible before saving." },
+                                                       beforeSave: { name, notice in
+                                                           #expect(name == "fixture")
+                                                           #expect(notice == "This is visible before saving.")
+                                                           validated += 1
+                                                       },
+                                                       onSaved: { savedOutcome = $0 },
+                                                       onOAuthCompleted: { entry, succeeded in completedOAuth.append((entry, succeeded)) }) { closed += 1 })
+        defer { window.close() }
+        try await eventuallyOnMain("the proposal sheet to draw without starting sign-in") { window.controls().contains { $0.label == "Add" } }
+        #expect(http.calls == 0, "opening a proposal does not initialize or probe its endpoint")
+        try window.press("Cancel")
+        #expect(closed == 1 && store.entry("fixture") == nil)
+        #expect(http.calls == 0)
+        try window.press("Add")
+        try await eventuallyOnMain("the user's reviewed draft to save") { store.entry("fixture")?.url == draft.url }
+        #expect(validated == 1 && savedOutcome == .saved)
+        #expect(closed == 2 && http.calls == 0, "saving through the existing flow does not probe or start OAuth")
+        #expect(!cli.calls.contains { $0.first == "login" }, "OAuth starts only if the user selects it")
+    }
+
+    @MainActor
+    static func anOAuthSetupReportsOnlyItsSavedConfigurationAfterSuccessfulFakeLogin() async throws {
+        AccessibilityNode.enable()
+        let cli = RecordingCLI()
+        let store = try store(config: "{}", cli: cli, pasteboard: Pasteboard())
+        let draft = AddMCPServerSheet.Draft(name: "fixture", url: "https://mcp.example.test/mcp", deferInitialChecks: true)
+        var outcome: MCPSetupOutcome?
+        var completed: [(MCPServerEntry, Bool)] = []
+        var closed = 0
+        let window = OffscreenWindow(size: CGSize(width: 720, height: 700), dark: true,
+            AddMCPServerSheet(store: store, initialKind: .remote, editing: nil, draft: draft,
+                              onSaved: { outcome = $0 },
+                              onOAuthCompleted: { entry, succeeded in completed.append((entry, succeeded)) }) { closed += 1 })
+        defer { window.close() }
+        try await eventuallyOnMain("the proposal sheet to draw") { window.controls().contains { $0.label == "Add" } }
+        try window.press("OAuth", role: ControlRole.radioButton)
+        try window.press("Add and sign in")
+        try await eventuallyOnMain("the reviewed config to save and the sign-in flow to start") {
+            store.entry("fixture")?.url == draft.url && store.signIn != nil && cli.calls.contains { $0.first == "login" }
+        }
+        #expect(outcome == .needsSignIn, "the save waits for the sign-in result instead of claiming a refresh")
+        let flow = try #require(store.signIn)
+        await flow.completion()
+        #expect(completed.count == 1 && completed[0].0 == store.entry("fixture"))
+        #expect(completed[0].1, "the fake local CLI completed OAuth successfully")
+        #expect(closed == 1)
+        store.closeSignIn()
+
+        let cancellingCLI = RecordingCLI()
+        cancellingCLI.blocksLogin = true
+        let cancellingStore = try Self.store(config: "{}", cli: cancellingCLI, pasteboard: Pasteboard())
+        var cancelledOutcome: MCPSetupOutcome?
+        var cancelledOAuth: [Bool] = []
+        let cancellingWindow = OffscreenWindow(size: CGSize(width: 720, height: 700), dark: true,
+            AddMCPServerSheet(store: cancellingStore, initialKind: .remote, editing: nil, draft: draft,
+                              onSaved: { cancelledOutcome = $0 },
+                              onOAuthCompleted: { _, succeeded in cancelledOAuth.append(succeeded) }) { })
+        defer { cancellingWindow.close() }
+        try await eventuallyOnMain("the cancellable proposal sheet to draw") { cancellingWindow.controls().contains { $0.label == "Add" } }
+        try cancellingWindow.press("OAuth", role: ControlRole.radioButton)
+        try cancellingWindow.press("Add and sign in")
+        try await eventuallyOnMain("the fake OAuth flow to start") { cancellingStore.signIn != nil }
+        let cancelledFlow = try #require(cancellingStore.signIn)
+        #expect(cancelledOutcome == .needsSignIn)
+        cancelledFlow.cancel()
+        await cancelledFlow.completion()
+        #expect(cancelledOAuth == [false], "cancellation reports no successful OAuth completion to the setup review")
+        #expect(cancellingStore.entry("fixture")?.url == draft.url, "cancel leaves the user-approved server saved")
+        cancellingStore.closeSignIn()
     }
 }

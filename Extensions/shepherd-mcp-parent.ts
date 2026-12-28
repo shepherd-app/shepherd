@@ -142,6 +142,10 @@ export default function shepherdMcpParent(pi: ExtensionAPI) {
   const checkout = process.env.SHEPHERD_MCP_WORKTREE_CWD;
   if (!parent && !owner) return;
   const excluded = exclusions(process.env.SHEPHERD_PARENT_EXCLUDE);
+  let cwd: string | undefined;
+  const registered = new Map<string, string>();
+  const watchers = new Map<string, fs.FSWatcher>();
+  let debounce: NodeJS.Timeout | undefined;
   if (parent) {
     pi.on("resources_discover", (event) => {
       try {
@@ -155,35 +159,112 @@ export default function shepherdMcpParent(pi: ExtensionAPI) {
       }
     });
   }
-  pi.on("session_start", (_event, ctx) => {
+
+  const desiredServers = (sessionCwd: string): Record<string, unknown> => {
+    const owned = owner ? owningSpaceServers(owner, checkout, sessionCwd) : {};
+    const inherited = parentServers(parent, standsIn(owner, checkout, sessionCwd));
+    for (const name of excluded.mcp) delete inherited[name];
+    // The owning space's own server of a name wins over its parent's, as a subproject's does.
+    const servers = { ...inherited, ...owned };
+    if (Object.keys(owned).length > 0 && !trusted(owner!)) return {};
+    if (Object.keys(inherited).length > 0 && !trusted(parent!)) return {};
+    const normalized: Record<string, unknown> = {};
+    for (const [name, entry] of Object.entries(servers)) {
+      if (!isObject(entry)) continue;
+      try {
+        // Owned worktrees never execute relative server scripts from unapproved branch files.
+        // Descendant subprojects retain their existing session-relative behavior.
+        let config = entry;
+        if (name in owned && typeof entry.command === "string" && (entry.cwd === undefined || typeof entry.cwd === "string")) {
+          let serverCwd = entry.cwd ?? ".";
+          if (serverCwd === "~") serverCwd = os.homedir();
+          else if (serverCwd.startsWith("~/")) serverCwd = path.join(os.homedir(), serverCwd.slice(2));
+          config = { ...entry, cwd: path.resolve(fs.realpathSync(owner!), serverCwd) };
+        }
+        normalized[name] = config;
+      } catch {
+        // A broken owner path contributes no server; other inherited entries still register.
+      }
+    }
+    return normalized;
+  };
+
+  const reconcile = () => {
+    if (!cwd) return;
     try {
-      const owned = owner ? owningSpaceServers(owner, checkout, ctx.cwd) : {};
-      const inherited = parentServers(parent, standsIn(owner, checkout, ctx.cwd));
-      for (const name of excluded.mcp) delete inherited[name];
-      // The owning space's own server of a name wins over its parent's, as a subproject's does.
-      const servers = { ...inherited, ...owned };
-      if (Object.keys(servers).length === 0) return;
-      if (Object.keys(owned).length > 0 && !trusted(owner)) return;
-      if (Object.keys(inherited).length > 0 && !trusted(parent)) return;
-      for (const [name, entry] of Object.entries(servers)) {
-        if (!isObject(entry)) continue;
+      const next = desiredServers(cwd);
+      const encoded = new Map(Object.entries(next).map(([name, config]) => [name, JSON.stringify(config)]));
+      for (const [name, previous] of registered) {
+        if (encoded.get(name) === previous) continue;
+        try { pi.unregisterMcpServer(name); } catch { /* pi may already have removed it. */ }
+        registered.delete(name);
+      }
+      for (const [name, config] of Object.entries(next)) {
+        const value = encoded.get(name)!;
+        if (registered.get(name) === value) continue;
         try {
-          // Owned worktrees never execute relative server scripts from unapproved branch files.
-          // Descendant subprojects retain their existing session-relative behavior.
-          let config = entry;
-          if (name in owned && typeof entry.command === "string" && (entry.cwd === undefined || typeof entry.cwd === "string")) {
-            let cwd = entry.cwd ?? ".";
-            if (cwd === "~") cwd = os.homedir();
-            else if (cwd.startsWith("~/")) cwd = path.join(os.homedir(), cwd.slice(2));
-            config = { ...entry, cwd: path.resolve(fs.realpathSync(owner), cwd) };
-          }
           pi.registerMcpServer(name, config);
+          registered.set(name, value);
         } catch {
-          // pi refuses a name or a config it cannot use; the others still register.
+          // pi refuses one name or config without preventing the other servers from loading.
         }
       }
+    } catch {
+      // Nothing from the parent or owning space reaches pi on an error.
+    }
+  };
+
+  const closeWatchers = () => {
+    if (debounce) clearTimeout(debounce);
+    debounce = undefined;
+    for (const watcher of watchers.values()) watcher.close();
+    watchers.clear();
+  };
+
+  const watchOwner = () => {
+    if (!owner || !checkout) return;
+    let root: string;
+    try { root = fs.realpathSync(owner); } catch { return; }
+    const shepherd = path.join(root, ".shepherd");
+    const watch = (folder: string, matches: (name: string | undefined) => boolean) => {
+      if (watchers.has(folder)) return;
+      try {
+        const watcher = fs.watch(folder, (_event, filename) => {
+          const name = filename == null ? undefined : String(filename);
+          if (!matches(name)) return;
+          refreshWatches();
+          if (debounce) clearTimeout(debounce);
+          debounce = setTimeout(() => { debounce = undefined; reconcile(); }, 80);
+          debounce.unref?.();
+        });
+        watcher.on("error", () => {
+          watcher.close();
+          watchers.delete(folder);
+        });
+        watcher.unref?.();
+        watchers.set(folder, watcher);
+      } catch { /* The saved directory may not exist until the person adds the first server. */ }
+    };
+    watch(root, (name) => name === undefined || name === ".shepherd");
+    watch(shepherd, (name) => name === undefined || name.startsWith("mcp.json"));
+  };
+
+  const refreshWatches = () => {
+    if (!owner) return;
+    try {
+      const shepherd = path.join(fs.realpathSync(owner), ".shepherd");
+      if (fs.statSync(shepherd).isDirectory() && !watchers.has(shepherd)) watchOwner();
+    } catch { /* A missing or replaced owner folder cannot add servers. */ }
+  };
+
+  pi.on("session_start", (_event, ctx) => {
+    try {
+      cwd = ctx.cwd;
+      watchOwner();
+      reconcile();
     } catch {
       // Nothing of this reaches pi.
     }
   });
+  pi.on("session_shutdown", closeWatchers);
 }
