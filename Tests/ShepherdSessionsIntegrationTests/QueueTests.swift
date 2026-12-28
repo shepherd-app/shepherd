@@ -552,6 +552,15 @@ struct QueueTests {
 
         let retryOperation = UUID()
         let token = try #require(settled.queue?.items.first?.localReviewToken)
+        if !images.isEmpty {
+            let imageID = NativeThreadImages.localReviewID(operation: id, token: token, index: 0)
+            guard case .imageChunk(let inspected) = try await pi.request(.image(
+                expectedSessionID: settled.piSessionID, imageID: imageID, offset: 0)) else {
+                Issue.record("The local Mac could not inspect the held attachment before Retry")
+                return
+            }
+            #expect(inspected.data == originalImage.data)
+        }
         #expect(try await pi.queue(.retryReviewed(id: id, token: token), operationID: retryOperation, from: settled)
                 == .accepted(operationID: retryOperation))
         let deferred = try await pi.thread { thread in
