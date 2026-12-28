@@ -241,7 +241,7 @@ struct OrchestratorDeskTests {
         func models() -> ModelListing { ModelListing(models: listed, defaultModel: listed.first) }
         func runs(_ config: NewAgentConfig) -> Bool { true }
         func check(model: String) throws {
-            if refused.contains(model) { throw HarnessProblem("The stub \(id.rawValue) harness refuses \(model).") }
+            if refused.contains(model) { throw HarnessProblem(description: "The stub \(id.rawValue) harness refuses \(model).") }
         }
         func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
             var env: [String: String] = ["SHEPHERD_HARNESS_ENGINE": id.rawValue]
@@ -353,7 +353,7 @@ struct OrchestratorDeskTests {
         ]), from: s.lead)
 
         // 1. Pi (anthropic) hits limit -> skips claude:anthropic/... (same provider) and switches to Muse (meta).
-        try await s.dispatch(.init(title: "Cross harness", brief: "limit", model: "anthropic/claude-sonnet"))
+        try await s.dispatch(.init(title: "Cross harness", brief: "limit", model: "anthropic/claude-opus-4-5"))
         try await eventuallyOnMain("W1's thread", timeout: .seconds(30)) { s.thread(1) != nil }
         let worker = try #require(s.thread(1)?.id)
         let branch = s.record[1]?.branch
@@ -375,7 +375,7 @@ struct OrchestratorDeskTests {
 
         // 2. Disable Muse so its saved fallback is now unavailable -> skips same provider AND unavailable Muse, switches to Antigravity (google).
         s.h.server.setHarnesses(["pi": true, "claude": true, "muse": false, "antigravity": true, "kestrel": false, "codex": false])
-        try await s.dispatch(.init(title: "Skip unavailable", brief: "limit", model: "anthropic/claude-sonnet"))
+        try await s.dispatch(.init(title: "Skip unavailable", brief: "limit", model: "anthropic/claude-opus-4-5"))
         try await s.finishes(2)
         try await eventuallyOnMain("W2 to skip unavailable Muse and move to Antigravity", timeout: .seconds(40)) {
             s.record[2]?.model == "antigravity:google/gemini-4-neon-high" && s.thread(2)?.engine == .antigravity
@@ -406,7 +406,7 @@ struct OrchestratorDeskTests {
 
         // The turn ends well, but only to print the provider's quota notice, as Antigravity does: the work still
         // moves providers in place instead of being reported as finished.
-        try await s.dispatch(.init(title: "Printed quota", brief: "quota-text", model: "anthropic/claude-sonnet"))
+        try await s.dispatch(.init(title: "Printed quota", brief: "quota-text", model: "anthropic/claude-opus-4-5"))
         try await eventuallyOnMain("W1's thread", timeout: .seconds(30)) { s.thread(1) != nil }
         let worker = try #require(s.thread(1)?.id)
         let branch = s.record[1]?.branch
@@ -428,12 +428,12 @@ struct OrchestratorDeskTests {
         try configureMultiHarnesses(on: s)
         s.h.server.setHarnesses(["pi": true, "muse": true, "antigravity": false, "kestrel": false, "claude": false, "codex": false])
         // No fallbacks approved: the printed notice waits for the person rather than settling as finished.
-        try await s.dispatch(.init(title: "Quota without fallback", brief: "quota-text", model: "anthropic/claude-sonnet"))
+        try await s.dispatch(.init(title: "Quota without fallback", brief: "quota-text", model: "anthropic/claude-opus-4-5"))
         try await s.finishes(1)
         try await eventuallyOnMain("W1 to wait for the person", timeout: .seconds(40)) {
             s.record[1]?.state == .needsYou
         }
-        #expect(s.record[1]?.model == "anthropic/claude-sonnet")
+        #expect(s.record[1]?.model == "anthropic/claude-opus-4-5")
         #expect(s.record.updates.contains { $0.work == 1 && $0.kind == .needsYou }, "the lead hears it needs the person")
         #expect(!s.record.updates.contains { $0.work == 1 && $0.kind == .finished }, "it never settles as successful")
     }
@@ -447,12 +447,12 @@ struct OrchestratorDeskTests {
         s.h.server.harnesses[.muse] = StubHarness(id: .muse, name: "Muse", models: ["meta/muse-spark-1.3"], refused: ["meta/muse-spark-1.3"])
         s.h.server.setHarnesses(["pi": true, "muse": true, "antigravity": false, "kestrel": false, "claude": false, "codex": false])
         _ = try await s.desk.perform(.setFallbacks(models: ["muse:meta/muse-spark-1.3"]), from: s.lead)
-        try await s.dispatch(.init(title: "Unmovable quota", brief: "quota-text", model: "anthropic/claude-sonnet"))
+        try await s.dispatch(.init(title: "Unmovable quota", brief: "quota-text", model: "anthropic/claude-opus-4-5"))
         try await s.finishes(1)
         try await eventuallyOnMain("W1 to record its printed quota as failed", timeout: .seconds(40)) {
             s.record[1]?.state == .failed
         }
-        #expect(s.record[1]?.model == "anthropic/claude-sonnet", "the work stays on its model")
+        #expect(s.record[1]?.model == "anthropic/claude-opus-4-5", "the work stays on its model")
         #expect(s.thread(1)?.engine != .muse, "the thread never moves")
         #expect(s.record.updates.contains { $0.work == 1 && $0.kind == .failed }, "the lead hears it failed")
         #expect(!s.record.updates.contains { $0.work == 1 && $0.kind == .finished }, "it never settles as successful")
