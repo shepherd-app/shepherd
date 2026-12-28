@@ -157,6 +157,26 @@ struct OrchestratorDeskTests {
         #expect(Set((1...12).compactMap { s.thread($0)?.worktreePath }).count == 12)
     }
 
+    @Test func manyDispatchedItemsStartInBoundedWavesButAllRun() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        let gauge = Locked((current: 0, high: 0))
+        let create = try #require(s.h.server.onRemoteCreateAgent)
+        s.h.server.onRemoteCreateAgent = { request, completion in
+            gauge.withValue { $0.current += 1; $0.high = max($0.high, $0.current) }
+            create(request) { result in
+                gauge.withValue { $0.current -= 1 }
+                completion(result)
+            }
+        }
+        _ = try await s.desk.perform(.dispatch(work: (1...8).map { .init(title: "Piece \($0)", brief: "stall") }), from: s.lead)
+        for work in 1...8 { try await s.runs(work) }
+        #expect((1...8).allSatisfy { s.thread($0)?.status == .working }, "all eight run")
+        let high = gauge.withValue { $0.high }
+        #expect(high <= OrchestratorDesk.maxConcurrentStarts, "launches run at most \(OrchestratorDesk.maxConcurrentStarts) at once, saw \(high)")
+        #expect(high >= 2, "starts still overlap, saw a high of \(high)")
+    }
+
     @Test func dependentWorkBuildsOnTheUnmergedBranchAndAMergeClosesItsThread() async throws {
         let s = try await Setup()
         defer { s.stop() }
