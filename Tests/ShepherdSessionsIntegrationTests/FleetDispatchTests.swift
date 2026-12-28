@@ -686,8 +686,42 @@ struct FleetDispatchTests {
         #expect(read.resultText == nil && read.activity != "working")
     }
 
-    @Test func anUnavailableModelFailsEvenWhenPiExitsBeforeDispatchRegistration() async throws {
+    @Test func anUnavailableModelIsRefusedBeforeAnyLaunch() async throws {
+        // Admission runs before the thread exists (#1562): a model no harness offers is refused pre-spawn, so the
+        // receiver starts no thread and launches no pi. launches() is process-wide, so only launches naming this
+        // fixture's own hosts count; admission's own probes carry neither marker.
         let model = "missing-provider/model-a"
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let sockets = [a.host.socketPath, b.host.socketPath]
+        func ownAgentLaunches() -> [StubPi.Launch] {
+            StubPi.launches().filter {
+                $0.env["SHEPHERD_AGENT_ID"] != nil && $0.env["SHEPHERD_SOCKET"].map(sockets.contains) == true
+            }
+        }
+        let parent = try await a.parent()
+        try parent.hello()
+        let info = try parent.info(try await parent.dispatch(host: "Mac mini", model: model))
+        do {
+            try await eventuallyOnMain("the launch refusal to reach the sender", timeout: .seconds(8)) { a.sent().first?.state == .failed }
+        } catch {
+            let read = try await parent.status(info)
+            Issue.record("fleet_read after the launch refusal: \(read.state), activity: \(read.activity ?? "none")")
+            throw error
+        }
+        let read = try await parent.status(info)
+        #expect(read.state == "failed" && read.failure == FleetDispatchCode.snapshotFailed)
+        #expect(read.detail == LaunchInventory.Problem.unavailable.localizedDescription)
+        #expect(read.resultText == nil && read.activity == nil)
+        #expect(b.taken().first?.state == .failed)
+        #expect(b.dispatched.isEmpty, "a refused dispatch starts no thread on the receiver")
+        #expect(ownAgentLaunches().isEmpty, "a refused dispatch launches no pi on either Mac")
+    }
+
+    @Test func aPiExitBeforeDispatchRegistrationFailsTheDispatch() async throws {
+        // The exit-before-registration race, with a model admission accepts: pi is launched, exits before
+        // createThread answers, and the receiver still fails the dispatch from the thread's stop problem.
+        let model = "stub/model-a"
         let (a, b, _) = try await Self.pair(originExtra: [
             "stub-pi-startup.json": #"{"exit":1,"stderr":"Error: Model \"\#(model)\" not found. Use --list-models"}"#,
         ])
@@ -706,6 +740,11 @@ struct FleetDispatchTests {
         try parent.hello()
         let info = try parent.info(try await parent.dispatch(host: "Mac mini", model: model))
         try await eventuallyOnMain("the receiver to record the launch failure on the thread") { b.dispatched.first?.lastFailure != nil }
+        let thread = try #require(b.dispatched.first)
+        let threadLaunch = StubPi.launches().first { $0.env["SHEPHERD_AGENT_ID"] == thread.id.rawValue }
+        #expect(threadLaunch != nil, "the admitted dispatch launched pi before it exited")
+        #expect(threadLaunch?.env["SHEPHERD_SOCKET"] == b.host.socketPath,
+                "a real agent launch names its host, as the refusal test's scope requires")
         registration.open()
         do {
             try await eventuallyOnMain("the launch failure to reach the sender", timeout: .seconds(8)) { a.sent().first?.state == .failed }
