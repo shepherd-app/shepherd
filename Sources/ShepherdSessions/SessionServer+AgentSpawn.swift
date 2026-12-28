@@ -9,6 +9,7 @@ struct LaunchFence: Sendable {
     let pane: LeafPane
     let key: LaunchProbes.Key?
     let resume: PiResume?
+    var kestrelResume: KestrelResume?
     var replacing: SessionID?
 
     static func prepared(_ original: Agent, in state: ShepherdState, replacing: SessionID? = nil) throws -> (Agent, LeafPane) {
@@ -32,7 +33,7 @@ struct LaunchFence: Sendable {
 
     func check(in state: ShepherdState, offer: HarnessOffer) throws {
         let (_, current) = try Self.prepared(agent, in: state, replacing: replacing)
-        try Self.checkAuthority(key: key, resume: resume, offer: offer)
+        try Self.checkAuthority(key: key, resume: resume, kestrelResume: kestrelResume, offer: offer)
         guard current.id == pane.id, current.cwd == pane.cwd else {
             throw AgentStartFailure(message: "The folder, harness or sign-in changed while starting. Try again.")
         }
@@ -42,7 +43,10 @@ struct LaunchFence: Sendable {
     /// credentials without re-probing, so a changed account can never authorize
     /// a launch the preflight verified under another. Tolerates Shepherd's own
     /// settings management, which the launch rewrites after the snapshot.
-    static func checkAuthority(key: LaunchProbes.Key?, resume: PiResume?, offer: HarnessOffer) throws {
+    static func checkAuthority(key: LaunchProbes.Key?, resume: PiResume?, kestrelResume: KestrelResume?, offer: HarnessOffer) throws {
+        if let kestrelResume, !kestrelResume.current {
+            throw AgentStartFailure(message: "The original Kestrel conversation changed or is no longer available.")
+        }
         if let resume, !resume.current {
             throw AgentStartFailure(message: "The original Pi conversation changed or is no longer available.")
         }
@@ -345,6 +349,10 @@ extension SessionServer {
             await fleetCredentialFence()
             StartTimeline.mark("spawn.credential-fence", agent.id.rawValue)
             try spawn.fence?.check(in: self.state, offer: harnessOffer)
+            if let proof = spawn.fence?.kestrelResume,
+               kestrelEngine?.sessionFile(sessionID: agent.effectivePiSessionID, cwd: cwd) != proof.file {
+                throw AgentStartFailure(message: "The prepared folder no longer contains the admitted Kestrel conversation.")
+            }
             do {
                 guard let harness = harnesses[engine] else {
                     throw AgentStartFailure(message: "This thread runs on \(engine.rawValue), which this Shepherd doesn't have.")
