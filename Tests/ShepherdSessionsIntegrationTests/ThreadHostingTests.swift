@@ -437,7 +437,8 @@ struct ThreadHostingTests {
             _ = try await desk.perform(.dispatch(work: [work]), from: lead.id)
             try await eventuallyOnMain("the Kestrel worker launch") {
                 let item = h.server.state.agents.first { $0.id == lead.id }?.orchestrator?.work.last
-                return item?.brief == nil && (try? String(contentsOf: args, encoding: .utf8))?.contains("gpt-fixture") == true
+                // Fixture harnesses never run a turn, so the claim never confirms: the launch is the process itself.
+                return item?.threadID != nil && (try? String(contentsOf: args, encoding: .utf8))?.contains("gpt-fixture") == true
             }
             let request = try #require(requests.last)
             #expect(request.serviceTier == work.speed)
@@ -518,7 +519,8 @@ struct ThreadHostingTests {
             _ = try await desk.perform(.dispatch(work: [work]), from: lead.id)
             try await eventuallyOnMain("the worker's first launch") {
                 let item = h.server.state.agents.first { $0.id == lead.id }?.orchestrator?.work.last
-                return item?.brief == nil && (try? String(contentsOf: launched, encoding: .utf8))?.contains("SHEPHERD_AGENT_ID=") == true
+                // Fixture harnesses never run a turn, so the claim never confirms: the launch is the process itself.
+                return item?.threadID != nil && (try? String(contentsOf: launched, encoding: .utf8))?.contains("SHEPHERD_AGENT_ID=") == true
             }
             let request = try #require(requests.last)
             #expect(request.serviceTier == work.speed)
@@ -736,7 +738,8 @@ struct ThreadHostingTests {
         _ = try await desk.perform(.dispatch(work: [fastChange]), from: leadID)
         try await eventuallyOnMain("the Fast worker launches with the single approval") {
             let item = h.server.state.agents.first { $0.id == leadID }?.orchestrator?[3]
-            return item?.brief == nil && (try? String(contentsOf: launched, encoding: .utf8))?.contains("SHEPHERD_AGENT_ID=") == true
+            // Fixture harnesses never run a turn, so the claim never confirms: the launch is the process itself.
+            return item?.threadID != nil && (try? String(contentsOf: launched, encoding: .utf8))?.contains("SHEPHERD_AGENT_ID=") == true
         }
         let env = try String(contentsOf: launched, encoding: .utf8)
         #expect(env.contains("SHEPHERD_CODEX_SERVICE_TIER=fast\n"))

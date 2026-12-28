@@ -79,7 +79,11 @@ extension SessionServer {
             StartTimeline.mark("thread.request")
             Task { @MainActor in
                 guard let self else { return completion(.failure(RemoteCreateAgentError("host is shutting down"))) }
-                do { completion(.success(try await self.startRequestedAgent(request, hosting: hosting))) }
+                do {
+                    let receipt = try await self.startHostedThread(request, hosting: hosting, source: .client)
+                    self.stashStartupReceipt(receipt)
+                    completion(.success(receipt.agentID))
+                }
                 catch { completion(.failure(RemoteCreateAgentError(String(describing: error)))) }
             }
         }
@@ -253,6 +257,18 @@ extension SessionServer {
     }
 
     enum ThreadSource { case client, peer, worker }
+
+    @MainActor
+    func stashStartupReceipt(_ receipt: AgentStartupReceipt) {
+        startupReceipts.append((receipt.agentID, receipt))
+        if startupReceipts.count > 64 { startupReceipts.removeFirst(startupReceipts.count - 64) }
+    }
+
+    @MainActor
+    func takeStartupReceipt(for agentID: AgentID) -> AgentStartupReceipt? {
+        guard let index = startupReceipts.firstIndex(where: { $0.0 == agentID }) else { return nil }
+        return startupReceipts.remove(at: index).1
+    }
 
     /// The receipt-returning creation all hosted threads share. `source` names the caller for launch routing.
     @MainActor

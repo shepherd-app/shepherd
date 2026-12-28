@@ -156,6 +156,12 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         return true
     }
 
+    /// The launch admitted this model for the reserved thread. The brief still waits for a confirmed turn.
+    public mutating func admitted(_ id: Int, thread: AgentID, model: String?) {
+        guard let index = index(id), work[index].threadID == thread, work[index].isPending, let model else { return }
+        work[index].model = model
+    }
+
     /// Only a matching first turn consumes the brief. A fast completion must not be reopened.
     public mutating func started(_ id: Int, thread: AgentID, model: String?) -> Bool {
         guard let index = index(id), work[index].threadID == thread else { return false }

@@ -12570,6 +12570,9 @@ public final class SessionServer: @unchecked Sendable {
 
     /// Held across process shutdown, conversation copy and the atomic workspace update.
     var movingThreads: Set<AgentID> = []
+    /// Startup receipts stashed for creators that arrive via callback: the Orchestrator follows the opening after create
+    /// returns. Bounded; each entry is taken once, and entries nobody takes (remote clients, Fleet) age out.
+    var startupReceipts: [(AgentID, AgentStartupReceipt)] = []
     private struct PendingPeerDelivery {
         let agentID: AgentID
         weak var client: ExtensionConnection?
