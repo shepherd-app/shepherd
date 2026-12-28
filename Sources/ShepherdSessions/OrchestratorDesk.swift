@@ -112,7 +112,9 @@ final class OrchestratorDesk {
                 guard let thread = item.threadID, let status = server.state.agents.first(where: { $0.id == thread })?.status else { continue }
                 switch status {
                 case .working, .blocked: working.insert(thread)
-                case .done: Task { await turnEnded(thread, lead: agent.id) }
+                case .done:
+                    let stamp = server.state.agents.first(where: { $0.id == thread })?.completedAt
+                    Task { await turnEnded(thread, lead: agent.id, completedStamp: stamp) }
                 case .idle: break
                 }
             }
@@ -378,6 +380,11 @@ final class OrchestratorDesk {
         let interrupted = try await change(id) { lead, now in lead.resume(at: now) }
         pump(id)
         if !interrupted.isEmpty { _ = await deliver(OrchestratorText.resumed(interrupted), to: id) }
+    }
+
+    /// The person clears settled history: only merged, done and stopped rows no open work references go.
+    func clearPastWork(_ id: AgentID) async throws {
+        _ = try await change(id) { lead, _ in lead.clearPastWork() }
     }
 
     /// The person wrote to a stopped Orchestrator: it may dispatch what they ask for now. What they stopped stays stopped.
@@ -648,22 +655,24 @@ final class OrchestratorDesk {
             }
         case .done:
             guard working.remove(agent) != nil else { return }
+            // Captured at the status edge, before the awaits below: only this turn is ever acknowledged, never a newer
+            // one that lands while its report is being recorded.
+            let stamp = server.state.agents.first(where: { $0.id == agent })?.completedAt
             guard let failure else {
-                Task { await turnEnded(agent, lead: id) }
+                Task { await turnEnded(agent, lead: id, completedStamp: stamp) }
                 return
             }
             let reason = failure.message ?? "Its turn failed."
-            let completion = snapshot.agents.first { $0.id == agent }?.completedAt
             if ProviderLimit.isLimit(reason) {
                 let before = saving
                 Task {
                     await before?.value
-                    await moveOffLimit(agent, lead: id, session: session, completion: completion)
+                    await moveOffLimit(agent, lead: id, session: session, completion: stamp)
                 }
             } else {
                 record(id, notify: true) { lead, now, state in
                     guard Self.boundSession(agent, in: state) == session,
-                          state.agents.first(where: { $0.id == agent })?.completedAt == completion else { return }
+                          state.agents.first(where: { $0.id == agent })?.completedAt == stamp else { return }
                     lead.turnFailed(agent, reason, at: now)
                 }
                 pump(id)
@@ -672,14 +681,23 @@ final class OrchestratorDesk {
         }
     }
 
-    private func turnEnded(_ agent: AgentID, lead id: AgentID) async {
+    private func turnEnded(_ agent: AgentID, lead id: AgentID, completedStamp: Double?) async {
         let text = server.lastAssistantText(agent) ?? ""
         // Only the lookup callback distinguishes an authoritative absence from an offline cached result.
         await server.pullRequestLinks?.refresh(agent)
         await noting?.value
         await note(id) { lead, now in lead.turnEnded(agent, text: text, pullRequest: nil, at: now) }
+        await markReportSeen(agent, lead: id, completedStamp: completedStamp)
         tell(id)
         pump(id)
+    }
+
+    /// A routine turn is the lead's to read: it leaves the worker out of the person's Done. Only work that still needs
+    /// them stays unread (`OrchestratorLead.reportNeedsPerson`). Acknowledges exactly the consumed turn's stamp, captured
+    /// when it ended: a newer turn across the awaits above stays unread. Never lowers what was seen.
+    private func markReportSeen(_ agent: AgentID, lead id: AgentID, completedStamp: Double?) async {
+        guard lead(id)?.reportNeedsPerson(agent) == false, let stamp = completedStamp else { return }
+        try? await server.markCompletionSeen(agent, upTo: stamp)
     }
 
     /// Goes on with the first model the person approved from another provider. With none, the work waits for them.

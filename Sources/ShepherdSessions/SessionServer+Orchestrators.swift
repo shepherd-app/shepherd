@@ -36,6 +36,9 @@ extension SessionServer {
     public func stopOrchestrator(_ agentID: AgentID) async throws { try await desk().stop(agentID) }
     @MainActor
     public func resumeOrchestrator(_ agentID: AgentID) async throws { try await desk().resume(agentID) }
+    /// The person's Clear Past Work for an Orchestrator's settled history.
+    @MainActor
+    public func clearOrchestratorPastWork(_ agentID: AgentID) async throws { try await desk().clearPastWork(agentID) }
 
     @MainActor
     private func desk() throws -> OrchestratorDesk {

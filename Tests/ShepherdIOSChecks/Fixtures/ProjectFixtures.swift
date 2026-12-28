@@ -307,6 +307,7 @@ private final class ProjectFixtureBackend: @unchecked Sendable {
                 guard token == FixtureHostData.token else { return .error(id: id, code: "unauthorized", message: "Bad token") }
                 let capabilities = RemoteProtocol.capabilities.filter {
                     $0 != RemoteProtocol.orchestratorsCapability && $0 != RemoteProtocol.orchestratorsExperimentCapability
+                        && $0 != RemoteProtocol.orchestratorClearPastWorkCapability
                 }
                 return .helloOk(id: id, protocolVersion: RemoteProtocol.version, capabilities: capabilities)
             case .logicalProjects(let id, let request):

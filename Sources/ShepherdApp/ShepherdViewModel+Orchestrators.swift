@@ -80,6 +80,22 @@ extension ShepherdViewModel {
         }
     }
 
+    /// Clear Past Work: drops the Orchestrator's settled history (merged, done and stopped rows no open work
+    /// references) on the Mac it runs on. Nothing clearable is a no-op, so the Past work header offers it unconditionally.
+    func clearOrchestratorPastWork(_ row: SidebarRowID) {
+        Task {
+            do {
+                switch row {
+                case .local(let id):
+                    guard let host = try remoteHosts.thisMacHost() else { throw RemoteHostClientError.disconnected }
+                    try await host.orchestrators(.clearPastWork(id))
+                case .remote(let ref): try await remoteHosts.clearOrchestratorPastWork(ref)
+                case .design, .remoteDesign, .dispatch: return
+                }
+            } catch { remoteActionError = "Couldn’t clear past work: \(error)" }
+        }
+    }
+
     /// Stop all work, and Resume: the Orchestrator and every thread it dispatched, on the Mac it runs on.
     func setOrchestratorStopped(_ row: SidebarRowID, _ stopped: Bool) {
         Task {
