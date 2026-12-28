@@ -8,6 +8,18 @@ import ShepherdTestSupport
 
 @Suite("Worker returns", .integrationTimeLimit)
 struct WorkReportDeliveryTests {
+    /// Waits for `count` prompts, recording what pi had seen and what the host held when it stalls.
+    private func waitForPrompts(_ pi: PiAgent, count: Int) async throws {
+        do {
+            _ = try await pi.waitForStdin("prompt", count: count)
+        } catch {
+            let seen = pi.stdin("prompt").count
+            let held = (try? await pi.thread { $0.items.map { "\($0.entry.text.prefix(24)):\($0.entry.state)" } }) ?? ["unreadable"]
+            Issue.record("stalled waiting for prompt \(count) (pi saw \(seen)); host items: \(held.joined(separator: " | "))")
+            throw error
+        }
+    }
+
     @Test(arguments: [false, true])
     func unsteerPreservesReportOccurrenceAcrossHumanPaste(returnReport: Bool) async throws {
         let host = try ScratchServer.fresh()
@@ -28,7 +40,7 @@ struct WorkReportDeliveryTests {
         _ = try await pi.send(middle, delivery: .steer, operationID: between, from: running)
         _ = try await pi.send(text, delivery: .steer, operationID: paste, from: running)
         // Both steers have reached pi: matching never sees a send still on its way.
-        _ = try await pi.waitForStdin("prompt", count: 4)
+        try await waitForPrompts(pi, count: 4)
         // If pi has dequeued the report but not yet announced it, the suffix belongs to the person.
         let suffix = try await pi.thread { RPCThreadState.QueueRestoration($0).match([middle, text]).compactMap(\.owned) }
         #expect(suffix == [between, paste])
@@ -67,7 +79,7 @@ struct WorkReportDeliveryTests {
         _ = try await pi.send(middle, delivery: .steer, operationID: between, from: running)
         _ = try await pi.send(text, delivery: .steer, images: [image], operationID: paste, from: running)
         // Both steers have reached pi before the hold and the tool's release.
-        _ = try await pi.waitForStdin("prompt", count: 4)
+        try await waitForPrompts(pi, count: 4)
 
         try Data().write(to: host.dir.appendingPathComponent("hold-steer-start"))
         let release = host.dir.appendingPathComponent("release-steer-start")
