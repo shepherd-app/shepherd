@@ -84,6 +84,10 @@ public struct AgentSpawn {
     var handOff = false
     var startup: AgentStartup?
     var fence: LaunchFence?
+    /// Requested history the seed must still prove at consumption: a stale, missing
+    /// or unusable transcript refuses instead of silently starting fresh. Nil seeds
+    /// opportunistically (fresh starts, moves), as before.
+    var seedProof: PiResume?
 
     public init(agent: Agent, cwd: String, settings: AgentLaunchSettings) {
         self.agent = agent
@@ -408,7 +412,7 @@ extension SessionServer {
                 // Another harness's conversation: the one a hand-off wrote, else pi's, when this harness has none yet.
                 launch.seedHistory = pendingSeeds.removeValue(forKey: agent.id)
                 if launch.seedHistory == nil, harness.transcript(sessionID: agent.effectivePiSessionID, cwd: cwd) == nil {
-                    launch.seedHistory = await seedFromPi(agent: agent, cwd: cwd)
+                    launch.seedHistory = try await seedFromPi(agent: agent, cwd: cwd, requiring: spawn.seedProof)
                 }
                 launch.toolEnvironment.merge(await Self.commandEnvironment(for: agent, launch: launch.toolEnvironment,
                                                                            support: pi.home.deletingLastPathComponent(),

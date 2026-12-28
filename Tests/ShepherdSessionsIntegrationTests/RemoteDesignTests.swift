@@ -476,6 +476,46 @@ struct RemoteDesignTests {
         }
     }
 
+    /// A cancel during design preflight persists nothing and starts nothing: no orphan
+    /// design, no later spawn.
+    @MainActor @Test func designLaunchCanceledDuringPreflightPersistsNothing() async throws {
+        try StubPi.installAsEngine()
+        let dir = try makeScratchDirectory("design-cancel")
+        try RefusedStartTests.install(.claude, in: dir)
+        let pi = PiSetup(engine: PiSetup.app.engine, home: dir.appendingPathComponent("pi"), userHome: dir.path)
+        let host = try ScratchServer(dir: dir, pi: pi)
+        defer { host.stop() }
+        let server = host.server
+        let space = Space(name: "scratch", path: dir.path)
+        try await server.addSpace(space)
+        var stub = StubbedHarness(id: .claude)
+        let spawned = Locked(false)
+        stub.starting = { spawned.withValue { $0 = true } }
+        // The probe thread cancels the serve task mid-admission: no checkpoint order
+        // may persist a design its requester left, or start its agent later.
+        stub.onRead = { [server] in server.designServeTaskForTests?.cancel() }
+        server.harnesses = [.claude: stub]
+        server.setHarnesses(["pi": false, "claude": true])
+        server.serveHostedDesigns(ThreadHosting(defaults: {
+            ThreadHosting.Defaults(model: nil, thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head,
+                                   worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        let create = try #require(server.onRemoteCreateDesign)
+        let request = RemoteDesignCreate(brief: "Draw", options: .init(model: "claude:fixture/fixture"))
+        let outcome: Result<RemoteDesignCreated, RemoteCreateAgentError> = await withCheckedContinuation { continuation in
+            create(request) { continuation.resume(returning: $0) }
+        }
+        guard case .failure(let error) = outcome else {
+            Issue.record("a canceled design creation must not answer success")
+            return
+        }
+        #expect(error.message.contains("CancellationError"))
+        #expect(server.state.designs.isEmpty)
+        #expect(server.state.agents.isEmpty)
+        #expect(!spawned.current)
+        #expect(await server.listSessions().isEmpty)
+    }
+
     /// Control: with the account unchanged, the same design launch commits its admission.
     @MainActor @Test func designLaunchCommitsUnchangedAdmission() async throws {
         try await midflightDesign(invalidateBeforeCommit: false) { made, fences, _, _, spawned, server in

@@ -335,6 +335,8 @@ final class HarnessOffer: @unchecked Sendable {
         set { lock.withLock { discovery = newValue } }
     }
     let piAuthFile: URL
+    /// Codex's sign-in file in Shepherd's own `CODEX_HOME`: stamped, never read.
+    let codexAuthFile: URL
     let runtimes: HarnessRuntimeStore?
     private let downloadedRuntime: HarnessRuntimeStore
 
@@ -344,6 +346,7 @@ final class HarnessOffer: @unchecked Sendable {
              DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + $0, execute: $1)
          }) {
         piAuthFile = pi.files.directory.appendingPathComponent("auth.json")
+        codexAuthFile = CodexSessionFile.home(beside: pi.files.directory).appendingPathComponent("auth.json")
         piCatalog = pi.catalog
         self.saved = HarnessListingStore(directory: saved)
         self.retryDelays = retryDelays

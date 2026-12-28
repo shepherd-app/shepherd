@@ -949,7 +949,7 @@ struct AgentStartupTests {
         try #require(PiSessionFile.seedIfMissing(sessionID: session, cwd: space.path, sessionsRoot: root))
         let file = try #require(PiSessionFile.file(sessionID: session, cwd: space.path, sessionsRoot: root))
         let header = try Data(contentsOf: file)
-        let line = #"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"hi"}]}}"# + "\n"
+        let line = #"{"id":"m1","type":"message","message":{"role":"user","content":[{"type":"text","text":"hi"}]}}"# + "\n"
         try (header + Data(line.utf8)).write(to: file)
         let reservedID = AgentID()
         let config = NewAgentConfig(spaceID: space.id, workingDirectory: space.path, reservedAgentID: reservedID, thinking: .low, piSessionID: session)
@@ -996,12 +996,166 @@ struct AgentStartupTests {
         try #require(PiSessionFile.seedIfMissing(sessionID: session, cwd: space.path, sessionsRoot: server.pi.sessionsRoot))
         let file = try #require(PiSessionFile.file(sessionID: session, cwd: space.path, sessionsRoot: server.pi.sessionsRoot))
         let header = try Data(contentsOf: file)
-        let line = #"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"hi"}]}}"# + "\n"
+        let line = #"{"id":"m1","type":"message","message":{"role":"user","content":[{"type":"text","text":"hi"}]}}"# + "\n"
         try (header + Data(line.utf8)).write(to: file)
         // Forks, side chats and hand-offs seed the new harness from this transcript.
         let config = NewAgentConfig(spaceID: space.id, workingDirectory: space.path, model: "kestrel:fixture/fixture",
                                     thinking: .high, piSessionID: session)
         let admission = try await server.launchAdmission(config, id: AgentID())
-        #expect(admission.engine == .kestrel && admission.resume == nil)
+        #expect(admission.engine == .kestrel && admission.resume?.file == file)
+    }
+
+    @Test @MainActor func canceledStartThrowsCancellationAndLeavesNothing() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        try RefusedStartTests.install(.claude, in: host.dir)
+        let server = host.server
+        server.harnesses = [.claude: StubbedHarness(id: .claude)]
+        server.setHarnesses(["pi": false, "claude": true])
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await server.addSpace(space)
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: space.path, model: "claude:fixture/fixture",
+                                    thinking: .medium)
+        let task = Task {
+            try await server.startNewAgentWithReceipt(config, launch: .init(), defaultServiceTier: .standard)
+        }
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(server.state.agents.isEmpty && server.state.tabs.isEmpty)
+        #expect(await server.listSessions().isEmpty)
+        // Clean recovery: the same start works right after.
+        _ = try await server.startNewAgentWithReceipt(config, launch: .init(), defaultServiceTier: .standard)
+        #expect(server.state.agents.count == 1)
+        #expect(!(await server.listSessions().isEmpty))
+    }
+
+    @Test(arguments: ["signOut", "change", "unchanged"]) @MainActor
+    func codexAdmissionBindsAuthFileThroughSpawn(_ mutation: String) async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        try RefusedStartTests.install(.codex, in: host.dir)
+        let server = host.server
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await server.addSpace(space)
+        server.harnesses = [.codex: StubbedHarness(id: .codex)]
+        server.setHarnesses(["pi": false, "codex": true])
+        // Signed in, with contents no check ever reads.
+        let auth = server.harnessOffer.codexAuthFile
+        try FileManager.default.createDirectory(at: auth.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("{\"opaque\":\"sign-in\"}".utf8).write(to: auth)
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: space.path, model: "codex:fixture/fixture",
+                                    thinking: .medium)
+        let id = AgentID()
+        let admission = try await server.launchAdmission(config, id: id)
+        var (agent, tab, pane) = admission.config.thread(id: id, in: server.state, defaultServiceTier: .standard)
+        agent.engine = admission.engine
+        try await server.addAgent(agent, withTab: tab)
+        let fence = LaunchFence(agent: agent, pane: pane, key: try #require(admission.key), resume: nil)
+        try fence.check(in: server.state, offer: server.harnessOffer)
+        switch mutation {
+        case "signOut": try FileManager.default.removeItem(at: auth)
+        case "change": try Data("{\"opaque\":\"another-sign-in-with-longer-bytes\"}".utf8).write(to: auth)
+        default: break
+        }
+        // No revision invalidation: the stamp alone must reject a changed sign-in.
+        let params = CreateSessionParams(cwd: space.path, command: StubPi.command, runtime: .rpc)
+        let launched: Bool = await withCheckedContinuation { result in
+            server.queue.async {
+                do {
+                    _ = try server.launchOnQueue(params: params, resuming: nil, startup: nil, fence: fence)
+                    result.resume(returning: true)
+                } catch {
+                    result.resume(returning: !(error is AgentStartFailure))
+                }
+            }
+        }
+        #expect(launched == (mutation == "unchanged"))
+        #expect((await server.listSessions().isEmpty) == (mutation != "unchanged"))
+    }
+
+    @Test @MainActor func requestedSeedIsConsumedWhenCurrent() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        try RefusedStartTests.install(.claude, in: host.dir)
+        let server = host.server
+        let stub = StubbedHarness(id: .claude)
+        let seeds = stub.seedSeen
+        server.harnesses = [.claude: stub]
+        server.setHarnesses(["pi": false, "claude": true])
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await server.addSpace(space)
+        let session = UUID().uuidString
+        try #require(PiSessionFile.seedIfMissing(sessionID: session, cwd: space.path, sessionsRoot: server.pi.sessionsRoot))
+        let file = try #require(PiSessionFile.file(sessionID: session, cwd: space.path, sessionsRoot: server.pi.sessionsRoot))
+        let line = #"{"id":"m1","type":"message","message":{"role":"user","content":[{"type":"text","text":"hi"}]}}"# + "\n"
+        try (Data(contentsOf: file) + Data(line.utf8)).write(to: file)
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: space.path, model: "claude:fixture/fixture",
+                                    thinking: .medium, piSessionID: session)
+        _ = try await server.startNewAgentWithReceipt(config, launch: .init(), defaultServiceTier: .standard)
+        let seed = seeds.withValue { $0 }
+        #expect(seed != nil)
+        if let seed { #expect(FileManager.default.fileExists(atPath: seed.path)) }
+        #expect(server.state.agents.count == 1)
+        #expect(!(await server.listSessions().isEmpty))
+    }
+
+    @Test @MainActor func seedConsumptionVerifiesRequestedProof() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let server = host.server
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await server.addSpace(space)
+        let session = UUID().uuidString
+        let root = server.pi.sessionsRoot
+        try #require(PiSessionFile.seedIfMissing(sessionID: session, cwd: space.path, sessionsRoot: root))
+        let file = try #require(PiSessionFile.file(sessionID: session, cwd: space.path, sessionsRoot: root))
+        let header = try Data(contentsOf: file)
+        let line = #"{"id":"m1","type":"message","message":{"role":"user","content":[{"type":"text","text":"hi"}]}}"# + "\n"
+        try (header + Data(line.utf8)).write(to: file)
+        var agent = Fixture.agent(in: space).agent
+        agent.piSessionID = session
+        let proof = try #require(PiResume.capture(session: session, cwd: space.path, root: root))
+        // Current proof seeds; no proof with no file seeds nothing, quietly.
+        #expect(try await server.seedFromPi(agent: agent, cwd: space.path, requiring: proof) != nil)
+        try FileManager.default.removeItem(at: file)
+        #expect(try await server.seedFromPi(agent: agent, cwd: space.path) == nil)
+        // A stale proof refuses: a read of one conversation must never seed as another.
+        let other = #"{"id":"m9","type":"message","message":{"role":"user","content":[{"type":"text","text":"a different conversation entirely"}]}}"# + "\n"
+        try (header + Data(other.utf8)).write(to: file)
+        await #expect(throws: AgentStartFailure.self) {
+            _ = try await server.seedFromPi(agent: agent, cwd: space.path, requiring: proof)
+        }
+    }
+
+    @Test(arguments: ["delete", "replace"]) @MainActor
+    func staleRequestedSeedRefusesInsteadOfStartingFresh(_ mutation: String) async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        try RefusedStartTests.install(.claude, in: host.dir)
+        let server = host.server
+        server.harnesses = [.claude: StubbedHarness(id: .claude)]
+        server.setHarnesses(["pi": false, "claude": true])
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await server.addSpace(space)
+        let session = UUID().uuidString
+        try #require(PiSessionFile.seedIfMissing(sessionID: session, cwd: space.path, sessionsRoot: server.pi.sessionsRoot))
+        let file = try #require(PiSessionFile.file(sessionID: session, cwd: space.path, sessionsRoot: server.pi.sessionsRoot))
+        let header = try Data(contentsOf: file)
+        let line = #"{"id":"m1","type":"message","message":{"role":"user","content":[{"type":"text","text":"hi"}]}}"# + "\n"
+        try (header + Data(line.utf8)).write(to: file)
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: space.path, model: "claude:fixture/fixture",
+                                    thinking: .medium, piSessionID: session)
+        await #expect(throws: AgentStartFailure.self) {
+            _ = try await server.startNewAgentWithReceipt(config, launch: .init(), defaultServiceTier: .standard, prepare: { _ in
+                if mutation == "delete" {
+                    try FileManager.default.removeItem(at: file)
+                } else {
+                    let other = #"{"id":"m2","type":"message","message":{"role":"user","content":[{"type":"text","text":"a different conversation entirely"}]}}"# + "\n"
+                    try (header + Data(other.utf8)).write(to: file)
+                }
+            })
+        }
+        #expect(server.state.agents.isEmpty && server.state.tabs.isEmpty)
+        #expect(await server.listSessions().isEmpty)
     }
 }

@@ -2068,6 +2068,8 @@ public final class SessionServer: @unchecked Sendable {
     var fleetKestrelOpenAIFile: URL?
     /// Scratch hosts can stage a credential write at the synchronization boundary without pairing.
     var afterCredentialFenceForTests: (@Sendable () -> Void)?
+    /// Tests: the latest design-creation serve task, for cancellation.
+    var designServeTaskForTests: Task<Void, Never>?
     /// Tests: overrides Shepherd's Keychain API key store for Fleet sync so tests never touch the macOS Keychain.
     var fleetHarnessKeyStore: (any FleetHarnessKeyStore)?
     /// Tests: overrides `/usr/bin/security` Keychain sync (Claude subscription, Antigravity) so tests never touch the macOS Keychain.
@@ -12431,6 +12433,7 @@ public final class SessionServer: @unchecked Sendable {
         spawn.mcp = mcp
         fence.replacing = sid
         spawn.fence = fence
+        spawn.seedProof = fence.resume
         spawn.startup = AgentStartup(opening: nil, events: events, waitsForBinding: true, transferredOpeningID: previous.openingID)
         spawn.stillWanted = { [weak self] in
             guard !Task.isCancelled, let pane = agent.paneID else { return false }

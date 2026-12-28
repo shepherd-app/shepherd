@@ -64,12 +64,13 @@ extension SessionServer {
     @MainActor
     public func serveDesigns(_ hosting: DesignHosting) {
         onRemoteCreateDesign = { [weak self] request, completion in
-            Task { @MainActor in
+            let task = Task { @MainActor in
                 guard let self else { return completion(.failure(RemoteCreateAgentError("host is shutting down"))) }
                 do { completion(.success(try await self.createRequestedDesign(request, hosting: hosting))) }
                 catch let problem as LaunchInventory.Problem { completion(.failure(RemoteCreateAgentError(problem.localizedDescription))) }
                 catch { completion(.failure(RemoteCreateAgentError(String(describing: error)))) }
             }
+            self?.designServeTaskForTests = task
         }
         onRemoteEnsureDesignAgent = { [weak self] id, completion in
             Task { @MainActor in
@@ -191,9 +192,12 @@ extension SessionServer {
     func createRequestedDesign(_ request: RemoteDesignCreate, hosting: DesignHosting) async throws -> RemoteDesignCreated {
         let design = Design(name: NewAgentConfig.provisionalName(for: request.brief), createdAt: Self.nowMilliseconds())
         let prepared = try await hosting.prepare(design, request.brief, request.options ?? .init())
+        // A cancel during preflight must not persist a design its requester left, or start its agent later.
+        try Task.checkCancellation()
         _ = try await createDesign(design)
         if let system = request.systemNamespace { _ = try await installDesignSystem(design.id, namespace: system) }
         await hosting.changed()
+        try Task.checkCancellation()
         let agent = try? await hosting.startAgent(design, request.brief, prepared)
         return RemoteDesignCreated(designID: design.id, agentID: agent)
     }

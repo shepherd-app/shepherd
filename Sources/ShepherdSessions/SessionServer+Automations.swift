@@ -152,6 +152,7 @@ extension SessionServer {
             guard Self.folderExists(pane.cwd) else { throw AgentStartFailure(message: "The prepared folder is missing.") }
             var spawn = AgentSpawn(agent: prepared, cwd: AgentLaunch.resolvedCwd(pane.cwd), settings: launch)
             spawn.fence = LaunchFence(agent: prepared, pane: pane, key: admission.key, resume: admission.resume)
+            spawn.seedProof = admission.resume
             spawn.requiresFast = config.startedBy != nil && config.serviceTier == .fast
             spawn.isAutomation = config.isAutomation
             spawn.mcp = mcp

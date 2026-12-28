@@ -14,6 +14,10 @@ final class LaunchProbes: @unchecked Sendable {
         var catalog: PiModelCatalog.LaunchIdentity? = nil
         var claudeGeneration: Int?
         var museAccount: PiModelCatalog.FileIdentity?
+        /// Codex's `auth.json` identity: metadata only, never contents. A sign-out
+        /// or change the revision hasn't caught yet (another process, no invalidation)
+        /// still fails closed, without re-probing or logging credentials.
+        var codexAuth: FileStamp? = nil
 
         static func museIdentity(_ host: HarnessOffer) throws -> PiModelCatalog.FileIdentity? {
             let home = MuseSessionFile.home(beside: host.piCatalog.home)
@@ -32,6 +36,7 @@ final class LaunchProbes: @unchecked Sendable {
             case .muse:
                 do { return try museAccount == Self.museIdentity(host) }
                 catch { return false }
+            case .codex: return codexAuth == FileStamp(host.codexAuthFile)
             default: return true
             }
         }
@@ -51,6 +56,7 @@ final class LaunchProbes: @unchecked Sendable {
             case .muse:
                 do { return try museAccount == Self.museIdentity(host) }
                 catch { return false }
+            case .codex: return codexAuth == FileStamp(host.codexAuthFile)
             default: return true
             }
         }
@@ -65,12 +71,16 @@ final class LaunchProbes: @unchecked Sendable {
     typealias Reply = @Sendable (Answer) -> Void
     private let lock = NSLock()
     private var pending: [Key: [Reply]] = [:]
+    /// Tests: told on every join whether it leads the flight.
+    var didJoinForTests: (@Sendable (Bool) -> Void)?
 
     func join(_ key: Key, reply: @escaping Reply) -> Bool {
-        lock.withLock {
+        let leads = lock.withLock {
             pending[key, default: []].append(reply)
             return pending[key]?.count == 1
         }
+        didJoinForTests?(leads)
+        return leads
     }
 
     func finish(_ key: Key, with answer: Answer) {
@@ -198,6 +208,7 @@ struct LaunchSource: Sendable {
         if engine == .codex, host.codex.snapshot == nil { host.codex.refresh() }
         var key = LaunchProbes.Key(engine: engine, revision: host.revision(of: engine), runtime: runtime)
         if engine == .claude { key.claudeGeneration = ClaudeHarness.accountGeneration }
+        if engine == .codex { key.codexAuth = FileStamp(host.codexAuthFile) }
         if engine == .muse {
             do { key.museAccount = try LaunchProbes.Key.museIdentity(host) }
             catch { return reply(.failure(.checking), nil) }
@@ -259,46 +270,68 @@ struct LaunchSource: Sendable {
     }
 
     static func inventory(_ sources: [Self]) async -> LaunchInventory {
-        await snapshot(sources).inventory
+        // A canceled caller discards this; the value only has to be prompt, never used.
+        (try? await snapshot(sources))?.inventory ?? LaunchInventory(choices: [])
     }
 
     typealias Snapshot = (inventory: LaunchInventory, keys: [AgentEngine: LaunchProbes.Key])
 
-    static func snapshot(_ sources: [Self]) async -> Snapshot {
-        await withCheckedContinuation { continuation in
-            let answers = OSAllocatedUnfairLock(initialState: [AgentEngine: (LaunchProbes.Answer, LaunchProbes.Key?)]())
-            let group = DispatchGroup()
-            for source in sources {
-                group.enter()
-                DispatchQueue.global(qos: .userInitiated).async {
-                    source.start { result, key in
-                        answers.withLock { $0[source.engine] = (result, key) }
-                        group.leave()
+    /// A canceled waiter is released promptly; its flight's probes still run to
+    /// completion for coalesced peers (their replies fire normally — only this
+    /// waiter's continuation settles early).
+    static func snapshot(_ sources: [Self]) async throws -> Snapshot {
+        let cancel = OSAllocatedUnfairLock(initialState: Optional<@Sendable () -> Void>.none)
+        return try await withTaskCancellationHandler(operation: {
+            try await withCheckedThrowingContinuation { continuation in
+                let settled = OSAllocatedUnfairLock(initialState: false)
+                let settle: @Sendable (Result<Snapshot, any Error>) -> Void = { result in
+                    let first = settled.withLock { already in
+                        if already { return false }
+                        already = true
+                        return true
                     }
+                    guard first else { return }
+                    continuation.resume(with: result)
                 }
-            }
-            group.notify(queue: .global(qos: .userInitiated)) {
-                let results = answers.withLock { $0 }
-                var keys: [AgentEngine: LaunchProbes.Key] = [:]
-                var choices: [LaunchInventory.Choice] = []
-                var problems: [AgentEngine: Problem] = [:]
-                var providers: [AgentEngine: Set<String>] = [:]
+                cancel.withLock { $0 = { settle(.failure(CancellationError())) } }
+                // A cancel that landed before the handler arms still releases promptly.
+                if Task.isCancelled { settle(.failure(CancellationError())) }
+                let answers = OSAllocatedUnfairLock(initialState: [AgentEngine: (LaunchProbes.Answer, LaunchProbes.Key?)]())
+                let group = DispatchGroup()
                 for source in sources {
-                    providers[source.engine] = source.providers
-                    guard let (answer, key) = results[source.engine], source.current(key) else {
-                        problems[source.engine] = .checking
-                        continue
-                    }
-                    switch answer {
-                    case .success(let rows):
-                        keys[source.engine] = key
-                        choices += rows
-                    case .failure(let problem): problems[source.engine] = problem
+                    group.enter()
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        source.start { result, key in
+                            answers.withLock { $0[source.engine] = (result, key) }
+                            group.leave()
+                        }
                     }
                 }
-                continuation.resume(returning: (LaunchInventory(choices: choices, problems: problems, providers: providers), keys))
+                group.notify(queue: .global(qos: .userInitiated)) {
+                    let results = answers.withLock { $0 }
+                    var keys: [AgentEngine: LaunchProbes.Key] = [:]
+                    var choices: [LaunchInventory.Choice] = []
+                    var problems: [AgentEngine: Problem] = [:]
+                    var providers: [AgentEngine: Set<String>] = [:]
+                    for source in sources {
+                        providers[source.engine] = source.providers
+                        guard let (answer, key) = results[source.engine], source.current(key) else {
+                            problems[source.engine] = .checking
+                            continue
+                        }
+                        switch answer {
+                        case .success(let rows):
+                            keys[source.engine] = key
+                            choices += rows
+                        case .failure(let problem): problems[source.engine] = problem
+                        }
+                    }
+                    settle(.success((LaunchInventory(choices: choices, problems: problems, providers: providers), keys)))
+                }
             }
-        }
+        }, onCancel: {
+            cancel.withLock { $0?() }
+        })
     }
 }
 
@@ -360,10 +393,10 @@ extension SessionServer {
     /// For a new launch only. Capture thread-kind restrictions before crossing queues.
     /// No prompt, account material or working directory goes to discovery.
     public func launchInventory(for config: NewAgentConfig? = nil) async -> LaunchInventory {
-        await launchSnapshot(for: config, engine: nil, provider: nil).inventory
+        (try? await launchSnapshot(for: config, engine: nil, provider: nil))?.inventory ?? LaunchInventory(choices: [])
     }
 
-    func launchSnapshot(for config: NewAgentConfig?, engine: AgentEngine?, provider: String?) async -> LaunchSource.Snapshot {
+    func launchSnapshot(for config: NewAgentConfig?, engine: AgentEngine?, provider: String?) async throws -> LaunchSource.Snapshot {
         await fleetCredentialFence()
         var sources: [LaunchSource] = []
         if engine == nil || engine == .pi {
@@ -386,7 +419,7 @@ extension SessionServer {
             source.providers = harness.launchProviders
             sources.append(source)
         }
-        return await LaunchSource.snapshot(sources.sorted(by: { a, b in a.engine.rawValue < b.engine.rawValue }))
+        return try await LaunchSource.snapshot(sources.sorted(by: { a, b in a.engine.rawValue < b.engine.rawValue }))
     }
 
     /// Common host boundary. Only a real conversation, not just a client-supplied
@@ -439,15 +472,18 @@ extension SessionServer {
         // An explicit non-Pi engine with a supplied conversation whose transcript is
         // missing or unusable here is contradictory: launching fresh would silently
         // drop the requester's conversation. (A usable transcript instead seeds the
-        // new harness: forks, side chats and hand-offs keep working.)
+        // new harness: forks, side chats and hand-offs keep working.) The proof is
+        // carried to seed consumption, which refuses a stale one the same way.
+        var seedProof: PiResume?
         if let supplied = config.piSessionID, !supplied.isEmpty, let engine, engine != .pi {
             let cwd = (config.workingDirectory as NSString).expandingTildeInPath
             let transcript = await Task.detached { [pi] in
                 PiResume.capture(session: supplied, cwd: cwd, root: pi.sessionsRoot)
             }.value
-            if transcript == nil {
+            guard let transcript else {
                 throw AgentStartFailure(message: "The original Pi conversation is missing or has no usable history, so it can’t start on \(harnessName(engine)).")
             }
+            seedProof = transcript
         }
         let required = engine ?? config.launchPreference
         let bare = parsed?.model ?? ""
@@ -459,7 +495,7 @@ extension SessionServer {
             if legacy {
                 // Old clients sent provider-less IDs. Match the whole ID, not a substring
                 // or a provider's default. An incomplete probe cannot prove uniqueness.
-                snapshot = await launchSnapshot(for: config, engine: required, provider: nil)
+                snapshot = try await launchSnapshot(for: config, engine: required, provider: nil)
                 let inventory = snapshot.inventory
                 if let required, let problem = inventory.problems[required] { throw problem }
                 if inventory.problems.values.contains(.checking) { throw LaunchInventory.Problem.checking }
@@ -479,7 +515,7 @@ extension SessionServer {
             config.model = legacy && choice.engine == .pi ? bare : choice.model
             config.thinking = resolution.thinking ?? config.thinking.clamped(to: choice.levels ?? [])
             guard let key = snapshot.keys[choice.engine] else { throw LaunchInventory.Problem.checking }
-            return Admission(config: config, engine: choice.engine, key: key, resume: nil)
+            return Admission(config: config, engine: choice.engine, key: key, resume: seedProof)
         } catch let problem as LaunchInventory.Problem {
             guard let engine = required else { throw AgentStartFailure(message: problem.localizedDescription) }
             let name = harnessName(engine)
@@ -499,14 +535,16 @@ extension SessionServer {
     }
 
     func resolvedSnapshot(_ model: String?, engine: AgentEngine?, thinking: ThinkingLevel?, preference: AgentEngine?,
-                          parent: AgentEngine?, for config: NewAgentConfig?) async throws(LaunchInventory.Problem)
+                          parent: AgentEngine?, for config: NewAgentConfig?) async throws
         -> (LaunchInventory.Resolution, LaunchSource.Snapshot) {
         let request = try LaunchInventory.request(model, engine: engine)
         let provider = String(request.model.prefix { $0 != "/" })
-        let snapshot = await launchSnapshot(for: config, engine: request.engine ?? preference, provider: provider)
+        let snapshot = try await launchSnapshot(for: config, engine: request.engine ?? preference, provider: provider)
         let result = try snapshot.inventory.resolve(request.model, engine: request.engine, thinking: thinking,
                                                     preference: preference, parent: parent)
-        guard let key = snapshot.keys[result.choice.engine], key.current(on: harnessOffer) else { throw .checking }
+        guard let key = snapshot.keys[result.choice.engine], key.current(on: harnessOffer) else {
+            throw LaunchInventory.Problem.checking
+        }
         return (result, snapshot)
     }
 
@@ -514,10 +552,10 @@ extension SessionServer {
     /// level, not a UI fallback, and a parent/preference only when it was actually supplied.
     public func resolveLaunch(_ model: String?, engine: AgentEngine? = nil, thinking: ThinkingLevel? = nil,
                               preference: AgentEngine? = nil, parent: AgentEngine? = nil,
-                              for config: NewAgentConfig? = nil) async throws(LaunchInventory.Problem) -> LaunchInventory.Resolution {
+                              for config: NewAgentConfig? = nil) async throws -> LaunchInventory.Resolution {
         let request = try LaunchInventory.request(model, engine: engine)
         let provider = String(request.model.prefix { $0 != "/" })
-        let inventory = await launchSnapshot(for: config, engine: request.engine ?? preference, provider: provider).inventory
+        let inventory = try await launchSnapshot(for: config, engine: request.engine ?? preference, provider: provider).inventory
         return try inventory.resolve(request.model, engine: request.engine, thinking: thinking, preference: preference, parent: parent)
     }
 }
@@ -551,11 +589,15 @@ extension SessionServer {
         let engine = agent.engine ?? .pi
         do {
             _ = try await resolveLaunch(picked, engine: engine, for: Self.config(of: agent))
-        } catch {
-            guard let reason = NativeStartCause.Reason(error), reason != .unreadable else { return }
-            let failure = refusal(of: error, model: engine.rawValue + ":" + AgentEngine.parse(picked).model)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let problem as LaunchInventory.Problem {
+            guard let reason = NativeStartCause.Reason(problem), reason != .unreadable else { return }
+            let failure = refusal(of: problem, model: engine.rawValue + ":" + AgentEngine.parse(picked).model)
             await keepRefusedStart(agent.id, error: failure)
             throw failure
+        } catch {
+            return
         }
     }
 

@@ -233,4 +233,47 @@ struct LaunchReadinessTests {
     }
 
     private static let piReply = #"{"type":"response","id":"shepherd-models","command":"get_available_models","success":true,"data":{"models":[{"provider":"local","id":"x","reasoning":true}]}}"#
+
+    private static func waitFor(_ semaphore: DispatchSemaphore) {
+        DispatchQueue.global().sync { semaphore.wait() }
+    }
+
+    /// A waiter canceled during slow discovery is released at once, while its
+    /// coalesced peer still gets the flight's answer from the single probe.
+    @Test(.timeLimit(.minutes(1))) func canceledWaiterReleasesPromptlyAndPeerSurvives() async throws {
+        let nowhere = URL(fileURLWithPath: "/nonexistent/launch-cancel")
+        let offer = HarnessOffer(pi: PiSetup(engine: .missing(app: nowhere), home: nowhere))
+        _ = offer.set(["kestrel": true])
+        let gate = DispatchSemaphore(value: 0)
+        let entered = DispatchSemaphore(value: 0)
+        let joined = DispatchSemaphore(value: 0)
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        let leadership = OSAllocatedUnfairLock(initialState: [Bool]())
+        offer.launchProbes.didJoinForTests = { leads in
+            leadership.withLock { $0.append(leads) }
+            joined.signal()
+        }
+        let source = offer.launchSource(.kestrel, compatible: true, read: {
+            reads.withLock { $0 += 1 }
+            entered.signal()
+            gate.wait()
+            return ModelListing(models: ["fx/fx"], defaultModel: "fx/fx")
+        })
+        let a = Task { try await LaunchSource.snapshot([source]) }
+        Self.waitFor(joined)
+        Self.waitFor(entered)
+        let b = Task { try await LaunchSource.snapshot([source]) }
+        Self.waitFor(joined)
+        #expect(leadership.withLock { $0 } == [true, false])
+        a.cancel()
+        await #expect(throws: CancellationError.self) { try await a.value }
+        // The gate never opened: A was released promptly, and B peered (no second probe).
+        #expect(reads.withLock { $0 } == 1)
+        gate.signal()
+        gate.signal()
+        let answer = try await b.value
+        #expect(answer.inventory.choices.map(\.model) == ["fx/fx"])
+        #expect(answer.keys[.kestrel] != nil)
+        #expect(reads.withLock { $0 } == 1)
+    }
 }

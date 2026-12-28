@@ -189,6 +189,8 @@ extension SessionServer {
             _ = try await respawnAgent(spawn)
         } catch let failed as PaneBindingFailed {
             killSession(failed.sessionID)
+        } catch is CancellationError {
+            // A canceled restart neither spawns nor warns.
         } catch {
             ShepherdLog.warning("start of \(agentID) failed: \(error)")
         }
