@@ -171,6 +171,14 @@ public struct AgentEngine: RawRepresentable, Codable, Hashable, Sendable {
     /// Google's Antigravity, installed directly from Google.
     public static let antigravity = AgentEngine(rawValue: "antigravity")
 
+    /// Live running calls read last, converging with history rows that land at completion (`RPCThreadState.savesCallsAtTheirEnd`):
+    /// Antigravity and Kestrel place a call where it ends; Codex, Muse, and Claude save the call up front and its
+    /// result at completion, so what is said meanwhile sits between them. Pi saves results in start order, and keeps
+    /// start order.
+    public var savesCallsAtTheirEnd: Bool {
+        self == .antigravity || self == .codex || self == .muse || self == .claude || self == .kestrel
+    }
+
     /// Harnesses in the order that gives a default, the first one: as they come, with Antigravity after the rest.
     /// It is turned on beside the others, so it is the default only when no other harness is on.
     public static func byDefault<Item>(_ items: [Item], engine: (Item) -> AgentEngine) -> [Item] {

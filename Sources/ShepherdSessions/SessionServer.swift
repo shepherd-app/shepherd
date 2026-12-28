@@ -12926,7 +12926,7 @@ public final class SessionServer: @unchecked Sendable {
             thread.setGoalsEnabled(goalsEnabled, notifyController: false)
             thread.onCommandsListed = { [weak serverWeak] listed in serverWeak?.mergeSlashCommands(listed) }
             let launched = session.launchAgentID.flatMap { id in store.state.agents.first(where: { $0.id == id }) }
-            thread.savesCallsAtTheirEnd = launched?.engine == .antigravity
+            thread.savesCallsAtTheirEnd = launched?.engine?.savesCallsAtTheirEnd == true
             if !onPi || params.env?["SHEPHERD_HARNESS_ENGINE"] != nil || launched?.runsOnPi == false {
                 thread.enginesKeepServiceTier = true
                 thread.usesHarnessTiming = true

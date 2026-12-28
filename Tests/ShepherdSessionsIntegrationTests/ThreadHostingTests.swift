@@ -899,7 +899,10 @@ struct ThreadHostingTests {
         // No sign-in, no binding: refused before any approval, whatever the picker cache still offers.
         try await spawn(5, .fast, model: "codex:openai/gpt-fixture", expected: nil)
         tier = .fast
+        // Signed out refuses every launch at admission, so each remaining assertion gets a separate ready fixture.
+        _ = try codexSpeedFixture(h)
         try await spawn(6, .standard, model: "codex:openai/gpt-fixture", expected: .standard)
+        _ = try codexSpeedFixture(h)
         try await spawn(7, nil, model: "codex:openai/gpt-fixture", expected: .fast)
         let job = AppRelayJob.confirmFastSpawn(sender: lead.id, model: "codex:openai/gpt-fixture",
                                                cwd: space.path, prompt: "User approved Fast")

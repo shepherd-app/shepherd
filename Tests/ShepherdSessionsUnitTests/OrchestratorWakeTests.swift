@@ -53,6 +53,20 @@ import ShepherdCore
         #expect(OrchestratorWake.reserve(&rebooted, reconcile: true, newID: UUID()) == nil)
     }
 
+    @Test func exhaustedReminderNamesHumanDecisionInsteadOfStrandedReviewer() throws {
+        var lead = try fixture()
+        let draft = OrchestratorWork.Draft(title: "Reader", brief: "Read", spaceID: space, reviews: 1)
+        let first = try lead.add(draft, at: now)
+        try lead.settle(first, .stopped, note: "Stopped", at: now)
+        var queued = draft
+        queued.after = [first]
+        try lead.add(queued, at: now)
+        lead.updates.removeAll()
+        let line = OrchestratorText.line(try #require(lead.awaitingAttention.first), in: lead, agents: [])
+        #expect(line.contains("Review limit reached") && line.contains("needs_you"))
+        #expect(!line.contains("linked reviewer"))
+    }
+
     @Test func lateAcknowledgementRetiresOnlyUnchangedReports() throws {
         var lead = try fixture()
         let reader = AgentID()

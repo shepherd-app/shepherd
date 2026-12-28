@@ -26,8 +26,10 @@ enum OrchestratorText {
         if let head = item.pullRequest?.head { parts.append("head \(head)") }
         if let pull = item.pullRequest { parts.append("checks: \(pull.checks?.rawValue ?? "unknown")") }
         if item.pullRequest?.availability == .draft { parts.append("draft") }
-        if let reviewer = lead.work.first(where: { $0.reviews == item.id && $0.state.isOpen && lead.isCurrentReviewer($0) }) {
+        if let reviewer = lead.pendingReviewer(for: item.id) {
             parts.append("linked reviewer W\(reviewer.id)")
+        } else if item.state == .inReview && item.reviewRounds >= OrchestratorLead.reviewLimit {
+            parts.append("Review limit reached. No more reviews; use needs_you for a human decision on unresolved gaps.")
         }
         if let blocker = item.state == .waiting ? lead.blocker(of: item) : nil { parts.append(blocker) } else if !item.detail.isEmpty { parts.append(item.detail) }
         if let pull = item.pullRequest { parts.append("PR #\(pull.number)") }
