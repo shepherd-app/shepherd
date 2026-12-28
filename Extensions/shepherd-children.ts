@@ -1606,9 +1606,17 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
         pending.unanswered(`Child ${type} acknowledgement timed out`);
       }, timeout);
       timer.unref();
-      run.pending.set(id, { resolve, reject, unanswered, timer, steer });
+      run.pending.set(id, { resolve, reject, unanswered, timer });
+      if (steer && run.launchPromptID && run.pending.has(run.launchPromptID)) run.launchSteers.set(id, "pending");
       run.proc.stdin.write(JSON.stringify({ id, type, ...fields }) + "\n", (error) => {
-        if (error) { clearTimeout(timer); run.pending.delete(id); reject(error); }
+        if (error) {
+          clearTimeout(timer); run.pending.delete(id);
+          if (run.launchSteers.get(id) === "pending") {
+            run.launchSteers.set(id, "rejected");
+            settleAttributedLaunchEvidence(run);
+          }
+          reject(error);
+        }
       });
     });
   }
@@ -1723,7 +1731,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     run.proc = undefined;
     run.toolArgs.clear();
     run.launchPromptID = undefined; run.launchRejection = undefined; run.resumePrompt = undefined; run.resumeRejection = undefined;
-    run.launchUntaggedEvidenceBlocked = false; run.launchUntaggedEvidencePending = false;
+    run.launchSteers.clear(); run.launchUntaggedEvidenceCandidates = [];
     const closedQuestion = run.state === "failed" && run.needsReply;
     if (run.state !== "complete") clearQuestion(run);
     // A failure superseding a question must reach its parent even in report mode.
@@ -1739,25 +1747,50 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     if (!pending) return;
     clearTimeout(pending.timer);
     run.pending.delete(id);
-    if (run.launchPromptID === id) run.launchPromptID = undefined;
+    if (run.launchPromptID === id) {
+      run.launchPromptID = undefined;
+      run.launchSteers.clear(); run.launchUntaggedEvidenceCandidates = [];
+    }
     return pending;
+  }
+  function settleLaunchEvidence(run, launchID) {
+    if (!run.pending.has(launchID)) return;
+    run.launchRejection = undefined;
+    run.promptMayHaveBeenConsumed = true;
+    run.launchUntaggedEvidenceCandidates = [];
+    takeCommand(run, launchID)?.resolve(undefined);
+  }
+  function settleAttributedLaunchEvidence(run) {
+    const launchID = run.launchPromptID;
+    if (!launchID || !run.pending.has(launchID)) return;
+    const remaining = [];
+    let attributed = false;
+    for (const candidates of run.launchUntaggedEvidenceCandidates) {
+      const outcomes = [...candidates].map(id => run.launchSteers.get(id));
+      if (outcomes.includes("accepted")) continue;
+      if (outcomes.length === candidates.size && outcomes.every(outcome => outcome === "rejected")) {
+        attributed = true;
+        break;
+      }
+      remaining.push(candidates);
+    }
+    run.launchUntaggedEvidenceCandidates = remaining;
+    if (attributed) settleLaunchEvidence(run, launchID);
   }
   function receive(run, event) {
     if (run.exited) return;
     const launch = run.launchPromptID;
     if (!run.cancelled && launch && run.pending.has(launch) && TURN_FRAMES.has(event.type)
       && (event.operationID === launch || event.operationID == null)) {
-      const pendingSteer = [...run.pending.values()].some(pending => pending.steer);
-      if (event.operationID == null && run.launchRejection && pendingSteer) {
-        run.launchUntaggedEvidencePending = true;
-      } else if (event.operationID === launch || !run.launchUntaggedEvidenceBlocked) {
-        // Turn evidence is attributed to the opening prompt unless an accepted steer could own
-        // an untagged event. Evidence before that steer's response waits for its classification.
-        run.launchRejection = undefined;
-        run.launchUntaggedEvidenceBlocked = false;
-        run.launchUntaggedEvidencePending = false;
-        run.promptMayHaveBeenConsumed = true;
-        takeCommand(run, launch)?.resolve(undefined);
+      if (event.operationID === launch) {
+        settleLaunchEvidence(run, launch);
+      } else {
+        const acceptedSteer = [...run.launchSteers.values()].includes("accepted");
+        const pendingSteers = new Set([...run.launchSteers].filter(([, outcome]) => outcome === "pending").map(([id]) => id));
+        if (!acceptedSteer) {
+          if (pendingSteers.size) run.launchUntaggedEvidenceCandidates.push(pendingSteers);
+          else settleLaunchEvidence(run, launch);
+        }
       }
     }
     const resume = run.resumePrompt;
@@ -1795,16 +1828,12 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
         run.launchRejection = undefined;
         run.promptMayHaveBeenConsumed = true;
       }
-      if (inFlight?.steer && run.launchRejection) {
+      if (run.launchSteers.get(event.id) === "pending") {
+        run.launchSteers.set(event.id, event.success === true ? "accepted" : "rejected");
         if (event.success === true) {
-          run.launchUntaggedEvidenceBlocked = true;
-          run.launchUntaggedEvidencePending = false;
-        } else if (run.launchUntaggedEvidencePending && run.launchPromptID && run.pending.has(run.launchPromptID)) {
-          const launchID = run.launchPromptID;
-          run.launchRejection = undefined;
-          run.launchUntaggedEvidencePending = false;
-          run.promptMayHaveBeenConsumed = true;
-          takeCommand(run, launchID)?.resolve(undefined);
+          run.launchUntaggedEvidenceCandidates = run.launchUntaggedEvidenceCandidates.filter(candidates => !candidates.has(event.id));
+        } else {
+          settleAttributedLaunchEvidence(run);
         }
       }
       const pending = takeCommand(run, event.id);
@@ -1908,7 +1937,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     run.preparing = false;
     run.pending = new Map(); run.exited = false; run.cancelled = false; run.settled = false;
     run.launchPromptID = undefined; run.launchRejection = undefined; run.resumePrompt = undefined; run.resumeRejection = undefined;
-    run.launchUntaggedEvidenceBlocked = false; run.launchUntaggedEvidencePending = false;
+    run.launchSteers = new Map(); run.launchUntaggedEvidenceCandidates = [];
     run.uncertainty = undefined; run.promptMayHaveBeenConsumed = false;
     run.paused = false;
     run.stopping = undefined; run.output = ""; run.error = undefined; run.lastStop = undefined; run.availableTools = undefined;
@@ -2428,7 +2457,8 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
         tools: requestedTools.filter((name) => cli ? ctx.tools.some(tool => tool.name === name) : parentAllows(name, parentReach())),
         ...(cli ? { cliCommand: params.task, localToolExtensions: requestedTools.filter(name => ["codemode", "tool_search"].includes(name)).map(name => name === "tool_search" ? "tool-search" : name) } : {}), state: "queued", startedAt: Date.now(), sessionFile: childSessionFile(dir, engine), output: "",
         queueRequestID: queueInput?.requestID,
-        toolCallID: typeof toolCallID === "string" ? toolCallID : undefined, stepIndex, turns: 0, toolCalls: 0, tokens: 0, added: 0, removed: 0, files: new Map() };
+        toolCallID: typeof toolCallID === "string" ? toolCallID : undefined, stepIndex, turns: 0, toolCalls: 0, tokens: 0, added: 0, removed: 0, files: new Map(),
+        launchSteers: new Map(), launchUntaggedEvidenceCandidates: [] };
       runs.set(id, run);
       if (cli) { cliRuns.set(id, cli); cli.run = run; }
       try {

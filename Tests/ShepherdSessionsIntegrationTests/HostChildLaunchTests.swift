@@ -843,7 +843,7 @@ struct HostChildLaunchTests {
         let launchID = try #require(runtime.lock.withLock { run.launchPromptID })
         let steerID = UUID().uuidString.lowercased()
         let steerWaiter = HostChildren.CommandWaiter(ChildGate())
-        runtime.lock.withLock { run.waiting[steerID] = steerWaiter }
+        runtime.lock.withLock { run.waiting[steerID] = steerWaiter; run.launchSteerOutcomes[steerID] = .pending }
         runtime.receive(run, ["type": "response", "id": steerID, "success": false, "error": "unrelated steer refusal"])
         #expect(runtime.lock.withLock {
             run.launchRejection?.description == "refused: fixture busy"
@@ -877,6 +877,66 @@ struct HostChildLaunchTests {
         if case .success = result { Issue.record("the untagged steer turn claimed the launch") }
         try await settled(runtime, run)
         #expect(run.state == "stopped")
+    }
+
+    @Test func acceptedSteerBeforeOpeningRefusalCannotClaimUntaggedLaunchEvidence() async throws {
+        let runtime = try runtime(mode: "mute", promptBound: 0.3)
+        defer { runtime.shutdown() }
+        async let started = start(runtime, ["task": "fixture task"])
+        try await eventually("the opening prompt is waiting") {
+            runtime.lock.withLock {
+                guard let run = runtime.runs.values.first, let id = run.launchPromptID else { return false }
+                return run.waiting[id]?.result == nil
+            }
+        }
+        let run = try only(runtime)
+        let launchID = try #require(runtime.lock.withLock { run.launchPromptID })
+        let steerID = UUID().uuidString.lowercased()
+        let steerWaiter = HostChildren.CommandWaiter(ChildGate())
+        runtime.lock.withLock { run.waiting[steerID] = steerWaiter; run.launchSteerOutcomes[steerID] = .pending }
+        runtime.receive(run, ["type": "response", "id": steerID, "success": true])
+        runtime.receive(run, ["type": "response", "id": launchID, "success": false, "error": "opening prompt refused"])
+        runtime.receive(run, ["type": "agent_start"])
+        #expect(runtime.lock.withLock {
+            guard let waiter = run.waiting[launchID] else { return false }
+            return waiter.result == nil && !waiter.gate.isOpen && run.launchRejection?.description == "opening prompt refused"
+        }, "an accepted steer's untagged turn cannot replace the later opening refusal")
+        let result = await started
+        if case .success = result { Issue.record("the accepted steer's turn claimed the refused launch") }
+        runtime.cancel(run)
+        try await settled(runtime, run)
+    }
+
+    @Test func aSecondRejectedSteerCannotReleaseEvidenceOwnedByAnAcceptedSteer() async throws {
+        let runtime = try runtime(mode: "mute", promptBound: 0.3)
+        defer { runtime.shutdown() }
+        async let started = start(runtime)
+        try await eventually("the opening prompt is waiting") {
+            runtime.lock.withLock {
+                guard let run = runtime.runs.values.first, let id = run.launchPromptID else { return false }
+                return run.waiting[id]?.result == nil
+            }
+        }
+        let run = try only(runtime)
+        let launchID = try #require(runtime.lock.withLock { run.launchPromptID })
+        runtime.receive(run, ["type": "response", "id": launchID, "success": false, "error": "opening prompt refused"])
+        let acceptedID = UUID().uuidString.lowercased()
+        let acceptedWaiter = HostChildren.CommandWaiter(ChildGate())
+        runtime.lock.withLock { run.waiting[acceptedID] = acceptedWaiter; run.launchSteerOutcomes[acceptedID] = .pending }
+        runtime.receive(run, ["type": "response", "id": acceptedID, "success": true])
+        let rejectedID = UUID().uuidString.lowercased()
+        let rejectedWaiter = HostChildren.CommandWaiter(ChildGate())
+        runtime.lock.withLock { run.waiting[rejectedID] = rejectedWaiter; run.launchSteerOutcomes[rejectedID] = .pending }
+        runtime.receive(run, ["type": "agent_start"])
+        runtime.receive(run, ["type": "response", "id": rejectedID, "success": false, "error": "second steer refused"])
+        #expect(runtime.lock.withLock {
+            guard let waiter = run.waiting[launchID] else { return false }
+            return waiter.result == nil && !waiter.gate.isOpen && run.launchRejection?.description == "opening prompt refused"
+        }, "a rejected steer cannot release untagged evidence after another steer was accepted")
+        let result = await started
+        if case .success = result { Issue.record("the rejected steer's response released the refused launch") }
+        runtime.cancel(run)
+        try await settled(runtime, run)
     }
 
     @Test func cancellingAHeldRejectionReportsTheStop() async throws {

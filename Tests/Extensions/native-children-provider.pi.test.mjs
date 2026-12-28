@@ -534,6 +534,33 @@ test("Pi reconciles refused launches, uncertain errors and resumed answers from 
         if (type === "prompt" && message === "accepted-steer") {
           send({ type: "agent_start" }); send({ type: "response", id, success: true }); continue;
         }
+        if (type === "prompt" && message === "steer-before-refusal") {
+          writeFileSync(root + "/steer-before-refusal-launch", id); continue;
+        }
+        if (type === "prompt" && message === "accept-before-refusal") {
+          send({ type: "response", id, success: true });
+          send({ type: "response", id: readFileSync(root + "/steer-before-refusal-launch", "utf8"), success: false, error: "opening prompt refused" });
+          send({ type: "agent_start" }); continue;
+        }
+        if (type === "prompt" && message === "multiple-steer-launch") {
+          writeFileSync(root + "/multiple-steer-launch", id);
+          send({ type: "response", id, success: false, error: "opening prompt refused" }); continue;
+        }
+        if (type === "prompt" && message === "multiple-first-steer") {
+          send({ type: "response", id, success: true }); continue;
+        }
+        if (type === "prompt" && message === "multiple-second-steer") {
+          send({ type: "agent_start" });
+          send({ type: "response", id, success: false, error: "second steer refused" }); continue;
+        }
+        if (type === "prompt" && message === "rejected-steer-launch") {
+          writeFileSync(root + "/rejected-steer-launch", id);
+          send({ type: "response", id, success: false, error: "opening prompt refused" }); continue;
+        }
+        if (type === "prompt" && message === "rejected-only-steer") {
+          send({ type: "agent_start" });
+          send({ type: "response", id, success: false, error: "only steer refused" }); continue;
+        }
         if (type === "prompt" && message === "error-no-tools") {
           send({ type: "response", id, success: true });
           send({ type: "message_end", message: { role: "assistant", content: [], stopReason: "error", errorMessage: "fixture provider failure" } });
@@ -575,6 +602,39 @@ test("Pi reconciles refused launches, uncertain errors and resumed answers from 
         await h.call("message", { id: opening.id, message: "accepted-steer", mode: "steer" }, AbortSignal.timeout(5000));
         try { await assert.rejects(refusedLaunch, /opening prompt refused/); }
         catch (error) { failures.push(`F1: ${error.message}`); }
+
+        const acceptedFirst = h.call("start", { task: "steer-before-refusal", model: "fixture/fixture" }, AbortSignal.timeout(5000));
+        let acceptedFirstRun;
+        await until(async () => {
+          acceptedFirstRun = (await h.call("result", {})).find(run => run.task === "steer-before-refusal");
+          return acceptedFirstRun && fs.existsSync(path.join(dir, "steer-before-refusal-launch"));
+        });
+        await h.call("message", { id: acceptedFirstRun.id, message: "accept-before-refusal", mode: "steer" }, AbortSignal.timeout(5000));
+        try { await assert.rejects(acceptedFirst, /opening prompt refused/); }
+        catch (error) { failures.push(`W472 ordering: ${error.message}`); }
+
+        const competing = h.call("start", { task: "multiple-steer-launch", model: "fixture/fixture" }, AbortSignal.timeout(5000));
+        let competingRun;
+        await until(async () => {
+          competingRun = (await h.call("result", {})).find(run => run.task === "multiple-steer-launch");
+          return competingRun && fs.existsSync(path.join(dir, "multiple-steer-launch"));
+        });
+        await h.call("message", { id: competingRun.id, message: "multiple-first-steer", mode: "steer" }, AbortSignal.timeout(5000));
+        await assert.rejects(h.call("message", { id: competingRun.id, message: "multiple-second-steer", mode: "steer" }, AbortSignal.timeout(5000)), /second steer refused/);
+        try { await assert.rejects(competing, /opening prompt refused/); }
+        catch (error) { failures.push(`W472 competing steers: ${error.message}`); }
+
+        const rejectedSteerStart = h.call("start", { task: "rejected-steer-launch", model: "fixture/fixture" }, AbortSignal.timeout(5000));
+        let rejectedSteerRun;
+        await until(async () => {
+          rejectedSteerRun = (await h.call("result", {})).find(run => run.task === "rejected-steer-launch");
+          return rejectedSteerRun && fs.existsSync(path.join(dir, "rejected-steer-launch"));
+        });
+        await assert.rejects(h.call("message", { id: rejectedSteerRun.id, message: "rejected-only-steer", mode: "steer" }, AbortSignal.timeout(5000)), /only steer refused/);
+        try {
+          const started = await rejectedSteerStart;
+          if (started.id !== rejectedSteerRun.id) failures.push("W472 attribution: rejected steer evidence resolved a different launch");
+        } catch (error) { failures.push(`W472 attribution: legitimate launch evidence was lost: ${error.message}`); }
 
         const errored = await h.call("start", { task: "error-no-tools", model: "fixture/fixture" });
         const errorResult = await h.call("result", { id: errored.id });

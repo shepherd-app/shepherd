@@ -353,14 +353,19 @@ extension HostChildren {
                 run.resumeRejection = nil
             }
             if isLaunchPrompt { run.launchPromptID = id }
-            if isSteerPrompt { run.steerPromptIDs.insert(id) }
             run.waiting[id] = waiter
+            if isSteerPrompt, let launchID = run.launchPromptID, run.waiting[launchID]?.result == nil {
+                run.launchSteerOutcomes[id] = .pending
+            }
             return process
         }
         defer {
             lock.withLock {
-                if run.launchPromptID == id { run.launchPromptID = nil }
-                run.steerPromptIDs.remove(id)
+                if run.launchPromptID == id {
+                    run.launchPromptID = nil
+                    run.launchSteerOutcomes.removeAll()
+                    run.launchUntaggedEvidenceCandidates.removeAll()
+                }
             }
         }
         var frame = fields
@@ -370,10 +375,17 @@ extension HostChildren {
         guard process.send(frame, timeout: min(timeout, 2)) else {
             lock.withLock {
                 run.waiting[id] = nil
-                if run.launchPromptID == id { run.launchPromptID = nil }
+                if run.launchPromptID == id {
+                    run.launchPromptID = nil
+                    run.launchSteerOutcomes.removeAll()
+                    run.launchUntaggedEvidenceCandidates.removeAll()
+                }
                 if run.resumePrompt?.command == id { run.resumePrompt = nil }
                 if run.resumeRejection?.command == id { run.resumeRejection = nil }
-                run.steerPromptIDs.remove(id)
+                if run.launchSteerOutcomes[id] != nil {
+                    run.launchSteerOutcomes[id] = .rejected
+                    settleAttributedLaunchEvidence(run)
+                }
             }
             throw Failure("Child is not running")
         }
@@ -568,7 +580,7 @@ extension HostChildren {
             let unconsumed = run.pendingAnswer != nil || interruptedAnswer
             run.pendingAnswer = nil; run.resumePrompt = nil; run.resumeRejection = nil
             run.launchPromptID = nil; run.launchRejection = nil
-            run.launchUntaggedEvidenceBlocked = false; run.launchUntaggedEvidencePending = false; run.steerPromptIDs.removeAll()
+            run.launchSteerOutcomes.removeAll(); run.launchUntaggedEvidenceCandidates.removeAll()
             if interruptedAnswer {
                 run.needsReply = false; run.questionID = nil; run.questionText = nil
                 run.questionShort = nil; run.questionOptions = nil; run.questionNotified = false
@@ -593,6 +605,38 @@ extension HostChildren {
     }
 
     /// One frame from a helper (the pi runtime's `receive`).
+    private func settleLaunchEvidence(_ run: Run, id: String, waiter: CommandWaiter) {
+        if let prompt = run.resumePrompt, prompt.command == id {
+            run.resumePrompt = nil
+            run.resumeRejection = nil
+            clearQuestion(run, matching: prompt.question)
+        }
+        run.promptMayHaveBeenConsumed = true
+        run.launchRejection = nil
+        run.launchUntaggedEvidenceCandidates.removeAll()
+        waiter.result = .success(nil)
+        waiter.gate.open()
+    }
+
+    /// Resolve only evidence whose exact competing steers have all been rejected. An accepted steer makes its
+    /// untagged turn ineligible to prove that the opening prompt was accepted.
+    private func settleAttributedLaunchEvidence(_ run: Run) {
+        guard let launchID = run.launchPromptID, let waiter = run.waiting[launchID], waiter.result == nil else { return }
+        var remaining: [Set<String>] = []
+        var launchWasStarted = false
+        for candidates in run.launchUntaggedEvidenceCandidates {
+            let outcomes = candidates.compactMap { run.launchSteerOutcomes[$0] }
+            if outcomes.contains(.accepted) { continue }
+            if outcomes.count == candidates.count && outcomes.allSatisfy({ $0 == .rejected }) {
+                launchWasStarted = true
+                break
+            }
+            remaining.append(candidates)
+        }
+        run.launchUntaggedEvidenceCandidates = remaining
+        if launchWasStarted { settleLaunchEvidence(run, id: launchID, waiter: waiter) }
+    }
+
     func receive(_ run: Run, _ event: [String: Any], expected: ChildGate? = nil) {
         lock.withLock {
             let closed = run.closed
@@ -604,26 +648,14 @@ extension HostChildren {
                 .contains(event["type"] as? String ?? "")
             if !run.cancelled, turnEvidence, let id = run.launchPromptID, let waiter = run.waiting[id], waiter.result == nil {
                 if event["operationID"] as? String == id {
-                    waiter.result = .success(nil)
+                    settleLaunchEvidence(run, id: id, waiter: waiter)
                 } else if event["operationID"] == nil {
-                    if run.launchRejection != nil && !run.steerPromptIDs.isEmpty {
-                        run.launchUntaggedEvidencePending = true
-                    } else if !run.launchUntaggedEvidenceBlocked {
-                        waiter.result = .success(nil)
+                    let acceptedSteer = run.launchSteerOutcomes.values.contains(.accepted)
+                    let pendingSteers = Set(run.launchSteerOutcomes.compactMap { $0.value == .pending ? $0.key : nil })
+                    if !acceptedSteer {
+                        if pendingSteers.isEmpty { settleLaunchEvidence(run, id: id, waiter: waiter) }
+                        else { run.launchUntaggedEvidenceCandidates.append(pendingSteers) }
                     }
-                }
-                if waiter.result != nil {
-                    if let prompt = run.resumePrompt, prompt.command == id {
-                        run.resumePrompt = nil
-                        run.resumeRejection = nil
-                        clearQuestion(run, matching: prompt.question)
-                    }
-                    run.promptMayHaveBeenConsumed = true
-                    // Proof of consumption overrides a held rejection.
-                    run.launchRejection = nil
-                    run.launchUntaggedEvidenceBlocked = false
-                    run.launchUntaggedEvidencePending = false
-                    waiter.gate.open()
                 }
             }
             if !run.cancelled, let prompt = run.resumePrompt, let waiter = run.waiting[prompt.command], waiter.result == nil,
@@ -650,17 +682,13 @@ extension HostChildren {
                     run.launchRejection = nil
                     run.promptMayHaveBeenConsumed = true
                 }
-                if run.steerPromptIDs.contains(id), event["success"] as? Bool == true, run.launchRejection != nil {
-                    run.launchUntaggedEvidenceBlocked = true
-                    run.launchUntaggedEvidencePending = false
-                } else if run.steerPromptIDs.contains(id), event["success"] as? Bool != true,
-                          run.launchRejection != nil, run.launchUntaggedEvidencePending,
-                          let launchID = run.launchPromptID, let launchWaiter = run.waiting[launchID], launchWaiter.result == nil {
-                    run.launchUntaggedEvidencePending = false
-                    run.launchRejection = nil
-                    run.promptMayHaveBeenConsumed = true
-                    launchWaiter.result = .success(nil)
-                    launchWaiter.gate.open()
+                if run.launchSteerOutcomes[id] == .pending {
+                    run.launchSteerOutcomes[id] = event["success"] as? Bool == true ? .accepted : .rejected
+                    if event["success"] as? Bool == true {
+                        run.launchUntaggedEvidenceCandidates.removeAll { $0.contains(id) }
+                    } else {
+                        settleAttributedLaunchEvidence(run)
+                    }
                 }
                 let result: Result<[String: Any]?, Failure> = event["success"] as? Bool == true
                     ? .success(event["data"] as? [String: Any]) : .failure(Failure(Self.clip(event["error"] as? String ?? "failed")))
