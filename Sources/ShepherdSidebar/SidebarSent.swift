@@ -146,8 +146,16 @@ extension SidebarDerivation {
             let count = lead.work.count { $0.state == state }
             return count > 0 ? "\(count) \(word)" : nil
         }
+        func count(_ word: String, where matches: (OrchestratorWork) -> Bool) -> String? {
+            let count = lead.work.count(where: matches)
+            return count > 0 ? "\(count) \(word)" : nil
+        }
         if lead.stopped { return ["Stopped"] + [part(.needsYou, "needs you")].compactMap { $0 } }
-        let open = [part(.needsYou, "needs you"), part(.failed, "failed"), part(.working, "working"), part(.inReview, "in review"), part(.waiting, "waiting")]
+        // A claimed thread is underway, not queued: pending launches read as working.
+        let open = [part(.needsYou, "needs you"), part(.failed, "failed"),
+                    count("working") { $0.state == .working || $0.isPending },
+                    part(.inReview, "in review"),
+                    count("waiting") { $0.state == .waiting && !$0.isPending }]
         return open.compactMap { $0 } + [part(.merged, "merged")].compactMap { $0 }
     }
 
