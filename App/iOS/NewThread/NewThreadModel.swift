@@ -82,6 +82,8 @@ final class NewThreadModel {
     @ObservationIgnored private let create: (RemoteHostClient, NewThreadCreation, [NativeImage], AgentID?) async throws -> AgentID
     @ObservationIgnored private var began = false
     @ObservationIgnored private var keptPrompt = NewThreadPromptDraft(defaults: .standard)
+    /// One draft's creation id across taps: retrying the same draft reuses it, so a lost reply never duplicates the thread.
+    @ObservationIgnored private var attemptIDs = CreationAttemptIDs()
     /// Each host's connection, so defaults that failed load again only on a new one.
     @ObservationIgnored private var sessions: [UUID: UUID] = [:]
     @ObservationIgnored private var defaultsSession: UUID?
@@ -556,7 +558,14 @@ final class NewThreadModel {
         let presentationID = navigator.presented?.id
         // A host that takes the phone's id for it adds the thread, and pushes it, before its checkout and pi are ready: it opens
         // then. An older host's opens at its answer.
-        let chosen = client.supports(.createAgentID) ? AgentID() : nil
+        let chosen: AgentID?
+        let taps: Int
+        if client.supports(.createAgentID) {
+            let attempt = attemptIDs.id(for: creation, images: images, host: hostID)
+            (chosen, taps) = (attempt.0, attempt.1)
+        } else {
+            (chosen, taps) = (nil, 1)
+        }
         var opened: AgentRef?
         func open(_ agentID: AgentID) {
             guard opened == nil else { return }
@@ -564,6 +573,7 @@ final class NewThreadModel {
             opened = ref
             // Sent: the next form starts empty.
             keptPrompt.opened()
+            attemptIDs.opened()
             // The prompt shows while the host's pi starts, as the row the host's first snapshot carries.
             if let opening = OpeningPrompt(creation.initialPrompt, agentID: agentID) {
                 threads.store(for: ref).preview(opening.preview(model: listed, thinking: creation.thinking.rawValue))
@@ -589,6 +599,13 @@ final class NewThreadModel {
             } catch {
                 // The host goes on with a start whose answer was lost (the app went to the background): its state says how it ended.
                 if let chosen, let lost = error as? RemoteHostClientError, lost.leavesOutcomeUnknown,
+                   await UnansweredCreation.landed(look: { sight(of: chosen, on: hostID, sent: sent, lost: lost) }) {
+                    open(chosen)
+                    return
+                }
+                // An older host answers a retried id with `invalid` (taken): presence decides. A first
+                // tap's `invalid` is malformed, and fails at once as before.
+                if taps > 1, let chosen, let lost = error as? RemoteHostClientError, case .rejected("invalid", _) = lost,
                    await UnansweredCreation.landed(look: { sight(of: chosen, on: hostID, sent: sent, lost: lost) }) {
                     open(chosen)
                     return

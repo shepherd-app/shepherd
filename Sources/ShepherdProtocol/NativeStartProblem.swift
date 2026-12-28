@@ -1,4 +1,26 @@
 import Foundation
+import ShepherdCore
+
+/// The reviewed identity of a thread's held opening: the failed attempt's session and the first
+/// message it never read, with the held set's revision. A Retry carries what its card reviewed;
+/// the host sends held content only for an identity that still matches. `revision`, `operations`
+/// and `imageCounts` are absent from older hosts, which cannot authorize a complete reviewed set.
+public struct HeldOpening: Codable, Hashable, Sendable {
+    public let sessionID: SessionID
+    public let operationID: UUID
+    public let revision: UUID?
+    public let operations: [UUID]?
+    public let imageCounts: [Int]?
+
+    public init(sessionID: SessionID, operationID: UUID, revision: UUID? = nil,
+                operations: [UUID]? = nil, imageCounts: [Int]? = nil) {
+        self.sessionID = sessionID
+        self.operationID = operationID
+        self.revision = revision
+        self.operations = operations
+        self.imageCounts = imageCounts
+    }
+}
 
 /// Why an agent's pi stopped, before it served its thread or on its own after: the host names the
 /// cause from pi's exit and its last lines on stderr, keeps the agent, and says so in the
@@ -53,11 +75,15 @@ public struct NativeStartProblem: Codable, Hashable, Sendable {
     public var cause: NativeStartCause?
     /// The thread's first message was never read, and the host holds it for Retry. nil when it holds none.
     public var holdsMessage: Bool?
+    /// The reviewed identity of the held opening, for Retry to carry back. nil when the host
+    /// holds none, or when an older host names only `holdsMessage`.
+    public var heldOpening: HeldOpening?
 
     public init(kind: Kind, exitCode: Int32? = nil, signal: Int32? = nil, lines: [String] = [], resumesOnSend: Bool? = nil,
-                cause: NativeStartCause? = nil, holdsMessage: Bool? = nil) {
+                cause: NativeStartCause? = nil, holdsMessage: Bool? = nil, heldOpening: HeldOpening? = nil) {
         self.cause = cause
         self.holdsMessage = holdsMessage
+        self.heldOpening = heldOpening
         self.kind = kind
         self.exitCode = exitCode
         self.signal = signal
@@ -65,7 +91,7 @@ public struct NativeStartProblem: Codable, Hashable, Sendable {
         self.resumesOnSend = resumesOnSend
     }
 
-    private enum CodingKeys: String, CodingKey { case kind, exitCode, signal, lines, resumesOnSend, cause, holdsMessage }
+    private enum CodingKeys: String, CodingKey { case kind, exitCode, signal, lines, resumesOnSend, cause, holdsMessage, heldOpening }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -77,6 +103,7 @@ public struct NativeStartProblem: Codable, Hashable, Sendable {
         // A reason a newer host names leaves `kind` and `lines` to say it.
         cause = try? c.decodeIfPresent(NativeStartCause.self, forKey: .cause)
         holdsMessage = try? c.decodeIfPresent(Bool.self, forKey: .holdsMessage)
+        heldOpening = try? c.decodeIfPresent(HeldOpening.self, forKey: .heldOpening)
     }
 }
 

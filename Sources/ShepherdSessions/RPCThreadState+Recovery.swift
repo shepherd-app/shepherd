@@ -88,13 +88,21 @@ extension RPCThreadState {
         // Claude Code can't go on with a turn, so an open question is kept only to say it was cut off.
         let question = usesClaudeContext && waiting && !stopRequested ? true : nil
         guard active || !items.isEmpty || !pending.isEmpty || recoveryDispatchID != nil || question != nil else { return nil }
+        // A start's staged openings stay staged while nothing else is in flight: the checkpoint
+        // keeps their index and stays paused, so a send held meanwhile appends to them and a
+        // crash revives them for Retry (`stageHeldOpening`, `restoreUnreadOpenings`). Anything
+        // else in flight leaves the checkpoint an ordinary one, which refuses appends safely.
+        let stagesOpenings = !unreadOpeningPrompts.isEmpty && items.isEmpty && recoveryDispatchID == nil
+            && pending == unreadOpeningPrompts
         // An interrupt stops the turn too, but its messages are meant to go next (`beginInterrupt` unpauses the queue): only
         // Stop's stop pauses it. Otherwise a restart before pi heard the abort brought them back paused, with no notice.
         return .init(sessionID: piSessionID ?? sessionID, active: active, items: items, pending: pending,
                      paused: paused || waiting || (stopRequested && interrupting == nil) || (runFailed && retry == nil)
-                        || items.contains(where: { $0.entry.held }) || startingQueueChild != nil || !unknownQueueChildren.isEmpty,
+                        || items.contains(where: { $0.entry.held }) || startingQueueChild != nil || !unknownQueueChildren.isEmpty
+                        || stagesOpenings,
                      mode: effectiveMode, attempts: recoveryAttempts, operationID: recoveryDispatchID, token: recoveryToken, fence: recoveryFence,
-                     background: active ? backgroundWork : nil, question: question)
+                     background: active ? backgroundWork : nil, question: question,
+                     unreadOpenings: stagesOpenings ? pending.map(\.entry.id) : nil)
     }
 
     func restoreRecovery(_ checkpoint: AgentRecoveryStore.Checkpoint) {

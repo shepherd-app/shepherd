@@ -937,6 +937,15 @@ struct RemoteRequestTests {
         #expect(try Wire.roundTrip(request) == request)
     }
 
+    /// A restart from a client that predates reviewed Retry reads as bare: its missing
+    /// identity decodes as none, and it authorizes only what a bare restart may.
+    @Test func legacyRestartPiWithoutRetryDecodesBare() throws {
+        #expect(try Wire.decode(RemoteAgentAction.self, #"{"restartPi":{"newConversation":true}}"#)
+            == .restartPi(newConversation: true))
+        #expect(try Wire.decode(RemoteAgentAction.self, #"{"restartPi":{"newConversation":false,"model":"anthropic/claude-x"}}"#)
+            == .restartPi(newConversation: false, model: "anthropic/claude-x"))
+    }
+
     @Test(arguments: samples)
     func typeDiscriminatorIsTheCaseName(_ request: RemoteRequest) throws {
         #expect(try Wire.object(request)["type"] as? String == Wire.caseName(request))
@@ -946,7 +955,9 @@ struct RemoteRequestTests {
         .rename(name: "x"), .move(spaceID: SpaceID(rawValue: "destination")), .deleteKeepingWorktree, .reorder(target: AgentID(rawValue: "b")),
         .renameTerminal(paneID: PaneID(rawValue: "p"), title: "logs"), .renameTerminal(paneID: PaneID(rawValue: "p"), title: nil),
         .killTerminalProcess(paneID: PaneID(rawValue: "p")), .startTerminal(paneID: PaneID(rawValue: "p")),
-        .openTerminal(cwd: "/host/repo/apps/web", command: "pnpm dev"), .restartPi(newConversation: true), .restartPi(newConversation: false, model: "anthropic/claude-x"), .markSeen(upTo: 1_760_000_000_123), .mutePushes(true), .mutePushes(false), .readCheckout,
+        .openTerminal(cwd: "/host/repo/apps/web", command: "pnpm dev"), .restartPi(newConversation: true), .restartPi(newConversation: false, model: "anthropic/claude-x"),
+        .restartPi(newConversation: false, retry: HeldOpening(sessionID: S.session, operationID: S.op, revision: S.op, operations: [S.op], imageCounts: [0])),
+        .markSeen(upTo: 1_760_000_000_123), .mutePushes(true), .mutePushes(false), .readCheckout,
         .moveToMac(FleetMoveRequest(moveID: S.op, agentID: AgentID(rawValue: "a"), host: "Mac mini", when: .whenDone)),
         .startSideChat(question: "why retry there?"),
         .setGroup(ThreadGroup(id: "launch", name: "Checkout launch")), .setGroup(nil),

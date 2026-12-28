@@ -69,7 +69,9 @@ extension SessionServer {
     static let staleHandOff = NativeThreadResult.failure(code: "stale_session", message: "Refresh the thread before acting.")
 
     /// Server queue: a model pick. Nil when it moves the thread (answered through `reply`); otherwise the request to go
-    /// on with, a harness's lead taken off a model on the thread's own harness.
+    /// on with, a harness's lead taken off a model on the thread's own harness. A pick while the thread holds content
+    /// Retry hasn't sent stages the choice without moving or sending; an explicit authorized Retry then starts the
+    /// picked harness and sends once.
     func routeHarnessChange(_ request: NativeThreadRequest, agent: Agent, projectReplay: Bool = false,
                             reply: @escaping (NativeThreadResult) -> Void) -> NativeThreadRequest? {
         guard case .setModel(let expected, let generation, let operationID, let picked) = request else { return request }
@@ -80,6 +82,58 @@ extension SessionServer {
         let (target, model) = parsed.model == picked ? (current, picked) : parsed
         let thread = rpcThread(forAgent: agent.id)
         let live = thread?.session.isAlive == true ? thread : nil
+        // A move now would bind a replacement that takes the held opening past Retry's checks, so the
+        // choice stages instead: the agent record carries it (crash-durable), the hold stays intact, and
+        // nothing moves until an explicit authorized Retry validates and starts it. Projects replay their
+        // own saved choices past this. A starting pi keeps its harness: re-pick once it serves.
+        if !projectReplay {
+            let leafSession = agent.paneID.flatMap { pane in
+                store.state.tabs.first { $0.id == agent.tabID }?.layout.leaf(withID: pane)?.sessionID
+            }
+            // A kept identity means the dead attempt holds prompts nothing alive can diverge.
+            let keptHeld = live == nil && leafSession.flatMap { heldIdentity($0) } != nil
+            if keptHeld {
+                if target != current {
+                    guard target == .pi || harnesses[target] != nil else {
+                        reply(.failure(code: "harness_refused", message: "There's no harness called \(target.rawValue) here.")); return nil
+                    }
+                    guard harnessOffer.isOn(target) else {
+                        reply(.failure(code: "harness_refused", message: "\(harnessName(target)) is off in Settings ▸ \(harnessName(target)).")); return nil
+                    }
+                    guard model.contains("/") else {
+                        reply(.failure(code: "harness_refused", message: "Model must be provider/id.")); return nil
+                    }
+                    if let harness = harnesses[target] {
+                        do { try harness.check(model: model) } catch {
+                            reply(.failure(code: "harness_refused", message: String(describing: error))); return nil
+                        }
+                        guard harness.runs(Self.config(of: agent)), harness.keepsGoals || live?.goal?.isActive != true else {
+                            reply(.failure(code: "harness_refused", message: "\(harnessName(target)) can't run this kind of thread yet.")); return nil
+                        }
+                    }
+                } else {
+                    guard !model.isEmpty else {
+                        reply(.failure(code: "harness_refused", message: "Model must be provider/id.")); return nil
+                    }
+                }
+                do {
+                    try mutateState {
+                        guard let index = $0.agents.firstIndex(where: { $0.id == agent.id }) else { return }
+                        $0.agents[index].engine = target == .pi ? nil : target
+                        $0.agents[index].model = model
+                    }
+                } catch {
+                    reply(.failure(code: "harness_refused", message: String(describing: error))); return nil
+                }
+                if let pending = harnessSwitches[agent.id], !pending.started { cancelHarnessSwitch(agent.id) }
+                answer(operationID, .accepted(operationID: operationID), reply)
+                return nil
+            }
+            if live != nil, thread?.unreadOpeningPrompts.isEmpty == false {
+                reply(.failure(code: "busy", message: "The thread is starting. Try again when it has."))
+                return nil
+            }
+        }
         // A Project setting can start the move before its picker sends the native request. Join that exact
         // destination even once the agent record has flipped. A different thread generation still cannot act.
         if let pending = harnessSwitches[agent.id], pending.started, pending.target == target, pending.model == model {

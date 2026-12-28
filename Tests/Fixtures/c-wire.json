@@ -419,7 +419,7 @@
       "orchestrator": [
         "{\"agentID\":\"a1\",\"id\":85,\"request\":{\"status\":{}},\"type\":\"orchestrator\"}\n",
         "{\"agentID\":\"a1\",\"id\":86,\"request\":{\"status\":{\"work\":3}},\"type\":\"orchestrator\"}\n",
-        "{\"agentID\":\"a1\",\"id\":87,\"request\":{\"dispatch\":{\"work\":[{\"brief\":\"Do it\",\"title\":\"Fix the badge\"},{\"after\":[\"Fix the badge\"],\"brief\":\"And this\",\"kind\":\"research\",\"model\":\"p/m\",\"project\":\"Shop\",\"thinking\":\"high\",\"title\":\"Then this\"},{\"brief\":\"Try it\",\"reviews\":1,\"title\":\"Check it\"}]}},\"type\":\"orchestrator\"}\n",
+        "{\"agentID\":\"a1\",\"id\":87,\"request\":{\"dispatch\":{\"work\":[{\"brief\":\"Do it\",\"title\":\"Fix the badge\"},{\"after\":[\"Fix the badge\"],\"brief\":\"And this\",\"kind\":\"research\",\"model\":\"p/m\",\"project\":\"Shop\",\"speed\":\"standard\",\"thinking\":\"high\",\"title\":\"Then this\"},{\"brief\":\"Try it\",\"reviews\":1,\"speed\":\"fast\",\"title\":\"Check it\"}]}},\"type\":\"orchestrator\"}\n",
         "{\"agentID\":\"a1\",\"id\":88,\"request\":{\"send\":{\"text\":\"Fix line 4\",\"work\":1}},\"type\":\"orchestrator\"}\n",
         "{\"agentID\":\"a1\",\"id\":89,\"request\":{\"finish\":{\"note\":\"Which address?\",\"outcome\":\"needs_you\",\"work\":1}},\"type\":\"orchestrator\"}\n",
         "{\"agentID\":\"a1\",\"id\":91,\"request\":{\"review\":{\"action\":\"readyToMerge\",\"evidence\":\"Smoke suite passed\",\"head\":\"abc\",\"proof\":\"local\",\"work\":1}},\"type\":\"orchestrator\"}\n",
@@ -1006,6 +1006,7 @@
         "{\"action\":{\"openTerminal\":{\"command\":\"pnpm dev\",\"cwd\":\"/host/repo/apps/web\"}},\"agentID\":\"agent\",\"id\":1,\"type\":\"agentAction\"}\n",
         "{\"action\":{\"restartPi\":{\"newConversation\":true}},\"agentID\":\"agent\",\"id\":1,\"type\":\"agentAction\"}\n",
         "{\"action\":{\"restartPi\":{\"model\":\"anthropic/claude-x\",\"newConversation\":false}},\"agentID\":\"agent\",\"id\":1,\"type\":\"agentAction\"}\n",
+        "{\"action\":{\"restartPi\":{\"newConversation\":false,\"retry\":{\"imageCounts\":[0],\"operationID\":\"00000000-0000-0000-0000-00000000000A\",\"operations\":[\"00000000-0000-0000-0000-00000000000A\"],\"revision\":\"00000000-0000-0000-0000-00000000000A\",\"sessionID\":\"session\"}}},\"agentID\":\"agent\",\"id\":1,\"type\":\"agentAction\"}\n",
         "{\"action\":{\"markSeen\":{\"upTo\":1760000000123}},\"agentID\":\"agent\",\"id\":1,\"type\":\"agentAction\"}\n",
         "{\"action\":{\"mutePushes\":{\"_0\":true}},\"agentID\":\"agent\",\"id\":1,\"type\":\"agentAction\"}\n",
         "{\"action\":{\"mutePushes\":{\"_0\":false}},\"agentID\":\"agent\",\"id\":1,\"type\":\"agentAction\"}\n",
