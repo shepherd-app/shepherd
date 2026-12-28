@@ -975,10 +975,11 @@ struct OrchestratorDeskTests {
         try await s.dispatch(.init(title: "Fix", brief: "Say hello"))
         try await s.finishes(1)
         try await s.settled(1, .inReview)
-        let target = try #require(s.thread(1)?.id)
+        let worker = try #require(s.thread(1))
+        let target = worker.id
         let pinned = try git(["rev-parse", "HEAD"], in: s.repo).trimmingCharacters(in: .whitespacesAndNewlines)
         let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 1)
-        s.desk.pullRequestSeen(target, ThreadPullRequest(ref: ref, state: .open, headRefOid: pinned))
+        s.desk.pullRequestSeen(target, ThreadPullRequest(ref: ref, state: .open, headRefName: worker.worktreeBranch ?? "", headRefOid: pinned))
         try await eventuallyOnMain("pinned") { s.record[1]?.pullRequest?.head == pinned }
         // tools:0 makes the stub answer with the full brief, including the long Unicode findings.
         let brief = "tools:0\nFirst issue\n" + String(repeating: "a", count: 8001) + String(repeating: "💡", count: 300) + "\nLast issue"
@@ -1052,7 +1053,7 @@ struct OrchestratorDeskTests {
         let state = try JSONEncoder().encode(server.state)
         #expect(!String(decoding: state, as: UTF8.self).contains("First issue"))
         await #expect(throws: OrchestratorRefusal.self) { try await s.desk.perform(request, from: target) }
-        s.desk.pullRequestSeen(target, ThreadPullRequest(ref: ref, state: .open, headRefOid: "next"))
+        s.desk.pullRequestSeen(target, ThreadPullRequest(ref: ref, state: .open, headRefName: worker.worktreeBranch ?? "", headRefOid: "next"))
         try await eventuallyOnMain("superseded") { s.record[1]?.pullRequest?.head == "next" }
         try await server.deleteAgentRemovingWorktree(reader)
         await s.desk.tick()
