@@ -313,23 +313,31 @@ struct OrchestratorFleetTests {
         for mac in [a, b] { try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/web.git"], in: mac.folder) }
         let (parent, desk) = try await lead(on: a)
         let owner = parent.agent.id
-        _ = try await desk.perform(.dispatch(work: [.init(title: "Produce", brief: "stall", host: b.name)]), from: owner)
+        _ = try await desk.perform(.dispatch(work: [.init(title: "Produce", brief: "tools:1 hold-settle", host: b.name)]), from: owner)
         let producer = try await b.runningThread()
         let folder = URL(fileURLWithPath: try #require(producer.worktreePath))
         try await Fleet.wait("source checkout") { (try? Fleet.head(folder)) == origin.sha }
+        // Gate the worker turn while the source-side commit and edit land: the stub holds before
+        // its end until the settle file appears, so nothing below races turn timing.
+        try await Fleet.wait("worker turn running") {
+            b.server.queue.sync { b.server.rpcThread(forAgent: producer.id)?.running == true }
+        }
         try b.report(producer.id, .working)
         try await Fleet.wait("source working") { desk.lead(owner)?[1]?.state == .working }
         try git(["commit", "--allow-empty", "-m", "Only on B"], in: folder)
         let sha = try Fleet.head(folder)
         try "private edit".write(to: folder.appendingPathComponent("private.txt"), atomically: true, encoding: .utf8)
-        try b.report(producer.id, .done)
-        // Scratch diagnosis (G1): the synthetic .done is held while the turn runs, so wait for the
-        // settle first: a timeout here means the worker turn is stuck, while a later receipt timeout
-        // with a settled worker means transfer/ack. Same waits, no relaxation.
+        // Release the held turn to a real end and report done only once it settles: a synthetic
+        // report mid-turn would be held for pi instead of completing the receipt. The tool call
+        // gate comes first, then the settle hold; each expires on its own, so a slow host only
+        // shortens the hold, never hangs the turn.
+        try Data().write(to: folder.appendingPathComponent("tool-1"))
+        try Data().write(to: folder.appendingPathComponent("settle"))
         try await Fleet.wait("worker settled") {
             b.server.queue.sync { b.server.rpcThread(forAgent: producer.id)?.running == false }
         }
-        // Scratch diagnosis (G1): on a stuck receipt, capture the worker and both ledger sides so a
+        try b.report(producer.id, .done)
+        // On a stuck receipt, capture the worker and both ledger sides so a
         // synthetic .done held during Pi reads differently from a lost ack. Same wait, no relaxation.
         func receiptStuckDetail() -> String {
             let worker = b.server.queue.sync { () -> (running: Bool, held: Bool, busy: Bool) in
