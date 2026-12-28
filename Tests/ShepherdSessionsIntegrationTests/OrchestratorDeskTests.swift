@@ -1235,6 +1235,64 @@ struct OrchestratorDeskTests {
         #expect(restarted.server.state.agents.filter { $0.id != s.lead }.count == 2)
     }
 
+    @Test func firstPassCapturesNaturalCompletionAfterRestart() async throws {
+        let s = try await Setup()
+        var stopped = false
+        defer { if !stopped { s.stop() } }
+        try await s.dispatch(.init(title: "Fix", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        _ = try await s.news("W1")
+        try await eventuallyOnMain("acknowledged") { s.record.updates.isEmpty }
+        // No follow-up send: the reviewer's first completion is the finding. tools:0
+        // selects the stub's agent-loop turn, which ends with a text verdict like a
+        // real review; the default stub turn ends after a tool call with no verdict,
+        // which correctly fails closed (see below).
+        try await s.dispatch(.init(title: "Review", brief: "Say hello tools:0", reviews: 1))
+        try await s.finishes(2)
+        let reader = try #require(s.thread(2)?.id)
+        let reply = try #require(s.h.server.lastAssistantText(reader))
+        #expect(!reply.isEmpty && reply != "Hello! How can I help?")
+        try await s.settled(2, .done)
+        #expect(s.record[2]?.reviewStorageFailed != true)
+        let folder = s.h.dir
+        s.stopServer(keepFiles: true)
+        stopped = true
+        defer { try? FileManager.default.removeItem(at: s.root) }
+        let restarted = try ScratchServer(dir: folder)
+        defer { restarted.stop() }
+        restarted.server.serveThreads(s.hosting)
+        restarted.server.serveOrchestrators(s.hosting)
+        let desk = try #require(restarted.server.orchestratorDesk)
+        let reviewerView = try await desk.perform(.status(work: 2, report: 1), from: s.lead)
+        #expect(reviewerView.hasSuffix(reply))
+        let targetView = try await desk.perform(.status(work: 1, report: 1), from: s.lead)
+        #expect(targetView.hasSuffix(reply))
+        let lead = try #require(restarted.server.state.agents.first { $0.id == s.lead }?.orchestrator)
+        #expect(lead[2]?.state == .done)
+        #expect(restarted.server.state.agents.filter { $0.id != s.lead }.count == 2)
+    }
+
+    @Test func firstPassWithoutVerdictFailsClosedAndKeepsThread() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Fix", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        _ = try await s.news("W1")
+        try await eventuallyOnMain("acknowledged") { s.record.updates.isEmpty }
+        // The default stub turn ends after a tool call with no text verdict: nothing
+        // attributable to capture, so recovery asks the person and keeps the thread.
+        try await s.dispatch(.init(title: "Review", brief: "Say hello", reviews: 1))
+        try await s.finishes(2)
+        let reader = try #require(s.thread(2)?.id)
+        try await s.settled(2, .needsYou)
+        #expect(s.record[2]?.reviewStorageFailed == true)
+        #expect(s.h.server.state.agents.contains { $0.id == reader })
+        await #expect(throws: OrchestratorRefusal.self) { try await s.desk.perform(.status(work: 2, report: 1), from: s.lead) }
+        #expect(s.h.server.state.agents.filter { $0.id != s.lead }.count == 2)
+    }
+
     @Test func anOrdinaryThreadCannotDispatch() async throws {
         let s = try await Setup()
         defer { s.stop() }
