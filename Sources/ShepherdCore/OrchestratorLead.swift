@@ -158,6 +158,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     public func blocker(of item: OrchestratorWork) -> String? {
         for id in item.after {
             guard let earlier = self[id] else { continue }
+            if earlier.needsOutcomeValidation { return "Verifying W\(id) on Fleet" }
             switch earlier.state {
             case .merged, .done, .inReview: continue
             case .waiting, .working: return "Waiting for W\(id)"
@@ -272,11 +273,54 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         return true
     }
 
+    /// Apply a lead-side GitHub read only to the receipt and PR pin it started with.
+    /// No synthetic worker turn: keep any report still awaiting delivery, even on merge.
+    @discardableResult
+    public mutating func observeRemotePull(_ item: OrchestratorWork, _ seen: OrchestratorPullRequest?, at now: Date) -> Bool {
+        guard !stopped, !item.needsOutcomeValidation, let i = index(item.id), work[i].placement == item.placement,
+              work[i].model == item.model, work[i].thinking == item.thinking,
+              work[i].state == .inReview, work[i].kind == .change, work[i].pullRequest == item.pullRequest,
+              let remote = item.placement?.remote, let head = remote.head else { return false }
+        var next = seen
+        if let seen {
+            guard seen.head == head, item.pullRequest == nil || item.pullRequest?.url == seen.url else { return false }
+        } else {
+            // Keep the identity across outages and force pushes, never the green checks.
+            next = item.pullRequest
+            next?.availability = nil
+            next?.checks = nil
+        }
+        guard next != item.pullRequest else { return false }
+        work[i].pullRequest = next
+        if next?.merged == true {
+            work[i].set(.merged, "", at: now)
+            trim()
+        } else if next?.availability != nil, item.pullRequest == nil || item.pullRequest?.availability != nil {
+            // A recovered lookup isn't another result. Only rearm the existing
+            // reminder for discovery or an observed transition.
+            work[i].reminded = false
+        }
+        return true
+    }
+
     /// The lead settles work that has no merge to wait for.
     public mutating func settle(_ id: Int, _ state: OrchestratorWork.State, note: String, at now: Date) throws(OrchestratorRefusal) {
         guard let index = index(id) else { throw OrchestratorRefusal("There is no W\(id).") }
-        guard work[index].state != .merged else { throw OrchestratorRefusal("W\(id) is already merged.") }
+        // A quarantined merge is not a real merge: the lead can still abandon it.
+        // Every other settle of a merge stays refused, verified or not.
+        guard work[index].state != .merged || (state == .stopped && work[index].needsOutcomeValidation) else {
+            throw OrchestratorRefusal("W\(id) is already merged.")
+        }
         if case .fleet(var remote) = work[index].placement {
+            guard state != .merged, state != .done || work[index].kind != .change else {
+                throw OrchestratorRefusal("W\(id) needs a GitHub-confirmed merge. Use stopped to abandon it or needs_you to wait for the person.")
+            }
+            if work[index].needsOutcomeValidation {
+                // Settling out of quarantine drops the unverified claims with it.
+                remote.result = nil
+                remote.head = nil
+                work[index].pullRequest = nil
+            }
             remote.uncertain = nil
             work[index].placement = .fleet(remote)
         }
@@ -320,7 +364,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     /// Finished turns the lead was told of and has done nothing about, each named once.
     public mutating func unattended() -> [OrchestratorWork] {
         guard updates.isEmpty, !work.contains(where: { $0.state == .working }) else { return [] }
-        let left = work.indices.filter { [.inReview, .failed].contains(work[$0].state) && !work[$0].reminded }
+        let left = work.indices.filter { [.inReview, .failed].contains(work[$0].state) && !work[$0].reminded && !work[$0].needsOutcomeValidation }
         for index in left { work[index].reminded = true }
         return left.map { work[$0] }
     }
@@ -341,7 +385,9 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     }
 
     private mutating func trim() {
-        let settled = work.filter { !$0.state.isOpen && $0.threadID == nil }
+        let pending = Set(updates.map(\.work))
+        // Quarantined merges stay on the board: dropping one would silently unblock its dependents.
+        let settled = work.filter { !$0.state.isOpen && $0.threadID == nil && !pending.contains($0.id) && !$0.needsOutcomeValidation }
         guard settled.count > Self.settledLimit else { return }
         let old = Set(settled.prefix(settled.count - Self.settledLimit).map(\.id))
         work.removeAll { old.contains($0.id) }
@@ -362,10 +408,17 @@ public struct OrchestratorPullRequest: Codable, Hashable, Sendable {
     public var url: String
     public var merged: Bool
 
-    public var head: String?
+    public enum Checks: String, Codable, Sendable { case pending, failed, passed, skipped, absent }
+    public enum Availability: String, Codable, Sendable { case open, draft, closed }
 
-    public init(number: Int, url: String, merged: Bool, head: String? = nil) {
+    public var head: String?
+    public var checks: Checks?
+    public var availability: Availability?
+
+    public init(number: Int, url: String, merged: Bool, head: String? = nil, checks: Checks? = nil, availability: Availability? = nil) {
         self.head = head
+        self.checks = checks
+        self.availability = availability
         self.number = number
         self.url = url
         self.merged = merged

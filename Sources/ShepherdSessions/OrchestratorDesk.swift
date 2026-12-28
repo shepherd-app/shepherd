@@ -30,6 +30,7 @@ final class OrchestratorDesk {
     private var pumpAgain: Set<AgentID> = []
     private var telling: Set<AgentID> = []
     private var ticker: Task<Void, Never>?
+    private var workerReads: [UUID: Task<Void, Never>] = [:]
     /// The last change asked for, settled or not.
     private var saving: Task<Void, Never>?
     /// The last word from GitHub, until it is recorded and its thread closed.
@@ -123,7 +124,10 @@ final class OrchestratorDesk {
         switch request {
         case .status(let work):
             for item in current.work where work == nil || work == item.id {
-                if let remote = item.placement?.remote, item.followsRemote { await workerChanged(id, remote.dispatchID) }
+                if let remote = item.placement?.remote {
+                    if item.followsRemote || item.needsOutcomeValidation { await workerChanged(id, remote.dispatchID) }
+                    await refreshRemotePull(id, item.id)
+                }
             }
             guard let current = lead(id) else { throw OrchestratorRefusal("The lead no longer exists.") }
             if let work {
@@ -398,6 +402,33 @@ final class OrchestratorDesk {
         return true
     }
 
+    func pollRemotePulls() async {
+        for agent in leads {
+            for item in agent.orchestrator?.work ?? [] where item.placement?.remote != nil {
+                await refreshRemotePull(agent.id, item.id)
+            }
+        }
+    }
+
+    /// Join status, turn-end and periodic reads. Recheck the receipt inside
+    /// the serialized save; a follow-up or Stop can win while gh is running.
+    private func refreshRemotePull(_ id: AgentID, _ work: Int) async {
+        guard let read = server.pullRequestLinks?.workerRead, let current = lead(id), !current.stopped,
+              let item = current[work], let dispatch = item.placement?.remote?.dispatchID,
+              let request = RemoteWorkerPull(item) else { return }
+        if let active = workerReads[dispatch] { return await active.value }
+        let task = Task {
+            defer { workerReads[dispatch] = nil }
+            let seen = request.read(await read(request.command))
+            guard server.orchestratorDesk === self, var preview = lead(id),
+                  preview.observeRemotePull(item, seen, at: Date()) else { return }
+            if (try? await change(id, { lead, now in lead.observeRemotePull(item, seen, at: now) })) == true,
+               seen?.merged == true { pump(id) }
+        }
+        workerReads[dispatch] = task
+        await task.value
+    }
+
     /// GitHub's word on a worker's pull request, from `PullRequestLinks`.
     func pullRequestSeen(_ agent: AgentID, _ link: ThreadPullRequest?) {
         guard let link, let id = leadID(of: agent) else { return }
@@ -461,7 +492,8 @@ final class OrchestratorDesk {
     func tell(_ id: AgentID) {
         guard let agent = server.state.agents.first(where: { $0.id == id }), let current = agent.orchestrator, !current.stopped,
               !current.updates.isEmpty, agent.status == .done || agent.status == .idle, telling.insert(id).inserted else { return }
-        let sent = current.updates
+        let sent = current.updates.filter { current[$0.work]?.needsOutcomeValidation != true }
+        guard !sent.isEmpty else { telling.remove(id); return }
         Task {
             defer { telling.remove(id) }
             guard await deliver(OrchestratorText.updates(sent, in: current), to: id) else { return }
@@ -477,6 +509,9 @@ final class OrchestratorDesk {
             // The turn may have merged some: that is news now, not at the next poll, and nothing to be reminded of.
             for thread in current.work.filter({ $0.pullRequest?.merged == false }).compactMap(\.threadID) {
                 await server.pullRequestLinks?.refresh(thread)
+            }
+            for item in current.work where item.placement?.remote != nil {
+                await refreshRemotePull(id, item.id)
             }
             await noting?.value
             guard let current = lead(id), !current.stopped, current.updates.isEmpty else { return }
@@ -514,7 +549,7 @@ final class OrchestratorDesk {
             guard let current = leadAgent.orchestrator else { continue }
             for item in current.work {
                 if let remote = item.placement?.remote {
-                    if item.followsRemote || item.state == .stopped || remote.result != nil {
+                    if item.followsRemote || item.needsOutcomeValidation || item.state == .stopped || remote.result != nil {
                         await workerChanged(leadAgent.id, remote.dispatchID)
                     }
                     continue

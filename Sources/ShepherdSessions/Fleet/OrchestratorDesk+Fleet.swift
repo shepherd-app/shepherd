@@ -68,9 +68,37 @@ extension OrchestratorDesk {
         if item.state == .stopped { return await cancelWorker(dispatch, parent: parent) }
         let record = await server.queue.run { [server] () -> FleetDispatchRecord? in
             guard let engine = server.fleet?.dispatch, let record = engine.record(dispatch) else { return nil }
-            guard item.followsRemote, record.parentAgentID == parent, let remote = item.placement?.remote,
-                  record.state == .delivering || record.state == .done else { return record }
-            let checked = remote.checkedOutcome(record, work: item.id)
+            guard record.parentHostID == engine.hostID else { return nil }
+            guard record.parentAgentID == parent, record.orchestratorWork == item.id else { return record }
+            guard item.followsRemote || item.needsOutcomeValidation, let remote = item.placement?.remote,
+                  record.state == .delivering || record.state == .done,
+                  record.targetHostID == remote.hostID, record.repoKey == remote.repoKey, record.commitSHA == remote.commit,
+                  let saved = server.store.state.agents.first(where: { $0.id == parent })?.orchestrator?[item.id],
+                  saved.placement == item.placement, saved.model == item.model, saved.thinking == item.thinking else { return record }
+            let checked: FleetDispatchRecord
+            if item.needsOutcomeValidation {
+                checked = remote.matchesOutcome(record, work: item) ? record : remote.refusedOutcome(record)
+            } else if item.state == .working, let revision = remote.revision, revision > 0,
+                      record.workerRevision == revision, record.kind == .agentDispatch, record.movedOn == nil {
+                // A restored delivering/done ledger blocks all later pushes. Put back
+                // the last accepted running identity so a real newer result can arrive.
+                var running = record
+                running.model = item.model
+                running.thinking = item.thinking?.rawValue
+                running.remoteAgentID = remote.agentID
+                running.branch = remote.branch
+                running.resultText = nil
+                running.resultBranchFacts = nil
+                running.state = .running
+                running.workerStarted = true
+                running.failure = nil
+                running.failureDetail = nil
+                engine.outbound[dispatch] = running
+                engine.save()
+                return record
+            } else {
+                checked = remote.checkedOutcome(record, work: item)
+            }
             if checked.state == .failed {
                 // Persist the refusal first. A restart can replay it even if the
                 // lead save fails; no invalid delivery is left live forever.
@@ -80,7 +108,17 @@ extension OrchestratorDesk {
             return checked
         }
         if let record, record.parentAgentID != parent || record.orchestratorWork != item.id { return }
-        if item.followsRemote {
+        if item.needsOutcomeValidation {
+            // Missing transport state cannot substantiate a success. Keep it
+            // quarantined until the sender ledger is available.
+            guard let record else { return }
+            let before = lead(parent)?[item.id]
+            do { try await change(parent) { lead, now in lead.validateOutcome(item, record: record, at: now) } }
+            catch { return }
+            // Validation just unblocked dependents or failed the row: report and
+            // start now instead of waiting for the next tick.
+            if lead(parent)?[item.id] != before { tell(parent); pump(parent) }
+        } else if item.followsRemote {
             // Status reads and periodic checks are read-only until the projection changes.
             guard var preview = lead(parent), preview.observeRemote(item.id, dispatch: dispatch, record: record, at: item.updatedAt),
                   preview[item.id] != item else { return }
@@ -88,9 +126,12 @@ extension OrchestratorDesk {
                 lead.observeRemote(item.id, dispatch: dispatch, record: record, at: now)
             }) == true else { return }
         }
-        if record?.state == .delivering, lead(parent)?[item.id]?.placement?.remote?.result != nil {
+        if let record, record.state == .delivering {
             await server.queue.run { [server] in
-                guard let engine = server.fleet?.dispatch, engine.record(dispatch)?.state == .delivering else { return }
+                guard let engine = server.fleet?.dispatch, engine.record(dispatch) == record,
+                      let saved = server.store.state.agents.first(where: { $0.id == parent })?.orchestrator?[item.id],
+                      let remote = saved.placement?.remote, remote.verifiedLaunch != nil, !saved.needsOutcomeValidation,
+                      remote.matchesOutcome(record, work: saved) else { return }
                 engine.outbound[dispatch]?.state = .done
                 engine.save()
             }
