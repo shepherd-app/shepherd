@@ -3032,8 +3032,9 @@
         "additionalProperties" : false,
         "properties" : {
           "args" : {
-            "description" : "Arguments for the local command",
+            "description" : "Arguments for the local command (8,192 UTF-8 bytes total)",
             "items" : {
+              "maxLength" : 8192,
               "type" : "string"
             },
             "maxItems" : 64,
@@ -3041,6 +3042,7 @@
           },
           "command" : {
             "description" : "Local executable command; use this or url",
+            "maxLength" : 1024,
             "type" : "string"
           },
           "destination" : {
@@ -3053,10 +3055,12 @@
           },
           "name" : {
             "description" : "Server name, letters/digits/hyphen/underscore, up to 64 bytes",
+            "maxLength" : 64,
             "type" : "string"
           },
           "url" : {
             "description" : "Remote HTTP(S) MCP URL without embedded credentials, query or fragment; use this or command",
+            "maxLength" : 2048,
             "type" : "string"
           }
         },

@@ -143,11 +143,16 @@ struct ShepherdToolsExtensionsTests {
         let properties = try properties(setup)
         #expect(Set(properties.keys) == Set(["name", "destination", "url", "command", "args"]))
         #expect(try schema(setup)["required"] as? [String] == ["name", "destination"])
-        #expect(properties["name"]?["maxLength"] as? Int == 64)
-        #expect(properties["url"]?["maxLength"] as? Int == 2048)
-        #expect(properties["command"]?["maxLength"] as? Int == 1024)
-        #expect(properties["args"]?["maxItems"] as? Int == 64)
-        #expect(properties["args"]?["items"]?["maxLength"] as? Int == 8192)
+        let name = try #require(properties["name"] as? [String: Any])
+        let url = try #require(properties["url"] as? [String: Any])
+        let command = try #require(properties["command"] as? [String: Any])
+        #expect(name["maxLength"] as? Int == 64)
+        #expect(url["maxLength"] as? Int == 2048)
+        #expect(command["maxLength"] as? Int == 1024)
+        let args = try #require(properties["args"] as? [String: Any])
+        #expect(args["maxItems"] as? Int == 64)
+        let items = try #require(args["items"] as? [String: Any])
+        #expect(items["maxLength"] as? Int == 8192)
     }
 
     @Test func mcpSetupIsAvailableOnlyToInteractiveThreadsIncludingProjectWorkers() {
