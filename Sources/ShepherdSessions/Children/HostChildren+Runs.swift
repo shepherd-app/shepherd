@@ -362,7 +362,19 @@ extension HostChildren {
         }
         let remaining = Double(deadline.uptimeNanoseconds) - Double(DispatchTime.now().uptimeNanoseconds)
         _ = gate.wait(timeout: max(0, remaining / 1e9))
-        let result = lock.withLock { run.waiting.removeValue(forKey: id)?.result }
+        let (result, held): (Result<[String: Any]?, Failure>?, Failure?) = lock.withLock {
+            let result = run.waiting.removeValue(forKey: id)?.result
+            // A launch rejection held for turn evidence is delivered only here, at the wait's end: the waiter
+            // never wakes for it early, so a failure can never mask a turn that proves the task was taken.
+            guard result == nil, type == "prompt", fields["streamingBehavior"] == nil, let held = run.launchRejection else {
+                return (result, nil)
+            }
+            run.launchRejection = nil
+            // As an immediate rejection would: the answer wasn't taken, so the question stays.
+            if run.resumePrompt?.command == id { run.resumePrompt = nil }
+            return (nil, held)
+        }
+        if let held { throw held }
         guard let result else { throw Failure("Child \(type) acknowledgement timed out", code: Self.unanswered) }
         switch result {
         case .success(let data): return data
@@ -433,6 +445,12 @@ extension HostChildren {
         return idle ? "\(body)\nIt failed before doing any work, so the cause is its model or provider (sign-in, version, model id), not the task. Starting it again with the same model fails the same way: tell the user, or use another model they named." : body
     }
 
+    /// A launch prompt the helper died before answering: it may have read the task first. Composed once, at
+    /// the exit, so the notice, the record and the caller agree on possible execution and where to inspect.
+    static func exitBeforeAckMessage(harness: String, detail: String, sessionFile: String) -> String {
+        "\(harness) exited before acknowledging the helper's task (\(detail)), so whether it began the task is unknown: it may have read or changed files before it exited. Look at \(sessionFile) and the working folder before deciding what to do next."
+    }
+
     func finish(_ run: Run, code: Int32?, signal: Int32?, expected: ChildGate? = nil) {
         lock.withLock {
             guard !run.exited, expected == nil || run.closed === expected else { return }
@@ -444,14 +462,31 @@ extension HostChildren {
             else if run.stalled || !run.settled || run.error != nil || (code != nil && code != 0) || signal != nil {
                 run.state = "failed"
                 if run.error?.isEmpty ?? true {
-                    let how = signal.map { "SIG\(String(cString: strsignal($0)).uppercased())" } ?? code.map(String.init) ?? "null"
-                    run.error = "Child exited before clean settlement (\(how))\(stderr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : ": \(stderr)")"
+                    // A held launch rejection is the start's outcome; the exit is incidental.
+                    if let rejection = run.launchRejection { run.error = rejection.description }
+                    else {
+                        let how = signal.map { "SIG\(String(cString: strsignal($0)).uppercased())" } ?? code.map(String.init) ?? "null"
+                        let exit = "Child exited before clean settlement (\(how))\(stderr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : ": \(stderr)")"
+                        // A launch prompt still waiting for its first answer: the task was sent, so the exit
+                        // leaves whether it began unknown. Classified here, before the record saves and the
+                        // single notice goes out, so all three agree; the caller passes this through unwrapped.
+                        if let id = run.launchPromptID, let waiter = run.waiting[id], waiter.result == nil {
+                            run.error = Self.exitBeforeAckMessage(harness: Self.harnessName(run.engine), detail: exit, sessionFile: run.sessionFile)
+                        } else {
+                            run.error = exit
+                        }
+                    }
                 }
             } else { run.state = "complete" }
             for (id, waiter) in run.waiting where waiter.result == nil {
+                // A launch rejection held for turn evidence stands: the helper answered, then died. Its waiter is
+                // woken below to deliver it, rather than an exit failure.
+                if id == run.launchPromptID, run.launchRejection != nil { continue }
                 run.waiting[id] = (waiter.gate, .failure(Failure(run.error ?? "Child exited", code: Self.exitedUnanswered)))
                 waiter.gate.open()
             }
+            // Nothing more can arrive after the exit: deliver a held launch rejection now.
+            if let id = run.launchPromptID, let waiter = run.waiting[id] { waiter.gate.open() }
             run.endedAt = Self.now(); run.currentTool = nil; run.runningTools = []; run.paused = false
             let unconsumed = run.pendingAnswer != nil || run.resumePrompt != nil
             run.pendingAnswer = nil; run.resumePrompt = nil
@@ -488,11 +523,21 @@ extension HostChildren {
                     clearQuestion(run, matching: prompt.question)
                 }
                 run.waiting[id] = (waiter.gate, .success(nil))
+                // Proof of consumption overrides a held rejection.
+                run.launchRejection = nil
                 waiter.gate.open()
             }
             switch event["type"] as? String {
             case "response":
                 guard let id = event["id"] as? String, let waiter = run.waiting[id], waiter.result == nil else { return }
+                if id == run.launchPromptID, event["success"] as? Bool != true {
+                    // A negative acknowledgement is not proof the task wasn't taken: the helper may still send
+                    // turn evidence. Hold it without waking the waiter, which keeps sleeping within its bound; a
+                    // later acceptance or turn settles instead, and the bound delivers this rejection.
+                    run.launchRejection = Failure(Self.clip(event["error"] as? String ?? "failed"))
+                    return
+                }
+                if id == run.launchPromptID { run.launchRejection = nil }
                 let result: Result<[String: Any]?, Failure> = event["success"] as? Bool == true
                     ? .success(event["data"] as? [String: Any]) : .failure(Failure(Self.clip(event["error"] as? String ?? "failed")))
                 if let prompt = run.resumePrompt, prompt.command == id {

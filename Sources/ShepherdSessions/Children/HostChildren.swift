@@ -370,6 +370,9 @@ extension HostChildren {
         var preparing = false
         /// Only while launch waits for the initial prompt (handoff is blocked). Never a steer.
         var launchPromptID: String?
+        /// That prompt's negative acknowledgement, held without waking its waiter: a later acceptance or turn
+        /// settles instead, and the wait's end delivers this. Single flight, as `launchPromptID`. Never a steer.
+        var launchRejection: Failure?
         var stderr = ""
         /// On `Configuration.awakeClock`, not wall time.
         var lastOutputAt = HostChildren.awake()
