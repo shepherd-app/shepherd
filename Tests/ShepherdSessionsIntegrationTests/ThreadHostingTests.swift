@@ -133,6 +133,149 @@ struct ThreadHostingTests {
         return data as Data
     }
 
+    @Test func mcpSetupRelaysOnlyTheBoundThreadDraftAndResolvesItsOwningSpace() async throws {
+        let (h, path, token) = try host()
+        defer { h.stop() }
+        let space = Space(name: "scratch-space", path: h.dir.path)
+        try await h.server.addSpace(space)
+        let pane = LeafPane(cwd: space.path)
+        let tab = ShepherdCore.Tab(spaceID: space.id, order: 0, layout: .leaf(pane))
+        let agent = Agent(name: "requester", spaceID: space.id, tabID: tab.id, paneID: pane.id, nameIsFinal: true)
+        try await h.server.addAgent(agent, withTab: tab)
+        let childPane = LeafPane(cwd: space.path)
+        let childTab = ShepherdCore.Tab(spaceID: space.id, order: 1, layout: .leaf(childPane))
+        var child = Agent(name: "child", spaceID: space.id, tabID: childTab.id, paneID: childPane.id, nameIsFinal: true)
+        child.startedBy = StartedBy(agentID: agent.id, agentTitle: agent.name, at: 1, depth: 1)
+        try await h.server.addAgent(child, withTab: childTab)
+        h.server.extensionPeerCheck = { id, _ in id == agent.id || id == child.id }
+
+        let app = try await connect(path, token)
+        defer { app.disconnect() }
+        var proposals = [MCPSetupProposal]()
+        var heldToken: Int?
+        var cancelledToken: Int?
+        app.onAppRelay = { [weak app] relayToken, job in
+            switch job {
+            case .mcpSetup(let proposal):
+                proposals.append(proposal)
+                if proposal.draft.name.hasPrefix("hold") { heldToken = relayToken; return }
+                if proposal.draft.name == "cancel-me" { cancelledToken = relayToken; return }
+                if proposal.draft.name == "dismiss-me" {
+                    app?.appRelayAnswer(token: relayToken, result: .mcpSetup(outcome: .dismissed))
+                    return
+                }
+                app?.appRelayAnswer(token: relayToken, result: .mcpSetup(outcome: .saved))
+            case .mcpSetupCancelled(let proposalID):
+                if let proposal = proposals.first(where: { $0.id == proposalID }), proposal.draft.name == "cancel-me",
+                   let cancelledToken {
+                    app?.appRelayAnswer(token: cancelledToken, result: .mcpSetup(outcome: .cancelled))
+                    app?.appRelayAnswer(token: relayToken, result: .done(text: "cancelled"))
+                } else {
+                    app?.appRelayAnswer(token: relayToken, result: .done(text: "cancelled"))
+                }
+            default:
+                app?.appRelayAnswer(token: relayToken, result: .done(text: "unexpected"))
+            }
+        }
+        let pi = try ExtensionClient(path: h.socketPath)
+        defer { pi.closeConnection() }
+
+        let marker = h.dir.appendingPathComponent("must-not-run")
+        let command = h.dir.appendingPathComponent("proposal-only-command")
+        try "#!/bin/sh\ntouch '\(marker.path)'\n".write(to: command, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: command.path)
+        try pi.send(.mcpSetup(id: 1, agentID: agent.id,
+                             request: MCPSetupDraft(name: "fixture-server", destination: .owningSpace,
+                                                    command: command.path, args: ["--fixture"])))
+        guard case .mcpSetup(1, let scope, .saved) = try await pi.reply() else { Issue.record("setup was not answered with its saved outcome"); return }
+        #expect(scope == .space(space.id, name: space.name))
+        #expect(proposals.first?.agentID == agent.id && proposals.first?.draft.command == command.path)
+        #expect(proposals.first?.ownerSpaceID == space.id && proposals.first?.sessionID == nil)
+        #expect(proposals.first?.draft.args == ["--fixture"])
+        #expect(!FileManager.default.fileExists(atPath: marker.path), "proposing a command does not execute it")
+
+        try pi.send(.mcpSetup(id: 13, agentID: agent.id,
+                             request: MCPSetupDraft(name: "dismiss-me", destination: .owningSpace, command: command.path)))
+        guard case .mcpSetup(13, _, .dismissed) = try await pi.reply() else { Issue.record("dismiss did not return a sanitized outcome"); return }
+        #expect(!FileManager.default.fileExists(atPath: space.path + "/.shepherd/mcp.json"), "dismissal does not write the space config")
+        let proposalsAfterUserDecisions = proposals.count
+
+        try pi.send(.mcpSetup(id: 2, agentID: agent.id,
+                             request: MCPSetupDraft(name: "credential-arg", destination: .global,
+                                                    command: "fixture-mcp", args: ["--api-key", "fixture-secret"])))
+        guard case .error(2, "invalid_command", _) = try await pi.reply() else { Issue.record("credential arguments were not rejected"); return }
+        try pi.send(.mcpSetup(id: 3, agentID: agent.id,
+                             request: MCPSetupDraft(name: "credential-header", destination: .global,
+                                                    command: "fixture-mcp", args: ["--header", "Authorization: Bearer fixture-secret"])))
+        guard case .error(3, "invalid_command", _) = try await pi.reply() else { Issue.record("header credentials in arguments were not rejected"); return }
+        try pi.send(.mcpSetup(id: 10, agentID: agent.id,
+                             request: MCPSetupDraft(name: "credential-env", destination: .global,
+                                                    command: "fixture-mcp", args: ["TOKEN=fixture-secret"])))
+        guard case .error(10, "invalid_command", _) = try await pi.reply() else { Issue.record("environment assignments in arguments were not rejected"); return }
+        try pi.send(.mcpSetup(id: 11, agentID: agent.id,
+                             request: MCPSetupDraft(name: "credential-command", destination: .global,
+                                                    command: "curl --header 'Authorization: Bearer fixture-secret'")))
+        guard case .error(11, "invalid_command", _) = try await pi.reply() else { Issue.record("credential flags embedded in the command were not rejected"); return }
+        try pi.send(.mcpSetup(id: 8, agentID: agent.id,
+                             request: MCPSetupDraft(name: "bad-url", destination: .global, url: "https://user:pass@example.invalid/mcp")))
+        guard case .error(8, "invalid_url", _) = try await pi.reply() else { Issue.record("credential URL was not rejected"); return }
+        try pi.send(.mcpSetup(id: 9, agentID: AgentID(rawValue: "someone-else"),
+                             request: MCPSetupDraft(name: "spoof", destination: .global, command: "fixture-mcp")))
+        guard case .error(9, "wrong_process", _) = try await pi.reply() else { Issue.record("unbound agent identity was accepted"); return }
+        #expect(proposals.count == proposalsAfterUserDecisions, "rejected proposals never reach the app")
+        let childClient = try ExtensionClient(path: h.socketPath)
+        defer { childClient.closeConnection() }
+        try childClient.send(.helloAgent(agentID: child.id))
+        try childClient.send(.mcpSetup(id: 1, agentID: child.id,
+                                       request: MCPSetupDraft(name: "child-proposal", destination: .global, command: "fixture-mcp")))
+        guard case .error(1, "not_interactive", _) = try await childClient.reply() else { Issue.record("a spawned child was allowed to request global setup"); return }
+
+        try pi.send(.mcpSetup(id: 4, agentID: agent.id,
+                             request: MCPSetupDraft(name: "hold", destination: .global, command: "fixture-mcp")))
+        try await eventuallyOnMain("pending MCP review reaches the app") { heldToken != nil }
+        try pi.send(.mcpSetup(id: 4, agentID: agent.id,
+                             request: MCPSetupDraft(name: "duplicate", destination: .global, command: "fixture-mcp")))
+        guard case .error(4, "duplicate_request", _) = try await pi.reply() else { Issue.record("duplicate request was accepted"); return }
+        if let heldToken { app.appRelayAnswer(token: heldToken, result: .mcpSetup(outcome: .saved)) }
+        guard case .mcpSetup(4, _, .saved) = try await pi.reply() else { Issue.record("the original request did not complete"); return }
+
+        try pi.send(.mcpSetup(id: 5, agentID: agent.id,
+                             request: MCPSetupDraft(name: "cancel-me", destination: .global, command: "fixture-mcp")))
+        try await eventuallyOnMain("cancellable MCP review reaches the app") { cancelledToken != nil }
+        try pi.send(.cancelAgentRequest(id: 5, agentID: agent.id))
+        guard case .mcpSetup(5, _, .cancelled) = try await pi.reply() else { Issue.record("cancellation did not dismiss the review"); return }
+        #expect(!FileManager.default.fileExists(atPath: space.path + "/.shepherd/mcp.json"), "cancellation does not write the space config")
+
+        heldToken = nil
+        try pi.send(.mcpSetup(id: 6, agentID: agent.id,
+                             request: MCPSetupDraft(name: "hold-scope", destination: .owningSpace, command: "fixture-mcp")))
+        try await eventuallyOnMain("scoped MCP review reaches the app") { heldToken != nil }
+        var hiddenSpace = try #require(h.server.state.spaces.first { $0.id == space.id })
+        hiddenSpace.hidden = true
+        try await h.server.updateSpace(hiddenSpace)
+        if let heldToken { app.appRelayAnswer(token: heldToken, result: .mcpSetup(outcome: .saved)) }
+        guard case .error(6, "stale_request", _) = try await pi.reply() else { Issue.record("moved thread's stale scope was accepted"); return }
+        hiddenSpace.hidden = false
+        try await h.server.updateSpace(hiddenSpace)
+
+        heldToken = nil
+        try pi.send(.mcpSetup(id: 12, agentID: agent.id,
+                             request: MCPSetupDraft(name: "hold-disconnect", destination: .global, command: "fixture-mcp")))
+        try await eventuallyOnMain("pending MCP review reaches the app before disconnect") { heldToken != nil }
+        app.disconnect()
+        guard case .error(12, "review_unavailable", _) = try await pi.reply() else { Issue.record("an app disconnect did not release its pending setup request"); return }
+        let oldApp = RemoteHostClient(localSocket: path)
+        defer { oldApp.disconnect() }
+        _ = try await oldApp.connect(host: "", port: 0, token: token, clientName: "older Shepherd",
+                                     capabilities: RemoteProtocol.clientCapabilities.filter { $0 != RemoteProtocol.mcpSetupCapability })
+        let proposalCount = proposals.count
+        try pi.send(.mcpSetup(id: 7, agentID: agent.id,
+                             request: MCPSetupDraft(name: "old-client", destination: .global, command: "fixture-mcp")))
+        let reply = try await pi.reply()
+        guard case .error(7, "review_unavailable", _) = reply else { Issue.record("old client result: \(reply)"); return }
+        #expect(proposals.count == proposalCount, "an old app never receives the proposal")
+    }
+
     /// Done is the host's: a finished thread opened on the iPhone (over TCP) leaves the Mac's Done (its app over
     /// host.sock), and the host keeps what was seen. A later completion is unseen everywhere again.
     @Test func openingAFinishedThreadOnOneDeviceClearsDoneOnTheOther() async throws {

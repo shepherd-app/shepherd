@@ -33,20 +33,39 @@ extension ProjectsModel {
     }
 
     /// The parent's servers, from its `.shepherd/mcp.json`, as `shepherd-mcp-parent.ts` reads it.
-    func loadParentMCP() async {
-        guard let selected, let parent = context.inheritsFrom else { parentMCP = nil; return }
+    @discardableResult
+    func loadParentMCP() async -> Bool {
+        guard let selected, let parent = context.inheritsFrom else { parentMCP = nil; return true }
         var servers: [String: JSONValue] = [:]
         var order: [String] = []
         for file in [".shepherd/mcp.json"] {
-            guard case .text(let value)? = try? await request(selected.host, .read(directory: parent, file: file)), let text = value.text else { continue }
-            for entry in ProjectMCPConfiguration(text: text, path: file).entries {
+            let value: ProjectFileText
+            do {
+                guard case .text(let loaded) = try await request(selected.host, .read(directory: parent, file: file)) else {
+                    if self.selected?.id == selected.id { parentMCP = nil }
+                    return false
+                }
+                value = loaded
+            } catch {
+                if self.selected?.id == selected.id { parentMCP = nil }
+                return false
+            }
+            guard let text = value.text else { continue }
+            let configuration = ProjectMCPConfiguration(text: text, path: file, host: selected.host.name)
+            guard configuration.problem == nil else {
+                if self.selected?.id == selected.id { parentMCP = configuration }
+                return false
+            }
+            for entry in configuration.entries {
                 if servers[entry.name] == nil { order.append(entry.name) }
                 servers[entry.name] = .object(entry.json)
             }
         }
-        guard self.selected?.id == selected.id else { return }
+        guard self.selected?.id == selected.id else { return false }
         let text = MCPConfigDocument(root: ["mcpServers": .object(servers)], order: order).text
-        parentMCP = ProjectMCPConfiguration(text: text, host: selected.host.name)
+        let configuration = ProjectMCPConfiguration(text: text, host: selected.host.name)
+        parentMCP = configuration
+        return configuration.problem == nil
     }
 
     func isExcluded(mcp name: String) -> Bool { context.excluded?.mcp.contains(name) == true }

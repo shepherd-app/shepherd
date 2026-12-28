@@ -95,7 +95,9 @@ struct MCPSettings<Extras: View>: View {
                 } close: { self.sheet = nil }
             }
         }
-        .sheet(item: Binding(get: { store.signIn }, set: { if $0 == nil { store.closeSignIn() } })) { flow in
+        .sheet(item: Binding(get: { vm.mcpSetupGlobalSignIn ? nil : store.signIn }, set: { value in
+            if value == nil, !vm.mcpSetupGlobalSignIn { store.closeSignIn() }
+        })) { flow in
             MCPSignInSheetHost(flow: flow) { store.closeSignIn() }
         }
         .sheet(item: Binding(get: { removing.map(MCPName.init) }, set: { removing = $0?.name })) { item in

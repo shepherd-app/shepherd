@@ -48,6 +48,8 @@ struct AddMCPServerSheet: View {
         var resolvedPath: String?
         var checkedAt: Date?
         var json = ""
+        /// The original proposal must not probe its URL or resolve its command until the user changes it.
+        var deferInitialChecks = false
     }
 
     private var store: MCPStore?
@@ -56,22 +58,40 @@ struct AddMCPServerSheet: View {
     let editing: MCPServerEntry?
     var draft: Draft?
     let close: () -> Void
+    var scopeLabel: String?
+    var scopeNotice: (@MainActor (String) -> String?)?
+    var beforeSave: (@MainActor (String, String?) async throws -> Void)?
+    var onSaved: (@MainActor (MCPSetupOutcome) -> Void)?
 
-    init(store: MCPStore, initialKind: Kind?, editing: MCPServerEntry?, draft: Draft? = nil, close: @escaping () -> Void) {
+    init(store: MCPStore, initialKind: Kind?, editing: MCPServerEntry?, draft: Draft? = nil, scopeLabel: String? = nil,
+         scopeNotice: (@MainActor (String) -> String?)? = nil,
+         beforeSave: (@MainActor (String, String?) async throws -> Void)? = nil, onSaved: (@MainActor (MCPSetupOutcome) -> Void)? = nil,
+         close: @escaping () -> Void) {
         self.store = store
         self.project = nil
         self.initialKind = initialKind
         self.editing = editing
         self.draft = draft
+        self.scopeLabel = scopeLabel
+        self.scopeNotice = scopeNotice
+        self.beforeSave = beforeSave
+        self.onSaved = onSaved
         self.close = close
     }
 
-    init(project: ProjectsModel, initialKind: Kind?, editing: MCPServerEntry?, draft: Draft? = nil, close: @escaping () -> Void) {
+    init(project: ProjectsModel, initialKind: Kind?, editing: MCPServerEntry?, draft: Draft? = nil, scopeLabel: String? = nil,
+         scopeNotice: (@MainActor (String) -> String?)? = nil,
+         beforeSave: (@MainActor (String, String?) async throws -> Void)? = nil, onSaved: (@MainActor (MCPSetupOutcome) -> Void)? = nil,
+         close: @escaping () -> Void) {
         self.store = nil
         self.project = project
         self.initialKind = initialKind
         self.editing = editing
         self.draft = draft
+        self.scopeLabel = scopeLabel
+        self.scopeNotice = scopeNotice
+        self.beforeSave = beforeSave
+        self.onSaved = onSaved
         self.close = close
     }
 
@@ -101,6 +121,7 @@ struct AddMCPServerSheet: View {
     /// The URL and command already checked: typing them again doesn't check again.
     @State private var checkedURL: String?
     @State private var checkedCommand: String?
+    @State private var suppressProposalChecks = false
 
     private var isEditing: Bool { editing != nil }
     private var nativeOptions: Bool { project?.mcp.native != false }
@@ -147,6 +168,8 @@ struct AddMCPServerSheet: View {
         .onAppear(perform: load)
         .task(id: url) { await checkURL() }
         .task(id: command) { await resolveCommand() }
+        .onChange(of: url) { _, value in if value != draft?.url { suppressProposalChecks = false } }
+        .onChange(of: command) { _, value in if value != draft?.command { suppressProposalChecks = false } }
         .shAnimation(.disclosure, value: check)
         .shAnimation(.disclosure, value: advanced)
     }
@@ -163,6 +186,19 @@ struct AddMCPServerSheet: View {
                 .accessibilityAddTraits(.isHeader)
             SHSheetSubtitle(project == nil ? "Remote servers need a URL. Local servers run a command on this Mac."
                             : "Remote servers need a URL. Local commands run on \(hostName).")
+            if let scopeLabel {
+                Text("Scope: \(scopeLabel)")
+                    .font(.shSans(AppLayout.mcpNoteSize))
+                    .foregroundStyle(Color.sh.textTertiary)
+                    .accessibilityLabel("Scope: \(scopeLabel)")
+            }
+            if let notice = scopeNotice?(name) {
+                Label(notice, systemImage: "info.circle")
+                    .font(.shSans(AppLayout.mcpNoteSize))
+                    .foregroundStyle(Color.sh.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(notice)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, SHPiSignInMetrics.sheetTop)
@@ -282,7 +318,12 @@ struct AddMCPServerSheet: View {
         let sh = Color.sh
         switch check {
         case .idle:
-            EmptyView()
+            if suppressProposalChecks, url == draft?.url {
+                Text("Not checked yet.").font(.shSans(AppLayout.mcpNoteSize)).foregroundStyle(sh.textTertiary)
+                    .modifier(MCPCheckCard())
+            } else {
+                EmptyView()
+            }
         case .checking:
             Text("Checking \(URL(string: url)?.host ?? "the server")…").font(.shSans(AppLayout.mcpSheetTextSize))
                 .shShimmer(active: true)
@@ -401,6 +442,8 @@ struct AddMCPServerSheet: View {
             Text("Starts with a thread; not checked here.").font(.shSans(AppLayout.mcpNoteSize)).foregroundStyle(sh.textTertiary)
         } else if program.isEmpty {
             Text("Type a command").font(.shSans(AppLayout.mcpNoteSize)).foregroundStyle(sh.textTertiary)
+        } else if suppressProposalChecks, program == draft?.command {
+            Text("Not checked yet.").font(.shSans(AppLayout.mcpNoteSize)).foregroundStyle(sh.textTertiary)
         } else if let resolvedPath {
             Text(resolvedPath).font(.shMono(AppLayout.mcpPathSize)).foregroundStyle(sh.textTertiary).lineLimit(1).truncationMode(.middle)
         } else if let pathChecked {
@@ -560,6 +603,7 @@ struct AddMCPServerSheet: View {
             url = draft.url
             check = draft.check
             checkedURL = draft.check == .idle ? nil : draft.url
+            suppressProposalChecks = draft.deferInitialChecks
             command = draft.command
             arguments = draft.args.map { Argument(value: $0) }
             env = draft.env
@@ -567,7 +611,9 @@ struct AddMCPServerSheet: View {
             pathChecked = draft.checkedAt
             checkedCommand = draft.checkedAt == nil ? nil : draft.command
             json = draft.json
-            if case .oauth = draft.check { signIn = .oauth } else if case .answered = draft.check { signIn = .none }
+            if draft.deferInitialChecks { signIn = .none }
+            else if case .oauth = draft.check { signIn = .oauth }
+            else if case .answered = draft.check { signIn = .none }
         }
         guard let entry = editing else { return }
         kind = entry.kind == .remote ? .remote : .local
@@ -620,6 +666,7 @@ struct AddMCPServerSheet: View {
 
     private func checkURL() async {
         let trimmed = url.trimmingCharacters(in: .whitespaces)
+        if suppressProposalChecks, trimmed == draft?.url { return }
         guard trimmed != checkedURL else { return }
         checkedURL = nil
         guard kind == .remote, let parsed = URL(string: trimmed), parsed.scheme?.hasPrefix("http") == true, parsed.host != nil else {
@@ -647,6 +694,7 @@ struct AddMCPServerSheet: View {
 
     private func resolveCommand() async {
         let program = command
+        if suppressProposalChecks, program == draft?.command { return }
         guard command != checkedCommand else { return }
         checkedCommand = nil
         guard kind == .local, !program.isEmpty else { return }
@@ -667,21 +715,39 @@ struct AddMCPServerSheet: View {
         Task { @MainActor in
             defer { submitting = false }
             do {
+                let submittedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                try await beforeSave?(submittedName, scopeNotice?(submittedName))
+                var setupOutcome = MCPSetupOutcome.saved
                 switch kind {
                 case .json:
                     let entries = try MCPImport.parse(json).get()
                     if let project { try await saveProjectEntries(entries, in: project) }
                     else if let store { try store.importEntries(entries, replace: false) }
+                    onSaved?(setupOutcome)
                     close()
                 case .remote, .local:
                     var secrets: [String: String] = [:]
                     let entry = try build(secrets: &secrets)
                     if let project { try await saveProjectEntries([entry], in: project) }
-                    else if let store { try store.save(entry, secrets: secrets, replacing: editing?.name) }
-                    close()
-                    if kind == .remote, signIn == .oauth {
-                        if let project { project.beginMCPSignIn(entry.name) }
-                        else if case .oauth = check { store?.beginSignIn(entry.name) }
+                    else if let store { try store.save(entry, secrets: secrets, replacing: editing?.name, onlyIfAbsent: beforeSave != nil) }
+                    if onSaved != nil {
+                        if kind == .remote, signIn == .oauth {
+                            if let project {
+                                project.beginMCPSignIn(entry.name)
+                                if project.mcpSignIn != nil { setupOutcome = .needsSignIn }
+                            } else if let store {
+                                store.beginSignIn(entry.name)
+                                if store.signIn != nil { setupOutcome = .needsSignIn }
+                            }
+                        }
+                        onSaved?(setupOutcome)
+                        close()
+                    } else {
+                        close()
+                        if kind == .remote, signIn == .oauth {
+                            if let project { project.beginMCPSignIn(entry.name) }
+                            else if case .oauth = check { store?.beginSignIn(entry.name) }
+                        }
                     }
                 }
             } catch { problem = "\(error)" }

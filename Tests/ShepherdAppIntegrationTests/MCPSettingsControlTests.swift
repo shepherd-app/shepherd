@@ -43,6 +43,12 @@ struct MCPSettingsControlTests {
         }
     }
 
+    @Test func aProposedRemoteServerIsNotProbedBeforeTheUserActs() async {
+        await #expect(processExitsWith: .success) {
+            await recordingErrors { try await Self.openingAnUnprobedProposal() }
+        }
+    }
+
     // MARK: Fixtures
 
     /// pi's `mcp` subcommands, scripted: `list --json` answers `list`, `login` streams its address
@@ -96,14 +102,28 @@ struct MCPSettingsControlTests {
         func open(_ url: URL) { lock.withLock { opened.append(url) } }
     }
 
+    final class CountingHTTP: MCPHTTP, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _calls = 0
+        var calls: Int { lock.withLock { _calls } }
+        func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+            lock.withLock { _calls += 1 }
+            throw URLError(.cannotConnectToHost)
+        }
+        func headers(_ request: URLRequest) async throws -> HTTPURLResponse {
+            lock.withLock { _calls += 1 }
+            throw URLError(.cannotConnectToHost)
+        }
+    }
+
     @MainActor
     static func store(config: String, cli: RecordingCLI, pasteboard: Pasteboard, secrets: InMemorySecretStore = InMemorySecretStore(),
-                      auth: Data? = nil) throws -> MCPStore {
+                      auth: Data? = nil, http: MCPHTTP = URLSessionHTTP()) throws -> MCPStore {
         let directory = try makeScratchDirectory()
         let file = directory.appendingPathComponent("mcp.json")
         try Data(config.utf8).write(to: file)
         return MCPStore(dependencies: .init(
-            file: MCPConfigFile(url: file), secrets: secrets, http: URLSessionHTTP(), cli: cli, preparePi: { nil }, authData: { auth },
+            file: MCPConfigFile(url: file), secrets: secrets, http: http, cli: cli, preparePi: { nil }, authData: { auth },
             openURL: { pasteboard.open($0) }, copy: { pasteboard.copy($0) }, now: { Date() }))
     }
 
@@ -341,5 +361,38 @@ struct MCPSettingsControlTests {
         try window.press("Paste JSON", role: ControlRole.radioButton)
         let add = try #require(window.controls().first { $0.label == "Add" })
         #expect(!add.isEnabled, "Add takes no press until the JSON holds servers")
+    }
+
+    @MainActor
+    static func openingAnUnprobedProposal() async throws {
+        AccessibilityNode.enable()
+        let http = CountingHTTP()
+        let cli = RecordingCLI()
+        let store = try store(config: "{}", cli: cli, pasteboard: Pasteboard(), http: http)
+        let draft = AddMCPServerSheet.Draft(name: "fixture", url: "http://127.0.0.1:1/mcp", deferInitialChecks: true)
+        var closed = 0
+        var validated = 0
+        var savedOutcome: MCPSetupOutcome?
+        let window = OffscreenWindow(size: CGSize(width: 720, height: 700), dark: true,
+                                     AddMCPServerSheet(store: store, initialKind: .remote, editing: nil, draft: draft,
+                                                       scopeLabel: "Global MCP servers · This Mac",
+                                                       scopeNotice: { _ in "This is visible before saving." },
+                                                       beforeSave: { name, notice in
+                                                           #expect(name == "fixture")
+                                                           #expect(notice == "This is visible before saving.")
+                                                           validated += 1
+                                                       },
+                                                       onSaved: { savedOutcome = $0 }) { closed += 1 })
+        defer { window.close() }
+        try await eventuallyOnMain("the proposal sheet to draw without starting sign-in") { window.controls().contains { $0.label == "Add" } }
+        #expect(http.calls == 0, "opening a proposal does not initialize or probe its endpoint")
+        try window.press("Cancel")
+        #expect(closed == 1 && store.entry("fixture") == nil)
+        #expect(http.calls == 0)
+        try window.press("Add")
+        try await eventuallyOnMain("the user's reviewed draft to save") { store.entry("fixture")?.url == draft.url }
+        #expect(validated == 1 && savedOutcome == .saved)
+        #expect(closed == 2 && http.calls == 0, "saving through the existing flow does not probe or start OAuth")
+        #expect(!cli.calls.contains { $0.first == "login" }, "OAuth starts only if the user selects it")
     }
 }

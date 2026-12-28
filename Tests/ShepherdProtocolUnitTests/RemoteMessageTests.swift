@@ -895,6 +895,8 @@ struct RemoteRequestTests {
         .appRelayAnswer(requestToken: 11, result: .projectExecution(result: ProjectExecutionResult(receipt: ProjectExecutionReceipt(
             key: ProjectExecutionKey(ownerID: UUID(uuidString: "00000000-0000-0000-0000-0000000000C1")!, projectID: ProjectID(rawValue: "acme-release"),
                                      operationID: UUID(uuidString: "00000000-0000-0000-0000-0000000000C2")!), phase: .settled, admittedAt: 1_790_000_000)))),
+        .appRelayAnswer(requestToken: 12, result: .mcpSetup(outcome: .needsSignIn)),
+        .appRelayAnswer(requestToken: 13, result: .mcpSetup(outcome: .refreshPending)),
     ]
 
     @Test func samplesCoverEveryCase() {
@@ -1241,6 +1243,13 @@ struct RemoteReplyTests {
         .appRelay(token: 10, job: .projectWorkerThread(
             host: .remote(hostID: UUID(uuidString: "00000000-0000-0000-0000-0000000000B1")!, bindingID: UUID(uuidString: "00000000-0000-0000-0000-0000000000B2")!),
             agentID: AgentID(rawValue: "a"), request: .snapshot())),
+        .appRelay(token: 11, job: .mcpSetup(proposal: MCPSetupProposal(
+            id: UUID(uuidString: "00000000-0000-0000-0000-0000000000A2")!, agentID: AgentID(rawValue: "a"),
+            ownerSpaceID: SpaceID(rawValue: "space-a"), sessionID: SessionID(rawValue: "session-a"),
+            scope: .space(SpaceID(rawValue: "space-a"), name: "Shop"),
+            draft: MCPSetupDraft(name: "fixture", destination: .owningSpace, command: "fixture-mcp", args: ["--stdio"]),
+            expiresAt: 1_800_000_000_000))),
+        .appRelay(token: 12, job: .mcpSetupCancelled(proposalID: UUID(uuidString: "00000000-0000-0000-0000-0000000000A2")!)),
         .designRelay(token: 3, jobFile: "/tmp/acme/design-relay/3.json"),
         .settingsChanged(page: .instructions),
         .settingsChanged(page: .slashCommands),

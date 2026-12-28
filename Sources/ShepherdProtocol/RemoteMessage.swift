@@ -61,13 +61,15 @@ public enum RemoteProtocol {
     /// And it answers what a background host's agent asks of Shepherd's window (`AppRelayJob`),
     /// which a host asks only of a local client that lists it.
     public static let appRelayCapability = Capability.appRelay.rawValue
+    /// The local app reviews bounded MCP setup proposals from threads on this host.
+    public static let mcpSetupCapability = Capability.mcpSetup.rawValue
     public static let fastSpawnConfirmationCapability = Capability.fastSpawnConfirmation.rawValue
     /// And it puts a pushed change into the workspace it holds (`RemoteReply.stateDelta`), which a host
     /// sends only a client that lists it; any other is pushed the whole workspace each time.
     public static let stateDeltaCapability = Capability.stateDelta.rawValue
     /// And it reads a loop's change pushed as `automationsChanged(automationID:)` (`loopsCapability`),
     /// which a host sends a remote client only when it lists it.
-    public static let clientCapabilities = [nativeThreadStalledCapability, nativeThreadRevisionsCapability, nativeFleetDigestCapability, filesCapability, pushNotificationsCapability, checkpointRecoveryCapability, projectResultCapability, browserTabsCapability, browserShowCapability, projectPublicationsCapability, projectWorkerCapability, projectPlacementCapability, logicalProjectRuntimeCapability, projectExecutionCapability, nativeQueueCapability, nativeStartupDialogsCapability, thinkingLevelsCapability, designSystemsCapability, designsCapability, browserTunnelCapability, browserDriveCapability, projectsV2Capability, designRelayCapability, appRelayCapability, appsV2Capability, fleetMoveViewCapability, terminalFlowCapability, loopsCapability, projectSummariesCapability, nativeGoalReadyCapability, nativeThreadDeltaCapability, stateDeltaCapability]
+    public static let clientCapabilities = [nativeThreadStalledCapability, nativeThreadRevisionsCapability, nativeFleetDigestCapability, filesCapability, pushNotificationsCapability, checkpointRecoveryCapability, projectResultCapability, browserTabsCapability, browserShowCapability, projectPublicationsCapability, projectWorkerCapability, projectPlacementCapability, logicalProjectRuntimeCapability, projectExecutionCapability, nativeQueueCapability, nativeStartupDialogsCapability, thinkingLevelsCapability, designSystemsCapability, designsCapability, browserTunnelCapability, browserDriveCapability, projectsV2Capability, designRelayCapability, appRelayCapability, mcpSetupCapability, appsV2Capability, terminalFlowCapability, loopsCapability, projectSummariesCapability, nativeGoalReadyCapability, nativeThreadDeltaCapability, stateDeltaCapability]
     public static let version = 1
     /// A host's final reply to a `hello` whose token it refused; it closes the connection after.
     public static let unauthorizedCode = "unauthorized"

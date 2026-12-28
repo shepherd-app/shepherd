@@ -22,7 +22,9 @@ public enum ShepherdTools {
         let panes = environment["SHEPHERD_PANES"] == "0" ? [] :
             terminals + [notify] + apps(context) + projects(context) + agents(context) + fleet(context) + automations(context) + loops(context)
         let reviews = environment["SHEPHERD_REVIEW"] == "0" ? [] : review(context)
-        let all = panes + reviews + suggestions(context) + design(context) + designReferences(context) + browser(context)
+        let setup = !context.automation && !context.child && context.designID.isEmpty
+            && !context.projectCoordinator && !context.orchestrator ? [mcpSetup] : []
+        let all = panes + reviews + suggestions(context) + setup + design(context) + designReferences(context) + browser(context)
             + computerUse(context, driverTools: computerUseTools) + projectContext(context) + orchestrator(context)
         // A Project's worker reports extra work to its coordinator: peer threads and schedules would outlive the Project's pause
         // and cancel, so they aren't offered (and the host refuses them), as pi's extension blocks them.

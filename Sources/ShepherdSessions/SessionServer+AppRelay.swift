@@ -24,7 +24,7 @@ extension SessionServer {
                 switch result {
                 case .done(let text)?: respond(.submitted(text: text))
                 case .failed(let code, let message)?: respond(.failed(code: code, message: message))
-                case .hostUpdate?, .projectExecution?, .nativeThread?: respond(.failed(code: "protocol", message: "unexpected answer"))
+                case .hostUpdate?, .projectExecution?, .nativeThread?, .mcpSetup?: respond(.failed(code: "protocol", message: "unexpected answer"))
                 case nil:
                     guard self.state.agents.contains(where: { $0.id == agentID }) else {
                         return respond(.failed(code: "no_such_agent", message: "unknown agent \(agentID)"))
@@ -60,7 +60,7 @@ extension SessionServer {
                     switch result {
                     case .done?: respond(.success((space, false)))
                     case .failed(let code, let message)?: respond(.failure(ProjectFileError(code, message)))
-                    case .hostUpdate?, .projectExecution?, .nativeThread?: respond(.failure(ProjectFileError("protocol", "unexpected answer")))
+                    case .hostUpdate?, .projectExecution?, .nativeThread?, .mcpSetup?: respond(.failure(ProjectFileError("protocol", "unexpected answer")))
                     case nil: respond(.failure(ProjectFileError("unavailable", Self.spaceDeleteWindowClosed)))
                     }
                 }

@@ -419,28 +419,64 @@ final class MCPStore {
 
     /// Adds (or with `replacing`, replaces) a server. `secrets` are values the user typed for its
     /// env or header keys: they go to Keychain and the file gets references.
-    func save(_ entry: MCPServerEntry, secrets: [String: String] = [:], replacing: String? = nil) throws {
+    func save(_ entry: MCPServerEntry, secrets: [String: String] = [:], replacing: String? = nil, onlyIfAbsent: Bool = false) throws {
         var entry = entry
-        let previous = document.server(replacing ?? entry.name)
-        for (key, value) in secrets {
-            let name = secretName(key, for: entry, previous: previous)
-            try dependencies.secrets.set(value, for: MCPSecretReference.account(server: entry.name, name: name))
-            if name != key {
-                let old = MCPSecretReference.reference(server: entry.name, name: key)
-                let new = MCPSecretReference.reference(server: entry.name, name: name)
-                entry.json = entry.json.mapValues { Self.rewriting(old, with: new, in: $0) }
+        if onlyIfAbsent {
+            switch dependencies.file.read() {
+            case .document(let latest):
+                guard !latest.servers.contains(where: { Self.setupNameKey($0.name) == Self.setupNameKey(entry.name) }) else {
+                    throw MCPConfigError.serverExists(entry.name)
+                }
+            case .invalid(let line): throw MCPConfigError.invalid(line: line)
             }
         }
-        let typed = entry
-        try MCPImport.moveSecrets(&entry, to: dependencies.secrets) { secretName($0, for: typed, previous: previous) }
-        let oldName = replacing.flatMap { $0 == entry.name ? nil : $0 }
-        try edit { document in
-            if let oldName { document.remove(oldName) }
-            document.upsert(entry)
+        let previous = document.server(replacing ?? entry.name)
+        var touchedSecretAccounts: Set<String> = []
+        var previousSecretValues: [String: String] = [:]
+        func trackSecret(_ account: String) {
+            guard onlyIfAbsent, touchedSecretAccounts.insert(account).inserted else { return }
+            if let value = dependencies.secrets.value(for: account) { previousSecretValues[account] = value }
         }
-        if let oldName { forget(oldName) }
-        refresh()
+        do {
+            for (key, value) in secrets {
+                let name = secretName(key, for: entry, previous: previous)
+                let account = MCPSecretReference.account(server: entry.name, name: name)
+                trackSecret(account)
+                try dependencies.secrets.set(value, for: account)
+                if name != key {
+                    let old = MCPSecretReference.reference(server: entry.name, name: key)
+                    let new = MCPSecretReference.reference(server: entry.name, name: name)
+                    entry.json = entry.json.mapValues { Self.rewriting(old, with: new, in: $0) }
+                }
+            }
+            let typed = entry
+            try MCPImport.moveSecrets(&entry, to: dependencies.secrets) { key in
+                let name = self.secretName(key, for: typed, previous: previous)
+                trackSecret(MCPSecretReference.account(server: typed.name, name: name))
+                return name
+            }
+            let oldName = replacing.flatMap { $0 == entry.name ? nil : $0 }
+            try edit { document in
+                if onlyIfAbsent, document.servers.contains(where: { Self.setupNameKey($0.name) == Self.setupNameKey(entry.name) }) {
+                    throw MCPConfigError.serverExists(entry.name)
+                }
+                if let oldName { document.remove(oldName) }
+                document.upsert(entry)
+            }
+            if let oldName { forget(oldName) }
+            refresh()
+        } catch {
+            if onlyIfAbsent {
+                for account in touchedSecretAccounts {
+                    if let previous = previousSecretValues[account] { try? dependencies.secrets.set(previous, for: account) }
+                    else { dependencies.secrets.remove(account) }
+                }
+            }
+            throw error
+        }
     }
+
+    private static func setupNameKey(_ name: String) -> String { name.replacingOccurrences(of: "-", with: "_") }
 
     /// The Keychain name a value for `key` is kept under. A renamed server keeps its references, which
     /// other fleet Macs hold the items for, so a server given the old name takes a numbered name instead

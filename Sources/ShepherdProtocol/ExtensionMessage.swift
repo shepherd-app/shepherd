@@ -104,6 +104,8 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
     /// way, for a root instruction file (`AGENTS.md` when `file` is nil), and why. It waits for
     /// the user (Settings ▸ Experiments); answered with `ExtensionReply.suggestion`.
     case suggestInstruction(id: Int, agentID: AgentID, line: String, reason: String, file: InstructionFile?)
+    /// The agent asks the local app to review a bounded server draft in the existing MCP add flow.
+    case mcpSetup(id: Int, agentID: AgentID, request: MCPSetupDraft)
 
     // MARK: Agent peers (request/reply)
 
@@ -327,6 +329,7 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
         case model, thinking, host, dispatchID, task, place, branch, speed
         case error
         case line, reason, file
+        case outcome
         case designID, path, source, baseRevision, changes, commentID, edits, tokens, query, options
         case namespace, system
         case call, proposals
@@ -347,7 +350,7 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
         case loopList, loopRead, loopSignal, createLoop, updateLoop, loopPick, loopSuggest, loopOptions, loopReflect, loopMetric, loopNote
         case generateTitle, listAgents, sendToAgent, spawnAgent, moveAgent, renameAgent, groupAgents, peerMessageReceived, coordinateAgent, agentResponse, cancelAgentRequest
         case fleetListHosts, fleetDispatch, fleetDispatchStatus, fleetDispatchMessage, fleetDispatchCancel, fleetDispatchClose, fleetDispatchRename, fleetListDispatches
-        case suggestInstruction
+        case suggestInstruction, mcpSetup
         case designList, designRead, designWriteBoard, designEditBoard, designUpdateIndex, designComments, designCommentReply
         case designEditBoards, designSearch, designCheckpoint, designRender, designExport, designExtract
         case designSystemRead, designSystemWrite, designProposeComments
@@ -518,6 +521,9 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
                 reason: try c.decodeIfPresent(String.self, forKey: .reason) ?? "",
                 file: try c.decodeIfPresent(InstructionFile.self, forKey: .file)
             )
+        case .mcpSetup:
+            self = .mcpSetup(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID),
+                             request: try c.decode(MCPSetupDraft.self, forKey: .request))
         case .generateTitle:
             self = .generateTitle(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID),
                                   prompt: try c.decode(String.self, forKey: .prompt))
@@ -1014,6 +1020,11 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
             try c.encode(line, forKey: .line)
             try c.encode(reason, forKey: .reason)
             try c.encodeIfPresent(file, forKey: .file)
+        case .mcpSetup(let id, let agentID, let request):
+            try c.encode(Kind.mcpSetup, forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(agentID, forKey: .agentID)
+            try c.encode(request, forKey: .request)
         case .prepareProjectConfiguration(let id, let agentID, let cwd):
             try c.encode(Kind.prepareProjectConfiguration, forKey: .type)
             try c.encode(id, forKey: .id)
@@ -1772,6 +1783,8 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
     case message(id: Int, text: String, delivery: AgentMessageDelivery = .task)
     /// What became of a `suggestInstruction` line.
     case suggestion(id: Int, outcome: SuggestionOutcome)
+    /// What the user decided about an `mcpSetup` proposal.
+    case mcpSetup(id: Int, scope: MCPSetupScope, outcome: MCPSetupOutcome)
 
     /// Unsolicited, to the target's registered connection: serve `request` and answer with
     /// `ExtensionMessage.agentResponse`. `requestID` is the server's token, independent of the
@@ -1850,7 +1863,7 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
         case parentInput, drainingForUpdate, stopManagedBash, childCommand, childStart, childScope, projectChildren, agentRequest, agentResult, agentRenamed
         case projectResult
         case ok, error, panes, paneOpened, paneContent, reviewResult, generatedTitle, appResult, loopResult, automations, agents, message
-        case suggestion
+        case suggestion, mcpSetup
         case designList, design, designBoard, designWritten, designEdited, designComments, designComment
         case designBatchEdited, designSearchResult, designCheckpoints, designRendered, designExported, designExtracted
         case designSystems, designSystem, designSystemWritten, designProposals
@@ -1968,6 +1981,9 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
                 id: try c.decode(Int.self, forKey: .id),
                 outcome: try c.decode(SuggestionOutcome.self, forKey: .outcome)
             )
+        case .mcpSetup:
+            self = .mcpSetup(id: try c.decode(Int.self, forKey: .id), scope: try c.decode(MCPSetupScope.self, forKey: .scope),
+                             outcome: try c.decode(MCPSetupOutcome.self, forKey: .outcome))
         case .designList:
             self = .designList(id: try c.decode(Int.self, forKey: .id), designs: try c.decode([Design].self, forKey: .designs),
                                notes: try c.decodeIfPresent([String].self, forKey: .notes) ?? [])
@@ -2199,6 +2215,11 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
         case .suggestion(let id, let outcome):
             try c.encode(Kind.suggestion, forKey: .type)
             try c.encode(id, forKey: .id)
+            try c.encode(outcome, forKey: .outcome)
+        case .mcpSetup(let id, let scope, let outcome):
+            try c.encode(Kind.mcpSetup, forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(scope, forKey: .scope)
             try c.encode(outcome, forKey: .outcome)
         case .designList(let id, let designs, let notes):
             try c.encode(Kind.designList, forKey: .type)

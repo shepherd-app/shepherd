@@ -119,6 +119,12 @@
       "loopResult": [
         "{\"id\":150,\"text\":\"Recorded 1 suggestion; Solutions starts from the top one. You can stop here.\",\"type\":\"loopResult\"}\n"
       ],
+      "mcpSetup": [
+        "{\"id\":8,\"outcome\":\"saved\",\"scope\":{\"kind\":\"space\",\"name\":\"Shop\",\"spaceID\":\"space-a\"},\"type\":\"mcpSetup\"}\n",
+        "{\"id\":9,\"outcome\":\"needsSignIn\",\"scope\":{\"kind\":\"global\"},\"type\":\"mcpSetup\"}\n",
+        "{\"id\":10,\"outcome\":\"refreshPending\",\"scope\":{\"kind\":\"global\"},\"type\":\"mcpSetup\"}\n",
+        "{\"id\":11,\"outcome\":\"ready\",\"scope\":{\"kind\":\"global\"},\"type\":\"mcpSetup\"}\n"
+      ],
       "message": [
         "{\"id\":0,\"text\":\"[from: worker] done\",\"type\":\"message\"}\n",
         "{\"delivery\":\"report\",\"id\":0,\"text\":\"[from: worker] done\",\"type\":\"message\"}\n"
@@ -404,6 +410,9 @@
       "loopSuggest": [
         "{\"agentID\":\"a1\",\"id\":156,\"suggestions\":[{\"confidence\":\"high\",\"evidence\":[\"trace 42\"],\"id\":\"s1\",\"impact\":\"p95 −80 ms\",\"state\":\"open\",\"title\":\"Cache tax rates per region\"}],\"type\":\"loopSuggest\"}\n"
       ],
+      "mcpSetup": [
+        "{\"agentID\":\"a1\",\"id\":21,\"request\":{\"args\":[],\"destination\":\"global\",\"name\":\"linear\",\"url\":\"https://mcp.example.com/mcp\"},\"type\":\"mcpSetup\"}\n"
+      ],
       "moveAgent": [
         "{\"agentID\":\"a1\",\"id\":118,\"spaceID\":\"s2\",\"targetAgentID\":\"a2\",\"type\":\"moveAgent\"}\n"
       ],
@@ -419,7 +428,7 @@
       "orchestrator": [
         "{\"agentID\":\"a1\",\"id\":85,\"request\":{\"status\":{}},\"type\":\"orchestrator\"}\n",
         "{\"agentID\":\"a1\",\"id\":86,\"request\":{\"status\":{\"work\":3}},\"type\":\"orchestrator\"}\n",
-        "{\"agentID\":\"a1\",\"id\":87,\"request\":{\"dispatch\":{\"work\":[{\"brief\":\"Do it\",\"title\":\"Fix the badge\"},{\"after\":[\"Fix the badge\"],\"brief\":\"And this\",\"kind\":\"research\",\"model\":\"p/m\",\"project\":\"Shop\",\"thinking\":\"high\",\"title\":\"Then this\"},{\"brief\":\"Try it\",\"reviews\":1,\"title\":\"Check it\"}]}},\"type\":\"orchestrator\"}\n",
+        "{\"agentID\":\"a1\",\"id\":87,\"request\":{\"dispatch\":{\"work\":[{\"brief\":\"Do it\",\"title\":\"Fix the badge\"},{\"after\":[\"Fix the badge\"],\"brief\":\"And this\",\"kind\":\"research\",\"model\":\"p/m\",\"project\":\"Shop\",\"speed\":\"standard\",\"thinking\":\"high\",\"title\":\"Then this\"},{\"brief\":\"Try it\",\"reviews\":1,\"speed\":\"fast\",\"title\":\"Check it\"}]}},\"type\":\"orchestrator\"}\n",
         "{\"agentID\":\"a1\",\"id\":88,\"request\":{\"send\":{\"text\":\"Fix line 4\",\"work\":1}},\"type\":\"orchestrator\"}\n",
         "{\"agentID\":\"a1\",\"id\":89,\"request\":{\"finish\":{\"note\":\"Which address?\",\"outcome\":\"needs_you\",\"work\":1}},\"type\":\"orchestrator\"}\n",
         "{\"agentID\":\"a1\",\"id\":91,\"request\":{\"review\":{\"action\":\"readyToMerge\",\"evidence\":\"Smoke suite passed\",\"head\":\"abc\",\"proof\":\"local\",\"work\":1}},\"type\":\"orchestrator\"}\n",
@@ -579,7 +588,9 @@
         "{\"job\":{\"confirmSpaceDelete\":{\"spaceID\":\"6f1c2a9e-3b7d-4c51-9e2a-0d4b8f7a1c34\"}},\"token\":7,\"type\":\"appRelay\"}\n",
         "{\"job\":{\"hostUpdate\":{\"request\":{\"install\":{\"authorized\":true,\"offerID\":\"00000000-0000-0000-0000-00000000000A\"}}}},\"token\":8,\"type\":\"appRelay\"}\n",
         "{\"job\":{\"projectPlacement\":{\"host\":{\"remote\":{\"bindingID\":\"00000000-0000-0000-0000-0000000000B2\",\"hostID\":\"00000000-0000-0000-0000-0000000000B1\"}},\"request\":{\"pause\":{\"key\":{\"operationID\":\"00000000-0000-0000-0000-0000000000C2\",\"ownerID\":\"00000000-0000-0000-0000-0000000000C1\",\"projectID\":\"acme-release\"}}}}},\"token\":9,\"type\":\"appRelay\"}\n",
-        "{\"job\":{\"projectWorkerThread\":{\"agentID\":\"a\",\"host\":{\"remote\":{\"bindingID\":\"00000000-0000-0000-0000-0000000000B2\",\"hostID\":\"00000000-0000-0000-0000-0000000000B1\"}},\"request\":{\"snapshot\":{}}}},\"token\":10,\"type\":\"appRelay\"}\n"
+        "{\"job\":{\"projectWorkerThread\":{\"agentID\":\"a\",\"host\":{\"remote\":{\"bindingID\":\"00000000-0000-0000-0000-0000000000B2\",\"hostID\":\"00000000-0000-0000-0000-0000000000B1\"}},\"request\":{\"snapshot\":{}}}},\"token\":10,\"type\":\"appRelay\"}\n",
+        "{\"job\":{\"mcpSetup\":{\"proposal\":{\"agentID\":\"a\",\"draft\":{\"args\":[\"--stdio\"],\"command\":\"fixture-mcp\",\"destination\":\"owning_space\",\"name\":\"fixture\"},\"expiresAt\":1800000000000,\"id\":\"00000000-0000-0000-0000-0000000000A2\",\"ownerSpaceID\":\"space-a\",\"scope\":{\"kind\":\"space\",\"name\":\"Shop\",\"spaceID\":\"space-a\"},\"sessionID\":\"session-a\"}}},\"token\":11,\"type\":\"appRelay\"}\n",
+        "{\"job\":{\"mcpSetupCancelled\":{\"proposalID\":\"00000000-0000-0000-0000-0000000000A2\"}},\"token\":12,\"type\":\"appRelay\"}\n"
       ],
       "apps": [
         "{\"id\":35,\"result\":{\"apps\":[{\"app\":{\"address\":\"http://localhost:3000\",\"agents\":false,\"command\":\"npm run dev\",\"folder\":\"apps/web\",\"name\":\"Web app\",\"opens\":\"browser\",\"quickAction\":true},\"mac\":false,\"run\":{\"port\":3000,\"status\":{\"running\":{}},\"stopping\":false}},{\"app\":{\"agents\":false,\"command\":\"npm run storybook\",\"folder\":\"\",\"name\":\"Storybook\",\"opens\":\"terminal\",\"quickAction\":true},\"mac\":false,\"run\":{\"status\":{\"exited\":{\"code\":1}},\"stopping\":false}},{\"app\":{\"agents\":false,\"command\":\"open -a Simulator\",\"folder\":\"\",\"name\":\"Simulator\",\"opens\":\"window\",\"quickAction\":false},\"mac\":true,\"run\":{\"status\":{\"failed\":{\"_0\":\"Its folder doesn’t exist.\"}},\"stopping\":true}},{\"app\":{\"agents\":false,\"command\":\"make docs\",\"folder\":\"\",\"name\":\"Docs\",\"opens\":\"terminal\",\"quickAction\":false},\"mac\":true}],\"space\":\"acme-web\"},\"type\":\"apps\"}\n",
@@ -1084,7 +1095,9 @@
         "{\"requestToken\":8,\"result\":{\"failed\":{\"code\":\"no_such_agent\",\"message\":\"unknown agent a\"}},\"type\":\"appRelayAnswer\"}\n",
         "{\"requestToken\":9,\"result\":{\"hostUpdate\":{\"status\":{\"build\":\"2\",\"canInstall\":false,\"channel\":\"nightly\",\"phase\":\"idle\",\"version\":\"1\"}}},\"type\":\"appRelayAnswer\"}\n",
         "{\"requestToken\":10,\"result\":{\"nativeThread\":{\"result\":{\"failure\":{\"code\":\"starting\",\"message\":\"The agent is starting.\"}}}},\"type\":\"appRelayAnswer\"}\n",
-        "{\"requestToken\":11,\"result\":{\"projectExecution\":{\"result\":{\"receipt\":{\"admittedAt\":1790000000,\"key\":{\"operationID\":\"00000000-0000-0000-0000-0000000000C2\",\"ownerID\":\"00000000-0000-0000-0000-0000000000C1\",\"projectID\":\"acme-release\"},\"phase\":\"settled\",\"revision\":1}}}},\"type\":\"appRelayAnswer\"}\n"
+        "{\"requestToken\":11,\"result\":{\"projectExecution\":{\"result\":{\"receipt\":{\"admittedAt\":1790000000,\"key\":{\"operationID\":\"00000000-0000-0000-0000-0000000000C2\",\"ownerID\":\"00000000-0000-0000-0000-0000000000C1\",\"projectID\":\"acme-release\"},\"phase\":\"settled\",\"revision\":1}}}},\"type\":\"appRelayAnswer\"}\n",
+        "{\"requestToken\":12,\"result\":{\"mcpSetup\":{\"outcome\":\"needsSignIn\"}},\"type\":\"appRelayAnswer\"}\n",
+        "{\"requestToken\":13,\"result\":{\"mcpSetup\":{\"outcome\":\"refreshPending\"}},\"type\":\"appRelayAnswer\"}\n"
       ],
       "apps": [
         "{\"id\":35,\"request\":{\"list\":{\"spaceID\":\"space\"}},\"type\":\"apps\"}\n",
@@ -1416,7 +1429,7 @@
       ],
       "hello": [
         "{\"clientName\":\"Alex's MacBook \\\"Pro\\\"\",\"id\":2,\"protocolVersion\":99,\"token\":\"\",\"type\":\"hello\"}\n",
-        "{\"capabilities\":[\"native.thread.stalled.v1\",\"native.revisions.v1\",\"native.fleetDigest.v1\",\"files.v1\",\"push.notifications.v1\",\"native.checkpointRecovery.v1\",\"logicalProjects.result.v1\",\"browser.tabs.v1\",\"browser.show.v1\",\"logicalProjects.publications.v1\",\"logicalProjects.worker.v1\",\"logicalProjects.placement.v1\",\"logicalProjectRuntime.v1\",\"logicalProjects.execution.v1\",\"native.queue.v1\",\"native.startup-dialogs.v1\",\"thinking.levels.v1\",\"design.systems.v1\",\"designs.v1\",\"browser.tunnel.v1\",\"browser.drive.v1\",\"projects.v2\",\"designRelay.v2\",\"appRelay.v1\",\"apps.v2\",\"fleet.move.view.v1\",\"terminal.flow.v1\",\"loops.v1\",\"logicalProjects.summaries.v1\",\"native.goal.ready.v1\",\"native.thread.delta.v1\",\"state.delta.v1\"],\"clientName\":\"Mac\",\"id\":9,\"protocolVersion\":1,\"token\":\"t\",\"type\":\"hello\"}\n"
+        "{\"capabilities\":[\"native.thread.stalled.v1\",\"native.revisions.v1\",\"native.fleetDigest.v1\",\"files.v1\",\"push.notifications.v1\",\"native.checkpointRecovery.v1\",\"logicalProjects.result.v1\",\"browser.tabs.v1\",\"browser.show.v1\",\"logicalProjects.publications.v1\",\"logicalProjects.worker.v1\",\"logicalProjects.placement.v1\",\"logicalProjectRuntime.v1\",\"logicalProjects.execution.v1\",\"native.queue.v1\",\"native.startup-dialogs.v1\",\"thinking.levels.v1\",\"design.systems.v1\",\"designs.v1\",\"browser.tunnel.v1\",\"browser.drive.v1\",\"projects.v2\",\"designRelay.v2\",\"appRelay.v1\",\"appRelay.mcpSetup.v1\",\"apps.v2\",\"terminal.flow.v1\",\"loops.v1\",\"logicalProjects.summaries.v1\",\"native.goal.ready.v1\",\"native.thread.delta.v1\",\"state.delta.v1\"],\"clientName\":\"Mac\",\"id\":9,\"protocolVersion\":1,\"token\":\"t\",\"type\":\"hello\"}\n"
       ],
       "hooks": [
         "{\"id\":29,\"request\":{\"setOn\":{\"hash\":\"ab12\",\"on\":false}},\"type\":\"hooks\"}\n",

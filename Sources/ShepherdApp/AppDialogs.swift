@@ -12,6 +12,38 @@ struct AppDialogs: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .sheet(item: Binding(get: { vm.mcpSetupReview }, set: { review in
+                if review == nil {
+                    vm.mcpSetupReview?.respond(.dismissed)
+                    vm.mcpSetupReview = nil
+                } else {
+                    vm.mcpSetupReview = review
+                }
+            })) { review in
+                MCPSetupReviewSheet(vm: vm, review: review)
+            }
+            .sheet(item: Binding(get: { vm.mcpSetupGlobalSignIn ? vm.mcp.signIn : nil }, set: { flow in
+                if flow == nil, vm.mcpSetupGlobalSignIn {
+                    vm.mcp.closeSignIn()
+                    vm.mcpSetupGlobalSignIn = false
+                }
+            })) { flow in
+                MCPSignInSheetHost(flow: flow) {
+                    vm.mcp.closeSignIn()
+                    vm.mcpSetupGlobalSignIn = false
+                }
+            }
+            .sheet(item: Binding(get: { vm.mcpSetupSpaceModel?.mcpSignIn }, set: { flow in
+                if flow == nil {
+                    vm.mcpSetupSpaceModel?.closeMCPSignIn()
+                    vm.mcpSetupSpaceModel = nil
+                }
+            })) { flow in
+                MCPSignInSheetHost(flow: flow) {
+                    vm.mcpSetupSpaceModel?.closeMCPSignIn()
+                    vm.mcpSetupSpaceModel = nil
+                }
+            }
             // Sign in to <provider>: over Settings, onboarding or the thread.
             .sheet(item: Binding(get: { vm.piAuth.session }, set: { if $0 == nil { vm.piAuth.closeSheet() } })) { session in
                 PiSignInSheet(session: session) { vm.piAuth.closeSheet() }

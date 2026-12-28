@@ -351,6 +351,13 @@
       "reason": "Registered only while Settings > Experiments > Suggested instructions is on for the kind of agent."
     },
     {
+      "tools": ["mcp_setup"],
+      "group": "agent",
+      "extension": "shepherd-instructions.ts",
+      "verdicts": { "thread": "keep" },
+      "reason": "A thread can ask Shepherd to open the existing MCP add flow with a bounded draft. The user reviews the exact server and scope and decides whether to save; unattended, child, design, and coordinator threads cannot make setup proposals."
+    },
+    {
       "tools": [
         "design_read",
         "board_write",

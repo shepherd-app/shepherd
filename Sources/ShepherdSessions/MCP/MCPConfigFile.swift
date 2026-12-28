@@ -290,6 +290,7 @@ public enum MCPConfigError: Error, Equatable, CustomStringConvertible {
     /// The file doesn't parse: nothing is written until it does.
     case invalid(line: Int)
     case writeFailed(String)
+    case serverExists(String)
     /// Someone else kept changing the file while Shepherd wrote it.
     case busy
 
@@ -297,6 +298,7 @@ public enum MCPConfigError: Error, Equatable, CustomStringConvertible {
         switch self {
         case .invalid(let line): "mcp.json isn’t valid JSON (line \(line))"
         case .writeFailed(let reason): "Couldn’t save mcp.json: \(reason)"
+        case .serverExists(let name): "\(name) is already in mcp.json. Choose another name."
         case .busy: "mcp.json kept changing while Shepherd saved it. Try again."
         }
     }

@@ -76,6 +76,26 @@ extension ShepherdViewModel {
                     return answer(.failed(code: "no_page", message: "No page is open for this agent."))
                 }
                 answer(.done(text: url.absoluteString))
+            case .mcpSetup(let proposal):
+                guard self.remoteHosts.isLocalHostClient(client) else {
+                    return answer(.failed(code: "wrong_host", message: "MCP setup must be reviewed on the host that owns this thread."))
+                }
+                guard proposal.expiresAt > Date().timeIntervalSince1970 * 1000 else {
+                    return answer(.mcpSetup(outcome: .timedOut))
+                }
+                guard self.mcpSetupReview == nil else {
+                    return answer(.failed(code: "review_busy", message: "Another MCP setup review is already open. Try again after it closes."))
+                }
+                guard let window = MainWindow.window, window.isVisible, window.attachedSheet == nil else {
+                    return answer(.failed(code: "app_unavailable", message: "Open the Shepherd window with no other sheet to review MCP setup."))
+                }
+                self.mcpSetupReview = MCPSetupReviewPresentation(proposal: proposal, client: client, answer: answer)
+            case .mcpSetupCancelled(let proposalID):
+                if self.mcpSetupReview?.id == proposalID {
+                    self.mcpSetupReview?.respond(.cancelled)
+                    self.mcpSetupReview = nil
+                }
+                answer(.done(text: "cancelled"))
             }
         }
     }

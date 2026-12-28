@@ -640,6 +640,53 @@ struct MCPStoreTests {
         #expect(try String(contentsOf: store.dependencies.file.url, encoding: .utf8) == "{ nope")
     }
 
+    @Test func setupAddRefusesANameThatAppearedAndDoesNotWriteItsSecret() throws {
+        let secrets = InMemorySecretStore()
+        let store = try MCPFixtures.store(secrets: secrets)
+        #expect(throws: MCPConfigError.serverExists("linear")) {
+            try store.save(.remote("linear", url: "https://other.example/mcp"), secrets: ["Authorization": "token"], onlyIfAbsent: true)
+        }
+        #expect(secrets.accounts(withPrefix: "secret/linear/").isEmpty)
+        #expect(store.entry("linear")?.url == "https://mcp.linear.app/mcp")
+    }
+
+    @Test func setupAddRefusesANameThatAliasesAnExistingToolPrefix() throws {
+        let store = try MCPFixtures.store(#"{"mcpServers":{"fixture-server":{"command":"fixture"}}}"#)
+        #expect(throws: MCPConfigError.serverExists("fixture_server")) {
+            try store.save(.local("fixture_server", command: "other"), onlyIfAbsent: true)
+        }
+        #expect(store.entry("fixture-server") != nil && store.entry("fixture_server") == nil)
+    }
+
+    @Test func setupReviewAcceptsOnlyItsFirstDecision() {
+        var answers = [AppRelayResult]()
+        let review = MCPSetupReviewResponse(answer: { answers.append($0) })
+        review.respond(.dismissed)
+        review.respond(.saved)
+        #expect(answers == [.mcpSetup(outcome: .dismissed)])
+    }
+
+    @Test func setupReviewDisclosesNormalizedCrossScopeOverrides() {
+        let global = [MCPServerEntry.local("linear-server", command: "global-mcp")]
+        let own = [MCPServerEntry.local("shop_mcp", command: "space-mcp")]
+        let inherited = [MCPServerEntry.local("notion", command: "parent-mcp")]
+
+        let globalNotice = MCPSetupReviewPresentation.scopeNotice(
+            scope: .global, name: "shop-mcp", globalEntries: global, spaceEntries: own,
+            inheritedEntries: inherited, parentName: "Parent")
+        #expect(globalNotice?.contains("owning space’s shop_mcp server takes precedence") == true)
+
+        let spaceNotice = MCPSetupReviewPresentation.scopeNotice(
+            scope: .space(SpaceID(rawValue: "shop"), name: "Shop"), name: "linear_server",
+            globalEntries: global, spaceEntries: own, inheritedEntries: inherited, parentName: "Parent")
+        #expect(spaceNotice == "Saving linear_server in this space overrides global linear-server.")
+
+        let inheritedNotice = MCPSetupReviewPresentation.scopeNotice(
+            scope: .space(SpaceID(rawValue: "shop"), name: "Shop"), name: "notion",
+            globalEntries: [], spaceEntries: own, inheritedEntries: inherited, parentName: "Parent")
+        #expect(inheritedNotice == "Saving notion in this space overrides inherited notion from Parent.")
+    }
+
     // MARK: Import
 
     @Test(arguments: [

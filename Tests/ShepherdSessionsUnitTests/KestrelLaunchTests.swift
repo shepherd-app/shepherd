@@ -20,12 +20,12 @@ struct KestrelLaunchTests {
             let env = AgentHarnessLaunch.tools(for: agent, settings: settings, isAutomation: automation, driver: "/fixture")
             return Set(ShepherdTools.available(environment: env, computerUseTools: [["name": "list_apps", "description": "List apps."]]).map(\.name))
         }
-        #expect(tools().isEmpty)
+        #expect(tools() == ["mcp_setup"])
         settings.browser = true
         settings.designTool = true
         settings.computerUse = true
         #expect(tools().isSuperset(of: ["browser_tabs", "design_list", "list_apps"]))
-        #expect(tools(automation: true).isDisjoint(with: ["list_apps", "design_list"]))
+        #expect(tools(automation: true).isDisjoint(with: ["list_apps", "design_list", "mcp_setup"]))
     }
 
     /// Shepherd's tools are the host's, over Kestrel's RPC channel: no tool server on the line, a host tool timeout long enough
