@@ -1555,10 +1555,11 @@ public final class RemoteHostClient: @unchecked Sendable {
         }
     }
 
-    /// Starts, stops or resumes an Orchestrator; a start answers its thread's id.
+    /// Starts, stops or resumes an Orchestrator, or clears its settled history; a start answers its thread's id.
     @discardableResult
     public func orchestrators(_ request: OrchestratorRequest) async throws -> AgentID? {
         try require(.orchestrators, "Update Shepherd on the host to use Orchestrators.")
+        try require(.orchestratorClearPastWork, if: request.requiresClearPastWork, "Update Shepherd on the host to clear past work.")
         var outbound = request
         if case .start(var start) = request, !start.images.isEmpty {
             let asked = start

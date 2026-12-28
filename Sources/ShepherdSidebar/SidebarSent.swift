@@ -308,8 +308,8 @@ public enum SidebarSent {
                     out.append(row)
                     for (index, child) in kids.enumerated() {
                         if index == active.count {
-                            // The disclosure follows the last active row (or the lead if all are past).
-                            out[out.count - 1].pastDisclosure = .init(key: pastKey, count: kids.count - active.count)
+                            // The disclosure follows the last active row (or the lead if all are past), but still folds the lead's past work.
+                            out[out.count - 1].pastDisclosure = .init(key: pastKey, count: kids.count - active.count, lead: id)
                         }
                         var nested = lined(child.row, nested: true)
                         if index >= active.count { nested.pastKey = pastKey }

@@ -397,6 +397,40 @@ struct OrchestratorDeskTests {
         #expect(s.record[2]?.state == .waiting, "what never started is back in line behind it")
     }
 
+    @Test func clearPastWorkDropsOnlySettledUnreferencedRows() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        h.server.serveOrchestrators(ThreadHosting(defaults: {
+            ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head,
+                                   worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        let space = Fixture.space(path: NSTemporaryDirectory())
+        let now = Date()
+        var lead = OrchestratorLead()
+        let merged = try lead.add(.init(title: "Merged", brief: "Do it", spaceID: space.id), at: now)
+        let mergedThread = AgentID()
+        _ = lead.claim(merged, thread: mergedThread, branch: "merged", at: now)
+        _ = lead.started(merged, thread: mergedThread, model: nil)
+        lead.turnEnded(mergedThread, text: "Opened the pull request", pullRequest: nil, at: now)
+        lead.pullRequestSeen(mergedThread, .init(number: 4, url: "u", merged: true), at: now)
+        let done = try lead.add(.init(title: "Done", brief: "Do it", kind: .research, spaceID: space.id), at: now)
+        let doneThread = AgentID()
+        _ = lead.claim(done, thread: doneThread, branch: "done", at: now)
+        _ = lead.started(done, thread: doneThread, model: nil)
+        lead.turnEnded(doneThread, text: "Found it", pullRequest: nil, at: now)
+        let open = try lead.add(.init(title: "Next", brief: "Do it", spaceID: space.id, after: [done]), at: now)
+        var owner = Fixture.agent(in: space, name: "lead")
+        owner.agent.orchestrator = lead
+        try await h.seed(Fixture.workspace([owner], space: space))
+        try await h.server.clearOrchestratorPastWork(owner.agent.id)
+        let kept = h.server.state.agents.first { $0.id == owner.agent.id }?.orchestrator
+        #expect(kept?.work.map(\.id) == [done, open])
+        #expect(try h.persisted().agents.first { $0.id == owner.agent.id }?.orchestrator?.work.map(\.id) == [done, open])
+        await #expect(throws: OrchestratorRefusal.self, "only a lead clears") {
+            try await h.server.clearOrchestratorPastWork(AgentID())
+        }
+    }
+
     /// As after a host that crashed: the thread is there, idle, and this host never saw it work.
     @Test func workARestartInterruptedIsToldToGoOnOnce() async throws {
         let s = try await Setup()

@@ -165,7 +165,7 @@ struct SidebarItem: View, Equatable {
                 automationRow(automation, expanded: expanded)
             case .group(let group, let open):
                 groupRow(group, open: open)
-            case .pastWork(let fold, let count):
+            case .pastWork(let fold, let count, _):
                 SidebarPastWork(fold, count: count) { sidebar.toggleFold(fold.key) }
             case .row(let row):
                 threadRow(row)

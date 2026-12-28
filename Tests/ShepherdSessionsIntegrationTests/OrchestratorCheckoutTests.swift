@@ -141,4 +141,38 @@ struct OrchestratorCheckoutTests {
         await #expect(throws: GitWorktree.Failure.self) { try await proof.remove(verifyUnused: {}) }
         #expect(try String(contentsOf: file, encoding: .utf8) == "new work")
     }
+
+    /// Ignored build outputs (`.build/` from the run's own `swift test`) present at capture are the baseline, not a
+    /// change: a settled checkout with nothing else still cleans up.
+    @Test func automaticCloseRemovesCheckoutWithOnlyIgnoredBuildOutputs() async throws {
+        let repo = try makeScratchRepo(files: ["README.md": "initial", ".gitignore": "ignored.txt\n"])
+        defer { try? FileManager.default.removeItem(at: repo) }
+        let root = try makeScratchDirectory("automatic-close")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("linked")
+        try git(["worktree", "add", "-b", "worker", path.path], in: repo)
+        try "build output".write(to: path.appendingPathComponent("ignored.txt"), atomically: true, encoding: .utf8)
+
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let space = Fixture.space(path: repo.path)
+        var owner = Fixture.agent(in: space, name: "lead")
+        var worker = Fixture.agent(in: space, status: .done)
+        worker.agent.worktreeBranch = "worker"
+        worker.agent.worktreePath = path.path
+        let now = Date()
+        var lead = OrchestratorLead()
+        let id = try lead.add(.init(title: "Read", brief: "Read", kind: .research, spaceID: space.id), at: now)
+        _ = lead.claim(id, thread: worker.agent.id, branch: "worker", at: now)
+        _ = lead.started(id, thread: worker.agent.id, model: nil)
+        try lead.settle(id, .done, note: "Done", at: now)
+        owner.agent.orchestrator = lead
+        try await host.seed(Fixture.workspace([owner, worker], space: space))
+        let proof = try GitWorktree.AutomaticClose(repo: repo.path, path: path.path, branch: "worker", pushedHead: "", policy: .orchestrator)
+        let retirement = AutomaticRetirement(owner: owner.agent.id, work: try #require(lead[id]),
+                                                agent: worker.agent, checkout: proof)
+        try await host.server.retireAutomatically(retirement)
+        #expect(!host.server.state.agents.contains { $0.id == worker.agent.id })
+        #expect(!FileManager.default.fileExists(atPath: path.path))
+    }
 }

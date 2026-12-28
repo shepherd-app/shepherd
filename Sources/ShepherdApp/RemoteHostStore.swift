@@ -998,6 +998,11 @@ final class RemoteHostStore {
         try await client(target.hostID, connected: true).orchestrators(stopped ? .stop(target.agentID) : .resume(target.agentID))
     }
 
+    /// Clears an Orchestrator's settled history on the Mac it runs on.
+    func clearOrchestratorPastWork(_ target: RemoteAgentRef) async throws {
+        try await client(target.hostID, connected: true).orchestrators(.clearPastWork(target.agentID))
+    }
+
     /// Manage one of a host's automations, or read its runs.
     @discardableResult
     func automation(_ key: AutomationKey, request: RemoteAutomationRequest) async throws -> RemoteAutomationResult {

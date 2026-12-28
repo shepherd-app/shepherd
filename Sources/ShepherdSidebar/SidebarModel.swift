@@ -127,6 +127,8 @@ public struct SidebarListRow: Identifiable, Equatable {
     struct PastDisclosure: Equatable {
         let key: String
         let count: Int
+        /// The sender whose settled threads it folds: the row it follows can be the last active child instead.
+        let lead: SidebarRowID
     }
     var pastDisclosure: PastDisclosure?
     var pastKey: String?

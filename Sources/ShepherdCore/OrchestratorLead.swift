@@ -246,6 +246,32 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         trim()
     }
 
+    /// Whether the thread's latest turn still wants the person now the lead has its report: only work that needs them
+    /// does. A routine turn (in review, merged, done) is the lead's to read, so it leaves no unread behind; a failure still
+    /// surfaces until the lead moves it on. Threads this lead doesn't own are left alone.
+    public func reportNeedsPerson(_ thread: AgentID) -> Bool {
+        guard let item = work(of: thread) else { return true }
+        return item.state == .needsYou || item.state == .failed
+    }
+
+    /// The settled history Clear Past Work would drop: merged, done or stopped rows no open work still builds on or reviews.
+    public var clearablePastWork: [OrchestratorWork] {
+        let referenced = Set(work.filter(\.state.isOpen).flatMap { $0.after + ($0.reviews.map { [$0] } ?? []) })
+        return work.filter { [.merged, .done, .stopped].contains($0.state) && !referenced.contains($0.id) }
+    }
+
+    /// Drops the settled history `clearablePastWork` names: what the person's Clear Past Work asks for. Open work, and
+    /// anything it builds on or reviews, stays. Returns how many rows went.
+    @discardableResult
+    public mutating func clearPastWork() -> Int {
+        let gone = Set(clearablePastWork.map(\.id))
+        guard !gone.isEmpty else { return 0 }
+        work.removeAll { gone.contains($0.id) }
+        for index in work.indices { work[index].after.removeAll { gone.contains($0) } }
+        updates.removeAll { gone.contains($0.work) }
+        return gone.count
+    }
+
     /// Its thread was closed or deleted. The row stays; unfinished work is stopped, since nobody is doing it.
     public mutating func threadGone(_ thread: AgentID, at now: Date) {
         guard let index = work.firstIndex(where: { $0.threadID == thread }) else { return }

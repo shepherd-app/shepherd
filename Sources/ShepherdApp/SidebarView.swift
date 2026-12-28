@@ -201,8 +201,13 @@ private struct SidebarItemView: View, Equatable {
                 SidebarAutomationRow(vm: vm, automation: automation, expanded: expanded)
             case .group(let group, let open):
                 SidebarGroupRow(vm: vm, group: group, open: open)
-            case .pastWork(let fold, let count):
+            case .pastWork(let fold, let count, let lead):
                 SidebarPastWork(fold, count: count) { vm.toggleRunGroup(fold.key) }
+                    .contextMenu {
+                        if vm.orchestrator(lead) != nil {
+                            Button("Clear Past Work") { vm.clearOrchestratorPastWork(lead) }
+                        }
+                    }
             case .row(let row):
                 let fold = row.disclosure { vm.toggleSentFold($0, parent: row.id) }
                 // A run under its automation's row sits a level in (`nested`), as in the space tree.

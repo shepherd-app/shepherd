@@ -231,6 +231,11 @@ final class OrchestratorDesk {
         if !interrupted.isEmpty { _ = await deliver(OrchestratorText.resumed(interrupted), to: id) }
     }
 
+    /// The person clears settled history: only merged, done and stopped rows no open work references go.
+    func clearPastWork(_ id: AgentID) async throws {
+        _ = try await change(id) { lead, _ in lead.clearPastWork() }
+    }
+
     /// The person wrote to a stopped Orchestrator: it may dispatch what they ask for now. What they stopped stays stopped.
     func personWrote(to id: AgentID) {
         guard lead(id)?.stopped == true else { return }
@@ -346,9 +351,18 @@ final class OrchestratorDesk {
             await server.pullRequestLinks?.refresh(agent)
             await noting?.value
             await note(id) { lead, now in lead.turnEnded(agent, text: text, pullRequest: nil, at: now) }
+            await markReportSeen(agent, lead: id)
         }
         tell(id)
         pump(id)
+    }
+
+    /// A routine turn is the lead's to read: it leaves the worker out of the person's Done. Only work that still needs
+    /// them stays unread (`OrchestratorLead.reportNeedsPerson`). Never lowers what was seen.
+    private func markReportSeen(_ agent: AgentID, lead id: AgentID) async {
+        guard lead(id)?.reportNeedsPerson(agent) == false,
+              let stamp = server.state.agents.first(where: { $0.id == agent })?.completedAt else { return }
+        try? await server.markCompletionSeen(agent, upTo: stamp)
     }
 
     /// Goes on with the first model the person approved from another provider. With none, the work waits for them.

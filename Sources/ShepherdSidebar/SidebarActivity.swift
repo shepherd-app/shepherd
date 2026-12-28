@@ -48,7 +48,8 @@ public struct LoopPickRowID: Hashable { let key: AutomationKey }
 public enum SidebarActivityItem: Identifiable, Equatable {
     case header(SidebarActivitySection, count: Int, collapsed: Bool)
     case row(SidebarListRow)
-    case pastWork(SidebarFold, count: Int)
+    /// `lead` is the sender whose settled threads it folds: Clear Past Work acts on it.
+    case pastWork(SidebarFold, count: Int, lead: SidebarRowID)
     /// An active automation in Automations; `expanded` is nil while it has no runs to fold.
     case automation(SidebarAutomation, expanded: Bool?)
     case project(SidebarLogicalProject)
@@ -69,7 +70,7 @@ public enum SidebarActivityItem: Identifiable, Equatable {
     public var id: AnyHashable {
         switch self {
         case .header(let section, _, _): AnyHashable(section.headerID)
-        case .pastWork(let fold, _): AnyHashable(fold.key)
+        case .pastWork(let fold, _, _): AnyHashable(fold.key)
         case .row(let row):
             row.groupMember ? AnyHashable(GroupRowID(row: row.id)) : row.fleetNested ? AnyHashable(SentRowID(row: row.id)) : AnyHashable(row.id)
         // A loop's waiting Pick in Needs you is a second row for the same automation.
@@ -160,7 +161,7 @@ extension SidebarLists {
                 result.append(.row(row))
                 if let past = row.pastDisclosure {
                     let fold = SidebarFold(key: past.key, open: openRunGroups.contains(past.key))
-                    result.append(.pastWork(fold, count: past.count))
+                    result.append(.pastWork(fold, count: past.count, lead: past.lead))
                 }
             }
             return result
