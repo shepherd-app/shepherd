@@ -551,6 +551,8 @@ struct QueueStackView: View {
     var framed = true
     var focusedRow: FocusState<String?>.Binding
     let focusComposer: () -> Void
+    /// Only the owning Mac may review and retry a held send.
+    var allowsLocalReviewRetry = false
     /// A queue someone else holds (a Project's owner): its rows draw the same, with no control the holder does not offer (no
     /// steer, edit, delete, reorder, row keys or options menu), and `heldReason` is its Paused tooltip.
     var readOnly = false
@@ -570,6 +572,7 @@ struct QueueStackView: View {
             ForEach(rows) { row in
                 let displayRow = rowWithOpenAttachments(row)
                 QueueRowView(row: displayRow, hover: state.hover(row.id), focused: focusedRow.wrappedValue == row.id, running: running,
+                             allowsLocalReviewRetry: allowsLocalReviewRetry,
                              lift: state.dragging == row.id ? state.translation : nil, shift: state.shift(row.id),
                              total: state.queuedCount, steerShortcut: keys.display(.alternateSend),
                              deleteShortcut: keys.display(.deleteQueued), draft: $state.draft, actions: actions, readOnly: readOnly)
@@ -701,6 +704,7 @@ struct QueueRowView: View, Equatable {
     let hover: MessageHover
     let focused: Bool
     let running: Bool
+    let allowsLocalReviewRetry: Bool
     /// How far a drag has moved this row.
     let lift: CGFloat?
     /// How far it steps aside for another row's drag.
@@ -717,7 +721,7 @@ struct QueueRowView: View, Equatable {
     static func == (a: Self, b: Self) -> Bool {
         a.row == b.row && a.hover === b.hover && a.focused == b.focused && a.running == b.running
             && a.lift == b.lift && a.shift == b.shift && a.total == b.total && a.steerShortcut == b.steerShortcut && a.deleteShortcut == b.deleteShortcut
-            && a.readOnly == b.readOnly
+            && a.readOnly == b.readOnly && a.allowsLocalReviewRetry == b.allowsLocalReviewRetry
     }
 
     var body: some View {
@@ -748,7 +752,8 @@ struct QueueRowView: View, Equatable {
     @ViewBuilder private func message(_ kind: SHQueueRow.Kind) -> some View {
         let id = readOnly ? nil : row.message?.id
         let localReview = row.message?.localReviewToken != nil
-        let retryEnabled = row.message.map(actions.state.canRetryLocalReview) ?? false
+        let retryOffered = localReview && allowsLocalReviewRetry
+        let retryEnabled = retryOffered && (row.message.map(actions.state.canRetryLocalReview) ?? false)
         // A capture waits as "Capture 0:33" and its note: its block and images are the agent's.
         let text = NativeCaptureCard.queuePreview(row.message?.text ?? "")
         let steering = kind == .steering
@@ -758,7 +763,7 @@ struct QueueRowView: View, Equatable {
                     steerLabel: running ? "Steer now" : "Send now",
                     steerShortcut: steerShortcut,
                     steerHelp: running ? NativeSendChoice.steerNowHelp : "Send this now",
-                    retry: localReview ? id.map { id in { actions.retry(id) } } : nil,
+                    retry: retryOffered ? id.map { id in { actions.retry(id) } } : nil,
                     retryEnabled: retryEnabled,
                     // The next message to go wears Steer now at rest while pi works; idle, nothing changes.
                     steerLabelled: running && kind == .queued(number: 1),
@@ -778,7 +783,9 @@ struct QueueRowView: View, Equatable {
                         Button("Back to the queue") { actions.unsteer(id) }
                     } else {
                         if localReview {
-                            Button("Retry", action: { actions.retry(id) }).disabled(!retryEnabled)
+                            if allowsLocalReviewRetry {
+                                Button("Retry", action: { actions.retry(id) }).disabled(!retryEnabled)
+                            }
                         } else {
                             Button(running ? "Steer now" : "Send now") { actions.steer(id) }
                         }

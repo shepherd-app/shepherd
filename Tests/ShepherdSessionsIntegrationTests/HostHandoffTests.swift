@@ -579,6 +579,7 @@ struct HostHandoffTests {
     @Test func heldRemoteSendsCrossTheHandoverMarked() async throws {
         let host = try ScratchServer.fresh()
         let remoteOp = UUID(), changedOp = UUID(), localOp = UUID(), agent = AgentID()
+        let otherAgent = AgentID()
         var remoteItem = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: remoteOp, text: "remote", sentAt: 0), images: [])
         remoteItem.operationFingerprint = RPCThreadState.heldSendFingerprint(remoteItem)
         var changedItem = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: changedOp, text: "remote changed in transit", sentAt: 0), images: [])
@@ -590,9 +591,11 @@ struct HostHandoffTests {
         ], sentAt: 0), images: [originalImage])
         imageItem.operationFingerprint = RPCThreadState.heldSendFingerprint(imageItem)
         let localItem = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: localOp, text: "local", sentAt: 0), images: [])
+        let collidingLocalItem = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: remoteOp, text: "local in another thread", sentAt: 0), images: [])
         let remoteFingerprint = RPCThreadState.heldSendFingerprint(remoteItem)
         await host.server.enqueueValue {
             host.server.waitingForPi[agent] = [remoteItem, changedItem, imageItem, localItem]
+            host.server.waitingForPi[otherAgent] = [collidingLocalItem]
             host.server.waitingForPiAuthorizations[SessionServer.WaitingForPiSendKey(agentID: agent, operationID: remoteOp)] =
                 RPCThreadState.HeldTransportAuthorization(fingerprint: remoteFingerprint, check: { true })
             host.server.waitingForPiAuthorizations[SessionServer.WaitingForPiSendKey(agentID: agent, operationID: changedOp)] =
@@ -626,16 +629,76 @@ struct HostHandoffTests {
             let exact = adopted.server.waitingForPiAuthorizations[exactKey]
             let changed = adopted.server.waitingForPiAuthorizations[changedKey]
             let image = adopted.server.waitingForPiAuthorizations[imageKey]
-            return (waiting, exact?.fingerprint, exact?.check() ?? true, changed?.fingerprint, image?.fingerprint)
+            let collision = adopted.server.waitingForPi[otherAgent]?.first
+            return (waiting, exact?.fingerprint, exact != nil, changed?.fingerprint, image?.fingerprint, collision)
         }
         #expect(adoptedState.0.map(\.entry.text) == ["remote", "changed after its remote authorization", "remote image", "local"])
-        #expect(adoptedState.1 == remoteFingerprint)
-        #expect(!adoptedState.2, "an adopted remote grant is revoked")
+        #expect(adoptedState.1 == nil && !adoptedState.2, "the exact marker cannot transfer the remote grant")
         #expect(adoptedState.3 == nil, "a changed payload cannot inherit its old remote grant")
         #expect(adoptedState.4 == nil, "changed image bytes cannot inherit the old payload grant")
+        #expect(adoptedState.0[0].reviewFingerprint == remoteFingerprint, "an exact accepted remote payload becomes locally reviewable")
         #expect(adoptedState.0[1].reviewFingerprint != nil, "the mismatched payload remains locally reviewable")
         #expect(adoptedState.0[2].reviewFingerprint != nil, "changed image bytes remain locally reviewable")
         #expect(adoptedState.0[3].reviewFingerprint == nil, "known local provenance remains local")
+        #expect(adoptedState.5?.entry.text == "local in another thread" && adoptedState.5?.reviewFingerprint == nil,
+                "a matching operation id in another thread does not inherit the remote marker")
+    }
+
+    @Test func acceptedRemoteSendWithoutTransferableAuthoritySurvivesBindForOneLocalRetry() async throws {
+        await #expect(processExitsWith: .success) {
+            await HostHandoffTests.reported {
+                let old = try ScratchServer.fresh()
+                let space = Fixture.space(path: old.dir.path)
+                let saved = Fixture.agent(in: space)
+                try await old.seed(Fixture.workspace([saved], space: space))
+
+                let operation = UUID()
+                let request = NativeThreadRequest.send(expectedSessionID: "before-start", generation: "old",
+                    operationID: operation, text: "accepted remote message", delivery: .followUp)
+                let item = try #require(RPCThreadState.heldItem(for: request, alone: false))
+                let accepted = await old.server.enqueueValue {
+                    old.server.holdBeforePi(item, for: saved.agent.id, transportAuthorization: { true }, remoteHeld: true)
+                }
+                #expect(accepted == .accepted(operationID: operation))
+                let marker = await old.server.enqueueValue {
+                    old.server.heldForHandoff.remoteHeldByThread?.first {
+                        $0.agentID == saved.agent.id && $0.operationID == operation
+                    }
+                }
+                #expect(marker?.fingerprint == RPCThreadState.heldSendFingerprint(item), "handoff carries the exact matching marker")
+
+                let adopted = try await HostHandoffTests.handOver(old)
+                defer { adopted.stop() }
+                let pending = await adopted.server.enqueueValue {
+                    (adopted.server.waitingForPi[saved.agent.id] ?? [],
+                     adopted.server.waitingForPiAuthorizations[SessionServer.WaitingForPiSendKey(
+                        agentID: saved.agent.id, operationID: operation)] != nil)
+                }
+                #expect(pending.0.count == 1 && pending.0[0].reviewFingerprint != nil,
+                        "the accepted row survives handoff as local review")
+                #expect(!pending.1, "no remote grant closure is installed on the new host")
+
+                let log = adopted.dir.appendingPathComponent("stdin-remote-review.log")
+                let session = try await adopted.server.createSession(params: CreateSessionParams(
+                    cwd: space.path, command: StubPi.command,
+                    env: ["SHEPHERD_AGENT_ID": saved.agent.id.rawValue, "STUB_PI_LOG": log.path], runtime: .rpc))
+                try await adopted.server.updatePaneSession(tabID: saved.agent.tabID,
+                    paneID: try #require(saved.agent.paneID), sessionID: session.id)
+                let pi = PiAgent(host: adopted, agent: saved.agent, sessionID: session.id, log: log)
+                let review = try await pi.snapshot("the adopted remote send to bind as a review row") {
+                    $0.queue?.items.contains { $0.id == operation && $0.localReviewToken != nil } == true
+                }
+                #expect(pi.stdin("prompt").isEmpty, "binding and serving do not auto-send the uncertain remote message")
+                let token = try #require(review.queue?.items.first { $0.id == operation }?.localReviewToken)
+                let retryOperation = UUID()
+                let first = try await pi.queue(.retryReviewed(id: operation, token: token), operationID: retryOperation, from: review)
+                let replay = try await pi.queue(.retryReviewed(id: operation, token: token), operationID: retryOperation, from: review)
+                #expect(first == .accepted(operationID: retryOperation) && replay == first)
+                let delivered = try await pi.waitForStdin("prompt")
+                #expect(delivered["message"] as? String == "accepted remote message")
+                #expect(pi.stdin("prompt").count == 1, "one explicit local Retry delivers once")
+            }
+        }
     }
 
     @Test func waitingForPiAuthorityAndOperationIdentityAreThreadScoped() async throws {

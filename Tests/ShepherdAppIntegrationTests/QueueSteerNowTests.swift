@@ -36,6 +36,12 @@ struct QueueSteerNowTests {
         }
     }
 
+    @Test func aTextOnlyReviewedRowOffersRetryOnlyOnItsLocalHost() async {
+        await #expect(processExitsWith: .success) {
+            await recordingErrors { try await Self.retryingReviewedTextOnlyRowOnItsLocalHost() }
+        }
+    }
+
     @MainActor
     private final class Log {
         var steered = 0
@@ -128,7 +134,7 @@ struct QueueSteerNowTests {
         let message = NativeQueuedMessage(id: operation, text: "review this remote attachment",
             images: [NativeQueuedImage(mimeType: "image/png", name: "remote.png")],
             sentAt: 0, localReviewToken: token)
-        let thread = QueueThread(queue: [message], interrupts: true, queuedImageBytes: [operation: [image]])
+        let thread = QueueThread(queue: [message], interrupts: true, allowsLocalFiles: true, queuedImageBytes: [operation: [image]])
         defer { thread.close() }
         try await thread.waitUntilReady()
         #expect(!thread.state.canRetryLocalReview(message), "an attachment must be opened before Retry is enabled")
@@ -147,5 +153,35 @@ struct QueueSteerNowTests {
         #expect(!thread.host.actions.contains { if case .sendNow = $0 { true } else { false } })
         #expect(!thread.host.actions.contains { if case .interrupt = $0 { true } else { false } })
         #expect(!thread.host.actions.contains { if case .steer = $0 { true } else { false } })
+    }
+
+    /// Text-only review rows need no attachment reads, but Retry still belongs only to the owning Mac.
+    @MainActor
+    static func retryingReviewedTextOnlyRowOnItsLocalHost() async throws {
+        AccessibilityNode.enable()
+        let operation = UUID()
+        let token = String(repeating: "b", count: 64)
+        let message = NativeQueuedMessage(id: operation, text: "review this text", sentAt: 0, localReviewToken: token)
+
+        let local = QueueThread(queue: [message], allowsLocalFiles: true)
+        defer { local.close() }
+        try await local.waitUntilReady()
+        #expect(local.state.canRetryLocalReview(message), "text-only review needs no image inspection")
+        let localActions = ControlPress.actions(onLabelContaining: "Queued 1 of 1", under: local.window.host)
+        #expect(localActions.contains("Retry") && !localActions.contains("Steer now"), "the owning Mac offers local Retry")
+        try ControlPress.perform("Retry", onLabelContaining: "Queued 1 of 1", under: local.window.host)
+        try await eventuallyOnMain("one explicit Retry for the text-only row") {
+            local.host.actions.contains { if case .retryReviewed(let id, let supplied) = $0 { id == operation && supplied == token } else { false } }
+        }
+        #expect(local.host.actions.filter {
+            if case .retryReviewed(let id, let supplied) = $0 { id == operation && supplied == token } else { false }
+        }.count == 1)
+
+        let remote = QueueThread(queue: [message], allowsLocalFiles: false)
+        defer { remote.close() }
+        try await remote.waitUntilReady()
+        let remoteActions = ControlPress.actions(onLabelContaining: "Queued 1 of 1", under: remote.window.host)
+        #expect(!remoteActions.contains("Retry") && !remoteActions.contains("Send now") && !remoteActions.contains("Steer now"),
+                "a remote host view exposes no reviewed send action")
     }
 }

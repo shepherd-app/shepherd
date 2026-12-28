@@ -15120,38 +15120,28 @@ extension SessionServer {
 
     /// Server queue, once the agents and their connections are back.
     private func adopt(_ held: HostHandoff.Held) {
-        let waitingItems: [(agentID: AgentID, item: RPCThreadState.QueueItem)] = held.waitingForEngine.flatMap { entry in
-            entry.value.map { (agentID: entry.key, item: $0) }
-        }
-        var keptItems: [(agentID: AgentID, item: RPCThreadState.QueueItem)] = []
-        for kept in held.kept {
-            guard let agentID = kept.agentID ?? agentID(forSession: kept.session) else { continue }
-            keptItems += kept.openingPrompts.map { (agentID: agentID, item: $0) }
-        }
-        let items = waitingItems + keptItems
-        let operationCounts = Dictionary(grouping: items, by: { $0.item.entry.id }).mapValues(\.count)
-        func prepared(_ source: RPCThreadState.QueueItem, for agentID: AgentID) -> (RPCThreadState.QueueItem, Bool) {
+        func prepared(_ source: RPCThreadState.QueueItem, for agentID: AgentID) -> RPCThreadState.QueueItem {
             var item = source
             item.sendDelivery = item.sendDelivery ?? .followUp
             let currentFingerprint = RPCThreadState.heldSendFingerprint(item)
             let hasStaleFingerprint = item.operationFingerprint.map { $0 != currentFingerprint } ?? false
             item.operationFingerprint = currentFingerprint
             let keyMatches = held.remoteHeldByThread?.filter { $0.agentID == agentID && $0.operationID == item.entry.id } ?? []
-            if hasStaleFingerprint {
-                item.reviewFingerprint = item.reviewFingerprint ?? currentFingerprint
-                return (item, false)
+            let hadRemoteMarker: Bool
+            if held.remoteHeldByThread != nil {
+                hadRemoteMarker = !keyMatches.isEmpty
+            } else if let remoteHeld = held.remoteHeld {
+                hadRemoteMarker = remoteHeld.contains(item.entry.id)
+            } else {
+                // Older hand-offs have no sender provenance, so their rows remain visible for local review.
+                hadRemoteMarker = true
             }
-            if item.reviewFingerprint != nil { return (item, false) }
-            if keyMatches.contains(where: { $0.fingerprint == currentFingerprint }) { return (item, true) }
-            if !keyMatches.isEmpty {
-                item.reviewFingerprint = item.reviewFingerprint ?? currentFingerprint
-            } else if held.remoteHeldByThread == nil, let remoteHeld = held.remoteHeld, remoteHeld.contains(item.entry.id) {
-                if operationCounts[item.entry.id, default: 0] == 1 { return (item, true) }
-                item.reviewFingerprint = item.reviewFingerprint ?? currentFingerprint
-            } else if held.remoteHeldByThread == nil && held.remoteHeld == nil {
+            if hasStaleFingerprint || item.reviewFingerprint != nil || hadRemoteMarker {
+                // The old grant closure cannot cross a host hand-off. Even an exact marker proves
+                // which accepted payload it was, not that the remote grant is still transferable.
                 item.reviewFingerprint = item.reviewFingerprint ?? currentFingerprint
             }
-            return (item, false)
+            return item
         }
         nextPeerDeliveryID = held.nextDeliveryID
         for saved in held.deliveries {
@@ -15170,13 +15160,7 @@ extension SessionServer {
                     item.reviewFingerprint = item.reviewFingerprint ?? RPCThreadState.heldSendFingerprint(item)
                     return item
                 }
-                let (prepared, remote) = prepared(item, for: agent)
-                if remote {
-                    waitingForPiAuthorizations[WaitingForPiSendKey(agentID: agent, operationID: item.entry.id)] =
-                        RPCThreadState.HeldTransportAuthorization(
-                            fingerprint: prepared.operationFingerprint ?? RPCThreadState.heldSendFingerprint(prepared), check: { false })
-                }
-                return prepared
+                return prepared(item, for: agent)
             }
             // A stop the build before never followed with a start would read as starting for ever: the thread is one with
             // no engine, which its next read starts.
@@ -15192,15 +15176,7 @@ extension SessionServer {
             }
         }
         for (agent, prompts) in held.waitingForEngine {
-            let preparedItems = prompts.map { item -> RPCThreadState.QueueItem in
-                let (prepared, remote) = prepared(item, for: agent)
-                if remote {
-                    waitingForPiAuthorizations[WaitingForPiSendKey(agentID: agent, operationID: item.entry.id)] =
-                        RPCThreadState.HeldTransportAuthorization(
-                            fingerprint: prepared.operationFingerprint ?? RPCThreadState.heldSendFingerprint(prepared), check: { false })
-                }
-                return prepared
-            }
+            let preparedItems = prompts.map { prepared($0, for: agent) }
             waitingForPi[agent] = preparedItems + (waitingForPi[agent] ?? [])
         }
         for move in held.moves {

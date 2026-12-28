@@ -499,6 +499,7 @@ struct Composer: View, Equatable {
                     if queueStack.isVisible && !joinsQueue {
                         QueueStackView(state: queueStack, store: store, running: running, animated: !catchingUp, framed: !showsTray,
                                        focusedRow: $focusedRow, focusComposer: { composing = true },
+                                       allowsLocalReviewRetry: allowsLocalFiles,
                                        readOnly: projectUpNext != nil, heldReason: projectUpNext?.paused)
                     }
                 }
@@ -934,6 +935,7 @@ struct Composer: View, Equatable {
             if joinsQueue {
                 QueueStackView(state: queueStack, store: store, running: running, animated: !catchingUp, framed: false,
                                focusedRow: $focusedRow, focusComposer: { composing = true },
+                               allowsLocalReviewRetry: allowsLocalFiles,
                                readOnly: projectUpNext != nil, heldReason: projectUpNext?.paused)
             }
         } top: {

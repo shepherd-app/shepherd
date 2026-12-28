@@ -174,9 +174,41 @@ final class RPCThreadState {
         let check: () -> Bool
     }
     private var heldTransportAuthorizations: [UUID: HeldTransportAuthorization] = [:]
+    private struct LocalReviewImageCoverage {
+        var totalBytes: Int
+        var ranges: [Range<Int>] = []
+
+        mutating func record(offset: Int, count: Int, totalBytes: Int) {
+            guard totalBytes > 0, offset >= 0, count > 0, offset <= totalBytes, count <= totalBytes - offset else { return }
+            if self.totalBytes != totalBytes {
+                self.totalBytes = totalBytes
+                ranges.removeAll(keepingCapacity: true)
+            }
+            var lower = offset
+            var upper = offset + count
+            var remaining: [Range<Int>] = []
+            for range in ranges {
+                if range.upperBound < lower {
+                    remaining.append(range)
+                } else if upper < range.lowerBound {
+                    remaining.append(range)
+                } else {
+                    lower = min(lower, range.lowerBound)
+                    upper = max(upper, range.upperBound)
+                }
+            }
+            remaining.append(lower..<upper)
+            ranges = remaining.sorted { $0.lowerBound < $1.lowerBound }
+        }
+
+        func coversWholePayload(_ expectedBytes: Int) -> Bool {
+            totalBytes == expectedBytes && ranges.count == 1
+                && ranges[0].lowerBound == 0 && ranges[0].upperBound == expectedBytes
+        }
+    }
     /// A held attachment counts as inspected only after its complete payload was read locally.
     /// The token keys this to the exact review payload and naturally expires when it changes.
-    private var inspectedLocalReviewAttachments: [String: Set<Int>] = [:]
+    private var inspectedLocalReviewAttachments: [String: [Int: LocalReviewImageCoverage]] = [:]
     /// Capabilities for queued attachments are local to this exact thread instance.
     let localReviewImageNamespace = UUID()
 
@@ -189,8 +221,11 @@ final class RPCThreadState {
     }
 
     func localReviewAttachmentsInspected(_ item: QueueItem, token: String) -> Bool {
-        item.entry.images.count == item.images.count
-            && item.images.indices.allSatisfy { inspectedLocalReviewAttachments[token]?.contains($0) == true }
+        token == localReviewImageToken(for: item)
+            && item.entry.images.count == item.images.count
+            && item.images.indices.allSatisfy {
+                inspectedLocalReviewAttachments[token]?[$0]?.coversWholePayload(item.images[$0].data.count) == true
+            }
     }
 
     /// Keep replay protection for any operation whose send is still held in this thread. Ordinary
@@ -2057,9 +2092,11 @@ final class RPCThreadState {
                 completion(notHere)
                 return
             }
-            if chunk.offset + chunk.data.count == chunk.totalBytes {
-                inspectedLocalReviewAttachments[String(parts[2]), default: []].insert(index)
-            }
+            let token = String(parts[2])
+            var coverage = inspectedLocalReviewAttachments[token]?[index]
+                ?? LocalReviewImageCoverage(totalBytes: chunk.totalBytes)
+            coverage.record(offset: chunk.offset, count: chunk.data.count, totalBytes: chunk.totalBytes)
+            inspectedLocalReviewAttachments[token, default: [:]][index] = coverage
             completion(.imageChunk(value: chunk))
             return
         }

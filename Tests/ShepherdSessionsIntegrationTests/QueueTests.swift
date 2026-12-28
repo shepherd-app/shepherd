@@ -720,31 +720,58 @@ struct QueueTests {
     }
 
     @Test func reviewedQueueRequiresExactLocalRetryAndCompleteAttachmentInspection() async throws {
-        let host = try ScratchServer.fresh()
-        defer { host.stop() }
+        let remoteHost = try RemoteHost()
+        defer { remoteHost.stop() }
+        let host = remoteHost.host
         let pi = try await PiAgent.launch(on: host)
+        let remote = try await remoteHost.typed()
+        defer { remote.disconnect() }
         _ = try await pi.ready()
         let operation = UUID()
-        let image = NativeImage(mimeType: "image/png", data: ThreadImagesTests.png(side: 8), name: "inspect.png")
+        let image = NativeImage(mimeType: "image/png", data: Data(repeating: 7, count: NativeImage.chunkBytes + 17), name: "inspect.png")
         let item = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: operation, text: "review before retry",
             images: [NativeQueuedImage(mimeType: image.mimeType, name: image.name)], sentAt: 0), images: [image])
         _ = try await pi.thread { $0.holdForLocalReview(item) }
+        let textOperation = UUID()
+        let textItem = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: textOperation, text: "review text before retry", sentAt: 0), images: [])
+        _ = try await pi.thread { $0.holdForLocalReview(textItem) }
         let review = try await pi.snapshot("the held row to require review") { $0.queue?.items.first?.id == operation }
         let token = try #require(review.queue?.items.first?.localReviewToken)
+        let textToken = try #require(review.queue?.items.first { $0.id == textOperation }?.localReviewToken)
 
         #expect(try await pi.queue(.sendNow(ids: [operation]), from: review).failureCode == "local_review_required",
                 "generic Send now has no review token and cannot approve a held row")
+        let remoteRetry = try await remote.nativeThread(agentID: pi.agent.id, request: .queue(
+            expectedSessionID: review.piSessionID, generation: review.generation, operationID: UUID(),
+            action: .retryReviewed(id: textOperation, token: textToken)))
+        #expect(remoteRetry.failureCode == "local_review_required", "even text-only reviewed rows require local-host Retry")
         #expect(try await pi.queue(.retryReviewed(id: operation, token: token), from: review).failureCode == "review_attachments_required",
                 "the exact token alone cannot approve an attachment that was not opened locally")
         let imageID = NativeThreadImages.localReviewID(operation: operation, token: token, index: 0)
-        guard case .imageChunk(let chunk) = try await pi.request(.image(expectedSessionID: review.piSessionID, imageID: imageID, offset: 0)) else {
+        guard case .imageChunk(let finalByte) = try await pi.request(.image(expectedSessionID: review.piSessionID, imageID: imageID,
+                                                                             offset: image.data.count - 1)) else {
+            Issue.record("The local Mac could not inspect the final byte of the held attachment")
+            return
+        }
+        #expect(finalByte.data.count == 1)
+        #expect(try await pi.queue(.retryReviewed(id: operation, token: token), from: review).failureCode == "review_attachments_required",
+                "a final-byte read is not a complete inspection")
+        guard case .imageChunk(let firstChunk) = try await pi.request(.image(expectedSessionID: review.piSessionID, imageID: imageID, offset: 0)) else {
             Issue.record("The local Mac could not inspect the held attachment")
             return
         }
-        #expect(chunk.data == image.data)
+        #expect(firstChunk.data.count == NativeImage.chunkBytes)
+        #expect(try await pi.queue(.retryReviewed(id: operation, token: token), from: review).failureCode == "review_attachments_required",
+                "the first chunk and final byte leave a gap")
+        guard case .imageChunk(let lastChunk) = try await pi.request(.image(expectedSessionID: review.piSessionID, imageID: imageID,
+                                                                            offset: NativeImage.chunkBytes)) else {
+            Issue.record("The local Mac could not inspect the remaining attachment bytes")
+            return
+        }
+        #expect(firstChunk.data + lastChunk.data == image.data)
         #expect(try await pi.queue(.retryReviewed(id: operation, token: token), from: review).failureCode == nil)
         let sent = try await pi.snapshot("the reviewed row to be delivered once") {
-            $0.queue?.items.isEmpty == true && $0.messages.contains { $0.operationID == operation }
+            !($0.queue?.items.contains(where: { $0.id == operation }) ?? true) && $0.messages.contains { $0.operationID == operation }
         }
         #expect(sent.messages.filter { $0.operationID == operation }.count == 1)
     }
