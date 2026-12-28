@@ -168,6 +168,24 @@ struct BranchGitTests {
         #expect(throws: BranchGit.Failure.self) { try BranchGit.push(cwd: cwd, branch: branch, expected: expected) }
     }
 
+    @Test func aSwappedOriginRefusesUntilTheCardReadsAgain() throws {
+        let repo = try Clone(), other = try Clone()
+        defer { repo.remove(); other.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try repo.commit("new", "ours", in: repo.clone)
+        try BranchGit.push(cwd: cwd, branch: branch)
+        try repo.commit("more", "ours", in: repo.clone)
+        // The card read this destination; origin is then swapped for another safe one.
+        let shown = try BranchGit.confirmPush(cwd: cwd, branch: branch)
+        try git(["remote", "set-url", "origin", other.origin.path], in: repo.clone)
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.push(cwd: cwd, branch: branch, expected: shown) }
+        #expect(try git(["branch", "--list", branch], in: other.origin).isEmpty)
+        // Reading again binds the new destination, and that push goes through.
+        let reread = try BranchGit.confirmPush(cwd: cwd, branch: branch)
+        try BranchGit.push(cwd: cwd, branch: branch, expected: reread)
+        #expect(try git(["rev-parse", branch], in: other.origin) == git(["rev-parse", "HEAD"], in: repo.clone))
+    }
+
     @Test func trackingAnotherBranchOrMissingTipDoesNotPush() throws {
         let repo = try Clone()
         defer { repo.remove() }

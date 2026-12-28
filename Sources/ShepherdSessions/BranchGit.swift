@@ -168,7 +168,7 @@ public enum BranchGit {
     }
 
     /// Opaque, local-only push confirmation. No URLs, paths or config values leave the process.
-    public struct PushConfirmation: Sendable {
+    public struct PushConfirmation: Equatable, Sendable {
         fileprivate let checkout: Checkout
         fileprivate let upstreamTip: String?
         fileprivate let configured: Bool
