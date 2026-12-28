@@ -44,6 +44,8 @@ final class OrchestratorDesk {
         }
     }
     private var early: [AgentID: OpeningEvents] = [:]
+    /// One persisted limit outcome may be observed by both takeover and the first reconciliation tick.
+    private var resolvingLimits: Set<AgentID> = []
     /// Only for the first pump of a newly accepted batch. Never a property of persisted work.
     private struct Approval: Equatable, Sendable {
         let cwd: String
@@ -72,6 +74,8 @@ final class OrchestratorDesk {
     private var noting: Task<Void, Never>?
     /// Test hook fired right after a fallback move is persisted pending, before continuation delivery.
     var beforeFallbackContinuation: (@MainActor () async -> Void)?
+    /// Test hook for pausing Stop before its state transaction while a create callback is in flight.
+    var beforeStopCommit: (@MainActor () async -> Void)?
 
     init(server: SessionServer, hosting: ThreadHosting, tookOver: Bool = false) {
         self.server = server
@@ -110,25 +114,21 @@ final class OrchestratorDesk {
         for agent in leads {
             for item in agent.orchestrator?.work ?? [] {
                 guard let thread = item.threadID else { continue }
+                guard let worker = server.state.agents.first(where: { $0.id == thread }) else { continue }
                 if item.brief == nil {
                     guard item.state == .working else { continue }
-                    guard let status = server.state.agents.first(where: { $0.id == thread })?.status else { continue }
-                    switch status {
-                    case .working, .blocked: working.insert(thread)
-                    case .done:
-                        let stamp = server.state.agents.first(where: { $0.id == thread })?.completedAt
-                        Task { await turnEnded(thread, lead: agent.id, completedStamp: stamp) }
-                    case .idle: break
-                    }
-                } else if item.state == .working || item.isPending || item.state == .needsYou {
-                    // An opening in flight across the handoff: adopt a live turn, recover a fast completion, never replay.
-                    guard let worker = server.state.agents.first(where: { $0.id == thread }) else { continue }
                     switch worker.status {
                     case .working, .blocked: working.insert(thread)
-                    case .done:
-                        let stamp = worker.completedAt
-                        Task { await turnEnded(thread, lead: agent.id, completedStamp: stamp) }
-                    case .idle: break
+                    case .done, .idle:
+                        Task { await recoverSettled(thread, item: item, worker: worker, lead: agent.id) }
+                    }
+                } else if item.state == .working || item.isPending || item.state == .needsYou {
+                    // An opening in flight across the handoff: adopt a live turn. On a settled
+                    // thread, persisted failure wins over the completion stamp.
+                    switch worker.status {
+                    case .working, .blocked: working.insert(thread)
+                    case .done, .idle:
+                        Task { await recoverSettled(thread, item: item, worker: worker, lead: agent.id) }
                     }
                 }
             }
@@ -381,12 +381,20 @@ final class OrchestratorDesk {
     // MARK: The person's controls
 
     func stop(_ id: AgentID) async throws {
-        let bound = Set(server.state.agents.map(\.id))
-        let pending = lead(id)?.work.compactMap(\.threadID) ?? []
-        let threads = try await change(id) { lead, now in lead.stop(bound: bound, at: now) }
+        let beforeCommit = beforeStopCommit
+        let now = Date()
+        let save: Task<(threads: [AgentID], pending: [AgentID]), Error> = enqueueSave { [server] in
+            if let beforeCommit { await beforeCommit() }
+            return try await Self.save(id, on: server) { lead, state in
+                let pending = lead.work.compactMap(\.threadID)
+                let bound = Set(state.agents.map(\.id))
+                return (threads: lead.stop(bound: bound, at: now), pending: pending)
+            }
+        }
+        let result = try await save.value
         approvals[id] = nil
-        for thread in pending { starting[thread]?.cancel() }
-        for thread in threads { working.remove(thread); server.stopThread(thread) }
+        for thread in result.pending { starting[thread]?.cancel() }
+        for thread in result.threads { working.remove(thread); server.stopThread(thread) }
         server.stopThread(id)
     }
 
@@ -585,7 +593,11 @@ final class OrchestratorDesk {
                         } else { self.statusChanged(thread, last, failure) }
                     }
                 case .failed(let reason):
-                    await self.startFailed(item.id, thread, id, reason)
+                    let state = self.server.state
+                    let worker = state.agents.first { $0.id == thread }
+                    await self.openingFailed(item.id, thread, id, reason,
+                                             session: Self.boundSession(thread, in: state),
+                                             completion: worker?.completedAt)
                 case .cancelled, .ready:
                     await self.startFailed(item.id, thread, id, "Opening turn cancelled.")
                 }
@@ -599,6 +611,36 @@ final class OrchestratorDesk {
             lead.couldNotStart(work, thread: thread, "\(reason) \(action)", keepThread: keep, at: now)
         }
         tell(id)
+    }
+
+    /// Reconcile a settled worker from the durable agent record. `lastFailure` is written
+    /// independently of status and may coexist with `completedAt`; it is the outcome.
+    private func recoverSettled(_ thread: AgentID, item: OrchestratorWork, worker: Agent, lead id: AgentID) async {
+        if let reason = worker.lastFailure {
+            if ProviderLimit.isLimit(reason) {
+                await moveOffLimit(thread, lead: id, session: Self.boundSession(thread, in: server.state),
+                                   completion: worker.completedAt)
+            } else if item.brief != nil {
+                await startFailed(item.id, thread, id, reason)
+            } else {
+                await note(id) { lead, now in lead.turnFailed(thread, reason, at: now) }
+                tell(id)
+                pump(id)
+            }
+            return
+        }
+        if let stamp = worker.completedAt {
+            await turnEnded(thread, lead: id, completedStamp: stamp)
+        }
+    }
+
+    private func openingFailed(_ work: Int, _ thread: AgentID, _ id: AgentID, _ reason: String,
+                               session: SessionID?, completion: Double?) async {
+        if ProviderLimit.isLimit(reason) {
+            await moveOffLimit(thread, lead: id, session: session, completion: completion)
+        } else {
+            await startFailed(work, thread, id, reason)
+        }
     }
 
     // MARK: What threads do
@@ -734,12 +776,18 @@ final class OrchestratorDesk {
     /// Goes on with the first model the person approved from another provider. With none, the work waits for them.
     /// Probe outside the save queue so Stop and changed approvals can win. Rejoin
     /// it for the switch, its saved result and delivery, never for a fresh launch.
-    private func moveOffLimit(_ agent: AgentID, lead id: AgentID, session: SessionID, completion: Double?) async {
+    private func moveOffLimit(_ agent: AgentID, lead id: AgentID, session: SessionID?, completion: Double?) async {
+        guard resolvingLimits.insert(agent).inserted else { return }
+        defer { resolvingLimits.remove(agent) }
         guard let current = lead(id), !current.stopped, let item = current.work(of: agent),
-              item.state == .working else { return }
+              (item.state == .working || item.isPending) else { return }
         // A model fallback is a different assignment; never carry a Fast thread's tier across it.
         if item.speed == .fast || server.state.agents.first(where: { $0.id == agent })?.serviceTier == .fast {
-            await note(id) { lead, now in lead.needsPerson(agent, "Fast cannot move to another model automatically. Wait for the limit to reset or dispatch new work.", tellLead: true, at: now) }
+            let reason = "Fast cannot move to another model automatically. Wait for the limit to reset or dispatch new work."
+            await note(id) { lead, now in
+                if item.brief != nil { lead.couldNotStart(item.id, thread: agent, reason, keepThread: true, at: now) }
+                lead.needsPerson(agent, reason, tellLead: true, at: now)
+            }
             tell(id)
             return
         }
@@ -762,7 +810,7 @@ final class OrchestratorDesk {
             guard let worker = state.agents.first(where: { $0.id == agent }),
                   let lead = state.agents.first(where: { $0.id == id })?.orchestrator,
                   let work = lead.work(of: agent) else { return false }
-            return !lead.stopped && work.id == item.id && work.state == .working
+            return !lead.stopped && work.id == item.id && (work.state == .working || work.isPending)
                 && work.updatedAt == item.updatedAt && work.model == item.model
                 && worker.completedAt == completion && (worker.status == .done || worker.status == .idle)
         }
@@ -780,12 +828,15 @@ final class OrchestratorDesk {
                 do {
                     try await Self.save(id, on: server) { lead, state in
                         guard allowAnySession ? ownsWork(state) : owns(state, expectedSession) else { return }
+                        if item.brief != nil {
+                            lead.couldNotStart(item.id, thread: agent, unavailableReason, keepThread: true, at: now)
+                        }
                         lead.needsPerson(agent, unavailableReason, tellLead: true, at: now)
                     }
                     tell(id)
                 } catch { ShepherdLog.warning("orchestrator \(id): \(error)") }
             }
-            guard let next, authorized(server.state, session) else {
+            guard let session, let next, authorized(server.state, session) else {
                 await recordNeedsPerson(expectedSession: session)
                 return
             }
@@ -809,6 +860,7 @@ final class OrchestratorDesk {
                     guard authorized(state, confirmed.sessionID),
                           let index = lead.work.firstIndex(where: { $0.id == item.id }) else { return false }
                     lead.work[index].model = next
+                    lead.work[index].brief = nil
                     lead.pending(agent, "Moved to \(next); waiting for a turn", at: now)
                     return true
                 }
@@ -824,7 +876,7 @@ final class OrchestratorDesk {
             let pendingAuthorized: @Sendable (ShepherdState) -> Bool = { state in
                 guard let lead = state.agents.first(where: { $0.id == id })?.orchestrator,
                       let work = lead.work(of: agent) else { return false }
-                return !lead.stopped && work.id == item.id && work.isPending && work.updatedAt == now
+                return !lead.stopped && work.id == item.id && work.isPending && work.brief == nil && work.updatedAt == now
             }
             let delivery = await server.pushBoundContinuation(
                 toAgent: agent,
@@ -1047,6 +1099,17 @@ final class OrchestratorDesk {
                     if let live = agents[thread], live.status == .working || live.status == .blocked {
                         // A live turn under a new desk: adopt it, never fail it.
                         working.insert(thread)
+                        continue
+                    }
+                    if let worker = agents[thread], let reason = worker.lastFailure {
+                        // The durable failure is authoritative even when this opening also has a completion stamp.
+                        if ProviderLimit.isLimit(reason) {
+                            await moveOffLimit(thread, lead: leadAgent.id,
+                                               session: Self.boundSession(thread, in: server.state),
+                                               completion: worker.completedAt)
+                        } else {
+                            await startFailed(item.id, thread, leadAgent.id, reason)
+                        }
                         continue
                     }
                     if let stamp = agents[thread]?.completedAt {

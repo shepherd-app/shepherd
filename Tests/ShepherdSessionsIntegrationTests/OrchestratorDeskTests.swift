@@ -1355,6 +1355,70 @@ struct OrchestratorDeskTests {
         #expect(s.record[5]?.state == .working)
     }
 
+    @Test func stopCommitsAgainstAWorkerCreatedBeforeItsCallbackReturns() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        let callbackEntered = Gate(), allowCreate = Gate(), workerCreated = Gate(), allowReturn = Gate(), callbackReturned = Gate()
+        let create = Unchecked(value: try #require(s.h.server.onRemoteCreateAgent))
+        let calls = Locked(0)
+        let created = Locked(AgentID?.none)
+        let returnedToDesk = Locked(false)
+        s.h.server.onRemoteCreateAgent = { request, completion in
+            calls.withValue { $0 += 1 }
+            callbackEntered.open()
+            let request = Unchecked(value: request)
+            let returned = Unchecked(value: completion)
+            Task { @MainActor in
+                await allowCreate.wait()
+                create.value(request.value) { result in
+                    if case .success(let thread) = result {
+                        created.withValue { $0 = thread }
+                        workerCreated.open()
+                    }
+                    let answer = Unchecked(value: result)
+                    Task { @MainActor in
+                        await allowReturn.wait()
+                        returned.value(answer.value)
+                        returnedToDesk.withValue { $0 = true }
+                        callbackReturned.open()
+                    }
+                }
+            }
+        }
+        try await s.dispatch(.init(title: "Racing", brief: "stall"))
+        try await bounded("create callback to launch") { await callbackEntered.wait() }
+
+        let stopAtCommit = Gate(), allowStopCommit = Gate()
+        s.desk.beforeStopCommit = {
+            stopAtCommit.open()
+            await allowStopCommit.wait()
+        }
+        let stopping = Task { try await s.desk.stop(s.lead) }
+        try await bounded("Stop to reach its queued commit") { await stopAtCommit.wait() }
+        allowCreate.open()
+        try await bounded("worker creation to commit") { await workerCreated.wait() }
+        let worker = try #require(created.withValue { $0 })
+        #expect(s.h.server.state.agents.contains { $0.id == worker }, "the server has committed the worker while its callback is held")
+
+        allowStopCommit.open()
+        try await stopping.value
+        try await eventuallyOnMain("Stop to stop the worker seen at commit") {
+            s.h.server.queue.sync { s.h.server.rpcThread(forAgent: worker)?.running == false }
+        }
+        #expect(s.record[1]?.state == .stopped && s.record[1]?.threadID == worker,
+                "the committed worker stays bound to the stopped row")
+        #expect(returnedToDesk.withValue { $0 } == false, "the create callback has not returned yet")
+
+        try await s.desk.resume(s.lead)
+        #expect(calls.withValue { $0 } == 1, "Resume does not create a duplicate worker")
+        allowReturn.open()
+        try await bounded("the held create callback to return") { await callbackReturned.wait() }
+        #expect(returnedToDesk.withValue { $0 })
+        #expect(calls.withValue { $0 } == 1)
+        #expect(s.record[1]?.threadID == worker && s.h.server.state.agents.contains { $0.id == worker },
+                "the stopped worker is not orphaned when the callback returns")
+    }
+
     @Test func missingReceiptFailsSafeWithNoDuplicate() async throws {
         let s = try await Setup()
         defer { s.stop() }
@@ -1437,7 +1501,7 @@ struct OrchestratorDeskTests {
         s.h.server.onAgentStatus?(id, .done, nil)
         try await s.settled(1, .inReview)
         #expect(s.record[1]?.brief == nil)
-        #expect(s.thread(1)?.seenCompletedAt == stamp)
+        try await eventuallyOnMain("the recovered completion stamp to be acknowledged") { s.thread(1)?.seenCompletedAt == stamp }
         #expect(s.h.server.state.agents.count == 2, "no duplicate worker")
     }
 
@@ -1483,6 +1547,61 @@ struct OrchestratorDeskTests {
         #expect(s.record[1]?.brief == nil)
         #expect(s.record[1]?.threadID == id, "the same thread, not a relaunch")
         #expect(s.h.server.state.agents.count == 2, "no duplicate worker")
+    }
+
+    @Test func persistedProviderLimitBeatsCompletionStampAfterColdRestart() async throws {
+        let s = try await Setup(environment: ["STUB_PI_PROMPT_GATE": "wait"])
+        defer { s.stop() }
+        try Data().write(to: s.repo.appendingPathComponent("wait"))
+        try await s.dispatch(.init(title: "Limited opening", brief: "stall"))
+        try await eventuallyOnMain("W1's claimed thread to start") {
+            guard let id = s.record[1]?.threadID else { return false }
+            return s.h.server.queue.sync { s.h.server.rpcThread(forAgent: id) != nil }
+        }
+        let worker = try #require(s.record[1]?.threadID)
+        let stamp = Date().timeIntervalSince1970 * 1000
+        try await s.h.server.commitStateOffQueue { state in
+            guard let index = state.agents.firstIndex(where: { $0.id == worker }) else { return }
+            state.agents[index].status = .done
+            state.agents[index].lastFailure = "provider rate limit: HTTP 429"
+            state.agents[index].completedAt = stamp
+        }
+
+        try s.restart()
+        await s.desk.tick()
+        try await s.settled(1, .needsYou)
+        #expect(s.record[1]?.brief == nil, "the opening is no longer pending after the failure is recorded")
+        #expect(s.record[1]?.detail.localizedCaseInsensitiveContains("limit") == true)
+        #expect(s.record[1]?.threadID == worker && s.thread(1)?.seenCompletedAt != stamp,
+                "the failure is surfaced without acknowledging it as a completed turn")
+        #expect(s.h.server.state.agents.count == 2, "restart does not open a duplicate worker")
+    }
+
+    @Test func persistedProviderLimitAcrossHandoffSurfacesNeedsYou() async throws {
+        let s = try await Setup(environment: ["STUB_PI_PROMPT_GATE": "wait"])
+        defer { s.stop() }
+        try Data().write(to: s.repo.appendingPathComponent("wait"))
+        try await s.dispatch(.init(title: "Limited opening", brief: "stall"))
+        try await eventuallyOnMain("W1's claimed thread to start") {
+            guard let id = s.record[1]?.threadID else { return false }
+            return s.h.server.queue.sync { s.h.server.rpcThread(forAgent: id) != nil }
+        }
+        let worker = try #require(s.record[1]?.threadID)
+        let stamp = Date().timeIntervalSince1970 * 1000
+        try await s.h.server.commitStateOffQueue { state in
+            guard let index = state.agents.firstIndex(where: { $0.id == worker }) else { return }
+            state.agents[index].status = .done
+            state.agents[index].lastFailure = "provider rate limit: HTTP 429"
+            state.agents[index].completedAt = stamp
+        }
+
+        s.h.server.orchestratorDesk = nil
+        s.h.server.serveOrchestrators(s.hosting, tookOver: true)
+        try await s.settled(1, .needsYou)
+        #expect(s.record[1]?.brief == nil, "the failed opening is cleared before it asks for help")
+        #expect(s.record[1]?.detail.localizedCaseInsensitiveContains("limit") == true)
+        #expect(s.record[1]?.threadID == worker && s.h.server.state.agents.count == 2,
+                "handoff keeps the committed thread and creates no duplicate")
     }
 
     @Test func freshDeskDoesNotFailAnOpeningWithALiveTurn() async throws {

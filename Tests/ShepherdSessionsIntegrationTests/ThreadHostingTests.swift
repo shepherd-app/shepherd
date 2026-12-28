@@ -693,8 +693,9 @@ struct ThreadHostingTests {
             _ = try await desk.perform(.dispatch(work: [work]), from: lead.id)
             try await eventuallyOnMain("the worker's first launch") {
                 let item = h.server.state.agents.first { $0.id == lead.id }?.orchestrator?.work.last
-                // Fixture harnesses never run a turn, so the claim never confirms: the launch is the process itself.
-                return item?.threadID != nil && (try? String(contentsOf: launched, encoding: .utf8))?.contains("SHEPHERD_AGENT_ID=") == true
+                // The process file can appear before its create callback returns and records the admitted model.
+                return item?.threadID != nil && item?.model == model
+                    && (try? String(contentsOf: launched, encoding: .utf8))?.contains("SHEPHERD_AGENT_ID=") == true
             }
             let request = try #require(requests.last)
             #expect(request.serviceTier == work.speed)
