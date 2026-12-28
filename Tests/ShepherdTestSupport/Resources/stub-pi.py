@@ -1067,7 +1067,7 @@ def user_message(text, images, timestamp):
     return {"role": "user", "content": content, "timestamp": timestamp}
 
 
-def gate(name):
+def wait_for_gate(name):
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline and not os.path.exists(name) and not RUN["abort"].is_set():
         time.sleep(0.02)
@@ -1098,7 +1098,7 @@ def native_queue_boundary():
     if config.get("abortAfterAck"):
         RUN["abort"].set()
     if config.get("gate"):
-        gate(config["gate"])
+        wait_for_gate(config["gate"])
     return RUN["abort"].is_set()
 
 
@@ -1121,7 +1121,7 @@ def agent_run(first):
 
     emit({"type": "agent_start"})
     if "hold-start" in first[0]:
-        gate("start")
+        wait_for_gate("start")
     emit({"type": "turn_start"})
     deliver(first)
     pending = take(steering)
@@ -1133,7 +1133,7 @@ def agent_run(first):
             for item in pending:
                 if os.path.exists("hold-steer-start"):
                     # Dequeued, but the host has not seen message_start yet.
-                    gate("release-steer-start")
+                    wait_for_gate("release-steer-start")
                 deliver(item)
                 done = 0
             pending = []
@@ -1156,7 +1156,7 @@ def agent_run(first):
                     "stopReason": "toolUse", "timestamp": now_ms()}
                 say(ask)
                 emit({"type": "tool_execution_start", "toolCallId": call, "toolName": "bash", "args": {"command": f"step {k}"}})
-                gate(f"tool-{k}")
+                wait_for_gate(f"tool-{k}")
                 failed = RUN["abort"].is_set()
                 output = "Command aborted" if failed else f"step {k} done\n"
                 emit({"type": "tool_execution_end", "toolCallId": call, "toolName": "bash",
@@ -1228,12 +1228,12 @@ def agent_run(first):
     if not aborted and "compact-hold" in text_of(new[0]):
         emit({"type": "compaction_start", "reason": "threshold"})
         COMPACTING.set()
-        gate("compact-done")
+        wait_for_gate("compact-done")
         COMPACTING.clear()
         emit({"type": "compaction_end", "reason": "threshold", "aborted": RUN["abort"].is_set(), "willRetry": False,
               "errorMessage": None if RUN["abort"].is_set() else "Compaction failed: stub"})
     if not aborted and "hold-settle" in text_of(new[0]):
-        gate("settle")
+        wait_for_gate("settle")
     STATE["messageCount"] = len(MESSAGES)
     if messages_file:
         with open(messages_file, "w") as f:
@@ -1283,12 +1283,12 @@ def toolcall_turn(prompt):
     for fragment in ['{"pa', 'th":"src/']:
         update({"type": "toolcall_delta", "contentIndex": 1, "delta": fragment})
     parsed = {"path": "src/"}
-    gate("continue-1")
+    wait_for_gate("continue-1")
     if not RUN["abort"].is_set():
         for fragment in ['big.txt","con', 'tent":"line one\\nline ']:
             update({"type": "toolcall_delta", "contentIndex": 1, "delta": fragment})
         parsed = {"path": "src/big.txt", "content": "line one\nline "}
-        gate("continue-2")
+        wait_for_gate("continue-2")
     reply = {"role": "assistant", "content": [{"type": "text", "text": words}], "timestamp": now_ms()}
     new = [user]
     if RUN["abort"].is_set():
@@ -1306,7 +1306,7 @@ def toolcall_turn(prompt):
         ask = dict(reply, content=reply["content"] + [made], stopReason="toolUse")
         message_end(ask)
         emit({"type": "tool_execution_start", "toolCallId": call["id"], "toolName": "write", "args": complete})
-        gate("continue-3")
+        wait_for_gate("continue-3")
         output = "Successfully wrote to src/big.txt"
         emit({"type": "tool_execution_end", "toolCallId": call["id"], "toolName": "write",
               "result": {"content": [{"type": "text", "text": output}]}, "isError": False})

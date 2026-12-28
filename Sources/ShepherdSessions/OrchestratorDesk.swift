@@ -129,10 +129,8 @@ final class OrchestratorDesk {
     private let hosting: ThreadHosting
     let deliveryFence = OrchestratorDeliveryFence()
     var fallbackCheckpoint: (@MainActor @Sendable (OrchestratorFallbackCheckpoint) async -> Void)?
-    /// Threads whose turn was seen running in this host's run: only the end of one of those is news.
-    private var working: Set<AgentID> = []
-    /// Duplicate status reports for one exact completion can overlap its async lookups.
-    private var handlingCompletions: Set<TurnCompletionKey> = []
+    /// The newest completion accepted per worker. A newer turn can finish while an older completion is suspended.
+    private var latestCompletion: [AgentID: TurnCompletionKey] = [:]
     private var lastSeen: [AgentID: Date] = [:]
     private let startedAt = Date()
     /// Told to go on after this host's start. Once each.
@@ -198,11 +196,12 @@ final class OrchestratorDesk {
             for item in agent.orchestrator?.work ?? [] where item.state == .working && item.brief == nil {
                 guard let thread = item.threadID, let status = server.state.agents.first(where: { $0.id == thread })?.status else { continue }
                 switch status {
-                case .working, .blocked: working.insert(thread); continued.insert(thread)
+                case .working, .blocked: continued.insert(thread)
                 case .done:
                     let stamp = server.state.agents.first(where: { $0.id == thread })?.completedAt
                     let completion = OrchestratorTurnCompletion(turnSequence: nil, completedAt: stamp,
                                                                 failure: nil, quotaExhaustion: false, assistantText: nil)
+                    latestCompletion[thread] = TurnCompletionKey(agent: thread, sequence: nil, completedAt: stamp)
                     Task { await turnEnded(thread, completion, lead: agent.id, work: item.id) }
                 case .idle: break
                 }
@@ -439,7 +438,7 @@ final class OrchestratorDesk {
         }
         approvals[id] = nil
         await server.cancelOrchestratorDeliveries(authorizedBy: id)
-        for thread in threads { working.remove(thread); server.stopThread(thread) }
+        for thread in threads { server.stopThread(thread) }
         server.stopThread(id)
     }
 
@@ -583,7 +582,6 @@ final class OrchestratorDesk {
         guard let id = leadID(of: agent) else { return }
         switch status {
         case .working:
-            working.insert(agent)
             continued.insert(agent)
             guard let state = lead(id)?.work(of: agent)?.state, state != .working else { return }
             Task { await note(id) { lead, now in lead.workingAgain(agent, at: now) } }
@@ -601,17 +599,24 @@ final class OrchestratorDesk {
     }
 
     private func turnCompleted(_ agent: AgentID, _ completion: OrchestratorTurnCompletion) {
-        guard lead(agent) == nil, working.contains(agent), let id = leadID(of: agent),
+        guard lead(agent) == nil, let id = leadID(of: agent),
               let item = lead(id)?.work(of: agent) else { return }
         let key = TurnCompletionKey(agent: agent, sequence: completion.turnSequence, completedAt: completion.completedAt)
-        guard handlingCompletions.insert(key).inserted else { return }
+        if let previous = latestCompletion[agent] {
+            if let previousSequence = previous.sequence, let sequence = key.sequence {
+                guard sequence > previousSequence else { return }
+            } else if let previousStamp = previous.completedAt, let stamp = key.completedAt {
+                guard stamp > previousStamp else { return }
+            } else {
+                guard key != previous else { return }
+            }
+        }
+        latestCompletion[agent] = key
         Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.handlingCompletions.remove(key) }
             guard await self.isCurrentCompletion(agent, completion, lead: id, work: item.id) else { return }
             await self.turnEnded(agent, completion, lead: id, work: item.id)
             guard await self.isCurrentCompletion(agent, completion, lead: id, work: item.id) else { return }
-            self.working.remove(agent)
         }
     }
 
