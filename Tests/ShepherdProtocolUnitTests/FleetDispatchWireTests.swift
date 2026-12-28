@@ -13,6 +13,17 @@ struct FleetDispatchWireTests {
         #expect(FleetDispatchProtocol.Code.cancelAbsent != FleetDispatchProtocol.Code.unknownDispatch)
     }
 
+    @Test func scopedWorkerTurnRoundTripsSeparatelyFromMessage() throws {
+        let turn = FleetWorkerTurn(operation: UUID(), previous: UUID(), revision: 12,
+                                   parent: AgentID(), work: 4, thread: AgentID(), text: "Check again")
+        let request = RemoteRequest.fleetDispatchControl(id: 1, dispatchID: UUID(), control: .workerTurn(turn))
+        #expect(try NDJSON.decode(RemoteRequest.self, from: NDJSON.encode(request).dropLast()) == request)
+        #expect(RemoteProtocol.fleetMemberCapabilities.contains(RemoteProtocol.fleetWorkerTurnCapability))
+        #expect(RemoteProtocol.fleetLinkClientCapabilities.contains(RemoteProtocol.fleetWorkerTurnCapability))
+        let legacy = Data(#"{"send":{"work":4,"text":"Check again"}}"#.utf8)
+        #expect(try JSONDecoder().decode(OrchestratorCall.self, from: legacy) == .send(work: 4, text: "Check again"))
+    }
+
     @Test func workerHostAndIdentityRoundTrip() throws {
         let request = OrchestratorCall.dispatch(work: [.init(title: "Ship", brief: "Check", host: "Studio")])
         #expect(try JSONDecoder().decode(OrchestratorCall.self, from: JSONEncoder().encode(request)) == request)

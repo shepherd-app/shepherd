@@ -59,6 +59,7 @@ public struct Capability: RawRepresentable, Hashable, Sendable {
     public static let fleetDevices = Capability("fleet.devices.v1")
     public static let fleetDispatch = Capability("fleet.dispatch.v1")
     public static let fleetDispatchClose = Capability("fleet.dispatch.close.v1")
+    public static let fleetWorkerTurn = Capability("fleet.dispatch.worker-turn.v1")
     public static let fleetWorkerClose = Capability("fleet.dispatch.orchestrator.close.v2")
     public static let fleetDispatchOrchestrator = Capability("fleet.dispatch.orchestrator.v1")
     /// Full worker receipts with monotonic revisions, including results.
