@@ -979,26 +979,28 @@ struct FleetMoveTests {
         #expect(owed == .some(.some(false)))
     }
 
-    // MARK: From a phone
+    // MARK: From a move-view client
 
-    @Test func aPhoneMovesAThreadAndReadsItsProgressOnlyIfItListsTheCapability() async throws {
+    // Synthetic: no shipping client lists the move-view capability (W454: iOS has no move card). The fixture stands in
+    // for one that does; the older build stands in for one that doesn't.
+    @Test func aSyntheticMoveViewClientMovesAThreadAndReadsItsProgressOnlyIfItListsTheCapability() async throws {
         let (a, b, _) = try await Self.pair()
         defer { a.stop(); b.stop() }
         let (agent, _) = try await Self.thread(on: a)
-        let phone = FleetDevicesIntegrationTests.Device("Ada's iPhone"), old = FleetDevicesIntegrationTests.Device("Old iPhone")
+        let phone = FleetDevicesIntegrationTests.Device("Move Client"), old = FleetDevicesIntegrationTests.Device("Old Client")
         defer { phone.stop(); old.stop() }
         for device in [phone, old] {
             let code = try #require(try await a.local.fleetAction(.startDeviceCode).deviceCode).code
             _ = try await RemoteHostClient.fleetPairDevice(host: "127.0.0.1", port: a.port, code: code, device: device.intro)
         }
-        // The default hello list doesn't claim move views (the capability's doc): the phone lists it, the older build doesn't.
+        // The default hello list doesn't claim move views (the capability's doc): the synthetic client lists it, the older build doesn't.
         _ = try await phone.client.connect(host: "127.0.0.1", port: a.port, token: phone.token, clientName: phone.intro.name,
                                            capabilities: RemoteProtocol.clientCapabilities + [RemoteProtocol.fleetMoveViewCapability])
         _ = try await old.client.connect(host: "127.0.0.1", port: a.port, token: old.token, clientName: old.intro.name,
                                          capabilities: RemoteProtocol.clientCapabilities.filter { $0 != RemoteProtocol.fleetMoveViewCapability })
         #expect(phone.client.capabilities.contains(RemoteProtocol.fleetMoveViewCapability))
 
-        // The phone asks the thread's host to move it, by the Mac's fleet id as its menu would.
+        // The client asks the thread's host to move it, by the Mac's fleet id.
         let miniID = try #require(try await b.local.fleetRead().snapshot.hostID)
         let id = UUID()
         try await phone.client.agentAction(agentID: agent.id, action: .moveToMac(FleetMoveRequest(moveID: id, agentID: agent.id, host: miniID.uuidString)))
