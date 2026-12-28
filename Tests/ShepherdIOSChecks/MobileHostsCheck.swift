@@ -254,6 +254,15 @@ struct MobileHostsCheck {
         host.clearAssignmentAccess(lead: leadID)
         check(!host.canControlAssignments(lead: leadID), "disabled immediately on refusal")
 
+        // Server nativeThreadChanged push refreshes access automatically (grant & revoke).
+        gate.allowAccess = true
+        gate.pushNativeThreadChanged(leadID)
+        try await waitUntil("nativeThreadChanged enabled verified access") { host.canControlAssignments(lead: leadID) }
+        gate.allowAccess = false
+        gate.pushNativeThreadChanged(leadID)
+        try await waitUntil("nativeThreadChanged revoked verified access") { !host.canControlAssignments(lead: leadID) }
+        gate.allowAccess = true
+
         // Capability drop clears verified access and keeps it disabled.
         let beforeDrop = await host.refreshAssignmentAccess(lead: leadID)
         check(beforeDrop, "re-verified before capability drop")
@@ -515,6 +524,12 @@ final class AssignmentAccessListener: @unchecked Sendable {
         let fd = lock.withLock { client }
         precondition(fd >= 0, "no connection")
         try? loopbackWrite(fd, .capabilitiesChanged(capabilities: capabilities), lock: lock)
+    }
+
+    func pushNativeThreadChanged(_ agentID: AgentID) {
+        let fd = lock.withLock { client }
+        precondition(fd >= 0, "no connection")
+        try? loopbackWrite(fd, .nativeThreadChanged(agentID: agentID), lock: lock)
     }
 
     func close() {

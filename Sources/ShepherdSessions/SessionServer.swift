@@ -963,6 +963,17 @@ public final class SessionServer: @unchecked Sendable {
     var stateWritesInFlight: Int { stateWriteQueue.count }
     /// Test gate after capturing a candidate/version, before staging it on the file queue.
     var stateWritePrepared: (() -> Void)?
+    /// Test barrier in `relocateThread` right before stopping pi, to exercise mid-move revocation.
+    var beforeRelocateStop: (@Sendable () async -> Void)?
+    #if DEBUG
+    func pauseServableForTest(_ agentID: AgentID) {
+        queue.sync { rpcThread(forAgent: agentID)?.pauseServableForTest() }
+    }
+
+    func resumeServableForTest(_ agentID: AgentID) {
+        queue.sync { rpcThread(forAgent: agentID)?.resumeServableForTest() }
+    }
+    #endif
     let projectHistoryReads = DispatchQueue(label: "shepherd.project-history-reads", qos: .utility)
     var logicalProjectCreates: Set<ProjectID> = []
     var logicalProjectEpoch: UInt64 = 0
@@ -1320,6 +1331,8 @@ public final class SessionServer: @unchecked Sendable {
     /// Messages a person sent to a thread before its pi existed, by agent: they go to the pi bound to its pane next
     /// (`updatePaneSession`). Kept in memory only, for the moments between a thread being opened and its pi being spawned.
     var waitingForPi: [AgentID: [RPCThreadState.QueueItem]] = [:]
+    /// Live server-queue authorization checks for remote sends held in `waitingForPi` or `keptStarts`.
+    var waitingForPiAuthorizations: [UUID: () -> Bool] = [:]
     /// When each agent with no pi yet was first asked for (`stallMarked`); cleared once a pi exists for it.
     private var askedWithoutPi: [AgentID: ContinuousClock.Instant] = [:]
     /// When a start counts as stuck (`StartProgress`); tests shorten them.
@@ -1718,7 +1731,10 @@ public final class SessionServer: @unchecked Sendable {
                             // Turning it off keeps the threads and their work list; only starting new ones goes.
                             if self.orchestratorsEnabled != nil, self.orchestratorsEnabled != settings.orchestratorsEnabled {
                                 self.orchestratorsEnabled = settings.orchestratorsEnabled
-                                if !settings.orchestratorsEnabled { self.assignmentGrants.removeAll() }
+                                if !settings.orchestratorsEnabled {
+                                    self.assignmentGrants.removeAll()
+                                    self.dropRevokedBrowserClaims()
+                                }
                                 self.announceExperimentCapabilities()
                             }
                             if self.retiresLogicalProjects { settings.projectsEnabled = false }
@@ -3831,6 +3847,7 @@ public final class SessionServer: @unchecked Sendable {
                     keptStarts[sessionID]?.retrying = true
                     startProblemCleared(kept, sessionID: sessionID)
                     waitingForPi[agentID, default: []].append(item)
+                    waitingForPiAuthorizations[operationID] = transportAuthorization
                     hopToMain { [weak self] in self?.onNativeThreadDemand?(agentID) }
                     completion(.result(.accepted(operationID: operationID)))
                 } else if case .snapshot = request {
@@ -3875,6 +3892,7 @@ public final class SessionServer: @unchecked Sendable {
                     }
                     if !waitingForPi[agentID, default: []].contains(where: { $0.entry.id == operationID }) {
                         waitingForPi[agentID, default: []].append(item)
+                        waitingForPiAuthorizations[operationID] = transportAuthorization
                     }
                     completion(.result(.accepted(operationID: operationID)))
                     return
@@ -5044,16 +5062,23 @@ public final class SessionServer: @unchecked Sendable {
         case .agentQuery(let id, let agentID, .setWorktree(let branch, let base)):
             // The server owns the record: answered here, without the GUI, off the queue.
             let connection = ChangesUnchecked(value: client)
+            let assignmentCheck = makeRemoteAssignmentCheck(for: request, client: client)
             Task { [weak self] in
                 guard let self else { return }
-                let failure: String?
-                do { try await self.setAgentWorktree(agentID, branch: branch, base: base); failure = nil }
-                catch { failure = String(describing: error) }
+                let reply: RemoteReply = await Self.$remoteAssignmentCheck.withValue(assignmentCheck) {
+                    do {
+                        try await self.setAgentWorktree(agentID, branch: branch, base: base)
+                        return .agentResult(id: id, result: .ok)
+                    } catch let error as ProjectFileError {
+                        return .error(id: id, code: error.code, message: error.description)
+                    } catch {
+                        return .error(id: id, code: "worktree_record", message: String(describing: error))
+                    }
+                }
                 self.queue.async {
                     let client = connection.value
                     guard self.clients[client.fd] === client else { return }
-                    if let failure { self.send(.error(id: id, code: "worktree_record", message: failure), to: client) }
-                    else { self.send(.agentResult(id: id, result: .ok), to: client) }
+                    self.send(reply, to: client)
                 }
             }
         case .agentQuery(let id, _, .changesWriteEnded(let span)):
@@ -9063,6 +9088,14 @@ public final class SessionServer: @unchecked Sendable {
             let url = BrowserDriveURL.offered(page)
             self?.queue.async {
                 guard let self, self.clients[client.fd] === client else { return }
+                if let reason = self.assignmentRefusal(for: .browserClaim(id: id, agentID: agentID), client: client) {
+                    if self.browserOwners.owner(of: agentID) == client.fd {
+                        self.browserOwners.drop(agent: agentID)
+                        self.failDriveRequests(ownerFD: client.fd, agent: agentID)
+                    }
+                    self.send(.error(id: id, code: "forbidden", message: reason), to: client)
+                    return
+                }
                 guard self.browserOwners.owner(of: agentID) == client.fd else {
                     self.send(.error(id: id, code: BrowserDriveEnd.superseded, message: "Another viewer has this browser now."), to: client)
                     return
@@ -9082,6 +9115,16 @@ public final class SessionServer: @unchecked Sendable {
     /// that this viewer was handed, and cut to what the agent may be given.
     private func remoteBrowserAnswer(token: Int, outcome: BrowserOutcome, client: ExtensionConnection) {
         guard let pending = driveRequests[token], pending.ownerFD == client.fd else { return }
+        if !client.isLocal, assignmentRefusal(for: .browserClaim(id: 0, agentID: pending.agentID), client: client) != nil {
+            driveRequests.removeValue(forKey: token)
+            if browserOwners.owner(of: pending.agentID) == client.fd {
+                browserOwners.drop(agent: pending.agentID)
+                failDriveRequests(ownerFD: client.fd, agent: pending.agentID)
+                send(.browserDrive(.ended(agentID: pending.agentID, reason: "forbidden")), to: client)
+            }
+            reply(.error(id: pending.requestID, code: "forbidden", message: "Browser control was revoked."), to: pending.asker)
+            return
+        }
         driveRequests.removeValue(forKey: token)
         reply(outcome.fromViewer.reply(id: pending.requestID), to: pending.asker)
         if let url = pending.opened, case .result = outcome { announceBrowserPageOpened(agentID: pending.agentID, url: url) }
@@ -9096,6 +9139,12 @@ public final class SessionServer: @unchecked Sendable {
         guard browserDriveOffered, let owner = clients[ownerFD], owner.authenticated,
               owner.clientCapabilities.contains(RemoteProtocol.browserDriveCapability) else {
             browserOwners.drop(agent: agentID)
+            return false
+        }
+        if !owner.isLocal, assignmentRefusal(for: .browserClaim(id: 0, agentID: agentID), client: owner) != nil {
+            browserOwners.drop(agent: agentID)
+            failDriveRequests(ownerFD: ownerFD, agent: agentID)
+            send(.browserDrive(.ended(agentID: agentID, reason: "forbidden")), to: owner)
             return false
         }
         guard !request.isTabManagement || owner.clientCapabilities.contains(RemoteProtocol.browserTabsCapability) else {
@@ -9176,6 +9225,20 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
+    /// Server queue: drops any browser claim held by a non-local client that is no longer
+    /// authorized for that agent (grant revoked, Orchestrators turned off, or remote work started).
+    func dropRevokedBrowserClaims(device: UUID? = nil, lead: AgentID? = nil) {
+        for agentID in browserOwners.agents {
+            if let lead, agentID != lead { continue }
+            guard let ownerFD = browserOwners.owner(of: agentID), let owner = clients[ownerFD], !owner.isLocal else { continue }
+            if let device, owner.fleetDeviceID != device { continue }
+            guard assignmentRefusal(for: .browserClaim(id: 0, agentID: agentID), client: owner) != nil else { continue }
+            browserOwners.drop(agent: agentID)
+            failDriveRequests(ownerFD: ownerFD, agent: agentID)
+            send(.browserDrive(.ended(agentID: agentID, reason: "forbidden")), to: owner)
+        }
+    }
+
     /// An agent that is gone takes its owner with it.
     private func pruneBrowserOwners(_ state: ShepherdState) {
         let live = Set(state.agents.filter { $0.designID == nil }.map(\.id))
@@ -9185,6 +9248,7 @@ public final class SessionServer: @unchecked Sendable {
             failDriveRequests(ownerFD: ownerFD, agent: agentID)
             if let owner = clients[ownerFD] { send(.browserDrive(.ended(agentID: agentID, reason: BrowserDriveEnd.agentGone)), to: owner) }
         }
+        dropRevokedBrowserClaims()
     }
 
     /// The agent opened `url` in the host's own page while no viewer owned its browser: the
@@ -10163,7 +10227,11 @@ public final class SessionServer: @unchecked Sendable {
             if let previous, previous != sessionID, let kept = self.keptStarts.removeValue(forKey: previous) {
                 self.startProblemCleared(kept, sessionID: sessionID ?? previous)
                 if let sessionID, let thread = self.sessions[sessionID]?.thread {
-                    for prompt in kept.openingPrompts { thread.hold(prompt) }
+                    for prompt in kept.openingPrompts {
+                        let auth = self.waitingForPiAuthorizations.removeValue(forKey: prompt.entry.id)
+                        if auth?() == false { continue }
+                        thread.hold(prompt, authorization: auth)
+                    }
                 }
             }
             if let sessionID, let agent = self.agentID(forSession: sessionID) { self.clearUnboundStart(agent) }
@@ -10173,7 +10241,11 @@ public final class SessionServer: @unchecked Sendable {
                 if self.sessions[sessionID]?.isAlive != true, self.keptStarts[sessionID] != nil {
                     self.keptStarts[sessionID]?.openingPrompts.append(contentsOf: waiting)
                 } else if let thread = self.sessions[sessionID]?.thread {
-                    for item in waiting { thread.hold(item) }
+                    for item in waiting {
+                        let auth = self.waitingForPiAuthorizations.removeValue(forKey: item.entry.id)
+                        if auth?() == false { continue }
+                        thread.hold(item, authorization: auth)
+                    }
                 }
             }
             // A pi that exited before its pane was bound (a refused launch) had no agent to tell this
@@ -10709,7 +10781,9 @@ public final class SessionServer: @unchecked Sendable {
     /// a worktree agent's branch and base, so the branch card and Delete Worktree act on the branch
     /// the worktree is really on. Only a worktree agent has them; nil leaves a field as it is.
     public func setAgentWorktree(_ agentID: AgentID, branch: String? = nil, base: String? = nil) async throws {
+        let assignmentCheck = Self.remoteAssignmentCheck
         try await mutateStateOffQueue { state in
+            try assignmentCheck?()
             guard let index = state.agents.firstIndex(where: { $0.id == agentID }) else {
                 throw SessionServerError.noSuchAgent(agentID)
             }
@@ -10729,7 +10803,9 @@ public final class SessionServer: @unchecked Sendable {
     /// A person opened the agent's completion `upTo` on some device: Done drops it everywhere.
     /// Only raises what was seen, and never past the agent's latest completion.
     public func markCompletionSeen(_ agentID: AgentID, upTo: Double) async throws {
+        let assignmentCheck = Self.remoteAssignmentCheck
         try await mutateStateOffQueue { state in
+            try assignmentCheck?()
             guard let index = state.agents.firstIndex(where: { $0.id == agentID }) else {
                 throw SessionServerError.noSuchAgent(agentID)
             }
@@ -10742,7 +10818,9 @@ public final class SessionServer: @unchecked Sendable {
 
     /// Mutes or unmutes the thread's pushes on this host, for every phone (`RemoteAgentAction.mutePushes`).
     public func setPushMuted(_ agentID: AgentID, muted: Bool) async throws {
+        let assignmentCheck = Self.remoteAssignmentCheck
         try await mutateStateOffQueue { state in
+            try assignmentCheck?()
             guard let index = state.agents.firstIndex(where: { $0.id == agentID }) else {
                 throw SessionServerError.noSuchAgent(agentID)
             }
@@ -10977,7 +11055,9 @@ public final class SessionServer: @unchecked Sendable {
             }
 
             // Nothing will come for it now: a message waiting for its pi goes with it.
-            self.waitingForPi[agentID] = nil
+            if let dropped = self.waitingForPi.removeValue(forKey: agentID) {
+                for item in dropped { self.waitingForPiAuthorizations[item.entry.id] = nil }
+            }
             self.askedWithoutPi[agentID] = nil
             self.unboundStarts[agentID] = nil
             var tracked = Set<OwnedProcessTree.Birth>()
@@ -12433,13 +12513,18 @@ public final class SessionServer: @unchecked Sendable {
                 }
                 return try ThreadSessionMove.preflight(sessionID: agent.effectivePiSessionID, from: pane.cwd, to: cwd, root: root, allowMissing: allowMissing)
             }.value
+            await beforeRelocateStop?()
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 queue.async {
+                    do { try assignmentCheck?() }
+                    catch { continuation.resume(throwing: error); return }
                     guard let sessionID = pane.sessionID, case .rpc(let rpc, let thread)? = self.sessions[sessionID], rpc.isAlive else {
                         continuation.resume(); return
                     }
                     // Ask pi too: its own queue can contain work not yet reported to the host.
                     rpc.request(.getState, timeout: 5) { result in
+                        do { try assignmentCheck?() }
+                        catch { continuation.resume(throwing: error); return }
                         guard thread.canMoveSpace, case .success(let response) = result, response.success,
                               response.data?["isStreaming"]?.boolValue == false,
                               response.data?["isCompacting"]?.boolValue == false,
@@ -12468,6 +12553,7 @@ public final class SessionServer: @unchecked Sendable {
             }.value
             let folderGone = !Self.folderExists(pane.cwd)
             try await enqueue {
+                try assignmentCheck?()
                 guard let index = self.store.state.agents.firstIndex(where: { $0.id == agentID }),
                       self.store.state.agents[index].spaceID == agent.spaceID,
                       self.store.state.agents[index].effectivePiSessionID == agent.effectivePiSessionID,

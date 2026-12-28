@@ -165,6 +165,9 @@ final class RPCThreadState {
     /// client sent while pi was starting (`holdSend`), with whatever it carries (images, design references' copies, a design
     /// view, page elements), in the order they go to pi once the thread serves.
     private var openingPrompts: [QueueItem] = []
+    /// Per-item live authorization checks for remote sends held while pi starts (`holdSend` / `hold`).
+    /// Re-checked right before releasing to pi so a grant or device revocation drops the held send.
+    private var heldAuthorizations: [UUID: () -> Bool] = [:]
     /// The held messages pi never read (it stopped before the thread served).
     var unreadOpeningPrompts: [QueueItem] { openingPrompts }
     /// The held messages while their recovery checkpoints stage, before `dispatch` or the queue adds their rows: the first
@@ -1499,7 +1502,7 @@ final class RPCThreadState {
             case .snapshot(_, nil, _) where startupDialogs && bootstrapFailure == nil && (!dialogs.isEmpty || !questions.isEmpty), .answer:
                 break
             case .send where holdsSendsWhileStarting && inputAuthorization()
-                && holdSend(request, alone: olderClient || isolateSend, completion: completion):
+                && holdSend(request, alone: olderClient || isolateSend, authorization: inputAuthorization, completion: completion):
                 return
             default:
                 completion(.failure(code: bootstrapFailure == nil ? NativeThreadCode.starting : NativeThreadCode.unavailable,
@@ -2301,6 +2304,18 @@ final class RPCThreadState {
         onServable?()
     }
 
+    #if DEBUG
+    func pauseServableForTest() {
+        historyPending = true
+        announcedServable = false
+    }
+
+    func resumeServableForTest() {
+        historyPending = false
+        announceIfServable()
+    }
+    #endif
+
     /// A new agent's opening prompt (`OpeningPrompt`), sent the moment the thread serves: in the
     /// same queue turn, before any request is answered, so the first snapshot a client gets shows
     /// it (pending until pi starts it) and none shows the thread without it.
@@ -2317,7 +2332,8 @@ final class RPCThreadState {
     }
 
     /// Holds `item` until the thread serves (once per id), or sends it now when it does.
-    func hold(_ item: QueueItem) {
+    func hold(_ item: QueueItem, authorization: (() -> Bool)? = nil) {
+        if let authorization { heldAuthorizations[item.entry.id] = authorization }
         guard isServable else {
             if !openingPrompts.contains(where: { $0.entry.id == item.entry.id }) { openingPrompts.append(item) }
             commit()
@@ -2348,7 +2364,8 @@ final class RPCThreadState {
     /// in order, the moment the thread serves, whatever it carries (`heldItem`). Answered at once, so the composer never waits
     /// for pi. The operation is recorded as accepted, so a client that asks again with the same operation gets the same answer
     /// and nothing goes twice.
-    private func holdSend(_ request: NativeThreadRequest, alone: Bool, completion: @escaping (NativeThreadResult) -> Void) -> Bool {
+    private func holdSend(_ request: NativeThreadRequest, alone: Bool, authorization: @escaping () -> Bool = { true },
+                          completion: @escaping (NativeThreadResult) -> Void) -> Bool {
         guard case .send(_, _, let operationID, _, _, _, _, _, _) = request, bootstrapFailure == nil, session.isAlive,
               let item = Self.heldItem(for: request, alone: alone),
               let fingerprint = try? Self.operationFingerprint(request) else { return false }
@@ -2371,6 +2388,7 @@ final class RPCThreadState {
         operations.append((key, operation))
         if operations.count > Self.operationTableSize { operations.removeFirst() }
         lastInputFromPerson = true
+        heldAuthorizations[operationID] = authorization
         openingPrompts.append(item)
         commit()
         bumpRevision()
@@ -2389,9 +2407,11 @@ final class RPCThreadState {
                 return
             }
             // Stop came while this one was on its way: the rest wait in the paused queue, behind it if it went back there.
-            let own = self.items.filter { $0.entry.state == .queued }.firstIndex { $0.entry.id == opening.entry.id }
-            NativeQueueRules.insert(self.stagingOpenings, atQueuedIndex: own.map { $0 + 1 } ?? 0, into: &self.items)
-            self.stagingOpenings = []
+            let staged = self.takeAuthorizedStagedOpenings()
+            if !staged.isEmpty {
+                let own = self.items.filter { $0.entry.state == .queued }.firstIndex { $0.entry.id == opening.entry.id }
+                NativeQueueRules.insert(staged, atQueuedIndex: own.map { $0 + 1 } ?? 0, into: &self.items)
+            }
             self.commit()
         }
     }
@@ -2402,7 +2422,17 @@ final class RPCThreadState {
     /// Its sender was already told it was taken, so the thread says why it wasn't, with its words.
     private func deliverOpeningPrompt(_ item: QueueItem, attempt: Int = 0, then next: @escaping () -> Void = {}) {
         let sessionID = session.id, id = item.entry.id, generation = generation
+        let authorization = heldAuthorizations[id] ?? { true }
+        guard authorization() else {
+            heldAuthorizations[id] = nil
+            stagingOpenings.removeAll { $0.entry.id == id }
+            ShepherdLog.warning("rpc session \(sessionID) dropped held send \(id): authorization revoked")
+            if !item.designPayloads.isEmpty { onDesignPayloadsWithdrawn?(item.designPayloads) }
+            next()
+            return
+        }
         guard NativeImage.fitOneSend(item.images) else {
+            heldAuthorizations[id] = nil
             ShepherdLog.warning("rpc session \(sessionID) refused its opening prompt: its images are over the limits")
             stagingOpenings.removeAll { $0.entry.id == id }
             if !item.designPayloads.isEmpty { onDesignPayloadsWithdrawn?(item.designPayloads) }
@@ -2412,11 +2442,12 @@ final class RPCThreadState {
         pushRunArmed = true
         pushAwaitingStart = !running
         send(id: id, text: item.entry.text, delivery: .followUp, images: item.images, alone: item.goesAlone, context: item.context,
-             designPayloads: item.designPayloads, elements: item.entry.elements) { [weak self] result in
+             designPayloads: item.designPayloads, elements: item.entry.elements, authorization: authorization) { [weak self] result in
             if case .failure("persist_failed", _) = result, let self, self.generation == generation, self.session.isAlive {
                 self.sendOpeningLater(item, attempt: attempt, then: next)
                 return
             }
+            self?.heldAuthorizations[id] = nil
             self?.stagingOpenings.removeAll { $0.entry.id == id }
             if case .failure(let code, let message) = result {
                 ShepherdLog.warning("rpc session \(sessionID) refused its opening prompt: \(code) \(message)")
@@ -2451,10 +2482,28 @@ final class RPCThreadState {
     func queueStagedOpenings(notice: String?) {
         awaitingSaveRetry = false
         guard !stagingOpenings.isEmpty else { return }
-        NativeQueueRules.insert(stagingOpenings, atQueuedIndex: 0, into: &items)
-        stagingOpenings = []
+        let authorized = takeAuthorizedStagedOpenings()
+        guard !authorized.isEmpty else { return }
+        NativeQueueRules.insert(authorized, atQueuedIndex: 0, into: &items)
         paused = true
         queueNotice = notice
+    }
+
+    /// The staged held messages still authorized to go, in order, drained from staging. A
+    /// revoked one is dropped (its sender was already told it was taken) and gives back the
+    /// design references' copies it carried.
+    private func takeAuthorizedStagedOpenings() -> [QueueItem] {
+        var authorized: [QueueItem] = []
+        for item in stagingOpenings {
+            let check = heldAuthorizations.removeValue(forKey: item.entry.id)
+            if check?() == false {
+                if !item.designPayloads.isEmpty { onDesignPayloadsWithdrawn?(item.designPayloads) }
+                continue
+            }
+            authorized.append(item)
+        }
+        stagingOpenings = []
+        return authorized
     }
 
     /// A message held before others were sent goes to pi before them, though its save took longer.

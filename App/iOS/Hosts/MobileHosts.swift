@@ -50,6 +50,9 @@ final class MobileHost: Identifiable {
     /// live session. Starts empty (controls disabled until verified) and clears on disconnect,
     /// reconnect, capability change, or refusal.
     fileprivate(set) var verifiedAssignmentLeads: Set<AgentID> = []
+    /// Remote-bearing leads already probed in the current session so state pushes only query newly
+    /// remote-bearing leads rather than polling on every status update.
+    @ObservationIgnored fileprivate var checkedAssignmentLeads: Set<AgentID> = []
     /// When this device's connection to it last ended (saved apart from the record).
     fileprivate(set) var lastSeen: Date?
     /// The Mac's fleet host id, as its `helloOk` said, kept across launches (`MobileHosts.fleetIDKey`): how the Fleet screen
@@ -124,8 +127,13 @@ final class MobileHost: Identifiable {
 
     /// Immediately disables assignment controls locally (e.g., on refusal, disconnect, or capability drop).
     func clearAssignmentAccess(lead: AgentID? = nil) {
-        if let lead { verifiedAssignmentLeads.remove(lead) }
-        else if !verifiedAssignmentLeads.isEmpty { verifiedAssignmentLeads.removeAll() }
+        if let lead {
+            verifiedAssignmentLeads.remove(lead)
+            checkedAssignmentLeads.remove(lead)
+        } else {
+            if !verifiedAssignmentLeads.isEmpty { verifiedAssignmentLeads.removeAll() }
+            checkedAssignmentLeads.removeAll()
+        }
     }
 
     /// The agent as lists and its thread show it: a pending rename's name stands in for the host's.
@@ -182,9 +190,10 @@ final class MobileHost: Identifiable {
         if agentIDs != ids { agentIDs = ids }
         // The host retired them (or never had them): nothing left to hide.
         if !closingAgents.isEmpty, !closingAgents.isSubset(of: ids) { closingAgents.formIntersection(ids) }
-        if !verifiedAssignmentLeads.isEmpty {
+        if !verifiedAssignmentLeads.isEmpty || !checkedAssignmentLeads.isEmpty {
             let leads = Set(state.agents.compactMap { $0.orchestrator == nil ? nil : $0.id })
             if !verifiedAssignmentLeads.isSubset(of: leads) { verifiedAssignmentLeads.formIntersection(leads) }
+            checkedAssignmentLeads.formIntersection(leads)
         }
     }
 
@@ -847,7 +856,10 @@ final class MobileHosts {
                 host.stateRevision &+= 1
                 host.adopt(state)
                 self.keep(host, soon: false)
-                if host.phase == .connected { self.onHostStateChanged?(host) }
+                if host.phase == .connected {
+                    self.refreshAssignmentAccess(on: host, onlyUnchecked: true)
+                    self.onHostStateChanged?(host)
+                }
             }
         }
         // A host turning an experiment on or off (the Design tool) says so without reconnecting.
@@ -869,6 +881,14 @@ final class MobileHosts {
         client.onNativeThreadChanged = { [weak self, weak host] agentID in
             MainActor.assumeIsolated {
                 guard let self, let host, host.attempt == attempt else { return }
+                if host.phase == .connected, host.supports(RemoteProtocol.assignmentControlCapability),
+                   host.agent(agentID)?.orchestrator?.hasRemoteAssignments == true {
+                    let session = host.session
+                    Task { [weak host] in
+                        guard let host, host.session == session else { return }
+                        _ = await host.refreshAssignmentAccess(lead: agentID)
+                    }
+                }
                 self.onNativeThreadChanged?(host, agentID)
             }
         }
@@ -901,15 +921,18 @@ final class MobileHosts {
 
     /// Verifies assignment-control access on `host` for leads with remote work. Controls stay
     /// disabled until verification returns `true` for the current session.
-    private func refreshAssignmentAccess(on host: MobileHost) {
+    private func refreshAssignmentAccess(on host: MobileHost, onlyUnchecked: Bool = false) {
         guard host.phase == .connected, host.supports(RemoteProtocol.assignmentControlCapability) else {
             host.clearAssignmentAccess()
             return
         }
-        let leads = host.state.agents.compactMap { agent in
-            agent.orchestrator?.hasRemoteAssignments == true ? agent.id : nil
+        let leads = host.state.agents.compactMap { agent -> AgentID? in
+            guard agent.orchestrator?.hasRemoteAssignments == true else { return nil }
+            if onlyUnchecked && host.checkedAssignmentLeads.contains(agent.id) { return nil }
+            return agent.id
         }
         guard !leads.isEmpty else { return }
+        host.checkedAssignmentLeads.formUnion(leads)
         let session = host.session
         Task { [weak host] in
             for lead in leads {

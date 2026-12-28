@@ -401,15 +401,15 @@ public struct FleetThreadAbilities: Equatable, Sendable {
         let readOnlyRemoteLead = agent.orchestrator?.hasActiveRemoteAssignments == true && !assignmentControlAllowed
         self.connected = connected
         worktree = agent.worktreeBranch != nil
-        rename = actions
-        autoRename = actions && capabilities.contains(RemoteProtocol.agentAutoRenameCapability)
+        rename = actions && !readOnlyRemoteLead
+        autoRename = actions && !readOnlyRemoteLead && capabilities.contains(RemoteProtocol.agentAutoRenameCapability)
         delete = ordinary && !readOnlyRemoteLead && (worktree ? connected && capabilities.contains(RemoteProtocol.worktreeActionsCapability) : actions)
         pin = ordinary && !run
         let moves = actions && !readOnlyRemoteLead && capabilities.contains(RemoteProtocol.moveThreadCapability) && !worktree && !run
         moveSpaces = moves ? state.spaces.filter { !$0.hidden } : []
         review = connected && (capabilities.contains(RemoteProtocol.changesCapability)
             || capabilities.contains(RemoteProtocol.agentInspectionCapability))
-        muted = connected && capabilities.contains(RemoteProtocol.pushMuteCapability) ? agent.pushMuted : nil
+        muted = !readOnlyRemoteLead && connected && capabilities.contains(RemoteProtocol.pushMuteCapability) ? agent.pushMuted : nil
         moveToMac = actions && !readOnlyRemoteLead && capabilities.contains(RemoteProtocol.fleetMoveViewCapability) && !run && agent.movedTo == nil
             && !state.isProjectWorker(agent.id) && !state.isProjectCoordinator(agent) && !state.isDesignAgent(agent)
     }

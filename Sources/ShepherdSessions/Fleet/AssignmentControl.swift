@@ -66,9 +66,9 @@ extension SessionServer {
 
     static func isReadOnlyAgentAction(_ action: RemoteAgentAction) -> Bool {
         switch action {
-        case .markSeen, .mutePushes, .readCheckout:
+        case .readCheckout:
             return true
-        case .rename, .move, .deleteKeepingWorktree, .reorder,
+        case .markSeen, .mutePushes, .rename, .move, .deleteKeepingWorktree, .reorder,
              .renameTerminal, .killTerminalProcess, .startTerminal, .openTerminal,
              .restartPi, .moveToMac, .startSideChat, .setGroup, .autoRename:
             return false
@@ -177,6 +177,7 @@ extension SessionServer {
         if !grant.allowed {
             assignmentGrants[grant.device]?.remove(grant.lead)
             if assignmentGrants[grant.device]?.isEmpty == true { assignmentGrants[grant.device] = nil }
+            dropRevokedBrowserClaims(device: grant.device, lead: grant.lead)
             notifyAssignmentGrantChanged(device: grant.device, lead: grant.lead)
             return
         }

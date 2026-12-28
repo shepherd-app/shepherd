@@ -398,10 +398,12 @@ struct FleetSidebarTests {
         remoteLead.orchestrator = lead
         let leadState = ShepherdState(spaces: [F.space, F.hidden, space2], agents: [remoteLead])
         let unverified = FleetThreadAbilities(agent: remoteLead, state: leadState, connected: true, capabilities: all)
-        #expect(!unverified.delete && unverified.moveSpaces.isEmpty && !unverified.moveToMac,
+        #expect(!unverified.rename && !unverified.autoRename && unverified.muted == nil
+                && !unverified.delete && unverified.moveSpaces.isEmpty && !unverified.moveToMac,
                 "remote-bearing lead controls stay disabled until assignment access is verified")
         let verified = FleetThreadAbilities(agent: remoteLead, state: leadState, connected: true, capabilities: all,
                                             assignmentControlAllowed: true)
-        #expect(verified.delete && !verified.moveSpaces.isEmpty && verified.moveToMac)
+        #expect(verified.rename && verified.autoRename && verified.muted == false
+                && verified.delete && !verified.moveSpaces.isEmpty && verified.moveToMac)
     }
 }
