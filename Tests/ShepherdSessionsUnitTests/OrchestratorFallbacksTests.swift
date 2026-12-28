@@ -21,12 +21,34 @@ struct OrchestratorFallbacksTests {
         #expect(fence.authorization(for: resumed)())
     }
 
+    @Test func modelSwitchAuthorizationStaysClosedAcrossLeadChangesAndStopResume() throws {
+        let fence = OrchestratorDeliveryFence()
+        let lead = AgentID()
+        let approved = ["muse:meta/muse-spark-1.3"]
+        let first = try #require(fence.switchPermit(for: lead, workID: 4, model: approved[0], approved: approved))
+        let authorization = fence.authorization(for: first)
+        #expect(authorization())
+
+        fence.beginLeadChange(lead)
+        #expect(!authorization())
+        #expect(fence.switchPermit(for: lead, workID: 4, model: approved[0], approved: approved) == nil)
+        fence.endLeadChange(lead)
+        #expect(!authorization(), "a candidate from before a committed lead change stays stale")
+
+        let current = try #require(fence.switchPermit(for: lead, workID: 4, model: approved[0], approved: approved))
+        let currentAuthorization = fence.authorization(for: current)
+        fence.stop(lead)
+        fence.resume(lead)
+        #expect(!currentAuthorization(), "Stop → Resume cannot revive an in-flight switch")
+    }
+
     @Test func quotaTextMustEndInARealNoticeAndUpgradeAloneDoesNotCount() {
         let notice = "Individual quota reached.\nPlease upgrade your subscription to increase your limits.\nResets in 2 hours."
         #expect(ProviderLimit.isQuotaExhaustion(notice))
         #expect(ProviderLimit.isQuotaExhaustion(notice), "identical notices on separate settled turns remain real notices")
 
         #expect(!ProviderLimit.isQuotaExhaustion("Please upgrade your subscription to increase your limits."))
+        #expect(!ProviderLimit.isQuotaExhaustion("Individual quota reached. I retried and the PR is up."))
         #expect(!ProviderLimit.isQuotaExhaustion("I fixed handling of too many requests and added tests."))
         #expect(!ProviderLimit.isQuotaExhaustion("The request hit a quota limit, then succeeded."))
         #expect(!ProviderLimit.isQuotaExhaustion("```text\nIndividual quota reached.\n```\nFinished the task."))

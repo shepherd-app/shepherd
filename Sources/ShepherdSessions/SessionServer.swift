@@ -3682,6 +3682,16 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
+    /// An internal model switch whose owner must still be authorized when the server queue admits it and when the
+    /// RPC thread starts the setting request. Orchestrator fallback moves use this path so a queued Stop cannot race it.
+    func nativeThreadAuthorized(agentID: AgentID, request: NativeThreadRequest,
+                                expectedTurnSequence: Int? = nil,
+                                authorization: @escaping @Sendable () -> Bool) async throws -> NativeThreadResult {
+        try await dispatchNativeThread(agentID: agentID, request: request,
+                                       expectedTurnSequence: expectedTurnSequence,
+                                       transportAuthorization: authorization)
+    }
+
     /// A send's copies are past the thread's `send` (or never got there): nothing on their way
     /// withholds them any more; a queued message still does.
     private func releaseSendingDesignPayloads(_ payloads: [UUID], of agentID: AgentID) async {
@@ -3697,7 +3707,9 @@ public final class SessionServer: @unchecked Sendable {
         return agent
     }
 
-    private func dispatchNativeThread(agentID: AgentID, request: NativeThreadRequest) async throws -> NativeThreadResult {
+    private func dispatchNativeThread(agentID: AgentID, request: NativeThreadRequest,
+                                      expectedTurnSequence: Int? = nil,
+                                      transportAuthorization: @escaping @Sendable () -> Bool = { true }) async throws -> NativeThreadResult {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 // Include the same envelope budget as TCP, excluding NDJSON's newline. A snapshot
@@ -3708,7 +3720,9 @@ public final class SessionServer: @unchecked Sendable {
                 } else {
                     bytes = (try? NDJSON.encode(RemoteRequest.nativeThread(id: 0, agentID: agentID, request: request)).count - 1) ?? Int.max
                 }
-                self.dispatchNativeThread(agentID: agentID, request: request, requestBytes: bytes) { outcome in
+                self.dispatchNativeThread(agentID: agentID, request: request, requestBytes: bytes,
+                                           expectedTurnSequence: expectedTurnSequence,
+                                           transportAuthorization: transportAuthorization) { outcome in
                     self.hopToMain {
                         switch outcome {
                         case .result(let result): continuation.resume(returning: result)
@@ -3772,6 +3786,7 @@ public final class SessionServer: @unchecked Sendable {
         previewLevel: Bool = true,
         stalls: Bool = false,
         readsGoalReady: Bool = true,
+        expectedTurnSequence: Int? = nil,
         transportAuthorization: @escaping () -> Bool = { true },
         completion reply: @escaping (NativeOutcome) -> Void
     ) {
@@ -3786,6 +3801,15 @@ public final class SessionServer: @unchecked Sendable {
             answer(self?.stallMarked(outcome, agentID: agentID) ?? outcome)
         } : answer
         let unavailable = { (message: String) in completion(.failure(code: NativeThreadCode.unavailable, message: message)) }
+        let authorized: @Sendable () -> Bool = { [weak self] in
+            guard transportAuthorization(), let self else { return false }
+            guard let expectedTurnSequence else { return true }
+            return self.rpcThread(forAgent: agentID)?.turnSequence == expectedTurnSequence
+        }
+        guard authorized() else {
+            completion(.result(.failure(code: "send_cancelled", message: "The work changed before the thread could switch models.")))
+            return
+        }
         if hostUpdateReserved {
             switch request {
             case .snapshot, .transcriptSnapshot, .image, .questionPreview, .subagentTranscript, .backgroundOutput, .abort: break
@@ -3803,7 +3827,8 @@ public final class SessionServer: @unchecked Sendable {
             return
         }
         // A model on another harness moves the thread there (`SessionServer+HarnessSwitch`).
-        guard let request = routeHarnessChange(request, agent: agent, reply: { completion(.result($0)) }) else { return }
+        guard let request = routeHarnessChange(request, agent: agent, authorization: authorized,
+                                               reply: { completion(.result($0)) }) else { return }
         if queuePausedExecutionAnswer(agentID: agentID, request: request, completion: { completion(.result($0)) }) { return }
         if queuePausedProjectAnswer(agentID: agentID, request: request, completion: { completion(.result($0)) }) { return }
         // Stop on the coordinator ends its current turn only; the Project keeps running (only Pause pauses it).
@@ -3827,7 +3852,7 @@ public final class SessionServer: @unchecked Sendable {
         }
         if case .transcriptSnapshot(let expectedSessionID, let beforeEntryID) = request {
             serveTranscriptSnapshot(agent: agent, leaf: leaf, expectedSessionID: expectedSessionID,
-                                    beforeEntryID: beforeEntryID, authorized: transportAuthorization, completion: completion)
+                                    beforeEntryID: beforeEntryID, authorized: authorized, completion: completion)
             return
         }
         // Why it didn't start couldn't be saved on its pane: it says so all the same, and holds nothing sent to it.
@@ -3850,7 +3875,7 @@ public final class SessionServer: @unchecked Sendable {
                 // A message to a thread that resumes on one starts it again, and waits for it as one sent to a
                 // thread not yet started does.
                 if problem.resumesOnSend == true, onNativeThreadDemand != nil, agent.movedTo == nil,
-                   fleet?.dispatch.isMoving(agentID) != true, store.state.isOrdinaryThread(agent), transportAuthorization(),
+                   fleet?.dispatch.isMoving(agentID) != true, store.state.isOrdinaryThread(agent), authorized(),
                    case .send(_, _, let operationID, _, _, _, _, _, _) = request,
                    let item = RPCThreadState.heldItem(for: request, alone: olderClient) {
                     keptStarts[sessionID]?.retrying = true
@@ -3890,7 +3915,7 @@ public final class SessionServer: @unchecked Sendable {
                 }
                 // A person's message to a thread whose pi has not started yet (a saved thread opened, a new one before its pi
                 // is bound) waits here and goes to the thread's pi as it is bound (`updatePaneSession`).
-                if agent.coordinatorFor == nil, store.state.isOrdinaryThread(agent), transportAuthorization(),
+                if agent.coordinatorFor == nil, store.state.isOrdinaryThread(agent), authorized(),
                    case .send(_, _, let operationID, _, _, _, _, _, _) = request,
                    let item = RPCThreadState.heldItem(for: request, alone: olderClient) {
                     // Nothing would carry it: the move starts no pi here, and the other Mac never hears what waits in memory.
@@ -3914,7 +3939,7 @@ public final class SessionServer: @unchecked Sendable {
         }
         if !thread.turnChangesSet { thread.setTurnChanges(changes.turns(agentID: agentID)) }
         // Stop before its harness is ready: there is no turn to end, so the start ends, and its message waits for Retry.
-        if case .abort(_, _, let operationID) = request, session.isAlive, thread.startup != nil, !thread.isServable, transportAuthorization() {
+        if case .abort(_, _, let operationID) = request, session.isAlive, thread.startup != nil, !thread.isServable, authorized() {
             startRecords[sessionID]?.requestStop(.byPerson)
             thread.startup?.finish(.cancelled)
             if case .rpc(let rpc, _) = session { rpc.kill() }
@@ -3948,7 +3973,7 @@ public final class SessionServer: @unchecked Sendable {
         let recoveryAuthority = nativeRecoveryAuthority[agentID] ?? UUID()
         if case .retry = request { nativeRecoveryAuthority[agentID] = recoveryAuthority }
         let recoveryAuthorization = { [weak self, weak thread] in
-            guard let self, let thread, transportAuthorization(), spaceAuthority != nil || standalone,
+            guard let self, let thread, authorized(), spaceAuthority != nil || standalone,
                   self.nativeRecoveryAuthority[agentID] == recoveryAuthority,
                   self.executionSpaceAuthority[agent.spaceID] == spaceAuthority,
                   !standalone || self.store.state.spaces.first(where: { $0.id == agent.spaceID }) == recoverySpace,
@@ -3995,7 +4020,7 @@ public final class SessionServer: @unchecked Sendable {
         thread.handle(request, olderClient: olderClient, startupDialogs: startupDialogs, holdsSendsWhileStarting: true,
                       recoveryBinding: CheckpointRecoveryBinding(agentID: agentID, spaceID: agent.spaceID, tabID: agent.tabID, paneID: paneID),
                       recoveryAuthorization: recoveryAuthorization, inputAuthorization: { [weak self, weak thread] in
-                          guard let self, let thread, transportAuthorization(), self.isStarted,
+                          guard let self, let thread, authorized(), self.isStarted,
                                 self.rpcThread(forAgent: agentID) === thread,
                                 !self.movingThreads.contains(agentID), self.sessions[sessionID]?.isAlive == true,
                                 let current = self.store.state.agents.first(where: { $0.id == agentID }) else { return false }
@@ -9022,8 +9047,9 @@ public final class SessionServer: @unchecked Sendable {
         let authorization = pending.authorization
         let targetAgentID = pending.agentID
         let operation = wake?.operation ?? UUID()
+        let authorizationID = authorization == nil && wake == nil ? nil : UUID()
         thread.send(id: operation, text: pending.text, delivery: .followUp, images: [], alone: true, fleetResultID: pending.fleetResultID,
-                    workReportBatch: pending.workReportBatch, fromPerson: false,
+                    workReportBatch: pending.workReportBatch, fromPerson: false, authorizationID: authorizationID,
                     authorization: { [weak self] in
                         guard authorization?() != false, let self else { return false }
                         return self.wakeAuthorization(wake, for: targetAgentID)()
@@ -9066,7 +9092,7 @@ public final class SessionServer: @unchecked Sendable {
                     continuation.resume(returning: false)
                     return
                 }
-                if let wake, wake.current(on: self, for: agentID),
+                if let wake, wake.receiptCurrent(on: self, for: agentID),
                    let thread = rpcThread(forAgent: agentID), thread.isServable {
                     // A failed history read is not evidence the previous host never
                     // sent this operation. Reconcile on the next idle wake after a full read.
@@ -9129,8 +9155,9 @@ public final class SessionServer: @unchecked Sendable {
                 }
                 thread.lastInputFromPerson = false
                 let operation = wake?.operation ?? UUID()
+                let authorizationID = authorization == nil && wake == nil ? nil : UUID()
                 thread.send(id: operation, text: text, delivery: .followUp, images: [], alone: true,
-                            fleetResultID: fleetResultID, workReportBatch: batch, fromPerson: false,
+                            fleetResultID: fleetResultID, workReportBatch: batch, fromPerson: false, authorizationID: authorizationID,
                             authorization: { [weak self] in
                                 guard authorization?() != false, let self else { return false }
                                 return self.wakeAuthorization(wake, for: agentID)()
@@ -9889,8 +9916,9 @@ public final class SessionServer: @unchecked Sendable {
             failure = thread.turnFailure
             scheduleAutomationCleanup(agentID: agentID)
         }
-        let quotaExhaustion = status == .done && !restoring
-            && (thread?.settledAssistantText.map(ProviderLimit.isQuotaExhaustion) ?? false)
+        let settledAssistantText = status == .done && !restoring ? thread?.settledAssistantText : nil
+        let quotaExhaustion = settledAssistantText.map(ProviderLimit.isQuotaExhaustion) ?? false
+        let reportText = failure == nil && !quotaExhaustion ? settledAssistantText : nil
         if let index = store.state.agents.firstIndex(where: { $0.id == agentID }) {
             let current = store.state.agents[index].status
             if current == status {
@@ -9900,7 +9928,7 @@ public final class SessionServer: @unchecked Sendable {
                 let completion = status == .done && !restoring
                     ? OrchestratorTurnCompletion(turnSequence: thread?.turnSequence,
                                                  completedAt: store.state.agents[index].completedAt,
-                                                 failure: failure, quotaExhaustion: quotaExhaustion)
+                                                 failure: failure, quotaExhaustion: quotaExhaustion, assistantText: reportText)
                     : nil
                 hopToMain { [weak self] in
                     self?.onAgentStatus?(agentID, status, failure)
@@ -9938,7 +9966,7 @@ public final class SessionServer: @unchecked Sendable {
         let completion = status == .done && !restoring
             ? OrchestratorTurnCompletion(turnSequence: thread?.turnSequence,
                                          completedAt: committedState.agents.first { $0.id == agentID }?.completedAt,
-                                         failure: failure, quotaExhaustion: quotaExhaustion)
+                                         failure: failure, quotaExhaustion: quotaExhaustion, assistantText: reportText)
             : nil
         scheduleRemoteState()
         // A dispatched thread that settled has a result to send back.
