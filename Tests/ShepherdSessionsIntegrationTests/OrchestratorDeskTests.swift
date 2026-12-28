@@ -1322,18 +1322,24 @@ struct OrchestratorDeskTests {
         #expect(s.record.work.map(\.state) == [.stopped, .stopped])
     }
 
-    @Test func stopDuringSlotWaitPreventsCreationAndResumeRunsOneWorker() async throws {
+    @Test func stopDuringCreateAndSlotWaitPreventsStaleCreationAndResumeClaimsFreshWorkers() async throws {
         let s = try await Setup()
         defer { s.stop() }
         // The first four creations hold every launch slot; W5 can only wait for one.
         let gate = Gate()
         let entered = Locked(0)
+        let rejected = Locked(0)
+        let reserved = Locked<[AgentID]>([])
         let create = Unchecked(value: try #require(s.h.server.onRemoteCreateAgent))
         s.h.server.onRemoteCreateAgent = { request, completion in
             let n = entered.withValue { $0 += 1; return $0 }
             if n <= 4 {
+                if let id = request.agentID { reserved.withValue { $0.append(id) } }
                 let done = Unchecked(value: completion)
-                Task { await gate.wait(); create.value(request) { done.value($0) } }
+                Task { await gate.wait(); create.value(request) { result in
+                    if case .failure = result { rejected.withValue { $0 += 1 } }
+                    done.value(result)
+                } }
             } else {
                 create.value(request, completion)
             }
@@ -1341,17 +1347,26 @@ struct OrchestratorDeskTests {
         _ = try await s.desk.perform(.dispatch(work: (1...5).map { .init(title: "Piece \($0)", brief: "stall") }), from: s.lead)
         try await eventuallyOnMain("four launches to reach creation", timeout: .seconds(30)) { entered.withValue { $0 } == 4 }
         try await eventuallyOnMain("W5 to wait for a slot", timeout: .seconds(30)) { s.record[5]?.isPending == true }
-        let reserved = try #require(s.record[5]?.threadID)
+        let w5 = try #require(s.record[5]?.threadID)
+        reserved.withValue { $0.append(w5) }
         try await s.desk.stop(s.lead)
         #expect(s.record[5]?.threadID == nil, "Stop during the slot wait releases the uncreated thread")
         gate.open()
-        try await eventuallyOnMain("the four held launches to land", timeout: .seconds(30)) { s.h.server.state.agents.count == 5 }
+        try await eventuallyOnMain("all four delayed callbacks to reject stale creation", timeout: .seconds(30)) { rejected.withValue { $0 } == 4 }
         #expect(entered.withValue { $0 } == 4, "the stopped wait never reaches creation")
-        #expect(!s.h.server.state.agents.contains { $0.id == reserved }, "no orphan worker is created for the stopped wait")
+        let oldIDs = Set(reserved.withValue { $0 })
+        #expect(s.h.server.state.agents.count == 1, "Stop leaves no worker from a request that had not reached add-agent")
+        #expect(s.h.server.state.agents.allSatisfy { !oldIDs.contains($0.id) }, "no stale worker is created for a held request")
         try await s.desk.resume(s.lead)
-        try await s.runs(5)
-        try await eventuallyOnMain("W5's turn to confirm", timeout: .seconds(30)) { s.record[5]?.brief == nil }
-        #expect(!s.h.server.state.agents.contains { $0.id == reserved }, "Resume runs one new worker, not the released reservation")
+        for work in 1...5 {
+            try await s.runs(work)
+            try await eventuallyOnMain("W\(work)'s resumed opening to confirm", timeout: .seconds(30)) {
+                s.record[work]?.state == .working && s.record[work]?.brief == nil
+            }
+        }
+        let resumedIDs = Set(s.record.work.compactMap(\.threadID))
+        #expect(resumedIDs.count == 5 && resumedIDs.isDisjoint(with: oldIDs), "Resume claims fresh workers for every stopped assignment")
+        #expect(s.h.server.state.agents.count == 6, "only one worker per resumed assignment exists")
         #expect(s.record[5]?.state == .working)
     }
 
@@ -1417,6 +1432,107 @@ struct OrchestratorDeskTests {
         #expect(calls.withValue { $0 } == 1)
         #expect(s.record[1]?.threadID == worker && s.h.server.state.agents.contains { $0.id == worker },
                 "the stopped worker is not orphaned when the callback returns")
+    }
+
+    @Test func stopAndResumeBeforeCreateRejectsStaleAgentAtCommit() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        let requested = Gate(), releaseFirst = Gate(), staleRejected = Gate()
+        let create = Unchecked(value: try #require(s.h.server.onRemoteCreateAgent))
+        let calls = Locked(0)
+        let staleAgent = Locked(AgentID?.none)
+        let staleBranch = Locked(String?.none)
+        s.h.server.onRemoteCreateAgent = { request, completion in
+            let call = calls.withValue { $0 += 1; return $0 }
+            if call == 1 {
+                staleAgent.withValue { $0 = request.agentID }
+                staleBranch.withValue { $0 = request.worktreeBranch }
+                requested.open()
+                let req = Unchecked(value: request)
+                let done = Unchecked(value: completion)
+                Task { @MainActor in
+                    await releaseFirst.wait()
+                    create.value(req.value) { result in
+                        if case .failure = result { staleRejected.open() }
+                        done.value(result)
+                    }
+                }
+            } else {
+                create.value(request, completion)
+            }
+        }
+
+        try await s.dispatch(.init(title: "Racing create", brief: "stall"))
+        try await bounded("the first create request") { await requested.wait() }
+        let old = try #require(staleAgent.withValue { $0 })
+        try await s.desk.stop(s.lead)
+        #expect(s.record[1]?.threadID == nil, "Stop releases the uncreated reservation")
+
+        try await s.desk.resume(s.lead)
+        try await s.runs(1)
+        try await eventuallyOnMain("the resumed opening to be committed") { s.record[1]?.state == .working }
+        let owned = try #require(s.record[1]?.threadID)
+        #expect(owned != old, "Resume claims a fresh worker while the old callback is still waiting")
+        #expect(s.thread(1)?.startedBy?.agentID == s.lead)
+
+        releaseFirst.open()
+        try await bounded("the stale add-agent commit to reject") { await staleRejected.wait() }
+        try await eventuallyOnMain("only the resumed worker to remain") {
+            s.h.server.state.agents.filter { $0.id != s.lead }.map(\.id) == [owned]
+        }
+        #expect(s.record[1]?.threadID == owned && s.record[1]?.state == .working)
+        #expect(s.h.server.state.agents.count == 2, "the rejected creation leaves no unowned agent")
+        if let branch = staleBranch.withValue({ $0 }) {
+            let worktrees = try git(["worktree", "list", "--porcelain"], in: s.repo)
+            #expect(!worktrees.contains("branch refs/heads/\(branch)"), "the rejected creation never reaches checkout preparation")
+        } else {
+            Issue.record("the stale request had no worktree branch to check")
+        }
+    }
+
+    enum SettledOpening: CaseIterable, Equatable { case failed, succeeded }
+
+    @Test(arguments: SettledOpening.allCases)
+    func settledOpeningSurvivesRestartWithoutReplay(outcome: SettledOpening) async throws {
+        let s = try await Setup()
+        let openingAtCommit = Gate(), releaseOpening = Gate()
+        defer {
+            releaseOpening.open()
+            s.stop()
+        }
+        s.desk.beforeOpeningCommit = { _ in
+            openingAtCommit.open()
+            await releaseOpening.wait()
+        }
+        try await s.dispatch(.init(title: "Interrupted opening", brief: "stall"))
+        try await s.runs(1)
+        try await bounded("opening confirmation to reach its commit") { await openingAtCommit.wait() }
+        let thread = try #require(s.record[1]?.threadID)
+        let stamp = Date().timeIntervalSince1970 * 1000
+        let failure = outcome == .failed ? "529 overloaded during opening" : nil
+        try await s.h.server.commitStateOffQueue { state in
+            guard let index = state.agents.firstIndex(where: { $0.id == thread }) else { return }
+            state.agents[index].status = .done
+            state.agents[index].lastFailure = failure
+            state.agents[index].completedAt = stamp
+        }
+
+        try s.restart()
+        releaseOpening.open()
+        switch outcome {
+        case .failed:
+            try await s.settled(1, .failed)
+            #expect(s.record[1]?.detail.contains("529 overloaded during opening") == true)
+            #expect(s.record[1]?.brief == nil, "a completed failing opening is confirmed before its failure is recorded")
+        case .succeeded:
+            try await s.settled(1, .inReview)
+            #expect(s.record[1]?.brief == nil)
+            try await eventuallyOnMain("the settled success completion to be acknowledged") { s.thread(1)?.seenCompletedAt == stamp }
+            #expect(s.thread(1)?.seenCompletedAt == stamp)
+        }
+        #expect(s.record[1]?.threadID == thread, "restart keeps the same worker assignment")
+        #expect(s.h.server.state.agents.count == 2, "recovery reports the settled opening without creating another worker")
+        #expect(s.h.server.state.agents.first { $0.id == thread }?.lastFailure == failure)
     }
 
     @Test func missingReceiptFailsSafeWithNoDuplicate() async throws {

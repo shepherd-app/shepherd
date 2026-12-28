@@ -390,7 +390,7 @@ extension SessionServer {
             }
         }
         return try await startNewAgentWithReceipt(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp,
-                                                 prepare: prepare)
+                                                 prepare: prepare, authorized: request.orchestratorCreationAuthorization)
     }
 
     /// A client's action on one of its threads.

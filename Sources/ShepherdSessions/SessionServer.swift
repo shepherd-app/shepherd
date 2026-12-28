@@ -11101,7 +11101,16 @@ public final class SessionServer: @unchecked Sendable {
     /// observers from seeing an orphan tab and gives the GUI one canonical
     /// snapshot to adopt instead of racing two mutation broadcasts.
     public func addAgent(_ agent: Agent, withTab tab: ShepherdCore.Tab) async throws {
+        try await addAgent(agent, withTab: tab, authorized: { _ in true })
+    }
+
+    /// Adds a top-level agent only while the request's host-local authority still holds in this state commit.
+    func addAgent(_ agent: Agent, withTab tab: ShepherdCore.Tab,
+                  authorized: @escaping @Sendable (ShepherdState) -> Bool) async throws {
         try await mutateStateOffQueue { state in
+            guard authorized(state) else {
+                throw AgentStartFailure(message: "The Orchestrator assignment changed before its worker was created.")
+            }
             try self.validateProjectAgentCreation(agent)
             try self.validateExecutionAgentCreation(agent, tab: tab)
             guard !state.agents.contains(where: { $0.id == agent.id }) else {

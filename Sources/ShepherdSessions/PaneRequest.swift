@@ -35,6 +35,9 @@ public struct RemoteCreateAgentRequest: Sendable {
     public var startedBy: StartedBy?
     /// The thread is an Orchestrator from its first start (`Agent.orchestrator`).
     public var orchestrator = false
+    /// A local Orchestrator worker's live assignment check, evaluated in the state commit that adds the agent.
+    /// This stays on the host callback object and is never sent over the wire.
+    var orchestratorCreationAuthorization: (@Sendable (ShepherdState) -> Bool)?
     /// A Goal loop's step another Mac of the fleet placed here (`FleetDispatchRecord.loopStep`): the thread is that loop's
     /// automation agent, with its step's tool (`SHEPHERD_LOOP_STEP`) and nothing that starts other loops. Never from a client.
     public var automationOrigin: AutomationOrigin?

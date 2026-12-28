@@ -91,6 +91,16 @@ extension SessionServer {
     public func startNewAgentWithReceipt(_ config: NewAgentConfig, launch: AgentLaunchSettings, defaultServiceTier: ServiceTier,
                                          mcp: @escaping AgentSpawn.MCP = { _, _, _, _, _ in nil },
                                          prepare: (@MainActor (AgentID) async throws -> Void)? = nil) async throws -> AgentStartupReceipt {
+        try await startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: defaultServiceTier,
+                                           mcp: mcp, prepare: prepare, authorized: nil)
+    }
+
+    /// Host callback variant that checks a caller's live assignment in the serialized add-agent commit.
+    @MainActor
+    func startNewAgentWithReceipt(_ config: NewAgentConfig, launch: AgentLaunchSettings, defaultServiceTier: ServiceTier,
+                                  mcp: @escaping AgentSpawn.MCP,
+                                  prepare: (@MainActor (AgentID) async throws -> Void)?,
+                                  authorized: (@Sendable (ShepherdState) -> Bool)?) async throws -> AgentStartupReceipt {
         guard state.spaces.contains(where: { $0.id == config.spaceID }) else {
             throw AgentStartFailure(message: "space no longer exists")
         }
@@ -102,7 +112,7 @@ extension SessionServer {
         defer { creatingAgents.remove(id) }
         let admission = try await launchAdmission(config, id: id)
         return try await startAdmitted(id: id, admission: admission, launch: launch,
-                                       defaultServiceTier: defaultServiceTier, mcp: mcp, prepare: prepare)
+                                       defaultServiceTier: defaultServiceTier, mcp: mcp, prepare: prepare, authorized: authorized)
     }
 
     /// Starts an agent from a preflight admission (design creation): consumes the carried
@@ -122,21 +132,26 @@ extension SessionServer {
         try LaunchFence.checkAuthority(key: admission.key, resume: admission.resume,
                                        kestrelResume: admission.kestrelResume, offer: harnessOffer)
         return try await startAdmitted(id: id, admission: admission, launch: launch,
-                                       defaultServiceTier: defaultServiceTier, mcp: mcp, prepare: nil)
+                                       defaultServiceTier: defaultServiceTier, mcp: mcp, prepare: nil, authorized: nil)
     }
 
     /// Commits one admission: the launch it verified, fenced from here to the process.
     @MainActor
     private func startAdmitted(id: AgentID, admission: Admission, launch: AgentLaunchSettings, defaultServiceTier: ServiceTier,
                                mcp: @escaping AgentSpawn.MCP,
-                               prepare: (@MainActor (AgentID) async throws -> Void)?) async throws -> AgentStartupReceipt {
+                               prepare: (@MainActor (AgentID) async throws -> Void)?,
+                               authorized: (@Sendable (ShepherdState) -> Bool)?) async throws -> AgentStartupReceipt {
         let (config, engine) = (admission.config, admission.engine)
         try Task.checkCancellation()
         var (agent, tab, _) = config.thread(id: id, in: state, defaultServiceTier: defaultServiceTier)
         if engine != .pi { agent.engine = engine }
         // From its first push: lists never show it idle or at work before its harness is up.
         agent.startPhase = .starting
-        try await addAgent(agent, withTab: tab)
+        if let authorized {
+            try await addAgent(agent, withTab: tab, authorized: authorized)
+        } else {
+            try await addAgent(agent, withTab: tab)
+        }
         StartTimeline.mark("thread.added", id.rawValue)
         var started: SessionID?
         do {
