@@ -1317,6 +1317,10 @@ public final class SessionServer: @unchecked Sendable {
     private var unboundStarts: [AgentID: NativeStartProblem] = [:]
     /// Server queue: the threads moving to another harness (`SessionServer+HarnessSwitch`), by agent.
     var harnessSwitches: [AgentID: HarnessSwitchPending] = [:]
+    /// Server queue: a stopped card's staged model pick, by agent: on the agent record without
+    /// moving or sending, until the explicit authorized Retry starts it. Bound to the hold it
+    /// reviewed; a changed hold drops it. Carried across in-place updates (`HostHandoff`).
+    var stagedModelPicks: [AgentID: StagedModelPick] = [:]
     /// How long a hand-off waits for the engine it started to serve the thread.
     var handOffStartLimit = Duration.seconds(120)
     /// The most conversation a move hands over as text, by the model's window.
@@ -1354,12 +1358,15 @@ public final class SessionServer: @unchecked Sendable {
         /// nil for a stop Shepherd asked for.
         var problem: NativeStartProblem?
         /// The held messages its pi never read (a new agent's opening prompt, sends while pi started): they go to the pi Retry starts.
-        var openingPrompts: [RPCThreadState.QueueItem] = []
+        var revision = UUID()
+        var openingPrompts: [RPCThreadState.QueueItem] = [] {
+            didSet { revision = UUID() }
+        }
         /// Retry is starting pi again: the thread is starting until the new pi is bound.
         var retrying = false
     }
     /// `generation` of the snapshot a kept start answers with.
-    static let startProblemGeneration = "start-problem"
+    static let startProblemGeneration = HeldOpening.cardGeneration
     /// RPC sessions whose thread serves but that no agent's pane is bound to yet
     /// (`onNativeThreadServable` waits for the binding).
     private var unannouncedServable: Set<SessionID> = []
@@ -3844,7 +3851,9 @@ public final class SessionServer: @unchecked Sendable {
         // A pi that stopped, before it served or on its own after: its agent waits, and says why (or
         // that Retry is starting it again).
         if let sessionID = leaf.sessionID, let kept = keptStarts[sessionID], sessions[sessionID]?.isAlive != true {
-            if !kept.retrying, let problem = kept.problem {
+            if !kept.retrying, var problem = kept.problem {
+                // The card reviews what Retry would send: its identity goes back with the Retry.
+                problem.heldOpening = heldIdentity(sessionID)
                 // A message to a thread that resumes on one starts it again, and waits for it as one sent to a
                 // thread not yet started does.
                 if problem.resumesOnSend == true, onNativeThreadDemand != nil, agent.movedTo == nil,
@@ -10544,6 +10553,10 @@ public final class SessionServer: @unchecked Sendable {
             // A pi started again in place of one that stopped takes over the
             // opening prompt that one never read.
             if let previous, previous != sessionID, let kept = self.keptStarts.removeValue(forKey: previous) {
+                // The hold is consumed: no staged pick reviews anything anymore.
+                if let owner = before.tabs.first(where: { $0.id == tabID })?.layout.leaf(withID: paneID)?.agentID {
+                    self.stagedModelPicks[owner] = nil
+                }
                 self.startProblemCleared(kept, sessionID: sessionID ?? previous)
                 if let sessionID, self.keptStarts[sessionID] != nil {
                     // The replacement also exited before its pane was bound.
@@ -11424,6 +11437,7 @@ public final class SessionServer: @unchecked Sendable {
             self.waitingForPi[agentID] = nil
             self.askedWithoutPi[agentID] = nil
             self.unboundStarts[agentID] = nil
+            self.stagedModelPicks[agentID] = nil
             var tracked = Set<OwnedProcessTree.Birth>()
             for sessionID in layoutSessions {
                 // A stopped pi's session is already retired; its kept start (and the opening
@@ -11501,6 +11515,7 @@ public final class SessionServer: @unchecked Sendable {
             keptStarts.removeValue(forKey: session)
             killSessionOnQueue(session)
         }
+        stagedModelPicks[agentID] = nil
         return true
     }
 
@@ -12762,6 +12777,98 @@ public final class SessionServer: @unchecked Sendable {
     /// The first message a thread's stopped harness never read, by its operation: it goes only when the person retries.
     func heldOpening(sessionID: SessionID) async -> UUID? {
         await enqueueValue { self.sessions[sessionID]?.isAlive == true ? nil : self.keptStarts[sessionID]?.openingPrompts.first?.entry.id }
+    }
+
+    /// Server queue: the reviewed identity of what `sessionID` holds, for Retry to carry back.
+    func heldIdentity(_ session: SessionID) -> HeldOpening? {
+        guard let kept = keptStarts[session], let item = kept.openingPrompts.first else { return nil }
+        return HeldOpening(sessionID: session, operationID: item.entry.id, revision: kept.revision,
+                           operations: kept.openingPrompts.map(\.entry.id),
+                           imageCounts: kept.openingPrompts.map { $0.images.count })
+    }
+
+    /// Server queue: Retry validated this hold and its replacement isn't bound yet.
+    func isRetrying(_ session: SessionID) -> Bool { keptStarts[session]?.retrying == true }
+
+    /// Server queue: whether `retry` authorizes the held set now: the same agent's bound dead
+    /// session, and the exact set its card reviewed.
+    func currentHold(_ retry: HeldOpening, agent: AgentID) -> Bool {
+        !movingThreads.contains(agent) && agentID(forSession: retry.sessionID) == agent
+            && heldIdentity(retry.sessionID) == retry && sessions[retry.sessionID]?.isAlive != true
+    }
+
+    /// A restart's authority over the held set. A reviewed identity must still match exactly;
+    /// a bare restart sends only a legacy-establishable hold (one fresh message on this
+    /// agent's bound dead session, not already being retried), and never an ambiguous,
+    /// stale, already-retried, or moved one. Ordinary restarts (nothing held) always pass.
+    /// A staged model pick must still be the agent record's own: Retry runs the reviewed
+    /// choice, never what replaced it.
+    func authorizeRetry(_ retry: HeldOpening?, sessionID: SessionID, agentID: AgentID, model: String? = nil) async throws {
+        let verdict = await enqueueValue { self.retryVerdict(retry, sessionID: sessionID, agentID: agentID, model: model) }
+        try Self.checkRetryVerdict(verdict)
+    }
+
+    /// Server queue: `authorizeRetry`'s verdict and the start it allows, in one turn, so no model
+    /// pick stages between them: the engine Retry starts is the one it reviewed. Admission is
+    /// single-flight: a second Retry while one owns the hold coalesces onto it, answering
+    /// success without starting another engine. A legitimate later Retry arrives after
+    /// failure, on a fresh kept start that isn't retrying. Returns whether the caller owns
+    /// the start. Throws as `authorizeRetry` does.
+    func authorizeAndBeginRetry(_ retry: HeldOpening?, sessionID: SessionID, agentID: AgentID, model: String? = nil) async throws -> Bool {
+        let (verdict, admitted) = await enqueueValue { () -> (RetryVerdict, Bool) in
+            let verdict = self.retryVerdict(retry, sessionID: sessionID, agentID: agentID, model: model)
+            guard verdict == .proceed, let kept = self.keptStarts[sessionID] else { return (verdict, true) }
+            guard !kept.retrying else { return (verdict, false) }
+            self.keptStarts[sessionID]?.retrying = true
+            self.startProblemCleared(kept, sessionID: sessionID)
+            if kept.problem?.kind != .stopped, let agent = self.agentID(forSession: sessionID) {
+                self.announceStartPhase(.starting, agentID: agent)
+            }
+            return (verdict, true)
+        }
+        try Self.checkRetryVerdict(verdict)
+        return admitted
+    }
+
+    /// Server queue: what a restart may do with the held set.
+    enum RetryVerdict { case proceed, stale, unreviewed, unreviewable, choiceChanged }
+
+    /// Server queue: the verdict behind `authorizeRetry` and `authorizeAndBeginRetry`.
+    func retryVerdict(_ retry: HeldOpening?, sessionID: SessionID, agentID: AgentID, model: String? = nil) -> RetryVerdict {
+        guard let kept = keptStarts[sessionID], !kept.openingPrompts.isEmpty else { return .proceed }
+        if let retry {
+            guard currentHold(retry, agent: agentID) else { return .stale }
+        } else {
+            guard !movingThreads.contains(agentID),
+                  self.agentID(forSession: sessionID) == agentID,
+                  kept.problem != nil, !kept.retrying,
+                  kept.openingPrompts.count == 1 else { return .unreviewed }
+        }
+        // A held set carrying what no review can show (page elements) is refused with
+        // the reason and the remedy, even with the reviewed identity. What the hold can't
+        // be sent on decides before which engine would send it.
+        if kept.openingPrompts.contains(where: { !$0.entry.elements.isEmpty }) { return .unreviewable }
+        if let staged = stagedModelPick(for: agentID, heldSession: sessionID, revision: kept.revision) {
+            let overrideModel = model.map { AgentEngine.parse($0).model }
+            guard (store.state.agents.first(where: { $0.id == agentID })?.engine ?? .pi) == staged.target,
+                  store.state.agents.first(where: { $0.id == agentID })?.model == staged.model,
+                  overrideModel == nil || overrideModel == staged.model else { return .choiceChanged }
+        }
+        return .proceed
+    }
+
+    private static func checkRetryVerdict(_ verdict: RetryVerdict) throws {
+        switch verdict {
+        case .proceed: return
+        case .stale:
+            throw RemoteCreateAgentError("That Retry is stale: the held message changed. Review the thread and Retry again.")
+        case .unreviewed:
+            throw RemoteCreateAgentError("Retry from the thread's card so the held message is reviewed first.")
+        case .unreviewable:
+            throw RemoteCreateAgentError("Retry can't send the held message: it carries page elements no review can show. Delete this thread and send it again.")
+        case .choiceChanged:
+            throw RemoteCreateAgentError("The thread's model changed. Review the thread and Retry again.")
+        }
     }
 
     /// Server queue: where the agent's first start stands, for every client's lists. Live, as a status is.
@@ -14114,6 +14221,8 @@ public final class SessionServer: @unchecked Sendable {
                                              holdsMessage: thread?.unreadOpeningPrompts.isEmpty == false)
             }
             keptStarts[sessionID] = KeptStart(problem: problem, openingPrompts: thread?.unreadOpeningPrompts ?? [])
+            // A new hold supersedes any staged pick: it reviewed an older attempt.
+            if let agent { stagedModelPicks[agent] = nil }
             // A stop Shepherd asked for is followed by what it stopped it for.
             if let agent { announceStartPhase(problem.flatMap { $0.kind == .stopped ? nil : .cantStart }, agentID: agent) }
             if let problem, problem.kind == .stopped, let agent {
@@ -15345,7 +15454,8 @@ extension SessionServer {
                                      received: pending.received, dispatched: pending.dispatched)
             },
             nextDeliveryID: nextPeerDeliveryID,
-            kept: keptStarts.map { HostHandoff.Kept(session: $0.key, problem: $0.value.problem, openingPrompts: $0.value.openingPrompts) },
+            kept: keptStarts.map { HostHandoff.Kept(session: $0.key, problem: $0.value.problem, openingPrompts: $0.value.openingPrompts,
+                                                    revision: $0.value.revision) },
             retired: retiredRPCSessions, waitingForEngine: waitingForPi,
             moves: harnessSwitches.map {
                 HostHandoff.Move(agentID: $0.key, operationID: $0.value.operationID, target: $0.value.target, model: $0.value.model,
@@ -15355,7 +15465,11 @@ extension SessionServer {
             mcpRefreshes: pendingMCPRefreshes.map {
                 HostHandoff.MCPRefresh(agentID: $0.key, sessionID: $0.value.sessionID, assignment: $0.value.assignment)
             }
-                .sorted { $0.agentID.rawValue < $1.agentID.rawValue })
+                .sorted { $0.agentID.rawValue < $1.agentID.rawValue },
+            stagedPicks: stagedModelPicks.filter {
+                keptStarts[$0.value.heldSession].map(\.revision) == $0.value.heldRevision
+            },
+            completedSwitches: harnessSwitchResults.map { HostHandoff.SwitchResult(id: $0.id, result: $0.result) })
     }
 
     /// Server queue, once the agents and their connections are back.
@@ -15377,7 +15491,10 @@ extension SessionServer {
                 if !kept.openingPrompts.isEmpty { waitingForPi[agent, default: []] += kept.openingPrompts }
                 continue
             }
-            keptStarts[kept.session] = KeptStart(problem: kept.problem, openingPrompts: kept.openingPrompts)
+            var restored = KeptStart(problem: kept.problem, openingPrompts: kept.openingPrompts)
+            // The held set keeps its identity, so Retries reviewed before the update still authorize.
+            if let revision = kept.revision { restored.revision = revision }
+            keptStarts[kept.session] = restored
             if let problem = kept.problem, problem.kind != .stopped, let agent = agentID(forSession: kept.session) {
                 announceStartPhase(.cantStart, agentID: agent)
             }
@@ -15387,6 +15504,16 @@ extension SessionServer {
             }
         }
         waitingForPi.merge(held.waitingForEngine) { $1 + $0 }
+        // A staged pick comes over with the hold it reviewed; without it the agent record
+        // still carries the choice, and Retry runs it as an unstaged one.
+        for (agentID, staged) in held.stagedPicks ?? [:]
+            where keptStarts[staged.heldSession].map(\.revision) == staged.heldRevision {
+            stagedModelPicks[agentID] = staged
+        }
+        // A replay after the update answers as it did: a superseded operation stages nothing.
+        for carried in held.completedSwitches ?? [] where !harnessSwitchResults.contains(where: { $0.id == carried.id }) {
+            harnessSwitchResults.append((id: carried.id, result: carried.result))
+        }
         for move in held.moves {
             guard let thread = rpcThread(forAgent: move.agentID) else { continue }
             if let assignment = move.mcpRefreshAssignment,

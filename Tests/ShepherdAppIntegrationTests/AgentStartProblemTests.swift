@@ -274,4 +274,98 @@ struct AgentStartProblemTests {
         try await eventuallyOnMain("pi to serve its new conversation", timeout: .seconds(20)) { store.ready }
         #expect(store.startProblem == nil && !vm.cannotStart.contains(id))
     }
+
+    /// The Mac's Retry carries what its card reviewed: two held messages go exactly once
+    /// each on it. (A bare Retry would refuse a multi-message hold as unreviewed.)
+    @Test func retryFromTheMacSendsEveryHeldMessageOnce() async throws {
+        try StubPi.installAsEngine()
+        let app = try AppHarness()
+        defer { app.stop() }
+        let gate = app.dir.appendingPathComponent("hold-messages")
+        try Self.configurePi(in: app.dir, ["gate": gate.lastPathComponent])
+        let space = Fixture.space(path: app.dir.path)
+        var fixture = Fixture.agent("worker", in: space, piSession: SessionID())
+        fixture.agent.model = "stub/model-a"
+        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [fixture]))
+        let id = fixture.agent.id, server = app.server
+        let store = vm.threadStores.store(for: id)
+        let polling = Task { await store.run(request: { try await server.nativeThread(agentID: id, request: $0) }) }
+        defer { polling.cancel(); store.stop() }
+        let launches = { StubPi.launches().filter { $0.env["SHEPHERD_AGENT_ID"] == id.rawValue }.count }
+        try await eventuallyOnMain("pi to start and wait at the gate", timeout: .seconds(20)) { launches() == 1 }
+        for text in ["held alpha", "held bravo"] {
+            let sent = try await server.nativeThread(agentID: id, request: .send(expectedSessionID: "",
+                generation: "", operationID: UUID(), text: text, delivery: .followUp))
+            guard case .accepted = sent else { Issue.record("send not held: \(sent)"); return }
+        }
+        let pid = try await server.enqueue { @Sendable [server] in
+            try #require(server.rpcThread(forAgent: id)).session.processIdentifier
+        }
+        #expect(kill(pid, SIGKILL) == 0)
+        try await eventuallyOnMain("the card to review the hold", timeout: .seconds(20)) { store.startProblem?.heldOpening != nil }
+        #expect(store.startProblem?.heldOpening?.operations?.count == 2, "the Mac reviews both held messages")
+        try Self.healPi(in: app.dir)
+        vm.retryAgentStart(id)
+        #expect(store.startProblem == nil && store.starting, "Retry takes the banner away at once")
+        try await eventuallyOnMain("pi to serve after Retry", timeout: .seconds(20)) { store.ready }
+        #expect(launches() == 2)
+        try await eventuallyOnMain("both held messages to send", timeout: .seconds(20)) {
+            store.messages.contains { $0.role == "user" && $0.blocks.contains { $0.text == "held alpha" } }
+                && store.messages.contains { $0.role == "user" && $0.blocks.contains { $0.text == "held bravo" } }
+        }
+        let users = store.messages.filter { $0.role == "user" }.flatMap(\.blocks).map(\.text)
+        #expect(users.filter { $0 == "held alpha" }.count == 1)
+        #expect(users.filter { $0 == "held bravo" }.count == 1)
+    }
+
+    /// Another client stages its choice while this Mac's card still reviews its own: the
+    /// Mac's Retry names the superseded choice and is refused, starting nothing, and the
+    /// stage and the hold stand. (The stale mirror is pinned: sync would heal it after.)
+    @Test func retryFromAStaleMacCardRefusesTheSupersededChoice() async throws {
+        try StubPi.installAsEngine()
+        let app = try AppHarness()
+        defer { app.stop() }
+        let gate = app.dir.appendingPathComponent("hold-one")
+        try Self.configurePi(in: app.dir, ["gate": gate.lastPathComponent])
+        let space = Fixture.space(path: app.dir.path)
+        var fixture = Fixture.agent("worker", in: space, piSession: SessionID())
+        fixture.agent.model = "stub/model-a"
+        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [fixture]))
+        let id = fixture.agent.id, server = app.server
+        let store = vm.threadStores.store(for: id)
+        let polling = Task { await store.run(request: { try await server.nativeThread(agentID: id, request: $0) }) }
+        defer { polling.cancel(); store.stop() }
+        let launches = { StubPi.launches().filter { $0.env["SHEPHERD_AGENT_ID"] == id.rawValue }.count }
+        try await eventuallyOnMain("pi to start and wait at the gate", timeout: .seconds(20)) { launches() == 1 }
+        let sent = try await server.nativeThread(agentID: id, request: .send(expectedSessionID: "",
+            generation: "", operationID: UUID(), text: "held solo", delivery: .followUp))
+        guard case .accepted = sent else { Issue.record("send not held: \(sent)"); return }
+        let pid = try await server.enqueue { @Sendable [server] in
+            try #require(server.rpcThread(forAgent: id)).session.processIdentifier
+        }
+        #expect(kill(pid, SIGKILL) == 0)
+        try await eventuallyOnMain("the card to review the hold", timeout: .seconds(20)) { store.startProblem?.heldOpening != nil }
+        let held = try #require(store.startProblem?.heldOpening)
+        try await eventuallyOnMain("the mirror to show the reviewed model") {
+            vm.state.agents.first { $0.id == id }?.model == "stub/model-a"
+        }
+        // Another client stages its choice; this Mac's mirror still reviews its own.
+        let staged = try await server.nativeThread(agentID: id, request: .setModel(expectedSessionID: "",
+            generation: "", operationID: UUID(), model: "stub/model-b"))
+        guard case .accepted = staged else { Issue.record("pick not staged: \(staged)"); return }
+        if let index = vm.state.agents.firstIndex(where: { $0.id == id }) {
+            vm.state.agents[index].model = "stub/model-a"
+        }
+        vm.retryAgentStart(id)
+        try await eventuallyOnMain("the refusal to surface", timeout: .seconds(20)) {
+            vm.actionError?.title == "Couldn’t start the agent"
+        }
+        #expect(vm.actionError?.message.contains("model changed") == true)
+        #expect(launches() == 1, "nothing starts on a superseded choice")
+        #expect(server.state.agents.first { $0.id == id }?.model == "stub/model-b")
+        guard case .snapshot(let snapshot) = try await server.nativeThread(agentID: id, request: .snapshot()),
+              snapshot.startProblem?.heldOpening == held else {
+            Issue.record("the hold changed under the refused Retry"); return
+        }
+    }
 }
