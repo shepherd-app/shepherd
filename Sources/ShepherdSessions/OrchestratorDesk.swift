@@ -544,11 +544,10 @@ final class OrchestratorDesk {
     }
 
     /// GitHub's word on a worker's pull request, from `PullRequestLinks`. Only a change listens.
-    /// Ownership needs proof: a head naming the owned branch, or links' asked-site validation for
-    /// a headless answer. Without either nothing attaches, replaces, settles or retires. A merge of
-    /// the exact recorded pull request settles wherever the checkout is, but only naming its head.
-    /// The thread's link itself is kept regardless.
-    func pullRequestSeen(_ agent: AgentID, _ link: ThreadPullRequest?, validated: Bool = false) {
+    /// Ownership needs a name: only a head matching the owned branch attaches or replaces, and
+    /// only a merge of the exact recorded pull request settles wherever the checkout is. A headless
+    /// answer never establishes work identity. The thread's link itself is kept regardless.
+    func pullRequestSeen(_ agent: AgentID, _ link: ThreadPullRequest?) {
         guard let id = leadID(of: agent) else { return }
         let site = Self.callbackSite(of: agent, on: server)
         let previous = noting
@@ -566,12 +565,10 @@ final class OrchestratorDesk {
             let recordedMerge = seen.merged && !link.headRefName.isEmpty
                 && item.pullRequest.map({ $0.number == seen.number && $0.url == seen.url }) == true
             if !recordedMerge {
-                // A headless answer attaches only on links' asked-site proof, and never settles:
-                // an empty head can't name what it would retire.
-                guard !link.headRefName.isEmpty || validated else { return }
+                // Only a head matching the owned branch attaches or replaces: an empty head —
+                // however it arrived — never establishes work identity.
                 guard let site, let fresh = Self.callbackSite(of: agent, on: server), fresh == site,
-                      let branch = fresh.branch,
-                      branch == link.headRefName || (!seen.merged && link.headRefName.isEmpty) else { return }
+                      let branch = fresh.branch, branch == link.headRefName else { return }
             }
             guard seen != item.pullRequest || seen.merged else { return }
             guard (try? await change(id, { lead, now in lead.pullRequestSeen(agent, seen, at: now) })) == true else { return }

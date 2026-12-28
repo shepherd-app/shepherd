@@ -682,12 +682,12 @@ struct OrchestratorDeskTests {
         #expect((try? await blocking({ try box.value.readReply(timeout: .milliseconds(300)) })) == nil)
         let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 2)
         var head = "head2"
+        let thread = try #require(s.thread(2))
         s.h.server.servePullRequestLinks(.init(closeOnMerge: { false }, lookup: { _ in
-            ThreadPullRequest(ref: ref, state: .open, headRefOid: head)
+            ThreadPullRequest(ref: ref, state: .open, headRefName: thread.worktreeBranch ?? "", headRefOid: head)
         }, removeWorktreeAgent: { _ in nil }))
         _ = try await s.desk.perform(.review(work: 2, head: "head2", action: .verifying, evidence: "Running suite"), from: s.lead)
         #expect(s.record[2]?.reviewMark?.action == .verifying)
-        let thread = try #require(s.thread(2))
         head = "next"
         await s.h.server.pullRequestLinks?.refresh(thread.id)
         try await eventuallyOnMain("mark revoked") { s.record[2]?.reviewMark == nil }
@@ -787,7 +787,7 @@ struct OrchestratorDeskTests {
                 throw URLError(.notConnectedToInternet)
             }
             return ThreadPullRequest(ref: .init(kind: .pullRequest, repo: "acme/shop", number: 10),
-                                     state: .open, headRefOid: "new")
+                                     state: .open, headRefName: worker.worktreeBranch ?? "", headRefOid: "new")
         }, removeWorktreeAgent: { _ in nil })
         let links = s.h.server.servePullRequestLinks(hosting)
         await links.poll()
@@ -841,7 +841,7 @@ struct OrchestratorDeskTests {
         try await s.settled(1, .inReview)
         let worker = try #require(s.thread(1))
         let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 10)
-        var link = ThreadPullRequest(ref: ref, state: .open, headRefOid: "abc")
+        var link = ThreadPullRequest(ref: ref, state: .open, headRefName: worker.worktreeBranch ?? "", headRefOid: "abc")
         link.checks = .absent
         var offline = true
         let calls = Locked(0)
@@ -1638,10 +1638,10 @@ struct OrchestratorDeskTests {
         try await s.runs(1)
         let worker = try #require(s.thread(1))
         var closed = ThreadPullRequest(ref: .init(kind: .pullRequest, repo: "acme/shop", number: 9),
-                                       state: .closed, headRefOid: "old")
+                                       state: .closed, headRefName: worker.worktreeBranch ?? "", headRefOid: "old")
         closed.checks = .passed
         let replacement = ThreadPullRequest(ref: .init(kind: .pullRequest, repo: "acme/shop", number: 10),
-                                            state: .open, headRefOid: "new")
+                                            state: .open, headRefName: worker.worktreeBranch ?? "", headRefOid: "new")
         var answer: ThreadPullRequest? = closed
         var calls = 0
         let hosting = PullRequestLinkHosting(closeOnMerge: { false }, lookup: { cwd in
@@ -2014,9 +2014,10 @@ struct OrchestratorDeskTests {
         #expect(s.thread(1) != nil && FileManager.default.fileExists(atPath: path), "nothing retired")
     }
 
-    /// Links' asked-site proof lets a headless sighting attach — but never settle: the same
-    /// identity merged without a name is refused, on the branch and after leaving it.
-    @Test func aValidatedEmptyHeadMayAttachButNeverSettle() async throws {
+    /// Without a named match nothing attaches, replaces or settles: an empty-head open for a
+    /// new identity leaves the recorded one alone, and the same identity merged naming another
+    /// branch settles nothing. The thread's own link still reads both answers.
+    @Test func withoutANamedMatchNothingAttachesReplacesOrSettles() async throws {
         let s = try await Setup()
         defer { s.stop() }
         try await s.dispatch(.init(title: "Refunds", brief: "Say hello"))
@@ -2024,34 +2025,59 @@ struct OrchestratorDeskTests {
         try await s.settled(1, .inReview)
         let worker = try #require(s.thread(1))
         let path = try #require(worker.worktreePath)
-        let merged = Locked(false)
+        let branch = worker.worktreeBranch ?? ""
+        let owned = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 100)
+        let other = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 999)
+        // 0: the owned open pull request; 1: an empty-head open for another identity;
+        // 2: that identity merged, naming another branch.
+        let phase = Locked(0)
         let hosting = PullRequestLinkHosting(closeOnMerge: { false }, lookup: { cwd in
             guard cwd == path else { return nil }
-            return ThreadPullRequest(ref: ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 999),
-                                     state: merged.current ? .merged : .open, headRefOid: "zzz")
+            switch phase.current {
+            case 0:
+                return ThreadPullRequest(ref: owned, state: .open, headRefName: branch, headRefOid: "abc")
+            case 1:
+                return ThreadPullRequest(ref: other, state: .open, headRefOid: "zzz")
+            default:
+                return ThreadPullRequest(ref: other, state: .merged, headRefName: "feature/other", headRefOid: "zzz")
+            }
         }, removeWorktreeAgent: { _ in nil })
         let links = s.h.server.servePullRequestLinks(hosting)
         await links.poll()
-        try await eventuallyOnMain("headless sighting linked") { s.record[1]?.pullRequest?.number == 999 }
-        merged.withValue { $0 = true }
-        await links.poll()
-        #expect(links.links[worker.id]?.state == .merged, "the thread's own link still reads the merge")
-        _ = try git(["switch", "-qc", "feature/pickup"], in: URL(fileURLWithPath: path))
+        try await eventuallyOnMain("PR linked") { s.record[1]?.pullRequest?.number == 100 }
         try await s.h.server.commitStateOffQueue { state in
-            let index = try #require(state.agents.firstIndex { $0.id == worker.id })
-            state.agents[index].worktreeBranch = "feature/pickup"
-            state.agents[index].worktreeBase = "origin/main"
-            state.agents[index].checkout = AgentCheckout(branch: "feature/pickup", changedFiles: 0)
+            let index = try #require(state.agents.firstIndex { $0.id == s.lead })
+            var lead = try #require(state.agents[index].orchestrator)
+            // Fixed clock: the mutation re-runs to commit, and wall time would never converge.
+            try lead.markReview(1, head: "abc", action: .verifying, evidence: "Build", proof: nil, at: Date(timeIntervalSince1970: 1_700_000_000))
+            state.agents[index].orchestrator = lead
         }
+
+        phase.withValue { $0 = 1 }
         await links.poll()
-        // Chained behind every callback: when it links, both merges have been heard too.
+        #expect(links.links[worker.id]?.ref.number == 999, "the thread's link reads the sighting")
+        // Chained behind it, flipping checks visibly on the owned head: when it lands, the
+        // headless open ran first — and the mark it would have killed is still there.
+        s.desk.pullRequestSeen(worker.id, {
+            var link = ThreadPullRequest(ref: owned, state: .open, headRefName: branch, headRefOid: "abc")
+            link.checks = .passed
+            return link
+        }())
+        try await eventuallyOnMain("waiter flipped checks") { s.record[1]?.pullRequest?.checks == .passed }
+        #expect(s.record[1]?.pullRequest?.number == 100, "the headless open attached nothing")
+        #expect(s.record[1]?.reviewMark?.action == .verifying, "the headless open replaced nothing")
+
+        phase.withValue { $0 = 2 }
+        await links.poll()
+        #expect(links.links[worker.id]?.state == .merged, "the thread's link reads the merge")
+        // Chained behind it, naming the owned branch: when it links, the foreign merge ran first.
         s.desk.pullRequestSeen(worker.id, ThreadPullRequest(
-            ref: ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 103),
-            state: .open, headRefName: "feature/pickup", headRefOid: "ghi"))
+            ref: ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 101),
+            state: .open, headRefName: branch, headRefOid: "def"))
         try await eventuallyOnMain("waiter linked or wrongly settled") {
-            s.record[1]?.pullRequest?.number == 103 || s.record[1]?.state == .merged
+            s.record[1]?.pullRequest?.number == 101 || s.record[1]?.state == .merged
         }
-        #expect(s.record[1]?.pullRequest?.number == 103, "neither merge settled")
+        #expect(s.record[1]?.pullRequest?.number == 101, "the foreign merge settled nothing")
         #expect(s.record[1]?.state == .inReview)
         #expect(s.thread(1) != nil && FileManager.default.fileExists(atPath: path), "nothing retired")
     }
