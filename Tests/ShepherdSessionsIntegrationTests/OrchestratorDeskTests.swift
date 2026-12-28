@@ -990,9 +990,18 @@ struct OrchestratorDeskTests {
     @Test func workARestartInterruptedIsToldToGoOnOnce() async throws {
         let s = try await Setup()
         defer { s.stop() }
-        try await s.dispatch(.init(title: "Cut short", brief: "stall"))
-        try await eventuallyOnMain("its thread", timeout: .seconds(30)) { s.thread(1) != nil && s.record[1]?.brief == nil }
-        try await s.updateHost {}
+        try await s.dispatch(.init(title: "Cut short", brief: "Say hello"))
+        try await s.updateHost {
+            try await eventuallyOnMain("its thread to start while the old host is gone", timeout: .seconds(60)) {
+                guard let id = s.record[1]?.threadID else { return false }
+                return s.h.server.queue.sync { s.h.server.rpcThread(forAgent: id)?.running == true }
+            }
+            try await eventuallyOnMain("its turn to finish while the old host is gone", timeout: .seconds(60)) {
+                guard let id = s.record[1]?.threadID else { return false }
+                let idle = s.h.server.queue.sync { s.h.server.rpcThread(forAgent: id)?.running == false }
+                return idle && s.h.server.lastAssistantText(id).map { $0 != "Hello! How can I help?" } == true
+            }
+        }
         let worker = try ExtensionClient(path: s.h.socketPath)
         defer { worker.closeConnection() }
         try worker.send(.helloAgent(agentID: try #require(s.thread(1)?.id)))
