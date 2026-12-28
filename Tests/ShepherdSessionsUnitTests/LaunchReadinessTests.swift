@@ -82,6 +82,29 @@ struct LaunchReadinessTests {
         #expect(choices.map(\.levels) == [[.off, .low], nil, [.off]])
     }
 
+    @Test func emptyOrUnrecognizedThinkingLevelsAreUnknownUnlessModelIsPlain() throws {
+        let choices = try LaunchSource(engine: .muse, read: {
+            ModelListing(models: ["muse/empty", "muse/future", "muse/plain", "muse/known"], defaultModel: nil,
+                         withoutThinking: ["muse/plain"],
+                         thinkingLevels: ["muse/empty": [], "muse/future": ["ultra"],
+                                          "muse/plain": [], "muse/known": ["high"]])
+        }).probe().get()
+        let inventory = LaunchInventory(choices: choices)
+
+        #expect(choices.map(\.levels) == [nil, nil, [.off], [.high]])
+        #expect(try inventory.resolve("muse/empty").thinking == nil)
+        #expect(throws: LaunchInventory.Problem.unknownThinking) {
+            try inventory.resolve("muse/future", thinking: .low)
+        }
+        #expect(try inventory.resolve("muse/plain", thinking: .off).thinking == .off)
+        #expect(throws: LaunchInventory.Problem.unsupportedThinking) {
+            try inventory.resolve("muse/plain", thinking: .low)
+        }
+        #expect(throws: LaunchInventory.Problem.unsupportedThinking) {
+            try inventory.resolve("muse/known", thinking: .off)
+        }
+    }
+
     @Test func authoritativePiOnly() throws {
         let failed = #"{"type":"response","id":"shepherd-models","command":"get_available_models","success":false}"#
         let empty = #"{"type":"response","id":"shepherd-models","command":"get_available_models","success":true,"data":{"models":[]}}"#

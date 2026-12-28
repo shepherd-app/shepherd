@@ -254,6 +254,7 @@ struct LaunchSource: Sendable {
                     levels = [.off]
                 } else if let names = listing.thinkingLevels?[id] {
                     let recognized = names.compactMap(ThinkingLevel.init(rawValue:))
+                    // Empty and wholly unrecognized lists are unknown; only the explicit plain-model list means Off.
                     levels = recognized.isEmpty ? nil : recognized
                 } else {
                     // In particular, agy only reports the current model's levels.
