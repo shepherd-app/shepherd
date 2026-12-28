@@ -173,8 +173,11 @@ public struct AgentEngine: RawRepresentable, Codable, Hashable, Sendable {
 
     /// Live running calls read last, converging with history rows that land at completion (`RPCThreadState.savesCallsAtTheirEnd`):
     /// Antigravity, Codex, and Muse save a call when it ends, so what is said meanwhile is saved above it; Claude's
-    /// results land at completion while its replies hold their places.
-    public var savesCallsAtTheirEnd: Bool { self == .antigravity || self == .codex || self == .muse || self == .claude }
+    /// and Kestrel's results land at completion while their replies hold their places. Pi saves results in start
+    /// order, and keeps start order.
+    public var savesCallsAtTheirEnd: Bool {
+        self == .antigravity || self == .codex || self == .muse || self == .claude || self == .kestrel
+    }
 
     /// Harnesses in the order that gives a default, the first one: as they come, with Antigravity after the rest.
     /// It is turned on beside the others, so it is the default only when no other harness is on.

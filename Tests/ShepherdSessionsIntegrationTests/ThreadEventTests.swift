@@ -166,8 +166,9 @@ struct ThreadEventTests {
         _ = try await t.ready()
         t.queue.sync { t.state.savesCallsAtTheirEnd = AgentEngine.codex.savesCallsAtTheirEnd }
         #expect(AgentEngine.codex.savesCallsAtTheirEnd && AgentEngine.antigravity.savesCallsAtTheirEnd
-            && AgentEngine.muse.savesCallsAtTheirEnd && AgentEngine.claude.savesCallsAtTheirEnd)
-        #expect(!AgentEngine.pi.savesCallsAtTheirEnd && !AgentEngine.kestrel.savesCallsAtTheirEnd)
+            && AgentEngine.muse.savesCallsAtTheirEnd && AgentEngine.claude.savesCallsAtTheirEnd
+            && AgentEngine.kestrel.savesCallsAtTheirEnd)
+        #expect(!AgentEngine.pi.savesCallsAtTheirEnd)
 
         var fed = 0
         func pendingFrames() -> [CodexFrame] {
@@ -544,6 +545,134 @@ struct ThreadEventTests {
         let regrouped = nativeTurnPresentation(reopened, live: false)
         let prose = regrouped.items.compactMap { if case .prose(_, let text, _) = $0 { text } else { nil } }
         #expect(prose == ["Starting extract.", "Working on it."], "\(order)")
+    }
+
+    /// Kestrel (`Package.swift` pin, currently 0.1.22) appends each message to its transcript as it ends
+    /// (`KestrelRPC.Transcript.append`, called per event in `Server.run`, never from AgentCore's call-ordered
+    /// `newMessages`): results land in completion order, and a host message lands where it arrives. The thread shows
+    /// running calls last, converging with that replay. If the pin moves, recheck `Transcript.append`'s call sites in
+    /// the new KestrelRPC `Server.run` (0.1.22 verified identical to 0.1.21: thinking-level metadata only).
+    @Test func kestrelOverlappingCallsReadTheSameLiveAndReopened() async throws {
+        let t = try Thread()
+        defer { t.stop() }
+        _ = try await t.ready()
+        t.queue.sync { t.state.savesCallsAtTheirEnd = AgentEngine.kestrel.savesCallsAtTheirEnd }
+        let reply = #"{"role":"assistant","content":[{"type":"text","text":"Working."},{"type":"toolCall","id":"a","name":"bash","arguments":{"command":"python3 extract.py"}},{"type":"toolCall","id":"b","name":"bash","arguments":{"command":"ls -la"}}],"stopReason":"toolUse","timestamp":2}"#
+        func result(_ id: String, _ output: String, at time: Int) -> String {
+            #"{"role":"toolResult","toolCallId":"\#(id)","toolName":"bash","content":[{"type":"text","text":"\#(output)"}],"isError":false,"timestamp":\#(time)}"#
+        }
+        let resultB = result("b", "total 8\\nb-marker", at: 3)
+        let resultA = result("a", "extracted\\na-marker", at: 5)
+        let hostMessage = #"{"role":"custom","customType":"shepherd.hook","content":"Hook ran.","display":true,"timestamp":4}"#
+        try await t.feed(#"{"type":"agent_start"}"#, #"{"type":"turn_start"}"#,
+                         #"{"type":"message_start","message":{"role":"assistant","content":[],"timestamp":1,"stopReason":"stop"}}"#,
+                         #"{"type":"message_end","message":\#(reply)}"#,
+                         #"{"type":"tool_execution_start","toolCallId":"a","toolName":"bash","args":{"command":"python3 extract.py"}}"#,
+                         #"{"type":"tool_execution_start","toolCallId":"b","toolName":"bash","args":{"command":"ls -la"}}"#,
+                         #"{"type":"tool_execution_end","toolCallId":"b","toolName":"bash","result":{"content":[{"type":"text","text":"total 8\nb-marker"}]},"isError":false}"#,
+                         #"{"type":"message_start","message":\#(resultB)}"#, #"{"type":"message_end","message":\#(resultB)}"#)
+        var snapshot = try await t.snapshot()
+        var liveTools = snapshot.provisional.filter { $0.toolName != nil }
+        #expect(liveTools.map(\.toolCallID) == ["b", "a"])
+        #expect(liveTools.map(\.status) == ["complete", "running"])
+        let shown = snapshot.messages + snapshot.provisional
+        let commentary = try #require(shown.firstIndex { $0.blocks.contains { $0.text == "Working." } })
+        let ended = try #require(shown.firstIndex { $0.toolCallID == "b" })
+        #expect(commentary < ended)
+        try await t.feed(#"{"type":"turn_end","message":\#(reply),"toolResults":[\#(resultB)]}"#,
+                         #"{"type":"message_start","message":\#(hostMessage)}"#, #"{"type":"message_end","message":\#(hostMessage)}"#,
+                         #"{"type":"tool_execution_end","toolCallId":"a","toolName":"bash","result":{"content":[{"type":"text","text":"extracted\na-marker"}]},"isError":false}"#,
+                         #"{"type":"message_start","message":\#(resultA)}"#, #"{"type":"message_end","message":\#(resultA)}"#)
+        snapshot = try await t.snapshot()
+        let live = snapshot.provisional
+        // A displayed custom message joins the thread through history, never live; the replay below holds it.
+        #expect(live.map(\.role) == ["assistant", "toolResult", "toolResult"])
+        liveTools = live.filter { $0.toolName != nil }
+        #expect(liveTools.map(\.toolCallID) == ["b", "a"])
+        #expect(liveTools.map(\.status) == ["complete", "complete"])
+        #expect(liveTools.map(\.entryID) == ["provisional:tool:b", "provisional:tool:a"])
+        #expect(liveTools.map { $0.blocks.compactMap(\.text).joined() } == ["total 8\nb-marker", "extracted\na-marker"])
+        // Reopened: the transcript replayed as history reads B, the message, then A, with output attached.
+        let saved = try JSONDecoder().decode([RPCMessage].self, from: Data("[\(reply),\(resultB),\(hostMessage),\(resultA)]".utf8))
+        let reopened = RPCThreadState.projectHistory(saved)
+        #expect(reopened.map(\.role) == ["assistant", "toolResult", "custom", "toolResult"])
+        let reopenedTools = reopened.filter { $0.role == "toolResult" }
+        #expect(reopenedTools.map(\.toolCallID) == liveTools.map(\.toolCallID))
+        #expect(reopenedTools.map(\.entryID) == ["t:b", "t:a"])
+        #expect(reopened.first { $0.role == "custom" }?.blocks.compactMap(\.text).joined() == "Hook ran.")
+        #expect(reopenedTools.map { $0.blocks.compactMap(\.text).joined() }
+            == liveTools.map { $0.blocks.compactMap(\.text).joined() })
+        func activityCalls(_ rows: [NativeThreadMessage]) -> [String] {
+            nativeTurnPresentation(rows, live: false).items.flatMap { item -> [String] in
+                if case .activity(_, let bursts) = item { bursts.flatMap(\.calls).map { "\($0.id)\n\($0.output)" } } else { [] }
+            }
+        }
+        #expect(activityCalls(live) == ["b\ntotal 8\nb-marker", "a\nextracted\na-marker"])
+        #expect(activityCalls(reopened) == activityCalls(live))
+        try await t.feed(#"{"type":"agent_end","messages":[\#(reply)]}"#, #"{"type":"agent_settled"}"#)
+        snapshot = try await t.snapshot()
+        #expect(!snapshot.running)
+        #expect(snapshot.provisional.isEmpty)
+    }
+
+    /// Pinned pi 1.10.0 emits execution ends in completion order but saves results in start order (after Promise.all),
+    /// queuing commentary until turn_end: start order is its live and reopened order alike, so it keeps start order.
+    /// Negative control: the same shape under running-last diverges mid-run and stays diverged.
+    @Test func piStartOrderIsItsLiveAndReopenedOrder() async throws {
+        for savesAtEnd in [false, true] {
+            try await piLeg(savesAtEnd: savesAtEnd)
+        }
+    }
+
+    private func piLeg(savesAtEnd: Bool) async throws {
+        let t = try Thread()
+        defer { t.stop() }
+        _ = try await t.ready()
+        // False is the policy value (`AgentEngine.pi.savesCallsAtTheirEnd`); true is the counterfactual.
+        t.queue.sync { t.state.savesCallsAtTheirEnd = savesAtEnd }
+        let reply = #"{"role":"assistant","content":[{"type":"text","text":"Working."},{"type":"toolCall","id":"a","name":"bash","arguments":{"command":"python3 extract.py"}},{"type":"toolCall","id":"b","name":"bash","arguments":{"command":"ls -la"}}],"stopReason":"toolUse","timestamp":2}"#
+        func result(_ id: String, _ output: String, at time: Int) -> String {
+            #"{"role":"toolResult","toolCallId":"\#(id)","toolName":"bash","content":[{"type":"text","text":"\#(output)"}],"isError":false,"timestamp":\#(time)}"#
+        }
+        let resultA = result("a", "extracted\\na-marker", at: 5)
+        let resultB = result("b", "total 8\\nb-marker", at: 6)
+        try await t.feed(#"{"type":"agent_start"}"#, #"{"type":"turn_start"}"#,
+                         #"{"type":"message_start","message":{"role":"assistant","content":[],"timestamp":1,"stopReason":"stop"}}"#,
+                         #"{"type":"message_end","message":\#(reply)}"#,
+                         #"{"type":"tool_execution_start","toolCallId":"a","toolName":"bash","args":{"command":"python3 extract.py"}}"#,
+                         #"{"type":"tool_execution_start","toolCallId":"b","toolName":"bash","args":{"command":"ls -la"}}"#,
+                         #"{"type":"tool_execution_end","toolCallId":"b","toolName":"bash","result":{"content":[{"type":"text","text":"total 8\nb-marker"}]},"isError":false}"#)
+        var snapshot = try await t.snapshot()
+        let mid = snapshot.provisional.filter { $0.toolName != nil }
+        #expect(mid.map(\.toolCallID) == (savesAtEnd ? ["b", "a"] : ["a", "b"]), "savesAtEnd: \(savesAtEnd)")
+        #expect(mid.map(\.status) == (savesAtEnd ? ["complete", "running"] : ["running", "complete"]), "savesAtEnd: \(savesAtEnd)")
+        try await t.feed(#"{"type":"tool_execution_end","toolCallId":"a","toolName":"bash","result":{"content":[{"type":"text","text":"extracted\na-marker"}]},"isError":false}"#,
+                         #"{"type":"message_end","message":\#(resultA)}"#,
+                         #"{"type":"message_end","message":\#(resultB)}"#,
+                         #"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"First."}],"stopReason":"stop","timestamp":7}}"#,
+                         #"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Second."}],"stopReason":"stop","timestamp":8}}"#)
+        snapshot = try await t.snapshot()
+        let live = snapshot.provisional
+        #expect(live.map(\.role) == ["assistant", "toolResult", "toolResult", "assistant", "assistant"], "savesAtEnd: \(savesAtEnd)")
+        let tools = live.filter { $0.toolName != nil }
+        let saved = try JSONDecoder().decode([RPCMessage].self, from: Data("[\(reply),\(resultA),\(resultB)]".utf8))
+        let reopenedTools = RPCThreadState.projectHistory(saved).filter { $0.role == "toolResult" }
+        if savesAtEnd {
+            #expect(tools.map(\.toolCallID) == ["b", "a"], "running-last diverges from pi's start-order replay")
+            #expect(reopenedTools.map(\.toolCallID) == ["a", "b"])
+        } else {
+            #expect(tools.map(\.toolCallID) == ["a", "b"])
+            #expect(tools.map(\.status) == ["complete", "complete"])
+            #expect(reopenedTools.map(\.toolCallID) == tools.map(\.toolCallID))
+            let regrouped = nativeTurnPresentation(RPCThreadState.projectHistory(
+                try JSONDecoder().decode([RPCMessage].self, from: Data("[\(reply),\(resultA),\(resultB)]".utf8))), live: false)
+            #expect(regrouped.items.compactMap { item -> [String]? in
+                if case .activity(_, let bursts) = item { bursts.flatMap(\.calls).map(\.id) } else { nil } } == [["a", "b"]])
+        }
+        try await t.feed(#"{"type":"turn_end"}"#, #"{"type":"agent_end"}"#, #"{"type":"agent_settled"}"#)
+        snapshot = try await t.snapshot()
+        #expect(!snapshot.running)
+        #expect(snapshot.provisional.isEmpty)
     }
 
     /// Whatever the harness left out, a settled thread has nothing running: a call with no end reads stopped.
