@@ -108,14 +108,28 @@ final class OrchestratorDesk {
     /// builds changed over, or while the last one was asking GitHub about it, is heard now: nothing else would ever report it.
     private func takeOver() {
         for agent in leads {
-            for item in agent.orchestrator?.work ?? [] where item.state == .working && item.brief == nil {
-                guard let thread = item.threadID, let status = server.state.agents.first(where: { $0.id == thread })?.status else { continue }
-                switch status {
-                case .working, .blocked: working.insert(thread)
-                case .done:
-                    let stamp = server.state.agents.first(where: { $0.id == thread })?.completedAt
-                    Task { await turnEnded(thread, lead: agent.id, completedStamp: stamp) }
-                case .idle: break
+            for item in agent.orchestrator?.work ?? [] {
+                guard let thread = item.threadID else { continue }
+                if item.brief == nil {
+                    guard item.state == .working else { continue }
+                    guard let status = server.state.agents.first(where: { $0.id == thread })?.status else { continue }
+                    switch status {
+                    case .working, .blocked: working.insert(thread)
+                    case .done:
+                        let stamp = server.state.agents.first(where: { $0.id == thread })?.completedAt
+                        Task { await turnEnded(thread, lead: agent.id, completedStamp: stamp) }
+                    case .idle: break
+                    }
+                } else if item.state == .working || item.isPending || item.state == .needsYou {
+                    // An opening in flight across the handoff: adopt a live turn, recover a fast completion, never replay.
+                    guard let worker = server.state.agents.first(where: { $0.id == thread }) else { continue }
+                    switch worker.status {
+                    case .working, .blocked: working.insert(thread)
+                    case .done:
+                        let stamp = worker.completedAt
+                        Task { await turnEnded(thread, lead: agent.id, completedStamp: stamp) }
+                    case .idle: break
+                    }
                 }
             }
         }
@@ -523,6 +537,8 @@ final class OrchestratorDesk {
                               item: OrchestratorWork, thread: AgentID, id: AgentID, model: String?) async throws -> AgentStartupReceipt? {
         await acquireLaunchSlot()
         defer { releaseLaunchSlot() }
+        // Stop during the slot wait must prevent creation: revalidate cancellation and the claim at the boundary.
+        guard !Task.isCancelled, lead(id)?[item.id]?.threadID == thread else { return nil }
         let created = try await withCheckedThrowingContinuation { (done: CheckedContinuation<AgentID, Error>) in
             create(request) { done.resume(with: $0.mapError { $0 as Error }) }
         }
@@ -531,10 +547,8 @@ final class OrchestratorDesk {
             return nil
         }
         guard let receipt = server.takeStartupReceipt(for: thread) else {
-            // The callback answered without the server: record the start as before.
-            if (try? await change(id, { lead, _ in lead.started(item.id, thread: thread, model: model) })) != true {
-                server.stopThread(thread)
-            }
+            // A missing receipt is no evidence of a start: fail safe without relaunching.
+            await startFailed(item.id, thread, id, "The opening was not confirmed. Delivery is uncertain.")
             return nil
         }
         return receipt
@@ -654,7 +668,14 @@ final class OrchestratorDesk {
                 lead.needsPerson(agent, "Asked you a question in its thread", tellLead: false, at: now)
             }
         case .done:
-            guard working.remove(agent) != nil else { return }
+            if working.remove(agent) == nil {
+                // An opening turn that finished without ever being watched (a new desk across a handoff):
+                // exact evidence only – the brief never confirmed and a completion stamp exists.
+                guard lead(id)?.work(of: agent)?.brief != nil,
+                      snapshot.agents.first(where: { $0.id == agent })?.completedAt != nil else { return }
+            }
+            // A live completion stands down restart recovery, like a live turn does: only this report ends it.
+            interrupted.remove(agent)
             // Captured at the status edge, before the awaits below: only this turn is ever acknowledged, never a newer
             // one that lands while its report is being recorded.
             let stamp = server.state.agents.first(where: { $0.id == agent })?.completedAt
@@ -673,6 +694,10 @@ final class OrchestratorDesk {
                 record(id, notify: true) { lead, now, state in
                     guard Self.boundSession(agent, in: state) == session,
                           state.agents.first(where: { $0.id == agent })?.completedAt == stamp else { return }
+                    if let item = lead.work(of: agent), item.brief != nil {
+                        // A recovered fast failure confirms its opening as it fails, like a recovered completion.
+                        _ = lead.started(item.id, thread: agent, model: item.model)
+                    }
                     lead.turnFailed(agent, reason, at: now)
                 }
                 pump(id)
@@ -686,7 +711,13 @@ final class OrchestratorDesk {
         // Only the lookup callback distinguishes an authoritative absence from an offline cached result.
         await server.pullRequestLinks?.refresh(agent)
         await noting?.value
-        await note(id) { lead, now in lead.turnEnded(agent, text: text, pullRequest: nil, at: now) }
+        await note(id) { lead, now in
+            if let item = lead.work(of: agent), item.brief != nil {
+                // A recovered fast completion confirms its opening as it ends: the brief must not outlive its turn.
+                _ = lead.started(item.id, thread: agent, model: item.model)
+            }
+            lead.turnEnded(agent, text: text, pullRequest: nil, at: now)
+        }
         await markReportSeen(agent, lead: id, completedStamp: completedStamp)
         tell(id)
         pump(id)
@@ -1013,6 +1044,16 @@ final class OrchestratorDesk {
                 guard starting[thread] == nil else { continue }
                 if item.brief != nil && (item.state == .working || item.isPending || item.state == .needsYou) {
                     guard !pumping.contains(leadAgent.id) else { continue }
+                    if let live = agents[thread], live.status == .working || live.status == .blocked {
+                        // A live turn under a new desk: adopt it, never fail it.
+                        working.insert(thread)
+                        continue
+                    }
+                    if let stamp = agents[thread]?.completedAt {
+                        // A fast completion across a restart: the turn finished but its confirmation never landed.
+                        await turnEnded(thread, lead: leadAgent.id, completedStamp: stamp)
+                        continue
+                    }
                     await startFailed(item.id, thread, leadAgent.id, "Host restarted during startup. Delivery is uncertain.")
                     continue
                 }
