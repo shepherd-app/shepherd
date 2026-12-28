@@ -23,6 +23,9 @@ public struct SidebarSentInfo: Equatable {
     /// `line` says more than the thread's own state, which is all a row's label has: work "in review" is on a thread that is done.
     var spoken = false
     var settled = false
+    /// The lead explicitly cleared this thread's history and nothing fresh arrived since: `arrange` hides it from
+    /// visible rows unless it has a visible descendant; navigation, history and search keep it.
+    var clearedQuiet = false
     /// The work's tone, in place of `tone`'s.
     var workTone: SHSidebarRow.Subtitle.Tone?
     /// When it was stopped says nothing about it, so the row has no time.
@@ -60,23 +63,35 @@ extension SidebarDerivation {
         if let started = agent.startedBy {
             var info = SidebarSentInfo(sender: startedByRow(started.agentID, near: host, source), at: started.at)
             // A move keeps startedBy, but the ledger stays with the resolved sender.
-            if let lead = senderLead(info.sender, child: agent.id, host: host, source),
-               let work = lead.work(of: agent.id) {
-                // Use the lead's own settlement rules, including pending updates and the person's Stop.
-                info.settled = !work.state.isOpen && lead.finishedThreads.contains(agent.id)
-                    && (agent.status == .idle || agent.status == .done)
-                    && agent.waitingOn == nil && agent.waitingReason == nil && agent.keptQuestion == nil
-                    && agent.goalWaitingOn == nil && agent.lastFailure == nil && agent.harnessStopped != true
-                    && (host != nil || (!source.failedTurns.contains(agent.id) && !source.cannotStart.contains(agent.id)
-                        && !source.openingTurns.contains(agent.id)))
-                // Dispatched, and its turn hasn't begun: without a word it reads as idle.
-                let starting = work.state == .working && agent.status == .idle
-                if let words = starting ? ("Starting", .quiet) : outcome(work) {
-                    info.line = words.text
-                    info.workTone = words.tone
-                    info.spoken = true
-                    info.untimed = starting || work.state == .stopped
-                    info.reason = [.needsYou, .failed].contains(work.state) ? work.detail : ""
+            if let lead = senderLead(info.sender, child: agent.id, host: host, source) {
+                if let work = lead.work(of: agent.id) {
+                    // Use the lead's own settlement rules, including pending updates and the person's Stop.
+                    info.settled = !work.state.isOpen && lead.finishedThreads.contains(agent.id)
+                        && (agent.status == .idle || agent.status == .done)
+                        && agent.waitingOn == nil && agent.waitingReason == nil && agent.keptQuestion == nil
+                        && agent.goalWaitingOn == nil && agent.lastFailure == nil && agent.harnessStopped != true
+                        && (host != nil || (!source.failedTurns.contains(agent.id) && !source.cannotStart.contains(agent.id)
+                            && !source.openingTurns.contains(agent.id)))
+                    // Dispatched, and its turn hasn't begun: without a word it reads as idle.
+                    let starting = work.state == .working && agent.status == .idle
+                    if let words = starting ? ("Starting", .quiet) : outcome(work) {
+                        info.line = words.text
+                        info.workTone = words.tone
+                        info.spoken = true
+                        info.untimed = starting || work.state == .stopped
+                        info.reason = [.needsYou, .failed].contains(work.state) ? work.detail : ""
+                    }
+                } else if lead.clearedThreads.contains(agent.id) {
+                    // Explicitly cleared history, and nothing fresh since: a missing record alone proves nothing, so
+                    // only the lead's own mark hides the row. A completed turn, seen and asking nothing, keeps it
+                    // hidden; unread stays visible through the row's own section, and `arrange` keeps ancestors of
+                    // anything visible.
+                    info.clearedQuiet = (agent.status == .idle || agent.status == .done)
+                        && agent.completedAt != nil
+                        && agent.waitingOn == nil && agent.waitingReason == nil && agent.keptQuestion == nil
+                        && agent.goalWaitingOn == nil && agent.lastFailure == nil && agent.harnessStopped != true
+                        && (host != nil || (!source.failedTurns.contains(agent.id) && !source.cannotStart.contains(agent.id)
+                            && !source.openingTurns.contains(agent.id)))
                 }
             }
             return info
@@ -255,10 +270,20 @@ public enum SidebarSent {
             var cursor = id
             while let parent = infos[cursor]?.sender, past.remove(parent) != nil { cursor = parent }
         }
+        // Cleared quiet threads leave the lead's visible rows and counts; the raw lists keep them reachable.
+        // Recents only, so unread (Done) and fresh (working) rows stay visible; ancestors of anything visible stay too.
+        var hidden = Set(lists.joined().compactMap { row in
+            infos[row.id]?.clearedQuiet == true && !row.pinned && row.section == .recents
+                && !row.orchestrator && nests(row) ? row.id : nil
+        })
+        for id in infos.keys where !hidden.contains(id) {
+            var cursor = id
+            while let parent = infos[cursor]?.sender, hidden.remove(parent) != nil { cursor = parent }
+        }
         // Count only the active branch in the sender's "sent, back" summary.
         var sentCount: [SidebarRowID: (sent: Int, back: Int)] = [:]
         for row in lists.joined() {
-            guard !past.contains(row.id), let sender = infos[row.id]?.sender, present.contains(sender) else { continue }
+            guard !past.contains(row.id), !hidden.contains(row.id), let sender = infos[row.id]?.sender, present.contains(sender) else { continue }
             var count = sentCount[sender] ?? (0, 0)
             count.sent += 1
             if ![.working, .needsYou].contains(row.section), row.id.dispatchID == nil { count.back += 1 }
@@ -300,7 +325,7 @@ public enum SidebarSent {
                 // Still in its own group only where it waits on you.
                 if infos[id] != nil, nests(row), row.section != .needsYou { continue }
                 if let ordered = children[id]?.sorted(by: { $0.at < $1.at }) {
-                    let active = ordered.filter { !past.contains($0.row.id) }
+                    let active = ordered.filter { !past.contains($0.row.id) && !hidden.contains($0.row.id) }
                     let kids = active + ordered.filter { past.contains($0.row.id) }
                     let pastKey = "past." + foldKey(id)
                     row.hasBranch = !active.isEmpty
@@ -308,8 +333,8 @@ public enum SidebarSent {
                     out.append(row)
                     for (index, child) in kids.enumerated() {
                         if index == active.count {
-                            // The disclosure follows the last active row (or the lead if all are past).
-                            out[out.count - 1].pastDisclosure = .init(key: pastKey, count: kids.count - active.count)
+                            // The disclosure follows the last active row (or the lead if all are past), but still folds the lead's past work.
+                            out[out.count - 1].pastDisclosure = .init(key: pastKey, count: kids.count - active.count, lead: id)
                         }
                         var nested = lined(child.row, nested: true)
                         if index >= active.count { nested.pastKey = pastKey }
@@ -325,6 +350,14 @@ public enum SidebarSent {
                                                        tone: nested.subtitle?.tone == .failed ? .failed : .quiet)
                             if nested.section != .needsYou, let summary = nested.subtitle { nested.help += " · " + summary.text }
                         }
+                        nested.fleetNested = true
+                        nested.sentRoot = id
+                        out.append(nested)
+                    }
+                    // Cleared quiet threads stay nested in the raw lists, after the past fold; presentation hides them.
+                    for child in ordered where hidden.contains(child.row.id) {
+                        var nested = lined(child.row, nested: true)
+                        nested.clearedQuiet = true
                         nested.fleetNested = true
                         nested.sentRoot = id
                         out.append(nested)

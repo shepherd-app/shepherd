@@ -7,6 +7,15 @@ public enum OrchestratorRequest: Codable, Hashable, Sendable {
     /// Stops the Orchestrator and everything it dispatched; nothing more starts until the person writes to it or resumes it.
     case stop(AgentID)
     case resume(AgentID)
+    /// Drops the Orchestrator's settled history: merged, done and stopped rows no open work references
+    /// (`OrchestratorLead.clearPastWork`). Needs `Capability.orchestratorClearPastWork`, so an older host never decodes it.
+    case clearPastWork(AgentID)
+
+    /// Whether the host must list `Capability.orchestratorClearPastWork` before this is sent to it.
+    public var requiresClearPastWork: Bool {
+        if case .clearPastWork = self { return true }
+        return false
+    }
 }
 
 public struct OrchestratorStart: Codable, Hashable, Sendable {

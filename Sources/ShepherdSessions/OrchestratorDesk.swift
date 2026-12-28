@@ -80,7 +80,9 @@ final class OrchestratorDesk {
                 guard let thread = item.threadID, let status = server.state.agents.first(where: { $0.id == thread })?.status else { continue }
                 switch status {
                 case .working, .blocked: working.insert(thread); continued.insert(thread)
-                case .done: Task { await turnEnded(thread, nil, lead: agent.id) }
+                case .done:
+                    let stamp = server.state.agents.first(where: { $0.id == thread })?.completedAt
+                    Task { await turnEnded(thread, nil, lead: agent.id, completedStamp: stamp) }
                 case .idle: break
                 }
             }
@@ -316,6 +318,11 @@ final class OrchestratorDesk {
         if !interrupted.isEmpty { _ = await deliver(OrchestratorText.resumed(interrupted), to: id) }
     }
 
+    /// The person clears settled history: only merged, done and stopped rows no open work references go.
+    func clearPastWork(_ id: AgentID) async throws {
+        _ = try await change(id) { lead, _ in lead.clearPastWork() }
+    }
+
     /// The person wrote to a stopped Orchestrator: it may dispatch what they ask for now. What they stopped stays stopped.
     func personWrote(to id: AgentID) {
         guard lead(id)?.stopped == true else { return }
@@ -448,12 +455,15 @@ final class OrchestratorDesk {
             }
         case .done:
             guard working.remove(agent) != nil else { return }
-            Task { await turnEnded(agent, failure, lead: id) }
+            // Captured at the status edge, before the awaits below: only this turn is ever acknowledged, never a newer
+            // one that lands while its report is being recorded.
+            let stamp = server.state.agents.first(where: { $0.id == agent })?.completedAt
+            Task { await turnEnded(agent, failure, lead: id, completedStamp: stamp) }
         case .idle: break
         }
     }
 
-    private func turnEnded(_ agent: AgentID, _ failure: TurnFailure?, lead id: AgentID) async {
+    private func turnEnded(_ agent: AgentID, _ failure: TurnFailure?, lead id: AgentID, completedStamp: Double?) async {
         if let failure {
             let reason = failure.message ?? "Its turn failed."
             if ProviderLimit.isLimit(reason), await moveOffLimit(agent, lead: id, reason: reason) { return }
@@ -464,9 +474,18 @@ final class OrchestratorDesk {
             await server.pullRequestLinks?.refresh(agent)
             await noting?.value
             await note(id) { lead, now in lead.turnEnded(agent, text: text, pullRequest: nil, at: now) }
+            await markReportSeen(agent, lead: id, completedStamp: completedStamp)
         }
         tell(id)
         pump(id)
+    }
+
+    /// A routine turn is the lead's to read: it leaves the worker out of the person's Done. Only work that still needs
+    /// them stays unread (`OrchestratorLead.reportNeedsPerson`). Acknowledges exactly the consumed turn's stamp, captured
+    /// when it ended: a newer turn across the awaits above stays unread. Never lowers what was seen.
+    private func markReportSeen(_ agent: AgentID, lead id: AgentID, completedStamp: Double?) async {
+        guard lead(id)?.reportNeedsPerson(agent) == false, let stamp = completedStamp else { return }
+        try? await server.markCompletionSeen(agent, upTo: stamp)
     }
 
     /// Goes on with the first model the person approved from another provider. With none, the work waits for them.
