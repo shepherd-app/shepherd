@@ -154,28 +154,72 @@ class SkipTests(unittest.TestCase):
 
 
 class CacheSharingTests(unittest.TestCase):
-    """Downloads and manifests stay in SwiftPM's per-user shared cache (already shared across
-    every worktree by SwiftPM's defaults), and each worktree's products stay in its own .build:
-    compiled modules embed absolute worktree paths, so relocating or sharing them would corrupt
-    parallel builds. check.py therefore passes no flag that moves or disables any of this."""
+    """Sibling worktrees share one SwiftPM cache directory (the manifest database and whatever
+    else SwiftPM deems shareable), while each worktree's .build keeps its products: compiled
+    modules embed absolute worktree paths, so sharing those would corrupt parallel builds."""
 
-    def build_command(self):
+    def derive(self, common_dir=None, **environment):
+        """shared_cache_dir() with git answering common_dir (or failing when None)."""
+        def git(command, **options):
+            if common_dir is None:
+                raise subprocess.CalledProcessError(128, command)
+            return subprocess.CompletedProcess(command, 0, common_dir + "\n", "")
+
+        with patch.dict(os.environ, environment), patch.object(check.subprocess, "run", git):
+            if "SHEPHERD_SHARED_CACHE_DIR" not in environment:
+                os.environ.pop("SHEPHERD_SHARED_CACHE_DIR", None)
+            return check.shared_cache_dir()
+
+    def test_the_shared_dir_is_stable_per_repo_family_and_never_prohibited(self):
+        first = self.derive("/main/.git")
+        self.assertEqual(first, self.derive("/main/.git"))
+        self.assertNotEqual(first, self.derive("/other/.git"))
+        self.assertTrue(first.match(f"shepherd-build-cache-{os.getuid()}-????????????"))
+        self.assertEqual(first.parent, Path("/tmp"))
+        forbidden = [Path.home() / "Library/Application Support/Shepherd", Path.home() / "Library/Application Support/Shepherd Nightly",
+                     Path.home() / ".pi", Path.home() / ".agents", Path("/Applications")]
+        for common in ("/main/.git", ".git", "/private/tmp/x/.git"):
+            derived = self.derive(common)
+            for root in forbidden:
+                self.assertFalse(derived.is_relative_to(root), (derived, root))
+
+    def test_a_relative_common_dir_resolves_against_the_worktree(self):
+        with patch.object(check, "ROOT", Path("/w/sib")), patch("os.path.realpath", lambda p: p):
+            derived = self.derive(".git")
+        self.assertEqual(derived, self.derive("/w/sib/.git"))
+
+    def test_an_override_wins_and_git_trouble_means_no_sharing(self):
+        self.assertEqual(self.derive("/main/.git", SHEPHERD_SHARED_CACHE_DIR="/tmp/mine"), Path("/tmp/mine"))
+        self.assertIsNone(self.derive(None))
+        self.assertIsNone(self.derive(""))
+
+    def build_command(self, shared):
         seen = {}
 
         def run(command, **options):
             seen["command"] = command
             return subprocess.CompletedProcess(command, 0, "", "")
 
-        with contextlib.redirect_stdout(io.StringIO()), patch.object(check.subprocess, "run", run):
+        with contextlib.redirect_stdout(io.StringIO()), patch.object(check, "shared_cache_dir", lambda: shared), \
+                patch.object(check.subprocess, "run", run):
             check.build(TARGET, False)
         return seen["command"]
 
-    def test_the_build_relocates_no_cache_or_products_and_disables_no_sharing(self):
-        command = self.build_command()
-        for flag in ("--build-path", "--cache-path", "--config-path", "--disable-dependency-cache"):
+    def test_the_build_shares_the_cache_but_relocates_no_products_and_disables_nothing(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        shared = Path(folder.name) / "cache"
+        command = self.build_command(shared)
+        self.assertIn("--cache-path", command)
+        self.assertEqual(command[command.index("--cache-path") + 1], str(shared / "swiftpm-cache"))
+        self.assertTrue((shared / "swiftpm-cache").is_dir())
+        for flag in ("--build-path", "--config-path", "--disable-dependency-cache"):
             self.assertNotIn(flag, command)
         if "--manifest-cache" in command:
             self.assertEqual(command[command.index("--manifest-cache") + 1], "shared")
+
+    def test_without_a_shared_dir_the_build_uses_swiftpms_defaults(self):
+        self.assertNotIn("--cache-path", self.build_command(None))
 
 
 class WidthTests(unittest.TestCase):

@@ -12,6 +12,11 @@ lock while it runs, so helpers working in parallel run those one at a time. Befo
 target runs, the pinned pi engine is staged (`scripts/pi_engine.py stage`) if it is missing or stale, as CI does.
 Output keeps errors, failing tests and the summary.
 
+Sibling worktrees share one SwiftPM cache directory (the manifest database and whatever else SwiftPM
+deems shareable) under /tmp, derived from the worktree family's common git dir; each
+worktree's own .build keeps its products, so parallel builds never share those. SHEPHERD_SHARED_CACHE_DIR
+overrides the shared directory outright.
+
 When no file that `swift build` reads has changed since the target last built, the tests run at once, without waiting
 for the lock (docs, workflows, the iOS app and the Python tests do not count); `--rebuild` builds anyway. With little disk space free, a build first clears idle worktrees' build output
 (scripts/build_storage.py). A run starts at most 4 integration or preview tests at a time, or one unit test per core:
@@ -152,9 +157,54 @@ def is_built(target):
     return built_from == fingerprint() and frameworks().issuperset(needed)
 
 
+def shared_cache_dir():
+    """A cache directory shared by every worktree of this repository, or None when it can't be derived.
+
+    Derived from the worktree family's common git dir (stable across siblings), under /tmp
+    with the user id in the name (machine-global like the queue locks, multi-user safe;
+    reboot-cleared, and caches are regenerable). Never under Shepherd's support dir, ~/.pi,
+    ~/.agents or /Applications.
+    SHEPHERD_SHARED_CACHE_DIR overrides it outright (escape hatch and hermetic tests).
+    Only content SwiftPM itself designed for sharing (--cache-path) ever leaves the worktree:
+    each worktree's .build keeps its products, and compiled modules stay there because they embed
+    absolute worktree paths. --config-path stays SwiftPM's per-user default, which sibling
+    worktrees of one user already share and which may hold credentials."""
+    if override := os.environ.get("SHEPHERD_SHARED_CACHE_DIR"):
+        return Path(override)
+    try:
+        common = subprocess.run(["git", "--no-optional-locks", "rev-parse", "--git-common-dir"],
+                                cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if not common:
+        return None
+    identity = hashlib.sha256(os.path.realpath(os.path.join(ROOT, common)).encode()).hexdigest()[:12]
+    return Path("/tmp") / f"shepherd-build-cache-{os.getuid()}-{identity}"
+
+
+def cache_arguments():
+    """--cache-path under the shared dir, made first; [] when there is no shared dir.
+
+    SwiftPM designed --cache-path as its shared cache location (SQLite with WAL: concurrent
+    builds in the two build slots share it safely, as they already share the per-user default).
+    The directory is made with exist_ok and never pruned, so the two slots can't race on it;
+    on any trouble the build falls back to SwiftPM's defaults. No -module-cache-path: SwiftPM's
+    own module-cache flags override -Xswiftc's (probed: a silent no-op), so only the partial,
+    version-sensitive residue would move."""
+    shared = shared_cache_dir()
+    if shared is None:
+        return []
+    path = shared / "swiftpm-cache"
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return []
+    return ["--cache-path", str(path)]
+
+
 def build(target, verbose):
     command = ["nice", "-n", "10", "swift", "build", "--target", target,
-               "--disable-index-store", "-j", str(machine_queue.jobs())]
+               "--disable-index-store", "-j", str(machine_queue.jobs()), *cache_arguments()]
     started = time.monotonic()
     result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
     lines = ANSI.sub("", result.stdout + result.stderr).splitlines()
