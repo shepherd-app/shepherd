@@ -2155,6 +2155,46 @@ struct FleetDispatchTests {
         #expect(b.taken().isEmpty && b.dispatched.isEmpty)
     }
 
+    /// A model the receiving Mac can't start is refused before it finds, binds or clones anything for the work: the create
+    /// itself is rejected, and no record, clone or space is left behind. (Mac mini holds another repository here, so an
+    /// accepted create would clone this one first.)
+    @Test func anUnavailableModelIsRefusedBeforeAnyCloneOrSpace() async throws {
+        let (a, b, origin) = try await Self.pair(repoKeyB: "github.com/acme/other")
+        defer { a.stop(); b.stop() }
+        let aID = try await a.hostID()
+        let viaA = try await b.connectAsPeer(a)
+        defer { viaA.disconnect() }
+        let spacesBefore = b.server.state.spaces.map(\.repoKey)
+        var create = FleetDispatchCreate(dispatchID: UUID(), task: "x", title: "x", repoKey: Self.repoKey, commitSHA: origin.sha,
+                                         from: FleetDispatchSender(hostID: aID, hostName: "MacBook Pro", agentTitle: "Ship"))
+        create.model = "ghost/model-a"
+        create.repo = FleetRepoSource(origin: origin.url.path)
+        do {
+            _ = try await viaA.fleetDispatchCreate(create)
+            Issue.record("an unavailable model was accepted")
+        } catch RemoteHostClientError.rejected(let code, let message) {
+            #expect(code == FleetDispatchCode.modelMissing && message == "ghost/model-a")
+        }
+        #expect(b.taken().isEmpty && b.dispatched.isEmpty)
+        #expect(b.server.state.spaces.map(\.repoKey) == spacesBefore, "no space registered for a refused model")
+    }
+
+    /// Control: a model the receiving Mac starts passes the early check, and the clone it needs begins.
+    @Test func anAvailableModelPassesEarlyAdmissionAndTheCloneBegins() async throws {
+        let (a, b, origin) = try await Self.pair(repoKeyB: "github.com/acme/other")
+        defer { a.stop(); b.stop() }
+        let aID = try await a.hostID()
+        let viaA = try await b.connectAsPeer(a)
+        defer { viaA.disconnect() }
+        var create = FleetDispatchCreate(dispatchID: UUID(), task: "x", title: "x", repoKey: Self.repoKey, commitSHA: origin.sha,
+                                         from: FleetDispatchSender(hostID: aID, hostName: "MacBook Pro", agentTitle: "Ship"))
+        create.model = "stub/model-a"
+        create.repo = FleetRepoSource(origin: origin.url.path)
+        let record = try await viaA.fleetDispatchCreate(create)
+        #expect(record.state == .preparing && record.clone != nil)
+        #expect(b.taken().first?.id == record.id)
+    }
+
     /// A commit this Mac's remote-tracking refs hold that the target's origin doesn't serve (here B's origin is an older copy; in
     /// life, a branch GitHub deleted after a squash merge and this Mac never pruned) goes to the target as a bundle, and the thread starts.
     @Test func aCommitTheTargetCannotFetchFromItsOriginIsSentAsABundleAndTheThreadStarts() async throws {

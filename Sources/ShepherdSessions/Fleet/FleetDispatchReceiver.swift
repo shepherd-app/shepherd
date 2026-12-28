@@ -33,24 +33,7 @@ extension FleetDispatch {
         if let problem = Self.thinkingProblem(create.thinking) ?? Self.thinkingProblem(create.move?.thinking) {
             return reply(.failure(problem))
         }
-        if let known = inbound[create.dispatchID] {
-            guard known.record.parentHostID == sender else {
-                return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "That dispatch belongs to another Mac.")))
-            }
-            // The sender let that try go and sends the work here again: it starts over. Git work still going for the old one would
-            // act on the new one, so this waits for it to end.
-            if known.cancelledBySender {
-                guard working[create.dispatchID] == nil else { return reply(.success(fullAnswer(create, from: sender))) }
-                inbound[create.dispatchID] = nil
-            } else if known.record.state == .failed, [FleetDispatchCode.cloneFailed, FleetDispatchCode.commitUnreachable].contains(known.record.failure ?? ""),
-               create.snapshot.map({ $0.repoBundle || $0.repoOnly || (known.record.failure == FleetDispatchCode.commitUnreachable && $0.bundle != nil) }) == true {
-                // A clone that failed asked for the repository itself, and a commit origin didn't serve asked for that commit: this
-                // create carries it (the repository, or a snapshot with a bundle of the commits), and replaces the failed attempt.
-                inbound[create.dispatchID] = nil
-            } else {
-                return reply(.success(known.record))
-            }
-        }
+        if let known = knownAnswer(create, from: sender) { return reply(known) }
         guard create.kind == .move || (!create.task.isEmpty && create.task.utf8.count <= FleetDispatchProtocol.maxTaskBytes) else {
             return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "The task is empty or too long.")))
         }
@@ -75,6 +58,76 @@ extension FleetDispatch {
         if let free = freeWorktreeBytes(directory.deletingLastPathComponent().path), free < Self.worktreeDiskFloor {
             return reply(.failure(Self.refusal(FleetDispatchCode.diskLow, nil)))
         }
+        // A model this Mac can't start is refused before anything is found, bound or cloned for it. Only a definitive
+        // answer refuses here; what the check can't tell yet (`.checking`) is asked again when the thread starts.
+        if let asked = Self.earlyAdmissionModel(create) {
+            if pendingAdmission[create.dispatchID]?.sender == sender {
+                pendingAdmission[create.dispatchID]?.replies.append(reply)
+                return
+            }
+            if pendingAdmission[create.dispatchID] != nil {
+                return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "That dispatch belongs to another Mac.")))
+            }
+            pendingAdmission[create.dispatchID] = (create: create, sender: sender, replies: [reply])
+            let admit = host.admit
+            Task.detached { [weak self, id = create.dispatchID] in
+                let problem = await admit(asked, nil)
+                self?.queue.async { [weak self] in self?.admissionDone(id, asked: asked, problem: problem) }
+            }
+            return
+        }
+        receiveAdmitted(create, from: sender, reply: reply)
+    }
+
+    /// Answers a create the record already covers (an idempotent retry), or nil to handle it as new.
+    func knownAnswer(_ create: FleetDispatchCreate, from sender: UUID) -> Result<FleetDispatchRecord, FleetDispatchRefusal>? {
+        guard let known = inbound[create.dispatchID] else { return nil }
+        guard known.record.parentHostID == sender else {
+            return .failure(.init(code: FleetDispatchCode.invalid, message: "That dispatch belongs to another Mac."))
+        }
+        // The sender let that try go and sends the work here again: it starts over. Git work still going for the old one would
+        // act on the new one, so this waits for it to end.
+        if known.cancelledBySender {
+            guard working[create.dispatchID] == nil else { return .success(fullAnswer(create, from: sender)) }
+            inbound[create.dispatchID] = nil
+            return nil
+        } else if known.record.state == .failed, [FleetDispatchCode.cloneFailed, FleetDispatchCode.commitUnreachable].contains(known.record.failure ?? ""),
+           create.snapshot.map({ $0.repoBundle || $0.repoOnly || (known.record.failure == FleetDispatchCode.commitUnreachable && $0.bundle != nil) }) == true {
+            // A clone that failed asked for the repository itself, and a commit origin didn't serve asked for that commit: this
+            // create carries it (the repository, or a snapshot with a bundle of the commits), and replaces the failed attempt.
+            inbound[create.dispatchID] = nil
+            return nil
+        } else {
+            return .success(known.record)
+        }
+    }
+
+    /// The model a create must start on, qualified for the admission check, or nil when it names none (the thread's own start
+    /// picks). Moves carry theirs in the handoff; only the model is asked for, never fitted to a level here.
+    static func earlyAdmissionModel(_ create: FleetDispatchCreate) -> String? {
+        if create.kind == .move {
+            guard let model = create.move?.model?.fleetNonEmpty else { return nil }
+            return (create.move?.engine ?? .pi).rawValue + ":" + model
+        }
+        return create.model?.fleetNonEmpty
+    }
+
+    /// The early admission answer is back: refuse a model this Mac can't start, or take the create.
+    func admissionDone(_ id: UUID, asked: String, problem: LaunchInventory.Problem?) {
+        guard let pending = pendingAdmission.removeValue(forKey: id) else { return }
+        if let problem, problem != .checking {
+            let refusal = Self.launchRefusal(problem, model: asked)
+            let answer = FleetDispatchRefusal(code: refusal.code, message: refusal.detail)
+            pending.replies.forEach { $0(.failure(answer)) }
+            return
+        }
+        for reply in pending.replies { receiveAdmitted(pending.create, from: pending.sender, reply: reply) }
+    }
+
+    /// A create past validation and early admission: the repo, the checkout or clone, and the thread. Re-checks the record:
+    /// a retry that arrived while admission ran is answered from it.
+    func receiveAdmitted(_ create: FleetDispatchCreate, from sender: UUID, reply: @escaping (Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void) {
+        if let known = knownAnswer(create, from: sender) { return reply(known) }
         // The repo: the spaces here that are this repository, by their origin.
         let matches = host.state().spaces.filter { space in
             !space.hidden && space.repoKey == create.repoKey && SessionServer.folderExists(space.path)

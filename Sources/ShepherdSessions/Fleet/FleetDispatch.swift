@@ -294,6 +294,9 @@ final class FleetDispatch: @unchecked Sendable {
     var transferStalls: [UUID: Int] = [:]
     /// Receiver: the pieces of each snapshot that is arriving.
     var snapshotsIn: [UUID: SnapshotIn] = [:]
+    /// Receiver: creates waiting on the early model admission, answered together (a retry that arrives while it runs
+    /// joins the wait instead of admitting twice).
+    var pendingAdmission: [UUID: (create: FleetDispatchCreate, sender: UUID, replies: [(Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void])] = [:]
     /// Tests: what the receiver did to build each worktree, and a way to change a content on the wire.
     var applyStats: [UUID: FleetSnapshotApply.Stats] = [:]
     var senderLog: [UUID: (phases: [String], git: [String])] = [:]
