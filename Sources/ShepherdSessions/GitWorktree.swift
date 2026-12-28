@@ -187,18 +187,41 @@ public enum GitWorktree {
         }
         let destination = destination(repo: repo, branch: branch)
         let arguments = try addArguments(destination: destination, branch: branch, from: start, checkout: checkout)
-        // Ownership for cleanup: only a branch absent before this call can be ours. The tip
-        // check travels with the delete itself (`update-ref -d` with the expected value), so a
-        // concurrent advance between any read and the delete survives — never read-then-delete.
-        let owned = (try? run(["-C", repoPath, "show-ref", "--verify", "--quiet", "refs/heads/\(branch)"])) == nil
+        let presenceBefore = branchPresence(repo: repoPath, branch: branch)
         try retryingUnreadableSibling {
             try run(["-C", repoPath] + parallelCheckout(repo: repoPath) + arguments)
         } cleanup: {
-            if owned {
-                _ = try? run(["-C", repoPath, "update-ref", "-d", "refs/heads/\(branch)", start])
-            }
+            removeOwnBranch(repo: repoPath, branch: branch, expected: start, presenceBefore: presenceBefore)
         }
         return destination
+    }
+
+    /// Tri-state branch presence: present and absent are both read from git's output, never
+    /// inferred — a failed read is unknown, and unknown never authorizes a delete.
+    enum BranchPresence: Equatable { case absent, present, unknown }
+
+    static func branchPresence(repo: String, branch: String) -> BranchPresence {
+        guard let out = try? run(["-C", (repo as NSString).expandingTildeInPath, "for-each-ref",
+                                      "--format=%(refname)", "refs/heads/\(branch)"]) else {
+            return .unknown
+        }
+        let names = out.split(separator: "\n").map(String.init)
+        if names.isEmpty { return .absent }
+        return names == ["refs/heads/\(branch)"] ? .present : .unknown
+    }
+
+    /// Removes `branch` only as this call's own failed creation: it was verified absent before,
+    /// its reflog holds exactly one entry with something to say (our creation — bare plumbing
+    /// writes none, and any later touch appends another), and the delete itself carries the
+    /// expected tip, so a concurrent advance between any read and the delete survives. Anything
+    /// else, including any failed read, leaves the ref intact and the retry to fail loudly.
+    static func removeOwnBranch(repo: String, branch: String, expected: String, presenceBefore: BranchPresence) {
+        guard presenceBefore == .absent else { return }
+        let repoPath = (repo as NSString).expandingTildeInPath
+        guard let subjects = try? run(["-C", repoPath, "log", "-g", "--format=%gs", "refs/heads/\(branch)"]),
+              subjects.split(separator: "\n").count == 1,
+              !subjects.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        _ = try? run(["-C", repoPath, "update-ref", "-d", "refs/heads/\(branch)", expected])
     }
 
     /// The commit `from` names now: a full id is used as-is, a local branch is pinned to `refs/heads/` so a tag

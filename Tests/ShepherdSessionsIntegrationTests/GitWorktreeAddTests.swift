@@ -153,6 +153,49 @@ struct GitWorktreeAddTests {
         #expect(!FileManager.default.fileExists(atPath: GitWorktree.destination(repo: repo.path, branch: "agent/taken")))
     }
 
+    @Test func cleanupRemovesOnlyAProvenOwnCreation() throws {
+        let repo = try makeScratchRepo()
+        defer { try? FileManager.default.removeItem(at: repo) }
+        let first = try git(["rev-parse", "HEAD"], in: repo).trimmingCharacters(in: .whitespacesAndNewlines)
+        try "more\n".write(to: repo.appendingPathComponent("more.txt"), atomically: true, encoding: .utf8)
+        _ = try git(["add", "."], in: repo)
+        _ = try git(["commit", "-qm", "second"], in: repo)
+        let second = try git(["rev-parse", "HEAD"], in: repo).trimmingCharacters(in: .whitespacesAndNewlines)
+        func tip(_ branch: String) -> String? {
+            try? git(["rev-parse", "refs/heads/\(branch)"], in: repo).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        // Our own creation (a branch made at the expected tip after verified absence): removed.
+        _ = try git(["branch", "agent/own", first], in: repo)
+        GitWorktree.removeOwnBranch(repo: repo.path, branch: "agent/own", expected: first, presenceBefore: .absent)
+        #expect(GitWorktree.branchPresence(repo: repo.path, branch: "agent/own") == .absent)
+
+        // Advanced after creation: the newer tip survives.
+        _ = try git(["branch", "agent/moved", first], in: repo)
+        _ = try git(["update-ref", "refs/heads/agent/moved", second], in: repo)
+        GitWorktree.removeOwnBranch(repo: repo.path, branch: "agent/moved", expected: first, presenceBefore: .absent)
+        #expect(tip("agent/moved") == second)
+
+        // Pre-existing at the same tip, or presence unknown: never touched.
+        _ = try git(["branch", "agent/old", first], in: repo)
+        GitWorktree.removeOwnBranch(repo: repo.path, branch: "agent/old", expected: first, presenceBefore: .present)
+        GitWorktree.removeOwnBranch(repo: repo.path, branch: "agent/old", expected: first, presenceBefore: .unknown)
+        #expect(tip("agent/old") == first)
+
+        // Bare plumbing writes no reflog subject: not our creation, left intact.
+        _ = try git(["update-ref", "refs/heads/agent/raw", first], in: repo)
+        GitWorktree.removeOwnBranch(repo: repo.path, branch: "agent/raw", expected: first, presenceBefore: .absent)
+        #expect(tip("agent/raw") == first)
+
+        // A missing branch is a no-op, and presence reads both ways plus unknown.
+        GitWorktree.removeOwnBranch(repo: repo.path, branch: "agent/ghost", expected: first, presenceBefore: .absent)
+        #expect(GitWorktree.branchPresence(repo: repo.path, branch: "agent/old") == .present)
+        #expect(GitWorktree.branchPresence(repo: repo.path, branch: "agent/ghost") == .absent)
+        let plain = try makeScratchDirectory("plain")
+        defer { try? FileManager.default.removeItem(at: plain) }
+        #expect(GitWorktree.branchPresence(repo: plain.path, branch: "agent/old") == .unknown)
+    }
+
     @Test func addFromAnIDOrTagStartsExactlyThere() throws {
         let repo = try makeScratchRepo()
         defer { try? FileManager.default.removeItem(at: repo) }
