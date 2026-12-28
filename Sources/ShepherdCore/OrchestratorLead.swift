@@ -70,6 +70,19 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         let brief = draft.brief.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty, !brief.isEmpty else { throw OrchestratorRefusal("Give the work a title and a brief.") }
         for id in draft.after where self[id] == nil { throw OrchestratorRefusal("There is no W\(id) to wait for.") }
+        var baseBranch: String?
+        if let asked = draft.baseBranch {
+            guard let valid = OrchestratorWork.validatedBaseBranch(asked) else {
+                throw OrchestratorRefusal("“\(asked)” isn’t a branch to start from. Name an existing branch, without options or revision syntax.")
+            }
+            baseBranch = valid
+        }
+        if baseBranch != nil, !draft.after.isEmpty {
+            throw OrchestratorRefusal("Give “\(title)” either after or baseBranch, not both: after builds on other work here, baseBranch starts from an existing branch.")
+        }
+        if baseBranch != nil, draft.reviews != nil {
+            throw OrchestratorRefusal("“\(title)” reviews W\(draft.reviews!), so it already starts from the change under review: leave baseBranch out.")
+        }
         if let target = draft.reviews {
             guard let index = work.firstIndex(where: { $0.id == target }) else { throw OrchestratorRefusal("There is no W\(target) to review.") }
             guard work[index].state == .inReview else { throw OrchestratorRefusal("W\(target) is already settled, so there is nothing to review. A review can only follow work that finished a turn.") }
@@ -101,6 +114,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         item.model = draft.model
         item.thinking = draft.thinking
         item.after = Array(Set(draft.after)).sorted()
+        item.baseBranch = baseBranch
         item.reviews = draft.reviews
         item.reviewingHead = draft.reviews.flatMap { self[$0]?.pullRequest?.head }
         work.append(item)
@@ -112,25 +126,34 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         stopped ? [] : work.filter { $0.state == .waiting && blocker(of: $0) == nil }
     }
 
-    /// The first thing `item` waits for, in words, or nil. Work it follows only has to have a branch to build on and a
-    /// thread that isn't writing to it: it need not be merged.
+    /// The first thing `item` waits for, in words, or nil. Work it follows need not be merged, but a turn that ended on
+    /// an error or before committing holds everything built on it: only a branch verified to carry a commit releases dependents.
     public func blocker(of item: OrchestratorWork) -> String? {
         for id in item.after {
             guard let earlier = self[id] else { continue }
             switch earlier.state {
-            case .merged, .done, .inReview: continue
+            case .merged, .done: continue
+            case .inReview:
+                if earlier.branch != nil, !earlier.hasCommit { return "Waiting for W\(id)" }
+                continue
             case .waiting, .working: return "Waiting for W\(id)"
-            case .needsYou: return "Waiting for W\(id), which needs you"
+            case .needsYou:
+                if earlier.hasCommit, earlier.branch != nil { continue }
+                return "Waiting for W\(id), which needs you"
             case .stopped, .failed: return "W\(id) didn’t finish"
             }
         }
         return nil
     }
 
-    /// The branch `item` starts from: the latest unmerged work it follows, or the work it reviews. Nil starts from the project's base.
+    /// The branch `item` starts from: its own base, the latest followed work with commits to build on, or the work it reviews.
+    /// Nil starts from the project's base.
     public func base(of item: OrchestratorWork) -> String? {
         if let target = item.reviews { return item.reviewingHead ?? self[target]?.branch }
-        return item.after.reversed().compactMap { self[$0] }.first { $0.state == .inReview && $0.branch != nil }?.branch
+        if let base = item.baseBranch { return base }
+        return item.after.reversed().compactMap { self[$0] }.first {
+            $0.branch != nil && $0.hasCommit && ($0.state == .inReview || $0.state == .needsYou)
+        }?.branch
     }
 
     /// Asked again as its thread is about to be made: false when it must not start after all. The thread is recorded before it
@@ -187,6 +210,12 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         tell(work[index].id, .failed, reason, at: now)
     }
 
+    /// The host verified the thread's branch carries a commit beyond what it started from. What follows it may start.
+    public mutating func commitVerified(_ thread: AgentID) {
+        guard let index = work.firstIndex(where: { $0.threadID == thread }) else { return }
+        work[index].hasCommit = true
+    }
+
     /// Only the person can move it on (a question in its thread, or a limit with no approved model left).
     public mutating func needsPerson(_ thread: AgentID, _ reason: String, tellLead: Bool, at now: Date) {
         guard let index = work.firstIndex(where: { $0.threadID == thread }), work[index].state == .working || work[index].state == .failed else { return }
@@ -229,6 +258,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
             }
         }
         work[index].pullRequest = seen
+        if seen.head != nil { work[index].hasCommit = true }
         guard seen.merged, work[index].state != .merged else { return false }
         work[index].set(.merged, "", at: now)
         updates.removeAll { $0.work == work[index].id }
@@ -388,9 +418,11 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         public var after: [Int]
         /// Work this reviews.
         public var reviews: Int?
+        /// An existing branch or ref to start from. Never with `after` or `reviews`.
+        public var baseBranch: String?
 
         public init(title: String, brief: String, kind: Kind = .change, spaceID: SpaceID, model: String? = nil,
-                    thinking: ThinkingLevel? = nil, after: [Int] = [], reviews: Int? = nil) {
+                    thinking: ThinkingLevel? = nil, after: [Int] = [], reviews: Int? = nil, baseBranch: String? = nil) {
             self.title = title
             self.brief = brief
             self.kind = kind
@@ -399,6 +431,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
             self.thinking = thinking
             self.after = after
             self.reviews = reviews
+            self.baseBranch = baseBranch
         }
     }
 
@@ -416,6 +449,10 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     public var model: String?
     public var thinking: ThinkingLevel?
     public var after: [Int] = []
+    /// An existing branch or ref this started from instead of the project's base. Never with `after`.
+    public var baseBranch: String?
+    /// Its branch verifiably carries a commit beyond what it started from: what releases work after it.
+    public var hasCommit = false
     public var reviews: Int?
     public var reviewRounds = 0
     public internal(set) var reviewMark: OrchestratorReviewMark?
@@ -454,6 +491,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     public mutating func wait(at now: Date) {
         threadID = nil
         branch = nil
+        hasCommit = false
         set(.waiting, "", at: now)
     }
 
@@ -462,8 +500,26 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         return String(line.trimmingCharacters(in: CharacterSet(charactersIn: "#*- ").union(.whitespaces)).prefix(160))
     }
 
+    /// The trimmed `ref` when it is safe to start a worktree from: shaped like a branch name, never flag-like
+    /// (`-...`), traversing (`..`), or carrying revision syntax (`@{`, `~`, `^`, `:`). Git itself stays the final
+    /// arbiter — an unknown but well-shaped ref fails safely when the worktree is made — so this only refuses what
+    /// no branch could be. Nil refuses.
+    public static func validatedBaseBranch(_ ref: String) -> String? {
+        let name = ref.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.count <= 250, !name.hasPrefix("-"), !name.hasPrefix("/"), !name.hasSuffix("/"),
+              !name.hasSuffix("."), !name.hasSuffix(".lock"), name != "@",
+              !name.contains("//"), !name.contains(".."), !name.contains("@{") else { return nil }
+        guard !name.contains(where: { $0.isWhitespace || $0.isNewline }) else { return nil }
+        for scalar in name.unicodeScalars {
+            guard scalar.value >= 0x20, scalar.value != 0x7F, !"~^:?*[\\".unicodeScalars.contains(scalar) else { return nil }
+        }
+        guard !name.split(separator: "/").contains(where: { $0.hasPrefix(".") }) else { return nil }
+        return name
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case id, title, kind, spaceID, state, detail, threadID, branch, model, thinking, after, reviews, reviewRounds
+        case id, title, kind, spaceID, state, detail, threadID, branch, model, thinking, after, baseBranch, hasCommit
+        case reviews, reviewRounds
         case reviewMark, reviewingHead, obsoleteReview, roundsByHead, reminderID
         case pullRequest, brief, reminded, createdAt, updatedAt
     }
@@ -482,6 +538,8 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         model = try c.decodeIfPresent(String.self, forKey: .model)
         thinking = try? c.decodeIfPresent(ThinkingLevel.self, forKey: .thinking)
         after = try c.decodeIfPresent([Int].self, forKey: .after) ?? []
+        baseBranch = try c.decodeIfPresent(String.self, forKey: .baseBranch)
+        hasCommit = try c.decodeIfPresent(Bool.self, forKey: .hasCommit) ?? false
         reviews = try c.decodeIfPresent(Int.self, forKey: .reviews)
         reviewMark = try? c.decodeIfPresent(OrchestratorReviewMark.self, forKey: .reviewMark)
         obsoleteReview = try c.decodeIfPresent(Bool.self, forKey: .obsoleteReview)

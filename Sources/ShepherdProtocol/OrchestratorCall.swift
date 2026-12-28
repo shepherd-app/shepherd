@@ -29,9 +29,11 @@ public enum OrchestratorCall: Codable, Hashable, Sendable {
         /// Another piece's title in the same call, or earlier work as "W3" (`OrchestratorLead.dispatch`).
         public var after: [String]?
         public var reviews: Int?
+        /// An existing branch or ref to start from instead of the project's base. Never with `after`.
+        public var baseBranch: String?
 
         public init(title: String, brief: String, kind: OrchestratorWork.Kind? = nil, project: String? = nil, model: String? = nil,
-                    thinking: ThinkingLevel? = nil, after: [String]? = nil, reviews: Int? = nil) {
+                    thinking: ThinkingLevel? = nil, after: [String]? = nil, reviews: Int? = nil, baseBranch: String? = nil) {
             self.title = title
             self.brief = brief
             self.kind = kind
@@ -40,6 +42,7 @@ public enum OrchestratorCall: Codable, Hashable, Sendable {
             self.thinking = thinking
             self.after = after
             self.reviews = reviews
+            self.baseBranch = baseBranch
         }
     }
 }

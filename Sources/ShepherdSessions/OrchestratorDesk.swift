@@ -132,7 +132,7 @@ final class OrchestratorDesk {
             for draft in drafts {
                 let space = try Self.space(draft.project, home: home, in: state)
                 ready.append((.init(title: draft.title, brief: draft.brief, kind: draft.kind ?? .change, spaceID: space, model: draft.model,
-                                    thinking: draft.thinking, reviews: draft.reviews), draft.after ?? []))
+                                    thinking: draft.thinking, reviews: draft.reviews, baseBranch: draft.baseBranch), draft.after ?? []))
             }
             guard !ready.isEmpty else { throw OrchestratorRefusal("Name at least one piece of work.") }
             let asked = ready
@@ -141,6 +141,7 @@ final class OrchestratorDesk {
             pump(id)
             return "Dispatched " + made.map { item in
                 "W\(item.id) \(item.title)" + (item.after.isEmpty ? "" : " (after " + item.after.map { "W\($0)" }.joined(separator: ", ") + ")")
+                    + (item.baseBranch.map { " (from \($0))" } ?? "")
             }.joined(separator: "; ")
                 + ". You will be told when each finishes. Don't poll: end your turn unless you have more to dispatch or tell the person."
         case .send(let work, let text):
@@ -325,14 +326,29 @@ final class OrchestratorDesk {
             Task { await note(id) { lead, now in lead.workingAgain(agent, at: now) } }
         case .blocked:
             Task {
+                let committed = await verifyCommit(agent, lead: id)
                 // The person answers in that thread; the lead can't, so it isn't woken for it.
-                await note(id) { lead, now in lead.needsPerson(agent, "Asked you a question in its thread", tellLead: false, at: now) }
+                await note(id) { lead, now in
+                    lead.needsPerson(agent, "Asked you a question in its thread", tellLead: false, at: now)
+                    if committed { lead.commitVerified(agent) }
+                }
+                if committed { pump(id) }
             }
         case .done:
             guard working.remove(agent) != nil else { return }
             Task { await turnEnded(agent, failure, lead: id) }
         case .idle: break
         }
+    }
+
+    /// Whether the thread's branch verifiably carries a commit beyond what it started from. Git runs off the main
+    /// actor; anything unverifiable (no branch, no repository, unknown ref) answers false, so dependents stay held
+    /// rather than start from an empty branch.
+    private func verifyCommit(_ agent: AgentID, lead id: AgentID) async -> Bool {
+        guard let item = lead(id)?.work(of: agent), let branch = item.branch,
+              let repo = server.state.spaces.first(where: { $0.id == item.spaceID })?.path else { return false }
+        let base = server.state.agents.first(where: { $0.id == agent })?.worktreeBase
+        return await Task.detached(priority: .userInitiated) { GitWorktree.branchHasCommit(repo: repo, branch: branch, base: base) }.value
     }
 
     private func turnEnded(_ agent: AgentID, _ failure: TurnFailure?, lead id: AgentID) async {
@@ -345,7 +361,11 @@ final class OrchestratorDesk {
             // Only the lookup callback distinguishes an authoritative absence from an offline cached result.
             await server.pullRequestLinks?.refresh(agent)
             await noting?.value
-            await note(id) { lead, now in lead.turnEnded(agent, text: text, pullRequest: nil, at: now) }
+            let committed = await verifyCommit(agent, lead: id)
+            await note(id) { lead, now in
+                lead.turnEnded(agent, text: text, pullRequest: nil, at: now)
+                if committed { lead.commitVerified(agent) }
+            }
         }
         tell(id)
         pump(id)
@@ -367,8 +387,13 @@ final class OrchestratorDesk {
             candidates = ProviderLimit.fallbacks(from: current.fallbackModels, off: currentModel, available: available)
         }
         guard !candidates.isEmpty else {
-            await note(id) { lead, now in lead.needsPerson(agent, "Its provider's limit was reached. Tell the Orchestrator which other model it may use, or continue it once the limit resets", tellLead: true, at: now) }
+            let committed = await verifyCommit(agent, lead: id)
+            await note(id) { lead, now in
+                lead.needsPerson(agent, "Its provider's limit was reached. Tell the Orchestrator which other model it may use, or continue it once the limit resets", tellLead: true, at: now)
+                if committed { lead.commitVerified(agent) }
+            }
             tell(id)
+            if committed { pump(id) }
             return true
         }
         for next in candidates {
@@ -412,9 +437,14 @@ final class OrchestratorDesk {
                 return
             }
             guard seen != item.pullRequest || seen.merged else { return }
-            guard (try? await change(id, { lead, now in lead.pullRequestSeen(agent, seen, at: now) })) == true else { return }
-            await close(agent, of: id)
-            pump(id)
+            let outcome = try? await change(id, { lead, now in
+                let had = lead.work(of: agent)?.hasCommit == true
+                let merged = lead.pullRequestSeen(agent, seen, at: now)
+                return (merged, !had && lead.work(of: agent)?.hasCommit == true)
+            })
+            guard let outcome else { return }
+            if outcome.0 { await close(agent, of: id) }
+            if outcome.0 || outcome.1 { pump(id) }
         }
     }
 

@@ -331,6 +331,21 @@ public enum GitWorktree {
         return succeeds(["show-ref", "--verify", "--quiet", "refs/heads/\(base)"])
     }
 
+    /// Whether `branch` carries a commit beyond `base` (its recorded start point; the default branch, else HEAD,
+    /// when none was recorded): an orchestrator parent releases its dependents on this, never on a turn that ended
+    /// before committing. Local only, no fetch. Anything unverifiable (no repository, unknown ref) answers false.
+    static func branchHasCommit(repo: String, branch: String, base: String?) -> Bool {
+        let repoPath = (repo as NSString).expandingTildeInPath
+        guard isRepo(repoPath) else { return false }
+        let startPoint: String = {
+            if let base = base?.trimmingCharacters(in: .whitespacesAndNewlines), !base.isEmpty { return base }
+            if let def = defaultBranch(repo: repoPath, network: false) { return "origin/\(def)" }
+            return "HEAD"
+        }()
+        guard let count = try? run(["-C", repoPath, "rev-list", "--count", "\(startPoint)..\(branch)"]) else { return false }
+        return (Int(count.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0) > 0
+    }
+
     /// The current branch of the primary checkout ("feat/x"), or nil when
     /// detached.
     public static func currentBranch(repo: String) -> String? {

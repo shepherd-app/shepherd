@@ -100,6 +100,13 @@ struct OrchestratorDeskTests {
             try reporters[work]?.send(.setAgentStatus(agentID: id, status: .done))
         }
 
+        /// Ends its turn as its status extension would, without waiting for the stub to answer.
+        func endTurn(_ work: Int) async throws {
+            try await runs(work)
+            let id = try #require(record[work]?.threadID)
+            try reporters[work]?.send(.setAgentStatus(agentID: id, status: .done))
+        }
+
         func mailStatus(_ status: AgentStatus) async throws {
             try mail.send(.setAgentStatus(agentID: lead, status: status))
             try await eventuallyOnMain("lead status") { self.h.server.state.agents.first { $0.id == self.lead }?.status == status }
@@ -160,14 +167,22 @@ struct OrchestratorDeskTests {
     @Test func dependentWorkBuildsOnTheUnmergedBranchAndAMergeClosesItsThread() async throws {
         let s = try await Setup()
         defer { s.stop() }
-        try await s.dispatch(.init(title: "First", brief: "Say hello"), .init(title: "Second", brief: "stall", after: ["First"]))
-        try await s.finishes(1)
+        try await s.dispatch(.init(title: "First", brief: "stall"), .init(title: "Second", brief: "stall", after: ["First"]))
+        // What follows starts only once the first has a commit: the stalled turn ends by hand after one lands.
+        try await s.runs(1)
+        let checkout = URL(fileURLWithPath: try #require(s.thread(1)?.worktreePath))
+        try await eventuallyOnMain("its checkout", timeout: .seconds(30)) {
+            FileManager.default.fileExists(atPath: checkout.appendingPathComponent(".git").path)
+        }
+        try "first\n".write(to: checkout.appendingPathComponent("first.txt"), atomically: true, encoding: .utf8)
+        _ = try git(["add", "first.txt"], in: checkout)
+        _ = try git(["commit", "-qm", "first"], in: checkout)
+        try await s.endTurn(1)
         try await s.settled(1, .inReview)
         let first = try #require(s.thread(1)), path = try #require(first.worktreePath)
         try await eventuallyOnMain("the second to start without a merge", timeout: .seconds(30)) { s.thread(2) != nil }
 
         // Unpushed work keeps the thread, whatever GitHub says.
-        let checkout = URL(fileURLWithPath: path)
         try "work\n".write(to: checkout.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
         let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 7)
         s.desk.pullRequestSeen(first.id, ThreadPullRequest(ref: ref, state: .merged, headRefName: first.worktreeBranch ?? ""))

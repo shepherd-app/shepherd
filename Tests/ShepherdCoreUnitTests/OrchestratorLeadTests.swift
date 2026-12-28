@@ -26,15 +26,119 @@ import Testing
         #expect(lead.startable.map(\.id) == Array(1...100))
     }
 
-    @Test func dependentWorkStartsFromTheEarlierBranchWithoutWaitingForItsMerge() throws {
+    @Test func dependentWorkStartsFromTheEarlierBranchOnceItCarriesACommit() throws {
         var (lead, thread) = try inReview()
         let next = try lead.add(draft("Then this", after: [1]), at: now)
+        // A turn that ended before committing holds everything built on it.
+        #expect(lead.startable.isEmpty)
+        #expect(lead.blocker(of: lead[next]!) == "Waiting for W1")
+        #expect(lead.base(of: lead[next]!) == nil)
+        lead.commitVerified(thread)
         #expect(lead.startable.map(\.id) == [next])
         #expect(lead.base(of: lead[next]!) == "fix/badge")
         // Once merged, the project's own base has it.
         lead.pullRequestSeen(thread, .init(number: 4, url: "u", merged: true), at: now)
         #expect(lead.base(of: lead[next]!) == nil)
         #expect(lead.startable.map(\.id) == [next])
+    }
+
+    @Test func aFailedParentHoldsItsDependents() throws {
+        var lead = OrchestratorLead()
+        try lead.add(draft(), at: now)
+        let next = try lead.add(draft("Then this", after: [1]), at: now)
+        let thread = AgentID()
+        let claimed = lead.claim(1, thread: thread, branch: "fix/badge", at: now)
+        #expect(claimed)
+        _ = lead.started(1, thread: thread, model: nil)
+        lead.turnFailed(thread, "The provider errored before anything was committed", at: now)
+        #expect(lead.startable.isEmpty)
+        #expect(lead.blocker(of: lead[next]!) == "W1 didn’t finish")
+    }
+
+    @Test func workStuckOnAPersonStillReleasesDependentsOnceItsBranchHasCommits() throws {
+        var (lead, thread) = try inReview()
+        let next = try lead.add(draft("Then this", after: [1]), at: now)
+        try lead.resumed(1, at: now)
+        lead.needsPerson(thread, "Which address?", tellLead: true, at: now)
+        #expect(lead.startable.isEmpty)
+        #expect(lead.blocker(of: lead[next]!) == "Waiting for W1, which needs you")
+        lead.commitVerified(thread)
+        #expect(lead.startable.map(\.id) == [next])
+        #expect(lead.base(of: lead[next]!) == "fix/badge")
+    }
+
+    @Test func aPullRequestHeadIsAVerifiedCommit() throws {
+        var (lead, thread) = try inReview()
+        let next = try lead.add(draft("Then this", after: [1]), at: now)
+        #expect(lead.startable.isEmpty)
+        lead.pullRequestSeen(thread, .init(number: 4, url: "u", merged: false, head: "abc"), at: now)
+        #expect(lead[1]?.hasCommit == true)
+        #expect(lead.startable.map(\.id) == [next])
+    }
+
+    @Test func changeWorkWithoutABranchReleasesAsBefore() throws {
+        var lead = OrchestratorLead()
+        try lead.add(draft("No repo here"), at: now)
+        let next = try lead.add(draft("Then this", after: [1]), at: now)
+        let thread = AgentID()
+        let claimed = lead.claim(1, thread: thread, branch: nil, at: now)
+        #expect(claimed)
+        _ = lead.started(1, thread: thread, model: nil)
+        lead.turnEnded(thread, text: "Done", pullRequest: nil, at: now)
+        #expect(lead[1]?.state == .inReview)
+        #expect(lead.startable.map(\.id) == [next])
+    }
+
+    @Test func workStartsFromAnExplicitBaseBranch() throws {
+        var lead = OrchestratorLead()
+        var asked = draft("From the branch")
+        asked.baseBranch = "orchestrator/w31-agent/calm-stone-3831"
+        let id = try lead.add(asked, at: now)
+        #expect(lead[id]?.baseBranch == "orchestrator/w31-agent/calm-stone-3831")
+        #expect(lead.startable.map(\.id) == [id])
+        #expect(lead.base(of: lead[id]!) == "orchestrator/w31-agent/calm-stone-3831")
+    }
+
+    @Test func aBaseBranchIsTrimmedAndRefusesWhatNoBranchCouldBe() throws {
+        var lead = OrchestratorLead()
+        var asked = draft("Padded")
+        asked.baseBranch = "  nightly  "
+        #expect(try lead.add(asked, at: now) == 1)
+        #expect(lead[1]?.baseBranch == "nightly")
+        for bad in ["", "   ", "--force", "-x", "..", "a..b", "../x", "a b", "a~1", "a^", "a:b", "a?b", "a*b", "a[0]",
+                    "a\\b", "@", "a@{1}", "/a", "a/", "a//b", ".a", "a/.b", "a.", "a.lock"] {
+            var refused = draft("Bad \(bad)")
+            refused.baseBranch = bad
+            let refusal = #expect(throws: OrchestratorRefusal.self) { try lead.add(refused, at: now) }
+            #expect(refusal?.description.contains("isn’t a branch") == true, "for \(bad)")
+        }
+        for good in ["nightly", "origin/nightly", "orchestrator/w31-agent/calm-stone-3831", "feat/x-y_z.1",
+                     "0123456789abcdef0123456789abcdef01234567", "v1.2.3"] {
+            var ok = draft("Good \(good)")
+            ok.baseBranch = good
+            _ = try lead.add(ok, at: now)
+        }
+    }
+
+    @Test func aBaseBranchConflictsWithAfterAndReviews() throws {
+        var lead = OrchestratorLead()
+        try lead.add(draft(), at: now)
+        var both = draft("Both", after: [1])
+        both.baseBranch = "nightly"
+        let conflict = #expect(throws: OrchestratorRefusal.self) { try lead.add(both, at: now) }
+        #expect(conflict?.description.contains("either after or baseBranch") == true)
+        let made = try lead.dispatch([(draft("First"), []), (draft("Second"), ["First"])], at: now)
+        #expect(lead[made[1]]?.after == [made[0]])
+        var titled = draft("Second")
+        titled.baseBranch = "nightly"
+        let titledConflict = #expect(throws: OrchestratorRefusal.self) {
+            try lead.dispatch([(draft("First"), []), (titled, ["First"])], at: now)
+        }
+        #expect(titledConflict?.description.contains("either after or baseBranch") == true)
+        var reviewed = draft("Review", reviews: 1)
+        reviewed.baseBranch = "nightly"
+        let reviewConflict = #expect(throws: OrchestratorRefusal.self) { try lead.add(reviewed, at: now) }
+        #expect(reviewConflict?.description.contains("baseBranch") == true)
     }
 
     /// What a real model wrote for "the first in this list" was W1, merged long before, so both pieces started at once.
@@ -201,5 +305,21 @@ import Testing
         #expect(try JSONDecoder().decode(OrchestratorLead.self, from: Data(json.utf8))[1]?.state == .stopped)
         let next = try lead.add(draft("Next"), at: now)
         #expect(next == 2)
+    }
+
+    @Test func baseBranchAndCommitVerificationRoundTripAndDefaultFromOldRecords() throws {
+        var (lead, thread) = try inReview()
+        lead.commitVerified(thread)
+        var asked = draft("From the branch")
+        asked.baseBranch = "orchestrator/w31-agent/calm-stone-3831"
+        _ = try lead.add(asked, at: now)
+        let restored = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        #expect(restored == lead)
+        #expect(restored[1]?.hasCommit == true)
+        #expect(restored[2]?.baseBranch == "orchestrator/w31-agent/calm-stone-3831")
+        let old = try JSONDecoder().decode(OrchestratorLead.self, from: Data(
+            #"{"work":[{"id":1,"title":"Old","kind":"change","spaceID":"s1","createdAt":0,"updatedAt":0}]}"#.utf8))
+        #expect(old[1]?.baseBranch == nil)
+        #expect(old[1]?.hasCommit == false)
     }
 }
