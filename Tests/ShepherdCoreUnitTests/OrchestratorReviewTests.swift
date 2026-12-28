@@ -226,6 +226,21 @@ import Testing
         #expect(throws: OrchestratorRefusal.self) { try lead.add(draft, at: now) }
     }
 
+    @Test func offlineCompletionCannotCarryChecksFromThePreviousTurnIntoReview() throws {
+        var lead = try fixture()
+        try lead.resumed(1, at: now)
+        #expect(lead[1]?.pullRequest?.checks == .absent)
+        lead.lookupUnavailable(a)
+        lead.turnEnded(a, text: "Finished", pullRequest: nil, at: now)
+        #expect(lead[1]?.state == .inReview)
+        #expect(lead[1]?.pullRequest?.head == "abc")
+        #expect(lead[1]?.pullRequest?.checks == nil)
+        #expect(lead[1]?.checksBeforeGap == .absent, "the gap receipt survives for recovery")
+        #expect(throws: OrchestratorRefusal.self) {
+            try lead.markReview(1, head: "abc", action: .readyToMerge, evidence: "Old suite", proof: .local, at: now)
+        }
+    }
+
     @Test func unknownIsNotAbsentAndSkippedIsNotProof() throws {
         var lead = try fixture()
         var seen = pull

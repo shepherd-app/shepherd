@@ -247,7 +247,8 @@ public final class PullRequestLinks {
     private var closing: Set<AgentID> = []
     private var lookups: Set<AgentID> = []
     /// While a poll runs, the latest answer for each folder looked up: threads sharing one ask gh once a pass.
-    private var passAnswers: [String: (asked: Int, link: ThreadPullRequest?)]?
+    /// Each entry carries the branch it was asked on, so a thread that left it reuses no stale answer.
+    private var passAnswers: [String: (asked: Int, link: ThreadPullRequest?, branch: String?)]?
     private var asked = 0
     /// A caller while one is under way gets that one's answer, not the link from before it.
     private var refreshes: [AgentID: Task<ThreadPullRequest?, Never>] = [:]
@@ -290,7 +291,12 @@ public final class PullRequestLinks {
            passAnswers?[Self.cwd(of: agent, in: state)] != nil {
             return await refresh(id, usingPassAnswer: true)
         }
-        if links[id]?.isOpen != true, lookupFailures[id, default: 0] > Self.lookupRetries { return nil }
+        if links[id]?.isOpen != true, lookupFailures[id, default: 0] > Self.lookupRetries {
+            // Resting is not absence: a Build thread still waiting on its pull request keeps its
+            // grace and its place in the poll, asking nothing until an answer or explicit refresh.
+            if await server?.loopBuildLookupFailed(id) == true { polled.remove(id) }
+            return nil
+        }
         return await refresh(id, usingPassAnswer: usingPassAnswer)
     }
 
@@ -314,6 +320,11 @@ public final class PullRequestLinks {
         let askedBranch = agent.checkout?.branch ?? agent.worktreeBranch
         let found: ThreadPullRequest?
         if usingPassAnswer, let answer = passAnswers?[cwd] {
+            // One checkout's cached answer serves only its branch: a thread that has since left it
+            // reuses neither a stale nil nor a headless answer about another branch. What names its
+            // head still shares; whether it attaches is the desk's call.
+            if let asked = answer.branch, let branch = askedBranch, asked != branch,
+               answer.link == nil || answer.link?.headRefName.isEmpty == true { return nil }
             found = answer.link
         } else {
             lookups.insert(id)
@@ -326,7 +337,7 @@ public final class PullRequestLinks {
                 if let newer = passAnswers?[cwd], newer.asked > order {
                     found = newer.link
                 } else {
-                    passAnswers?[cwd] = (order, answer)
+                    passAnswers?[cwd] = (order, answer, askedBranch)
                     found = answer
                 }
             } catch {
@@ -361,17 +372,23 @@ public final class PullRequestLinks {
         // The answer is about the checkout asked in: moved meanwhile, it belongs to nobody.
         guard let now = workspace, let current = now.agents.first(where: { $0.id == id }),
               Self.cwd(of: current, in: now) == cwd else { return nil }
-        // Same directory, another branch: a "no pull request" for the branch left says nothing about
-        // this one, and an answer naming no head can't be proven for it either — an empty head never
-        // attaches or settles another branch. Both are discarded before any callback, keeping the exact
-        // previously owned pull request tracking. What names its head still records below; whether it
-        // attaches is the desk's call. What the records can't prove a switch records as before.
-        if let asked = askedBranch, let branch = current.checkout?.branch ?? current.worktreeBranch, asked != branch,
-           found == nil || found?.headRefName.isEmpty == true { return nil }
-        // A switch to base in the same directory leaves the cwd unchanged: an answer for the old
-        // feature branch must not follow the thread there and attach to its work. A rename from one
-        // feature branch to another still records.
-        if let found, Self.isBaseBranchNow(current, spaces: now.spaces, otherThan: found.headRefName) { return nil }
+        // A merge of the exact recorded pull request settles wherever the checkout is — even on base
+        // after a switch — so confirmed identity passes every discard below. Nothing else about
+        // another branch does.
+        let recorded = found.map { Self.isRecordedMerge($0, for: id, in: now) } == true
+        if !recorded {
+            // Same directory, another branch: a "no pull request" for the branch left says nothing about
+            // this one, and an answer naming no head can't be proven for it either — an empty head never
+            // attaches or settles another branch. Both are discarded before any callback, keeping the exact
+            // previously owned pull request tracking. What names its head still records below; whether it
+            // attaches is the desk's call. What the records can't prove a switch records as before.
+            if let asked = askedBranch, let branch = current.checkout?.branch ?? current.worktreeBranch, asked != branch,
+               found == nil || found?.headRefName.isEmpty == true { return nil }
+            // A switch to base in the same directory leaves the cwd unchanged: an answer for the old
+            // feature branch must not follow the thread there and attach to its work. A rename from one
+            // feature branch to another still records.
+            if let found, Self.isBaseBranchNow(current, spaces: now.spaces, otherThan: found.headRefName) { return nil }
+        }
         lookupFailures[id] = nil
         staleClosures.remove(id)
         if links[id] != found {
@@ -490,6 +507,15 @@ public final class PullRequestLinks {
             return branch != "main" && branch != "master"
         }
         return BranchCardGitReader.baseName(base) != branch
+    }
+
+    /// Whether the answer confirms the exact pull request the work already records — same number and
+    /// address, seen merged. Identity, not the head: it passes the switch discards above so the
+    /// desk's recorded merge settles wherever the checkout is.
+    nonisolated static func isRecordedMerge(_ found: ThreadPullRequest, for id: AgentID, in state: ShepherdState) -> Bool {
+        guard found.state == .merged else { return false }
+        guard let recorded = state.agents.compactMap(\.orchestrator).compactMap({ $0.work(of: id)?.pullRequest }).first else { return false }
+        return recorded.number == found.ref.number && recorded.url == found.ref.url
     }
 
     /// Whether the thread now sits on a base branch while `head` names another: the answer belongs

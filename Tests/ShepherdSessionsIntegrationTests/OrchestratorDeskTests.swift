@@ -769,6 +769,68 @@ struct OrchestratorDeskTests {
         #expect(reports.first?.threadID == worker)
     }
 
+    @Test func offlineCompletionAfterOrdinaryPollRecoversWithoutAnotherTurn() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.mailStatus(.working)
+        try await s.dispatch(.init(title: "A", brief: "Say hello"))
+        try await s.runs(1)
+        let worker = try #require(s.thread(1))
+        var offline = true
+        var failures = 0
+        let hosting = PullRequestLinkHosting(closeOnMerge: { false }, lookup: { cwd in
+            guard cwd == worker.worktreePath else { return nil }
+            if offline {
+                #expect(s.record[1]?.state == .working)
+                failures += 1
+                throw URLError(.notConnectedToInternet)
+            }
+            return ThreadPullRequest(ref: .init(kind: .pullRequest, repo: "acme/shop", number: 10),
+                                     state: .open, headRefOid: "new")
+        }, removeWorktreeAgent: { _ in nil })
+        let links = s.h.server.servePullRequestLinks(hosting)
+        await links.poll()
+        #expect(failures == 1)
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        #expect(failures >= 2)
+        offline = false
+        await links.poll()
+        try await eventuallyOnMain("recovered on poll alone") { s.record[1]?.pullRequest?.head == "new" }
+    }
+
+    /// A completion lookup that fails offline must not carry the previous turn's checks into
+    /// review: the completion invalidates them, keeping the head for the recovery to confirm.
+    @Test func offlineCompletionInvalidatesStaleChecksKeepingHead() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "A", brief: "Say hello"))
+        try await s.runs(1)
+        let worker = try #require(s.thread(1))
+        let path = try #require(worker.worktreePath)
+        let branch = worker.worktreeBranch ?? ""
+        var answer: ThreadPullRequest? = {
+            var link = ThreadPullRequest(ref: .init(kind: .pullRequest, repo: "acme/shop", number: 10),
+                                         state: .open, headRefName: branch, headRefOid: "abc")
+            link.checks = .passed
+            return link
+        }()
+        let hosting = PullRequestLinkHosting(closeOnMerge: { false }, lookup: { cwd in
+            guard cwd == path else { return nil }
+            guard let answer else { throw URLError(.notConnectedToInternet) }
+            return answer
+        }, removeWorktreeAgent: { _ in nil })
+        let links = s.h.server.servePullRequestLinks(hosting)
+        await links.poll()
+        try await eventuallyOnMain("PR linked") { s.record[1]?.pullRequest?.checks == .passed }
+        answer = nil
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        #expect(s.record[1]?.state == .inReview)
+        #expect(s.record[1]?.pullRequest?.head == "abc")
+        #expect(s.record[1]?.pullRequest?.checks == nil, "completion invalidates what it couldn't confirm")
+    }
+
     @Test func firstOfflinePollRetriesWithinBudgetAndRevokesStaleReadiness() async throws {
         let s = try await Setup()
         defer { s.stop() }
@@ -1689,5 +1751,196 @@ struct OrchestratorDeskTests {
         await links.poll()
         #expect(workerCalls.current == 2, "the next pass asks again")
         #expect(ordinaryCalls.current == 3)
+    }
+
+    /// An empty head never settles what it can't name: an unrelated merged answer attaches to
+    /// nothing, settles nothing and retires nothing — even on the branch it was heard on. A merge
+    /// of the exact recorded pull request still settles.
+    @Test func anUnrelatedEmptyHeadMergeNeitherAttachesNorSettlesNorRetires() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Refunds", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        let worker = try #require(s.thread(1))
+        let path = try #require(worker.worktreePath)
+        let branch = worker.worktreeBranch ?? ""
+        s.h.server.servePullRequestLinks(.init(closeOnMerge: { false }, lookup: { cwd in
+            guard cwd == path else { return nil }
+            return ThreadPullRequest(ref: ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 100),
+                                     state: .open, headRefName: branch, headRefOid: "abc")
+        }, removeWorktreeAgent: { _ in nil }))
+        await s.h.server.pullRequestLinks?.poll()
+        try await eventuallyOnMain("PR linked") { s.record[1]?.pullRequest?.number == 100 }
+
+        // Unrelated: another number and address, naming no head — heard on the branch itself.
+        s.desk.pullRequestSeen(worker.id, ThreadPullRequest(
+            ref: ForgeItemRef(kind: .pullRequest, repo: "acme/other", number: 999),
+            state: .merged, headRefOid: "zzz"))
+        // Chained behind it: when this links, the unrelated merge has been heard too.
+        s.desk.pullRequestSeen(worker.id, ThreadPullRequest(
+            ref: ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 101),
+            state: .open, headRefName: branch, headRefOid: "def"))
+        try await eventuallyOnMain("waiter linked or wrongly settled") {
+            s.record[1]?.pullRequest?.number == 101 || s.record[1]?.state == .merged
+        }
+        #expect(s.record[1]?.pullRequest?.number == 101)
+        #expect(s.record[1]?.state == .inReview)
+        #expect(s.thread(1) != nil && FileManager.default.fileExists(atPath: path))
+
+        // The exception: a merge of the exact recorded pull request still settles.
+        s.desk.pullRequestSeen(worker.id, ThreadPullRequest(
+            ref: ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 101),
+            state: .merged, headRefOid: "def"))
+        try await s.settled(1, .merged)
+        try await eventuallyOnMain("merged thread closed") { s.thread(1) == nil }
+    }
+
+    /// A merge of the exact recorded pull request settles wherever the checkout is — even after a
+    /// switch to base: confirmed identity passes the base-switch discard, which still refuses every
+    /// new unrelated link.
+    @Test func aRecordedMergeAfterASwitchToBaseStillSettles() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Refunds", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        let worker = try #require(s.thread(1))
+        let path = try #require(worker.worktreePath)
+        let feature = worker.worktreeBranch ?? ""
+        let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 100)
+        // 0: the recorded open pull request; 1: its delayed merge, answered on the old branch.
+        let phase = Locked(0)
+        let entered = Locked(false)
+        let gate = Gate()
+        let hosting = PullRequestLinkHosting(closeOnMerge: { false }, lookup: { cwd in
+            guard cwd == path else { return nil }
+            if phase.current == 0 {
+                return ThreadPullRequest(ref: ref, state: .open, headRefName: feature, headRefOid: "abc")
+            }
+            entered.withValue { $0 = true }
+            await gate.wait()
+            return ThreadPullRequest(ref: ref, state: .merged, headRefName: feature, headRefOid: "abc")
+        }, removeWorktreeAgent: { _ in nil })
+        let links = s.h.server.servePullRequestLinks(hosting)
+        await links.poll()
+        try await eventuallyOnMain("PR linked") { s.record[1]?.pullRequest?.number == 100 }
+
+        phase.withValue { $0 = 1 }
+        let pass = Task { await links.poll() }
+        try await eventuallyOnMain("lookup under way") { entered.current }
+        _ = try git(["switch", "-qc", "w1-base"], in: URL(fileURLWithPath: path))
+        try await s.h.server.commitStateOffQueue { state in
+            let index = try #require(state.agents.firstIndex { $0.id == worker.id })
+            state.agents[index].worktreeBranch = "w1-base"
+            state.agents[index].worktreeBase = "origin/w1-base"
+            state.agents[index].checkout = AgentCheckout(branch: "w1-base", changedFiles: 0)
+        }
+        gate.open()
+        await pass.value
+        #expect(links.links[worker.id]?.state == .merged, "confirmed identity passes the discard")
+        try await s.settled(1, .merged)
+        try await eventuallyOnMain("merged thread closed") { s.thread(1) == nil }
+    }
+
+    /// One checkout's cached answer serves only its branch: a thread that left it reuses neither a
+    /// stale nil nor a headless answer about another branch. What names its head still shares.
+    @Test func aCachedAnswerIsReusedOnlyOnItsOwnBranch() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Refunds", brief: "Say hello"))
+        try await s.runs(1)
+        let worker = try #require(s.thread(1))
+        let path = try #require(worker.worktreePath)
+        // An ordinary thread in the worker's checkout, on record on another branch.
+        let space = try #require(s.h.server.state.spaces.first)
+        let other = AgentID()
+        let pane = LeafPane(cwd: path, agentID: other)
+        let tab = Tab(spaceID: space.id, order: 1, layout: .leaf(pane))
+        try await s.h.server.addAgent(Agent(id: other, name: "Guest", spaceID: space.id, tabID: tab.id, paneID: pane.id), withTab: tab)
+        try await s.h.server.commitStateOffQueue { state in
+            let index = try #require(state.agents.firstIndex { $0.id == other })
+            state.agents[index].worktreeBranch = "feature/other"
+            state.agents[index].worktreePath = path
+            state.agents[index].checkout = AgentCheckout(branch: "feature/other", changedFiles: 0)
+        }
+        // 0: a named answer both threads share; 1: a stale nil only the worker may read.
+        let phase = Locked(0)
+        let calls = Locked(0)
+        let hosting = PullRequestLinkHosting(closeOnMerge: { false }, lookup: { cwd in
+            guard cwd == path else { return nil }
+            calls.withValue { $0 += 1 }
+            if phase.current == 0 {
+                return ThreadPullRequest(ref: ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 50),
+                                         state: .open, headRefName: "other", headRefOid: "abc")
+            }
+            return nil
+        }, removeWorktreeAgent: { _ in nil })
+        let links = s.h.server.servePullRequestLinks(hosting)
+        await links.poll()
+        #expect(calls.withValue { $0 } == 1, "one checkout asks once")
+        #expect(links.links[worker.id]?.ref.number == 50)
+        #expect(links.links[other]?.ref.number == 50, "what names its head still shares")
+        #expect(s.record[1]?.pullRequest == nil, "not the worker's branch, not attached")
+
+        phase.withValue { $0 = 1 }
+        calls.withValue { $0 = 0 }
+        await links.poll()
+        #expect(calls.withValue { $0 } == 1, "the reuse asks nothing more")
+        #expect(links.links[worker.id] == nil)
+        #expect(s.record[1]?.pullRequest == nil)
+        #expect(links.links[other]?.ref.number == 50, "the stale nil discards, keeping the link")
+    }
+
+    /// A nil answer heard after the checkout left its branch must not clear the work: the desk
+    /// carries the callback-time checkout through the noting wait and rejects the late mutation.
+    @Test func aDelayedNilHeardAfterASwitchDoesNotClearThroughTheNotingWait() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Refunds", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        let worker = try #require(s.thread(1))
+        let path = try #require(worker.worktreePath)
+        let feature = worker.worktreeBranch ?? ""
+        s.h.server.servePullRequestLinks(.init(closeOnMerge: { false }, lookup: { cwd in
+            guard cwd == path else { return nil }
+            var link = ThreadPullRequest(ref: ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 100),
+                                         state: .open, headRefName: feature, headRefOid: "abc")
+            link.checks = .passed
+            return link
+        }, removeWorktreeAgent: { _ in nil }))
+        await s.h.server.pullRequestLinks?.poll()
+        try await eventuallyOnMain("PR linked") { s.record[1]?.pullRequest?.checks == .passed }
+        try await s.h.server.commitStateOffQueue { state in
+            let index = try #require(state.agents.firstIndex { $0.id == s.lead })
+            var lead = try #require(state.agents[index].orchestrator)
+            // Fixed clock: the mutation re-runs to commit, and wall time would never converge.
+            try lead.markReview(1, head: "abc", action: .verifying, evidence: "Build", proof: nil, at: Date(timeIntervalSince1970: 1_700_000_000))
+            state.agents[index].orchestrator = lead
+        }
+
+        // T1 revokes through the noting chain, suspending on its save; T2's absence waits behind it
+        // while the checkout switches underneath.
+        s.desk.pullRequestLookupFailed(worker.id)
+        s.desk.pullRequestSeen(worker.id, nil)
+        try await s.h.server.commitStateOffQueue { state in
+            let index = try #require(state.agents.firstIndex { $0.id == worker.id })
+            state.agents[index].worktreeBranch = "feature/pickup"
+            state.agents[index].worktreeBase = "origin/main"
+            state.agents[index].checkout = AgentCheckout(branch: "feature/pickup", changedFiles: 0)
+        }
+        try await eventuallyOnMain("revoked") { s.record[1]?.pullRequest?.checks == nil }
+        // Chained behind both, flipping checks visibly without disturbing the mark: when it lands,
+        // the stale absence has been heard too.
+        s.desk.pullRequestSeen(worker.id, {
+            var link = ThreadPullRequest(ref: ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 100),
+                                         state: .open, headRefName: "feature/pickup", headRefOid: "abc")
+            link.checks = .passed
+            return link
+        }())
+        try await eventuallyOnMain("waiter flipped checks") { s.record[1]?.pullRequest?.checks == .passed }
+        #expect(s.record[1]?.pullRequest?.number == 100 && s.record[1]?.state == .inReview)
+        #expect(s.record[1]?.reviewMark?.action == .verifying, "the late nil cleared nothing")
     }
 }

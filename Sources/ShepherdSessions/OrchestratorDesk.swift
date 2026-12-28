@@ -549,22 +549,26 @@ final class OrchestratorDesk {
     /// settles wherever the checkout is. The thread's link itself is kept regardless.
     func pullRequestSeen(_ agent: AgentID, _ link: ThreadPullRequest?) {
         guard let id = leadID(of: agent) else { return }
+        let site = Self.callbackSite(of: agent, on: server)
         let previous = noting
         noting = Task {
             await previous?.value
             guard let item = lead(id)?.work(of: agent), item.kind == .change, item.state != .merged else { return }
             guard let link else {
-                // Absence counts only on the branch the work is on: read fresh — the noting wait
-                // may have outlasted the checkout the lookup asked in.
-                guard Self.liveBranch(of: agent, on: server) != nil else { return }
+                // Absence counts only where it was heard: the noting wait may have outlasted the
+                // checkout the lookup asked in, so the callback-time site must still hold.
+                guard let site, site.branch != nil, let fresh = Self.callbackSite(of: agent, on: server), fresh == site else { return }
                 if item.pullRequest != nil { await note(id) { lead, _ in lead.pullRequestAbsent(agent) } }
                 return
             }
             let seen = link.orchestratorPull
             let recordedMerge = seen.merged && item.pullRequest.map({ $0.number == seen.number && $0.url == seen.url }) == true
             if !recordedMerge {
-                guard let branch = Self.liveBranch(of: agent, on: server),
-                      link.headRefName.isEmpty || branch == link.headRefName else { return }
+                // A merge settles for good, so an empty head never settles what it can't name —
+                // only the exact recorded pull request above. An open sighting still attaches.
+                guard let site, let fresh = Self.callbackSite(of: agent, on: server), fresh == site,
+                      let branch = fresh.branch,
+                      branch == link.headRefName || (!seen.merged && link.headRefName.isEmpty) else { return }
             }
             guard seen != item.pullRequest || seen.merged else { return }
             guard (try? await change(id, { lead, now in lead.pullRequestSeen(agent, seen, at: now) })) == true else { return }
@@ -573,13 +577,19 @@ final class OrchestratorDesk {
         }
     }
 
-    /// The branch the worker actually sits on, when it is a live owned feature branch; nil
-    /// otherwise (moved, on base, or gone). A MainActor state read, never a queue hop.
-    private static func liveBranch(of agent: AgentID, on server: SessionServer) -> String? {
+    /// Where a pull-request callback may act: the checkout and live feature branch the worker sits on.
+    /// Captured when the lookup answers and verified again after the noting wait: a move or switch
+    /// between them rejects the late mutation. A MainActor state read, never a queue hop.
+    private static func callbackSite(of agent: AgentID, on server: SessionServer) -> (cwd: String, branch: String?)? {
         let state = server.state
-        guard let agent = state.agents.first(where: { $0.id == agent }),
-              PullRequestLinks.isFeatureBranchCheckout(agent, spaces: state.spaces) else { return nil }
-        return agent.checkout?.branch ?? agent.worktreeBranch
+        guard let agent = state.agents.first(where: { $0.id == agent }) else { return nil }
+        let branch: String?
+        if PullRequestLinks.isFeatureBranchCheckout(agent, spaces: state.spaces) {
+            branch = agent.checkout?.branch ?? agent.worktreeBranch
+        } else {
+            branch = nil
+        }
+        return (PullRequestLinks.cwd(of: agent, in: state), branch)
     }
 
     /// Why closing this checkout would lose work, or nil. Commits another branch here also has are kept by it, so a thread that only
