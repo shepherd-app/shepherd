@@ -109,6 +109,56 @@ struct FileStamp: Hashable, Sendable {
     }
 }
 
+/// A native fork keeps model context and the visible transcript in separate files.
+/// Kestrel validates its own record format. Require a committed record after the
+/// header and readable history beside it before relying on that copy.
+struct KestrelResume: Sendable {
+    let file: URL
+    let sessionStamp: FileStamp
+    let transcriptStamp: FileStamp
+
+    var current: Bool {
+        let transcript = KestrelSessionFile.transcript(beside: file)
+        return PiSessionFile.isOwnFile(file) && FileStamp(file) == sessionStamp
+            && PiSessionFile.isOwnFile(transcript) && FileStamp(transcript) == transcriptStamp
+    }
+
+    static func capture(session: String, cwd: String, home: URL) throws -> Self? {
+        guard SkillsStore.isName(session) else { return nil }
+        let file = KestrelSessionFile.sessionURL(sessionID: session, cwd: cwd, home: home)
+        let transcript = KestrelSessionFile.transcript(beside: file)
+        // A partial native copy must not fall through to a same-ID Pi seed.
+        guard FileManager.default.fileExists(atPath: file.path) || FileManager.default.fileExists(atPath: transcript.path) else { return nil }
+        let failure = AgentStartFailure(message: "The original Kestrel conversation is incomplete or no longer available.")
+        guard PiHome.isInside(PiHome.canonical(file.path), PiHome.canonical(home.path)),
+              let sessionStamp = FileStamp(file),
+              let transcriptStamp = FileStamp(transcript) else { throw failure }
+        let proof = Self(file: file, sessionStamp: sessionStamp, transcriptStamp: transcriptStamp)
+        guard proof.current, firstRecord(in: file, skippingHeader: true) != nil,
+              let line = firstRecord(in: transcript),
+              let message = try? JSONDecoder().decode(RPCMessage.self, from: line),
+              !message.role.isEmpty, !message.content.isEmpty, proof.current else { throw failure }
+        return proof
+    }
+
+    private static func firstRecord(in url: URL, skippingHeader: Bool = false) -> Data? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        var pending = Data()
+        var header = skippingHeader
+        while let chunk = try? handle.read(upToCount: PiSessionFile.runtimeStateProbeBytes), !chunk.isEmpty {
+            pending.append(chunk)
+            while let end = pending.firstIndex(of: 10) {
+                guard end > pending.startIndex else { return nil }
+                if !header { return pending[..<end] }
+                header = false
+                pending = pending[pending.index(after: end)...]
+            }
+        }
+        return nil
+    }
+}
+
 /// Only admission needs this stronger proof. The ordinary Pi freshness probe
 /// intentionally counts partial writes, to avoid clobbering a running session.
 struct PiResume: Sendable {
@@ -434,6 +484,7 @@ extension SessionServer {
         let engine: AgentEngine
         let key: LaunchProbes.Key?
         let resume: PiResume?
+        var kestrelResume: KestrelResume? = nil
     }
 
     func launchAdmission(_ input: NewAgentConfig, id: AgentID) async throws -> Admission {
@@ -469,21 +520,25 @@ extension SessionServer {
         if config.piSessionID != nil, engine == nil || engine == .pi {
             throw AgentStartFailure(message: "The original Pi conversation is missing or has no usable history.")
         }
-        // An explicit non-Pi engine with a supplied conversation whose transcript is
-        // missing or unusable here is contradictory: launching fresh would silently
-        // drop the requester's conversation. (A usable transcript instead seeds the
-        // new harness: forks, side chats and hand-offs keep working.) The proof is
-        // carried to seed consumption, which refuses a stale one the same way.
+        // A Kestrel fork already has its own history. Other supplied conversations
+        // need a usable Pi seed. Both routes still require live launch authority.
         var seedProof: PiResume?
+        var native: KestrelResume?
         if let supplied = config.piSessionID, !supplied.isEmpty, let engine, engine != .pi {
             let cwd = (config.workingDirectory as NSString).expandingTildeInPath
-            let transcript = await Task.detached { [pi] in
-                PiResume.capture(session: supplied, cwd: cwd, root: pi.sessionsRoot)
-            }.value
-            guard let transcript else {
-                throw AgentStartFailure(message: "The original Pi conversation is missing or has no usable history, so it can’t start on \(harnessName(engine)).")
+            if engine == .kestrel, let home = kestrelEngine?.home {
+                native = try await Task.detached {
+                    try KestrelResume.capture(session: supplied, cwd: cwd, home: home)
+                }.value
             }
-            seedProof = transcript
+            if native == nil {
+                seedProof = await Task.detached { [pi] in
+                    PiResume.capture(session: supplied, cwd: cwd, root: pi.sessionsRoot)
+                }.value
+                guard seedProof != nil else {
+                    throw AgentStartFailure(message: "The original Pi conversation is missing or has no usable history, so it can’t start on \(harnessName(engine)).")
+                }
+            }
         }
         let required = engine ?? config.launchPreference
         let bare = parsed?.model ?? ""
@@ -515,7 +570,7 @@ extension SessionServer {
             config.model = legacy && choice.engine == .pi ? bare : choice.model
             config.thinking = resolution.thinking ?? config.thinking.clamped(to: choice.levels ?? [])
             guard let key = snapshot.keys[choice.engine] else { throw LaunchInventory.Problem.checking }
-            return Admission(config: config, engine: choice.engine, key: key, resume: seedProof)
+            return Admission(config: config, engine: choice.engine, key: key, resume: seedProof, kestrelResume: native)
         } catch let problem as LaunchInventory.Problem {
             guard let engine = required else { throw AgentStartFailure(message: problem.localizedDescription) }
             let name = harnessName(engine)

@@ -113,6 +113,35 @@ struct KestrelSessionsTests {
         #expect(tools.isSuperset(of: ["read", "search"]) && tools.isSubset(of: ["read", "search", "read_output", "skill"]), "a side chat only reads: \(tools)")
     }
 
+    @Test @MainActor func aKestrelForkRequiresBothFilesThroughLaunch() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        let server = kestrel.host.server
+        let (thread, _) = try await conversation(on: kestrel)
+        let cwd = kestrel.project.path
+        let fork = try #require(try KestrelSessionFile.fork(engine: kestrel.engine, sessionID: thread.agent.effectivePiSessionID, cwd: cwd))
+        var config = kestrel.config()
+        config.piSessionID = fork
+        let session = try #require(KestrelSessionFile.file(sessionID: fork, cwd: cwd, home: kestrel.engine.home))
+        let transcript = KestrelSessionFile.transcript(beside: session)
+        for file in [session, transcript] {
+            let id = AgentID()
+            let admission = try await server.launchAdmission(config, id: id)
+            #expect(admission.engine == .kestrel && admission.key != nil)
+            let bytes = try Data(contentsOf: file)
+            try bytes.write(to: file, options: .atomic) // Same content, different file.
+            await #expect(throws: AgentStartFailure.self) {
+                _ = try await server.startAdmittedAgent(admission, id: id, launch: .init(), defaultServiceTier: .standard)
+            }
+            try Data().write(to: file, options: .atomic)
+            await #expect(throws: AgentStartFailure.self) {
+                _ = try await server.launchAdmission(config, id: id)
+            }
+            #expect(server.state.agents.map(\.id) == [thread.agent.id])
+            try bytes.write(to: file, options: .atomic)
+        }
+    }
+
     /// Locate Folder… for a space whose folder moved, and moving a thread to another space, take its conversation along: Kestrel
     /// copies it for the new folder, the thread starts there with all of it, and the old copy goes.
     @Test func itsConversationFollowsALocatedFolderAndAMoveToAnotherSpace() async throws {
