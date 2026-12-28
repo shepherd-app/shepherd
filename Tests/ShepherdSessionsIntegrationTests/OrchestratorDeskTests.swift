@@ -332,7 +332,8 @@ struct OrchestratorDeskTests {
     }
 
     @Test func aLimitMovesWorkAcrossHarnessesAndSkipsSameProviderOrUnavailableModels() async throws {
-        let catalog = ModelListing(models: ["anthropic/claude-sonnet"], defaultModel: "anthropic/claude-sonnet")
+        let piModel = "anthropic/claude-opus-4-5"
+        let catalog = ModelListing(models: [piModel], defaultModel: piModel)
         let s = try await Setup(modelCatalog: { catalog }, isolatedPi: true)
         defer { s.stop() }
         let museLog = s.root.appendingPathComponent("muse.log")
@@ -347,7 +348,7 @@ struct OrchestratorDeskTests {
         ]), from: s.lead)
 
         // 1. Pi (anthropic) hits limit -> skips claude:anthropic/... (same provider) and switches to Muse (meta).
-        try await s.dispatch(.init(title: "Cross harness", brief: "limit", model: "anthropic/claude-sonnet"))
+        try await s.dispatch(.init(title: "Cross harness", brief: "limit", model: piModel))
         try await s.finishes(1)
         try await eventuallyOnMain("W1 to move from Pi to Muse", timeout: .seconds(40)) {
             s.record[1]?.model == "muse:meta/muse-spark-1.3" && s.thread(1)?.engine == .muse
@@ -358,7 +359,7 @@ struct OrchestratorDeskTests {
 
         // 2. Disable Muse so its saved fallback is now unavailable -> skips same provider AND unavailable Muse, switches to Antigravity (google).
         s.h.server.setHarnesses(["pi": true, "claude": true, "muse": false, "antigravity": true, "kestrel": false, "codex": false])
-        try await s.dispatch(.init(title: "Skip unavailable", brief: "limit", model: "anthropic/claude-sonnet"))
+        try await s.dispatch(.init(title: "Skip unavailable", brief: "limit", model: piModel))
         try await s.finishes(2)
         try await eventuallyOnMain("W2 to skip unavailable Muse and move to Antigravity", timeout: .seconds(40)) {
             s.record[2]?.model == "antigravity:google/gemini-4-neon-high" && s.thread(2)?.engine == .antigravity
