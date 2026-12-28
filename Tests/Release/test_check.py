@@ -248,15 +248,40 @@ class CacheSharingTests(unittest.TestCase):
                 self.assertNotIn("--cache-path", command, case)
                 self.assertFalse((root / "target" / "swiftpm-cache").exists(), "nothing is made through the link")
 
-    def test_a_loose_own_dir_is_repaired_and_used(self):
+    def test_a_loose_preexisting_dir_is_declined_unchanged(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         shared = Path(folder.name) / "shared"
         shared.mkdir()
         os.chmod(shared, 0o777)
+        (shared / "marker.txt").write_text("mine")
         command = self.build_command(shared)
-        self.assertIn("--cache-path", command)
-        self.assertEqual(oct((shared / "swiftpm-cache").stat().st_mode & 0o777), "0o700")
+        self.assertNotIn("--cache-path", command)
+        self.assertEqual(oct(shared.stat().st_mode & 0o777), "0o777")
+        self.assertEqual((shared / "marker.txt").read_text(), "mine")
+
+    def test_symlinks_at_either_level_leave_their_targets_untouched(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        targets = {"shared": root / "shared-target", "leaf": root / "leaf-target"}
+        for name, target in targets.items():
+            target.mkdir()
+            (target / "marker.txt").write_text(f"contents of {name}")
+            os.chmod(target, 0o755)
+        for case in ("shared", "leaf"):
+            with self.subTest(case):
+                shared = root / f"link-{case}"
+                if case == "shared":
+                    shared.symlink_to(targets["shared"])
+                else:
+                    shared.mkdir(mode=0o700)
+                    (shared / "swiftpm-cache").symlink_to(targets["leaf"])
+                self.assertNotIn("--cache-path", self.build_command(shared))
+        for name, target in targets.items():
+            self.assertEqual(oct(target.stat().st_mode & 0o777), "0o755", name)
+            self.assertEqual((target / "marker.txt").read_text(), f"contents of {name}", name)
+        self.assertFalse((targets["shared"] / "swiftpm-cache").exists())
 
     def test_safe_dir_rejects_anything_but_an_owned_private_directory(self):
         folder = tempfile.TemporaryDirectory()

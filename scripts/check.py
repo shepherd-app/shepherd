@@ -201,18 +201,18 @@ def cache_arguments():
 
     SwiftPM designed --cache-path as its shared cache location (SQLite with WAL: concurrent
     builds in the two build slots share it safely, as they already share the per-user default).
-    Both levels are made with exist_ok, set owner-only (so a loose umask can't leave them
-    writable) and verified owned, private and real just before use; a planted symlink or foreign
-    dir fails closed to SwiftPM's defaults, which is also where a swap past the check lands the
-    next build. No -module-cache-path: SwiftPM's own module-cache flags override -Xswiftc's
-    (probed: a silent no-op), so only the partial, version-sensitive residue would move."""
+    Both levels are created owner-only from the outset (a mode no umask can loosen) and verified
+    owned, private and real just before use; nothing preexisting is ever chmodded or otherwise
+    mutated, so a planted symlink, a foreign dir or a dir writable by others fails closed to
+    SwiftPM's defaults, which is also where a swap past the check lands the next build.
+    No -module-cache-path: SwiftPM's own module-cache flags override -Xswiftc's (probed: a silent
+    no-op), so only the partial, version-sensitive residue would move."""
     shared = shared_cache_dir()
     if shared is None:
         return []
     for path in (shared, shared / "swiftpm-cache"):
         try:
-            path.mkdir(exist_ok=True)
-            os.chmod(path, 0o700)
+            path.mkdir(mode=0o700, exist_ok=True)
         except OSError:
             return []
         if not safe_dir(path):
