@@ -598,7 +598,7 @@ struct OrchestratorDeskTests {
         #expect(reports.first?.threadID == worker)
     }
 
-    @Test func firstOfflinePollRetriesWithinBudgetAndRevokesStaleReadiness() async throws {
+    @Test func firstOfflinePollRetriesAndRevokesStaleReadiness() async throws {
         let s = try await Setup()
         defer { s.stop() }
         try await s.mailStatus(.working)
@@ -633,12 +633,128 @@ struct OrchestratorDeskTests {
         links.forget(worker.id)
         calls.withValue { $0 = 0 }
         for _ in 0..<7 { await links.poll() }
-        #expect(calls.withValue { $0 } == 4)
+        // An in-review worker on its branch is watched every pass now, not just within the first-failure budget.
+        #expect(calls.withValue { $0 } == 7)
     }
 
     @Test func anOrdinaryThreadCannotDispatch() async throws {
         let s = try await Setup()
         defer { s.stop() }
         await #expect(throws: OrchestratorRefusal.self) { try await s.desk.perform(.dispatch(work: [.init(title: "x", brief: "y")]), from: AgentID()) }
+    }
+
+    /// A worker without `gh` auth pushes its branch and ends its turn naming no pull request; the
+    /// Orchestrator opens it afterwards. The poll keeps watching the in-review worker, so the
+    /// externally opened pull request is still discovered.
+    @Test func anInReviewWorkersExternallyOpenedPullRequestIsDiscoveredByThePoll() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Refunds", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        let worker = try #require(s.thread(1))
+        #expect(s.h.server.lastAssistantText(worker.id)?.contains("github.com") != true, "the worker never named a pull request")
+        #expect(s.record[1]?.pullRequest == nil)
+        let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 21)
+        let opened = Locked(false)
+        let hosting = PullRequestLinkHosting(closeOnMerge: { false }, lookup: { cwd in
+            guard cwd == worker.worktreePath, opened.current else { return nil }
+            return ThreadPullRequest(ref: ref, state: .open, headRefName: worker.worktreeBranch ?? "", headRefOid: "abc")
+        }, removeWorktreeAgent: { _ in nil })
+        let links = s.h.server.servePullRequestLinks(hosting)
+        await links.poll()
+        #expect(s.record[1]?.pullRequest == nil)
+
+        opened.withValue { $0 = true }
+        await links.poll()
+
+        try await eventuallyOnMain("PR linked") { s.record[1]?.pullRequest?.number == 21 }
+        #expect(links.links[worker.id]?.ref.number == 21)
+        #expect(s.record.reviewStage(for: 1, agents: s.h.server.state.agents) == .awaitingReview)
+    }
+
+    /// The checkout's branch no longer matches the generated branch the work was dispatched with
+    /// (renamed or switched outside Shepherd, recorded on the thread). Discovery follows the
+    /// checkout's actual HEAD, not the stale recorded branch.
+    @Test func aRenamedBranchsPullRequestIsMatchedByItsActualHead() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Refunds", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        let worker = try #require(s.thread(1))
+        let generated = try #require(s.record[1]?.branch)
+        try await s.h.server.commitStateOffQueue { state in
+            let index = try #require(state.agents.firstIndex { $0.id == worker.id })
+            state.agents[index].worktreeOriginalBranch = state.agents[index].worktreeBranch
+            state.agents[index].worktreeBranch = "feature/refunds"
+        }
+        #expect(generated != "feature/refunds")
+        let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 22)
+        let hosting = PullRequestLinkHosting(closeOnMerge: { false }, lookup: { cwd in
+            guard cwd == worker.worktreePath else { return nil }
+            return ThreadPullRequest(ref: ref, state: .open, headRefName: "feature/refunds", headRefOid: "abc")
+        }, removeWorktreeAgent: { _ in nil })
+        let links = s.h.server.servePullRequestLinks(hosting)
+        await links.poll()
+
+        try await eventuallyOnMain("renamed PR linked") { s.record[1]?.pullRequest?.number == 22 }
+        #expect(links.links[worker.id]?.headRefName == "feature/refunds")
+    }
+
+    /// Who opened the pull request doesn't matter: found merged without ever being seen open, or
+    /// moving from open to merged, the work settles as merged and its clean thread closes.
+    @Test func externallyMergedPullRequestsSettleTheirWork() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Direct", brief: "Say hello"), .init(title: "Transition", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.finishes(2)
+        try await s.settled(1, .inReview)
+        try await s.settled(2, .inReview)
+        let first = try #require(s.thread(1)), second = try #require(s.thread(2))
+        let firstPath = try #require(first.worktreePath), secondPath = try #require(second.worktreePath)
+        let firstBranch = first.worktreeBranch ?? "", secondBranch = second.worktreeBranch ?? ""
+        let states = Locked([firstPath: PullRequestState.merged, secondPath: PullRequestState.open])
+        let hosting = PullRequestLinkHosting(closeOnMerge: { false }, lookup: { cwd in
+            guard let state = states.withValue({ $0[cwd] }) else { return nil }
+            let direct = cwd == firstPath
+            let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: direct ? 31 : 32)
+            return ThreadPullRequest(ref: ref, state: state, headRefName: direct ? firstBranch : secondBranch)
+        }, removeWorktreeAgent: { _ in nil })
+        let links = s.h.server.servePullRequestLinks(hosting)
+        await links.poll()
+
+        try await s.settled(1, .merged)
+        try await eventuallyOnMain("PR linked") { s.record[2]?.pullRequest?.number == 32 }
+        #expect(s.record[2]?.state == .inReview)
+        try await eventuallyOnMain("merged thread closed") { s.thread(1) == nil }
+        #expect(!FileManager.default.fileExists(atPath: firstPath))
+
+        states.withValue { $0[secondPath] = .merged }
+        await links.poll()
+
+        try await s.settled(2, .merged)
+        #expect(s.record[1]?.pullRequest?.merged == true && s.record[2]?.pullRequest?.merged == true)
+    }
+
+    /// The lead opens a worker's pull request in its own turn (`gh pr create` for a worker without
+    /// auth). When the lead rests, workers with none recorded are asked too — not at the next poll.
+    @Test func theLeadsTurnDiscoversPullRequestsOpenedOutsideWorkersTurns() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Refunds", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        let worker = try #require(s.thread(1))
+        let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 41)
+        s.h.server.servePullRequestLinks(.init(closeOnMerge: { false }, lookup: { cwd in
+            guard cwd == worker.worktreePath else { return nil }
+            return ThreadPullRequest(ref: ref, state: .open, headRefName: worker.worktreeBranch ?? "", headRefOid: "abc")
+        }, removeWorktreeAgent: { _ in nil }))
+        try await s.mailStatus(.working)
+        try await s.mailStatus(.done)
+
+        try await eventuallyOnMain("PR linked at lead rest") { s.record[1]?.pullRequest?.number == 41 }
     }
 }

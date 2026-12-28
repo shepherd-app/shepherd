@@ -351,19 +351,21 @@ public final class PullRequestLinks {
         }
     }
 
-    /// Every thread once per run, then only those with an open pull request or a merged one kept open;
-    /// then loops' open pull requests whose Build thread is gone. A merge can't be undone, so a kept
-    /// thread is only checked on this Mac, and asked about again when nothing there keeps it.
+    /// Every thread once per run, then only those with an open pull request, a merged one kept open,
+    /// or an Orchestrator worker watched for one; then loops' open pull requests whose Build thread is
+    /// gone. A merge can't be undone, so a kept thread is only checked on this Mac, and asked about
+    /// again when nothing there keeps it.
     public func poll() async {
         guard let state = workspace else { return }
         // Deleted threads' links go with them.
         let ids = Set(state.agents.map(\.id))
         for id in Set(links.keys).union(closeNotes.keys).union(polled) where !ids.contains(id) { forget(id) }
         passAnswers = [:]
+        let watched = Self.watchedWorkers(in: state)
         for agent in state.agents where state.isOrdinaryThread(agent) {
             let id = agent.id
             let lookedUp = polled.contains(id)
-            guard !lookedUp || links[id]?.isOpen == true || closeNotes[id] != nil else { continue }
+            guard !lookedUp || links[id]?.isOpen == true || closeNotes[id] != nil || watched.contains(id) else { continue }
             polled.insert(id)
             guard GitWorktree.isRepo(Self.cwd(of: agent, in: state)) else { continue }
             if lookedUp, links[id]?.state == .merged {
@@ -381,6 +383,25 @@ public final class PullRequestLinks {
             guard let link = try? await hosting.lookupURL(orphan.url, orphan.cwd) else { continue }
             await server.orphanedLoopPullRequestSeen(orphan, link)
         }
+    }
+
+    /// Orchestrator workers whose pull request may still appear or merge: active or in review on a
+    /// branch of their own. A worker's pull request is often opened outside its own turn — by the
+    /// Orchestrator for a worker without `gh` auth, or by the person — so looking it up once is not
+    /// enough. Threads on a base branch have no pull request of their own and are never watched
+    /// (#1409); the lookup itself follows the checkout's actual HEAD, so a branch renamed since
+    /// dispatch still resolves.
+    nonisolated static func watchedWorkers(in state: ShepherdState) -> Set<AgentID> {
+        let branched = Set(state.agents.filter { $0.worktreeBranch != nil }.map(\.id))
+        var watched: Set<AgentID> = []
+        for lead in state.agents where lead.orchestrator != nil {
+            for item in lead.orchestrator?.work ?? [] {
+                guard let thread = item.threadID, [.working, .inReview].contains(item.state),
+                      item.branch != nil || branched.contains(thread) else { continue }
+                watched.insert(thread)
+            }
+        }
+        return watched
     }
 
     /// A deleted thread's link goes with it.

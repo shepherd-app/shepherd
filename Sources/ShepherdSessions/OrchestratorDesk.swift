@@ -512,8 +512,11 @@ final class OrchestratorDesk {
         let hadNews = !current.updates.isEmpty || telling.contains(id)
         if !current.stopped, hadNews { tell(id) }
         Task {
-            // The turn may have merged some: that is news now, not at the next poll, and nothing to be reminded of.
-            for thread in current.work.filter({ $0.pullRequest?.merged == false }).compactMap(\.threadID) {
+            // The turn may have opened or merged some — the lead opens pull requests for workers without
+            // `gh` auth — so workers with none recorded are asked too, now and not at the next poll.
+            for thread in current.work.filter({
+                $0.pullRequest?.merged == false || ($0.pullRequest == nil && [.working, .inReview].contains($0.state))
+            }).compactMap(\.threadID) {
                 await server.pullRequestLinks?.refresh(thread)
             }
             await noting?.value
