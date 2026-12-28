@@ -296,22 +296,27 @@ struct BranchGitTests {
         #expect(try git(["rev-parse", branch], in: repo.origin) == published)
     }
 
-    @Test func pushSendsTheValidatedCommitDespiteAPostGateRefSwap() throws {
+    @Test func pushRefusesAfterAPostGateRefSwapInsteadOfSendingStale() throws {
         let repo = try Clone()
         defer { repo.remove() }
         let cwd = repo.clone.path, branch = try repo.branch()
         try repo.commit("new", "ours", in: repo.clone)
         try BranchGit.push(cwd: cwd, branch: branch)
         try repo.commit("more", "ours", in: repo.clone)
-        let validated = try repo.head()
+        let published = try git(["rev-parse", branch], in: repo.origin)
         let main = try git(["rev-parse", "main"], in: repo.clone).trimmingCharacters(in: .whitespacesAndNewlines)
         let expected = try BranchGit.confirmPush(cwd: cwd, branch: branch)
-        try BranchGit.push(cwd: cwd, branch: branch, expected: expected) { phase in
-            if phase == .beforeTransport {
-                try? git(["update-ref", "refs/heads/\(branch)", main], in: repo.clone)
+        do {
+            try BranchGit.push(cwd: cwd, branch: branch, expected: expected) { phase in
+                if phase == .beforeTransport {
+                    try? git(["update-ref", "refs/heads/\(branch)", main], in: repo.clone)
+                }
             }
+            Issue.record("expected the moved branch to refuse")
+        } catch let failure as BranchGit.Failure {
+            #expect(failure.message.contains("moved during the push"), "says to review and retry: \(failure.message)")
         }
-        #expect(try git(["rev-parse", branch], in: repo.origin).trimmingCharacters(in: .whitespacesAndNewlines) == validated)
+        #expect(try git(["rev-parse", branch], in: repo.origin) == published, "nothing stale is sent")
         #expect(try repo.head() == main, "the swap really landed after the gate")
     }
 
@@ -450,7 +455,7 @@ struct BranchGitTests {
         #expect(try git(["rev-parse", "main"], in: repo.clone) == mainBefore, "nothing is written through the symref")
     }
 
-    @Test func pushFailureOnAliasPathHidesBothURLMarkerSets() throws {
+    @Test func pushFailureOnPinnedPathHidesBothURLMarkerSets() throws {
         let repo = try Clone()
         defer { repo.remove() }
         let cwd = repo.clone.path, branch = try repo.branch()
@@ -533,6 +538,423 @@ struct BranchGitTests {
         }
         #expect(try git(["rev-parse", branch], in: repo.origin) == git(["rev-parse", "HEAD"], in: repo.clone))
         #expect(try git(["symbolic-ref", "refs/remotes/origin/\(branch)"], in: repo.clone).trimmingCharacters(in: .whitespacesAndNewlines) == "refs/heads/main")
+        #expect(throws: (any Error).self) { try git(["config", "--get", "branch.\(branch).remote"], in: repo.clone) }
+    }
+
+    /// W469: Commit & push binds the actual commit produced even when a post-commit hook
+    /// replaces HEAD with a sibling of it (same parent, the hook's content).
+    @Test func commitBindsActualOutputWhenPostCommitHookReplacesHEADWithSibling() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try git(["switch", "-qc", "sibling"], in: repo.clone)
+        try repo.commit("sibling.txt", "s\n", in: repo.clone)
+        let sibling = try git(["rev-parse", "HEAD"], in: repo.clone).trimmingCharacters(in: .whitespacesAndNewlines)
+        try git(["switch", "-q", branch], in: repo.clone)
+        try "a\nB\n".write(to: repo.clone.appendingPathComponent("ledger.go"), atomically: true, encoding: .utf8)
+        let expected = try BranchGit.confirmPush(cwd: cwd, branch: branch)
+        try repo.hook("post-commit", "git reset -q --soft \(sibling)")
+        let produced = try BranchGit.commit(cwd: cwd, paths: ["ledger.go"], message: "Emit refunds", amend: false)
+        #expect(sibling.hasPrefix(produced), "commit returns the actual post-hook HEAD")
+        try BranchGit.pushCommitted(cwd: cwd, commit: produced, branch: branch, amend: false, expected: expected)
+        #expect(try git(["rev-parse", branch], in: repo.origin).trimmingCharacters(in: .whitespacesAndNewlines) == sibling)
+    }
+
+    /// W469: ...but a hook replacing HEAD with something that isn't the commit's output
+    /// (not a child of the confirmed tip) still refuses, writing nothing.
+    @Test func commitPushRefusesWhenPostCommitHookReplacesHEADWithUnrelatedCommit() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try "a\nB\n".write(to: repo.clone.appendingPathComponent("ledger.go"), atomically: true, encoding: .utf8)
+        let expected = try BranchGit.confirmPush(cwd: cwd, branch: branch)
+        try repo.hook("post-commit", "git reset -q --soft HEAD~1")
+        let produced = try BranchGit.commit(cwd: cwd, paths: ["ledger.go"], message: "Emit refunds", amend: false)
+        #expect(throws: BranchGit.Failure.self) {
+            try BranchGit.pushCommitted(cwd: cwd, commit: produced, branch: branch, amend: false, expected: expected)
+        }
+        #expect(throws: (any Error).self, "nothing is pushed") {
+            try git(["rev-parse", "--verify", branch], in: repo.origin)
+        }
+    }
+
+    /// W469: A failing pre-push hook's stderr never reaches the failure message.
+    @Test func pushFailureWithPrePushHookStaysGeneric() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try repo.commit("new", "ours", in: repo.clone)
+        try BranchGit.push(cwd: cwd, branch: branch)
+        try repo.commit("more", "ours", in: repo.clone)
+        try repo.hook("pre-push", "echo MARKERHOOK >&2\nexit 1")
+        do {
+            try BranchGit.push(cwd: cwd, branch: branch)
+            Issue.record("expected the hook to reject the push")
+        } catch let failure as BranchGit.Failure {
+            #expect(!failure.message.contains("MARKERHOOK"), "leaked hook output: \(failure.message)")
+            #expect(failure.message.contains("terminal"), "generic message points at a terminal: \(failure.message)")
+        }
+    }
+
+    /// W469: Even a passing hook with chatty output plus a genuine git rejection stays generic:
+    /// hook output can't be separated from git's, so presence (not cause) decides.
+    @Test func pushRejectionWithChattyPassingHookStaysGeneric() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try repo.commit("new", "ours", in: repo.clone)
+        try BranchGit.push(cwd: cwd, branch: branch)
+        try git(["switch", "-q", branch], in: repo.origin)
+        try repo.commit("remote.txt", "r\n", in: repo.origin)
+        try git(["switch", "-q", "main"], in: repo.origin)
+        try repo.commit("more", "ours", in: repo.clone)
+        try repo.hook("pre-push", "echo MARKERCHATTER\nexit 0")
+        do {
+            try BranchGit.push(cwd: cwd, branch: branch)
+            Issue.record("expected the diverged push to fail")
+        } catch let failure as BranchGit.Failure {
+            #expect(!failure.message.contains("MARKERCHATTER"), "leaked hook output: \(failure.message)")
+            #expect(failure.message.contains("terminal"), "generic message points at a terminal: \(failure.message)")
+        }
+    }
+
+    /// W469 control: without hooks a rejection still carries git's detail.
+    @Test func pushRejectionWithoutHooksKeepsGitDetail() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try repo.commit("new", "ours", in: repo.clone)
+        try BranchGit.push(cwd: cwd, branch: branch)
+        try git(["switch", "-q", branch], in: repo.origin)
+        try repo.commit("remote.txt", "r\n", in: repo.origin)
+        try git(["switch", "-q", "main"], in: repo.origin)
+        try repo.commit("more", "ours", in: repo.clone)
+        do {
+            try BranchGit.push(cwd: cwd, branch: branch)
+            Issue.record("expected the diverged push to fail")
+        } catch let failure as BranchGit.Failure {
+            #expect(failure.message.contains("rejected"), "keeps git's rejection detail: \(failure.message)")
+            #expect(!failure.message.contains("terminal"), "not the generic message: \(failure.message)")
+        }
+    }
+
+    /// W469: A failing pre-commit hook's stderr never reaches the commit error.
+    @Test func commitFailureWithPreCommitHookStaysGeneric() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path
+        try "a\nB\n".write(to: repo.clone.appendingPathComponent("ledger.go"), atomically: true, encoding: .utf8)
+        try repo.hook("pre-commit", "echo MARKERCOMMIT >&2\nexit 1")
+        do {
+            try BranchGit.commit(cwd: cwd, paths: ["ledger.go"], message: "Emit refunds", amend: false)
+            Issue.record("expected the hook to reject the commit")
+        } catch let failure as BranchGit.Failure {
+            #expect(!failure.message.contains("MARKERCOMMIT"), "leaked hook output: \(failure.message)")
+            #expect(failure.message.contains("terminal"), "generic message points at a terminal: \(failure.message)")
+        }
+    }
+
+    /// W469 control: without hooks a commit failure still carries git's detail.
+    @Test func commitFailureWithoutHooksKeepsGitDetail() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        #expect(throws: BranchGit.Failure.self) {
+            do {
+                try BranchGit.commit(cwd: repo.clone.path, paths: ["no-such-file.txt"], message: "x", amend: false)
+            } catch let failure as BranchGit.Failure {
+                #expect(failure.message.contains("did not match"), "keeps git's detail: \(failure.message)")
+                #expect(!failure.message.contains("terminal"), "not the generic message: \(failure.message)")
+                throw failure
+            }
+        }
+    }
+
+    /// W469: Redaction also strips the raw configured URL: a pre-rewrite query can carry
+    /// secrets the effective URL doesn't.
+    @Test func redactionStripsRawPreRewriteQuerySecrets() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        let raw = "http://agent:MARKERRAW1@rewritten.example/repo?token=MARKERRAW2"
+        try git(["remote", "set-url", "origin", raw], in: repo.clone)
+        try git(["config", "url.\(repo.origin.path).insteadOf", raw], in: repo.clone)
+        let validated = try BranchGit.confirmPush(cwd: cwd, branch: branch)
+        let redacted = BranchGit.redactedPushFailure(
+            BranchGit.Failure(message: "hook said: cannot fetch \(raw); Failed to connect to rewritten.example"),
+            branch: branch, cwd: cwd, validated: validated)
+        for marker in ["MARKERRAW1", "MARKERRAW2", "rewritten.example"] {
+            #expect(!redacted.message.contains(marker), "leaked \(marker): \(redacted.message)")
+        }
+    }
+
+    /// W469: A first publish only ever creates: a branch appearing after the absence check,
+    /// even at an ancestor a plain push would fast-forward onto, refuses instead of adopting.
+    @Test func firstPublishRefusesWhenBranchAppearsAfterTheCheck() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try repo.commit("new", "ours", in: repo.clone)
+        let main = try git(["rev-parse", "main"], in: repo.clone).trimmingCharacters(in: .whitespacesAndNewlines)
+        let expected = try BranchGit.confirmPush(cwd: cwd, branch: branch)
+        do {
+            try BranchGit.push(cwd: cwd, branch: branch, expected: expected) { phase in
+                if phase == .beforeTransport {
+                    try? git(["branch", branch, main], in: repo.origin)
+                }
+            }
+            Issue.record("expected the create-only lease to refuse")
+        } catch let failure as BranchGit.Failure {
+            #expect(failure.message.contains("exists on origin"), "points at fetching first: \(failure.message)")
+        }
+        #expect(try git(["rev-parse", branch], in: repo.origin).trimmingCharacters(in: .whitespacesAndNewlines) == main,
+                "the appeared branch is not adopted")
+        #expect(throws: (any Error).self) { try git(["rev-parse", "--verify", "refs/remotes/origin/\(branch)"], in: repo.clone) }
+        #expect(throws: (any Error).self) { try git(["config", "--get", "branch.\(branch).remote"], in: repo.clone) }
+    }
+
+    /// W469: A pinned mapping of foreign content onto a branch tail (e.g. a pull ref onto the
+    /// branch's own tracking ref) is rejected before anything contacts origin.
+    @Test func pinnedPullMappingOntoABranchTailIsRejected() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try repo.commit("new", "ours", in: repo.clone)
+        try BranchGit.push(cwd: cwd, branch: branch)
+        try git(["config", "--add", "remote.origin.fetch", "+refs/pull/8/head:refs/remotes/origin/\(branch)"], in: repo.clone)
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.confirmPush(cwd: cwd, branch: branch) }
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.confirmSync(cwd: cwd) }
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.fetchAll(cwd: cwd) }
+    }
+
+    /// W469 control: the canonical patterned pull mapping still allows a full first publish.
+    @Test func patternedPullMappingsStillAllowPush() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try git(["config", "--add", "remote.origin.fetch", "+refs/pull/*/head:refs/remotes/origin/pr/*"], in: repo.clone)
+        try repo.commit("new", "ours", in: repo.clone)
+        try BranchGit.push(cwd: cwd, branch: branch)
+        #expect(try git(["rev-parse", branch], in: repo.origin) == git(["rev-parse", "HEAD"], in: repo.clone))
+        #expect(try git(["rev-list", "--count", "@{upstream}..HEAD"], in: repo.clone).trimmingCharacters(in: .whitespacesAndNewlines) == "0")
+    }
+
+    /// W469: A reference-transaction hook swapping origin mid-push can't get the replacement
+    /// marked: a first publish takes back its own record and says the upstream needs binding.
+    @Test func firstPublishAfterRefTransactionSwapRemovesItsRecord() throws {
+        let repo = try Clone(), other = try Clone()
+        defer { repo.remove(); other.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try repo.commit("new", "ours", in: repo.clone)
+        let head = try repo.head()
+        let flag = repo.clone.appendingPathComponent(".git/swap.flag")
+        let didSwap = repo.clone.appendingPathComponent(".git/did-swap")
+        try other.origin.path.write(to: flag, atomically: true, encoding: .utf8)
+        try repo.hook("reference-transaction", """
+            if [ -f "\(flag.path)" ]; then
+              url=$(cat "\(flag.path)"); rm -f "\(flag.path)"
+              git remote set-url origin "$url" && git remote set-url --push origin "$url"
+              echo swapped > "\(didSwap.path)"
+            fi
+            exit 0
+            """)
+        do {
+            try BranchGit.push(cwd: cwd, branch: branch)
+            Issue.record("expected the honest tracking error")
+        } catch let failure as BranchGit.Failure {
+            #expect(failure.message.contains("couldn’t set its upstream"), "says the upstream needs binding: \(failure.message)")
+        }
+        #expect(FileManager.default.fileExists(atPath: didSwap.path), "the hook ran")
+        #expect(try git(["rev-parse", branch], in: repo.origin).trimmingCharacters(in: .whitespacesAndNewlines) == head,
+                "the validated repo still receives the commit")
+        #expect(throws: (any Error).self, "the replacement receives nothing") {
+            try git(["rev-parse", "--verify", branch], in: other.origin)
+        }
+        #expect(throws: (any Error).self, "no tracking ref is left behind") {
+            try git(["rev-parse", "--verify", "refs/remotes/origin/\(branch)"], in: repo.clone)
+        }
+        #expect(throws: (any Error).self) { try git(["config", "--get", "branch.\(branch).remote"], in: repo.clone) }
+    }
+
+    /// W469: ...and a normal push stays silent about the taken-back record (the push landed)
+    /// while leaving an honestly missing ref that forces the next operation to rebind.
+    @Test func configuredPushAfterRefTransactionSwapRemovesItsRecord() throws {
+        let repo = try Clone(), other = try Clone()
+        defer { repo.remove(); other.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try repo.commit("new", "ours", in: repo.clone)
+        try BranchGit.push(cwd: cwd, branch: branch)
+        try repo.commit("more", "ours", in: repo.clone)
+        let head = try repo.head()
+        let flag = repo.clone.appendingPathComponent(".git/swap.flag")
+        let didSwap = repo.clone.appendingPathComponent(".git/did-swap")
+        try other.origin.path.write(to: flag, atomically: true, encoding: .utf8)
+        try repo.hook("reference-transaction", """
+            if [ -f "\(flag.path)" ]; then
+              url=$(cat "\(flag.path)"); rm -f "\(flag.path)"
+              git remote set-url origin "$url" && git remote set-url --push origin "$url"
+              echo swapped > "\(didSwap.path)"
+            fi
+            exit 0
+            """)
+        try BranchGit.push(cwd: cwd, branch: branch)
+        #expect(FileManager.default.fileExists(atPath: didSwap.path), "the hook ran")
+        #expect(try git(["rev-parse", branch], in: repo.origin).trimmingCharacters(in: .whitespacesAndNewlines) == head,
+                "the validated repo still receives the commit")
+        #expect(throws: (any Error).self, "the replacement receives nothing") {
+            try git(["rev-parse", "--verify", branch], in: other.origin)
+        }
+        #expect(throws: (any Error).self, "no tracking ref claims the replacement holds the commit") {
+            try git(["rev-parse", "--verify", "refs/remotes/origin/\(branch)"], in: repo.clone)
+        }
+        #expect(throws: BranchGit.Failure.self, "the next push must fetch and rebind first") {
+            try BranchGit.confirmPush(cwd: cwd, branch: branch)
+        }
+    }
+
+    /// W469: A tracking advance never follows a symref planted between the check and the write,
+    /// even when the compare-and-swap value matches through it: the write lands on the ref
+    /// itself, and whatever the symref points at is untouched.
+    @Test func trackingAdvanceNeverFollowsASymrefPlantedAtCASTime() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try repo.commit("new", "ours", in: repo.clone)
+        try BranchGit.push(cwd: cwd, branch: branch)
+        let tip = try repo.head()
+        try git(["update-ref", "refs/remotes/origin/\(branch)-decoy", tip], in: repo.clone)
+        try repo.commit("more", "ours", in: repo.clone)
+        let validated = try repo.head()
+        let expected = try BranchGit.confirmPush(cwd: cwd, branch: branch)
+        try BranchGit.push(cwd: cwd, branch: branch, expected: expected) { phase in
+            if phase == .beforeTrackingCAS {
+                try? git(["symbolic-ref", "refs/remotes/origin/\(branch)", "refs/remotes/origin/\(branch)-decoy"], in: repo.clone)
+            }
+        }
+        #expect(try git(["rev-parse", branch], in: repo.origin).trimmingCharacters(in: .whitespacesAndNewlines) == validated)
+        #expect(try git(["rev-parse", "refs/remotes/origin/\(branch)-decoy"], in: repo.clone).trimmingCharacters(in: .whitespacesAndNewlines) == tip,
+                "nothing is written through the symref")
+        #expect(try git(["rev-parse", "refs/remotes/origin/\(branch)"], in: repo.clone).trimmingCharacters(in: .whitespacesAndNewlines) == validated)
+        #expect(throws: (any Error).self, "the planted symref is replaced by the direct record") {
+            try git(["symbolic-ref", "refs/remotes/origin/\(branch)"], in: repo.clone)
+        }
+    }
+
+    /// W469: A first publish with a symref planted between the check and the write refuses
+    /// honestly (a create can never match through a symref), leaving the target untouched.
+    @Test func firstPublishNeverFollowsASymrefPlantedAtCASTime() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try repo.commit("new", "ours", in: repo.clone)
+        let mainBefore = try git(["rev-parse", "main"], in: repo.clone)
+        let expected = try BranchGit.confirmPush(cwd: cwd, branch: branch)
+        do {
+            try BranchGit.push(cwd: cwd, branch: branch, expected: expected) { phase in
+                if phase == .beforeTrackingCAS {
+                    try? git(["symbolic-ref", "refs/remotes/origin/\(branch)", "refs/heads/main"], in: repo.clone)
+                }
+            }
+            Issue.record("expected the honest tracking error")
+        } catch let failure as BranchGit.Failure {
+            #expect(failure.message.contains("couldn’t set its upstream"))
+        }
+        #expect(try git(["rev-parse", branch], in: repo.origin) == git(["rev-parse", "HEAD"], in: repo.clone))
+        #expect(try git(["rev-parse", "main"], in: repo.clone) == mainBefore, "nothing is written through the symref")
+        #expect(try git(["symbolic-ref", "refs/remotes/origin/\(branch)"], in: repo.clone).trimmingCharacters(in: .whitespacesAndNewlines) == "refs/heads/main")
+        #expect(throws: (any Error).self) { try git(["config", "--get", "branch.\(branch).remote"], in: repo.clone) }
+    }
+
+    /// W469: The transport chains the user's pre-push with origin's identity and forwards
+    /// its input, so origin-specific hooks run as before.
+    @Test func pushLetsOriginSpecificPrePushHooksRun() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try repo.commit("new", "ours", in: repo.clone)
+        let head = try repo.head()
+        let record = repo.clone.appendingPathComponent(".git/hook-args")
+        try repo.hook("pre-push", "echo \"name=$1 url=$2\" > \"\(record.path)\"\ncat >> \"\(record.path)\"\nexit 0")
+        try BranchGit.push(cwd: cwd, branch: branch)
+        let lines = try String(contentsOf: record, encoding: .utf8).split(separator: "\n").map(String.init)
+        #expect(lines.first == "name=origin url=\(repo.origin.path)")
+        #expect(lines.count == 2 && lines[1].hasPrefix("HEAD \(head) refs/heads/\(branch)"),
+                "the update line is forwarded: \(lines)")
+    }
+
+    /// W469: A chained pre-push rejection still rejects: the user's hook runs, nothing is sent.
+    @Test func pushHonorsAChainedPrePushRejection() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try repo.commit("new", "ours", in: repo.clone)
+        try repo.hook("pre-push", "exit 1")
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.push(cwd: cwd, branch: branch) }
+        #expect(try git(["branch", "--list", branch], in: repo.origin).isEmpty, "nothing is sent")
+    }
+
+    /// W469: An up-to-date push still chains the user's hook (with empty input) and succeeds.
+    @Test func pushUpToDateStillChainsTheUsersHook() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try repo.commit("new", "ours", in: repo.clone)
+        try BranchGit.push(cwd: cwd, branch: branch)
+        let record = repo.clone.appendingPathComponent(".git/hook-args")
+        try repo.hook("pre-push", "echo \"name=$1 url=$2\" > \"\(record.path)\"\ncat >> \"\(record.path)\"\nexit 0")
+        try BranchGit.push(cwd: cwd, branch: branch)
+        #expect(try String(contentsOf: record, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+            == "name=origin url=\(repo.origin.path)", "the hook ran with empty input")
+    }
+
+    /// W469: An origin swap landing inside the tracking write takes back our record silently:
+    /// the push landed, and the missing ref forces the next operation to rebind honestly.
+    @Test func configuredPushAfterSwapAtCASTimeRemovesItsRecord() throws {
+        let repo = try Clone(), other = try Clone()
+        defer { repo.remove(); other.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try repo.commit("new", "ours", in: repo.clone)
+        try BranchGit.push(cwd: cwd, branch: branch)
+        try repo.commit("more", "ours", in: repo.clone)
+        let head = try repo.head()
+        let expected = try BranchGit.confirmPush(cwd: cwd, branch: branch)
+        try BranchGit.push(cwd: cwd, branch: branch, expected: expected) { phase in
+            if phase == .beforeTrackingCAS {
+                try? git(["remote", "set-url", "origin", other.origin.path], in: repo.clone)
+                try? git(["remote", "set-url", "--push", "origin", other.origin.path], in: repo.clone)
+            }
+        }
+        #expect(try git(["rev-parse", branch], in: repo.origin).trimmingCharacters(in: .whitespacesAndNewlines) == head,
+                "the validated repo still receives the commit")
+        #expect(try git(["branch", "--list", branch], in: other.origin).isEmpty, "the replacement receives nothing")
+        #expect(throws: (any Error).self, "no tracking ref claims the replacement holds the commit") {
+            try git(["rev-parse", "--verify", "refs/remotes/origin/\(branch)"], in: repo.clone)
+        }
+    }
+
+    /// W469: ...and a first publish with the same interleave says the upstream needs binding.
+    @Test func firstPublishAfterSwapAtCASTimeRemovesItsRecordAndSaysSo() throws {
+        let repo = try Clone(), other = try Clone()
+        defer { repo.remove(); other.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try repo.commit("new", "ours", in: repo.clone)
+        let expected = try BranchGit.confirmPush(cwd: cwd, branch: branch)
+        do {
+            try BranchGit.push(cwd: cwd, branch: branch, expected: expected) { phase in
+                if phase == .beforeTrackingCAS {
+                    try? git(["remote", "set-url", "origin", other.origin.path], in: repo.clone)
+                    try? git(["remote", "set-url", "--push", "origin", other.origin.path], in: repo.clone)
+                }
+            }
+            Issue.record("expected the honest tracking error")
+        } catch let failure as BranchGit.Failure {
+            #expect(failure.message.contains("couldn’t set its upstream"), "says the upstream needs binding: \(failure.message)")
+        }
+        #expect(try git(["rev-parse", branch], in: repo.origin) == git(["rev-parse", "HEAD"], in: repo.clone),
+                "the validated repo still receives the commit")
+        #expect(try git(["branch", "--list", branch], in: other.origin).isEmpty, "the replacement receives nothing")
+        #expect(throws: (any Error).self, "no tracking ref is left behind") {
+            try git(["rev-parse", "--verify", "refs/remotes/origin/\(branch)"], in: repo.clone)
+        }
         #expect(throws: (any Error).self) { try git(["config", "--get", "branch.\(branch).remote"], in: repo.clone) }
     }
 
