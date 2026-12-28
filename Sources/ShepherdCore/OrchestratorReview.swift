@@ -132,9 +132,10 @@ extension OrchestratorLead {
         work.first { $0.reviews == id && coversTarget($0) }
     }
 
-    /// Dependency recovery must not launch a superseded review or bypass a person hold.
+    /// Dependency recovery and Resume must not launch a superseded review or bypass a person hold.
+    /// A parked review keeps its brief, so without this Resume would put it back in line beside its replacement.
     mutating func retireWaitingReviews(of id: Int, at now: Date) {
-        for i in work.indices where work[i].reviews == id && work[i].state == .waiting {
+        for i in work.indices where work[i].reviews == id && (work[i].state == .waiting || requeuesOnResume(work[i])) {
             work[i].obsoleteReview = true
             work[i].set(.stopped, "Review superseded before start", at: now)
         }

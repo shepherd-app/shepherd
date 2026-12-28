@@ -280,11 +280,17 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
 
     static let stoppedByPerson = "Stopped by you"
 
+    /// Stop All parked it before it started: Resume puts it back in line. Work a stop interrupted keeps its thread and is
+    /// returned instead, for the lead to take up again.
+    func requeuesOnResume(_ item: OrchestratorWork) -> Bool {
+        item.state == .stopped && item.detail == Self.stoppedByPerson && item.threadID == nil && item.brief != nil
+    }
+
     /// The person lets it go on. Work that never started is back in line; work a stop interrupted is returned, for the lead to take
     /// up again: only it can tell each thread what still holds.
     public mutating func resume(at now: Date) -> [OrchestratorWork] {
         stopped = false
-        for index in work.indices where work[index].state == .stopped && work[index].detail == Self.stoppedByPerson && work[index].threadID == nil && work[index].brief != nil {
+        for index in work.indices where requeuesOnResume(work[index]) {
             work[index].wait(at: now)
         }
         return work.filter { $0.state == .stopped && $0.detail == Self.stoppedByPerson && $0.threadID != nil }

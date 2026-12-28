@@ -113,6 +113,70 @@ import Testing
         #expect(!claimed)
     }
 
+    @Test func parkedReviewDoesNotRelaunchBesideItsReplacement() throws {
+        var lead = try fixture()
+        let draft = OrchestratorWork.Draft(title: "Read", brief: "Check", spaceID: space, reviews: 1)
+        let old = try lead.add(draft, at: now)
+        let unrelated = try lead.add(.init(title: "Other", brief: "Do it", spaceID: space), at: now)
+        _ = lead.stop(at: now)
+        #expect(lead[old]?.state == .stopped)
+        lead.stopped = false // The person wrote to the lead: parked work stays parked.
+        let replacement = try lead.add(draft, at: now)
+        lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        let interrupted = lead.resume(at: now)
+        #expect(interrupted.map(\.id) == [3], "only the interrupted thread is returned")
+        #expect(lead[old]?.state == .stopped)
+        #expect(lead[old]?.obsoleteReview == true)
+        #expect(!lead.isCurrentReviewer(lead[old]!))
+        #expect(lead[replacement]?.state == .waiting)
+        #expect(lead.startable.map(\.id) == [unrelated, replacement])
+        let relaunched = lead.claim(old, thread: reviewer, branch: "reader", at: now)
+        #expect(!relaunched)
+        #expect(lead[unrelated]?.state == .waiting, "unrelated queued work still requeues")
+        #expect(lead[1]?.reviewRounds == 2)
+        try lead.settle(replacement, .done, note: "Read", at: now)
+        let error = #expect(throws: OrchestratorRefusal.self) { try lead.add(draft, at: now) }
+        #expect(error?.description.contains("needs_you") == true)
+    }
+
+    @Test func resumeWithoutReplacementRequeuesParkedReview() throws {
+        var lead = try fixture()
+        let queued = try lead.add(.init(title: "Read", brief: "Check", spaceID: space, reviews: 1), at: now)
+        let started = try lead.add(.init(title: "Read B", brief: "Check", spaceID: space, reviews: 2), at: now)
+        let worker = AgentID()
+        _ = lead.claim(started, thread: worker, branch: "reader", at: now)
+        _ = lead.started(started, thread: worker, model: nil)
+        _ = lead.stop(at: now)
+        lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        let interrupted = lead.resume(at: now)
+        #expect(lead[queued]?.state == .waiting)
+        #expect(lead[queued]?.reviewingHead == "abc")
+        #expect(lead.isCurrentReviewer(lead[queued]!))
+        #expect(lead.startable.map(\.id) == [queued])
+        let claimed = lead.claim(queued, thread: reviewer, branch: "reader", at: now)
+        #expect(claimed)
+        #expect(interrupted.map(\.id).sorted() == [3, started], "interrupted threads are returned, not requeued")
+        #expect(lead[started]?.state == .stopped)
+        #expect(lead[1]?.reviewRounds == 1)
+    }
+
+    @Test(arguments: [OrchestratorWork.State.needsYou, .done])
+    func settlementRetiresParkedReviewAcrossResume(_ outcome: OrchestratorWork.State) throws {
+        var lead = try fixture()
+        let queued = try lead.add(.init(title: "Read", brief: "Check", spaceID: space, reviews: 1), at: now)
+        _ = lead.stop(at: now)
+        lead.stopped = false // The person wrote to the lead: parked work stays parked.
+        try lead.settle(1, outcome, note: outcome == .needsYou ? "Decide" : "Read", at: now)
+        lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        _ = lead.resume(at: now)
+        #expect(lead[1]?.state == outcome)
+        #expect(lead[queued]?.state == .stopped)
+        #expect(lead[queued]?.obsoleteReview == true)
+        #expect(lead.startable.isEmpty)
+        let claimed = lead.claim(queued, thread: reviewer, branch: "reader", at: now)
+        #expect(!claimed)
+    }
+
     @Test func upgradePreservesLegacyAndPerHeadCharges() throws {
         var lead = try fixture()
         lead.work[0].pullRequest?.head = nil
