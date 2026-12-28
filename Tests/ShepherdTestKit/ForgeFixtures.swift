@@ -16,7 +16,7 @@ public enum ForgeFixtures {
 
     static func pull(_ number: Int, _ title: String, author: String = "baily", head: String, draft: Bool = false, state: String = "OPEN",
                      decision: String = "REVIEW_REQUIRED", checks: [String] = [], requests: String = "[]", updated: String = "2026-11-03T12:00:00Z") -> String {
-        #"{"number":\#(number),"title":"\#(title)","author":{"login":"\#(author)","is_bot":false},"updatedAt":"\#(updated)","state":"\#(state)","isDraft":\#(draft),"headRefName":"\#(head)","baseRefName":"main","url":"https://github.com/acme/payments/pull/\#(number)","reviewDecision":"\#(decision)","statusCheckRollup":[\#(checks.joined(separator: ","))],"additions":200,"deletions":8,"reviewRequests":\#(requests)}"#
+        #"{"number":\#(number),"title":"\#(title)","author":{"login":"\#(author)","is_bot":false},"updatedAt":"\#(updated)","state":"\#(state)","isDraft":\#(draft),"headRefName":"\#(head)","isCrossRepository":false,"baseRefName":"main","url":"https://github.com/acme/payments/pull/\#(number)","reviewDecision":"\#(decision)","statusCheckRollup":[\#(checks.joined(separator: ","))],"additions":200,"deletions":8,"reviewRequests":\#(requests)}"#
     }
 
     static let refundChecks = [

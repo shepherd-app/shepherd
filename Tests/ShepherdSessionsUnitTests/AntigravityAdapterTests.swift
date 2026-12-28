@@ -127,6 +127,20 @@ struct AntigravityAdapterTests {
         }
     }
 
+    @Test func quotedMissingSkillIsLiteralOnlyForWorkerReports() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        let text = "Worker quoted:\n> /skill:missing"
+        try fixture.prompt(bridge, text)
+        #expect(fixture.events("response").last?["success"] as? Bool == false)
+        #expect(fixture.prompts.isEmpty)
+        try bridge.receiveHost(["type": "prompt", "id": "report", "message": text, "workerReport": true])
+        #expect(fixture.events("response").last?["success"] as? Bool == true)
+        #expect(fixture.prompts.first?.last == text)
+        let content = try #require(fixture.messages.first?["content"] as? [AntigravityFrame])
+        #expect(content.first?["text"] as? String == text)
+    }
+
     @Test func instructionsGoOnceAndAPickedSkillPointsAtItsFile() throws {
         let fixture = Fixture()
         let skill = fixture.directory.appendingPathComponent("skills/release/SKILL.md")

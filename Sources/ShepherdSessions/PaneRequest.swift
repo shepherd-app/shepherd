@@ -16,6 +16,8 @@ public struct RemoteCreateAgentRequest: Sendable {
     public var initialImages: [NativeImage]
     public var worktreeBase: String?
     public var worktreeFetchFirst: Bool?
+    /// Host-only assertion on a new review checkout, checked before its harness starts.
+    var requiredReviewHead: String?
     public var worktreeBranch: String?
     /// `worktreeBranch` exists (local, or "origin/x"): the new worktree checks it out as it is.
     public var worktreeBranchExists = false

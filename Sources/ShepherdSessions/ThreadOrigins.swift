@@ -112,6 +112,7 @@ final class ThreadOriginStore: @unchecked Sendable {
         /// no longer names (`NativeThreadMessage.typedCommand`).
         var command: String?
         var fleetResultID: UUID?
+        var workReportBatch: NativeWorkReportBatch?
         /// The send this host delivered as the message (`NativeThreadMessage.operationID`), kept past a restart so a Project's
         /// own wake-ups stay recognizable in a relaunched coordinator's history.
         var operationID: UUID?
@@ -124,7 +125,7 @@ final class ThreadOriginStore: @unchecked Sendable {
             self.command = command
         }
 
-        private enum CodingKeys: String, CodingKey { case steered, parts, references, command, fleetResultID, operationID, projectInput }
+        private enum CodingKeys: String, CodingKey { case steered, parts, references, command, fleetResultID, workReportBatch, operationID, projectInput }
 
         init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -133,7 +134,10 @@ final class ThreadOriginStore: @unchecked Sendable {
             references = try fields.decodeWhenPresent(.references)
             command = try fields.decodeWhenPresent(.command)
             fleetResultID = try fields.decodeWhenPresent(.fleetResultID)
-            operationID = try fields.decodeWhenPresent(.operationID)
+            workReportBatch = try? fields.decodeWhenPresent(.workReportBatch)
+            // A malformed worker receipt must not become an ordinary, unchecked send ID.
+            operationID = fields.contains(.workReportBatch) && workReportBatch == nil
+                ? nil : try fields.decodeWhenPresent(.operationID)
             projectInput = try? fields.decodeIfPresent(NativeProjectInput.self, forKey: .projectInput)
         }
 

@@ -841,6 +841,13 @@ public struct DesignImportOrigin: Codable, Hashable, Sendable {
     }
 }
 
+public extension Agent {
+    /// Changes reads use the same preference as worktree creation.
+    func changesBase(in state: ShepherdState) -> String? {
+        worktreeBase ?? state.spaces.first { $0.id == spaceID }?.worktreeBase
+    }
+}
+
 /// The server's authoritative snapshot.
 public struct ShepherdState: Codable, Hashable, Sendable {
     /// Host-rendered sidebar thumbnails by space ID, only in client snapshots.
