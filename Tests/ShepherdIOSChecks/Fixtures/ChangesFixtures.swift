@@ -12,7 +12,8 @@ extension FixtureCatalog {
     static var changes: [FixtureScreen] {
         let ref = FixtureData.ref(FixtureData.preview)
         let thread = MobileRoute.thread(ref)
-        let changes = MobileRoute.review(.changes(ref, file: nil))
+        // At a file, as from its row in the card: the pane shows that file's diff rather than its list.
+        let changes = MobileRoute.review(.changes(ref, file: "ledger/outbox.go"))
         return [
             // iPadReview: the thread with its "Edited 5 files" card, the pane beside it.
             FixtureScreen(name: "changes-pad", hosts: ChangesFixture.hosts(), routes: [thread, changes], prepare: ChangesFixture.annotate),

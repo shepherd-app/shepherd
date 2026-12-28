@@ -116,7 +116,7 @@ struct ThreadDetailsCard: View {
         }
         .buttonStyle(.shRow(radius: SH.Radius.m))
         if let sync = store.status?.sync, sync.branch == branch.branch {
-            SHDetailsRow(symbol: SHGlyph.resync.symbolName, label: "Sync") { Text(sync.detail) }
+            SHDetailsRow(symbol: SHGlyph.resync.symbolName, label: "Sync") { Text(BranchSyncPresentation(sync).label) }
         }
         if let pull = store.status?.pull {
             Button { go { navigator.open(.forge(.pullRequest(host: source.ref.host, ref: pull.ref))) } } label: {
@@ -132,12 +132,14 @@ struct ThreadDetailsCard: View {
             .buttonStyle(.shRow(radius: SH.Radius.m))
         }
         let status = store.status
-        if let status, status.additions + status.deletions == 0 {
+        let changed = status.map { BranchChangesRow(additions: $0.additions, deletions: $0.deletions, changedFiles: branch.changedFiles) }
+        if changed == BranchChangesRow.none {
             SHDetailsRow(symbol: "plus.forwardslash.minus", label: "Changes") { Text("None") }
         } else {
             Button { go { navigator.open(.paneScreen(.changes, thread: source.ref)) } } label: {
                 SHDetailsRow(symbol: "plus.forwardslash.minus", label: "Changes", chevron: .right) {
-                    if let status { SHDiffStat(added: status.additions, removed: status.deletions, font: .sh(.caption)) }
+                    if case .files(let files) = changed { Text(files) }
+                    else if let status { SHDiffStat(added: status.additions, removed: status.deletions, font: .sh(.caption)) }
                 }
             }
             .buttonStyle(.shRow(radius: SH.Radius.m))
