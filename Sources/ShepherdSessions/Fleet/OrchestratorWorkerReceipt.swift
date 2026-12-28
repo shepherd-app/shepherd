@@ -51,8 +51,9 @@ extension FleetDispatch {
             // actually means failed. Only reconciled() can consume its exact echo.
             if pins[ours.id]?.workerCommitRetry?.workerRevision == revision { return false }
             // Only idempotent echoes can repeat a revision.
-            return ours.state == theirs.state && ours.workerStarted == theirs.workerStarted &&
-                ours.remoteAgentID == theirs.remoteAgentID && ours.resultText == theirs.resultText
+            let sameReceipt = ours.workerStarted == theirs.workerStarted && ours.remoteAgentID == theirs.remoteAgentID &&
+                ours.resultText == theirs.resultText && ours.resultBranchFacts == theirs.resultBranchFacts && ours.loopReport == theirs.loopReport
+            return sameReceipt && (ours.state == theirs.state || (ours.state == .done && theirs.state == .delivering))
         }
         return true
     }

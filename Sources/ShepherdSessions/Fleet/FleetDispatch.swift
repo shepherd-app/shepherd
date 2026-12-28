@@ -2408,7 +2408,7 @@ final class FleetDispatch: @unchecked Sendable {
                 _ = self.result(id, text: text, facts: theirs.resultBranchFacts, loopReport: theirs.loopReport, from: target)
             }
             if theirs.state == .preparing {
-                if checking, snapshots[id] != nil { transfer(id) }
+                if record.orchestratorWork == nil, checking, snapshots[id] != nil { transfer(id) }
                 else { resumeSending(id) }
             }
         case .failure(let error):
@@ -2431,11 +2431,13 @@ extension FleetDispatch {
     /// The target still waits for a snapshot nothing here is sending: the process that was sending it is gone. It goes again under the same
     /// id from the saved pin, and the target says where it stands; with nothing to make it from, the dispatch ends.
     private func resumeSending(_ id: UUID) {
-        guard var record = outbound[id], record.state == .preparing, record.kind != .move, record.snapshotBytes != nil,
-              snapshots[id] == nil, !sending.contains(id), !transferring.contains(id) else { return }
+        guard let record = outbound[id], record.state == .preparing, record.kind != .move, record.snapshotBytes != nil,
+              !sending.contains(id), !transferring.contains(id) else { return }
         if record.orchestratorWork != nil { return resumeWorkerBundle(record) }
+        guard snapshots[id] == nil else { return }
         if pins[id] != nil, wantsSnapshot(record) { return send(id, completion: nil) }
-        endSending(&record, FleetDispatchCode.snapshotFailed, "interrupted while sending")
+        var failed = record
+        endSending(&failed, FleetDispatchCode.snapshotFailed, "interrupted while sending")
     }
 }
 

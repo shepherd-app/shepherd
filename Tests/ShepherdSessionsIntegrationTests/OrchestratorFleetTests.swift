@@ -251,11 +251,56 @@ struct OrchestratorFleetTests {
         }
         #expect(FleetSnapshotBlobs.hash(of: file) == digest)
         try "not part of the worker".write(to: a.folder.appendingPathComponent("dirty"), atomically: true, encoding: .utf8)
+        let target = try await b.hostID()
+        let (sample, readiness) = try await b.server.queue.runThrowing {
+            let pressure = try #require(b.server.fleet?.pressure)
+            return (try #require(pressure.local?.sample), try #require(pressure.localReadiness))
+        }
+        let model = Self.model
+        let clock = FleetPressureIntegrationTests.TestClock()
+        let retryPressure = FleetPressure(queue: a.server.queue, clock: { clock.now },
+                                          probe: { _ in FleetProbeResult() }, hardware: { ("Scratch", "M4") }, models: { [model] })
+        let droppedChunks = Locked(0)
+        try await a.server.queue.runThrowing {
+            let engine = try #require(a.server.fleet?.dispatch)
+            engine.pressure = retryPressure
+            retryPressure.received(sample, from: target)
+            retryPressure.received(readiness, from: target)
+            let current = try #require(engine.outbound[sent.id])
+            #expect(engine.acceptsWorker(current))
+            engine.wire = { _ in droppedChunks.withValue { $0 += 1 }; throw RemoteHostClientError.disconnected }
+            engine.releaseSnapshot(id: sent.id)
+            engine.resumeWorkerBundle(current)
+            // The build callback returns to this queue after the freshness window has elapsed.
+            clock.advance(91)
+        }
+        try await Fleet.wait("stale rebuild to cache without transfer") {
+            await a.server.queue.run {
+                guard let engine = a.server.fleet?.dispatch else { return false }
+                return !engine.sending.contains(sent.id) && engine.snapshots[sent.id] != nil
+            }
+        }
         await a.server.queue.run {
             guard let engine = a.server.fleet?.dispatch else { return }
+            #expect(!engine.acceptsWorker(engine.outbound[sent.id]!))
+            #expect(!engine.transferring.contains(sent.id))
+            engine.reconcile()
+        }
+        try await Fleet.wait("stale status check to settle") {
+            await a.server.queue.run {
+                guard let engine = a.server.fleet?.dispatch else { return false }
+                return engine.outbound[sent.id]?.checkingDelivery != true && !engine.deliveryProbes.contains(sent.id) &&
+                    !engine.sending.contains(sent.id) && !engine.transferring.contains(sent.id)
+            }
+        }
+        #expect(droppedChunks.current == 0, "cached data stays blocked while pressure is stale")
+        #expect(b.dispatched.isEmpty, "stale pressure does not launch a worker")
+
+        await a.server.queue.run {
+            guard let engine = a.server.fleet?.dispatch else { return }
+            retryPressure.received(sample, from: target)
+            retryPressure.received(readiness, from: target)
             engine.wire = nil
-            // Erase only process-local transfer state as a sender restart would.
-            engine.releaseSnapshot(id: sent.id)
             engine.reconcile()
         }
         let thread = try await b.runningThread(dispatch: sent.id)
@@ -263,7 +308,7 @@ struct OrchestratorFleetTests {
         try await Fleet.wait("same commit") { (try? Fleet.head(checkout)) == commit }
         #expect(a.sent().first?.workerBundle == digest)
         #expect(!FileManager.default.fileExists(atPath: checkout.appendingPathComponent("dirty").path))
-        #expect(b.dispatched.count == 1)
+        #expect(b.dispatched.count == 1 && b.taken().count == 1, "recovery transfers the admitted snapshot without a second create")
     }
 
     @Test func namedWorkerChecksDestinationAndDoesNotFallBack() async throws {

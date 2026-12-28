@@ -1201,6 +1201,59 @@ struct FleetLedgerTests {
         #expect(notices == 1)
     }
 
+    @Test func sameRevisionDeliveringRetryConvergesWithSavedWorkerDone() throws {
+        let dir = try makeScratchDirectory("ledger-worker-done-retry")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fleet = engine(dir)
+        var worker = record(.loopStep)
+        worker.parentAgentID = AgentID()
+        worker.orchestratorWork = 4
+        worker.loopStep = FleetLoopStep(automationID: AutomationID(rawValue: "loop"), cycleID: UUID(),
+                                        step: .solutions, suggestionID: "s1", agentID: AgentID())
+        worker.workerRevision = 9
+        worker.workerStarted = true
+        worker.remoteAgentID = AgentID()
+        worker.state = .done
+        worker.resultText = "finished"
+        worker.resultBranchFacts = FleetBranchFacts(branch: "fleet/work", head: String(repeating: "a", count: 40),
+                                                    ahead: 1, filesChanged: 1, insertions: 2)
+        worker.loopReport = LoopStepReport(notes: ["completed"])
+        fleet.outbound[worker.id] = worker
+        try #require(fleet.commitLedger(.outbound(worker.id)))
+
+        var retry = worker
+        retry.state = .delivering
+        var workerNotices = 0
+        var loopNotices = 0
+        let firstRestart = engine(dir)
+        firstRestart.onWorker = { _, _ in workerNotices += 1 }
+        firstRestart.onLoopStep = { _ in loopNotices += 1 }
+        firstRestart.load()
+        #expect(firstRestart.changed(retry, from: peer))
+        #expect(firstRestart.outbound[worker.id] == worker)
+
+        // The receiver didn't get the acknowledgement and repeats after the sender restarts again.
+        let secondRestart = engine(dir)
+        secondRestart.onWorker = { _, _ in workerNotices += 1 }
+        secondRestart.onLoopStep = { _ in loopNotices += 1 }
+        secondRestart.load()
+        #expect(secondRestart.outbound[worker.id] == worker)
+        #expect(secondRestart.changed(retry, from: peer))
+        #expect(secondRestart.outbound[worker.id] == worker)
+
+        var conflictingText = retry
+        conflictingText.resultText = "different result"
+        #expect(!secondRestart.changed(conflictingText, from: peer))
+        var conflictingFacts = retry
+        conflictingFacts.resultBranchFacts?.branch = "fleet/other"
+        #expect(!secondRestart.changed(conflictingFacts, from: peer))
+        var conflictingReport = retry
+        conflictingReport.loopReport = LoopStepReport(notes: ["different report"])
+        #expect(!secondRestart.changed(conflictingReport, from: peer))
+        #expect(secondRestart.outbound[worker.id] == worker)
+        #expect(workerNotices == 0 && loopNotices == 0)
+    }
+
     @Test func unpublishedReceiverResultIsNotPushedPolledOrAcknowledged() throws {
         let dir = try makeScratchDirectory("ledger")
         defer { try? FileManager.default.removeItem(at: dir) }
