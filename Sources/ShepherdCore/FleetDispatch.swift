@@ -402,6 +402,8 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
     public var pendingWorkerPrevious: UUID?
     /// Sender-only fingerprint of the receiver record, before local delivery and progress changes.
     public var workerReceiptHash: FleetHash?
+    /// The immutable result being retired. Delivery and retirement advance workerRevision.
+    public var workerResultRevision: UInt64?
     /// A receiver observed a turn, not merely a successful thread creation.
     public var workerStarted: Bool?
     /// The clean incremental bundle must rebuild byte-for-byte after a sender restart.
@@ -473,7 +475,7 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case id, kind, parentAgentID, parentHostID, parentHostName, parentTitle, targetHostID, targetHostName, requestedHost, state
         case failure, failureDetail, title, titleGiven, titleRevision, task, repoKey, commitSHA, subdir, branch, model, thinking, reasonCodes, without, remoteAgentID
-        case pendingWorkerPrevious, workerTurn, workerRevision, workerReceiptHash, workerStarted, workerBundle, checkingDelivery, activity, lastThreadEventAt, resultText, resultBranchFacts, createdAt, updatedAt, hostRunningDispatches, closeReport, comparisonBranch
+        case pendingWorkerPrevious, workerTurn, workerRevision, workerReceiptHash, workerResultRevision, workerStarted, workerBundle, checkingDelivery, activity, lastThreadEventAt, resultText, resultBranchFacts, createdAt, updatedAt, hostRunningDispatches, closeReport, comparisonBranch
         case snapshotBytes, snapshotProgress, snapshotFiles, sendWarning, fileMillis
         case spaceID, origin, clone, start, fixes, move, movedOn, limitProvider, parentDepth, designReferences, orchestratorWork, loopStep, loopReport, cancelPending
     }
@@ -510,6 +512,7 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
         remoteAgentID = try c.decodeIfPresent(AgentID.self, forKey: .remoteAgentID)
         pendingWorkerPrevious = try c.decodeIfPresent(UUID.self, forKey: .pendingWorkerPrevious)
         workerTurn = try c.decodeIfPresent(UUID.self, forKey: .workerTurn)
+        workerResultRevision = try c.decodeIfPresent(UInt64.self, forKey: .workerResultRevision)
         workerRevision = try c.decodeIfPresent(UInt64.self, forKey: .workerRevision)
         workerReceiptHash = try c.decodeIfPresent(FleetHash.self, forKey: .workerReceiptHash)
         workerStarted = try c.decodeIfPresent(Bool.self, forKey: .workerStarted)
@@ -574,6 +577,7 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
         try c.encodeIfPresent(remoteAgentID, forKey: .remoteAgentID)
         try c.encodeIfPresent(pendingWorkerPrevious, forKey: .pendingWorkerPrevious)
         try c.encodeIfPresent(workerTurn, forKey: .workerTurn)
+        try c.encodeIfPresent(workerResultRevision, forKey: .workerResultRevision)
         try c.encodeIfPresent(workerRevision, forKey: .workerRevision)
         try c.encodeIfPresent(workerReceiptHash, forKey: .workerReceiptHash)
         try c.encodeIfPresent(workerStarted, forKey: .workerStarted)

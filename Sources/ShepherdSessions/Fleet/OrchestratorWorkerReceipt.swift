@@ -23,6 +23,9 @@ extension FleetDispatch {
             let previous = workerReceipts[id]
             if previous == record { continue }
             record.workerRevision = max(previous?.workerRevision ?? 0, record.workerRevision ?? 0) + 1
+            if record.state == .delivering, record.workerResultRevision == nil {
+                record.workerResultRevision = record.workerRevision
+            }
             inbound[id]?.record = record
             workerReceipts[id] = record
         }
@@ -59,7 +62,8 @@ extension FleetDispatch {
         // Zero is only the stateless capacity refusal, never a receiver ledger revision.
         if theirs.state == .waitingRoom {
             guard createReply, revision == 0, theirs.branch == nil, theirs.remoteAgentID == nil,
-                  theirs.workerStarted == nil, theirs.resultText == nil, theirs.resultBranchFacts == nil else { return .reject }
+                  theirs.workerStarted == nil, theirs.workerResultRevision == nil, theirs.closeReport == nil,
+                  theirs.resultText == nil, theirs.resultBranchFacts == nil else { return .reject }
             return ours.workerRevision == nil ? .accept : .stale
         }
         guard revision > 0, theirs.task == ours.task, theirs.parentDepth == ours.parentDepth else { return .reject }
@@ -82,6 +86,10 @@ extension FleetDispatch {
                   !result || theirs.resultText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else { return .reject }
         }
         guard result == (theirs.resultText != nil), result || theirs.resultBranchFacts == nil,
+              result || (theirs.workerResultRevision == nil && theirs.closeReport == nil),
+              theirs.workerResultRevision.map({ $0 > 0 && $0 <= revision }) ?? true,
+              ours.workerResultRevision == nil || ours.workerResultRevision == theirs.workerResultRevision,
+              theirs.closeReport.map({ theirs.state == .done && !$0.isEmpty && theirs.workerResultRevision != nil && ours.state == .done }) ?? true,
               theirs.resultBranchFacts == nil || theirs.resultBranchFacts?.branch == theirs.branch,
               theirs.state == .failed || (theirs.failure == nil && theirs.failureDetail == nil),
               ours.workerStarted != true || theirs.workerStarted == true,

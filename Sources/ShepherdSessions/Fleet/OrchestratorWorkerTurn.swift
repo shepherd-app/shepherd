@@ -311,6 +311,7 @@ private extension FleetDispatchRecord {
     mutating func beginWorkerTurn(_ operation: UUID, at now: Double) {
         workerTurn = operation
         workerReceiptHash = nil
+        workerResultRevision = nil
         workerStarted = false
         state = .running
         checkingDelivery = true

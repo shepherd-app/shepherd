@@ -284,6 +284,82 @@ struct OrchestratorPlacementTests {
             settledResult: "old", settledAgent: agent, settledBranch: nil, at: now) == nil)
     }
 
+    @Test func retirementRequiresDeliveryAndSettlementOfThisExactAttempt() throws {
+        var lead = try claimed()
+        var record = FleetDispatchRecord(id: remote.dispatchID, parentAgentID: AgentID(), parentHostID: UUID(),
+            parentHostName: "Lead", targetHostID: remote.hostID, state: .done, title: "Ship", task: "Run",
+            repoKey: remote.repoKey, commitSHA: remote.commit, branch: "fleet/ship", resultText: "PR ready",
+            resultBranchFacts: .init(branch: "fleet/ship"), createdAt: 0)
+        record.orchestratorWork = 1
+        record.remoteAgentID = AgentID()
+        record.workerStarted = true
+        record.workerRevision = 8
+        record.workerResultRevision = 8
+        lead.observeRemote(1, dispatch: remote.dispatchID, record: record, at: now)
+        var unheard = lead
+        try unheard.settle(1, .done, note: "", at: now)
+        #expect(!unheard.canRetire(record))
+        let owner = try #require(record.parentAgentID)
+        let operation = UUID()
+        lead.offerReports(lead.updates, owner: owner, operation: operation)
+        lead.updates.removeAll()
+        var queued = lead
+        try queued.settle(1, .done, note: "", at: now)
+        queued.consumedReport(owner: AgentID(), operation: operation)
+        queued.consumedReport(owner: owner, operation: UUID())
+        #expect(!queued.canRetire(record), "enqueue, wrong owner and wrong operation are not consumption")
+        lead.consumedReport(owner: owner, operation: operation)
+        #expect(!lead.canRetire(record), "still in review")
+        try lead.settle(1, .done, note: "", at: now)
+        lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        #expect(lead.canRetire(record))
+        var invalid = record
+        invalid.workerStarted = false
+        #expect(!lead.canRetire(invalid))
+        invalid = record
+        invalid.workerResultRevision = nil
+        #expect(!lead.canRetire(invalid))
+        invalid = record
+        invalid.workerResultRevision = 9
+        #expect(!lead.canRetire(invalid))
+        invalid = record
+        invalid.resultBranchFacts = nil
+        #expect(!lead.canRetire(invalid))
+        invalid = record
+        invalid.resultBranchFacts = .init(branch: "fleet/other")
+        #expect(!lead.canRetire(invalid))
+        invalid = record
+        invalid.closeReport = "already closed"
+        #expect(!lead.canRetire(invalid))
+        invalid = record
+        invalid.failure = "turn_failed"
+        #expect(!lead.canRetire(invalid))
+        for state in [OrchestratorWork.State.stopped, .failed, .needsYou, .working, .waiting] {
+            var other = lead
+            try other.settle(1, state, note: "", at: now)
+            #expect(!other.canRetire(record))
+        }
+        var stopped = lead
+        _ = stopped.stop(at: now)
+        #expect(!stopped.canRetire(record))
+        var stale = record
+        stale.workerRevision = 9
+        #expect(!lead.canRetire(stale))
+        stale = record
+        stale.remoteAgentID = AgentID()
+        #expect(!lead.canRetire(stale))
+        var receipt = try #require(lead[1]?.placement?.remote)
+        receipt.uncertain = true
+        var uncertain = lead
+        uncertain.work[0].placement = .fleet(receipt)
+        #expect(!uncertain.canRetire(record))
+        try lead.add(.init(title: "After", brief: "Read", spaceID: SpaceID(), after: [1]), at: now)
+        #expect(!lead.canRetire(record))
+        lead.work[1].after = []
+        lead.work[1].reviews = 1
+        #expect(!lead.canRetire(record))
+    }
+
     @Test func olderWaitingWorkStaysLocal() throws {
         var lead = OrchestratorLead()
         try lead.add(.init(title: "Old", brief: "Run", spaceID: SpaceID()), at: now)

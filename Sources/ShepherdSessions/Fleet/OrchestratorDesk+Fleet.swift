@@ -113,7 +113,7 @@ extension OrchestratorDesk {
                 guard let engine = server.fleet?.dispatch, engine.record(dispatch) == record,
                       engine.outbound[dispatch] == record else { return }
                 engine.outbound[dispatch]?.state = .done
-                engine.save()
+                if !engine.commitLedger() { engine.outbound[dispatch] = record }
             }
         }
         if item.followsRemote, let updated = lead(parent)?[item.id], !updated.followsRemote || updated.state == .needsYou { tell(parent); pump(parent) }
