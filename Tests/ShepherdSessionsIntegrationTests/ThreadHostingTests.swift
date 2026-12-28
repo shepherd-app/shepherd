@@ -553,15 +553,15 @@ struct ThreadHostingTests {
         let movedModel = try await addThread("w2", engine: .codex, model: "openai/gpt-other", tier: .fast)
         // W3: explicit-fast worker on an unbound Kestrel route.
         let kestrelFast = try await addThread("w3", engine: .kestrel, model: "openai-codex/gpt-fixture", tier: .fast)
-        // W4: thread missing from server state (genuine delivery/start unavailability).
-        let goneThread = AgentID()
+        // W4: thread that disappears from server state right before delivery (genuine unavailability).
+        let goneAgent = try await addThread("w4", engine: .codex, model: "openai/gpt-fixture", tier: .standard)
 
         var orchestrator = OrchestratorLead()
         for (title, speed, model, threadID) in [
             ("Standard", ServiceTier.standard, "codex:openai/gpt-fixture", standardUpgraded.id),
             ("Moved", ServiceTier.fast, "codex:openai/gpt-fixture", movedModel.id),
             ("Kestrel", ServiceTier.fast, "kestrel:openai-codex/gpt-fixture", kestrelFast.id),
-            ("Gone", ServiceTier.standard, "codex:openai/gpt-fixture", goneThread),
+            ("Gone", ServiceTier.standard, "codex:openai/gpt-fixture", goneAgent.id),
         ] {
             var draft = OrchestratorWork.Draft(title: title, brief: "Do it", kind: .research, spaceID: space.id, model: model, speed: speed)
             draft.model = model
@@ -614,6 +614,10 @@ struct ThreadHostingTests {
         }
 
         // Genuine unavailable thread keeps the original start-failure message.
+        let goneID = goneAgent.id
+        try await h.server.commitStateOffQueue { state in
+            state.agents.removeAll { $0.id == goneID }
+        }
         do {
             _ = try await desk.perform(.send(work: 4, text: "Are you there?"), from: lead.id)
             Issue.record("Expected unavailable refusal for W4")
