@@ -92,7 +92,8 @@ struct HostChildLaunchTests {
                          asked: Asked = Asked(), slow: Duration? = nil, startBound: TimeInterval = 0.5,
                          unverifiedFirst: Bool = false, piModels: [String] = ["fixture/fixture"], codex: Bool = false,
                          claude: Bool = false, muse: Bool = false,
-                         promptBound: TimeInterval = 0.5, resolveBound: TimeInterval? = nil, hold: ChildGate? = nil, secondHold: ChildGate? = nil) throws -> HostChildren {
+                         promptBound: TimeInterval = 0.5, resolveBound: TimeInterval? = nil, hold: ChildGate? = nil, secondHold: ChildGate? = nil,
+                         delivered: OSAllocatedUnfairLock<[String]>? = nil) throws -> HostChildren {
         let root = try scratch.make("child-launch")
         let profiles = root.appendingPathComponent("profiles")
         try FileManager.default.createDirectory(at: profiles, withIntermediateDirectories: true)
@@ -133,7 +134,7 @@ struct HostChildLaunchTests {
         configuration.promptBound = promptBound
         configuration.resolveBound = resolveBound ?? (slow == nil ? 10 : 0.2)
         var host = HostChildren.Host(parentModel: { (parent, nil) }, piModels: { piModels }, parentMessages: { [] },
-                                     publish: { _ in }, deliver: { _, _, done in done(.accepted) })
+                                     publish: { _ in }, deliver: { content, _, done in delivered?.withLock { $0.append(content) }; done(.accepted) })
         host.resolveLaunch = { model, engine in
             let count = asked.questions.withLock { $0.append("\(engine.rawValue) \(model)"); return $0.count }
             if let gate = count == 1 ? hold : count == 2 ? secondHold : nil {
@@ -741,6 +742,7 @@ struct HostChildLaunchTests {
         try await settled(runtime, run)
         #expect(said.contains("Cancelled") && !said.contains("refused"))
         #expect(run.state == "stopped" && run.error == "Cancelled")
+        #expect(runtime.lock.withLock { run.launchRejection == nil }, "the stop took the held rejection with it")
     }
 
     @Test func aRejectionWithNoTurnStandsAsTheRefusal() async throws {
@@ -751,6 +753,7 @@ struct HostChildLaunchTests {
         try await settled(runtime, run)
         #expect(said.contains("refused: fixture busy") && !said.contains("unknown"))
         #expect(run.state == "failed" && run.error == said)
+        #expect(runtime.lock.withLock { run.launchRejection == nil }, "the bound delivered the held rejection")
     }
 
     @Test func aRejectionBeforeItsExitStandsOverTheExit() async throws {
@@ -761,6 +764,7 @@ struct HostChildLaunchTests {
         try await settled(runtime, run)
         #expect(said.contains("refused: fixture busy") && !said.contains("unknown"))
         #expect(run.state == "failed" && run.exitCode == 3 && run.error == said)
+        #expect(runtime.lock.withLock { run.launchRejection == nil }, "the exit delivered the held rejection")
     }
 
     // MARK: - A helper that never starts
@@ -774,7 +778,29 @@ struct HostChildLaunchTests {
         #expect(said.contains("exited before acknowledging") && said.contains("whether it began the task is unknown"))
         #expect(said.contains("may have read or changed files") && said.contains(run.sessionFile))
         #expect(!said.lowercased().contains("retry") && !said.contains("Nothing was started"))
+        #expect(said.components(separatedBy: "exited before acknowledging").count == 2, "composed once, never wrapped twice")
+        #expect(said.hasPrefix("Kestrel exited before acknowledging"))
         #expect(run.state == "failed" && run.exitCode == 3 && run.error == said && !run.live)
+    }
+
+    @Test func aHelperThatDiesOnItsPromptNotifiesItsParentOnceWithTheWarning() async throws {
+        let delivered = OSAllocatedUnfairLock(initialState: [String]())
+        let runtime = try runtime(mode: "die-on-prompt", delivered: delivered)
+        defer { runtime.shutdown() }
+        runtime.parentWorking = false
+        let said = refusal(await start(runtime))
+        let run = try only(runtime)
+        try await settled(runtime, run)
+        try await eventually("the parent notice") {
+            runtime.lock.withLock { runtime.pending.isEmpty } && delivered.withLock { $0.count == 1 }
+        }
+        runtime.shutdown()
+        let sent = delivered.withLock { $0 }
+        #expect(sent.count == 1, "one notice, never a second or a rewrite")
+        let notice = try #require(sent.first)
+        #expect(notice.contains("failed") && notice.contains("whether it began the task is unknown"))
+        #expect(notice.contains("may have read or changed files") && notice.contains(run.sessionFile))
+        #expect(notice.contains(said) && run.error == said, "notice, record and caller agree")
     }
 
     @Test func aHelperThatExitsWhileStartingFailsWithWhatItSaid() async throws {
