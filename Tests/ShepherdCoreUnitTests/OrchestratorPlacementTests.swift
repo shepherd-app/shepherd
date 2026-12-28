@@ -148,8 +148,10 @@ struct OrchestratorPlacementTests {
                 stopped.refusePlacement(id, "Keep", at: now)
             case .inReview:
                 let thread = AgentID()
-                #expect(stopped.claim(id, thread: thread, branch: "fleet/\(id)", at: now))
-                #expect(stopped.started(id, thread: thread, model: nil))
+                let claimed = stopped.claim(id, thread: thread, branch: "fleet/\(id)", at: now)
+                #expect(claimed)
+                let started = stopped.started(id, thread: thread, model: nil)
+                #expect(started)
                 stopped.turnEnded(thread, text: "Keep", pullRequest: nil, at: now)
             default:
                 Issue.record("Unsupported state in the settled-work fixture: \(state.rawValue)")
