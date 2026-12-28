@@ -607,6 +607,12 @@ struct RemoteListenerTests {
         guard case .system("bind", _)? = error else { Issue.record("expected a bind failure, got \(String(describing: error))"); return }
     }
 
+    /// What `offeredModels` reports for a scratch host whose catalog lists pi models only: pi
+    /// runs, so it is absent; Kestrel ships switched off; no Claude, Muse, Codex or Antigravity
+    /// runtime is installed in the scratch home.
+    private static let scratchHarnessProblems = ["kestrel": "off", "claude": "notInstalled", "muse": "notInstalled",
+                                                 "codex": "notInstalled", "antigravity": "notInstalled"]
+
     /// Asking pi for its models shells out; it must not hold the server queue meanwhile. The
     /// stand-in catalog cannot return until the state reply has arrived, so a listing that held
     /// the queue would never let that reply through.
@@ -625,7 +631,8 @@ struct RemoteListenerTests {
         stateArrived.signal()
         #expect(!beforeListing.contains { if case .models = $0 { true } else { false } })
         let listing = try await client.frames(until: { if case .models = $0 { true } else { false } })
-        #expect(listing.last == .models(id: 1, models: ["stand-in/model"], defaultModel: "stand-in/model"))
+        #expect(listing.last == .models(id: 1, models: ["stand-in/model"], defaultModel: "stand-in/model",
+                                                 harnessProblems: Self.scratchHarnessProblems))
     }
 
     /// A listing says which of the host's models take no thinking level, so a client offers the
@@ -641,7 +648,8 @@ struct RemoteListenerTests {
         defer { client.disconnect() }
         let listing = try await client.listModels()
         #expect(listing == ModelListing(models: ["qa/plain", "qa/deep"], defaultModel: "qa/plain", withoutThinking: ["qa/plain"],
-                                       contexts: ["qa/deep": "400K"], names: ["qa/plain": "Plain", "qa/deep": "Deep"]))
+                                       contexts: ["qa/deep": "400K"], names: ["qa/plain": "Plain", "qa/deep": "Deep"],
+                                       harnessProblems: Self.scratchHarnessProblems))
         #expect(!listing.takesThinking(nil) && listing.takesThinking("qa/deep"))
     }
 }
