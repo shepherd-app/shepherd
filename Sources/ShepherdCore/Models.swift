@@ -250,6 +250,10 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
     /// recorded at creation so the branch card compares and updates against
     /// the branch the work actually started from. Decodes nil from older state files.
     public var worktreeBase: String?
+    /// The commit the worktree actually started from, read back from the new branch when its
+    /// checkout was made. Immutable, unlike the base name: what commit verification compares
+    /// against. Decodes nil from older state files and checkouts that predate it.
+    public var worktreeBaseCommit: String?
     /// The actual checkout path. Shepherd-created worktrees can derive it
     /// from repo + branch; imported worktrees may use any directory name.
     public var worktreePath: String?
@@ -425,7 +429,7 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, spaceID, tabID, paneID, status, model, thinkingLevel, nameIsFinal
-        case piSessionID, worktreeBranch, worktreeOriginalBranch, reviewTarget, worktreeBase, worktreePath, lastActiveAt, waitingOn, waitingReason, harnessStopped, startPhase, keptQuestion, checkout, designID, coordinatorFor, projectWorkerFor, executionFor, runtime
+        case piSessionID, worktreeBranch, worktreeOriginalBranch, reviewTarget, worktreeBase, worktreeBaseCommit, worktreePath, lastActiveAt, waitingOn, waitingReason, harnessStopped, startPhase, keptQuestion, checkout, designID, coordinatorFor, projectWorkerFor, executionFor, runtime
         case designGrants, serviceTier, goalState, goalWaitingOn, lastFailure, automationOrigin, completedAt, seenCompletedAt, pushMuted, dispatchedFrom, startedBy, movedTo, movedFrom, sideChatOf, group, engine, orchestrator
     }
 
@@ -451,6 +455,7 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
         worktreeOriginalBranch = try c.decodeIfPresent(String.self, forKey: .worktreeOriginalBranch)
         reviewTarget = try c.decodeIfPresent(String.self, forKey: .reviewTarget)
         worktreeBase = try c.decodeIfPresent(String.self, forKey: .worktreeBase)
+        worktreeBaseCommit = try c.decodeIfPresent(String.self, forKey: .worktreeBaseCommit)
         worktreePath = try c.decodeIfPresent(String.self, forKey: .worktreePath)
         // Absent before Recents, and from hosts that don't report them.
         lastActiveAt = try c.decodeIfPresent(Double.self, forKey: .lastActiveAt)
@@ -509,6 +514,7 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
         try c.encodeIfPresent(worktreeOriginalBranch, forKey: .worktreeOriginalBranch)
         try c.encodeIfPresent(reviewTarget, forKey: .reviewTarget)
         try c.encodeIfPresent(worktreeBase, forKey: .worktreeBase)
+        try c.encodeIfPresent(worktreeBaseCommit, forKey: .worktreeBaseCommit)
         try c.encodeIfPresent(worktreePath, forKey: .worktreePath)
         try c.encodeIfPresent(lastActiveAt, forKey: .lastActiveAt)
         try c.encodeIfPresent(waitingOn, forKey: .waitingOn)

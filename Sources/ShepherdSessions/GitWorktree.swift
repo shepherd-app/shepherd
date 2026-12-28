@@ -166,21 +166,59 @@ public enum GitWorktree {
     ///
     /// `checkout: false` (`--no-checkout`) makes the worktree and its branch and leaves the folder empty but for its
     /// `.git` file: a fleet dispatch fills it itself, from files it already holds.
-    public static func add(repo: String, branch: String, from startPoint: String? = nil, checkout: Bool = true) throws -> String {
+    ///
+    /// The base resolves to the immutable commit it names before anything is created, and `requiring` (an
+    /// orchestrator parent's verified tip) is checked against that commit: a refusal leaves no branch, no folder,
+    /// and no hook run behind, and nothing is ever forcibly cleaned. The checkout itself starts from the resolved
+    /// commit, so the base cannot move under it; the base as named is still what gets recorded and shown.
+    public static func add(repo: String, branch: String, from startPoint: String? = nil, checkout: Bool = true,
+                           requiring: String? = nil) throws -> String {
         let repoPath = (repo as NSString).expandingTildeInPath
         guard !branch.isEmpty, !branch.hasPrefix("-"), !branch.contains("\0"),
               (try? run(["-C", repoPath, "check-ref-format", "--branch", branch])) == branch + "\n" else {
             throw Failure(message: "“\(branch)” isn’t a valid branch name.")
         }
+        if let requiring, !isCommitOID(requiring) {
+            throw Failure(message: "The required base commit isn’t a commit id.")
+        }
+        let start = try resolveStartPoint(repo: repoPath, from: startPoint)
+        if let requiring, (try? run(["-C", repoPath, "merge-base", "--is-ancestor", requiring, start])) == nil {
+            throw Failure(message: "The base no longer has commit \(requiring.prefix(12)).")
+        }
         let destination = destination(repo: repo, branch: branch)
-        let arguments = try addArguments(destination: destination, branch: branch, from: startPoint, checkout: checkout)
+        let arguments = try addArguments(destination: destination, branch: branch, from: start, checkout: checkout)
         try retryingUnreadableSibling {
             try run(["-C", repoPath] + parallelCheckout(repo: repoPath) + arguments)
         } cleanup: {
-            // git made the branch before it failed; `-b` refuses one that was there already, so this one is ours.
-            _ = try? run(["-C", repoPath, "branch", "-D", "--", branch])
+            // git made the branch before it failed; `-b` refuses one that was there already, so this one is ours —
+            // and it is removed only while it still names the resolved start, never after anything changed it.
+            if branchTip(repo: repoPath, branch: branch) == start {
+                _ = try? run(["-C", repoPath, "branch", "-D", "--", branch])
+            }
         }
         return destination
+    }
+
+    /// The commit `from` names now: a full id is used as-is, a local branch is pinned to `refs/heads/` so a tag
+    /// with the same name can never shadow it, and anything else resolves as git reads it. Throws without
+    /// creating anything when the base names no commit.
+    private static func resolveStartPoint(repo: String, from: String?) throws -> String {
+        let repoPath = (repo as NSString).expandingTildeInPath
+        let ref: String
+        if let from, !from.isEmpty, !isCommitOID(from),
+           (try? run(["-C", repoPath, "show-ref", "--verify", "--quiet", "refs/heads/\(from)"])) != nil {
+            ref = "refs/heads/\(from)"
+        } else if let from, !from.isEmpty {
+            ref = from
+        } else {
+            ref = "HEAD"
+        }
+        guard let oid = try? run(["-C", repoPath, "rev-parse", "--verify", "\(ref)^{commit}"])
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            isCommitOID(oid) else {
+            throw Failure(message: "The base “\(from ?? "HEAD")” could not be resolved.")
+        }
+        return oid
     }
 
     /// `git worktree add` reads every other worktree's record first, and dies on one another git is just writing. Many threads
@@ -329,6 +367,61 @@ public enum GitWorktree {
         func succeeds(_ arguments: [String]) -> Bool { (try? run(["-C", repoPath] + arguments)) != nil }
         if base.hasPrefix("origin/") { return base != "origin/HEAD" && succeeds(["check-ref-format", "refs/remotes/\(base)"]) }
         return succeeds(["show-ref", "--verify", "--quiet", "refs/heads/\(base)"])
+    }
+
+    /// The commit the local branch `branch` names in `repo`, nil when it names none. Fully qualified: a tag
+    /// with the same name is never read.
+    static func branchTip(repo: String, branch: String) -> String? {
+        let repoPath = (repo as NSString).expandingTildeInPath
+        guard let tip = try? run(["-C", repoPath, "rev-parse", "--verify", "refs/heads/\(branch)^{commit}"]) else { return nil }
+        let oid = tip.trimmingCharacters(in: .whitespacesAndNewlines)
+        return isCommitOID(oid) ? oid : nil
+    }
+
+    /// Whether the local branch `branch` in `repo` still contains `commit`. Fully qualified and false when
+    /// anything is unverifiable.
+    static func branchContains(repo: String, branch: String, commit: String) -> Bool {
+        guard isCommitOID(commit) else { return false }
+        let repoPath = (repo as NSString).expandingTildeInPath
+        guard isRepo(repoPath) else { return false }
+        return (try? run(["-C", repoPath, "merge-base", "--is-ancestor", commit, "refs/heads/\(branch)"])) != nil
+    }
+
+    /// What the owned checkout at `worktree` proves, against the commit it started from and the branch on record.
+    struct CheckoutProof: Sendable {
+        /// The live branch when the checkout is on its own line (unchanged or renamed), else nil.
+        var branch: String?
+        var tip: String
+        /// Strictly ahead of the recorded start on its own line: the start is an ancestor of the tip, and not it.
+        var ahead: Bool
+        /// The checkout is detached or switched away from its recorded branch: holds without releasing.
+        var mismatched: Bool
+    }
+
+    /// The live state of the owned checkout at `worktree`. The anchor is the checkout itself, never a branch name,
+    /// and every branch read is fully qualified, so a tag with the same name is never evidence. A rename (the live
+    /// branch differs and the recorded one is gone) stays on its own line; a switch (the recorded branch is still
+    /// alive elsewhere) or a detached head does not, and unrelated history never counts as ahead. Local only, no
+    /// fetch. Nil when anything is unverifiable (not our checkout, unknown start, broken branch).
+    static func verifyCheckout(repo: String, worktree: String, startCommit: String, recordedBranch: String) -> CheckoutProof? {
+        guard isCommitOID(startCommit),
+              (try? containsCheckout(repo: repo, checkout: worktree)) == true,
+              let branchOut = try? run(["-C", worktree, "branch", "--show-current"]),
+              let tipOut = try? run(["-C", worktree, "rev-parse", "HEAD"]) else { return nil }
+        let tip = tipOut.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isCommitOID(tip) else { return nil }
+        func exists(_ branch: String) -> Bool {
+            (try? run(["-C", worktree, "show-ref", "--verify", "--quiet", "refs/heads/\(branch)"])) != nil
+        }
+        let live = branchOut.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !live.isEmpty else { return CheckoutProof(branch: nil, tip: tip, ahead: false, mismatched: true) }
+        guard exists(live) else { return nil }
+        if live != recordedBranch, exists(recordedBranch) {
+            return CheckoutProof(branch: nil, tip: tip, ahead: false, mismatched: true)
+        }
+        let ahead = tip != startCommit
+            && (try? run(["-C", worktree, "merge-base", "--is-ancestor", startCommit, tip])) != nil
+        return CheckoutProof(branch: live, tip: tip, ahead: ahead, mismatched: false)
     }
 
     /// The current branch of the primary checkout ("feat/x"), or nil when

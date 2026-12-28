@@ -428,7 +428,7 @@
       "orchestrator": [
         "{\"agentID\":\"a1\",\"id\":85,\"request\":{\"status\":{}},\"type\":\"orchestrator\"}\n",
         "{\"agentID\":\"a1\",\"id\":86,\"request\":{\"status\":{\"work\":3}},\"type\":\"orchestrator\"}\n",
-        "{\"agentID\":\"a1\",\"id\":87,\"request\":{\"dispatch\":{\"work\":[{\"brief\":\"Do it\",\"title\":\"Fix the badge\"},{\"after\":[\"Fix the badge\"],\"brief\":\"And this\",\"kind\":\"research\",\"model\":\"p/m\",\"project\":\"Shop\",\"speed\":\"standard\",\"thinking\":\"high\",\"title\":\"Then this\"},{\"brief\":\"Try it\",\"reviews\":1,\"speed\":\"fast\",\"title\":\"Check it\"}]}},\"type\":\"orchestrator\"}\n",
+        "{\"agentID\":\"a1\",\"id\":87,\"request\":{\"dispatch\":{\"work\":[{\"brief\":\"Do it\",\"title\":\"Fix the badge\"},{\"after\":[\"Fix the badge\"],\"brief\":\"And this\",\"kind\":\"research\",\"model\":\"p/m\",\"project\":\"Shop\",\"speed\":\"standard\",\"thinking\":\"high\",\"title\":\"Then this\"},{\"brief\":\"Try it\",\"reviews\":1,\"speed\":\"fast\",\"title\":\"Check it\"},{\"baseBranch\":\"orchestrator/w31-agent/calm-stone-3831\",\"brief\":\"Build on it\",\"title\":\"From the branch\"}]}},\"type\":\"orchestrator\"}\n",
         "{\"agentID\":\"a1\",\"id\":88,\"request\":{\"send\":{\"text\":\"Fix line 4\",\"work\":1}},\"type\":\"orchestrator\"}\n",
         "{\"agentID\":\"a1\",\"id\":89,\"request\":{\"finish\":{\"note\":\"Which address?\",\"outcome\":\"needs_you\",\"work\":1}},\"type\":\"orchestrator\"}\n",
         "{\"agentID\":\"a1\",\"id\":91,\"request\":{\"review\":{\"action\":\"readyToMerge\",\"evidence\":\"Smoke suite passed\",\"head\":\"abc\",\"proof\":\"local\",\"work\":1}},\"type\":\"orchestrator\"}\n",

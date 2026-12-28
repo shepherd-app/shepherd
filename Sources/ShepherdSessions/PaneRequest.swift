@@ -18,6 +18,9 @@ public struct RemoteCreateAgentRequest: Sendable {
     public var worktreeFetchFirst: Bool?
     /// Host-only assertion on a new review checkout, checked before its harness starts.
     var requiredReviewHead: String?
+    /// Host-only assertion on a new worktree: its base must still contain this commit (an orchestrator parent's
+    /// verified tip). Checked when the checkout is made; the add fails with nothing left behind when it does not.
+    var requiredBaseCommit: String?
     public var worktreeBranch: String?
     /// `worktreeBranch` exists (local, or "origin/x"): the new worktree checks it out as it is.
     public var worktreeBranchExists = false
