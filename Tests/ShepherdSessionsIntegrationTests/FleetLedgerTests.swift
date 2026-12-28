@@ -318,17 +318,17 @@ struct FleetLedgerTests {
         }
         fleet.save()
         quiet.withValue { $0 = true }
-        var rejectedClear = false
+        let rejectedClear = Locked(false)
         fleet.writeLedger = { data, url in
             if url.lastPathComponent == FleetDispatch.outboundFile,
                !String(decoding: data, as: UTF8.self).contains("cancelPending") {
-                rejectedClear = true
+                rejectedClear.withValue { $0 = true }
                 return false
             }
             return FleetStore.write(data, to: url)
         }
         fleet.evaluate()
-        #expect(rejectedClear)
+        #expect(rejectedClear.current)
         #expect(fleet.savedInbound[id]?.record.state == .cancelled)
         #expect(fleet.record(id)?.cancelPending == true)
         #expect(fleet.outbound[id]?.cancelPending == true)
@@ -1287,12 +1287,12 @@ struct FleetLedgerTests {
         if boundary == "pin" {
             fleet.pins[id] = .init(sha: String(repeating: "c", count: 40), root: dir.path, unpushed: false)
         }
-        var staged = false
+        let staged = Locked(false)
         fleet.writeLedger = { data, url in
             switch url.lastPathComponent {
             case FleetDispatch.leftFile:
-                if boundary == "left" || boundary == "both" || (boundary == "cleanup" && staged) { return false }
-                staged = true
+                if boundary == "left" || boundary == "both" || (boundary == "cleanup" && staged.current) { return false }
+                staged.withValue { $0 = true }
             case FleetDispatch.outboundFile:
                 // At the rename boundary even a sudden stop must leave a target.
                 let left = try? JSONDecoder().decode([String: UUID].self, from: Data(contentsOf: dir.appendingPathComponent(FleetDispatch.leftFile)))
@@ -1341,7 +1341,7 @@ struct FleetLedgerTests {
         interrupted.load()
         #expect(interrupted.owedCancels[id] == [peer])
         #expect(interrupted.record(id) == waiting)
-        var checked = false
+        let checked = Locked(false)
         fleet.writeLedger = { data, url in
             switch url.lastPathComponent {
             case FleetDispatch.cancelsFile:
@@ -1349,7 +1349,7 @@ struct FleetLedgerTests {
                 // Power loss immediately after rolling back the newly staged debt.
                 let left = try? JSONDecoder().decode([String: UUID].self, from: Data(contentsOf: dir.appendingPathComponent(FleetDispatch.leftFile)))
                 #expect(left?[id.uuidString] == peer)
-                checked = true
+                checked.withValue { $0 = true }
                 return true
             case FleetDispatch.leftFile where boundary == "left" || boundary == "both": return false
             case FleetDispatch.outboundFile where boundary == "outbound" || boundary == "both": return false
@@ -1357,7 +1357,7 @@ struct FleetLedgerTests {
             }
         }
         fleet.save()
-        #expect(checked)
+        #expect(checked.current)
         let restarted = engine(dir)
         restarted.load()
         #expect(restarted.record(id) == waiting)
@@ -1383,11 +1383,11 @@ struct FleetLedgerTests {
         try #require(fleet.commitLedger(.outbound(id)))
         let left = try JSONDecoder().decode([String: UUID].self, from: Data(contentsOf: dir.appendingPathComponent(FleetDispatch.leftFile)))
         try #require(left[id.uuidString] == nil)
-        var writes = 0
+        let writes = Locked(0)
         fleet.writeLedger = { data, url in
             if url.lastPathComponent == FleetDispatch.outboundFile {
-                writes += 1
-                if writes == 1 || failTerminal { return false }
+                let attempt = writes.withValue { $0 += 1; return $0 }
+                if attempt == 1 || failTerminal { return false }
             }
             return FleetStore.write(data, to: url)
         }
@@ -1433,11 +1433,11 @@ struct FleetLedgerTests {
         fleet.outbound[id]?.targetHostID = peer
         fleet.outbound[id]?.state = .preparing
         try #require(fleet.commitLedger(.outbound(id)))
-        var writes = 0
+        let writes = Locked(0)
         fleet.writeLedger = { data, url in
             if url.lastPathComponent == FleetDispatch.outboundFile {
-                writes += 1
-                if writes == 1 || failTerminal { return false }
+                let attempt = writes.withValue { $0 += 1; return $0 }
+                if attempt == 1 || failTerminal { return false }
             }
             return FleetStore.write(data, to: url)
         }
@@ -1501,11 +1501,11 @@ struct FleetLedgerTests {
         // Once create crosses the wire, neverSent clears before any response arrives.
         fleet.outbound[id]?.neverSent = nil
         try #require(fleet.commitLedger(.outbound(id)))
-        var writes = 0
+        let writes = Locked(0)
         fleet.writeLedger = { data, url in
             if url.lastPathComponent == FleetDispatch.outboundFile {
-                writes += 1
-                if writes == 1 { return false }
+                let attempt = writes.withValue { $0 += 1; return $0 }
+                if attempt == 1 { return false }
             }
             return FleetStore.write(data, to: url)
         }
