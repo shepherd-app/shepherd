@@ -118,6 +118,7 @@ extension MuseBridge {
     func changeContextModel(_ id: String) throws {
         guard model != id else { return }
         model = id
+        if let thinking, !currentEfforts.contains(thinking) { self.thinking = nil }
         stats.removeValue(forKey: "contextUsage")
         try host(["type": "session_stats_changed"])
     }
