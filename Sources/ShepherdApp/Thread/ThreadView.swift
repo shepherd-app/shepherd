@@ -846,7 +846,8 @@ struct ThreadView: View {
         } else if let presentation = row.presentation {
             AgentTurn(presentation: presentation, live: row.live, subagents: TurnSubagents(store.placements[row.id]),
                       subagentActions: subagentActions, startedAt: row.startedAt,
-                      retry: retryAction(row, running: running), review: review, recordedTurn: row.recordedTurn,
+                      retry: retryAction(row, running: running), restore: restoreAction(row, running: running),
+                      review: review, recordedTurn: row.recordedTurn,
                       turnActions: turnActions, thinking: thinking, wait: wait, arriving: arriving,
                       settled: settled, footer: card == nil, cards: projectCardState(row),
                       threadFold: workFolds.fold(row.id))
@@ -1139,6 +1140,14 @@ struct ThreadView: View {
     /// Request checkpoint recovery from the latest settled turn. Never resend its user input.
     private func retryAction(_ row: NativeThreadRow, running: Bool) -> (() -> Void)? {
         guard store.canRetry(row, running: running) else { return nil }
+        return { [store, input, wakeups = projectSend?.runtimeOperations ?? []] in
+            Task { await store.retry(row, wakeups: wakeups, composer: ThreadSubmissions.composer(input)) }
+        }
+    }
+
+    /// Put the failed prompt back in the composer when nothing can continue it. Never sends.
+    private func restoreAction(_ row: NativeThreadRow, running: Bool) -> (() -> Void)? {
+        guard store.canRestorePrompt(row, running: running, wakeups: projectSend?.runtimeOperations ?? []) else { return nil }
         return { [store, input, wakeups = projectSend?.runtimeOperations ?? []] in
             Task { await store.retry(row, wakeups: wakeups, composer: ThreadSubmissions.composer(input)) }
         }

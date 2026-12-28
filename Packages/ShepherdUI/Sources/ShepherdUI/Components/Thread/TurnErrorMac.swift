@@ -134,6 +134,12 @@ extension SHTurnError {
                     .shHelp("Continue this reply")
                     .shTransition(.content)
             }
+            if let restore {
+                Button("Back to composer", action: restore)
+                    .buttonStyle(SHTurnErrorLinkStyle())
+                    .shHelp("Put this prompt back in the composer to send again")
+                    .shTransition(.content)
+            }
             if let signIn {
                 Button("Sign in again", action: signIn)
                     .buttonStyle(SHTurnErrorLinkStyle())
@@ -158,7 +164,7 @@ extension SHTurnError {
             Spacer(minLength: 0)
             detailsButton(size: SHTurnErrorMacMetrics.actionSize)
         }
-        .shAnimation(.content, value: retry != nil)
+        .shAnimation(.content, value: (retry != nil, restore != nil))
     }
 
     // MARK: Details

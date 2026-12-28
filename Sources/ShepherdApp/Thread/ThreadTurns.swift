@@ -297,6 +297,8 @@ struct AgentTurn: View, Equatable {
     var startedAt: Double? = nil
     /// Resend the prompt that opened this turn; nil hides Retry.
     var retry: (() -> Void)? = nil
+    /// No checkpoint to continue from: puts the failed prompt back in the composer; nil hides it.
+    var restore: (() -> Void)? = nil
     /// Opens the review pane at a file.
     var review: ((String) -> Void)? = nil
     /// The turn the host recorded (its "Edited N files" card, with Undo and Redo).
@@ -332,7 +334,8 @@ struct AgentTurn: View, Equatable {
 
     /// `hover` seeds the pointer state, for previews and tests.
     init(presentation: NativeTurnPresentation, live: Bool, subagents: TurnSubagents = TurnSubagents(),
-         subagentActions: SubagentActions? = nil, startedAt: Double? = nil, retry: (() -> Void)? = nil, review: ((String) -> Void)? = nil,
+         subagentActions: SubagentActions? = nil, startedAt: Double? = nil, retry: (() -> Void)? = nil, restore: (() -> Void)? = nil,
+         review: ((String) -> Void)? = nil,
          recordedTurn: ChangesTurn? = nil, turnActions: TurnChangesActions? = nil,
          thinking: Bool = false, wait: NativeLiveWait = NativeLiveWait(), arriving: Bool = false, settled: Bool = true, footer: Bool = true,
          cards: [ProjectActionResolver.Card?] = [], hover: MessageHover? = nil, openThinking: Set<String> = [], workOpen: Bool = false, threadFold: ThreadWorkFold? = nil) {
@@ -342,6 +345,7 @@ struct AgentTurn: View, Equatable {
         self.subagentActions = subagentActions
         self.startedAt = startedAt
         self.retry = retry
+        self.restore = restore
         self.review = review
         self.recordedTurn = recordedTurn
         self.turnActions = turnActions
@@ -370,7 +374,8 @@ struct AgentTurn: View, Equatable {
             && lhs.footer == rhs.footer && lhs.cards == rhs.cards
             && lhs.threadFold === rhs.threadFold
             && (lhs.turnActions == nil) == (rhs.turnActions == nil)
-            && (lhs.retry == nil) == (rhs.retry == nil) && (lhs.review == nil) == (rhs.review == nil)
+            && (lhs.retry == nil) == (rhs.retry == nil) && (lhs.restore == nil) == (rhs.restore == nil)
+            && (lhs.review == nil) == (rhs.review == nil)
             && (lhs.subagentActions == nil) == (rhs.subagentActions == nil)
             && lhs.subagentActions?.inspectedRunID == rhs.subagentActions?.inspectedRunID
     }
@@ -511,7 +516,7 @@ struct AgentTurn: View, Equatable {
                 .frame(maxWidth: AppLayout.proseMaxWidth, alignment: .leading)
         case .error(_, let error, let final, let folded):
             // Every column's width, not the prose measure (ThreadError).
-            TurnErrorItem(error: error, folded: folded, retry: final ? retry : nil)
+            TurnErrorItem(error: error, folded: folded, retry: final ? retry : nil, restore: final ? restore : nil)
         case .retrying(_, let line):
             RetryLineItem(line: line)
         case .steer(_, let text, let sentAt, let images, let refs):

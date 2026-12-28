@@ -899,6 +899,9 @@ struct PadTurnContent: View, Equatable {
         if store.canRetry(row, running: running) {
             let composer = ComposerStates.shared.state(for: ref).promptComposer
             actions.retry = { [store] in Task { await store.retry(row, composer: composer) } }
+        } else if store.canRestorePrompt(row, running: running) {
+            let composer = ComposerStates.shared.state(for: ref).promptComposer
+            actions.restore = { [store] in Task { await store.retry(row, composer: composer) } }
         }
         actions.review = { path in ReviewHooks.open(thread: ref, file: path, navigator: navigator) }
         actions.reviewChanges = { ReviewHooks.open(thread: ref, file: nil, navigator: navigator) }

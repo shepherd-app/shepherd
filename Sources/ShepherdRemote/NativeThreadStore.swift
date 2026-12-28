@@ -2884,6 +2884,16 @@ public final class NativeThreadStore {
             && snapshot?.continuationCheckpoint != nil && rows.last == row
     }
 
+    /// The failed reply's prompt can come back to the composer: nothing can continue from (the host refused only because the
+    /// context changed), and the person's own words for it would fill an empty draft. Never true where `canRetry` is: where a
+    /// checkpoint exists, Continue keeps its meaning. Offering this never sends: `retry` only fills the draft.
+    public func canRestorePrompt(_ row: NativeThreadRow, running: Bool, wakeups: Set<UUID> = []) -> Bool {
+        row.offersRetry && !running && supports("checkpointRecovery") && rows.last == row && !hasDraft
+            && snapshot?.continuationCheckpoint == nil
+            && snapshot?.checkpointRecovery?.refusal == "recovery_context_changed"
+            && restorablePrompt(of: row, wakeups: wakeups) != nil
+    }
+
     /// Reports a notification action's refusal in the same visible thread notice.
     public func reportActionNotice(_ message: String) { notice = message }
 
@@ -2944,20 +2954,30 @@ public final class NativeThreadStore {
         }
     }
 
-    /// What the person sent for the failed reply back in an empty composer, so a refused Continue costs no retyping. What reached
-    /// the agent beside it (threads' reports, a Project's wake-ups) stays out.
-    private func restorePrompt(of row: NativeThreadRow, wakeups: Set<UUID>, composer: PromptComposer?) async {
-        func empty() -> Bool { !hasDraft && composer?.isEmpty() != false }
-        guard empty(), let index = rows.firstIndex(of: row), index > 0, rows[index - 1].turn.isUser, let session = snapshot?.piSessionID else { return }
+    /// The failed prompt's words and pictures, as the person sent them: the opener and every human steer since, in order. What
+    /// reached the agent beside them (threads' reports, a Project's wake-ups) stays out. Nil when nothing of theirs is there.
+    private func restorablePrompt(of row: NativeThreadRow, wakeups: Set<UUID>) -> (text: String, pictures: [NativeThreadBlock])? {
+        guard let index = rows.firstIndex(of: row), index > 0, rows[index - 1].turn.isUser else { return nil }
         func persons(_ turn: NativeTurn) -> [NativeThreadMessage] {
             turn.messages.filter { $0.role == "user" && $0.workReports.isEmpty && !ProjectWakeups.contains($0, operations: wakeups) }
         }
-        // A reply that reports opened may still have been steered by the person: those are their words for it.
-        let opener = persons(rows[index - 1].turn)
-        let sent = opener.isEmpty ? persons(row.turn) : opener
+        let sent = persons(rows[index - 1].turn) + persons(row.turn)
         let text = sent.map(Self.originalText).filter { !$0.isEmpty }.joined(separator: "\n")
         let pictures = sent.flatMap(\.blocks).filter { $0.kind == .unsupportedImage }
-        guard !text.isEmpty || !pictures.isEmpty else { return }
+        guard !text.isEmpty || !pictures.isEmpty else { return nil }
+        return (text, pictures)
+    }
+
+    /// What the person sent for the failed reply back in an empty composer, so a refused Continue costs no retyping. A
+    /// composer that filled since says so instead of silently keeping the prompt.
+    private func restorePrompt(of row: NativeThreadRow, wakeups: Set<UUID>, composer: PromptComposer?) async {
+        func empty() -> Bool { !hasDraft && composer?.isEmpty() != false }
+        guard let session = snapshot?.piSessionID, let found = restorablePrompt(of: row, wakeups: wakeups) else { return }
+        guard empty() else {
+            notice = (notice.map { $0 + " " } ?? "") + "The composer isn’t empty, so the failed prompt stayed in the thread."
+            return
+        }
+        let text = found.text, pictures = found.pictures
         var restored: [NativeImage] = []
         if composer != nil {
             for ref in pictures.compactMap(\.image) {

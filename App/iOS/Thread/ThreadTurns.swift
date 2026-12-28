@@ -113,6 +113,8 @@ struct UserTurnView: View, Equatable {
 struct AgentTurnActions {
     /// Resend the prompt that opened this turn; nil hides Retry.
     var retry: (() -> Void)?
+    /// No checkpoint to continue from: puts the failed prompt back in the composer; nil hides it.
+    var restore: (() -> Void)?
     /// Open review at a file (the changes card, an edit line); nil hides Review.
     var review: ((String) -> Void)?
     /// Open review on all of the turn's changes (the changes card's Review).
@@ -164,6 +166,7 @@ struct AgentTurnView<Proposals: View>: View, Equatable {
             && lhs.wait == rhs.wait && lhs.changes == rhs.changes && lhs.changesBusy == rhs.changesBusy && lhs.proposals == rhs.proposals
             && (lhs.actions.undo == nil) == (rhs.actions.undo == nil)
             && (lhs.actions.retry == nil) == (rhs.actions.retry == nil)
+            && (lhs.actions.restore == nil) == (rhs.actions.restore == nil)
             && (lhs.actions.review == nil) == (rhs.actions.review == nil)
             && (lhs.actions.reviewChanges == nil) == (rhs.actions.reviewChanges == nil)
             && (lhs.actions.subagents == nil) == (rhs.actions.subagents == nil)
@@ -240,7 +243,7 @@ struct AgentTurnView<Proposals: View>: View, Equatable {
                 .padding(.leading, MobileLayout.noteIndent)
                 .overlay(alignment: .leading) { Color.sh.lineStrong.frame(width: SHThreadMetrics.ruleWidth) }
         case .error(_, let error, let final, let folded):
-            TurnErrorItem(error: error, folded: folded, retry: final ? actions.retry : nil)
+            TurnErrorItem(error: error, folded: folded, retry: final ? actions.retry : nil, restore: final ? actions.restore : nil)
         case .retrying(_, let line):
             RetryLineItem(line: line)
         case .steer(_, let text, let sentAt, let images, let refs):
