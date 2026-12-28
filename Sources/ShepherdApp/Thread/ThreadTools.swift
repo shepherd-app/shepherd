@@ -110,7 +110,8 @@ struct ActivityLineView: View, Equatable {
     }
 
     private var line: some View {
-        ThreadActivityLine(burst: burst, review: review, expanded: expanded, expandedCalls: expandedCalls, didPrepareInputs: didPrepareInputs) { output, close in
+        ThreadActivityLine(burst: burst, review: review, expanded: expanded, expandedCalls: expandedCalls, didPrepareInputs: didPrepareInputs,
+                           imageDetails: { AnyView(ReceivedImages(refs: $0.observationImages)) }) { output, close in
             ToolOutputSheet(title: output.title, output: output.text, truncated: output.truncated, close: close)
         }
     }
