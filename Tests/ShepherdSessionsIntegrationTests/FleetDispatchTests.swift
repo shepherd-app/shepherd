@@ -710,8 +710,8 @@ struct FleetDispatchTests {
             throw error
         }
         let read = try await parent.status(info)
-        #expect(read.state == "failed" && read.failure == FleetDispatchCode.snapshotFailed)
-        #expect(read.detail == LaunchInventory.Problem.unavailable.localizedDescription)
+        #expect(read.state == "failed" && read.failure == FleetDispatchCode.modelMissing)
+        #expect(read.detail == model)
         #expect(read.resultText == nil && read.activity == nil)
         #expect(b.taken().first?.state == .failed)
         #expect(b.dispatched.isEmpty, "a refused dispatch starts no thread on the receiver")
