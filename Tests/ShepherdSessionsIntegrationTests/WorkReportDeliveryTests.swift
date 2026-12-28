@@ -27,6 +27,8 @@ struct WorkReportDeliveryTests {
         _ = try await pi.waitForStdin("prompt", count: 2)
         _ = try await pi.send(middle, delivery: .steer, operationID: between, from: running)
         _ = try await pi.send(text, delivery: .steer, operationID: paste, from: running)
+        // Both steers have reached pi: matching never sees a send still on its way.
+        _ = try await pi.waitForStdin("prompt", count: 4)
         // If pi has dequeued the report but not yet announced it, the suffix belongs to the person.
         let suffix = try await pi.thread { RPCThreadState.QueueRestoration($0).match([middle, text]).compactMap(\.owned) }
         #expect(suffix == [between, paste])
