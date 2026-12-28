@@ -171,6 +171,10 @@ public struct AgentEngine: RawRepresentable, Codable, Hashable, Sendable {
     /// Google's Antigravity, installed directly from Google.
     public static let antigravity = AgentEngine(rawValue: "antigravity")
 
+    /// The harness saves a tool call when it ends, not when it starts, so what is said meanwhile is saved above it:
+    /// the thread shows running calls last, the order they will be saved in (`RPCThreadState.savesCallsAtTheirEnd`).
+    public var savesCallsAtTheirEnd: Bool { self == .antigravity || self == .codex }
+
     /// Harnesses in the order that gives a default, the first one: as they come, with Antigravity after the rest.
     /// It is turned on beside the others, so it is the default only when no other harness is on.
     public static func byDefault<Item>(_ items: [Item], engine: (Item) -> AgentEngine) -> [Item] {

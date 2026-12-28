@@ -41,6 +41,7 @@ public enum CodexAdapter {
             try process.run()
             let tree = OwnedProcessTree(root: process.processIdentifier)
             defer {
+                bridge.saveUnfinished()
                 tree.capture()
                 bridge.interruptForShutdown()
                 try? toServer.fileHandleForWriting.close()

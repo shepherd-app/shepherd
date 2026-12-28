@@ -188,6 +188,26 @@ extension CodexBridge {
         try endRun(stop: "error", error: message)
     }
 
+    /// The process is ending: the words and calls still under way go to Shepherd's copy alone, as the host may be gone.
+    func saveUnfinished() {
+        if let open = stream {
+            stream = nil
+            try? conversation.appendTranscript(assistant([Self.block(open.text, reasoning: open.reasoning)]))
+        }
+        for call in calls {
+            let block: CodexFrame = ["type": "toolCall", "name": call.name, "id": call.id, "arguments": call.arguments]
+            try? conversation.appendTranscript(assistant([block], stop: "toolUse", at: call.startedAt))
+            try? conversation.appendTranscript(["role": "toolResult", "toolName": call.name, "toolCallId": call.id, "isError": true,
+                                                "stopReason": "aborted",
+                                                "content": [["type": "text", "text": Self.unfinishedCall]], "timestamp": timestamp])
+            if let input = rewritten.removeValue(forKey: call.id) {
+                try? conversation.appendTranscript(["role": "custom", "customType": ToolHookRewrite.customType, "context": false,
+                                                    "display": true, "content": ToolHookRewrite.note(input), "timestamp": timestamp])
+            }
+        }
+        calls.removeAll()
+    }
+
     /// What Codex's turn leaves open. `stop` is nil for a turn that completed.
     private func closeTurn(stop: String?, error: String?) throws {
         try closeStream(stop: stop ?? "stop")
@@ -240,9 +260,9 @@ extension CodexBridge {
 
     // MARK: - Messages
 
-    private func assistant(_ blocks: [CodexFrame], stop: String = "stop") -> CodexFrame {
+    private func assistant(_ blocks: [CodexFrame], stop: String = "stop", at time: Double? = nil) -> CodexFrame {
         ["role": "assistant", "content": blocks, "provider": "openai", "model": model ?? "default",
-         "api": "codex:app-server", "stopReason": stop, "timestamp": timestamp]
+         "api": "codex:app-server", "stopReason": stop, "timestamp": time ?? timestamp]
     }
 
     func finish(_ message: CodexFrame) throws {
@@ -320,21 +340,24 @@ extension CodexBridge {
     private func startCall(_ id: String, _ name: String, _ arguments: CodexFrame) throws {
         guard !calls.contains(where: { $0.id == id }) else { return }
         try closeStream(stop: "stop")
-        calls.append((id, name))
-        let block: CodexFrame = ["type": "toolCall", "name": name, "id": id, "arguments": arguments]
-        try finish(assistant([block], stop: "toolUse"))
+        calls.append((id, name, arguments, timestamp))
+        // Its message is saved when it ends (`endCall`): what is said meanwhile is saved above it, and the thread
+        // shows running calls last meanwhile.
         try host(["type": "tool_execution_start", "toolName": name, "toolCallId": id, "args": arguments])
     }
 
     private func endCall(_ id: String, text: String, failed: Bool, content: [CodexFrame]? = nil) throws {
         guard let index = calls.firstIndex(where: { $0.id == id }) else { return }
-        let name = calls.remove(at: index).name
+        let call = calls.remove(at: index)
         tails.removeValue(forKey: id)
+        // Saved now, as it started.
+        let block: CodexFrame = ["type": "toolCall", "name": call.name, "id": id, "arguments": call.arguments]
+        try finish(assistant([block], stop: "toolUse", at: call.startedAt))
         let content = content ?? [["type": "text", "text": text]]
-        try host(["type": "tool_execution_end", "toolName": name, "toolCallId": id,
+        try host(["type": "tool_execution_end", "toolName": call.name, "toolCallId": id,
                   "result": ["content": content], "isError": failed])
         // Like Pi, also announce the saved result, so the history replaces the live row in place.
-        try finish(["role": "toolResult", "toolName": name, "toolCallId": id, "isError": failed,
+        try finish(["role": "toolResult", "toolName": call.name, "toolCallId": id, "isError": failed,
                     "content": content, "timestamp": timestamp])
         try sayRewrite(id)
     }

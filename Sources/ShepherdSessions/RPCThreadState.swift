@@ -269,7 +269,7 @@ final class RPCThreadState {
     var applyServiceTier: ((ServiceTier, @escaping (String?) -> Void) -> Void)?
     /// The engine keeps the speed itself (Kestrel), so a change goes to it first, then to the agent record.
     var enginesKeepServiceTier = false
-    /// The harness saves a call when it ends, not when it starts (Antigravity), so what is said meanwhile is saved above it.
+    /// The harness saves a call when it ends, not when it starts (`AgentEngine.savesCallsAtTheirEnd`), so what is said meanwhile is saved above it.
     var savesCallsAtTheirEnd = false
     /// A Kestrel thread's Shepherd tools, which the host runs itself (`ShepherdHostTools`); nil for pi's.
     var hostTools: ShepherdHostTools?

@@ -144,6 +144,8 @@ final class CodexBridge: ToolHookAdapter {
     func failure(of callID: String) -> String? { exitCodes[callID].map(Self.exitLine) }
     /// The thread reads an exit code from these words, as Pi's shell says them.
     static func exitLine(_ code: Int) -> String { "Command exited with code \(code)" }
+    /// What a call the adapter ended with still running says in the thread.
+    static let unfinishedCall = "Stopped: Codex ended before this call finished."
     /// The input gate that holds a message.
     private var gatedInput: String?
     /// Codex's turn is over and the run's end waits on the settle gate.
@@ -174,7 +176,8 @@ final class CodexBridge: ToolHookAdapter {
     private var said: [String] = []
 
     // Projection state, written by `CodexAdapterEvents`.
-    var calls: [(id: String, name: String)] = []
+    /// The turn's open calls: each is saved, as it started, when it ends.
+    var calls: [(id: String, name: String, arguments: CodexFrame, startedAt: Double)] = []
     var tails: [String: String] = [:]
     var itemCalls: [String: [String]] = [:]
     /// Codex's own id for a running command's process, by call.
@@ -732,7 +735,7 @@ final class CodexBridge: ToolHookAdapter {
         }
         for call in destination.transcript.openCalls() {
             try finish(["role": "toolResult", "toolCallId": call.id, "toolName": call.name, "isError": true, "stopReason": "aborted",
-                        "content": [["type": "text", "text": "Stopped: Codex ended before this call finished."]], "timestamp": timestamp])
+                        "content": [["type": "text", "text": Self.unfinishedCall]], "timestamp": timestamp])
         }
         for text in notices { try notice(text) }
         for name in unsaidServers { try sayServerFailed(name) }
