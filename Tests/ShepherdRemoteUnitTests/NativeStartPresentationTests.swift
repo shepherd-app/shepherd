@@ -292,6 +292,49 @@ struct NativeStartRestartTests {
         #expect(sent.first?.capability == RemoteProtocol.agentRestartCapability)
     }
 
+    @Test func retryCarriesTheReviewedHeldOpening() async {
+        let held = HeldOpening(sessionID: SessionID(rawValue: "session"), operationID: UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!,
+                               revision: UUID(uuidString: "00000000-0000-0000-0000-00000000000B")!, operations: [UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!], imageCounts: [0])
+        let (store, _, task) = await stopped(NativeStartProblem(kind: .exited, holdsMessage: true, heldOpening: held))
+        defer { task.cancel() }
+        var sent: [RemoteAgentAction] = []
+        await NativeStartRestart.perform(.retry, store: store, offered: true, connected: true) { sent.append($0) }
+        #expect(sent == [.restartPi(newConversation: false, retry: held)])
+    }
+
+    @Test func useSendsAnotherHarnessPickAsSetModelForTheHostToStage() async {
+        let held = HeldOpening(sessionID: SessionID(rawValue: "session"), operationID: UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!,
+                               revision: UUID(uuidString: "00000000-0000-0000-0000-00000000000B")!, operations: [UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!], imageCounts: [0])
+        let cause = NativeStartCause(reason: .exited, harness: "pi", model: "stub/model-a")
+        let (store, _, task) = await stopped(NativeStartProblem(kind: .exited, cause: cause, holdsMessage: true, heldOpening: held))
+        defer { task.cancel() }
+        var sent: [RemoteAgentAction] = []
+        var asked: [NativeThreadRequest] = []
+        await NativeStartRestart.use("kestrel:fixture/fixture", on: .pi, store: store, offered: true, connected: true,
+                                     send: { sent.append($0) },
+                                     ask: { asked.append($0); return .accepted(operationID: UUID()) })
+        #expect(sent.isEmpty)
+        #expect(asked.count == 1)
+        guard case .setModel(let expected, let generation, _, let model) = asked.first else { Issue.record("no setModel: \(asked)"); return }
+        #expect(model == "kestrel:fixture/fixture")
+        #expect(expected == "session" && generation == HeldOpening.cardGeneration, "the pick names the held attempt it reviewed")
+    }
+
+    @Test func useSendsSameHarnessPickAsRetryWithModelAndIdentity() async {
+        let held = HeldOpening(sessionID: SessionID(rawValue: "session"), operationID: UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!,
+                               revision: UUID(uuidString: "00000000-0000-0000-0000-00000000000B")!, operations: [UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!], imageCounts: [0])
+        let cause = NativeStartCause(reason: .exited, harness: "pi", model: "stub/model-a")
+        let (store, _, task) = await stopped(NativeStartProblem(kind: .exited, cause: cause, holdsMessage: true, heldOpening: held))
+        defer { task.cancel() }
+        var sent: [RemoteAgentAction] = []
+        var asked: [NativeThreadRequest] = []
+        await NativeStartRestart.use("openai/gpt-x", on: .pi, store: store, offered: true, connected: true,
+                                     send: { sent.append($0) },
+                                     ask: { asked.append($0); return .accepted(operationID: UUID()) })
+        #expect(sent == [.restartPi(newConversation: false, model: "openai/gpt-x", retry: held)])
+        #expect(asked.isEmpty)
+    }
+
     @Test func locateFolderIsNotARestart() async {
         let (store, _, task) = await stopped(NativeStartProblem(kind: .folderMissing))
         defer { task.cancel() }

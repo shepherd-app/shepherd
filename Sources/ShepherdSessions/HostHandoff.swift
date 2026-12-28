@@ -67,6 +67,9 @@ public struct HostHandoff: Codable, @unchecked Sendable {
         var session: SessionID
         var problem: NativeStartProblem?
         var openingPrompts: [RPCThreadState.QueueItem]
+        /// The held set's identity revision. Nil from a build that hands none over: the hold
+        /// reads as new, and Retries reviewed before the update read as stale.
+        var revision: UUID?
     }
 
     /// A move to another harness that waits for its run's next boundary.
@@ -98,6 +101,9 @@ public struct HostHandoff: Codable, @unchecked Sendable {
         var continueOnSwitchedAccount: Set<AgentID> = []
         /// Optional so a host built before MCP refresh handoff can still be adopted.
         var mcpRefreshes: [MCPRefresh]?
+        /// A stopped card's staged model picks, by agent. Nil from a build that hands
+        /// none over: the agent record still carries the choice, without its operation.
+        var stagedPicks: [AgentID: StagedModelPick]?
     }
 
     var version = HostHandoff.version

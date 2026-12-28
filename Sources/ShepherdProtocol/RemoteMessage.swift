@@ -745,9 +745,10 @@ public enum RemoteAgentAction: Codable, Hashable, Sendable {
     case openTerminal(cwd: String, command: String)
     /// Starts the thread's stopped pi again, as its Can't start banner's Retry does; a pi that
     /// runs is left alone. `newConversation` starts without looking for the conversation it was
-    /// resuming; `model` starts it on another model, once ("Use another model")
-    /// (`agentRestartCapability`).
-    case restartPi(newConversation: Bool, model: String? = nil)
+    /// resuming; `model` starts it on another model, once ("Use another model"); `retry` carries
+    /// the held opening the card reviewed, which the host verifies before it sends anything held
+    /// (`agentRestartCapability`). Absent from older clients, which the host treats as a bare Retry.
+    case restartPi(newConversation: Bool, model: String? = nil, retry: HeldOpening? = nil)
     /// The person opened the thread's completion `upTo` (its `Agent.completedAt`): it leaves Done
     /// on every device. Never lowers what was seen (`completionSeenCapability`).
     case markSeen(upTo: Double)

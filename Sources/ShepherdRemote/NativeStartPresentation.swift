@@ -43,17 +43,20 @@ public enum NativeStartRestart {
     /// The thread reads as restarting at once (`NativeStartRestartState`) while the problem stays, and `send` asks the host.
     /// A host that refuses or can't be reached leaves its reason beside the problem, which is fetched again now.
     /// Sends only what the banner drawn from this same store, `offered` and `connected` offers (`NativeStartBanner.actions`).
+    /// A Retry carries the held opening its card reviewed, when it holds one; without it the host
+    /// sends held content only for what a bare restart can establish.
     @MainActor
     public static func perform(_ action: NativeStartAction, store: NativeThreadStore, offered: Bool, connected: Bool,
                                send: (RemoteAgentAction) async throws -> Void) async {
         guard action.restarts else { return }
         await restart(action, store: store, offered: offered, connected: connected) {
-            try await send(.restartPi(newConversation: action == .startNewConversation))
+            try await send(.restartPi(newConversation: action == .startNewConversation, retry: store.startProblem?.heldOpening))
         }
     }
 
     /// The model picked from the card: the thread starts on it. One of its own harness goes with Retry; another harness's, or any on a
     /// thread whose host names no cause, switches the thread first (`setModel`). `picked` as listed.
+    /// Like Retry, it carries the reviewed held opening when the card holds one.
     @MainActor
     public static func use(_ picked: String, on engine: AgentEngine, store: NativeThreadStore, offered: Bool, connected: Bool,
                            send: (RemoteAgentAction) async throws -> Void,
@@ -61,11 +64,12 @@ public enum NativeStartRestart {
         await restart(.chooseModel, store: store, offered: offered, connected: connected) {
             let choice = AgentEngine.parse(picked)
             if choice.engine == engine {
-                try await send(.restartPi(newConversation: false, model: choice.model))
+                try await send(.restartPi(newConversation: false, model: choice.model, retry: store.startProblem?.heldOpening))
                 return
             }
-            let result = try await ask(.setModel(expectedSessionID: "", generation: "", operationID: UUID(),
-                                                 model: HarnessModelPicker.threadModelChange(for: picked, on: engine)))
+            let held = store.startProblem?.heldOpening
+            let result = try await ask(.setModel(expectedSessionID: held?.sessionID.rawValue ?? "", generation: held == nil ? "" : HeldOpening.cardGeneration,
+                                                 operationID: UUID(), model: HarnessModelPicker.threadModelChange(for: picked, on: engine)))
             if case .failure(let code, let message) = result { throw RemoteHostClientError.rejected(code: code, message: message) }
         }
     }
