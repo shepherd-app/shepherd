@@ -16,7 +16,7 @@ struct ExtensionMessageTests {
     static func caseName(_ message: ExtensionMessage) -> String {
         switch message {
         case .setAgentStatus, .setAgentName, .setAgentSession, .setAgentChildren, .notify, .helloAgent, .responseTiming, .nativeQueueBoundary, .parkForUpdate,
-             .helloChildren, .stopBashProcesses, .childScope, .childCommandResult, .prepareProjectConfiguration, .listPanes, .openPane, .closePane, .focusPane,
+             .helloChildren, .stopBashProcesses, .childScope, .childFast, .childCommandResult, .prepareProjectConfiguration, .listPanes, .openPane, .closePane, .focusPane,
              .sendPaneInput, .readPane, .requestReview, .app, .generateTitle, .listAgents, .sendToAgent, .spawnAgent, .moveAgent, .renameAgent, .groupAgents, .peerMessageReceived,
              .coordinateAgent, .agentResponse, .cancelAgentRequest, .createAutomation, .listAutomations,
              .updateAutomation, .deleteAutomation, .startAutomation, .stopAutomation, .suggestInstruction,
@@ -30,7 +30,7 @@ struct ExtensionMessageTests {
             return Wire.caseName(message)
         }
     }
-    static let caseCount = 92
+    static let caseCount = 93
     static let design = DesignID(rawValue: "d1")
 
     static let samples: [ExtensionMessage] = [
@@ -44,6 +44,7 @@ struct ExtensionMessageTests {
             .init(title: "Check it", brief: "Try it", reviews: 1)])),
         .orchestrator(id: 88, agent: agent, request: .send(work: 1, text: "Fix line 4")),
         .orchestrator(id: 89, agent: agent, request: .finish(work: 1, outcome: .needsYou, note: "Which address?")),
+        .orchestrator(id: 91, agent: agent, request: .review(work: 1, head: "abc", action: .readyToMerge, evidence: "Smoke suite passed", proof: .local)),
         .orchestrator(id: 90, agent: agent, request: .setFallbacks(models: ["p/m"])),
         .projectContext(id: 81, agentID: agent, projectID: ProjectID(rawValue: "project"),
                         request: .readFile(spaceID: SpaceID(rawValue: "s1"), path: "docs/notes.md", offset: 16384, sha256: String(repeating: "a", count: 64))),
@@ -75,6 +76,7 @@ struct ExtensionMessageTests {
         .helloAgent(agentID: agent),
         .helloChildren(agentID: agent, projectScopes: true),
         .stopBashProcesses(agentID: agent, bashScope: UUID(uuidString: "10000000-0000-0000-0000-000000000000")!),
+        .childFast(id: 76, agentID: agent, sessionID: "session", model: "codex:openai/gpt-fixture", cwd: "/fixture", prompt: "Inspect"),
         .childScope(id: 77, agentID: agent, sessionID: "session", userTimestamp: 1234),
         .childCommandResult(id: 2, error: "Child is not running"),
         .listPanes(id: 1, agentID: agent),

@@ -8,12 +8,16 @@ public struct RemoteCreateAgentRequest: Sendable {
     public var cwd: String?
     public var model: String?
     public var thinking: ThinkingLevel?
+    /// Somebody picked `thinking` (`NewAgentConfig.requestedThinking`); otherwise it is a fallback fitted to the model.
+    public var thinkingPicked = false
     public var serviceTier: ServiceTier?
     public var initialPrompt: String?
     /// Go to pi with the opening prompt (`RemoteProtocol.createAgentImagesCapability`).
     public var initialImages: [NativeImage]
     public var worktreeBase: String?
     public var worktreeFetchFirst: Bool?
+    /// Host-only assertion on a new review checkout, checked before its harness starts.
+    var requiredReviewHead: String?
     public var worktreeBranch: String?
     /// `worktreeBranch` exists (local, or "origin/x"): the new worktree checks it out as it is.
     public var worktreeBranchExists = false

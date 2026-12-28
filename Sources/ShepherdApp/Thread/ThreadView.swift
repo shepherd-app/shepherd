@@ -280,7 +280,8 @@ struct ThreadView: View {
                             if let line = fleetThread?.sentBy?.goesBackLine, fleetThread?.goesBack == true {
                                 FleetGoesBackBanner(line: line).equatable()
                             }
-                            if let authNotice {
+                            ThreadStartSection(store: store)
+                            if let authNotice, store.startProblem?.cause == nil {
                                 ThreadAuthNoticeView(notice: authNotice, actions: authActions)
                                     .id(ThreadAuthNotice.rowID)
                             }

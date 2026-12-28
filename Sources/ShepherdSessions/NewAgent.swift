@@ -9,9 +9,11 @@ public struct AgentStartFailure: Error, CustomStringConvertible {
     public let kind: NativeStartProblem.Kind
     /// Set only by unattended admission, before any opening could be delivered.
     var automationAdmission: AutomationStartup?
-    public init(message: String, kind: NativeStartProblem.Kind = .refused) {
+    public let cause: NativeStartCause?
+    public init(message: String, kind: NativeStartProblem.Kind = .refused, cause: NativeStartCause? = nil) {
         self.message = message
         self.kind = kind
+        self.cause = cause
     }
     public var description: String { message }
 }

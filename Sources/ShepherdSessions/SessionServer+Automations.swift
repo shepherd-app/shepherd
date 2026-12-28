@@ -125,6 +125,8 @@ extension SessionServer {
                 if let stepGuard = config.stepDeliveryGuard { try self.checkStepDelivery(stepGuard) }
             }
         }
+        // From its first push: lists never show it idle or at work before its harness is up.
+        agent.startPhase = .starting
         try await addAgent(agent, withTab: tab)
         StartTimeline.mark("thread.added", id.rawValue)
         var started: SessionID?

@@ -48,6 +48,8 @@ public struct NativeQueueStackRow: Equatable, Identifiable, Sendable {
     public var images: [String]
     /// An editor is open on it (here or on another device).
     public var held: Bool
+    /// Waiting human input that may move to a subagent (trusted worker reports stay in this thread).
+    public var canRunInSubagent = false
 
     public var isQueued: Bool {
         if case .queued = kind { return true }
@@ -68,7 +70,8 @@ public enum NativeQueueStack {
     public static func rows(_ queue: [NativeQueuedMessage], undo: [NativeQueueUndo] = []) -> [NativeQueueStackRow] {
         func row(_ message: NativeQueuedMessage, _ kind: NativeQueueStackRow.Kind) -> NativeQueueStackRow {
             NativeQueueStackRow(id: message.id.uuidString, kind: kind, message: message.id, text: message.text,
-                                images: message.images.map { $0.name ?? "Image" }, held: message.held)
+                                images: message.images.map { $0.name ?? "Image" }, held: message.held,
+                                canRunInSubagent: message.canRunInSubagent)
         }
         func placeholder(_ undo: NativeQueueUndo) -> NativeQueueStackRow {
             NativeQueueStackRow(id: undo.id, kind: undo.cleared ? .cleared(count: undo.messages.count) : .deleted,

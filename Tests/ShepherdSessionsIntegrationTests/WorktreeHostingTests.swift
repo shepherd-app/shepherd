@@ -26,7 +26,7 @@ struct WorktreeHostingTests {
         }
     }
 
-    private func host() async throws -> Hosted {
+    private func host(projectBase: String? = nil) async throws -> Hosted {
         let h = try ScratchServer.fresh()
         let queries = h.server.serveAgentQueries(WorktreeHosting(defaults: {
             .init(generateDescription: false)
@@ -40,7 +40,7 @@ struct WorktreeHostingTests {
                      ["config", "user.email", "tests@example.com"], ["add", "."], ["commit", "-qm", "initial"]] {
             try git(args, in: repo)
         }
-        let space = Space(name: "acme-web", path: repo.path)
+        let space = Space(name: "acme-web", path: repo.path, worktreeBase: projectBase)
         try await h.server.addSpace(space)
         let path = h.dir.appendingPathComponent("h.sock").path
         let tokenURL = h.dir.appendingPathComponent("remote-token")
@@ -215,6 +215,33 @@ struct WorktreeHostingTests {
         hosted.queries.busy.remove(canonical)
         let id = try await hosted.client.addSpace(path: checkout)
         #expect(hosted.scratch.server.state.spaces.contains { $0.id == id })
+    }
+
+    @Test func readOnlyComparisonThroughIsolatedHost() async throws {
+        let hosted = try await host(projectBase: "nightly")
+        defer { hosted.stop() }
+        let repo = hosted.repo
+        try git(["switch", "-qc", "nightly"], in: repo)
+        try commit("release\n", to: "release", message: "release", in: repo)
+        try git(["branch", "--set-upstream-to=main"], in: repo)
+        try "scratch\n".write(to: repo.appendingPathComponent("scratch"), atomically: true, encoding: .utf8)
+        let plain = try await addAgent("plain", cwd: repo.path, in: hosted)
+        let explicit = try await addAgent("recorded", cwd: repo.path, in: hosted, branch: "nightly")
+        func query(_ request: RemoteAgentQuery) async throws -> RemoteAgentResult {
+            try await hosted.client.agentQuery(agentID: plain, query: request)
+        }
+        guard case .changesOverview(let overview) = try await query(.changesOverview()),
+              case .changesList(let files) = try await query(.changesList(scope: overview.defaultScope, options: .init())),
+              case .branchStatus(let before) = try await query(.branchStatus),
+              case .changesList(let manual) = try await query(.changesList(scope: .branch(base: "refs/heads/main"), options: .init())),
+              case .branchStatus(let after) = try await query(.branchStatus),
+              case .changesOverview(let recorded) = try await hosted.client.agentQuery(agentID: explicit, query: .changesOverview())
+        else { Issue.record("Missing host read"); return }
+        #expect(overview.defaultScope == .uncommitted && overview.defaultBase == "nightly" && overview.pullRequest == nil)
+        #expect(files.summary == ["A scratch"] && manual.summary == ["A release", "A scratch"])
+        #expect(before == after && after.additions == 1 && after.pull == nil && after.base == nil)
+        #expect(after.sync == BranchSyncStatus(branch: "nightly", upstream: "refs/heads/main", ahead: 1, behind: 0))
+        #expect(recorded.defaultScope == .branch(base: nil) && recorded.defaultBase == "main")
     }
 
     /// A device's branch sheet: the host reads how far the branch is behind its base, runs Update on

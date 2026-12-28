@@ -616,6 +616,23 @@ struct RemoteRequestTests {
         #expect(try JSONDecoder().decode(HarnessAccountAction.self, from: Data(json.utf8)) == action)
     }
 
+    @Test func trackingStatusRoundTripsIndependentlyOfUpdateLag() throws {
+        let sync = BranchSyncStatus(branch: "topic", upstream: "refs/remotes/upstream/topic", ahead: 1, behind: 2)
+        let reply = RemoteAgentResult.branchStatus(RemoteBranchStatus(base: "main", behind: 7, sync: sync))
+        let data = try JSONEncoder().encode(reply)
+        #expect(try JSONDecoder().decode(RemoteAgentResult.self, from: data) == reply)
+    }
+
+    @Test func legacyBranchReadsDecodeWithoutTrackingOrPublishedEndpoints() throws {
+        let decoder = JSONDecoder()
+        let status = try decoder.decode(RemoteBranchStatus.self, from: Data(#"{"behind":2,"additions":0,"deletions":0}"#.utf8))
+        #expect(status.sync == nil && status.behind == 2)
+        let pull = try decoder.decode(ChangesPullRequest.self, from: Data(#"{"number":1,"title":"A","isDraft":true,"state":"OPEN","base":"main","head":"x","url":"url"}"#.utf8))
+        #expect(pull.headOID == nil && pull.baseOID == nil)
+        #expect(BranchSyncStatus(branch: "x", upstream: nil).detail == "No upstream")
+        #expect(BranchSyncStatus(branch: "x", upstream: "refs/remotes/origin/x").detail == "Sync unknown")
+    }
+
     @Test func legacyFleetBranchFactsDecodeWithoutCheckoutStatus() throws {
         let json = #"{"branch":"fleet/checkout-notes","head":"abc","ahead":1,"pushed":true,"filesChanged":2,"insertions":3,"deletions":4}"#
         let facts = try JSONDecoder().decode(FleetBranchFacts.self, from: Data(json.utf8))
@@ -821,11 +838,13 @@ struct RemoteRequestTests {
                                                       worktreePath: "/tmp/acme-web-worktrees/fix")),
         .startThread(id: 6, thread: RemoteThreadStart(spaceID: S.space, cwd: "/tmp/acme-web", agentID: S.agent,
                                                       worktreeBranch: "origin/fix", worktreeBranchExists: true)),
+        .startThread(id: 7, thread: RemoteThreadStart(spaceID: S.space, model: "pi:anthropic/claude-4", thinking: .high, agentID: S.agent, thinkingPicked: true)),
         .createAgent(id: 6, spaceID: S.space, cwd: "/tmp/checkout", model: "anthropic/claude-4", thinking: .high,
                      initialPrompt: "fix the \"thing\"\nplease", worktreeBranch: "worktree/a", worktreeBase: "origin/release",
                      worktreeFetchFirst: false,
                      initialImages: [NativeImage(mimeType: "image/png", data: Data([0x89, 0x50]), name: "shot.png")], serviceTier: .fast),
         .createAgent(id: 8, spaceID: S.space, cwd: nil, model: nil, thinking: nil, initialPrompt: "task", agentID: S.agent),
+        .createAgent(id: 9, spaceID: S.space, cwd: nil, model: "pi:anthropic/claude-4", thinking: .high, initialPrompt: "task", thinkingPicked: true),
         .upload(id: 50, action: .begin(sessionID: S.session, name: "image.png", size: 20)),
         .creationOptions(id: 54, spaceID: S.space, cwd: "/host/repo", fetchFirst: false),
         .creationBranches(id: 55, spaceID: S.space),
@@ -1147,6 +1166,8 @@ struct RemoteReplyTests {
         .models(id: 16, models: [], defaultModel: nil, newThreadModels: [], enabledHarnesses: ["muse"], museEmptyReason: .rejected),
         .models(id: 14, models: ["anthropic/claude-4"], defaultModel: "anthropic/claude-4", newThreadModels: ["anthropic/claude-4"],
                 enabledHarnesses: ["pi", "antigravity"], failedHarnesses: ["antigravity"]),
+        .models(id: 16, models: [], defaultModel: nil, newThreadModels: [], enabledHarnesses: ["antigravity"],
+                harnessProblems: ["antigravity": "unreadable", "codex": "notInstalled", "claude": "off"]),
         .models(id: 12, models: ["anthropic/claude-4", "openai/gpt-5"], defaultModel: nil, withoutThinking: [],
                 thinkingLevels: ["anthropic/claude-4": ["off", "minimal", "low", "medium", "high", "xhigh", "max"]],
                 serviceTiers: ["openai/gpt-5": ["standard", "fast"]], contexts: ["openai/gpt-5": "400K"],

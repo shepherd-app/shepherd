@@ -303,6 +303,62 @@ public final class ChangesService: @unchecked Sendable {
         return id.isEmpty ? nil : id
     }
 
+    /// A comparison is a read-only snapshot, never a Push or Update destination.
+    struct ComparisonBase: Sendable {
+        let name: String
+        let branch: String?
+        let oid: String
+    }
+
+    static func isOID(_ value: String) -> Bool {
+        (value.count == 40 || value.count == 64) && value.allSatisfy(\.isHexDigit)
+    }
+
+    /// Interpret old short preferences without Git's tag-first DWIM. The picker
+    /// sends the exact namespace. A missing qualified ref never changes kind.
+    static func comparisonBase(_ preference: String?, git: ([String]) -> String?) -> ComparisonBase? {
+        func resolve(_ ref: String) -> ComparisonBase? {
+            guard isSafeName(ref), git(["check-ref-format", ref]) != nil,
+                  let object = git(["show-ref", "--verify", "--hash", ref]), isOID(object) else { return nil }
+            if ref.hasPrefix("refs/tags/") {
+                guard let id = git(["rev-parse", "--verify", "\(object)^{commit}"]) else { return nil }
+                return ComparisonBase(name: ref, branch: nil, oid: id)
+            }
+            if ref.hasPrefix("refs/remotes/") {
+                let parts = ref.split(separator: "/", maxSplits: 3)
+                guard parts.count == 4 else { return nil }
+                let name = parts[2] == "origin" ? String(ref.dropFirst("refs/remotes/".count)) : ref
+                return ComparisonBase(name: name, branch: String(parts[3]), oid: object)
+            }
+            let branch = String(ref.dropFirst("refs/heads/".count))
+            return ComparisonBase(name: branch.contains("/") ? ref : branch, branch: branch, oid: object)
+        }
+        guard let preference else {
+            if let ref = git(["symbolic-ref", "-q", "refs/remotes/origin/HEAD"]),
+               ref.hasPrefix("refs/remotes/origin/"), let base = resolve(ref) { return base }
+            for ref in ["refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main", "refs/heads/master"] {
+                if let base = resolve(ref) { return base }
+            }
+            return nil
+        }
+        guard isSafeName(preference) else { return nil }
+        if isOID(preference) {
+            guard let id = git(["rev-parse", "--verify", "\(preference)^{commit}"]), id == preference.lowercased() else { return nil }
+            return ComparisonBase(name: id, branch: nil, oid: id)
+        }
+        if ["refs/heads/", "refs/remotes/", "refs/tags/"].contains(where: preference.hasPrefix) {
+            return resolve(preference)
+        }
+        if preference.hasPrefix("origin/") { return resolve("refs/remotes/" + preference) }
+        if let local = resolve("refs/heads/" + preference) { return local }
+        if preference.contains("/"), let remote = resolve("refs/remotes/" + preference) { return remote }
+        return resolve("refs/tags/" + preference)
+    }
+
+    func comparisonBase(_ repository: Repository, _ preference: String?) -> ComparisonBase? {
+        Self.comparisonBase(preference) { try? ChangesGit.checked($0, in: repository.root).trimmed }
+    }
+
     /// An object's existence (a turn's trees survive only until git prunes them).
     func exists(_ object: String, in repository: Repository) -> Bool {
         (try? ChangesGit.run(["cat-file", "-e", object], in: repository.root))?.status == 0
@@ -317,18 +373,12 @@ public final class ChangesService: @unchecked Sendable {
     func shortID(_ id: String) -> String { String(id.prefix(7)) }
 
     func currentBranch(_ repository: Repository) -> String? {
-        let result = try? ChangesGit.run(["symbolic-ref", "-q", "--short", "HEAD"], in: repository.root)
-        guard let result, result.status == 0, !result.trimmed.isEmpty else { return nil }
-        return result.trimmed
+        let result = try? ChangesGit.run(["symbolic-ref", "-q", "HEAD"], in: repository.root)
+        guard let result, result.status == 0, result.trimmed.hasPrefix("refs/heads/") else { return nil }
+        return String(result.trimmed.dropFirst("refs/heads/".count))
     }
 
-    func remotes(_ repository: Repository) -> Set<String> {
-        guard let result = try? ChangesGit.run(["remote"], in: repository.root), result.status == 0 else { return [] }
-        return Set(result.text.split(separator: "\n").map(String.init))
-    }
-
-    /// What Branch compares against: the agent's own base, the remote's default branch, or
-    /// main or master.
+    /// Project context keeps its original lookup. Changes uses comparisonBase instead.
     func defaultBase(_ repository: Repository, agentBase: String?) -> String? {
         let current = currentBranch(repository)
         if let agentBase, commit(agentBase, in: repository) != nil { return agentBase }
@@ -378,12 +428,12 @@ public final class ChangesService: @unchecked Sendable {
                               comparison: .init(head: shortID(lastID), base: parent.map(shortID) ?? "(root)"))
         case .branch(let requested):
             let head = try needHead()
-            guard let base = requested ?? defaultBase(repository, agentBase: context.worktreeBase) else {
-                throw ChangesError(ChangesError.unavailable, "No base branch to compare against.")
+            guard let resolved = comparisonBase(repository, requested ?? context.worktreeBase) else {
+                if let requested { throw ChangesError(ChangesError.invalid, "\(requested) is not a branch or commit here.") }
+                throw ChangesError(ChangesError.unavailable, "Base unavailable. Fetch it or choose another comparison.")
             }
-            guard let baseID = commit(base, in: repository) else {
-                throw ChangesError(ChangesError.invalid, "\(base) is not a branch or commit here.")
-            }
+            let base = requested ?? resolved.name
+            let baseID = resolved.oid
             guard let mergeBase = try? ChangesGit.checked(["merge-base", baseID, head], in: repository.root).trimmed, !mergeBase.isEmpty else {
                 throw ChangesError(ChangesError.unavailable, "\(headName()) and \(base) share no history.")
             }
@@ -391,17 +441,18 @@ public final class ChangesService: @unchecked Sendable {
             if let requested { try? recents.note(requested, repository: repository.commonDir) }
             let snapshot = try snapshot(repository)
             return Resolution(revision: .init(old: mergeBase, new: snapshot.tree),
-                              comparison: .init(head: headName(), base: base, baseName: ChangesParse.baseName(base, remotes: remotes(repository)),
+                              comparison: .init(head: headName(), base: base, baseName: resolved.branch ?? resolved.name,
                                                 mergeBase: shortID(mergeBase)),
                               skipped: snapshot.skipped)
         case .pullRequest:
-            let head = try needHead()
-            guard let pull = pullRequest(repository, branch: currentBranch(repository)) else {
+            let baseRef = comparisonBase(repository, context.worktreeBase)
+            guard let pull = pullRequest(repository, branch: currentBranch(repository), base: baseRef) else {
                 throw ChangesError(ChangesError.unavailable, "This branch has no pull request.")
             }
-            guard let base = pullRequestBase(pull, repository: repository), let baseID = commit(base, in: repository) else {
-                throw ChangesError(ChangesError.unavailable, "The pull request’s base, \(pull.base), is not here. Fetch it first.")
+            guard let head = verifiedCommit(pull.headOID, repository), let baseID = verifiedCommit(pull.baseOID, repository) else {
+                throw ChangesError(ChangesError.unavailable, "The pull request’s commits are not here. Fetch them first.")
             }
+            let base = "refs/remotes/origin/" + pull.base
             guard let mergeBase = try? ChangesGit.checked(["merge-base", baseID, head], in: repository.root).trimmed, !mergeBase.isEmpty else {
                 throw ChangesError(ChangesError.unavailable, "\(headName()) and \(base) share no history.")
             }
@@ -521,40 +572,42 @@ public final class ChangesService: @unchecked Sendable {
 
     // MARK: Pull requests
 
+    func verifiedCommit(_ oid: String?, _ repository: Repository) -> String? {
+        guard let oid, Self.isOID(oid), commit(oid, in: repository) == oid else { return nil }
+        return oid
+    }
+
+    var runPullQuery: @Sendable ([String]) -> Data? = { arguments in
+        guard let gh = ChangesService.ghPath() else { return nil }
+        return ChangesService.run(gh, arguments, in: "/", timeout: 10)
+    }
+
     /// The checkout's pull request, from gh through a login shell (gh lives on the user's PATH);
     /// nil without gh, a GitHub remote, or a pull request. Reused for `pullRequestTTL`.
-    func pullRequest(_ repository: Repository, branch: String?) -> ChangesPullRequest? {
-        guard let branch else { return nil }
-        let key = repository.root + "\u{0}" + branch
+    func pullRequest(_ repository: Repository, branch: String?, base: ComparisonBase?) -> ChangesPullRequest? {
+        guard let branch, let base, branch != base.branch,
+              let remote = try? ChangesGit.checked(["remote", "get-url", "origin"], in: repository.root),
+              let repo = GitHubActivity.repo(fromRemote: remote.trimmed), ForgeItemRef.isValidRepo(repo) else { return nil }
+        let key = repo + "\u{0}" + branch
         if let cached = pullRequests.withValue({ $0[key] }), Date().timeIntervalSince(cached.at) < Self.pullRequestTTL {
             return cached.value
         }
-        let value = Self.lookUpPullRequest(root: repository.root)
+        guard let data = runPullQuery(ForgeParse.activePullArguments(repo: repo, branch: branch)) else { return nil }
+        let value = ForgeParse.activePull(data, repo: repo, branch: branch).flatMap { view -> ChangesPullRequest? in
+            guard let target = view.baseRefName else { return nil }
+            var pull = ChangesPullRequest(number: view.number, title: view.title, isDraft: view.isDraft ?? false, state: view.state,
+                                      base: target, head: branch, url: "https://github.com/\(repo)/pull/\(view.number)")
+            pull.headOID = view.headRefOid
+            pull.baseOID = view.baseRefOid
+            return pull
+        }
         pullRequests.withValue { $0[key] = (Date(), value) }
         return value
     }
 
-    private static func lookUpPullRequest(root: String) -> ChangesPullRequest? {
-        struct View: Decodable {
-            let number: Int
-            let title: String
-            let isDraft: Bool
-            let state: String
-            let baseRefName: String
-            let headRefName: String
-            let url: String
-        }
-        guard let gh = ghPath(),
-              let output = run(gh, ["pr", "view", "--json", "number,title,isDraft,state,baseRefName,headRefName,url"], in: root, timeout: 10),
-              let view = try? JSONDecoder().decode(View.self, from: output) else { return nil }
-        return ChangesPullRequest(number: view.number, title: view.title, isDraft: view.isDraft, state: view.state,
-                                  base: view.baseRefName, head: view.headRefName, url: view.url)
-    }
-
-    /// The pull request's base as a ref here: the remote's copy first.
     func pullRequestBase(_ pull: ChangesPullRequest, repository: Repository) -> String? {
-        let candidates = remotes(repository).sorted { a, _ in a == "origin" }.map { "\($0)/\(pull.base)" } + [pull.base]
-        return candidates.first { commit($0, in: repository) != nil }
+        let ref = "refs/remotes/origin/" + pull.base
+        return comparisonBase(repository, ref) == nil ? nil : ref
     }
 
     /// Where gh is on the user's PATH, from one login shell (the user's rc files commonly take
@@ -596,8 +649,9 @@ public final class ChangesService: @unchecked Sendable {
         let result = try ChangesGit.checked(["for-each-ref", "--sort=-committerdate", "--count=500",
                                              "--format=%(refname)%00%(refname:short)%00%(committerdate:unix)%00%(worktreepath)",
                                              "refs/heads", "refs/remotes"], in: repository.root)
-        let pull = pullRequest(repository, branch: current)
-        return ChangesBranches(defaultBase: defaultBase(repository, agentBase: context.worktreeBase),
+        let base = comparisonBase(repository, context.worktreeBase)
+        let pull = pullRequest(repository, branch: current, base: base)
+        return ChangesBranches(defaultBase: base?.name,
                                pullRequestBase: pull.flatMap { pullRequestBase($0, repository: repository) },
                                recents: recentBases.filter { commit($0, in: repository) != nil },
                                branches: ChangesParse.branches(result.text, current: current),
@@ -605,12 +659,12 @@ public final class ChangesService: @unchecked Sendable {
     }
 
     /// The branch's commits against `base`, newest first; HEAD's recent history without one.
-    func commits(_ repository: Repository, base: String?) -> (commits: [ChangesCommit], base: String?) {
+    func commits(_ repository: Repository, base: ComparisonBase?) -> (commits: [ChangesCommit], base: String?) {
         let format = "--format=%H%x1f%h%x1f%s%x1f%ct%x1e"
-        if let base, let baseID = commit(base, in: repository),
-           let result = try? ChangesGit.run(["log", format, "-n", "100", "\(baseID)..HEAD"], in: repository.root), result.status == 0 {
+        if let base,
+           let result = try? ChangesGit.run(["log", format, "-n", "100", "\(base.oid)..HEAD"], in: repository.root), result.status == 0 {
             let commits = ChangesParse.commits(result.text)
-            if !commits.isEmpty { return (commits, base) }
+            if !commits.isEmpty { return (commits, base.name) }
         }
         guard let result = try? ChangesGit.run(["log", format, "-n", "30", "HEAD"], in: repository.root), result.status == 0 else { return ([], nil) }
         return (ChangesParse.commits(result.text), nil)

@@ -47,6 +47,7 @@ final class RPCThreadState {
     /// an aborted run, image processing, or an extension command running to its end. Allow the
     /// same bounded time for a preflight compaction as for Compact now.
     static let promptTimeout: TimeInterval = compactTimeout
+    var dispatchTimeout = RPCThreadState.promptTimeout
 
     /// One row of the run pi is streaming, in the order pi produced it: its assistant messages,
     /// tool calls, the user messages it read, and prompts it has not read yet (pending).
@@ -152,6 +153,9 @@ final class RPCThreadState {
     var beforeTranscriptRead: (() -> Void)?
     private(set) var transcriptBuildCount = 0
     var startup: Startup?
+    /// Installed by SessionServer: this start's outcome, and first, that it ran out of time. Called on the session queue.
+    var onStartupEnded: ((AgentStartupReceipt.Status) -> Void)?
+    var onStartupExpired: (() -> Void)?
     /// Installed by SessionServer: called once, on the session queue, when the thread first
     /// serves (pi has answered `get_state` and `get_messages`).
     var onServable: (() -> Void)?
@@ -186,14 +190,19 @@ final class RPCThreadState {
     /// How often in a row the queue's own delivery was refused its recovery save.
     var drainSaveRefusals = 0
     /// Requests get a snapshot rather than `native_starting`.
-    var isServable: Bool { !awaitingStartupBinding && piSessionID != nil && !historyPending && !originsPending }
+    var isServable: Bool { !awaitingStartupBinding && hasBooted }
+    private var hasBooted: Bool { piSessionID != nil && !historyPending && !originsPending }
     var awaitingStartupBinding = false
+    /// Everything but its pane's binding is there (for tests).
+    var waitsOnlyForBinding: Bool { awaitingStartupBinding && hasBooted }
 
     /// Binding is the commit point for a new launch. Before it, neither a
     /// failed save nor cancellation may leave an already-sent opening.
     func startupBound() {
         guard awaitingStartupBinding, session.isAlive, startup != nil else { return }
         awaitingStartupBinding = false
+        // As after every other step that makes it servable: saved work is taken up before the opening goes.
+        commit()
         announceIfServable()
     }
     private(set) var generation = UUID().uuidString
@@ -2442,6 +2451,18 @@ final class RPCThreadState {
         commit()
     }
 
+    /// Takes over a message the thread's stopped harness never read. Its crash copy, saved while that one started, is the
+    /// same message: left there, it would keep this one from going until it was restored, and be restored beside it.
+    func takeOver(_ item: QueueItem) {
+        if var saved = recoveryAtLaunch {
+            saved.pending.removeAll { $0.entry.id == item.entry.id }
+            saved.items.removeAll { $0.entry.id == item.entry.id }
+            let holdsWork = saved.active || !saved.pending.isEmpty || !saved.items.isEmpty || saved.operationID != nil || saved.question != nil
+            recoveryAtLaunch = holdsWork ? saved : nil
+        }
+        hold(item)
+    }
+
     /// Holds `item` until the thread serves (once per id), or sends it now when it does.
     func hold(_ item: QueueItem) {
         guard isServable else {
@@ -2670,6 +2691,7 @@ final class RPCThreadState {
             let stopped = self.stoppedReplies, stalled = self.stalledReplies
             let sentReferences = self.origins.compactMapValues(\.references)
             let adjust = self.historyAdjuster()
+            let reportArchive = self.piSessionID.flatMap { self.originStore?.reports($0) }
             let sessionID = self.session.id, directory = self.session.cwd
             self.enqueueHistoryProjection(sequence: sequence, superseded: { measured(result) }) { [weak self] in
                 guard let self else { return }
@@ -2687,6 +2709,7 @@ final class RPCThreadState {
                     let all = extra.isEmpty ? ordered : ordered + Self.markingStopped(extra, stopped: stopped, stalled: stalled)
                     let images = ThreadImages.hasImages(all) ? ThreadImages.table(for: projector.shown(all)) : [:]
                     var history = projector.append(all, sentReferences: sentReferences, images: images, adjust: adjust)
+                    reportArchive?.restore(in: &history)
                     ReplyImages.name(in: &history, directory: directory)
                     let estimate = projector.estimator.estimate()
                     Self.signposter.endInterval("History projection", interval)
@@ -2848,9 +2871,10 @@ final class RPCThreadState {
                 }
                 value.typedCommand = origins[value.entryID]?.command
                 value.fleetResultID = origins[value.entryID]?.fleetResultID
-                value.projectInput = value.projectInput ?? origins[value.entryID]?.projectInput
-                // This run's sends first; one from an earlier run is known only from its saved origin.
-                value.operationID = operationsByEntry[value.entryID] ?? origins[value.entryID]?.operationID
+                let record = origins[value.entryID]
+                value.projectInput = value.projectInput ?? record?.projectInput
+                value.restoreDelivery(operation: operationsByEntry[value.entryID] ?? record?.operationID,
+                                      batch: record?.workReportBatch)
             }
         }
     }
@@ -4301,7 +4325,7 @@ final class RPCThreadState {
         var base = NativeThreadSnapshot(
             piSessionID: initializing ? "" : (piSessionID ?? ""), generation: generation, revision: revision, running: running || retryDispatch != nil,
             model: model, thinking: thinking, thinkingLevels: thinkingLevels,
-            supportedActions: initializing ? ["answer"] : Self.supportedActions.filter { !compactsItself || $0 != "compact" } + (goalsAvailable ? ["goal"] : []) + (checkpointRecovery?.version == 1 ? ["checkpointRecovery"] : []) + (backgroundTasks.isEmpty ? [] : ["backgroundTasks"]), dialogsSupported: true,
+            supportedActions: initializing ? ["answer"] + (startup == nil ? [] : ["abort"]) : Self.supportedActions.filter { !compactsItself || $0 != "compact" } + (goalsAvailable ? ["goal"] : []) + (checkpointRecovery?.version == 1 ? ["checkpointRecovery"] : []) + (backgroundTasks.isEmpty ? [] : ["backgroundTasks"]), dialogsSupported: true,
             dialogs: [], widgets: snapshotWidgets, messages: [], provisional: [],
             clipped: !clips.isEmpty,
             runtime: "rpc", stats: stats, commands: commands, subagents: snapshotSubagents, context: context,

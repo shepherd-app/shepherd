@@ -247,7 +247,7 @@ private struct ChangesBasePicker: View {
             SHPopMenuSearch(text: $query, prompt: pickingCommit ? "Search commits" : "Search branches", isFocused: $searching,
                                 onSubmit: {
                                     if pickingCommit { if let first = commits.first { choose(first.id) } }
-                                    else if let first = options.first { choose(first.name) }
+                                    else if let first = options.first { choose(first.id) }
                                 }, onEscape: { model.closeMenu() })
             if pickingCommit {
                 SHChangesMenuTitle("Compare against a commit")
@@ -267,7 +267,7 @@ private struct ChangesBasePicker: View {
                     list {
                         ForEach(options) { option in
                             SHChangesMenuRow(option.name, systemImage: SHGlyph.gitBranch.symbolName,
-                                             trailing: option.tag.map { .text($0) } ?? .none, checked: option.selected) { choose(option.name) }
+                                             trailing: option.tag.map { .text($0) } ?? .none, checked: option.selected) { choose(option.id) }
                         }
                     }
                     SHChangesMenuDivider()

@@ -598,6 +598,9 @@ final class CodexBridge: ToolHookAdapter {
             guard let id = (result["thread"] as? CodexFrame)?["id"] as? String, !id.isEmpty,
                   resume == nil || resume == id else { throw CodexFailure(.incompatible) }
             let narrower = try bridge.compareAccess(result)
+            if bridge.configuration.helper, let requested = bridge.model, let actual = result["model"] as? String, actual != requested {
+                throw CodexFailure("Codex returned a different helper model. Do not retry.")
+            }
             if bridge.model == nil { bridge.model = result["model"] as? String }
             var notices: [String] = []
             if narrower {
@@ -791,6 +794,7 @@ final class CodexBridge: ToolHookAdapter {
             chosen["id"] = model
             var data: CodexFrame = ["sessionId": conversation.transcript.session, "sessionFile": conversation.transcript.file.path,
                                     "model": chosen, "isStreaming": turn != nil && compactionTurn == nil || settling != nil]
+            if configuration.helper { data["serviceTier"] = (tier == "priority" ? ServiceTier.fast : .standard).rawValue }
             data["thinkingLevel"] = effort ?? current?.defaultEffort
             try respond(frame, data)
         case "get_messages": try respond(frame, conversation.transcript.page(frame))
@@ -972,7 +976,7 @@ final class CodexBridge: ToolHookAdapter {
     /// What a message says, its picked skills written into it (`MuseSkills.expand`): Codex's own skills are off.
     private func words(_ frame: CodexFrame) throws -> String {
         let message = frame["message"] as? String ?? ""
-        guard frame["type"] as? String == "prompt", !configuration.skillRoots.isEmpty,
+        guard frame["type"] as? String == "prompt", frame["workerReport"] as? Bool != true, !configuration.skillRoots.isEmpty,
               message.contains("$") || message.contains("/skill:") else { return message }
         do { return try MuseSkills(configuration.skillRoots).expand(message)?.transcript ?? message }
         catch { throw CodexFailure((error as? MuseFailure)?.message ?? "Could not prepare the selected skill.") }

@@ -1119,6 +1119,9 @@ def agent_run(first):
         more = True
         while more or pending:
             for item in pending:
+                if os.path.exists("hold-steer-start"):
+                    # Dequeued, but the host has not seen message_start yet.
+                    gate("release-steer-start")
                 deliver(item)
                 done = 0
             pending = []

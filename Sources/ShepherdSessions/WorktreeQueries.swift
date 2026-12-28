@@ -389,15 +389,17 @@ extension SessionServer {
         }
         switch query {
         case .branchStatus:
-            let base = agent.worktreeBase
-            let branch = agent.checkout?.branch ?? agent.worktreeBranch
-            let forge = forge
-            async let read = Task.detached { (BranchCardGitReader.read(cwd: cwd, base: base), BranchGit.conflict(cwd: cwd)) }.value
-            async let pull: PullRequestSummary? = if let branch { await forge.pullRequest(directory: (cwd as NSString).expandingTildeInPath, branch: branch) } else { nil }
-            let (git, stopped) = await read
-            // The base branch itself has no pull request of its own.
+            let preference = agent.changesBase(in: state)
+            let (git, stopped) = await Task.detached {
+                (BranchCardGitReader.status(cwd: cwd, base: agent.worktreeBase, changesBase: preference),
+                 BranchGit.conflict(cwd: cwd))
+            }.value
+            var pull: PullRequestSummary?
+            if let branch = git.featureBranch {
+                pull = await forge.pullRequest(directory: (cwd as NSString).expandingTildeInPath, branch: branch)
+            }
             return .branchStatus(RemoteBranchStatus(base: git.base, behind: git.behind, additions: git.additions, deletions: git.deletions,
-                                                    pull: git.base == branch ? nil : await pull, conflict: conflict(stopped)))
+                                                    pull: pull, conflict: conflict(stopped), sync: git.sync))
         case .branchUpdate(let base, let rebase):
             let recorded = agent.worktreeBase
             let recordedName = recorded.map(BranchCardGitReader.baseName)

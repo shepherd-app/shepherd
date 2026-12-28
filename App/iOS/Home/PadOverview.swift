@@ -156,13 +156,18 @@ private struct OverviewColumns: View {
             }
         }
         column("Running now", count: model.runningCount) {
-            if model.running.isEmpty && model.automationsRunning.isEmpty {
+            if model.running.isEmpty && model.automationsRunning.isEmpty && model.starting.isEmpty {
                 quiet("Nothing is running.")
             }
             // One list per kind under its quiet head, a rule above each row.
             if !model.running.isEmpty {
                 head("Threads", count: model.running.count)
                 ForEach(model.running) { row in VStack(spacing: 0) { SHHairline(); runningButton(row) } }
+            }
+            // Not running yet, so not in the count.
+            if !model.starting.isEmpty {
+                head("Starting", count: nil)
+                ForEach(model.starting) { row in VStack(spacing: 0) { SHHairline(); runningButton(row) } }
             }
             if !model.automationsRunning.isEmpty {
                 head("Loops", count: model.automationsRunning.count)

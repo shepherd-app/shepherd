@@ -66,22 +66,25 @@ public struct SHTouchModelChipLabel: View {
     let harness: String?
     let thinking: String?
     let changeable: Bool
+    /// The model can't run now (HarnessReadyTouch): a warning takes the mark's place.
+    let warning: Bool
     let padding: CGFloat
     let minHeight: CGFloat
 
-    public init(model: String, harness: String? = nil, thinking: String? = nil, changeable: Bool = true,
+    public init(model: String, harness: String? = nil, thinking: String? = nil, changeable: Bool = true, warning: Bool = false,
                 padding: CGFloat = SH.Space.xs, minHeight: CGFloat = SHTouchComposerMetrics.attachSize) {
         self.model = model
         self.harness = harness
         self.thinking = thinking
         self.changeable = changeable
+        self.warning = warning
         self.padding = padding
         self.minHeight = minHeight
     }
 
     public var body: some View {
         HStack(spacing: SH.Space.xs) {
-            if let harness { SHComposerHarnessMark(id: harness) }
+            if warning { SHChipWarning() } else if let harness { SHComposerHarnessMark(id: harness) }
             Text(model).lineLimit(1).truncationMode(.middle)
             if let thinking { Text(thinking).foregroundStyle(Color.sh.textTertiary).lineLimit(1) }
             if changeable { SHChipChevron() }
