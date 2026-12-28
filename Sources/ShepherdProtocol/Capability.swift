@@ -16,6 +16,7 @@ public struct Capability: RawRepresentable, Hashable, Sendable {
     public static let apps = Capability("apps.v1")
     public static let appsV2 = Capability("apps.v2")
     public static let automationTriggers = Capability("automationTriggers.v1")
+    public static let automationDelivery = Capability("automation.delivery.v1")
     public static let automations = Capability("automations.v1")
     public static let branchStatus = Capability("branch.status.v1")
     public static let browserDrive = Capability("browser.drive.v1")

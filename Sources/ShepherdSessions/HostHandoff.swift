@@ -57,6 +57,8 @@ public struct HostHandoff: Codable, @unchecked Sendable {
         var text: String
         var delivery: AgentMessageDelivery
         var fleetResultID: UUID?
+        var automationDelivery: UUID?
+        var scope: AutomationDeliveryScope?
         var workReportBatch: NativeWorkReportBatch?
         var received: Bool
         var dispatched: Bool
@@ -83,6 +85,7 @@ public struct HostHandoff: Codable, @unchecked Sendable {
         var moves: [Move] = []
         var designMerges: [DesignID: DesignGitMergeRun] = [:]
         var continueOnSwitchedAccount: Set<AgentID> = []
+        var automationDeliveryScopes: [UUID: AutomationDeliveryScope]? = nil
     }
 
     var version = HostHandoff.version

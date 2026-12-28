@@ -88,9 +88,9 @@ struct CodexDiscoveryTests {
         read -r initialized; read -r who
         echo '{"method":"account/updated","params":{}}'
         echo '{"id":2,"result":{"account":\(account),"requiresOpenaiAuth":true}}'
-        read -r first; echo '{"id":3,"result":{"data":[{"model":"gpt-a","hidden":false,"isDefault":false}],"nextCursor":"2"}}'
+        read -r first; echo '{"id":3,"result":{"data":[{"model":"gpt-a","supportedReasoningEfforts":[],"hidden":false,"isDefault":false}],"nextCursor":"2"}}'
         read -r second
-        case "$second" in *'"cursor":"2"'*) echo '{"id":4,"result":{"data":[{"model":"gpt-b","hidden":false,"isDefault":true}],"nextCursor":null}}';; esac
+        case "$second" in *'"cursor":"2"'*) echo '{"id":4,"result":{"data":[{"model":"gpt-b","supportedReasoningEfforts":[],"hidden":false,"isDefault":true}],"nextCursor":null}}';; esac
         """
     }
 
@@ -224,13 +224,13 @@ struct CodexDiscoveryTests {
         }
         #expect(started.current.last?.engine == .codex && started.current.last?.model == "openai/gpt-b")
 
-        // One that really is gone, or off, still falls back.
+        // Neither a retired model nor a disabled harness may start a substitute.
         try justUp()
-        await #expect(throws: Reached.self) { try await server.startTriggeredRun(automation("codex:openai/retired"), events: []) }
-        #expect(started.current.last?.runsOnPi == true && started.current.last?.model == "stub/model-a")
+        await #expect(throws: AgentStartFailure.self) { try await server.startTriggeredRun(automation("codex:openai/retired"), events: []) }
+        #expect(started.current.count == 2)
         try justUp(switchedOn: false)
-        await #expect(throws: Reached.self) { try await server.startTriggeredRun(automation("codex:openai/gpt-a"), events: []) }
-        #expect(started.current.last?.runsOnPi == true && started.current.count == 4)
+        await #expect(throws: AgentStartFailure.self) { try await server.startTriggeredRun(automation("codex:openai/gpt-a"), events: []) }
+        #expect(started.current.count == 2)
     }
 
     /// The other Macs place threads here by the report's models, and it is made before the first look for codex ends. The clock

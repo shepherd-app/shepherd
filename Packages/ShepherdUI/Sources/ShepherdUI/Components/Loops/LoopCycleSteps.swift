@@ -72,7 +72,7 @@ public struct LoopCycleSteps: View {
                     Text(step.word)
                         .font(.sh(.ui, weight: .regular))
                         .foregroundStyle(wordColor(step))
-                        .lineLimit(2)
+                        .lineLimit(step.state == .failed ? nil : 2)
                         .fixedSize(horizontal: false, vertical: true)
                     if let action = step.action {
                         Button(action) { act(index) }

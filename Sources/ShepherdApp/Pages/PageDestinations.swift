@@ -71,7 +71,12 @@ struct AutomationsDestination: View {
             setAllPaused: { vm.setAllAutomationTriggersPaused(host: $0, $1) },
             openURL: { NSWorkspace.shared.open($0) },
             openLoop: { vm.openLoop($0) },
-            pick: { vm.loopPickRequest = $0 })
+            pick: { vm.loopPickRequest = $0 },
+            harnessSettings: openHarnessSettings)
+    }
+
+    private func openHarnessSettings(_ key: AutomationKey, _ engine: AgentEngine) {
+        vm.openHarnessSettings(engine, hostID: key.host == PageHost.localID ? nil : key.host)
     }
 
     // MARK: Loops
@@ -81,7 +86,8 @@ struct AutomationsDestination: View {
         let row = vm.automationsPage.rows.first { $0.key == key }
         let hostName = key.host == PageHost.localID ? nil : vm.automationHosts.first { $0.id == key.host }?.name
         let status = vm.automationTriggersByKey[key]
-        return LoopPageModel.make(key: key, automation: automation, record: vm.loopRecords[key],
+        let agents = Set(vm.automationHosts.first { $0.id == key.host }?.state.agents.map(\.id) ?? [])
+        return LoopPageModel.make(key: key, automation: automation, record: vm.loopRecords[key]?.verifyingThreads(agents),
                                   runCount: vm.automationRunsByKey[key]?.count ?? 0, canEdit: row?.canEdit ?? false,
                                   canRun: row?.canRun ?? false, paused: status.map { $0.state == .paused }, hostName: hostName,
                                   sources: status?.sources ?? [])
@@ -89,9 +95,10 @@ struct AutomationsDestination: View {
 
     /// The loop's runs as the Automations detail lists them: each step thread, newest first.
     private func loopRuns(_ key: AutomationKey) -> AutomationsPageDetail? {
-        AutomationsPageModel.make(hosts: vm.automationHosts, runs: vm.automationRunsByKey, selection: key, filter: "",
+        let detail = AutomationsPageModel.make(hosts: vm.automationHosts, runs: vm.automationRunsByKey, selection: key, filter: "",
                                   triggers: vm.automationTriggersByKey, allPaused: vm.automationTriggersAllPaused,
-                                  runProblems: vm.automationRunProblems, names: ModelNames.shared.lookup).detail
+                                  runProblems: vm.automationRunProblems, names: ModelNames.shared.lookup).loopRuns
+        return detail?.key == key ? detail : nil
     }
 
     private func loopActions(_ key: AutomationKey) -> LoopPageActions {
@@ -105,7 +112,8 @@ struct AutomationsDestination: View {
             openURL: { NSWorkspace.shared.open($0) },
             pick: { vm.loopPickRequest = key },
             send: { vm.performLoopControl(key, $0) },
-            olderEntries: { Task { await vm.loadOlderJournal(key) } })
+            olderEntries: { Task { await vm.loadOlderJournal(key) } },
+            harnessSettings: { openHarnessSettings(key, $0) })
     }
 }
 

@@ -35,6 +35,7 @@ struct AutomationsPageRow: Identifiable, Equatable {
     var live: Bool
     /// Its run's thread, live or settled, while it exists.
     var run: FleetRef?
+    var reviewDelivery = false
     var canRun: Bool
     var canStop: Bool
     /// Edit and Delete: the host is connected and serves automations.
@@ -180,6 +181,8 @@ struct AutomationsPageDetail: Equatable {
     var summary: String
     /// A schedule or GitHub trigger: runs are an inbox, and Pause or Resume take Stop's place.
     var triggered = false
+    var startupIssue: AutomationStartupIssue?
+    var uncertainRun: AutomationRunRow?
     var banner: AutomationsPageBanner?
     var pending: [AutomationsPageEvent] = []
     /// The trigger is paused (Resume), else watching (Pause); nil where it can't be told.
@@ -213,6 +216,8 @@ struct AutomationsPageModel: Equatable {
     var digest: LoopDigestModel?
     /// The selected row when it is a Goal loop: its card stands in for `detail`.
     var loopCard: LoopCardModel?
+    /// Still needed by the goal loop's Runs tab after its card replaces the detail.
+    var loopRuns: AutomationsPageDetail?
 
     var goalRows: [AutomationsPageRow] { rows.filter { $0.loop?.isGoal == true } }
     var runRows: [AutomationsPageRow] { rows.filter { $0.loop?.isGoal != true } }
@@ -266,6 +271,7 @@ struct AutomationsPageModel: Equatable {
                 live: row.live, run: row.run, canRun: row.abilities.run && !busy, canStop: row.abilities.stop && !busy,
                 canEdit: row.abilities.edit && !busy, disabledReason: row.abilities.edit ? (busy ? "Working…" : nil) : row.abilities.readOnlyReason)
             page.offline = row.offline
+            page.reviewDelivery = runs[row.key]?.contains(where: \.requiresDeliveryReview) == true
             if let automation = saved[row.key] {
                 (page.trigger, page.triggerGlyph) = Self.triggerKind(automation.trigger)
                 // The row says only what is wrong or waiting; Next run and the day's count are in the detail.
@@ -282,7 +288,9 @@ struct AutomationsPageModel: Equatable {
         } else if kept.isEmpty {
             model.emptyText = "No loops match “\(query)”."
         }
-        if let selected, var detail = shared.detail(selected, runs: runs[selected], now: now, timeZone: timeZone, locale: locale) {
+        let agents = Set(hosts.first { $0.id == selected?.host }?.state.agents.map(\.id) ?? [])
+        if let selected, var detail = shared.detail(selected, runs: runs[selected]?.map { $0.verifyingThread(agents) },
+                                                    now: now, timeZone: timeZone, locale: locale) {
             detail.runsProblem = runProblems[selected]
             let host = hosts.first { $0.id == selected.host }
             model.detail = Self.detail(detail, host: host, busy: pending.contains(selected), names: names)
@@ -321,6 +329,7 @@ struct AutomationsPageModel: Equatable {
             loopCard = Self.loopCard(selected, spec: spec, record: input.records[selected.key], status: triggers[selected.key], now: now)
             loopCard?.banner = detail?.banner
             loopCard?.pending = detail?.pending ?? []
+            loopRuns = detail
             detail = nil
         }
         if let digest = input.digest, !digest.items.isEmpty {
@@ -530,7 +539,7 @@ struct AutomationsPageModel: Equatable {
         }
         let runs = detail.runs.map { run in
             AutomationsPageRun(id: run.id, started: Self.comma(run.started), word: run.word, state: state(run.tone),
-                               duration: run.duration, thread: run.agent)
+                               duration: run.duration, thread: run.agent, failure: run.failure)
         }
         let note: String? = if detail.runsProblem != nil {
             "Runs can't be read from this host."
@@ -544,6 +553,7 @@ struct AutomationsPageModel: Equatable {
         return AutomationsPageDetail(
             key: row.key, name: row.name,
             summary: "Starts a thread on \(place) " + (row.enabled ? "when Shepherd starts" : "when you run it"),
+            startupIssue: detail.startupIssue, uncertainRun: detail.runs.first(where: \.uncertainDelivery),
             prompt: row.prompt, facts: facts, runs: runs, runsNote: note, live: row.live,
             canRun: row.abilities.run && !busy, canStop: row.abilities.stop && !busy, canEdit: row.abilities.edit && !busy,
             readOnlyReason: row.abilities.readOnlyReason)
@@ -603,9 +613,10 @@ extension AutomationsPageDetail {
             guard let saved = raw[run.id] else { return run }
             run.trigger = saved.trigger ?? "Run now"
             run.unread = saved.unread
-            run.failure = saved.failure
             // A run that never started has no length worth showing.
-            if saved.result == .failed { run.duration = nil }
+            if saved.result == .failed, saved.startup == nil || saved.startup?.phase == .admissionFailed || saved.startup?.phase == .failed {
+                run.duration = nil
+            }
             run.pullRequest = saved.pullRequestURL.flatMap(URL.init(string:))
             return run
         }

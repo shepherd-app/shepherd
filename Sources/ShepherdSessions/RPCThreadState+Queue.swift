@@ -60,6 +60,9 @@ extension RPCThreadState {
         /// next by choice, so it starts the next turn as an ordinary message, not "From the queue".
         var direct = false
         var fleetResultID: UUID?
+        /// True for an unattended automation delivery targeting an existing thread, kept on the
+        /// item so identity survives automation deletion, history rotation or recovery load.
+        var isAutomationDelivery = false
         var workReportBatch: NativeWorkReportBatch?
 
         /// Keep only one copy in the checkpoint. Expose provenance on outbound snapshots.
@@ -93,6 +96,7 @@ extension RPCThreadState {
         var designPayloads: [UUID] = []
         var delivery: RPCStreamingBehavior = .followUp
         var fleetResultID: UUID?
+        var isAutomationDelivery = false
         var workReportBatch: NativeWorkReportBatch?
         /// The fence `text` starts with, if any.
         var context: String?
@@ -109,8 +113,26 @@ extension RPCThreadState {
                                             sentAt: sentAt, elements: elements)
             // It was a prompt of its own, so it stays one.
             return QueueItem(entry: entry, images: images, goesAlone: true, context: context,
-                             designPayloads: designPayloads, fleetResultID: fleetResultID, workReportBatch: workReportBatch)
+                             designPayloads: designPayloads, fleetResultID: fleetResultID,
+                             isAutomationDelivery: isAutomationDelivery, workReportBatch: workReportBatch)
         }
+    }
+
+    func isAutomation(_ id: UUID) -> Bool {
+        if isAutomationDelivery?(id) == true { return true }
+        if items.contains(where: { $0.entry.id == id && $0.isAutomationDelivery }) { return true }
+        if deleted.contains(where: { $0.item.entry.id == id && $0.item.isAutomationDelivery }) { return true }
+        if dispatches.contains(where: { $0.id == id && $0.isAutomationDelivery }) { return true }
+        return false
+    }
+
+    func isAutomation(_ item: QueueItem) -> Bool {
+        item.isAutomationDelivery || isAutomationDelivery?(item.entry.id) == true
+    }
+
+    private func automationPermitted(_ id: UUID, isAutomation: Bool) -> Bool {
+        guard isAutomation || isAutomationDelivery?(id) == true else { return true }
+        return permitsAutomationDelivery?(id) != false
     }
 
     var effectiveMode: NativeQueueMode { modeOverride ?? defaultQueueMode }
@@ -219,6 +241,11 @@ extension RPCThreadState {
         // From here the copies are pi's (a prompt) or wait in the queue, which withholds them.
         sendingDesignPayloads.subtract(designPayloads)
         if let failure = goalCommandFailure(text, context: context) { completion(failure); return }
+        let automationSend = preparedItem?.isAutomationDelivery == true || isAutomation(id)
+        guard automationPermitted(id, isAutomation: automationSend) else {
+            completion(.failure(code: "delivery_changed", message: AutomationDeliveryReview.changed))
+            return
+        }
         guard !restoringRecovery || recoveryAtLaunch == nil else {
             completion(.failure(code: "native_starting", message: "Recovery is waiting for conversation history. Try again once it has loaded."))
             return
@@ -226,6 +253,10 @@ extension RPCThreadState {
         if images.isEmpty, context == nil, text == "/goal" || text.hasPrefix("/goal "),
            commands?.contains(where: { $0.name == "goal" }) == true {
             if handOffBegan { completion(Self.goalWhileMoving); return }
+            guard startup?.permits(id) != false, automationPermitted(id, isAutomation: automationSend) else {
+                completion(.failure(code: "delivery_changed", message: AutomationDeliveryReview.changed))
+                return
+            }
             let commandDone = beginCommandWindow(for: text)
             let word = text.dropFirst("/goal".count).trimmingCharacters(in: .whitespacesAndNewlines)
             // Every other argument resumes a goal or sets one.
@@ -252,7 +283,9 @@ extension RPCThreadState {
         }
         // A thread changing harness takes its next message along, to run there as it would have here.
         let resumesMoved = handOffBegan && !running && (fromPerson || items.isEmpty)
-        guard piBusy || handOffBegan else {
+        // Another agent or automation never jumps ahead of a paused queue the person has waiting.
+        let queuedBehindPause = !fromPerson && paused && !items.isEmpty
+        guard piBusy || handOffBegan || queuedBehindPause else {
             recoveryAttempts = 0
             restartRequestID = nil
             recoveryDispatchID = nil
@@ -268,14 +301,20 @@ extension RPCThreadState {
                 queueNotice = nil
             }
             dispatch(id: id, text: text, context: context, images: images, parts: nil, items: [], designPayloads: designPayloads,
-                     elements: elements, fleetResultID: fleetResultID, workReportBatch: workReportBatch, authorization: authorization, completion: completion)
+                     elements: elements, fleetResultID: fleetResultID, isAutomationDelivery: automationSend,
+                     workReportBatch: workReportBatch, authorization: authorization, completion: completion)
             return
         }
         var item = preparedItem ?? QueueItem(
             entry: NativeQueuedMessage(id: id, text: text, images: images.map { NativeQueuedImage(mimeType: $0.mimeType, name: $0.name) },
                                        sentAt: Date().timeIntervalSince1970 * 1000, elements: elements),
-            images: images, goesAlone: alone, context: context, designPayloads: designPayloads, fleetResultID: fleetResultID, workReportBatch: workReportBatch)
+            images: images, goesAlone: alone || automationSend, context: context, designPayloads: designPayloads,
+            fleetResultID: fleetResultID, isAutomationDelivery: automationSend, workReportBatch: workReportBatch)
         item.direct = delivery == .interrupt
+        if automationSend {
+            item.goesAlone = true
+            item.isAutomationDelivery = true
+        }
         guard admitsQueue(items + [item]) else { completion(queueFull); return }
         // A pause over an empty queue holds nothing back: after a Stop, what is queued during a Continue or a goal's run
         // goes as usual. Ahead of the checkpoint, so the pause isn't saved.
@@ -385,6 +424,10 @@ extension RPCThreadState {
         switch action {
         case .subagent(let id):
             guard let item = items.first(where: { $0.entry.id == id && $0.entry.state == .queued && !$0.entry.held }) else { completion(missing); return }
+            guard !isAutomation(item) else {
+                completion(.failure(code: "unsupported", message: "Loop runs must stay in this thread."))
+                return
+            }
             // A helper receives the prompt as a person's assignment, without report provenance.
             guard item.presented.canRunInSubagent else {
                 completion(.failure(code: "read_only", message: "A thread's report can't run in a subagent."))
@@ -429,6 +472,10 @@ extension RPCThreadState {
                 return
             }
             guard let item = items.first(where: { $0.entry.id == id && $0.entry.state == .queued }) else { completion(missing); return }
+            guard !isAutomation(item) else {
+                completion(.failure(code: "unsupported", message: "Loop runs cannot be edited in the queue."))
+                return
+            }
             if let failure = goalCommandFailure(text, context: item.context) { completion(failure); return }
             var candidate = items
             guard NativeQueueRules.edit(id, text: text, in: &candidate) else { completion(missing); return }
@@ -462,7 +509,9 @@ extension RPCThreadState {
             unyieldGoalIfQueueEmpty()
         case .restore(let ids, let index):
             var seen = Set<UUID>()
-            let restoring = ids.filter { seen.insert($0).inserted }.compactMap { id in deleted.first { $0.item.entry.id == id }?.item }
+            // Older handoffs may have kept a closed automation item in Undo.
+            let restoring = ids.filter { seen.insert($0).inserted && !isAutomation($0) }
+                .compactMap { id in deleted.first { $0.item.entry.id == id && !isAutomation($0.item) }?.item }
             guard !restoring.isEmpty else { completion(missing); return }
             var candidate = items
             NativeQueueRules.insert(restoring.map { var item = $0; item.entry.held = false; item.holdUntil = nil; return item },
@@ -504,6 +553,12 @@ extension RPCThreadState {
             completion(accepted)
         case .steer(let ids):
             guard piBusy || handOffBegan else { sendNow(ids, completion: completion, operationID: operationID); return }
+            // Send Now also comes through here when busy. Never inject an
+            // automation into another turn, even in a mixed selection.
+            guard !ids.contains(where: { isAutomation($0) }) else {
+                completion(.failure(code: "automation_turn_busy", message: "This loop needs its own turn. Wait for the current turn to finish."))
+                return
+            }
             guard canSteerNow else {
                 // A prompt of ours is on its way and pi has not started it, or pi compacts or is
                 // being stopped for an interrupt: these go right after what is ahead of them.
@@ -532,6 +587,10 @@ extension RPCThreadState {
         case .sendNow(let ids):
             sendQueuedNow(ids, operationID: operationID, completion: completion)
         case .interrupt(let ids):
+            guard !ids.contains(where: { isAutomation($0) }) else {
+                completion(.failure(code: "automation_turn_busy", message: "This loop needs its own turn. Wait for the current turn to finish."))
+                return
+            }
             if items.contains(where: { ids.contains($0.entry.id) && $0.entry.state == .queued }) { interruptGoal() }
             interrupt(ids, operationID: operationID, completion: completion)
         }
@@ -551,6 +610,10 @@ extension RPCThreadState {
     /// moment it is), else a steer.
     func sendQueuedNow(_ ids: [UUID], operationID: UUID, completion: @escaping (NativeThreadResult) -> Void) {
         if handOffBegan, !running {
+            guard !ids.contains(where: { isAutomation($0) }) else {
+                completion(.failure(code: "automation_turn_busy", message: "This loop needs its own turn. Wait for the current turn to finish."))
+                return
+            }
             guard items.contains(where: { ids.contains($0.entry.id) && $0.entry.state == .queued }) else {
                 completion(.failure(code: "queue_item_unavailable", message: "That message is no longer queued."))
                 return
@@ -605,6 +668,11 @@ extension RPCThreadState {
         if !removed.isEmpty { parentInputWithdrawn() }
         let due = Date().addingTimeInterval(deletedPayloadWindow)
         for var entry in removed {
+            // Retiring a run is final. Undo is for ordinary queued input only.
+            if isAutomation(entry.item) {
+                onQueuedMessageRemoved?(entry.item.entry.id)
+                continue
+            }
             if !entry.item.designPayloads.isEmpty { entry.item.holdUntil = due }
             deleted.append(entry)
         }
@@ -646,7 +714,8 @@ extension RPCThreadState {
     /// pi is idle and the user asked for these now: they open the next turn (joined when there
     /// are several), and the rest of a paused queue resumes after it.
     func sendNow(_ ids: [UUID], completion: @escaping (NativeThreadResult) -> Void, operationID: UUID) {
-        let chosen = ids.compactMap { id in items.first { $0.entry.id == id && $0.entry.state == .queued } }
+        var seen = Set<UUID>()
+        let chosen = ids.filter { seen.insert($0).inserted }.compactMap { id in items.first { $0.entry.id == id && $0.entry.state == .queued } }
         guard !chosen.isEmpty else {
             completion(.failure(code: "queue_item_unavailable", message: "That message is no longer queued."))
             return
@@ -734,7 +803,14 @@ extension RPCThreadState {
         let queued = items.filter { $0.entry.state == .queued }
         // Commands and templates retain their existing settled-run semantics.
         guard let first = queued.first, commands || !first.promptText.hasPrefix("/") else { completion(); return }
-        deliver(count: NativeQueueRules.batchCount(queued, mode: effectiveMode), delivery: .steer,
+        // Pi can consume steering before agent_end, sharing the previous
+        // outcome. Automation tasks need their own settled run, not a steer.
+        let count = NativeQueueRules.batchCount(queued, mode: effectiveMode)
+        guard !queued.prefix(count).contains(where: { isAutomation($0) }) else {
+            completion()
+            return
+        }
+        deliver(count: count, delivery: .steer,
                 expiresAt: expiresAt, completion: completion)
     }
 
@@ -767,26 +843,44 @@ extension RPCThreadState {
         // The latest record among them is the viewer's screen as the batch leaves.
         let context = batch.last { $0.context != nil }?.context
         let generation = generation
+        let batchIsAutomation = batch.contains(where: { isAutomation($0) })
         dispatch(id: batch[0].entry.id, text: NativeQueueRules.joined(batch), context: context, images: batch.flatMap(\.images),
                  parts: parts, items: batch, delivery: delivery, expiresAt: expiresAt,
                  fleetResultID: batch.count == 1 ? batch[0].fleetResultID : nil,
-                 workReportBatch: reports) { [weak self] result in
+                 isAutomationDelivery: batchIsAutomation, workReportBatch: reports) { [weak self] result in
             defer { completion() }
             guard let self, self.generation == generation else { return }
             guard case .failure(let code, let message) = result, code != "outcome_unknown" else { self.drainSaveRefusals = 0; return }
             // A refused save took nothing, so the batch is still queued, and nobody is waiting to send it again.
-            if code == "persist_failed", !self.paused, self.workAdmission(),
+            if code == "persist_failed", !self.paused, !self.stopRequested, self.workAdmission(),
+               (!batchIsAutomation || self.automationPermitted(batch[0].entry.id, isAutomation: true)),
                self.retryAfterSaveRefusal(attempt: self.drainSaveRefusals, { $0.drainIfReady() }) {
                 self.drainSaveRefusals += 1
                 self.commit()
                 return
             }
             self.drainSaveRefusals = 0
-            // pi refused the delivery: the items return to the head, and the queue waits.
-            NativeQueueRules.insert(batch, atQueuedIndex: 0, into: &self.items)
-            self.paused = true
-            self.queueNotice = message
+            // Never put a stopped, cancelled or refused automation delivery back in the queue
+            // where a later resume or human message could replay it without consent.
+            let human = batch.filter { !self.isAutomation($0) }
+            let withdrawn = batch.filter { self.isAutomation($0) }
+            for item in withdrawn {
+                if self.stopRequested || code == "send_cancelled" {
+                    self.onQueuedMessageRemoved?(item.entry.id)
+                } else {
+                    self.onAutomationDeliveryFailed?(item.entry.id, code, message)
+                }
+            }
+            if !human.isEmpty {
+                // pi refused the delivery: the items return to the head, and the queue waits.
+                NativeQueueRules.insert(human, atQueuedIndex: 0, into: &self.items)
+                self.paused = true
+                self.queueNotice = message
+            } else if !withdrawn.isEmpty {
+                self.items.removeAll { item in withdrawn.contains { $0.entry.id == item.entry.id } }
+            }
             self.commit()
+            if !self.paused, !self.stopRequested, !self.items.isEmpty { self.drainIfReady() }
             self.idleAfterQueue()
         }
         commit()
@@ -798,7 +892,7 @@ extension RPCThreadState {
     /// treats it as a plain prompt. A fenced design record (`context`) goes ahead of the text.
     func dispatch(id: UUID, text: String, context: String? = nil, images: [NativeImage], parts: [NativeQueuePart]?, items batch: [QueueItem],
                   designPayloads: [UUID] = [], elements: [BrowserElement] = [], delivery: RPCStreamingBehavior = .followUp, expiresAt: Double? = nil,
-                  fleetResultID: UUID? = nil, workReportBatch: NativeWorkReportBatch? = nil, authorization: @escaping () -> Bool = { true }, preparedAt: Double? = nil,
+                  fleetResultID: UUID? = nil, isAutomationDelivery: Bool = false, workReportBatch: NativeWorkReportBatch? = nil, authorization: @escaping () -> Bool = { true }, preparedAt: Double? = nil,
                   completion: @escaping (NativeThreadResult) -> Void) {
         let boundaryExpired = NativeThreadResult.failure(code: "boundary_expired", message: "Queue delivery timed out before the next turn. Resume the queue to try again.")
         guard expiresAt.map({ $0.isFinite && $0 > Date().timeIntervalSince1970 * 1000 }) ?? true else {
@@ -810,6 +904,11 @@ extension RPCThreadState {
         }
         let prompt = Self.prompt(text, context: context)
         if let failure = goalCommandFailure(prompt) { completion(failure); return }
+        let automationSend = isAutomationDelivery || batch.contains(where: { isAutomation($0) }) || self.isAutomation(id)
+        guard automationPermitted(id, isAutomation: automationSend) else {
+            completion(.failure(code: "delivery_changed", message: AutomationDeliveryReview.changed))
+            return
+        }
         restartRequestID = nil
         recoveryDispatchID = nil
         recoveryToken = nil
@@ -820,8 +919,8 @@ extension RPCThreadState {
         let sentAt = preparedAt ?? Date().timeIntervalSince1970 * 1000
         let dispatched = Dispatch(id: id, text: prompt, images: images, sentAt: sentAt,
                                   parts: parts, items: batch, expectsMessage: expectsMessage,
-                                  designPayloads: designPayloads + batch.flatMap(\.designPayloads), delivery: delivery,
-                                  fleetResultID: fleetResultID, workReportBatch: workReportBatch, context: context, elements: elements)
+                                  designPayloads: designPayloads + batch.flatMap(\.designPayloads), delivery: delivery, fleetResultID: fleetResultID,
+                                  isAutomationDelivery: automationSend, workReportBatch: workReportBatch, context: context, elements: elements)
         if expectsMessage, preparedAt == nil {
             var candidate = checkpointForInput(dispatched.queueItem, pending: true)
             candidate.items.removeAll { item in batch.contains { $0.entry.id == item.entry.id } }
@@ -833,7 +932,7 @@ extension RPCThreadState {
                 }
                 self.dispatch(id: id, text: text, context: context, images: images, parts: parts, items: batch,
                               designPayloads: designPayloads, elements: elements, delivery: delivery, expiresAt: expiresAt,
-                              fleetResultID: fleetResultID, workReportBatch: workReportBatch, authorization: authorization, preparedAt: sentAt, completion: completion)
+                              fleetResultID: fleetResultID, isAutomationDelivery: automationSend, workReportBatch: workReportBatch, authorization: authorization, preparedAt: sentAt, completion: completion)
             }
             return
         }
@@ -884,6 +983,12 @@ extension RPCThreadState {
                 self.dropDispatch(id)
                 if delivery == .followUp { self.discardPreparedTurn?() }
                 completion(boundaryExpired)
+                return
+            }
+            guard self.startup?.permits(id) != false, self.automationPermitted(id, isAutomation: automationSend) else {
+                self.dropDispatch(id)
+                self.discardPreparedTurn?()
+                completion(.failure(code: "delivery_changed", message: AutomationDeliveryReview.changed))
                 return
             }
             let commandDone = self.beginCommandWindow(for: prompt)
@@ -1279,8 +1384,14 @@ extension RPCThreadState {
         let currentIDs = Set(items.map(\.entry.id))
         // Reset preserved old owned records before dropping dispatches. An ID missing in the
         // newer generation was subsequently removed/consumed there; a late reply cannot revive it.
-        NativeQueueRules.insert(back.filter { !ownedByDispatch.contains($0.entry.id)
-            && (sameGeneration || currentIDs.contains($0.entry.id)) } + adopted, atQueuedIndex: 0, into: &items)
+        var restoredBack = back.filter { !ownedByDispatch.contains($0.entry.id)
+            && (sameGeneration || currentIDs.contains($0.entry.id)) }
+        if stopRequested {
+            let automationBack = restoredBack.filter { isAutomation($0) }
+            restoredBack.removeAll { isAutomation($0) }
+            for item in automationBack { onQueuedMessageRemoved?(item.entry.id) }
+        }
+        NativeQueueRules.insert(restoredBack + adopted, atQueuedIndex: 0, into: &items)
         if sameGeneration {
             let originalIDs = Set(origin.items.map(\.entry.id))
             unboundSteers.removeAll { originalIDs.contains($0) }
@@ -1335,8 +1446,8 @@ extension RPCThreadState {
             // unrelated messages first, then withdraw only this operation and preserve queue policy.
             done(.failure(code: "send_cancelled", message: "Project execution was cancelled before delivery."))
             items.removeAll { $0.entry.id == operation }
-            paused = wasPaused
-            queueNotice = notice
+            paused = wasPaused || paused
+            if notice != nil { queueNotice = notice }
             commit()
             drainIfReady()
             return true
@@ -1368,6 +1479,32 @@ extension RPCThreadState {
         if !pending.isEmpty { commit() }
     }
 
+    /// Server queue: withdraws one pending automation delivery from every queue and staging
+    /// lane without touching unrelated human input.
+    func withdrawAutomationDelivery(_ operation: UUID) {
+        _ = cancelExecutionPrompt(operation)
+        let removed = NativeQueueRules.remove([operation], from: &items)
+        if !removed.isEmpty {
+            parentInputWithdrawn()
+            unyieldGoalIfQueueEmpty()
+            commit()
+        }
+    }
+
+    /// Server queue: withdraws every queued or staged automation delivery (keeping human items
+    /// intact) and notifies the run log that each was not sent.
+    func withdrawQueuedAutomationDeliveries(asFailure: (code: String, message: String)? = nil) {
+        let queued = items.filter { isAutomation($0) && $0.entry.state == .queued }.map(\.entry.id)
+        if !queued.isEmpty {
+            items.removeAll { queued.contains($0.entry.id) }
+            parentInputWithdrawn()
+            for id in queued {
+                if let failure = asFailure { onAutomationDeliveryFailed?(id, failure.code, failure.message) }
+                else { onQueuedMessageRemoved?(id) }
+            }
+        }
+    }
+
     func stop(afterProjectChildren helpersUnknown: Bool? = nil, explicit: Bool = false, ifCurrent: @escaping () -> Bool = { true },
               _ done: @escaping (Result<RPCResponse, RPCError>) -> Void) {
         guard ifCurrent() else { done(.failure(.inputRejected)); return }
@@ -1380,6 +1517,10 @@ extension RPCThreadState {
         if goal?.isActive == true {
             session.send(.prompt(message: "/shepherd-goal {\"action\":\"pause\"}", streamingBehavior: .steer))
         }
+        // Pause before setting stopRequested so synchronous startup/withdrawal callbacks
+        // never see an unpaused queue.
+        paused = true
+        queueNotice = nil
         stopRequested = true
         restartRequestID = nil
         recoveryResumePending = false
@@ -1389,14 +1530,12 @@ extension RPCThreadState {
         // Stop wins over an interrupt under way: its messages stay queued, and the queue waits.
         interrupting = nil
         aloneAfterCapture = []
-        // A settle or a released editor can arrive before clear_queue answers.
-        paused = true
-        queueNotice = nil
         // A held message waiting for a save slot is not sent behind the user's back.
         if awaitingSaveRetry { queueStagedOpenings(notice: nil) }
+        cancelPreparingPrompts()
+        withdrawQueuedAutomationDeliveries()
         let stopSaved = onRecoveryChanged?() != false
         commit() // Persist Stop before waiting for children or pi to acknowledge it.
-        cancelPreparingPrompts()
         let abort: (Bool) -> Void = { [weak self] helpersUnknown in
             guard ifCurrent() else { done(.failure(.inputRejected)); return }
             self?.clearPiQueue { [weak self] steering, followUp, _ in
@@ -1632,11 +1771,17 @@ extension RPCThreadState {
             queueNotice = "The session changed while queued input was pending. Check the conversation before resuming."
         }
         cancelPreparingPrompts()
+        withdrawQueuedAutomationDeliveries()
         interrupting = nil
         settleCapture = nil
         aloneAfterCapture = []
         discardPreparedTurn?()
-        for dispatch in dispatches { live.removeAll { $0.kind == .pending(dispatch.id) } }
+        for dispatch in dispatches {
+            live.removeAll { $0.kind == .pending(dispatch.id) }
+            if dispatch.isAutomationDelivery || isAutomationDelivery?(dispatch.id) == true {
+                onQueuedMessageRemoved?(dispatch.id)
+            }
+        }
         dispatches.removeAll()
         for index in items.indices where items[index].entry.state == .steering {
             items[index].entry.state = .queued
@@ -1662,6 +1807,7 @@ extension RPCThreadState.QueueItem {
         context = try c.decodeIfPresent(String.self, forKey: .context)
         designPayloads = try c.decodeIfPresent([UUID].self, forKey: .designPayloads) ?? []
         direct = try c.decodeIfPresent(Bool.self, forKey: .direct) ?? false
+        isAutomationDelivery = try c.decodeIfPresent(Bool.self, forKey: .isAutomationDelivery) ?? false
         workReportBatch = try? c.decodeIfPresent(NativeWorkReportBatch.self, forKey: .workReportBatch)
     }
 }
