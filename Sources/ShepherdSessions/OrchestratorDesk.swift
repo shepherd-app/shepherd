@@ -394,19 +394,20 @@ final class OrchestratorDesk {
         let previous = noting
         noting = Task {
             await previous?.value
-            guard let item = lead(id)?.work(of: agent),
+            guard let item = lead(id)?.work(of: agent), item.kind == .change,
                   item.pullRequest?.checks != nil || item.reviewMark?.action == .readyToMerge else { return }
             await note(id) { lead, _ in lead.lookupUnavailable(agent) }
         }
     }
 
-    /// GitHub's word on a worker's pull request, from `PullRequestLinks`.
+    /// GitHub's word on a worker's pull request, from `PullRequestLinks`. Only a change listens: what
+    /// a review or research checkout's branch leads to is never attached, whatever the lookup found.
     func pullRequestSeen(_ agent: AgentID, _ link: ThreadPullRequest?) {
         guard let id = leadID(of: agent) else { return }
         let previous = noting
         noting = Task {
             await previous?.value
-            guard let item = lead(id)?.work(of: agent), item.state != .merged else { return }
+            guard let item = lead(id)?.work(of: agent), item.kind == .change, item.state != .merged else { return }
             guard let seen = link?.orchestratorPull else {
                 if item.pullRequest != nil { await note(id) { lead, _ in lead.pullRequestAbsent(agent) } }
                 return
@@ -513,11 +514,17 @@ final class OrchestratorDesk {
         if !current.stopped, hadNews { tell(id) }
         Task {
             // The turn may have opened or merged some — the lead opens pull requests for workers without
-            // `gh` auth — so workers with none recorded are asked too, now and not at the next poll.
-            for thread in current.work.filter({
-                $0.pullRequest?.merged == false || ($0.pullRequest == nil && [.working, .inReview].contains($0.state))
-            }).compactMap(\.threadID) {
-                await server.pullRequestLinks?.refresh(thread)
+            // `gh` auth — so watched workers with none recorded are asked too, now and not at the next
+            // poll. The same eligibility the poll watches by, asked at once: a slow gh must not hold
+            // each worker's lookup behind the last, delaying the cleanup and reconciliation below.
+            let watched = PullRequestLinks.watchedWorkers(in: server.state, links: server.pullRequestLinks?.links ?? [:])
+            let threads = current.work.filter {
+                $0.pullRequest?.merged == false || ($0.pullRequest == nil && $0.threadID.map(watched.contains) == true)
+            }.compactMap(\.threadID)
+            await withTaskGroup(of: Void.self) { group in
+                for thread in threads {
+                    group.addTask { await self.server.pullRequestLinks?.refresh(thread) }
+                }
             }
             await noting?.value
             guard let current = lead(id), !current.stopped, current.updates.isEmpty else { return }

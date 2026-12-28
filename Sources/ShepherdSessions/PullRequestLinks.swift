@@ -223,6 +223,9 @@ extension SessionServer {
 public final class PullRequestLinks {
     /// How often open pull requests are looked up again: merges usually land while a thread idles.
     public static let pollInterval: Duration = .seconds(180)
+    /// Failures past the first the poll retries a thread without an open link, on every automatic
+    /// path alike; an authoritative answer starts the count over, and an explicit refresh always asks.
+    static let lookupRetries = 3
 
     /// Each thread's link, as last looked up.
     public private(set) var links: [AgentID: ThreadPullRequest] = [:]
@@ -233,8 +236,10 @@ public final class PullRequestLinks {
     private var seenOpen: [AgentID: ForgeItemRef] = [:]
     /// Threads the poll has looked up at least once in this host's run.
     private var polled: Set<AgentID> = []
-    /// Bounded extra poll passes when the host has no link yet (especially just after restart).
-    private var initialFailures: [AgentID: Int] = [:]
+    /// Consecutive lookup failures (offline, rate-limited, gh missing…) per thread without an
+    /// open link: past `lookupRetries` the poll rests until an answer or an explicit refresh recovers.
+    /// An authoritative answer — a pull request or none — always resets the count.
+    private var lookupFailures: [AgentID: Int] = [:]
     /// Threads whose turn runs: the one that ends looks its link up again.
     private var working: Set<AgentID> = []
     private var closing: Set<AgentID> = []
@@ -311,10 +316,12 @@ public final class PullRequestLinks {
                    await hosting.knowsHost(other.host, cwd) {
                     server?.runPullRequestSeen(id, url: other.url, head: other.headRefName)
                 }
+                // Offline, rate-limited, gh missing: without an open link to keep, the poll asks only
+                // a budgeted few times more, on every automatic path alike.
+                if links[id]?.isOpen != true { lookupFailures[id, default: 0] += 1 }
                 if state.agents.contains(where: { $0.orchestrator?.work(of: id)?.state == .inReview }) {
                     server?.orchestratorDesk?.pullRequestLookupFailed(id)
-                    if links[id] == nil, initialFailures[id, default: 0] < 3 {
-                        initialFailures[id, default: 0] += 1
+                    if links[id] == nil, lookupFailures[id, default: 0] <= Self.lookupRetries {
                         polled.remove(id)
                     }
                 }
@@ -323,8 +330,10 @@ public final class PullRequestLinks {
                 return nil
             }
         }
-        guard workspace?.agents.contains(where: { $0.id == id }) == true else { return nil }
-        initialFailures[id] = nil
+        // The answer is about the checkout asked in: moved meanwhile, it belongs to nobody.
+        guard let now = workspace, let current = now.agents.first(where: { $0.id == id }),
+              Self.cwd(of: current, in: now) == cwd else { return nil }
+        lookupFailures[id] = nil
         if links[id] != found {
             links[id] = found
             hosting.changed()
@@ -354,14 +363,16 @@ public final class PullRequestLinks {
     /// Every thread once per run, then only those with an open pull request, a merged one kept open,
     /// or an Orchestrator worker watched for one; then loops' open pull requests whose Build thread is
     /// gone. A merge can't be undone, so a kept thread is only checked on this Mac, and asked about
-    /// again when nothing there keeps it.
+    /// again when nothing there keeps it. A watched worker gh stops answering for rests past a small
+    /// failure budget, until an answer or an explicit refresh.
     public func poll() async {
         guard let state = workspace else { return }
         // Deleted threads' links go with them.
         let ids = Set(state.agents.map(\.id))
         for id in Set(links.keys).union(closeNotes.keys).union(polled) where !ids.contains(id) { forget(id) }
         passAnswers = [:]
-        let watched = Self.watchedWorkers(in: state)
+        let watched = Self.watchedWorkers(in: state, links: links)
+            .filter { lookupFailures[$0, default: 0] <= Self.lookupRetries }
         for agent in state.agents where state.isOrdinaryThread(agent) {
             let id = agent.id
             let lookedUp = polled.contains(id)
@@ -385,23 +396,39 @@ public final class PullRequestLinks {
         }
     }
 
-    /// Orchestrator workers whose pull request may still appear or merge: active or in review on a
-    /// branch of their own. A worker's pull request is often opened outside its own turn — by the
-    /// Orchestrator for a worker without `gh` auth, or by the person — so looking it up once is not
-    /// enough. Threads on a base branch have no pull request of their own and are never watched
-    /// (#1409); the lookup itself follows the checkout's actual HEAD, so a branch renamed since
-    /// dispatch still resolves.
-    nonisolated static func watchedWorkers(in state: ShepherdState) -> Set<AgentID> {
-        let branched = Set(state.agents.filter { $0.worktreeBranch != nil }.map(\.id))
+    /// Orchestrator workers whose pull request may still appear or merge: a change, active or in
+    /// review, on a branch of its own. A worker's pull request is often opened outside its own turn —
+    /// by the Orchestrator for a worker without `gh` auth, or by the person — so looking it up once
+    /// is not enough. What counts is the thread's own checkout: the recorded `OrchestratorWork.branch`
+    /// never qualifies one, since a move to the main checkout or a switch to base leaves it stale
+    /// while the thread's record tells the truth. A closed pull request in review stays closed until
+    /// the lead acts, so it is not asked about again (an explicit refresh still may).
+    nonisolated static func watchedWorkers(in state: ShepherdState, links: [AgentID: ThreadPullRequest]) -> Set<AgentID> {
+        let agents = Dictionary(state.agents.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var watched: Set<AgentID> = []
         for lead in state.agents where lead.orchestrator != nil {
             for item in lead.orchestrator?.work ?? [] {
-                guard let thread = item.threadID, [.working, .inReview].contains(item.state),
-                      item.branch != nil || branched.contains(thread) else { continue }
+                guard let thread = item.threadID, item.kind == .change,
+                      [.working, .inReview].contains(item.state),
+                      item.state == .working || links[thread]?.state != .closed,
+                      let agent = agents[thread], Self.isFeatureBranchCheckout(agent, spaces: state.spaces) else { continue }
                 watched.insert(thread)
             }
         }
         return watched
+    }
+
+    /// Whether the thread sits on a branch of its own: in a worktree of its own whose actual branch —
+    /// as the host last read it, else as recorded — isn't its base. Recorded state only, never git, so
+    /// it runs on any queue; the lookup itself then follows the live HEAD. With no base recorded, only
+    /// main and master read as base, as elsewhere.
+    nonisolated static func isFeatureBranchCheckout(_ agent: Agent, spaces: [Space]) -> Bool {
+        guard agent.worktreePath != nil else { return false }
+        guard let branch = agent.checkout?.branch ?? agent.worktreeBranch else { return false }
+        guard let base = agent.worktreeBase ?? spaces.first(where: { $0.id == agent.spaceID })?.worktreeBase else {
+            return branch != "main" && branch != "master"
+        }
+        return BranchCardGitReader.baseName(base) != branch
     }
 
     /// A deleted thread's link goes with it.
@@ -410,7 +437,7 @@ public final class PullRequestLinks {
         let noted = closeNotes.removeValue(forKey: id) != nil
         seenOpen.removeValue(forKey: id)
         polled.remove(id)
-        initialFailures[id] = nil
+        lookupFailures[id] = nil
         if had || noted { hosting.changed() }
     }
 
