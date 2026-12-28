@@ -297,9 +297,12 @@ for line in sys.stdin:
         out = os.path.exists(os.path.join(state, "signed-out"))
         answer({"account": None if out else {"type": "apiKey"}, "requiresOpenaiAuth": True})
     elif method == "model/list":
-        answer({"data": [{"model": "gpt-fixture", "isDefault": True, "defaultReasoningEffort": "medium",
-                          "supportedReasoningEfforts": [{"reasoningEffort": "medium"}, {"reasoningEffort": "high"}],
-                          "serviceTiers": [{"id": "priority"}]}], "nextCursor": None})
+        models = [{"model": "gpt-fixture", "isDefault": True, "defaultReasoningEffort": "medium",
+                   "supportedReasoningEfforts": [{"reasoningEffort": "medium"}, {"reasoningEffort": "high"}],
+                   "serviceTiers": [{"id": "priority"}]}]
+        if os.path.exists(os.path.join(state, "low-only")):
+            models.append({"model": "gpt-low", "supportedReasoningEfforts": [{"reasoningEffort": "low"}]})
+        answer({"data": models, "nextCursor": None})
     elif method == "hooks/list":
         answer({"data": [{"cwd": params["cwds"][0], "hooks": [
             {"key": "/elsewhere/hooks.json:pre_tool_use:0:0", "isManaged": False}], "warnings": [], "errors": []}]})

@@ -522,7 +522,8 @@ struct RemoteDesignTests {
             #expect(fences == 2)
             let agentID = try #require(made.agentID)
             #expect(spawned)
-            #expect(server.state.agents.contains { $0.id == agentID })
+            let agent = try #require(server.state.agents.first { $0.id == agentID })
+            #expect(agent.thinkingLevel == nil, "Claude must not inherit the host's effort default")
             #expect(!(await server.listSessions().isEmpty))
         }
     }

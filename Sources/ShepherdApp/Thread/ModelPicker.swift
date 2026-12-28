@@ -21,7 +21,7 @@ struct ModelCatalog: Sendable {
         let reasoning: Bool
         /// The row's second line: the levels the model takes ("Off, Minimal, Low, Medium,
         /// High", or "No thinking"; `NativeModelChoices.thinkingLines`).
-        let thinking: String
+        let thinking: String?
         /// The levels the model takes (pi's spellings; none without reasoning): what a Project's reasoning menu offers before its
         /// coordinator serves.
         let levels: [String]
@@ -52,7 +52,8 @@ struct ModelCatalog: Sendable {
         let levels = NativeModelChoices.thinkingLevels(listing, hostTakesAllLevels: hostTakesAllLevels)
         models = entries.map {
             Model(id: $0.id, provider: $0.provider, title: $0.name ?? NativeModelChoices.shortName($0.id), name: $0.name, context: $0.context,
-                  reasoning: $0.reasoning, thinking: NativeThinkingLevel.line(levels[$0.id] ?? []), levels: levels[$0.id] ?? [],
+                  reasoning: $0.reasoning, thinking: $0.reasoning && levels[$0.id] == [] ? nil : NativeThinkingLevel.line(levels[$0.id] ?? []),
+                  levels: levels[$0.id] ?? [],
                   key: ($0.id + ($0.name.map { " " + $0 } ?? "")).lowercased(),
                   fast: (serviceTiers?[$0.id] ?? []).contains { $0 != ServiceTier.standard.rawValue })
         }
