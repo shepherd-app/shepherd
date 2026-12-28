@@ -3,6 +3,56 @@ import ShepherdCore
 import ShepherdRemote
 import ShepherdProtocol
 
+/// Stop invalidates an in-flight send before its state save can suspend. A permit
+/// belongs to one generation, so Resume cannot make a pre-Stop send valid again.
+final class OrchestratorDeliveryFence: @unchecked Sendable {
+    struct Permit: Sendable {
+        fileprivate let leadID: AgentID
+        fileprivate let generation: UInt64
+    }
+
+    private struct Gate {
+        var generation: UInt64 = 0
+        var stopped = false
+    }
+
+    private let lock = NSLock()
+    private var gates: [AgentID: Gate] = [:]
+
+    func permit(for leadID: AgentID) -> Permit? {
+        lock.lock(); defer { lock.unlock() }
+        let gate = gates[leadID] ?? Gate()
+        guard !gate.stopped else { return nil }
+        return Permit(leadID: leadID, generation: gate.generation)
+    }
+
+    func allows(_ permit: Permit) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard let gate = gates[permit.leadID] else { return permit.generation == 0 }
+        return !gate.stopped && gate.generation == permit.generation
+    }
+
+    func authorization(for permit: Permit) -> @Sendable () -> Bool {
+        { [self] in allows(permit) }
+    }
+
+    func stop(_ leadID: AgentID) {
+        lock.lock(); defer { lock.unlock() }
+        var gate = gates[leadID] ?? Gate()
+        gate.generation &+= 1
+        gate.stopped = true
+        gates[leadID] = gate
+    }
+
+    func resume(_ leadID: AgentID) {
+        lock.lock(); defer { lock.unlock() }
+        var gate = gates[leadID] ?? Gate()
+        gate.generation &+= 1
+        gate.stopped = false
+        gates[leadID] = gate
+    }
+}
+
 /// Runs every Orchestrator's work (`Agent.orchestrator`): starts a thread per piece of work, each on its own branch in its own
 /// worktree, tells the lead when one finishes or needs something, moves work off a limited provider, and closes threads GitHub says
 /// are merged. The lead and its workers are ordinary threads, so everything else about them (tools, Stop, limits, recovery after a
@@ -20,6 +70,7 @@ final class OrchestratorDesk {
     /// Held while work is on its way; the server lets go of this as it stops.
     private let server: SessionServer
     private let hosting: ThreadHosting
+    let deliveryFence = OrchestratorDeliveryFence()
     /// Threads whose turn was seen running in this host's run: only the end of one of those is news.
     private var working: Set<AgentID> = []
     private var lastSeen: [AgentID: Date] = [:]
@@ -57,6 +108,9 @@ final class OrchestratorDesk {
     init(server: SessionServer, hosting: ThreadHosting, tookOver: Bool = false) {
         self.server = server
         self.hosting = hosting
+        for agent in server.state.agents where agent.orchestrator?.stopped == true {
+            deliveryFence.stop(agent.id)
+        }
         let status = server.onAgentStatus
         server.onAgentStatus = { [weak self] id, now, failure in
             status?(id, now, failure)
@@ -316,15 +370,24 @@ final class OrchestratorDesk {
     // MARK: The person's controls
 
     func stop(_ id: AgentID) async throws {
-        let threads = try await change(id) { lead, now in lead.stop(at: now) }
+        deliveryFence.stop(id)
+        let threads: [AgentID]
+        do {
+            threads = try await change(id) { lead, now in lead.stop(at: now) }
+        } catch {
+            deliveryFence.resume(id)
+            throw error
+        }
         for worker in interrupted.values.filter({ $0.leadID == id }).map(\.worker) { cancelContinuation(worker) }
         approvals[id] = nil
+        await server.cancelOrchestratorDeliveries(authorizedBy: id)
         for thread in threads { working.remove(thread); server.stopThread(thread) }
         server.stopThread(id)
     }
 
     func resume(_ id: AgentID) async throws {
         let interrupted = try await change(id) { lead, now in lead.resume(at: now) }
+        deliveryFence.resume(id)
         pump(id)
         if !interrupted.isEmpty { _ = await deliver(OrchestratorText.resumed(interrupted), to: id) }
     }
@@ -337,7 +400,14 @@ final class OrchestratorDesk {
     /// The person wrote to a stopped Orchestrator: it may dispatch what they ask for now. What they stopped stays stopped.
     func personWrote(to id: AgentID) {
         guard lead(id)?.stopped == true else { return }
-        Task { await note(id) { lead, _ in lead.stopped = false } }
+        Task {
+            do {
+                try await change(id) { lead, _ in lead.stopped = false }
+                deliveryFence.resume(id)
+            } catch {
+                ShepherdLog.warning("orchestrator \(id): \(error)")
+            }
+        }
     }
 
     // MARK: Starting work
@@ -720,9 +790,10 @@ final class OrchestratorDesk {
     }
 
     private func continueWorker(_ worker: AgentID) async {
-        guard var attempt = interrupted[worker] else { return }
+        guard var attempt = interrupted[worker], let permit = deliveryFence.permit(for: attempt.leadID) else { return }
+        let fenceAuthorization = deliveryFence.authorization(for: permit)
         func wanted(_ candidate: InterruptedWork) -> Bool {
-            server.orchestratorDesk === self && candidate.matches(server.state)
+            fenceAuthorization() && server.orchestratorDesk === self && candidate.matches(server.state)
         }
         guard wanted(attempt) else { cancelContinuation(worker); return }
         guard let agent = server.state.agents.first(where: { $0.id == worker }) else { cancelContinuation(worker); return }
@@ -822,7 +893,20 @@ final class OrchestratorDesk {
                 cancelContinuation(worker)
                 return
             }
-            if await server.pushMessage(toAgent: worker, text: OrchestratorText.interrupted, wake: wake) {
+            let dispatchAttempt = attempt
+            let server = self.server
+            let dispatchAuthorization: @Sendable () -> Bool = { [server, fence = deliveryFence] in
+                guard fence.allows(permit), dispatchAttempt.matches(server.state),
+                      let thread = server.rpcThread(forAgent: worker),
+                      thread.session.id == dispatchAttempt.session,
+                      thread.generation == dispatchAttempt.generation,
+                      thread.piSessionID == dispatchAttempt.conversation,
+                      thread.isServable, !thread.historyUnread, !thread.paused,
+                      !thread.stopRequested, !thread.handOffBegan, !thread.inputOutcomeUnknown else { return false }
+                return true
+            }
+            if await server.pushMessage(toAgent: worker, text: OrchestratorText.interrupted, wake: wake,
+                                        authorizedBy: attempt.leadID, authorization: dispatchAuthorization) {
                 cancelContinuation(worker)
                 return
             }

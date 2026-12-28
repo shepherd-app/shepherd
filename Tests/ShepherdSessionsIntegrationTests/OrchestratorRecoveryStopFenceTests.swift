@@ -16,10 +16,10 @@ struct OrchestratorRecoveryStopFenceTests {
         func stop() { host.stop() }
     }
 
-    private func setup() async throws -> Setup {
+    private func setup(workerEngine: AgentEngine = .kestrel) async throws -> Setup {
         let host = try ScratchServer.fresh()
         do {
-            let worker = try await PiAgent.launch(on: host, engine: .kestrel)
+            let worker = try await PiAgent.launch(on: host, engine: workerEngine)
             try await worker.bindPane()
             let ready = try await worker.ready()
             try await host.server.commitStateOffQueue { state in
@@ -179,5 +179,111 @@ struct OrchestratorRecoveryStopFenceTests {
         _ = try await setup.worker.waitForStdin("prompt")
         await setup.host.server.orchestratorDesk?.continueInterrupted(after: 0)
         #expect(setup.worker.stdin("prompt").count == 1, "An unchanged reserved operation is delivered once and never replayed.")
+    }
+
+    @Test func stopAfterPeerAcknowledgementFencesTheFinalRPCDelivery() async throws {
+        try StubPi.installAsEngine()
+        let setup = try await setup(workerEngine: .pi)
+        defer { setup.stop() }
+        let server = setup.host.server
+        let receiver = try ExtensionClient(path: setup.host.socketPath)
+        defer { receiver.closeConnection() }
+        try receiver.send(.helloAgent(agentID: setup.worker.agent.id))
+
+        #expect(await server.pushMessage(toAgent: setup.worker.agent.id, text: "register peer receiver"))
+        guard case .message(let registrationID, "register peer receiver", .task) = try receiver.readReply() else {
+            Issue.record("The extension did not register")
+            return
+        }
+        try receiver.send(.peerMessageReceived(agentID: setup.worker.agent.id, deliveryID: registrationID))
+        _ = try await setup.worker.snapshot("the registration prompt to settle") { @Sendable in
+            !$0.running && $0.messages.contains(where: { message in
+                message.blocks.contains(where: { $0.text == "register peer receiver" })
+            })
+        }
+        let promptCount = setup.worker.stdin("prompt").count
+
+        let pending = try await holdBeforePrompt(setup)
+        let recovery = Task { await server.orchestratorDesk?.continueInterrupted(after: 0) }
+        guard case .message(let deliveryID, let text, .task) = try receiver.readReply(timeout: .seconds(10)) else {
+            Issue.record("The reserved recovery continuation did not reach the peer")
+            return
+        }
+        #expect(text.contains("Shepherd restarted while you were working"))
+        try receiver.send(.peerMessageReceived(agentID: setup.worker.agent.id, deliveryID: deliveryID))
+        try await eventually("the acknowledged recovery to reach its final RPC preflight") { pending.current != nil }
+
+        try await server.stopOrchestrator(setup.lead)
+        try await release(pending, on: server)
+        await recovery.value
+        await server.orchestratorDesk?.continueInterrupted(after: 0)
+
+        #expect(setup.worker.stdin("prompt").count == promptCount, "Stop between peer acknowledgement and RPC delivery withholds the continuation.")
+        let final = try await setup.worker.snapshot("the stopped worker to remain without the recovery prompt")
+        #expect(!final.messages.contains(where: { message in
+            message.blocks.contains(where: { $0.text.contains("restarted while") || $0.text.contains("interrupted while") })
+        }))
+    }
+
+    @Test func stopAndResumeDiscardPermitFromBusyPeerQueueBeforeFreshInput() async throws {
+        try StubPi.installAsEngine()
+        let setup = try await setup(workerEngine: .pi)
+        defer { setup.stop() }
+        let server = setup.host.server
+        let receiver = try ExtensionClient(path: setup.host.socketPath)
+        defer { receiver.closeConnection() }
+        try receiver.send(.helloAgent(agentID: setup.worker.agent.id))
+
+        #expect(await server.pushMessage(toAgent: setup.worker.agent.id, text: "register peer receiver"))
+        guard case .message(let registrationID, "register peer receiver", .task) = try receiver.readReply() else {
+            Issue.record("The extension did not register")
+            return
+        }
+        try receiver.send(.peerMessageReceived(agentID: setup.worker.agent.id, deliveryID: registrationID))
+        _ = try await setup.worker.snapshot("the registration prompt to settle") { @Sendable in
+            !$0.running && $0.messages.contains(where: { message in
+                message.blocks.contains(where: { $0.text == "register peer receiver" })
+            })
+        }
+
+        let before = try await setup.worker.snapshot()
+        let runID = UUID()
+        #expect(try await setup.worker.send("tools:0 hold-settle", operationID: runID, from: before) == .accepted(operationID: runID))
+        _ = try await setup.worker.snapshot("the first turn to hold before settle") { @Sendable in
+            $0.running && $0.provisional.contains { $0.role == "assistant" && $0.status == "stop" }
+        }
+
+        let authorization = try #require(await MainActor.run { () -> (@Sendable () -> Bool)? in
+            guard let desk = server.orchestratorDesk,
+                  let permit = desk.deliveryFence.permit(for: setup.lead) else { return nil }
+            return desk.deliveryFence.authorization(for: permit)
+        })
+        let staleText = "stale W467 continuation"
+        #expect(await server.pushMessage(toAgent: setup.worker.agent.id, text: staleText, wake: nil,
+                                         authorizedBy: setup.lead, authorization: authorization))
+        guard case .message(let deliveryID, let text, .task) = try receiver.readReply() else {
+            Issue.record("The authorized continuation did not reach the peer")
+            return
+        }
+        #expect(text == staleText)
+        try receiver.send(.peerMessageReceived(agentID: setup.worker.agent.id, deliveryID: deliveryID))
+        _ = try await setup.worker.snapshot("the received continuation to enter the busy queue") { @Sendable in
+            $0.queue?.items.contains { $0.text == staleText } == true
+        }
+
+        try await server.stopOrchestrator(setup.lead)
+        try await server.resumeOrchestrator(setup.lead)
+        setup.worker.releaseSettle()
+        _ = try await setup.worker.snapshot("Stop to settle the busy worker", timeout: .seconds(30)) { @Sendable in !$0.running }
+        let afterStop = try #require(try await setup.worker.request(.snapshot()).snapshotValue)
+        _ = try await setup.worker.send("fresh-after-resume", from: afterStop)
+        let final = try await setup.worker.snapshot("fresh input to finish and discard stale authority", timeout: .seconds(30)) { @Sendable in
+            !$0.running && $0.messages.contains(where: { message in
+                message.blocks.contains(where: { $0.text.contains("fresh-after-resume") })
+            }) && $0.queue?.items.contains { $0.text == staleText } != true
+        }
+        #expect(!final.messages.contains(where: { message in
+            message.blocks.contains(where: { $0.text.contains(staleText) })
+        }))
     }
 }
