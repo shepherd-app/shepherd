@@ -1,6 +1,31 @@
+import Darwin
 import Foundation
 import Testing
 @testable import ShepherdSessions
+
+/// Reads one pipe to its end on a background thread while the test writes. Only the descriptor
+/// number crosses threads; EOF is guaranteed because the test closes every write end (below) and
+/// every end here is close-on-exec, so no child of a parallel test can inherit one and hold it open.
+private final class PipeDrain: @unchecked Sendable {
+    private let lock = NSLock()
+    private var result: Result<Data, Error> = .success(Data())
+
+    func take(descriptor: Int32) {
+        var data = Data(), chunk = [UInt8](repeating: 0, count: 65536)
+        var failure: Error?
+        while failure == nil {
+            let count = Darwin.read(descriptor, &chunk, chunk.count)
+            if count > 0 { data.append(contentsOf: chunk[..<count]) }
+            else if count == 0 || errno != EINTR {
+                if count < 0 { failure = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                break
+            }
+        }
+        lock.withLock { result = failure.map(Result.failure) ?? .success(data) }
+    }
+
+    func bytes() throws -> Data { try lock.withLock { result }.get() }
+}
 
 /// Swift's dictionary order changes with each process, and a provider's prompt cache needs the same tools in the same
 /// bytes after a restart. Two encodes in one process share an order, so these compare with bytes written out here.
@@ -28,12 +53,35 @@ struct ToolSchemaBytesTests {
     private static let frameText = #"{"id":"1","tools":[{"description":"Writes","name":"write","parameters":"# + schemaText
         + #"},{"description":"Edits","name":"edit","parameters":"# + schemaText + #"}],"type":"register_tools"}"# + "\n"
 
-    /// What `write` put in a pipe, up to its end.
+    /// Both ends close-on-exec: a child started by another parallel test must never inherit
+    /// the write end and hold EOF open. Best effort; when it fails the test behaves as before.
+    private static func closeOnExec(_ pipe: Pipe) {
+        for handle in [pipe.fileHandleForReading, pipe.fileHandleForWriting] {
+            let descriptor = handle.fileDescriptor, flags = fcntl(descriptor, F_GETFD)
+            if flags >= 0 { _ = fcntl(descriptor, F_SETFD, flags | FD_CLOEXEC) }
+        }
+    }
+
+    /// What `write` put in a pipe, up to its end. The reader drains while `write` runs, so the
+    /// write never waits for a reader no matter how large the payload grows past the pipe buffer.
     private func written(_ write: (FileHandle) throws -> Void) throws -> String {
         let pipe = Pipe()
-        try write(pipe.fileHandleForWriting)
-        try pipe.fileHandleForWriting.close()
-        return String(decoding: try pipe.fileHandleForReading.readToEnd() ?? Data(), as: UTF8.self)
+        Self.closeOnExec(pipe)
+        let drained = PipeDrain(), reading = DispatchGroup()
+        reading.enter()
+        let descriptor = pipe.fileHandleForReading.fileDescriptor
+        DispatchQueue.global().async { drained.take(descriptor: descriptor); reading.leave() }
+        do {
+            try write(pipe.fileHandleForWriting)
+            try pipe.fileHandleForWriting.close()
+        } catch {
+            // The reader must still see EOF and be joined before the pipe deallocates its ends.
+            try? pipe.fileHandleForWriting.close()
+            reading.wait()
+            throw error
+        }
+        reading.wait()
+        return try String(decoding: drained.bytes(), as: UTF8.self)
     }
 
     @Test func anAdapterLine() throws {
@@ -56,13 +104,27 @@ struct ToolSchemaBytesTests {
 
     @Test func aHelpersCommand() throws {
         let pipe = Pipe()
+        Self.closeOnExec(pipe)
         func copy(_ handle: FileHandle) -> Int32 { fcntl(handle.fileDescriptor, F_DUPFD_CLOEXEC, 0) }
         // Never started, so nothing is read, watched or signalled: only its input is used.
         let helper = ChildProcess(adopting: .init(pid: 0, input: copy(pipe.fileHandleForWriting), output: copy(.nullDevice), errors: copy(.nullDevice),
                                                   parts: Data(), skipping: false, stderr: ""))
+        // The helper's reader, as in production: it drains while `send` writes.
+        let drained = PipeDrain(), reading = DispatchGroup()
+        reading.enter()
+        let descriptor = pipe.fileHandleForReading.fileDescriptor
+        DispatchQueue.global().async { drained.take(descriptor: descriptor); reading.leave() }
         #expect(helper.send(Self.frame))
         helper.closeInput()
-        try pipe.fileHandleForWriting.close()
-        #expect(String(decoding: try pipe.fileHandleForReading.readToEnd() ?? Data(), as: UTF8.self) == Self.frameText)
+        do {
+            try pipe.fileHandleForWriting.close()
+        } catch {
+            // The reader must still see EOF and be joined before the pipe deallocates its ends.
+            try? pipe.fileHandleForWriting.close()
+            reading.wait()
+            throw error
+        }
+        reading.wait()
+        #expect(String(decoding: try drained.bytes(), as: UTF8.self) == Self.frameText)
     }
 }
