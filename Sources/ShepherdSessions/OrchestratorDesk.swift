@@ -372,6 +372,21 @@ final class OrchestratorDesk {
         let space = server.state.spaces.first { $0.id == item.spaceID }
         let thread = AgentID()
         let branch = space.flatMap { GitWorktree.isRepo($0.path) ? "orchestrator/w\(item.id)-\(GitWorktree.generatedBranch())" : nil }
+        // A base or required commit with no git checkout to start it from: refuse before the
+        // thread is even claimed, instead of starting silently in the project's live files.
+        // Decided against the fresh record inside, so a parent that just merged still starts.
+        if branch == nil, let space, current.base(of: item) != nil || current.requiredCommit(of: item) != nil {
+            let refused = (try? await change(id) { lead, now in
+                guard let fresh = lead[item.id], fresh.state == .waiting,
+                      let need = lead.base(of: fresh) ?? lead.requiredCommit(of: fresh) else { return false }
+                guard lead.claim(item.id, thread: thread, branch: nil, at: now) else { return false }
+                lead.couldNotStart(item.id, thread: thread, "W\(item.id) must start from \(need), but \(space.name) is not a git checkout.", at: now)
+                return true
+            }) ?? false
+            // No immediate tell: delivering now would start the lead's harness mid-pump and race
+            // sibling launches. The recorded update goes out on the next trigger instead.
+            if refused { return }
+        }
         do {
             guard try await change(id, { lead, now in
                 guard lead[item.id] == item else { return false }

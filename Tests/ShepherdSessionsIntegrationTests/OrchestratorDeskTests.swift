@@ -450,6 +450,59 @@ struct OrchestratorDeskTests {
         #expect(s.thread(2) == nil)
     }
 
+    /// A base constrains the checkout: in a project without git metadata it refuses before
+    /// anything is created, while work with no constraint still starts there.
+    @Test func constrainedWorkRefusesInANonGitProjectWhilePlainWorkStarts() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        let plain = s.root.appendingPathComponent("plain")
+        try FileManager.default.createDirectory(at: plain, withIntermediateDirectories: true)
+        try "notes\n".write(to: plain.appendingPathComponent("notes.txt"), atomically: true, encoding: .utf8)
+        try await s.h.server.addSpace(Space(name: "Plain", path: plain.path))
+        let creates = Locked(0)
+        let create = try #require(s.h.server.onRemoteCreateAgent)
+        s.h.server.onRemoteCreateAgent = { request, completion in
+            creates.withValue { $0 += 1 }
+            create(request, completion)
+        }
+        _ = try await s.desk.perform(.dispatch(work: [
+            .init(title: "From the branch", brief: "stall", project: "Plain", baseBranch: "main"),
+            .init(title: "Plain work", brief: "stall", project: "Plain"),
+        ]), from: s.lead)
+        try await eventuallyOnMain("the constrained work to refuse", timeout: .seconds(30)) {
+            s.record[1]?.state == .failed
+        }
+        #expect(s.record[1]?.detail.contains("not a git checkout") == true)
+        try await s.runs(2)
+        #expect(creates.withValue { $0 } == 1, "only the unconstrained work was created")
+    }
+
+    /// Git metadata lost after verification holds the dependent before creation: no thread, no
+    /// checkout, and the row says the project is not a git checkout.
+    @Test func aDependentRefusesWhenItsProjectLosesGitAfterVerification() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "First", brief: "tools:0 hold-settle"))
+        try await s.commitFile("first.txt", "first\n", in: 1)
+        try await s.release(1)
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        #expect(s.record[1]?.verifiedCommit != nil, "the dependency verified before git was lost")
+        try FileManager.default.removeItem(at: s.repo.appendingPathComponent(".git"))
+        let creates = Locked(0)
+        let create = try #require(s.h.server.onRemoteCreateAgent)
+        s.h.server.onRemoteCreateAgent = { request, completion in
+            creates.withValue { $0 += 1 }
+            create(request, completion)
+        }
+        try await s.dispatch(.init(title: "Second", brief: "stall", after: ["W1"]))
+        try await eventuallyOnMain("the dependent to refuse", timeout: .seconds(30)) {
+            s.record[2]?.state == .failed
+        }
+        #expect(s.record[2]?.detail.contains("not a git checkout") == true)
+        #expect(creates.withValue { $0 } == 0, "nothing was created from lost metadata")
+    }
+
     @Test func aSettledThreadIsClosedWithItsCheckout() async throws {
         let s = try await Setup()
         defer { s.stop() }
