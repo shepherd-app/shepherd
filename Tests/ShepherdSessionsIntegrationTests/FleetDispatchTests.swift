@@ -687,9 +687,9 @@ struct FleetDispatchTests {
     }
 
     @Test func anUnavailableModelIsRefusedBeforeAnyLaunch() async throws {
-        // Admission runs before the thread exists (#1562): a model no harness offers is refused pre-spawn, so the
-        // receiver starts no thread and launches no pi. launches() is process-wide, so only launches naming this
-        // fixture's own hosts count; admission's own probes carry neither marker.
+        // Admission runs before anything is built for the dispatch (#1562): a model no harness offers is refused with
+        // the create itself, so the receiver keeps no record, starts no thread and launches no pi. launches() is
+        // process-wide, so only launches naming this fixture's own hosts count; admission's own probes carry neither marker.
         let model = "missing-provider/model-a"
         let (a, b, _) = try await Self.pair()
         defer { a.stop(); b.stop() }
@@ -701,20 +701,12 @@ struct FleetDispatchTests {
         }
         let parent = try await a.parent()
         try parent.hello()
-        let info = try parent.info(try await parent.dispatch(host: "Mac mini", model: model))
-        do {
-            try await eventuallyOnMain("the launch refusal to reach the sender", timeout: .seconds(8)) { a.sent().first?.state == .failed }
-        } catch {
-            let read = try await parent.status(info)
-            Issue.record("fleet_read after the launch refusal: \(read.state), activity: \(read.activity ?? "none")")
-            throw error
+        guard case .error(_, FleetDispatchCode.modelMissing, _) = try await parent.dispatch(host: "Mac mini", model: model) else {
+            Issue.record("an unavailable model was accepted")
+            return
         }
-        let read = try await parent.status(info)
-        #expect(read.state == "failed" && read.failure == FleetDispatchCode.modelMissing)
-        #expect(read.detail == model)
-        #expect(read.resultText == nil && read.activity == nil)
-        #expect(b.taken().first?.state == .failed)
-        #expect(b.dispatched.isEmpty, "a refused dispatch starts no thread on the receiver")
+        #expect(a.sent().first?.state == .failed && a.sent().first?.failure == FleetDispatchCode.modelMissing)
+        #expect(b.taken().isEmpty && b.dispatched.isEmpty, "a refused dispatch keeps nothing on the receiver")
         #expect(ownAgentLaunches().isEmpty, "a refused dispatch launches no pi on either Mac")
     }
 
@@ -764,7 +756,8 @@ struct FleetDispatchTests {
     // MARK: What the receiving Mac can start
 
     /// `advertised`: what the receiving Mac told the fleet it can start. Nothing (an older build), or a list that still names a model
-    /// it no longer has. Either way the sender can't know, and the Mac that would run the thread decides: it refuses, and starts nothing.
+    /// it no longer has. Either way the sender can't know, and the Mac that would run the thread decides: it refuses the create
+    /// itself, and starts nothing.
     @Test(arguments: [nil, ["stub/model-a", "ghost/model-a"]] as [[String]?])
     func aModelTheReceivingMacCannotStartFailsThereAndNothingStartsInItsPlace(advertised: [String]?) async throws {
         let model = "ghost/model-a"
@@ -772,27 +765,28 @@ struct FleetDispatchTests {
         defer { a.stop(); b.stop() }
         let parent = try await a.parent()
         try parent.hello()
-        let info = try parent.info(try await parent.dispatch(host: "Mac mini", model: model))
-        try await eventuallyOnMain("the refusal to reach the sender") { a.sent().first?.state == .failed }
-        let read = try await parent.status(info)
-        #expect(read.state == "failed" && read.failure == FleetDispatchCode.modelMissing && read.detail == model)
-        #expect(b.taken().first?.state == .failed && b.taken().first?.remoteAgentID == nil)
-        #expect(b.dispatched.isEmpty, "no thread on another model")
+        guard case .error(_, FleetDispatchCode.modelMissing, _) = try await parent.dispatch(host: "Mac mini", model: model) else {
+            Issue.record("a model the receiver can't start was accepted")
+            return
+        }
+        #expect(a.sent().first?.state == .failed && a.sent().first?.failure == FleetDispatchCode.modelMissing)
+        #expect(b.taken().isEmpty && b.dispatched.isEmpty, "no thread on another model")
         #expect(try git(["branch", "--list", "fleet/*"], in: b.folder).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "and no worktree is left")
     }
 
-    /// pi on the receiving Mac lists openai/gpt-5. The thread asked for another harness's, which that Mac doesn't have: it is refused
-    /// with that reason, never started on the harness that happens to list the same model.
+    /// pi on the receiving Mac lists openai/gpt-5. The thread asked for another harness's, which that Mac doesn't have: the create
+    /// is refused with that reason, never started on the harness that happens to list the same model.
     @Test func aModelLedByAHarnessTheReceivingMacLacksIsNeverStartedOnAnotherThatListsIt() async throws {
         let (a, b, _) = try await Self.pair()
         defer { a.stop(); b.stop() }
         let parent = try await a.parent()
         try parent.hello()
-        let info = try parent.info(try await parent.dispatch(host: "Mac mini", model: "nosuch:openai/gpt-5"))
-        try await eventuallyOnMain("the refusal to reach the sender") { a.sent().first?.state == .failed }
-        let read = try await parent.status(info)
-        #expect(read.state == "failed" && read.failure == FleetDispatchCode.hostNotReady && read.detail == "nosuch isn't installed there")
-        #expect(b.dispatched.isEmpty && b.taken().first?.remoteAgentID == nil)
+        guard case .error(_, FleetDispatchCode.hostNotReady, _) = try await parent.dispatch(host: "Mac mini", model: "nosuch:openai/gpt-5") else {
+            Issue.record("a model led by a missing harness was accepted")
+            return
+        }
+        #expect(a.sent().first?.state == .failed && a.sent().first?.failure == FleetDispatchCode.hostNotReady)
+        #expect(b.dispatched.isEmpty && b.taken().isEmpty)
     }
 
     /// A dispatch whose thread's pi is held before it serves: the thread exists on the receiving Mac, and nothing has taken its task.

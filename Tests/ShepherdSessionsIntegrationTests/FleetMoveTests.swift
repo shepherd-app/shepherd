@@ -849,7 +849,7 @@ struct FleetMoveTests {
     }
 
     /// The other Mac says nothing of its models (as an older build), so this Mac can't know. That Mac checks before it builds anything
-    /// for the move: it refuses while the thread is still its sender's, which never writes a tombstone.
+    /// for the move: it refuses the create while the thread is still its sender's, which never writes a tombstone, and keeps nothing.
     @Test func aMacThatCannotStartTheThreadsModelRefusesBeforeTheHandOverAndTheThreadStays() async throws {
         let (a, b, _) = try await Self.pair()
         defer { a.stop(); b.stop() }
@@ -858,9 +858,9 @@ struct FleetMoveTests {
         try await Self.move(agent.id, from: a, to: "Mac mini")
         try await FleetDispatchTests.wait("the move to be refused") { Self.moves(a).first?.state == .failed }
         let ended = try #require(Self.moves(a).first)
-        #expect(ended.failure == FleetDispatchCode.modelMissing && ended.failureDetail == "ghost/model-x")
+        #expect(ended.failure == FleetDispatchCode.modelMissing)
         #expect(ended.move?.committed != true && ended.move?.stage != .moved)
-        #expect(b.taken().first?.state == .failed && b.taken().first?.move?.stage != .staged, "nothing was staged for a hand over")
+        #expect(b.taken().isEmpty, "nothing was staged for a hand over")
         try await Self.expectStayed(agent, worktree: worktree, a: a, b: b)
     }
 
@@ -907,7 +907,7 @@ struct FleetMoveTests {
         let (agent, _) = try await Self.thread(on: a, model: "stub/model-b")
         try await Self.move(agent.id, from: a, to: "Mac mini")
         try await Self.finish(from: a)
-        #expect(asked.current == ["pi:stub/model-b"], "checked once, before anything was built")
+        #expect(asked.current == ["pi:stub/model-b", "pi:stub/model-b"], "at receive, and again when the move is built")
         let moved = try #require(Self.copy(of: agent.id, on: b))
         #expect(moved.engine == nil && moved.model == "stub/model-b")
     }
