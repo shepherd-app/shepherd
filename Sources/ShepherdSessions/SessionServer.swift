@@ -4046,17 +4046,17 @@ public final class SessionServer: @unchecked Sendable {
         let sessionID = thread?.piSessionID ?? agent.effectivePiSessionID
         let stale = NativeOutcome.result(.failure(code: "stale_session", message: "The transcript changed. Nothing was copied."))
         guard expectedSessionID == nil || expectedSessionID == sessionID else { completion(stale); return }
-        let root = pi.sessionsRoot
+        let root = pi.sessionsRoot, origins = originStore
         let harness = agent.engine.flatMap { harnesses[$0] }
         DispatchQueue.global(qos: .userInitiated).async {
             // The recorded folder, gone or not: the conversation is kept under its name.
             let cwd = (leaf.cwd as NSString).expandingTildeInPath
             let result = if let harness {
                 KestrelSessionFile.transcriptSnapshot(transcript: harness.transcript(sessionID: sessionID, cwd: cwd),
-                                                      sessionID: sessionID, beforeEntryID: beforeEntryID)
+                                                      sessionID: sessionID, beforeEntryID: beforeEntryID, origins: origins)
             } else {
                 PiSessionFile.transcriptSnapshot(file: PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root),
-                                                 sessionID: sessionID, beforeEntryID: beforeEntryID)
+                                                 sessionID: sessionID, beforeEntryID: beforeEntryID, origins: origins)
             }
             self.queue.async {
                 guard authorized(), !self.movingThreads.contains(agent.id),

@@ -50,6 +50,8 @@ public struct NativeQueueStackRow: Equatable, Identifiable, Sendable {
     public var held: Bool
     /// Waiting human input that may move to a subagent (trusted worker reports stay in this thread).
     public var canRunInSubagent = false
+    /// Its words can be edited (`NativeQueuedMessage.isEditable`).
+    public var editable = false
 
     public var isQueued: Bool {
         if case .queued = kind { return true }
@@ -71,7 +73,7 @@ public enum NativeQueueStack {
         func row(_ message: NativeQueuedMessage, _ kind: NativeQueueStackRow.Kind) -> NativeQueueStackRow {
             NativeQueueStackRow(id: message.id.uuidString, kind: kind, message: message.id, text: message.queueLine,
                                 images: message.images.map { $0.name ?? "Image" }, held: message.held,
-                                canRunInSubagent: message.canRunInSubagent)
+                                canRunInSubagent: message.canRunInSubagent, editable: message.isEditable)
         }
         func placeholder(_ undo: NativeQueueUndo) -> NativeQueueStackRow {
             NativeQueueStackRow(id: undo.id, kind: undo.cleared ? .cleared(count: undo.messages.count) : .deleted,

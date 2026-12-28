@@ -57,6 +57,10 @@ extension NativeUserBubble {
 }
 
 extension NativeQueuedMessage {
+    /// Whether Up next offers Edit: a person's message still waiting. What threads reported is read-only, since its text is the
+    /// host's framing and an edit would turn it into the person's words.
+    public var isEditable: Bool { state == .queued && workReports.isEmpty }
+
     /// How it reads in Up next: a capture as its note, a delivery of reports as its card's title, anything else as typed.
     public var queueLine: String {
         let reports = workReports

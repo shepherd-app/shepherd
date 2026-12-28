@@ -79,13 +79,11 @@ public enum NativeQueueRules {
         items.filter { $0.entry.state == .queued }.firstIndex { $0.entry.id == id }
     }
 
-    /// Replaces a queued item's text. Steering items cannot change: pi already has them.
+    /// Replaces a queued item's text. Steering items cannot change (pi already has them), nor can what threads reported.
     @discardableResult
     public static func edit<T: NativeQueueEntry>(_ id: UUID, text: String, in items: inout [T]) -> Bool {
-        guard let index = items.firstIndex(where: { $0.entry.id == id && $0.entry.state == .queued }) else { return false }
+        guard let index = items.firstIndex(where: { $0.entry.id == id && $0.entry.isEditable }) else { return false }
         items[index].entry.text = text
-        // An edit is the person's, even one that changes nothing, as the host rules.
-        items[index].entry.workReportBatch = nil
         items[index].entry.held = false
         return true
     }

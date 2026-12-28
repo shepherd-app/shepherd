@@ -223,10 +223,10 @@ struct ClaudeHarnessTests {
         let snapshot = try #require(KestrelSessionFile.preview(transcript: file, sessionID: "thread-a", model: "anthropic/sonnet", thinking: nil, originStore: nil))
         #expect(snapshot.messages.map(\.role) == ["user", "assistant"])
         #expect(snapshot.messages.last?.blocks.last?.text == "Friday.")
-        let copy = KestrelSessionFile.transcriptSnapshot(transcript: file, sessionID: "thread-a", beforeEntryID: nil)
+        let copy = KestrelSessionFile.transcriptSnapshot(transcript: file, sessionID: "thread-a", beforeEntryID: nil, origins: nil)
         guard case .snapshot(let page) = copy else { Issue.record("Copy Transcript failed"); return }
         #expect(page.messages.count == 2)
-        #expect(KestrelSessionFile.transcriptText(file: file) == "user: Which date?\n\nassistant: Friday.")
+        #expect(KestrelSessionFile.transcriptText(file: file, sessionID: "s", origins: nil) == "user: Which date?\n\nassistant: Friday.")
         let sessions = root.appendingPathComponent("pi/sessions")
         let id = AgentID()
         let found = await PaletteContentSearch.search(query: "friday", agents: [(id, "thread-a", root.path)], sessionsRoot: sessions,
@@ -236,7 +236,7 @@ struct ClaudeHarnessTests {
         let child = try #require(forked)
         #expect(child != "thread-a")
         let imported = try #require(PiSessionFile.file(sessionID: child, cwd: root.path, sessionsRoot: sessions))
-        #expect(PiSessionFile.transcript(file: imported)?.contains("Friday.") == true)
+        #expect(PiSessionFile.transcript(file: imported, sessionID: "s", origins: nil)?.contains("Friday.") == true)
         let back = try #require(HarnessHistory.seed(transcript: file))
         let saved = try JSONSerialization.jsonObject(with: back) as? [String: Any]
         #expect((saved?["messages"] as? [Any])?.count == 2)
