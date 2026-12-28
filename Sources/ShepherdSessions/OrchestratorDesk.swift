@@ -22,9 +22,6 @@ final class OrchestratorDesk {
     private let hosting: ThreadHosting
     /// Threads whose turn was seen running in this host's run: only the end of one of those is news.
     private var working: Set<AgentID> = []
-    /// What each watched worker's last message hashed to when its turn began: only words the turn itself printed
-    /// can carry its printed quota notice, never the previous turn's left standing by a turn that printed nothing.
-    private var turnBeganText: [AgentID: Int] = [:]
     private var lastSeen: [AgentID: Date] = [:]
     private let startedAt = Date()
     /// Told to go on after this host's start. Once each.
@@ -309,7 +306,7 @@ final class OrchestratorDesk {
     func stop(_ id: AgentID) async throws {
         let threads = try await change(id) { lead, now in lead.stop(at: now) }
         approvals[id] = nil
-        for thread in threads { working.remove(thread); turnBeganText[thread] = nil; server.stopThread(thread) }
+        for thread in threads { working.remove(thread); server.stopThread(thread) }
         server.stopThread(id)
     }
 
@@ -440,10 +437,7 @@ final class OrchestratorDesk {
         guard let id = leadID(of: agent) else { return }
         switch status {
         case .working:
-            // Once per turn: a repeated report mid-turn must not move the baseline past words already printed.
-            if working.insert(agent).inserted, let words = server.lastAssistantText(agent) {
-                turnBeganText[agent] = words.hashValue
-            }
+            working.insert(agent)
             continued.insert(agent)
             guard let state = lead(id)?.work(of: agent)?.state, state != .working else { return }
             Task { await note(id) { lead, now in lead.workingAgain(agent, at: now) } }
@@ -460,26 +454,25 @@ final class OrchestratorDesk {
     }
 
     private func turnEnded(_ agent: AgentID, _ failure: TurnFailure?, lead id: AgentID) async {
-        let text = server.lastAssistantText(agent) ?? ""
-        // Only words the turn itself printed can carry its printed quota notice: the last message of a turn that
-        // printed nothing new is the previous turn's, which must never fail over an unrelated failure. A turn the
-        // desk did not see begin (one a restart took over mid-turn) reads as fresh.
-        let fresh = turnBeganText[agent] != .some(text.hashValue)
-        turnBeganText[agent] = nil
+        // The turn's own last words, when it printed any: never a previous turn's, so a stale notice cannot fail
+        // over an unrelated failure, while a repeated identical notice still counts as new.
+        let printed = server.lastTurnAssistantText(agent)
+        let exhausted = printed.map(ProviderLimit.isQuotaExhaustion) ?? false
         if let failure {
             let reason = failure.message ?? "Its turn failed."
             // A quota the harness printed as the turn's last words rather than as its failure (Antigravity's quota
             // notice, which never reaches the failure for secrecy) limits the turn as surely as the failure does.
-            if ProviderLimit.isLimit(reason) || (fresh && ProviderLimit.isQuotaExhaustion(text)),
+            if ProviderLimit.isLimit(reason) || exhausted,
                await moveOffLimit(agent, lead: id, reason: reason) { return }
             await note(id) { lead, now in lead.turnFailed(agent, reason, at: now) }
-        } else if fresh, ProviderLimit.isQuotaExhaustion(text) {
+        } else if exhausted {
             // A limit printed as the turn's last words instead of failing it: the work moves providers rather than
             // being reported as finished, so it resumes instead of stalling with its edits uncommitted. A printed
             // notice the work cannot move off records the turn as failed, never as finished.
-            if await moveOffLimit(agent, lead: id, reason: text) { return }
-            await note(id) { lead, now in lead.turnFailed(agent, text, at: now) }
+            if await moveOffLimit(agent, lead: id, reason: printed ?? "") { return }
+            await note(id) { lead, now in lead.turnFailed(agent, printed ?? "Its provider's limit was reached.", at: now) }
         } else {
+            let text = server.lastAssistantText(agent) ?? ""
             // Only the lookup callback distinguishes an authoritative absence from an offline cached result.
             await server.pullRequestLinks?.refresh(agent)
             await noting?.value
@@ -762,11 +755,35 @@ enum ProviderLimit {
     /// A limit a harness printed as the turn's last words instead of failing it (Antigravity's "Individual quota
     /// reached. Please upgrade your subscription to increase your limits. Resets in ..."). Only a line that stands
     /// alone as a recognized provider notice counts: a worker's own prose can mention quotas and rate limits in
-    /// passing ("Fixed handling of Too Many Requests and added tests"), quote them, or report a limit of its own
-    /// ("I hit the usage limit, so I stopped here"), and none of that is the harness speaking.
+    /// passing ("Fixed handling of Too Many Requests and added tests"), quote them, fence them as examples, or
+    /// report a limit of its own ("I hit the usage limit, so I stopped here"), and none of that is the harness
+    /// speaking.
     static func isQuotaExhaustion(_ text: String) -> Bool {
-        text.split(separator: "\n").map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }).filter({ !$0.isEmpty })
-            .contains(where: isNoticeLine)
+        noticeLines(text).contains(where: isNoticeLine)
+    }
+
+    /// The message's lines outside fenced code blocks: a fenced quota example in a successful report is the
+    /// worker showing its work, not the harness failing. An unclosed fence runs to the end, as it renders.
+    private static func noticeLines(_ text: String) -> [String] {
+        var lines: [String] = []
+        var fence: Character? = nil
+        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let open = fence {
+                let stripped = line.filter { $0 != " " && $0 != "\t" }
+                if stripped.count >= 3, stripped.allSatisfy({ $0 == open }) { fence = nil }
+                continue
+            }
+            if line.hasPrefix("```") || line.hasPrefix("~~~") {
+                let mark = line.first!
+                let rest = line.dropFirst(line.prefix(while: { $0 == mark }).count)
+                // A span that opens and closes on one line ("```quota exceeded```") is prose, not a block.
+                if !rest.contains(String(repeating: mark, count: 3)) { fence = mark }
+                continue
+            }
+            if !line.isEmpty { lines.append(line) }
+        }
+        return lines
     }
 
     /// Whether one line of a turn's last message is a provider's limit notice on its own: Antigravity's quota

@@ -100,6 +100,18 @@ struct OrchestratorDeskTests {
             try reporters[work]?.send(.setAgentStatus(agentID: id, status: .done))
         }
 
+        /// A follow-up turn ends once the stub answers it: the last message is no longer `before` and the run
+        /// settled. Waiting on the opening reply instead would end the turn before the stub answers.
+        func finishesAfter(_ work: Int, _ before: String?) async throws {
+            try await runs(work)
+            let id = try #require(record[work]?.threadID)
+            try await eventuallyOnMain("W\(work)'s turn to end", timeout: .seconds(30)) {
+                self.h.server.lastAssistantText(id) != before
+                    && self.h.server.queue.sync { self.h.server.rpcThread(forAgent: id)?.running == false }
+            }
+            try reporters[work]?.send(.setAgentStatus(agentID: id, status: .done))
+        }
+
         func mailStatus(_ status: AgentStatus) async throws {
             try mail.send(.setAgentStatus(agentID: lead, status: status))
             try await eventuallyOnMain("lead status") { self.h.server.state.agents.first { $0.id == self.lead }?.status == status }
@@ -470,6 +482,59 @@ struct OrchestratorDeskTests {
         #expect(s.thread(1)?.engine != .muse, "the thread never moves")
         #expect(s.record.updates.contains { $0.work == 1 && $0.kind == .failed }, "the lead hears it failed")
         #expect(!s.record.updates.contains { $0.work == 1 && $0.kind == .finished }, "it never settles as successful")
+    }
+
+    @Test func repeatedIdenticalPrintedQuotaMovesAgain() async throws {
+        let catalog = ModelListing(models: ["anthropic/claude-opus-4-5"], defaultModel: "anthropic/claude-opus-4-5")
+        let s = try await Setup(modelCatalog: { catalog }, isolatedPi: true)
+        defer { s.stop() }
+        try configureMultiHarnesses(on: s)
+        s.h.server.setHarnesses(["pi": true, "muse": true, "antigravity": true, "kestrel": false, "claude": false, "codex": false])
+        _ = try await s.desk.perform(.setFallbacks(models: [
+            "muse:meta/muse-spark-1.3",
+            "antigravity:google/gemini-4-neon-high",
+        ]), from: s.lead)
+        try await s.dispatch(.init(title: "Repeat quota", brief: "quota-text", model: "anthropic/claude-opus-4-5"))
+        try await s.finishes(1)
+        try await eventuallyOnMain("W1 to move from Pi to Muse", timeout: .seconds(40)) {
+            s.record[1]?.model == "muse:meta/muse-spark-1.3" && s.thread(1)?.engine == .muse
+        }
+        let worker = try #require(s.thread(1)?.id)
+        let branch = s.record[1]?.branch
+        // Let the continuation turn on Muse settle before sending again, so the next quota turn stands alone.
+        let moved = try #require(s.h.server.lastAssistantText(worker))
+        try await eventuallyOnMain("the continuation turn to settle", timeout: .seconds(30)) {
+            s.h.server.lastAssistantText(worker) != moved
+                && s.h.server.queue.sync { s.h.server.rpcThread(forAgent: worker)?.running == false }
+        }
+        // The moved worker hits the same quota again, printing the identical notice as a new turn: still new.
+        let settled = s.h.server.lastAssistantText(worker)
+        _ = try await s.desk.perform(.send(work: 1, text: "quota-text"), from: s.lead)
+        try await s.finishesAfter(1, settled)
+        try await eventuallyOnMain("W1 to move from Muse to Antigravity on the repeated notice", timeout: .seconds(40)) {
+            s.record[1]?.model == "antigravity:google/gemini-4-neon-high" && s.thread(1)?.engine == .antigravity
+        }
+        #expect(s.record[1]?.threadID == worker, "the same live worker thread moves, in place")
+        #expect(s.record[1]?.branch == branch, "its branch is unchanged")
+        #expect(s.record.work.count == 1, "no duplicate work item is dispatched")
+    }
+
+    @Test func fencedQuotaExampleFinishesNormally() async throws {
+        let catalog = ModelListing(models: ["anthropic/claude-opus-4-5"], defaultModel: "anthropic/claude-opus-4-5")
+        let s = try await Setup(modelCatalog: { catalog }, isolatedPi: true)
+        defer { s.stop() }
+        try configureMultiHarnesses(on: s)
+        s.h.server.setHarnesses(["pi": true, "muse": true, "antigravity": false, "kestrel": false, "claude": false, "codex": false])
+        // A fallback is approved, so a false positive would move: the fenced example must not.
+        _ = try await s.desk.perform(.setFallbacks(models: ["muse:meta/muse-spark-1.3"]), from: s.lead)
+        try await s.dispatch(.init(title: "Fenced quota", brief: "quota-fenced", model: "anthropic/claude-opus-4-5"))
+        try await s.finishes(1)
+        try await eventuallyOnMain("W1 to finish its turn", timeout: .seconds(30)) {
+            s.record[1]?.state == .inReview
+        }
+        #expect(s.record[1]?.model == "anthropic/claude-opus-4-5", "the work stays on its model")
+        #expect(s.thread(1)?.engine != .muse, "the thread never moves")
+        #expect(s.record.updates.contains { $0.work == 1 && $0.kind == .finished }, "the lead hears it finished")
     }
 
     @Test func stopEndsWhatRunsAndKeepsWhatWaitsFromStarting() async throws {

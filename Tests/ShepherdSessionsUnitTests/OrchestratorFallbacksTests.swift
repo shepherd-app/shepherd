@@ -150,6 +150,13 @@ struct OrchestratorFallbacksTests {
         #expect(!ProviderLimit.isQuotaExhaustion("Status: quota reached"))
         #expect(!ProviderLimit.isQuotaExhaustion("Done. The pull request is ready."))
         #expect(!ProviderLimit.isQuotaExhaustion(""))
+        // Fenced quota examples in a successful report are the worker showing its work, not the harness failing.
+        #expect(!ProviderLimit.isQuotaExhaustion("Fixed the handler. For example:\n```\nquota exceeded\n```\nAll covered."))
+        #expect(!ProviderLimit.isQuotaExhaustion("~~~\nToo many requests.\n~~~\nRetried with backoff."))
+        #expect(!ProviderLimit.isQuotaExhaustion("```quota exceeded```"))
+        #expect(!ProviderLimit.isQuotaExhaustion("Notes:\n```\nIndividual quota reached."))
+        // A notice outside the fence still counts.
+        #expect(ProviderLimit.isQuotaExhaustion("```\nquota exceeded\n```\nIndividual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h."))
     }
 
     @Test func canonicalTrimsAndNormalizesHarnessPrefix() {
