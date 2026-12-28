@@ -25,7 +25,7 @@ struct ShepherdToolsExtensionsTests {
                                              "project_assign", "project_follow_up", "project_resolve", "project_outcome", "project_list_spaces",
                                              "project_propose_space", "project_no_reply", "project_remember", "project_pin", "project_unpin",
                                              "project_set_reminder", "project_cancel_reminder", "project_ask_decision", "project_close_decision"]
-    private static let orchestrator = ["orchestrator_dispatch", "orchestrator_send", "orchestrator_status", "orchestrator_finish", "orchestrator_fallbacks"]
+    private static let orchestrator = ["orchestrator_dispatch", "orchestrator_send", "orchestrator_status", "orchestrator_finish", "orchestrator_fallbacks", "orchestrator_review"]
     private static let project = #"{"projectID":"p1","goal":"ship"}"#
 
     /// A driver that lists a few of its tools, and one of its own that no thread is offered.
@@ -210,6 +210,11 @@ struct ShepherdToolsExtensionsTests {
         #expect(try property("project_set_reminder", "inMinutes", coordinator)["maximum"] as? Int == 10_080)
         #expect(try property("project_ask_decision", "options", coordinator)["minItems"] as? Int == 2)
         #expect(try schema(tool("project_read", coordinator))["additionalProperties"] as? Bool == false)
+        let work = try property("orchestrator_dispatch", "work", ["SHEPHERD_ORCHESTRATOR": "1"])
+        let item = try #require(work["items"] as? [String: Any])
+        let fields = try #require(item["properties"] as? [String: Any])
+        let speed = try #require(fields["speed"] as? [String: Any])
+        #expect(speed["enum"] as? [String] == ["standard", "fast"])
         #expect(try property("orchestrator_dispatch", "work", ["SHEPHERD_ORCHESTRATOR": "1"])["maxItems"] == nil, "no limit on how much is dispatched")
     }
 

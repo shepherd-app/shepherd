@@ -211,14 +211,14 @@ extension ShepherdViewModel {
         }
         // The prompt shows while the host's pi starts, as the row the host's first snapshot carries.
         let empty = PiSessionPreview.empty(sessionID: "", model: config.model ?? PiConfig.defaultModel(in: pi.home),
-                                           thinking: config.thinking?.rawValue)
+                                           thinking: config.thinking.rawValue)
         threadStores.store(for: id).preview(opening.map { $0.preview(empty) } ?? empty)
         let start = RemoteThreadStart(
             spaceID: space?.id, cwd: space == nil ? nil : config.workingDirectory, model: config.model, thinking: config.thinking,
             serviceTier: config.serviceTier, initialPrompt: config.initialPrompt, initialImages: config.initialImages,
             name: config.initialName, piSessionID: config.piSessionID, agentID: id,
             worktreeBranch: config.worktreeBranch, worktreeBase: config.worktreeBase, worktreePath: config.worktreePath,
-            worktreeBranchExists: config.worktreeBranchExists ? true : nil)
+            worktreeBranchExists: config.worktreeBranchExists ? true : nil, thinkingPicked: config.requestedThinking == nil ? nil : true)
         let show = { @MainActor [weak self] in
             guard let self else { return }
             if selectAfter {

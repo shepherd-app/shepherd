@@ -20,6 +20,27 @@ extension ShepherdViewModel {
                     case .failed(let code, let message): answer(.failed(code: code, message: message))
                     }
                 }
+            case .confirmFastSpawn(let sender, let model, let cwd, let prompt):
+                let denied = AppRelayResult.failed(code: "not_approved", message: "Fast was not approved.")
+                // `NSApp.mainWindow` is nil whenever the app is inactive: resolve the one main window and present on
+                // it while it is visible, without stealing focus. A closed or hidden window stays fail-closed.
+                guard let thread = self.state.agents.first(where: { $0.id == sender }),
+                      let window = MainWindow.window, window.isVisible, window.attachedSheet == nil else { return answer(denied) }
+                let alert = NSAlert()
+                alert.messageText = "Start one thread at Fast speed?"
+                alert.informativeText = "Fast responses are billed at a higher rate. This applies only to the new thread.\n\n"
+                    + "Requested by: \(thread.name.prefix(80))\nModel: \(model.prefix(120))\nFolder: \(cwd.prefix(180))\n\nTask: \(prompt.prefix(400))"
+                    + (prompt.count > 400 ? "…" : "")
+                alert.addButton(withTitle: "Cancel")
+                alert.addButton(withTitle: "Start Fast")
+                alert.beginSheetModal(for: window) { response in
+                    answer(response == .alertSecondButtonReturn ? .done(text: "approve_fast") : denied)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 55) { [weak window, weak alert] in
+                    if let window, let alert, window.attachedSheet === alert.window {
+                        window.endSheet(alert.window, returnCode: .cancel)
+                    }
+                }
             case .confirmSpaceDelete(let id):
                 // As `handleProjectRequest(.delete)`: the dialog shows; the user confirms or not.
                 guard self.state.spaces.contains(where: { $0.id == id && !$0.hidden }) else {
@@ -271,6 +292,13 @@ extension ShepherdViewModel {
             loadWholeFile: { [weak self] fileID in self?.loadWholeFile(session, fileID: fileID) },
             loadBranches: { [weak self] in self?.loadChangesBranches(session) },
             copyPatch: { [weak self] command in self?.copyChangesPatch(session, asCommand: command) },
+            baseRepair: remote ? nil : BaseRepair(
+                branches: { [weak self] in
+                    guard let self, let cwd = self.checkoutDirectory(of: session.agentID) else { throw BranchGit.Failure(message: "This thread has no checkout.") }
+                    return try await self.branchPickerList(cwd: cwd, agent: session.agentID)
+                },
+                choose: { [weak self] base in self?.chooseBase(base, for: session.agentID) },
+                fetch: { [weak self] in self?.fetchOrigin(session.agentID) }),
             discard: { [weak self] in self?.discardReviewComments(session) },
             toggleMaximized: owner.map { owner in { [weak self] in self?.toggleSidePaneMaximized(owner) } }
         )
@@ -503,12 +531,28 @@ extension ShepherdViewModel {
             guard !Task.isCancelled, isCurrent(session) else { return }
             guard let overview = try? await engine.overview(), !Task.isCancelled, isCurrent(session) else { return }
             session.overview = overview
-            if !session.scopeChosen, session.sentAt == nil, overview.repository != nil, overview.defaultScope != session.scope,
+            session.basePreference = reviewBasePreference(session)
+            let opens = changesDefaultScope(overview, preference: session.basePreference)
+            if !session.scopeChosen, session.sentAt == nil, overview.repository != nil, opens != session.scope,
                session.scope.kind != .lastTurn {
-                session.scope = overview.defaultScope
+                session.scope = opens
                 loadChanges(session, keepingOverview: true)
             }
         }
+    }
+
+    /// The base the reviewed thread's Changes compares against, as its worktree or space names it, here or on its host.
+    func reviewBasePreference(_ session: ReviewSession) -> String? {
+        if let ref = remoteReviews.first(where: { $0.value === session })?.key {
+            guard let state = remoteHosts.allConnections.first(where: { $0.id == ref.hostID })?.state else { return nil }
+            return state.agents.first { $0.id == ref.agentID }?.changesBase(in: state)
+        }
+        return agent(id: session.agentID)?.changesBase(in: state)
+    }
+
+    /// The thread's open Changes reads again: its branch, base or upstream moved.
+    func reloadChanges(of id: AgentID) {
+        for session in reviewSessions.values where session.agentID == id && session.engine != nil { loadChanges(session) }
     }
 
     /// Picks what the pane compares, and loads it.

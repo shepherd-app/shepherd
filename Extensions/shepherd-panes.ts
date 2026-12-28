@@ -695,10 +695,7 @@ export default function shepherdPanes(pi: ExtensionAPI) {
   });
 
   // ---- peer threads --------------------------------------------------------
-  // Every tool here that touches another thread is for what the user asked for in this
-  // conversation. Calls need no approval dialog or permission setting. The words say so first,
-  // because a model reads them before it acts. Authorization
-  // is the host's: nothing here decides whether a call is allowed.
+  // Peer messaging needs no approval dialog. The host authorizes billable Fast spawns separately.
 
   const ONLY_WHEN_ASKED =
     "Only when the user explicitly asks you to, in this conversation. Never on your own initiative: " +
@@ -989,7 +986,7 @@ export default function shepherdPanes(pi: ExtensionAPI) {
         "in ~/src/api and have it fix the build\". ") +
       "It runs on its own: stopping you doesn't stop it. place: checkout works in cwd " +
       "as it is; worktree starts a new worktree from cwd's commit (your uncommitted edits don't go with it), on branch if given. " +
-      "Returns the new agent's id. No confirmation is required.",
+      "Returns the new agent's id. Fast may require user confirmation. If refused, stop; do not retry.",
     promptSnippet: line(deferPeers, threadsStartThreads ? "Start a new agent thread for separate work"
       : "Start a new agent thread, only when the user explicitly asked you to"),
     ...later(deferPeers, PEERS),
@@ -1005,13 +1002,17 @@ export default function shepherdPanes(pi: ExtensionAPI) {
       model: Type.Optional(Type.String({ description: harnesses.length > 1
         ? "Pin the new thread's model as its harness lists it (provider/id, e.g. anthropic/claude-fable-5-1); omit for the harness's default"
         : "Pin the new thread's model (a pi model id such as claude-fable-5-1); omit for Shepherd's default" })),
+      speed: Type.Optional(Type.Union([Type.Literal("standard"), Type.Literal("fast")], { description: "standard (normal) or fast (higher cost, supported Codex models only). Omit for the user's new-thread default. Request fast only if explicitly asked; never infer it from your own speed." })),
       thinking: Type.Optional(Type.String({ description: "Pin its reasoning level: off, minimal, low, medium, high, xhigh or max; omit for the default" })),
     }),
     async execute(_toolCallId, params, signal) {
       // Another harness's model is led by its id, as New thread names it ("kestrel:openai-codex/gpt-6"); the host checks it is on.
       const harness = typeof params.harness === "string" && params.harness !== "pi" ? params.harness : undefined;
       const model = harness ? `${harness}:${params.model ?? ""}` : params.model;
-      const reply = await request({ type: "spawnAgent", cwd: params.cwd || process.cwd(), prompt: params.prompt,
+      if (params.speed !== undefined && params.speed !== "standard" && params.speed !== "fast") {
+        throw new Error("speed must be standard or fast");
+      }
+      const reply = await request({ type: "spawnAgent", speed: params.speed, cwd: params.cwd || process.cwd(), prompt: params.prompt,
         ...(model ? { model } : {}), ...(params.thinking ? { thinking: params.thinking } : {}),
         ...(params.place ? { place: params.place } : {}), ...(params.branch ? { branch: params.branch } : {}) },
         signal, PEER_TIMEOUT_MS);
@@ -1132,7 +1133,7 @@ export default function shepherdPanes(pi: ExtensionAPI) {
       label: "Dispatch to Another Mac",
       description:
         "Send separate work to another Mac: it runs as a new thread on a fresh branch at this thread's commit. " +
-        "Give the task and the context it needs. host: omit or \"auto\", or a name from fleet_hosts. " +
+        "Explicit speed is unsupported. Give the task and the context it needs. host: omit or \"auto\", or a name from fleet_hosts. " +
         "Returns a dispatch id; the host may refuse. The result comes back as a message.",
       promptSnippet: line(deferFleet, "Send separate work to another Mac"),
       ...fleetShared,
@@ -1144,6 +1145,7 @@ export default function shepherdPanes(pi: ExtensionAPI) {
         thinking: Type.Optional(Type.String({ description: "Pin the reasoning level; omit for the default" })),
       }),
       async execute(toolCallId, params, signal) {
+        if ("speed" in params) throw new Error("Fleet cannot guarantee an explicit speed. Do not retry with another speed or model.");
         const host = params.host?.trim();
         const named = host && host.toLowerCase() !== "auto" ? host : undefined;
         const { reply, failure } = await fleetCall({

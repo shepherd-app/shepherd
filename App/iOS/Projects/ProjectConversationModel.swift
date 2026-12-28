@@ -65,10 +65,8 @@ struct ProjectConversationModel {
     func levels(_ store: NativeThreadStore, engine: AgentEngine, listing: ModelListing?, allLevels: Bool) -> [NativeThinkingLevel] {
         if let lead { return lead.levels }
         if serving(store) {
-            let id = modelID(store, engine: engine)
-            let levels = NativeThinkingLevel.live(store.thinkingLevels, engine: engine, catalog: id.flatMap { listing?.thinkingLevels?[$0] })
             return NativeThinkingLevel.offered(thinking: store.thinking, supportedActions: store.supportedActions,
-                                               model: id, listing: listing, levels: levels, reported: store.snapshot?.thinkingLevels != nil) ? levels : []
+                                               model: modelID(store, engine: engine), listing: listing, levels: store.thinkingLevels) ? store.thinkingLevels : []
         }
         guard chooseThinking != nil else { return [] }
         guard let id = modelID(store, engine: engine), let listing, listing.models.contains(id) else { return NativeThinkingLevel.fallback }

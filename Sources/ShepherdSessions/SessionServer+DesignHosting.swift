@@ -137,21 +137,19 @@ extension SessionServer {
 
     /// Admits the design's launch before anything is created: the pinned route plus the
     /// verified admission and the reserved agent ID it was verified for. An unqualified ID
-    /// is not a Pi selection. Only the request's explicit thinking selects effort.
+    /// is not a Pi selection. Design options carry no picked marker, so thinking stays a
+    /// preference the resolver may clamp, never an explicit request.
     @MainActor
     private func prepareDesign(_ design: Design, brief: String?, options: RemoteDesignCreate.Options,
                                hosting: ThreadHosting) async throws -> PreparedDesignLaunch {
         let defaults = hosting.defaults()
         let folder = try designLaunchFolder(for: design)
         let requested = options.model ?? defaults.model
-        let engine = AgentEngine.parse(requested ?? "").engine
         var config = NewAgentConfig(spaceID: try await designsSpaceID(), workingDirectory: folder, model: requested,
-                                    thinking: engine.launchThinking(options.thinking, inherited: defaults.thinking),
-                                    initialPrompt: brief)
+                                    thinking: options.thinking ?? defaults.thinking, initialPrompt: brief)
         config.initialImages = options.images
         config.initialName = design.name
         config.designID = design.id
-        config.requestedThinking = options.thinking
         let reservedID = AgentID()
         config.reservedAgentID = reservedID
         let admission = try await launchAdmission(config, id: reservedID)

@@ -1,6 +1,6 @@
 // @ts-nocheck -- loaded by pi/jiti.
 //
-// An Orchestrator's own thread (SHEPHERD_ORCHESTRATOR=1): an ordinary thread, with every tool it has anyway, plus the five here
+// An Orchestrator's own thread (SHEPHERD_ORCHESTRATOR=1): an ordinary thread, with every tool it has anyway, plus the tools here
 // and the way of working below. The threads it dispatches to are ordinary too and never load this.
 //
 // Wire (ShepherdProtocol/OrchestratorCall.swift): one JSON line to SHEPHERD_SOCKET,
@@ -34,7 +34,8 @@ export default function orchestrator(pi: ExtensionAPI) {
     };
     const unknown = why => new Error(why + " It may still have been done: read orchestrator_status before you repeat it.");
     const abort = () => finish(unknown("Cancelled."));
-    const timer = setTimeout(() => finish(unknown("Shepherd did not answer in time.")), TIMEOUT);
+    const fast = call.dispatch?.work?.filter(item => item.speed === "fast").length ?? 0;
+    const timer = setTimeout(() => finish(unknown("Shepherd did not answer in time.")), Math.min(2147483647, TIMEOUT + fast * 90000));
     signal?.addEventListener("abort", abort, { once: true });
     socket.on("error", error => finish(error));
     socket.on("end", () => finish(unknown("Shepherd disconnected.")));

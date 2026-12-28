@@ -70,6 +70,12 @@ struct NewThreadRulesTests {
 
     // MARK: Rows
 
+    @Test func hostSelectorExcludesStartingThreadsFromRunning() {
+        var host = Self.studio
+        host.state.agents[0].startPhase = .starting
+        #expect(NewThreadRows.hosts([host], selected: host.id).first?.detail == "Connected · 1 thread running")
+    }
+
     @Test func hostRowsSayWhatEachHostIsDoingAndOnlyConnectedOnesCanBeChosen() {
         let rows = NewThreadRows.hosts([Self.studio, Self.build, Self.laptop], selected: Self.studioID)
         #expect(rows.map(\.detail) == ["Connected · 2 threads running", "Connected · 1 thread", "Unreachable"])
@@ -150,9 +156,17 @@ struct NewThreadRulesTests {
         #expect(defaults.thinking == .high)
         #expect(defaults.ready)
 
+        defaults.edit(thinking: .xhigh)
+        defaults.edit(serviceTier: .fast)
+        let reload = defaults.begin(hostID: Self.studioID)
+        defaults.apply(requestID: reload, model: "anthropic/claude-sonnet", thinking: .low, serviceTier: .standard)
+        #expect(defaults.model == "openai/gpt-5" && defaults.modelEdited)
+        #expect(defaults.thinking == .xhigh && defaults.thinkingEdited)
+        #expect(defaults.serviceTier == .fast && defaults.speedEdited)
+
         _ = defaults.begin(hostID: Self.buildID)
         #expect(defaults.model == "")
-        #expect(!defaults.modelEdited)
+        #expect(!defaults.modelEdited && !defaults.thinkingEdited && !defaults.speedEdited)
         #expect(!defaults.ready)
     }
 
@@ -191,17 +205,6 @@ struct NewThreadRulesTests {
     }
 
     // MARK: Start
-
-    @Test func unknownEffortDoesNotSendTheDraftDefault() throws {
-        var draft = Self.draft()
-        let id = "claude:anthropic/claude-opus"
-        draft.defaults.edit(model: id)
-        let listing = ModelListing(models: [id], defaultModel: id, thinkingLevels: [id: []])
-        let creation = try #require(NewThreadRules.creation(draft, listing: listing))
-        #expect(creation.thinking == nil)
-        #expect(NativeModelChoices.thinkingLines(listing, hostTakesAllLevels: true)[id] == nil)
-        #expect(ThinkingLevel.offered(model: id, listing: listing, hostTakesAllLevels: true).isEmpty)
-    }
 
     @Test func aReadyDraftBuildsTheRequestTheMacSends() throws {
         let creation = try #require(NewThreadRules.creation(Self.draft()))
@@ -285,6 +288,19 @@ struct NewThreadRulesTests {
         #expect(NewThreadBlocker.resolvingBase("Studio").isPending)
         #expect(!NewThreadBlocker.noBranch.isPending)
         #expect(!NewThreadBlocker.hostOffline("Studio").isPending)
+    }
+
+    /// The Mac re-verifies when its target's listing changes or its catalog revision rotates under an identical
+    /// listing (a reconnect), instead of sticking on "Couldn't verify" (iOS `track()` watches the revision too).
+    @Test func anIdenticalCatalogReconnectReverifies() {
+        let listing = ModelListing(models: ["openai/gpt-6"], defaultModel: "openai/gpt-6")
+        let before = NewThreadModelsWatch(listing: listing, revision: Self.studioID)
+        #expect(before == NewThreadModelsWatch(listing: listing, revision: Self.studioID))
+        #expect(before != NewThreadModelsWatch(listing: listing, revision: Self.buildID),
+                "a rotated revision re-verifies even when the listing reads the same")
+        #expect(before != NewThreadModelsWatch(listing: nil, revision: Self.studioID))
+        let changed = ModelListing(models: ["openai/gpt-7"], defaultModel: nil)
+        #expect(before != NewThreadModelsWatch(listing: changed, revision: Self.studioID))
     }
 
     // MARK: Words and search

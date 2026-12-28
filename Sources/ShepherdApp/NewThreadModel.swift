@@ -239,10 +239,17 @@ final class NewThreadState {
         }
     }
 
+    /// The harness setup just turned on, which the picker it asks for opens at.
+    @ObservationIgnored var setupHarnessShown: AgentEngine?
+
     func requestPicker(_ picker: PickerRequest.Picker) {
         pickerRequest = PickerRequest(picker: picker, serial: pickerRequest.serial + 1)
     }
-    @ObservationIgnored private var edited = (model: false, thinking: false, speed: false)
+    /// The model is the one last picked for a thread there, not a saved default (`NewThreadReadiness.Choice.picked`).
+    private var startsOnPicked = false
+    /// Cached rows are for display; Send needs a live answer for the current connection's catalog revision.
+    private var verifiedCatalog: UUID?
+    private var edited = (model: false, thinking: false, speed: false)
     @ObservationIgnored private var defaultsRequest = UUID()
     @ObservationIgnored private var defaultsHost: UUID??
 
@@ -470,8 +477,9 @@ final class NewThreadState {
         return ThinkingLevel.offered(model: model, listing: listing, hostTakesAllLevels: all)
     }
 
-    /// Unknown capabilities don't silently downgrade the choice; pi resolves it at startup.
+    /// Explicit user choices are preserved; unknown capabilities don't silently downgrade defaults.
     func thinkingLevel(_ vm: ShepherdViewModel) -> ThinkingLevel {
+        if edited.thinking { return thinking }
         let id = model.trimmingCharacters(in: .whitespaces)
         let knowsModel = listing?.models.contains(id.isEmpty ? listing?.defaultModel ?? "" : id) == true
         if knowsModel, listing?.takesThinking(id) == false { return .off }
@@ -514,18 +522,22 @@ final class NewThreadState {
         let picked = host == nil ? pickedMac(vm) : nil
         let known = vm.remoteHosts.knownModels(hostID: host ?? picked?.id)
         listing = picked == nil ? known?.forNewThreads : known
+        verifiedCatalog = nil
         catalog = nil
         loadingDefaults = true
         guard let host else {
             if !edited.model {
-                model = vm.settings.defaultModel(piHome: vm.pi.home) ?? ""
-                if let on = harnessesOn, !on.contains(where: { $0.id == AgentEngine.parse(model).engine }) { model = "" }
+                // Shepherd's own default stays though its harness is off; pi's settings speak for pi only while it is on.
+                let piOn = harnessesOn?.contains { $0.id == .pi } ?? true
+                model = vm.settings.agentDefaults.model ?? (piOn ? vm.settings.defaultModel(piHome: vm.pi.home) : nil) ?? ""
+                startsOnPicked = false
             }
             if !edited.thinking { thinking = vm.settings.defaultThinking }
             if !edited.speed { serviceTier = vm.settings.defaultServiceTier }
             let space = place?.space
             let accountsRevision = vm.harnessAccountsRevision
             let saved = model
+            let knownVerified = picked == nil ? vm.remoteHosts.verifiedModelsRevision(hostID: nil) : nil
             Task {
                 async let models = Self.listing(on: picked, vm)
                 // With no list yet the models wait for This Mac's host; the space's model is asked of it once it answers.
@@ -540,11 +552,12 @@ final class NewThreadState {
                     let catalog = await ModelCatalog.derive(known, hostTakesAllLevels: picked?.supportsAllThinkingLevels ?? true)
                     guard defaultsRequest == request else { return }
                     self.catalog = catalog
-                    applyDefaults(known, over: saved, spaceModel: spaceModel, picked: picked, setupHarness: setupHarness, vm)
+                    self.verifiedCatalog = knownVerified
+                    applyDefaults(known, over: saved, spaceModel: spaceModel, picked: picked)
                     loadingDefaults = false
                     readied = true
                 }
-                let (listing, all) = await models
+                let (listing, all, verified) = await models
                 let catalog = await ModelCatalog.derive(listing, hostTakesAllLevels: all)
                 guard defaultsRequest == request, !starting else { return }
                 // A sign-in or install can finish while the host is enumerating models.
@@ -555,33 +568,39 @@ final class NewThreadState {
                 }
                 self.listing = listing
                 self.catalog = catalog
+                self.verifiedCatalog = verified
                 if !(readied && settled) {
-                    applyDefaults(listing, over: saved, spaceModel: spaceModel, picked: picked, setupHarness: setupHarness, vm)
+                    applyDefaults(listing, over: saved, spaceModel: spaceModel, picked: picked)
                 }
                 loadingDefaults = false
+                // Setup's first thread runs on the harness just chosen there, never on one an earlier thread or default names.
+                if let setupHarness, !edited.model, !model.isEmpty, AgentEngine.parse(model).engine.rawValue != setupHarness { model = "" }
                 if let setupPrompt, vm.destination == .newThread, prompt == setupPrompt, !edited.model {
-                    if let setupHarness, model.isEmpty {
-                        vm.openHarnessSettings(AgentEngine(rawValue: setupHarness))
-                    } else if blocker(vm) == nil { send(vm) }
+                    // Setup's Start thread sends on a model somebody chose. With none that runs, the page asks, on the harness just set up.
+                    if blocker(vm) == nil { send(vm) } else if readiness(vm) != nil {
+                        setupHarnessShown = setupHarness.map { AgentEngine(rawValue: $0) }
+                        requestPicker(.model)
+                    }
                 }
             }
             return
         }
         // No space asks for the host's defaults with an empty space id.
         let space = place?.space ?? SpaceID(rawValue: "")
+        let knownVerified = vm.remoteHosts.verifiedModelsRevision(hostID: host)
         Task {
             do {
                 let options = try await vm.remoteHosts.creationOptions(hostID: host, spaceID: space, cwd: nil, fetchFirst: nil)
                 guard defaultsRequest == request else { return }
-                if !edited.model { model = options.spaceModel ?? options.model ?? "" }
+                if !edited.model { (model, startsOnPicked) = (options.spaceModel ?? options.model ?? "", false) }
                 if !edited.thinking { thinking = options.thinking }
                 if !edited.speed { serviceTier = options.serviceTier ?? .standard }
                 let all = vm.remoteHosts.allConnections.first { $0.id == host }?.supportsAllThinkingLevels ?? false
-                @MainActor func adopt(_ listing: ModelListing, choosing: Bool = true) async {
+                @MainActor func take(_ listing: ModelListing, choosing: Bool = true, verified: UUID?) async {
                     self.listing = listing
-                    if choosing, !edited.model, options.spaceModel.map(listing.models.contains) != true {
-                        model = options.model ?? ""
-                        if let last = LastNewThreadModel.opening(listing, host: host, current: model) { model = last }
+                    self.verifiedCatalog = verified
+                    if choosing, !edited.model {
+                        adopt(LastNewThreadModel.starting(spaceModel: options.spaceModel, hostModel: options.model, listing: listing, host: host), listing)
                     }
                     let catalog = await ModelCatalog.derive(listing, hostTakesAllLevels: all)
                     guard defaultsRequest == request else { return }
@@ -589,9 +608,13 @@ final class NewThreadState {
                     loadingDefaults = false
                 }
                 let known = self.listing
-                if let known { await adopt(known) }
+                if let known { await take(known, verified: knownVerified) }
+                let revision = vm.remoteHosts.modelCatalogID(hostID: host)
                 if let listing = try? await vm.remoteHosts.listModels(hostID: host).forNewThreads, defaultsRequest == request, !starting {
-                    await adopt(listing, choosing: known == nil || !settled)
+                    let verified = revision != nil && vm.remoteHosts.modelCatalogID(hostID: host) == revision ? revision : nil
+                    await take(listing, choosing: known == nil || !settled, verified: verified)
+                } else if defaultsRequest == request, !starting {
+                    verifiedCatalog = nil
                 }
                 guard defaultsRequest == request else { return }
                 loadingDefaults = false
@@ -606,9 +629,12 @@ final class NewThreadState {
     /// Someone is writing with a model on the chip: a list that arrives now doesn't change it. One it no longer has says so (`blocker`).
     private var settled: Bool { !model.isEmpty && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
-    /// What the Mac the thread would start on last listed, whoever asked: a Mac that comes back is read as it connects.
-    func knownModels(_ vm: ShepherdViewModel) -> ModelListing? {
-        vm.remoteHosts.knownModels(hostID: place?.host ?? pickedMac(vm)?.id)
+    /// What the page watches for model changes: the cached listing and its catalog revision. A Mac that comes back
+    /// is read as it connects, and one that lists identical models under a new revision re-verifies, as on iOS.
+    func modelsWatch(_ vm: ShepherdViewModel) -> NewThreadModelsWatch {
+        let hostID = place?.host ?? pickedMac(vm)?.id
+        return NewThreadModelsWatch(listing: vm.remoteHosts.knownModels(hostID: hostID),
+                                    revision: vm.remoteHosts.modelCatalogID(hostID: hostID))
     }
 
     /// The host's models may have changed while the page is up. The draft stays as it is, and sendable, while its model is still
@@ -622,36 +648,46 @@ final class NewThreadState {
         }
     }
 
-    /// The model a draft nobody has picked one for starts on, from what This Mac or the picked Mac lists; `saved` is Settings'.
-    private func applyDefaults(_ listing: ModelListing, over saved: String, spaceModel: String?, picked: RemoteHostStore.Connection?,
-                               setupHarness: String?, _ vm: ShepherdViewModel) {
-        var model = edited.model ? model : saved
-        defer { if self.model != model { self.model = model } }
-        // No default anywhere: the chip names the model pi would start on, never "Default".
-        if !edited.model, model.isEmpty, let own = listing.defaultModel { model = own }
-        // This Mac's default that the picked Mac's pi doesn't have: that Mac's own.
-        if picked != nil, !edited.model, !listing.models.isEmpty, !listing.models.contains(model), let own = listing.defaultModel { model = own }
-        // Where another harness is on: the model, and so the harness, the last new thread used.
-        if picked == nil, !edited.model {
-            let available = spaceModel.flatMap { listing.models.contains($0) ? $0 : nil }
-            if let setupHarness {
-                model = listing.models.first { AgentEngine.parse($0).engine.rawValue == setupHarness } ?? ""
-            } else if let choice = available ?? LastNewThreadModel.opening(listing, host: nil, current: model) {
-                model = choice
-            }
-            if let manager = vm.settings.harnessManager, manager.managesPi, available == nil, setupHarness == nil {
-                let enabled = vm.harnessesOn.map { $0.id.rawValue }
-                let preferred = manager.preferred(in: enabled)
-                let remembered = LastNewThreadModel.recent(host: nil).first
-                if let preferred, vm.settings.agentDefaults.model == nil,
-                   remembered.map(listing.models.contains) != true,
-                   let first = listing.models.first(where: { AgentEngine.parse($0).engine.rawValue == preferred }) {
-                    model = first
-                }
-                if !listing.models.contains(model) { model = listing.firstDefault ?? "" }
-            }
+    /// The model a draft nobody has picked one for starts on, from what This Mac or the picked Mac lists; `saved` is Settings'. Only one
+    /// somebody chose: with none the page asks for it (`readiness`), and one that can't run stays, with why.
+    private func applyDefaults(_ listing: ModelListing, over saved: String, spaceModel: String?, picked: RemoteHostStore.Connection?) {
+        guard !edited.model else { return }
+        if picked == nil {
+            adopt(LastNewThreadModel.starting(spaceModel: spaceModel, hostModel: saved, listing: listing, host: nil), listing)
+            return
         }
+        // Fleet starts threads on the picked Mac's own pi, on that Mac's default where it lacks this one.
+        var model = saved
+        if model.isEmpty || (!listing.models.isEmpty && !listing.models.contains(model)), let own = listing.defaultModel { model = own }
+        adopt(.init(model: model, picked: false), listing)
     }
+
+    private func adopt(_ choice: NewThreadReadiness.Choice, _ listing: ModelListing) {
+        var model = choice.model
+        // A host from before readiness, with pi alone: the chip names the model its pi would start on, never "Default".
+        if model.isEmpty, listing.harnessProblems == nil, listing.newThreadModels == nil, let own = listing.defaultModel { model = own }
+        startsOnPicked = choice.picked
+        if self.model != model { self.model = model }
+    }
+
+    /// Why the draft can't start on the model it holds, or that none is chosen; nil when it can, and while the target's answers are
+    /// still to come. A Mac picked in Where has its own rules (`blocker`).
+    func readiness(_ vm: ShepherdViewModel) -> NewThreadReadiness? {
+        guard !loadingDefaults, let place, pickedMac(vm) == nil else { return nil }
+        let picked = edited.model || startsOnPicked
+        let choice = NewThreadReadiness.Choice(model: model, picked: picked,
+                                               savedThinking: picked || edited.thinking ? nil : thinking,
+                                               requestedThinking: edited.thinking ? thinking : nil)
+        let connection = place.host.flatMap { id in vm.remoteHosts.allConnections.first { $0.id == id } }
+        let host = connection?.config.name ?? (place.host == nil ? "this Mac" : "the host")
+        let current = vm.remoteHosts.modelCatalogID(hostID: place.host)
+        let fresh = verifiedCatalog != nil && verifiedCatalog == current
+        return NewThreadReadiness(choice, listing: fresh ? listing : nil, levels: thinkingLevels(vm),
+                                  host: host, installs: place.host == nil)
+    }
+
+    /// The target's models with the draft's own, when that can't run, and why.
+    func shownPicker(_ vm: ShepherdViewModel) -> HarnessModelPicker? { harnessPicker?.keeping(model, readiness: readiness(vm)) }
 
     /// Opening the picker rechecks its host's catalog without replacing the draft or defaults.
     func refreshModels(_ vm: ShepherdViewModel) async {
@@ -659,31 +695,44 @@ final class NewThreadState {
         let request = defaultsRequest
         let loaded: ModelCatalog
         let listing: ModelListing
+        let verified: UUID?
         if let host = place?.host {
-            guard let remote = try? await vm.remoteHosts.listModels(hostID: host) else { return }
+            let revision = vm.remoteHosts.modelCatalogID(hostID: host)
+            guard let remote = try? await vm.remoteHosts.listModels(hostID: host) else {
+                if self.place == place, defaultsRequest == request, !loadingDefaults { verifiedCatalog = nil }
+                return
+            }
             listing = remote.forNewThreads
             let all = vm.remoteHosts.allConnections.first { $0.id == host }?.supportsAllThinkingLevels ?? false
             loaded = await ModelCatalog.derive(listing, hostTakesAllLevels: all)
+            verified = revision != nil && vm.remoteHosts.modelCatalogID(hostID: host) == revision ? revision : nil
         } else {
             let all: Bool
-            (listing, all) = await Self.listing(on: pickedMac(vm), vm)
+            (listing, all, verified) = await Self.listing(on: pickedMac(vm), vm)
             loaded = await ModelCatalog.derive(listing, hostTakesAllLevels: all)
         }
         guard self.place == place, defaultsRequest == request, !loadingDefaults else { return }
         harnessesOn = place?.host == nil && pickedMac(vm) == nil ? vm.harnessesOn : nil
         self.listing = listing
         catalog = loaded
+        verifiedCatalog = verified
     }
 
     /// The catalog of the Mac picked in Where, else This Mac's (also when that Mac doesn't answer: the host still checks the model at send),
-    /// and whether it takes every thinking level.
-    private static func listing(on picked: RemoteHostStore.Connection?, _ vm: ShepherdViewModel) async -> (ModelListing, Bool) {
+    /// whether it takes every thinking level, and the catalog revision it verified.
+    private static func listing(on picked: RemoteHostStore.Connection?, _ vm: ShepherdViewModel) async -> (ModelListing, Bool, UUID?) {
         // What New thread offers: where the Mac has another harness on, its models too.
         // A Mac picked for Fleet to send to takes pi's models only.
-        if let picked, let remote = try? await vm.remoteHosts.listModels(hostID: picked.id) { return (remote, picked.supportsAllThinkingLevels) }
-        // A Mac picked whose list can't be read: this Mac's pi models stand in, never another harness's.
-        let own = await vm.modelListing()
-        return (picked == nil ? own.forNewThreads : own, true)
+        if let picked {
+            let revision = picked.modelCatalogID
+            if let remote = try? await vm.remoteHosts.listModels(hostID: picked.id) {
+                let verified = revision != nil && picked.modelCatalogID == revision && picked.phase == .connected ? revision : nil
+                return (remote, picked.supportsAllThinkingLevels, verified)
+            }
+            return (await vm.modelListing(), true, nil)
+        }
+        let (own, verified) = await vm.verifiedModelListing()
+        return (own.forNewThreads, true, verified)
     }
 
     /// Why Send is unavailable; nil when it can send.
@@ -698,13 +747,11 @@ final class NewThreadState {
         } else if let space = place.space, vm.missingSpaces.contains(space) {
             return "This space's folder is missing. Locate it or remove the space from the sidebar."
         } else if loadingDefaults { return "This Mac isn't ready yet." }
-        // Where the Mac says what New thread offers (a harness beside pi, or pi off), only that starts: never pi's default behind it.
+        if let readiness = readiness(vm) { return readiness.blocker }
+        // While the Mac hasn't said what can run: only a harness that is on.
         if place.host == nil, pickedMac(vm) == nil, vm.settings.harnessManager?.managesPi == true,
            model.isEmpty || !vm.harnessesOn.contains(where: { $0.id == AgentEngine.parse(model).engine }) {
-            return "Choose an installed harness and sign in to start a thread."
-        }
-        if let listing, listing.newThreadModels != nil, !listing.models.contains(model) {
-            return listing.models.isEmpty ? "No models available. In Settings, choose a harness to enable it or sign in." : "Choose a model."
+            return NewThreadReadiness.pickModel
         }
         // A default model this pi has no provider for (one an extension registers, switched off) fails at start: say so here.
         if let listing, !listing.models.isEmpty, !model.isEmpty, !listing.models.contains(model) {
@@ -727,7 +774,12 @@ final class NewThreadState {
     /// Send: creates the agent with the prompt as its opening message, in a new worktree when
     /// asked, and selects it. The draft clears once the agent exists.
     func send(_ vm: ShepherdViewModel) {
-        guard blocker(vm) == nil, let place else { NSSound.beep(); return }
+        guard blocker(vm) == nil, let place else {
+            NSSound.beep()
+            // Its card has the way forward.
+            if !starting, readiness(vm) != nil { requestPicker(.model) }
+            return
+        }
         let submittedPrompt = prompt
         let submittedImages = attachments.ids
         let submittedReferences = references
@@ -738,9 +790,12 @@ final class NewThreadState {
         // pi runs only a leading command: a skill chip mid-prompt moves to the front, as a thread's composer sends it.
         let text = ComposerSkillToken.message(submittedPrompt.trimmingCharacters(in: .whitespacesAndNewlines))
         let chosenModel = model.trimmingCharacters(in: .whitespaces)
+        // What the host is asked for: a row of pi's says so where its bare id could be another harness's too.
+        let launchModel = chosenModel.isEmpty ? nil : NewThreadReadiness.launchModel(chosenModel, listing: listing)
         if pickedMac(vm) == nil { LastNewThreadModel.record(chosenModel, host: place.host) }
-        let preference = thinkingLevel(vm)
-        let level: ThinkingLevel? = if let listing { listing.launchThinking(preference, model: chosenModel) } else { preference }
+        let level = thinkingLevel(vm)
+        // Explicit user thinking choices are always marked picked; defaults are fitted by the host.
+        let thinkingPicked = edited.thinking
         let tier = place.host == nil || vm.remoteHosts.allConnections.first(where: { $0.id == place.host })?.supportsCreateAgentServiceTier == true
             ? serviceTier : nil
         let useWorktree = worktree && offersWorktree(vm) && !asOrchestrator
@@ -791,7 +846,7 @@ final class NewThreadState {
                     let start = await fleetStart(vm, spaceID: spaceID, worktree: useWorktree, base: submittedBase, branch: submittedBranch)
                     // Its design pieces go by name: the Mac that runs it sends them from its own copy of each design, as it is then.
                     let user = FleetUserThread(spaceID: spaceID, task: text, host: named, model: chosenModel.isEmpty ? nil : chosenModel,
-                                               thinking: level?.rawValue, start: start,
+                                               thinking: level.rawValue, start: start,
                                                designReferences: submittedReferences.map(\.reference.unpinned.string))
                     if let record = try await vm.fleet.sendThread(user) {
                         if prompt == submittedPrompt { prompt = "" }
@@ -806,18 +861,19 @@ final class NewThreadState {
                 if let host = place.host, place.space == nil {
                     // The host makes the thread's folder as it starts it (`createAgentNoSpaceCapability`).
                     try await vm.createRemoteAgent(
-                        hostID: host, spaceID: SpaceID(rawValue: ""), cwd: nil, model: chosenModel.isEmpty ? nil : chosenModel,
-                        thinking: level, initialPrompt: text, initialImages: images, serviceTier: tier, shown: remoteShown)
+                        hostID: host, spaceID: SpaceID(rawValue: ""), cwd: nil, model: launchModel,
+                        thinking: level, initialPrompt: text, initialImages: images, serviceTier: tier, thinkingPicked: thinkingPicked,
+                        shown: remoteShown)
                 } else if let host = place.host {
                     guard let space = vm.remoteHosts.allConnections.first(where: { $0.id == host })?.state.spaces
                         .first(where: { $0.id == place.space }) else { throw AgentStartFailure(message: "That space is gone.") }
                     // The host resolves the new worktree's base itself, with its own fetch setting, as it makes the checkout: asking
                     // for it first cost a round trip and a second fetch before the thread could start.
                     try await vm.createRemoteAgent(
-                        hostID: host, spaceID: space.id, cwd: space.path, model: chosenModel.isEmpty ? nil : chosenModel,
+                        hostID: host, spaceID: space.id, cwd: space.path, model: launchModel,
                         thinking: level, initialPrompt: text,
                         worktreeBranch: useWorktree ? NewThreadRules.generatedBranch() : nil, initialImages: images, serviceTier: tier,
-                        shown: remoteShown)
+                        thinkingPicked: thinkingPicked, shown: remoteShown)
                 } else {
                     let spaceID: SpaceID
                     let directory: String
@@ -834,10 +890,10 @@ final class NewThreadState {
                     // pi serves (`deliverOpeningDesignReferences`); the prompt waits for it, with the images.
                     let withPieces = !submittedReferences.isEmpty
                     var config = NewAgentConfig(spaceID: spaceID, workingDirectory: directory,
-                                                model: chosenModel.isEmpty ? nil : chosenModel, thinking: level,
+                                                model: launchModel, thinking: level,
                                                 initialPrompt: withPieces ? nil : text)
                     config.reservedAgentID = threadID
-                    config.requestedThinking = preference
+                    config.requestedThinking = thinkingPicked ? level : nil
                     if withPieces {
                         config.openingReferencesPending = true
                         config.initialName = NewAgentConfig.provisionalName(for: text.isEmpty ? Self.pieceName(submittedReferences) : text)
@@ -869,7 +925,11 @@ final class NewThreadState {
                 else { self.error = (error as? LocalizedError)?.errorDescription ?? "\(error)" }
                 // The thread showed, then failed to start (its checkout couldn't be made) and went: the draft comes back
                 // unless another was started, and so does the page, unless the person went elsewhere.
-                guard cleared else { return }
+                guard cleared else {
+                    // It was turned down on what the host knows now: the list here may be older, and its card says how to fix it.
+                    await refreshModels(vm)
+                    return
+                }
                 if prompt.isEmpty, attachments.isEmpty, references.isEmpty {
                     (prompt, attachments, references) = (submittedPrompt, submittedAttachments, submittedReferences)
                     (worktree, worktreeBase, worktreeBranch) = (submittedWorktree, submittedBase, submittedBranch)

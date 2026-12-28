@@ -121,6 +121,7 @@ extension RPCThreadState {
         func finish(_ status: AgentStartupReceipt.Status) {
             guard let thread, thread.startup === self else { return }
             thread.startup = nil
+            thread.onStartupEnded?(status)
             events.yield(status)
             events.finish()
         }
@@ -131,6 +132,7 @@ extension RPCThreadState {
             thread?.queue.asyncAfter(deadline: .now() + timeout) { [weak self] in
                 guard let self, self.deadline == token, let thread = self.thread,
                       thread.startup === self else { return }
+                if !self.served { thread.onStartupExpired?() }
                 self.finish(.failed(self.served ? "Opening message did not start a turn in time. Delivery is uncertain."
                                                 : "The harness did not finish starting in time."))
                 // A silent boot never served. Once served, missing correlation is

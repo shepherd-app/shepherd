@@ -8,12 +8,16 @@ public struct RemoteCreateAgentRequest: Sendable {
     public var cwd: String?
     public var model: String?
     public var thinking: ThinkingLevel?
+    /// Somebody picked `thinking` (`NewAgentConfig.requestedThinking`); otherwise it is a fallback fitted to the model.
+    public var thinkingPicked = false
     public var serviceTier: ServiceTier?
     public var initialPrompt: String?
     /// Go to pi with the opening prompt (`RemoteProtocol.createAgentImagesCapability`).
     public var initialImages: [NativeImage]
     public var worktreeBase: String?
     public var worktreeFetchFirst: Bool?
+    /// Host-only assertion on a new review checkout, checked before its harness starts.
+    var requiredReviewHead: String?
     public var worktreeBranch: String?
     /// `worktreeBranch` exists (local, or "origin/x"): the new worktree checks it out as it is.
     public var worktreeBranchExists = false
@@ -216,13 +220,13 @@ public enum AgentPeerRequest: Hashable, Sendable {
     case send(agentID: AgentID, targetAgentID: AgentID, text: String, delivery: AgentMessageDelivery = .task)
     /// `byPerson`: the turn it was called in is one a person started (`SessionServer.spawnByPerson`).
     case spawn(agentID: AgentID, cwd: String, prompt: String, model: String? = nil, thinking: ThinkingLevel? = nil,
-               place: SpawnPlace? = nil, branch: String? = nil, byPerson: Bool = true)
+               place: SpawnPlace? = nil, branch: String? = nil, byPerson: Bool = true, speed: ServiceTier? = nil)
     case delete(agentID: AgentID, targetAgentID: AgentID, requestID: String)
     case move(agentID: AgentID, targetAgentID: AgentID, spaceID: SpaceID)
 
     public var agentID: AgentID {
         switch self {
-        case .list(let agentID, _), .send(let agentID, _, _, _), .spawn(let agentID, _, _, _, _, _, _, _), .delete(let agentID, _, _), .move(let agentID, _, _):
+        case .list(let agentID, _), .send(let agentID, _, _, _), .spawn(let agentID, _, _, _, _, _, _, _, _), .delete(let agentID, _, _), .move(let agentID, _, _):
             return agentID
         }
     }

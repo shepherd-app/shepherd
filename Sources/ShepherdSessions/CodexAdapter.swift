@@ -118,6 +118,9 @@ public enum CodexAdapter {
             let hookIndex = fds.count
             fds += hooks?.descriptors ?? []
             var descriptors = fds.map { pollfd(fd: $0, events: Int16(POLLIN), revents: 0) }
+            if let hooks {
+                for i in hookIndex..<descriptors.count { descriptors[i].events = hooks.events(for: descriptors[i].fd) }
+            }
             var wait = bridge.deadline.map { Int32(max(0, min(3_600, $0.timeIntervalSinceNow) * 1000).rounded(.up)) } ?? -1
             if running { wait = wait < 0 ? 1000 : min(wait, 1000) }
             let count = poll(&descriptors, nfds_t(fds.count), wait)
@@ -154,14 +157,12 @@ public enum CodexAdapter {
                 }
                 do {
                     try buffers[source].take(bytes.prefix(n)) { line in
+                        if i == 1 { return try bridge.receiveServerLine(line) }
                         guard let frame = (try? JSONSerialization.jsonObject(with: line)) as? CodexFrame else {
                             throw CodexFailure(.unreadable)
                         }
-                        switch i {
-                        case 0: try bridge.receiveHost(frame)
-                        case 1: try bridge.receiveServer(frame)
-                        default: try channel?.receive(frame, relay: bridge.relay)
-                        }
+                        if i == 0 { try bridge.receiveHost(frame) }
+                        else { try channel?.receive(frame, relay: bridge.relay) }
                     }
                 } catch is AdapterLines.TooLong {
                     throw CodexFailure(.unreadable)
@@ -297,6 +298,7 @@ struct CodexConfiguration {
     let model: String?
     let thinking: String?
     let serviceTier: ServiceTier
+    let requiresFast: Bool
     let seed: URL?
     /// The launch's developer instructions and the list of Shepherd's skills.
     let instructions: String
@@ -342,6 +344,7 @@ struct CodexConfiguration {
         self.cwd = cwd
         model = environment["SHEPHERD_CODEX_MODEL"].flatMap { $0.isEmpty ? nil : $0 }
         thinking = environment["SHEPHERD_CODEX_THINKING"]
+        requiresFast = environment["SHEPHERD_CODEX_REQUIRE_FAST"] == "1"
         serviceTier = environment["SHEPHERD_CODEX_SERVICE_TIER"].flatMap(ServiceTier.init(rawValue:)) ?? .standard
         seed = environment["SHEPHERD_CODEX_SEED"].map { URL(fileURLWithPath: $0) }
         let shared = child == nil && access != .readOnly

@@ -890,7 +890,7 @@ public final class NativeThreadStore {
     }
 
     public func supports(_ action: String) -> Bool {
-        if action == "answer", snapshot?.initializing == true {
+        if action == "answer" || action == "abort", snapshot?.initializing == true {
             return request != nil && loadError == nil && supportedActions.contains(action)
                 && inFlight.isEmpty && (!busy || !startWaiters.isEmpty)
         }
@@ -899,6 +899,10 @@ public final class NativeThreadStore {
         }
         return ready && !busy && inFlight.isEmpty && supportedActions.contains(action)
     }
+
+    /// The agent is starting for its first message, and Stop stops that: the message stays with the thread
+    /// (`NativeStartCause.Reason.stoppedByPerson`).
+    public var stopsStart: Bool { snapshot?.initializing == true && supports("abort") }
 
     /// The host stops pi for a message (`interrupt` in `supportedActions`, remotely
     /// `native.interrupt.v1`). A host without it only steers.
@@ -1399,7 +1403,7 @@ public final class NativeThreadStore {
         let tier = speed.flatMap(ServiceTier.init(rawValue:)) ?? .standard
         if shownModel != model { model = shownModel }
         if shownThinking != thinking { thinking = shownThinking }
-        let levels = value?.thinkingLevels == [] ? [] : NativeThinkingLevel.levels(value?.thinkingLevels)
+        let levels = NativeThinkingLevel.levels(value?.thinkingLevels)
         if levels != thinkingLevels { thinkingLevels = levels }
         if tier != serviceTier { serviceTier = tier }
         let tiers = (value?.serviceTiers ?? []).compactMap(ServiceTier.init(rawValue:))

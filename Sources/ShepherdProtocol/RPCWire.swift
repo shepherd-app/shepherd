@@ -157,7 +157,7 @@ public enum RPCToolResponseBlock: Hashable, Sendable {
 /// `export_html`): a path is where pi writes, and Shepherd's pi writes only inside its own pi home
 /// (`PiHome`). A command that ever needs one checks it with `PiHome.contains` first.
 public enum RPCCommand: Encodable, Hashable, Sendable {
-    case prompt(message: String, images: [RPCImage] = [], streamingBehavior: RPCStreamingBehavior? = nil)
+    case prompt(message: String, images: [RPCImage] = [], streamingBehavior: RPCStreamingBehavior? = nil, workerReport: Bool = false)
     case abort
     /// Cancels the automatic retry pi is waiting to make; the failed turn ends as it failed.
     case abortRetry
@@ -255,14 +255,15 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case type, message, images, streamingBehavior, provider, modelId, level, tier, id, value, values, confirmed, cancelled, customInstructions, history, token, operationID, sha256, name, after, maxBytes, tools, content, isError, customType, details, display, text
-        case triggerTurn, deliverAs, section, enabled
+        case triggerTurn, deliverAs, section, enabled, workerReport
     }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(type, forKey: .type)
         switch self {
-        case .prompt(let message, let images, let streamingBehavior):
+        case .prompt(let message, let images, let streamingBehavior, let workerReport):
+            if workerReport { try c.encode(true, forKey: .workerReport) }
             try c.encode(message, forKey: .message)
             if !images.isEmpty { try c.encode(images, forKey: .images) }
             try c.encodeIfPresent(streamingBehavior, forKey: .streamingBehavior)
@@ -410,9 +411,9 @@ public struct RPCResponse: Decodable, Hashable, Sendable {
     }
 
     /// `get_available_thinking_levels`' levels, in pi's order; nil when it failed (a pi without
-    /// the command). A successful empty list explicitly offers no control.
+    /// the command) or named none.
     public var thinkingLevels: [String]? {
-        guard success, let levels = data?["levels"]?.arrayValue?.compactMap(\.stringValue) else { return nil }
+        guard success, let levels = data?["levels"]?.arrayValue?.compactMap(\.stringValue), !levels.isEmpty else { return nil }
         return levels
     }
 

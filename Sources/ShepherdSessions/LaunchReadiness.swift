@@ -63,62 +63,19 @@ final class LaunchProbes: @unchecked Sendable {
 
     typealias Answer = Result<[LaunchInventory.Choice], LaunchInventory.Problem>
     typealias Reply = @Sendable (Answer) -> Void
-    private struct Flight {
-        let leader: UUID
-        var replies: [UUID: Reply] = [:]
-    }
-
     private let lock = NSLock()
-    private var pending: [Key: Flight] = [:]
+    private var pending: [Key: [Reply]] = [:]
 
-    /// One per source per inventory. The host lock serializes cancellation with
-    /// registration, including cancellation while the source is still preparing.
-    final class Waiter: @unchecked Sendable {
-        private let probes: LaunchProbes
-        private let id = UUID()
-        private var key: Key?
-        private var cancelled = false
-
-        init(_ probes: LaunchProbes) { self.probes = probes }
-
-        func join(_ key: Key, reply: @escaping Reply) -> Bool {
-            let leader = probes.lock.withLock { () -> Bool? in
-                guard !cancelled else { return nil }
-                self.key = key
-                probes.pending[key, default: Flight(leader: id)].replies[id] = reply
-                return probes.pending[key]?.leader == id
-            }
-            guard let leader else {
-                reply(.failure(.checking))
-                return false
-            }
-            return leader
-        }
-
-        func cancel() {
-            let reply = probes.lock.withLock { () -> Reply? in
-                cancelled = true
-                guard let key else { return nil }
-                let removed = probes.pending[key]?.replies.removeValue(forKey: id)
-                if probes.pending[key]?.replies.isEmpty == true { probes.pending[key] = nil }
-                return removed
-            }
-            // Balance the inventory's group even if the blocking read never returns.
-            reply?(.failure(.checking))
-        }
-
-        func finish(with answer: Answer) {
-            let replies = probes.lock.withLock { () -> [UUID: Reply] in
-                // A cancelled leader can still serve peers, but never a replacement flight.
-                guard let key, probes.pending[key]?.leader == id else { return [:] }
-                return probes.pending.removeValue(forKey: key)?.replies ?? [:]
-            }
-            for reply in replies.values { reply(answer) }
+    func join(_ key: Key, reply: @escaping Reply) -> Bool {
+        lock.withLock {
+            pending[key, default: []].append(reply)
+            return pending[key]?.count == 1
         }
     }
 
-    func waiterCount(_ key: Key) -> Int {
-        lock.withLock { pending[key]?.replies.count ?? 0 }
+    func finish(_ key: Key, with answer: Answer) {
+        let waiters = lock.withLock { pending.removeValue(forKey: key) ?? [] }
+        for reply in waiters { reply(answer) }
     }
 }
 
@@ -194,15 +151,15 @@ struct PiResume: Sendable {
                 }
                 let runtime: Bool
                 switch entry.type {
-                case "model_change":
-                    runtime = entry.provider?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-                        && entry.modelId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-                case "thinking_level_change":
-                    runtime = entry.thinkingLevel.flatMap(ThinkingLevel.init(rawValue:)) != nil
                 case "message":
                     runtime = entry.message.map {
                         !$0.role.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && hasHistory($0.content)
                     } ?? false
+                case "thinking_level_change":
+                    runtime = entry.thinkingLevel.flatMap(ThinkingLevel.init(rawValue:)) != nil
+                case "model_change":
+                    runtime = entry.provider?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                        && entry.modelId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
                 case "compaction", "branch_summary":
                     runtime = entry.summary?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
                 case "custom_message":
@@ -221,7 +178,7 @@ struct PiResume: Sendable {
 struct LaunchSource: Sendable {
     typealias Problem = LaunchInventory.Problem
     let engine: AgentEngine
-    var read: (@Sendable () throws -> ModelListing)? = nil
+    let read: @Sendable () throws -> ModelListing
     var accepts: @Sendable (String) -> Bool = { _ in true }
 
     var providers: Set<String>?
@@ -230,9 +187,9 @@ struct LaunchSource: Sendable {
     var piForLaunch: PiModelCatalog?
     var executable: String?
 
-    private func start(_ waiter: LaunchProbes.Waiter?, reply: @escaping @Sendable (LaunchProbes.Answer, LaunchProbes.Key?) -> Void) {
+    private func start(_ reply: @escaping @Sendable (LaunchProbes.Answer, LaunchProbes.Key?) -> Void) {
         guard compatible else { return reply(.failure(.incompatible), nil) }
-        guard let host, let waiter else { return reply(probe(), nil) }
+        guard let host else { return reply(probe(), nil) }
         guard host.enabled(engine) else { return reply(.failure(.disabled), nil) }
         let store = host.runtimeStore(for: engine)
         let runtime = store?.active(engine.rawValue)
@@ -240,7 +197,6 @@ struct LaunchSource: Sendable {
         // First discovery may itself invalidate a previously unknown Codex installation.
         if engine == .codex, host.codex.snapshot == nil { host.codex.refresh() }
         var key = LaunchProbes.Key(engine: engine, revision: host.revision(of: engine), runtime: runtime)
-        if engine == .pi { key.auth = FileStamp(host.piAuthFile) }
         if engine == .claude { key.claudeGeneration = ClaudeHarness.accountGeneration }
         if engine == .muse {
             do { key.museAccount = try LaunchProbes.Key.museIdentity(host) }
@@ -253,9 +209,12 @@ struct LaunchSource: Sendable {
             if let piForLaunch { key.catalog = piForLaunch.prepareLaunch() }
             else { key.catalog = host.piCatalog.launchIdentity }
             guard key.catalog != nil else { return reply(.failure(.checking), nil) }
+            // After preparation, beside the catalog: preparation creates a cold
+            // home's still-empty auth file, which an earlier stamp would refuse.
+            key.auth = FileStamp(host.piAuthFile)
         }
-        guard waiter.join(key, reply: { [key] in reply($0, key) }) else { return }
-        waiter.finish(with: probe(expected: key.catalog))
+        guard host.launchProbes.join(key, reply: { [key] in reply($0, key) }) else { return }
+        host.launchProbes.finish(key, with: probe(expected: key.catalog))
     }
 
     /// Check at assembly, not when an individual probe finishes: another harness can
@@ -272,7 +231,6 @@ struct LaunchSource: Sendable {
                 guard let expected else { return .failure(.checking) }
                 listing = try piForLaunch.launchListing(expected: expected)
             } else {
-                guard let read else { return .failure(.checking) }
                 listing = try read()
             }
             guard listing.failedHarnesses?.contains(engine.rawValue) != true else { return .failure(.checking) }
@@ -284,8 +242,7 @@ struct LaunchSource: Sendable {
                 if plain.contains(id) {
                     levels = [.off]
                 } else if let names = listing.thinkingLevels?[id] {
-                    let recognized = names.compactMap(ThinkingLevel.init(rawValue:))
-                    levels = recognized.isEmpty ? nil : recognized
+                    levels = names.compactMap(ThinkingLevel.init(rawValue:))
                 } else {
                     // In particular, agy only reports the current model's levels.
                     levels = nil
@@ -308,23 +265,13 @@ struct LaunchSource: Sendable {
     typealias Snapshot = (inventory: LaunchInventory, keys: [AgentEngine: LaunchProbes.Key])
 
     static func snapshot(_ sources: [Self]) async -> Snapshot {
-        func cancelled() -> Snapshot {
-            (LaunchInventory(choices: [], problems: Dictionary(uniqueKeysWithValues: sources.map { ($0.engine, .checking) })), [:])
-        }
-        guard !Task.isCancelled else { return cancelled() }
-        // Each caller waits on its own stream. Cancellation ends only this wait,
-        // never the shared GCD read or another caller's delivery.
-        let stream = AsyncStream<Snapshot> { continuation in
+        await withCheckedContinuation { continuation in
             let answers = OSAllocatedUnfairLock(initialState: [AgentEngine: (LaunchProbes.Answer, LaunchProbes.Key?)]())
             let group = DispatchGroup()
-            let waiters = sources.map { $0.host.map { LaunchProbes.Waiter($0.launchProbes) } }
-            continuation.onTermination = { reason in
-                if case .cancelled = reason { for waiter in waiters { waiter?.cancel() } }
-            }
-            for (source, waiter) in zip(sources, waiters) {
+            for source in sources {
                 group.enter()
                 DispatchQueue.global(qos: .userInitiated).async {
-                    source.start(waiter) { result, key in
+                    source.start { result, key in
                         answers.withLock { $0[source.engine] = (result, key) }
                         group.leave()
                     }
@@ -349,14 +296,9 @@ struct LaunchSource: Sendable {
                     case .failure(let problem): problems[source.engine] = problem
                     }
                 }
-                continuation.yield((LaunchInventory(choices: choices, problems: problems, providers: providers), keys))
-                continuation.finish()
+                continuation.resume(returning: (LaunchInventory(choices: choices, problems: problems, providers: providers), keys))
             }
         }
-        for await result in stream {
-            return Task.isCancelled ? cancelled() : result
-        }
-        return cancelled()
     }
 }
 
@@ -425,7 +367,15 @@ extension SessionServer {
         await fleetCredentialFence()
         var sources: [LaunchSource] = []
         if engine == nil || engine == .pi {
-            sources.append(LaunchSource(engine: .pi, host: harnessOffer, piForLaunch: pi.catalog, executable: pi.engine.command.first ?? ""))
+            var piSource = harnessOffer.launchSource(.pi, compatible: true, read: { [pi] in
+                guard let path = pi.engine.command.first, FileManager.default.isExecutableFile(atPath: path) else {
+                    throw LaunchInventory.Problem.notInstalled
+                }
+                return try pi.catalog.launchListing()
+            })
+            piSource.piForLaunch = pi.catalog
+            piSource.executable = pi.engine.command.first ?? ""
+            sources.append(piSource)
         }
         for harness in harnesses.values where engine == nil || engine == harness.id {
             if engine == nil, let provider, harness.launchProviders?.contains(provider) == false { continue }
@@ -527,7 +477,7 @@ extension SessionServer {
             }
             let choice = resolution.choice
             config.model = legacy && choice.engine == .pi ? bare : choice.model
-            config.thinking = choice.engine.launchThinking(resolution.thinking, inherited: config.thinking?.clamped(to: choice.levels ?? []))
+            config.thinking = resolution.thinking ?? config.thinking.clamped(to: choice.levels ?? [])
             guard let key = snapshot.keys[choice.engine] else { throw LaunchInventory.Problem.checking }
             return Admission(config: config, engine: choice.engine, key: key, resume: nil)
         } catch let problem as LaunchInventory.Problem {
@@ -548,25 +498,100 @@ extension SessionServer {
         }
     }
 
+    func resolvedSnapshot(_ model: String?, engine: AgentEngine?, thinking: ThinkingLevel?, preference: AgentEngine?,
+                          parent: AgentEngine?, for config: NewAgentConfig?) async throws(LaunchInventory.Problem)
+        -> (LaunchInventory.Resolution, LaunchSource.Snapshot) {
+        let request = try LaunchInventory.request(model, engine: engine)
+        let provider = String(request.model.prefix { $0 != "/" })
+        let snapshot = await launchSnapshot(for: config, engine: request.engine ?? preference, provider: provider)
+        let result = try snapshot.inventory.resolve(request.model, engine: request.engine, thinking: thinking,
+                                                    preference: preference, parent: parent)
+        guard let key = snapshot.keys[result.choice.engine], key.current(on: harnessOffer) else { throw .checking }
+        return (result, snapshot)
+    }
+
     /// An explicit choice probes only its own harness. Pass the user's requested thinking
     /// level, not a UI fallback, and a parent/preference only when it was actually supplied.
     public func resolveLaunch(_ model: String?, engine: AgentEngine? = nil, thinking: ThinkingLevel? = nil,
                               preference: AgentEngine? = nil, parent: AgentEngine? = nil,
                               for config: NewAgentConfig? = nil) async throws(LaunchInventory.Problem) -> LaunchInventory.Resolution {
-        try await resolvedSnapshot(model, engine: engine, thinking: thinking, preference: preference, parent: parent, for: config).0
-    }
-
-    func resolvedSnapshot(_ model: String?, engine: AgentEngine?, thinking: ThinkingLevel?, preference: AgentEngine?,
-                          parent: AgentEngine?, for config: NewAgentConfig?) async throws(LaunchInventory.Problem)
-        -> (LaunchInventory.Resolution, LaunchSource.Snapshot) {
-        guard !Task.isCancelled else { throw .checking }
         let request = try LaunchInventory.request(model, engine: engine)
         let provider = String(request.model.prefix { $0 != "/" })
-        let snapshot = await launchSnapshot(for: config, engine: request.engine ?? preference, provider: provider)
-        guard !Task.isCancelled else { throw .checking }
-        let result = try snapshot.inventory.resolve(request.model, engine: request.engine, thinking: thinking,
-                                                    preference: preference, parent: parent)
-        guard let key = snapshot.keys[result.choice.engine], key.current(on: harnessOffer) else { throw .checking }
-        return (result, snapshot)
+        let inventory = await launchSnapshot(for: config, engine: request.engine ?? preference, provider: provider).inventory
+        return try inventory.resolve(request.model, engine: request.engine, thinking: thinking, preference: preference, parent: parent)
+    }
+}
+
+extension SessionServer {
+    /// A start `problem` refused, for the thread or client that hears of it: the harness by name and the cause, never what a
+    /// probe said.
+    func refusal(of problem: LaunchInventory.Problem, model: String?) -> AgentStartFailure {
+        let request = model.map(AgentEngine.parseLaunch)
+        guard let engine = request?.engine, let reason = NativeStartCause.Reason(problem) else {
+            return AgentStartFailure(message: problem.localizedDescription)
+        }
+        let name = harnessName(engine)
+        let message = switch reason {
+        case .off: "\(name) is off. Turn it on in Settings, or choose another model."
+        case .notInstalled: "\(name) isn’t installed. Install it in Settings, or choose another model."
+        case .signedOut: "\(name) isn’t signed in. Sign in to it, or choose another model."
+        case .modelGone: "\(name) no longer offers \(request?.model ?? "this model"). Choose another."
+        default: problem.localizedDescription
+        }
+        return AgentStartFailure(message: message, kind: reason == .notInstalled ? .harnessMissing : .refused,
+                                 cause: NativeStartCause(reason: reason, harness: engine.rawValue, model: request?.model))
+    }
+
+    /// Retry of a thread whose first message was never read: its harness has to be able to run it now. A probe that can't tell
+    /// doesn't stand in the way: the harness says for itself.
+    @MainActor
+    func checkRetry(_ agent: Agent, model: String?) async throws {
+        guard let (_, pane) = try? threadPane(of: agent.id), let session = pane.sessionID, await heldOpening(sessionID: session) != nil,
+              let picked = model ?? agent.model else { return }
+        let engine = agent.engine ?? .pi
+        do {
+            _ = try await resolveLaunch(picked, engine: engine, for: Self.config(of: agent))
+        } catch {
+            guard let reason = NativeStartCause.Reason(error), reason != .unreadable else { return }
+            let failure = refusal(of: error, model: engine.rawValue + ":" + AgentEngine.parse(picked).model)
+            await keepRefusedStart(agent.id, error: failure)
+            throw failure
+        }
+    }
+
+    /// Why each harness here can't run a new thread (`ModelListing.harnessProblems`), given the models it lists.
+    func harnessProblems(_ listing: ModelListing) -> [String: String] {
+        var problems: [String: String] = [:]
+        for engine in [AgentEngine.pi] + harnesses.keys {
+            let listed = (listing.newThreadModels ?? listing.models).contains { AgentEngine.parse($0).engine == engine }
+            problems[engine.rawValue] = harnessOffer.problem(of: engine, listed: listed,
+                                                             failed: listing.failedHarnesses?.contains(engine.rawValue) == true)?.rawValue
+        }
+        return problems
+    }
+}
+
+extension HarnessOffer {
+    /// `listed`: it has models to offer; `failed`: its list couldn't be read.
+    func problem(of engine: AgentEngine, listed: Bool, failed: Bool) -> ShepherdProtocol.HarnessProblem? {
+        if let store = runtimeStore(for: engine), store.active(engine.rawValue) == nil { return .notInstalled }
+        guard enabled(engine) else { return .off }
+        // On in Settings, but not a build Shepherd can run.
+        guard isOn(engine) else { return .notInstalled }
+        return listed ? nil : failed ? .unreadable : .signedOut
+    }
+}
+
+extension NativeStartCause.Reason {
+    /// nil for what the request got wrong, which a harness's state doesn't change.
+    init?(_ problem: LaunchInventory.Problem) {
+        switch problem {
+        case .disabled: self = .off
+        case .notInstalled: self = .notInstalled
+        case .noModels: self = .signedOut
+        case .unavailable: self = .modelGone
+        case .checking: self = .unreadable
+        case .invalidModel, .conflictingHarness, .unknownHarness, .incompatible, .unknownThinking, .unsupportedThinking, .ambiguous: return nil
+        }
     }
 }

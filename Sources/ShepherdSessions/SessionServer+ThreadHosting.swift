@@ -185,6 +185,7 @@ extension SessionServer {
         spawn.checksResume = checksResume
         if let model { spawn.takeModelOverride = { model } }
         do {
+            try await checkRetry(agent, model: model)
             _ = try await respawnAgent(spawn)
         } catch let failed as PaneBindingFailed {
             killSession(failed.sessionID)
@@ -202,6 +203,8 @@ extension SessionServer {
             guard let (_, pane) = try? threadPane(of: agent.id), let session = pane.sessionID,
                   let problem = await enqueueValue({ self.startProblem(of: session) }), problem.kind == .notSignedIn,
                   waitsOn(agent, problem.lines) else { continue }
+            // A first message nothing has read goes only when the person says Retry.
+            guard await heldOpening(sessionID: session) == nil else { continue }
             do { try await perform(.restartPi(newConversation: false), on: agent.id, hosting: hosting) }
             catch { ShepherdLog.warning("restart of \(agent.id) after a sign-in failed: \(error)") }
         }
@@ -255,16 +258,14 @@ extension SessionServer {
         if startupModel == nil, request.piSessionID == nil || defaultEngine == .pi {
             startupModel = defaults.model
         }
-        let model = startupModel
-        let engine = AgentEngine.parse(model ?? "").engine
         var config = NewAgentConfig(spaceID: spaceID, workingDirectory: cwd ?? space.path,
-                                    model: model, thinking: engine.launchThinking(request.thinking, inherited: defaults.thinking),
+                                    model: startupModel, thinking: request.thinking ?? defaults.thinking,
                                     initialPrompt: request.initialPrompt, initialImages: request.initialImages,
                                     serviceTier: request.serviceTier)
+        config.requestedThinking = request.thinkingPicked ? request.thinking : nil
         config.initialName = request.name
         config.piSessionID = request.piSessionID
         config.reservedAgentID = request.agentID
-        config.requestedThinking = request.thinking
         if let path = request.worktreePath, let branch = request.worktreeBranch {
             // An existing checkout (an imported worktree): it must be the space's repository's, on `branch`.
             let identity = try await Task.detached { try GitWorktree.identity(at: path) }.value
@@ -282,6 +283,7 @@ extension SessionServer {
             let trimmed = request.worktreeBase?.trimmingCharacters(in: .whitespacesAndNewlines)
             let chosen = trimmed?.isEmpty == false ? trimmed : nil
             let exists = request.worktreeBranchExists
+            let reviewHead = request.requiredReviewHead
             // An existing remote branch ("origin/x") is checked out as a local x tracking it (`addExisting`).
             let local = exists && branch.hasPrefix("origin/") ? String(branch.dropFirst("origin/".count)) : branch
             let path = GitWorktree.destination(repo: repo, branch: local)
@@ -312,6 +314,7 @@ extension SessionServer {
                     }
                     if exists { _ = try GitWorktree.addExisting(repo: repo, branch: branch) }
                     else { _ = try GitWorktree.add(repo: repo, branch: branch, from: start.point) }
+                    if let reviewHead { try GitWorktree.verifyReviewHead(worktree: path, expected: reviewHead) }
                     return start.display
                 }.value
             }
@@ -559,7 +562,7 @@ extension SessionServer {
     }
 
     @MainActor
-    private func threadPane(of agentID: AgentID) throws -> (Tab, LeafPane) {
+    func threadPane(of agentID: AgentID) throws -> (Tab, LeafPane) {
         guard let agent = state.agents.first(where: { $0.id == agentID }),
               let tab = state.tabs.first(where: { $0.id == agent.tabID }) else { throw SessionServerError.noSuchAgent(agentID) }
         return (tab, agent.paneID.flatMap { tab.layout.leaf(withID: $0) } ?? tab.layout.firstLeaf)

@@ -461,97 +461,69 @@ struct RemoteDesignTests {
 
     // MARK: New design
 
-    @MainActor @Test(arguments: [AgentEngine.claude, .muse])
-    func designResolvesBareRequestedAndSavedModelsBeforeWriting(engine: AgentEngine) async throws {
-        let dir = try makeScratchDirectory("design-route")
-        try RefusedStartTests.install(engine, in: dir)
-        let pi = PiSetup(engine: PiSetup.app.engine, home: dir.appendingPathComponent("pi"), userHome: dir.path)
-        let host = try ScratchServer(dir: dir, pi: pi)
-        defer { host.stop() }
-        let server = host.server
-        let model = engine == .claude ? "anthropic/opus" : "meta/spark"
-        let listing = ModelListing(models: [model], defaultModel: model, thinkingLevels: [model: ["low"]])
-        server.harnesses = [engine: StubbedHarness(id: engine, listing: listing)]
-        server.setHarnesses(["pi": false, engine.rawValue: true])
-        func send(_ selected: String?, saved: String? = nil, effort: ThinkingLevel? = nil) async throws -> RemoteDesignCreated {
-            server.serveHostedDesigns(ThreadHosting(defaults: {
-                .init(model: saved, thinking: .high, serviceTier: .standard, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
-            }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
-            let create = try #require(server.onRemoteCreateDesign)
-            let request = RemoteDesignCreate(brief: "Draw", options: .init(model: selected, thinking: effort))
-            return try await withCheckedThrowingContinuation { continuation in
-                create(request) { continuation.resume(with: $0) }
-            }
+    /// A credential change between design preflight and commitment refuses the launch: the
+    /// design exists (admission passed), but no agent starts, nothing spawns, and commitment
+    /// re-probes nothing — it consumes the carried admission or refuses it.
+    @MainActor @Test func designLaunchRefusesCredentialChangeBetweenAdmissionAndCommit() async throws {
+        try await midflightDesign(invalidateBeforeCommit: true) { made, fences, probesAtCommit, probes, spawned, server in
+            #expect(server.state.designs.contains { $0.id == made.designID })
+            #expect(made.agentID == nil)
+            #expect(fences == 2)
+            #expect(probesAtCommit > 0)
+            #expect(probes == probesAtCommit)
+            #expect(!spawned)
+            #expect(await server.listSessions().isEmpty)
         }
-        let before = server.state.designs
-        for (selection, effort, problem) in [(nil as String?, nil as ThinkingLevel?, LaunchInventory.Problem.invalidModel),
-                                             (model, .high, .unsupportedThinking),
-                                             (engine.rawValue + ":" + model + "-missing", nil, .unavailable)] {
-            do {
-                _ = try await send(selection, effort: effort)
-                Issue.record("Created a design without an authorized choice")
-            } catch let error as RemoteCreateAgentError {
-                // Admission names the explicitly requested harness.
-                let expected = problem == .unavailable ? "Stubbed: \(problem.localizedDescription)" : problem.localizedDescription
-                #expect(error.message == expected)
-            }
-            #expect(server.state.designs == before && server.state.agents.isEmpty)
-        }
-        let saved = try await send(nil, saved: model)
-        let first = try #require(server.state.agents.first { $0.id == saved.agentID })
-        #expect(first.engine == engine && first.model == model && first.thinkingLevel == nil)
-        let explicit = try await send(model, saved: "pi:missing/model", effort: .low)
-        let second = try #require(server.state.agents.first { $0.id == explicit.agentID })
-        #expect(second.engine == engine && second.model == model && second.thinkingLevel == .low)
     }
 
-    @MainActor @Test(arguments: ["claude:fixture/fixture", "fixture/fixture"])
-    func designEffortIsVerifiedBeforeCreationAndOmissionSurvives(model: String) async throws {
-        let dir = try makeScratchDirectory("design-effort")
+    /// Control: with the account unchanged, the same design launch commits its admission.
+    @MainActor @Test func designLaunchCommitsUnchangedAdmission() async throws {
+        try await midflightDesign(invalidateBeforeCommit: false) { made, fences, _, _, spawned, server in
+            #expect(fences == 2)
+            let agentID = try #require(made.agentID)
+            #expect(spawned)
+            #expect(server.state.agents.contains { $0.id == agentID })
+            #expect(!(await server.listSessions().isEmpty))
+        }
+    }
+
+    @MainActor
+    private func midflightDesign(invalidateBeforeCommit: Bool,
+                                 check: (RemoteDesignCreated, Int, Int, Int, Bool, SessionServer) async throws -> Void) async throws {
+        try StubPi.installAsEngine()
+        let dir = try makeScratchDirectory("design-midflight")
         try RefusedStartTests.install(.claude, in: dir)
         let pi = PiSetup(engine: PiSetup.app.engine, home: dir.appendingPathComponent("pi"), userHome: dir.path)
         let host = try ScratchServer(dir: dir, pi: pi)
         defer { host.stop() }
         let server = host.server
-        server.harnesses = [.claude: StubbedHarness(id: .claude)]
+        let space = Space(name: "scratch", path: dir.path)
+        try await server.addSpace(space)
+        var stub = StubbedHarness(id: .claude)
+        let spawned = Locked(false)
+        stub.starting = { spawned.withValue { $0 = true } }
+        let probes = stub.probes
+        server.harnesses = [.claude: stub]
         server.setHarnesses(["pi": false, "claude": true])
-        server.serveThreads(ThreadHosting(defaults: {
-            .init(model: model, thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        server.serveHostedDesigns(ThreadHosting(defaults: {
+            ThreadHosting.Defaults(model: nil, thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head,
+                                   worktreeFetchBeforeCreate: false)
         }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
         let create = try #require(server.onRemoteCreateDesign)
-        func send(_ effort: ThinkingLevel?) async throws -> RemoteDesignCreated {
-            let request = RemoteDesignCreate(brief: "Draw a square", options: .init(model: model, thinking: effort))
-            return try await withCheckedThrowingContinuation { continuation in
-                create(request) { continuation.resume(with: $0) }
-            }
+        let fences = Locked(0)
+        let probesAtCommit = Locked(-1)
+        server.afterCredentialFenceForTests = {
+            let count = fences.withValue { $0 += 1; return $0 }
+            if count == 1 { return }
+            probesAtCommit.withValue { $0 = probes.current }
+            if invalidateBeforeCommit { server.invalidateHarnessModels(.claude) }
         }
-        let before = server.state.designs
-        if model == "fixture/fixture" {
-            try RefusedStartTests.install(.muse, in: dir)
-            server.harnesses[.muse] = StubbedHarness(id: .muse)
-            server.setHarnesses(["pi": false, "claude": true, "muse": true])
-            do {
-                _ = try await send(nil)
-                Issue.record("Started an ambiguous design without an explicit harness")
-            } catch let error as RemoteCreateAgentError {
-                #expect(error.message == LaunchInventory.Problem.ambiguous.localizedDescription)
-            }
-            #expect(server.state.designs == before)
-            server.setHarnesses(["pi": false, "claude": true, "muse": false])
+        defer { server.afterCredentialFenceForTests = nil }
+        let request = RemoteDesignCreate(brief: "Draw", options: .init(model: "claude:fixture/fixture"))
+        let made = try await withCheckedThrowingContinuation { continuation in
+            create(request) { continuation.resume(with: $0) }
         }
-        do {
-            _ = try await send(.off)
-            Issue.record("Accepted Off without effort metadata")
-        } catch let error as RemoteCreateAgentError {
-            // Admission names the explicitly requested harness.
-            let expected = model.contains(":") ? "Stubbed: \(LaunchInventory.Problem.unknownThinking.localizedDescription)"
-                : LaunchInventory.Problem.unknownThinking.localizedDescription
-            #expect(error.message == expected)
-        }
-        #expect(server.state.designs == before)
-        let made = try await send(nil)
-        let agent = try #require(server.state.agents.first { $0.id == made.agentID })
-        #expect(agent.engine == .claude && agent.thinkingLevel == nil)
+        try await check(made, fences.current, probesAtCommit.current, probes.current, spawned.current, server)
     }
 
     /// Another device's New design is made by the host's app, with the brief trimmed and the

@@ -73,8 +73,11 @@ extension SessionServer {
         guard case .snapshot(let now) = try await nativeThread(agentID: agentID, request: .snapshot()) else {
             throw OrchestratorRefusal("The thread could not be read.")
         }
+        // Orchestrator models use the offered catalog (bare means Pi), whereas a native bare pick stays on the thread's harness.
+        let picked = AgentEngine.parse(model)
         if case .failure(_, let message) = try await nativeThread(agentID: agentID, request: .setModel(
-            expectedSessionID: now.piSessionID, generation: now.generation, operationID: UUID(), model: model)) {
+            expectedSessionID: now.piSessionID, generation: now.generation, operationID: UUID(),
+            model: picked.engine.rawValue + ":" + picked.model)) {
             throw OrchestratorRefusal(message)
         }
     }

@@ -139,7 +139,7 @@ struct ChangesReviewPresentationTests {
     @Test func theBasePickerPutsTheDefaultAndRecentsFirst() {
         let options = changesBaseOptions(Self.branches, selected: nil)
         #expect(options.map(\.name) == ["origin/main", "origin/release/2.4", "feat/ledger-v2", "agent/pay-button-jump"])
-        #expect(options.map(\.tag) == ["default", nil, nil, "worktree"])
+        #expect(options.map(\.tag) == ["base", nil, nil, "worktree"])
         #expect(options.filter(\.selected).map(\.name) == ["origin/main"])
     }
 
@@ -147,6 +147,38 @@ struct ChangesReviewPresentationTests {
     @Test func aNewWorktreeMayBranchFromTheCheckedOutBranch() {
         let names = changesBaseOptions(Self.branches, selected: nil, includeCurrent: true).map(\.name)
         #expect(names == ["origin/main", "origin/release/2.4", "agent/refund-events", "feat/ledger-v2", "agent/pay-button-jump"])
+    }
+
+    /// Checkout names are short: qualified recents and defaults resolve against the branch
+    /// table instead of dropping or echoing a raw refs/... row beside the short one, and a
+    /// qualified selection still checks its row.
+    @Test func aNewWorktreeResolvesQualifiedRecentsAndDefaultsToShortNames() {
+        let branches = ChangesBranches(
+            defaultBase: "refs/heads/main", recents: ["refs/remotes/origin/release/2.4", "refs/heads/main"],
+            branches: [
+                ChangesBranch(name: "main", isRemote: false, committedAt: 50, comparisonRef: "refs/heads/main"),
+                ChangesBranch(name: "origin/release/2.4", isRemote: true, committedAt: 10, comparisonRef: "refs/remotes/origin/release/2.4"),
+                ChangesBranch(name: "feat/ledger-v2", isRemote: false, committedAt: 90),
+            ])
+        let options = changesBaseOptions(branches, selected: "refs/heads/main", includeCurrent: true)
+        #expect(options.map(\.name) == ["main", "origin/release/2.4", "feat/ledger-v2"])
+        #expect(options.allSatisfy { !$0.id.hasPrefix("refs/") && $0.comparisonRef == nil })
+        #expect(options.map(\.tag) == ["default", nil, nil])
+        #expect(options.filter(\.selected).map(\.name) == ["main"])
+    }
+
+    /// When a branch name is shadowed across namespaces, the first search hit still carries
+    /// its exact ref: Return submits the id, never the ambiguous label.
+    @Test func aShadowedSearchHitCarriesItsExactRefForReturn() throws {
+        let branches = ChangesBranches(
+            defaultBase: "nightly", branches: [
+                ChangesBranch(name: "nightly", isRemote: false, committedAt: 50, comparisonRef: "refs/heads/nightly"),
+                ChangesBranch(name: "origin/nightly", isRemote: true, committedAt: 40, comparisonRef: "refs/remotes/origin/nightly"),
+            ])
+        let options = changesBaseOptions(branches, selected: nil, query: "nightly")
+        let first = try #require(options.first)
+        #expect(first.name == "nightly" && first.id == "refs/heads/nightly")
+        #expect(options.map(\.id) == ["refs/heads/nightly", "refs/remotes/origin/nightly"])
     }
 
     @Test(arguments: [("LEDGER", ["feat/ledger-v2"]), ("origin", ["origin/main", "origin/release/2.4"]), ("nothing", [])])

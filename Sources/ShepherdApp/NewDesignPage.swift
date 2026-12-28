@@ -176,10 +176,10 @@ struct NewDesignPage: View {
             if menu == .settings {
                 let levels = draft.thinkingLevels()
                 HarnessPicker(state: picker,
-                              thinking: levels.isEmpty ? [] : NativeThinkingLevel.levels(levels.map(\.rawValue)).map {
+                              thinking: NativeThinkingLevel.levels(levels.map(\.rawValue)).map {
                                   SHThinkingOption(id: $0.id, title: $0.title, note: $0.note)
                               },
-                              currentThinking: levels.isEmpty ? nil : draft.thinking.clamped(to: levels).rawValue, speeds: [], currentSpeed: "standard",
+                              currentThinking: draft.thinking.clamped(to: levels).rawValue, speeds: [], currentSpeed: "standard",
                               maxHeight: pickerRoom.maxHeight,
                               choose: { id in
                                   menu = nil

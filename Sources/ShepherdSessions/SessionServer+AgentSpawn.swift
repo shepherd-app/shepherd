@@ -63,6 +63,7 @@ public struct AgentSpawn {
     public var cwd: String
     public var settings: AgentLaunchSettings
     public var isAutomation = false
+    var requiresFast = false
     /// The model this start takes whatever its session says (Use another model), taken only
     /// once the launch line is built.
     public var takeModelOverride: () -> String? = { nil }
@@ -132,6 +133,11 @@ extension SessionServer {
         if Self.automationRunAgentIDs(in: state).contains(agentID) { spawn.isAutomation = true }
         if spawn.problem == nil, !Self.folderExists(pane.cwd) { spawn.problem = PiHomeProblem("folder missing: \(pane.cwd)") }
         if let bound = pane.sessionID, await sessionInfo(sessionID: bound)?.isAlive == true { return nil }
+        // A first message no harness has read: this attempt has its own deadline, as the first did.
+        if spawn.startup == nil, !spawn.handOff, let bound = pane.sessionID, let opening = await heldOpening(sessionID: bound) {
+            let (_, events) = AsyncStream<AgentStartupReceipt.Status>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            spawn.startup = AgentStartup(opening: nil, events: events, waitsForBinding: true, transferredOpeningID: opening)
+        }
         // Read just before pi spawns: the pane still holds the agent, and nothing bound it meanwhile.
         let wanted = spawn.stillWanted
         spawn.stillWanted = { [unowned self] in
@@ -192,7 +198,8 @@ extension SessionServer {
             let id = agent.engine ?? .pi
             guard runtimes.active(id.rawValue) != nil else {
                 let name = harnessName(id)
-                throw AgentStartFailure(message: "Install \(name) in Settings → \(name) to resume this thread.", kind: .harnessMissing)
+                throw AgentStartFailure(message: "Install \(name) in Settings → \(name) to resume this thread.", kind: .harnessMissing,
+                                        cause: NativeStartCause(reason: .notInstalled, harness: id.rawValue, model: agent.model))
             }
         }
         if agent.engine == .codex, let harness = harnesses[.codex] as? CodexHarness {
@@ -216,12 +223,6 @@ extension SessionServer {
             (fresh, problem) = await AgentLaunch.prepare(for: agent, cwd: cwd, pi: pi, codemode: spawn.settings.codemode,
                                                          requiredHistoryEntryID: spawn.requiredHistoryEntryID,
                                                          requiredResume: spawn.fence?.resume?.file)
-            if spawn.fence?.resume != nil, fresh || problem != nil {
-                throw AgentStartFailure(message: problem?.description ?? "The original Pi conversation is no longer available.")
-            }
-            if let fence = spawn.fence, fence.resume == nil, !fresh, problem == nil {
-                throw AgentStartFailure(message: "An existing Pi conversation appeared while starting. Try again.")
-            }
             StartTimeline.mark("spawn.home-prepared", agent.id.rawValue)
             if spawn.requiredHistoryEntryID != nil, let problem { throw AgentSpawnRefused(problem: problem) }
         }
@@ -259,13 +260,6 @@ extension SessionServer {
             if let argv = KestrelLaunch.visionCommand(selection, engine: harness.engine, offered: listing) {
                 environment["SHEPHERD_VISION_COMMAND"] = String(decoding: try JSONEncoder().encode(argv), as: UTF8.self)
             }
-        }
-        if let transcript = spawn.fence?.resume {
-            let present = await Task.detached { [pi] in
-                PiSessionFile.file(sessionID: agent.effectivePiSessionID, cwd: cwd, sessionsRoot: pi.sessionsRoot) == transcript.file
-                    && transcript.current
-            }.value
-            guard present else { throw AgentStartFailure(message: "The original Pi conversation is no longer available.") }
         }
         // A forked transcript resumes: pi not finding it is a start problem, never a new session.
         let resuming = spawn.checksResume && !fresh ? agent.effectivePiSessionID : nil
@@ -360,9 +354,10 @@ extension SessionServer {
                         return listing.defaultModel ?? listing.models.first
                     }.value
                 }
-                let thinking = engine.launchThinking(agent.thinkingLevel, inherited: inherited?.thinking.flatMap(ThinkingLevel.init(rawValue:)))
+                let thinking = agent.thinkingLevel ?? inherited?.thinking.flatMap(ThinkingLevel.init(rawValue:))
                 var launch = AgentHarnessLaunch(model: model, thinking: thinking, userHome: pi.userHome, socketPath: socketPath,
                                                 instructionsDirectory: instructions.directory)
+                launch.requiresFast = spawn.requiresFast
                 launch.piHome = pi.home
                 // What pi reads for a thread here: the space's own, then Settings ▸ Skills', then how to work in Shepherd.
                 let space = URL(fileURLWithPath: cwd, isDirectory: true)
@@ -543,15 +538,12 @@ extension SessionServer {
     func rememberHarnessSetting(agentID: AgentID, model: String?, thinking: String?) {
         guard let agent = store.state.agents.first(where: { $0.id == agentID }), !agent.runsOnPi else { return }
         let level = thinking.flatMap(ThinkingLevel.init(rawValue:))
-        // Muse clears unsupported effort on a model switch. Persist that absence
-        // in the same mutation; otherwise reopening resends the previous model's level.
-        let replaceEffort = agent.engine == .muse && model != nil
-        guard (model != nil && model != agent.model) || ((replaceEffort || level != nil) && level != agent.thinkingLevel) else { return }
+        guard (model != nil && model != agent.model) || (level != nil && level != agent.thinkingLevel) else { return }
         if agent.engine == .kestrel, let model, model != agent.model { kestrelModelChanged(agentID: agentID, model: model) }
         try? mutateState { state in
             guard let index = state.agents.firstIndex(where: { $0.id == agentID }) else { return }
             if let model { state.agents[index].model = model }
-            if replaceEffort || level != nil { state.agents[index].thinkingLevel = level }
+            if let level { state.agents[index].thinkingLevel = level }
         }
     }
 

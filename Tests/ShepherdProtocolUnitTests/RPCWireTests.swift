@@ -25,6 +25,7 @@ struct RPCWireTests {
     /// (command, frame id, expected JSON)
     static let commands: [(RPCCommand, String?, String)] = [
         (.prompt(message: "Hello, world!"), "req-1", #"{"id":"req-1","type":"prompt","message":"Hello, world!"}"#),
+        (.prompt(message: "$alpha", workerReport: true), nil, #"{"type":"prompt","message":"$alpha","workerReport":true}"#),
         (.prompt(message: "What's this?", images: [RPCImage(data: "AAAA", mimeType: "image/png")]), nil,
          #"{"type":"prompt","message":"What's this?","images":[{"type":"image","data":"AAAA","mimeType":"image/png"}]}"#),
         (.prompt(message: "New instruction", streamingBehavior: .steer), nil,
@@ -201,7 +202,6 @@ struct RPCWireTests {
         (#"{"id":"1","type":"response","command":"get_available_thinking_levels","success":true,"data":{"levels":["off","minimal","low","medium","high"]}}"#,
          ["off", "minimal", "low", "medium", "high"]),
         (#"{"id":"1","type":"response","command":"get_available_thinking_levels","success":true,"data":{"levels":["off"]}}"#, ["off"]),
-        (#"{"id":"1","type":"response","command":"get_available_thinking_levels","success":true,"data":{"levels":[]}}"#, []),
         (#"{"id":"1","type":"response","command":"get_available_thinking_levels","success":false,"error":"Unknown command: get_available_thinking_levels"}"#, nil),
     ] as [(String, [String]?)])
     func availableThinkingLevelsDecodeFromPisReply(json: String, levels: [String]?) throws {

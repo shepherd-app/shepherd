@@ -55,7 +55,15 @@ struct CodexHarness: AgentHarness {
     var continuesInterruptedTurns: Bool { false }
     var takesHistoryAsText: Bool { true }
     func pendingHandover(sessionID: String) -> (bytes: Int, refused: Bool, startsOver: Bool) {
-        HarnessHistory.pending("pending", in: home.appendingPathComponent("sessions/\(sessionID).codex.json"))
+        let file = home.appendingPathComponent("sessions/\(sessionID).codex.json")
+        do {
+            let binding = try CodexConversation.load(file)
+            let bytes = try binding.unreadQuote.utf8.count + binding.attachmentBytes + (binding.pending?.utf8.count ?? 0)
+            return (bytes, false, !binding.canResume)
+        } catch {
+            // The adapter rejects corrupt bindings before changing the transcript.
+            return (0, false, true)
+        }
     }
     var note: String {
         switch discovery.snapshot {
@@ -134,6 +142,7 @@ struct CodexHarness: AgentHarness {
         env["SHEPHERD_CODEX_MODEL"] = model.map { String($0.dropFirst("openai/".count)) }
         env["SHEPHERD_CODEX_THINKING"] = launch.thinking?.rawValue
         env["SHEPHERD_CODEX_SERVICE_TIER"] = agent.serviceTier.rawValue
+        env["SHEPHERD_CODEX_REQUIRE_FAST"] = launch.requiresFast ? "1" : nil
         env["SHEPHERD_CODEX_SEED"] = launch.seedHistory?.path
         if agent.sideChatOf == nil {
             env[KestrelLaunch.hostToolsKey] = "1"
@@ -255,9 +264,10 @@ struct CodexHarness: AgentHarness {
             models.append(id)
             named.append((id, row["displayName"] as? String))
             if row["isDefault"] as? Bool == true { preferred = id }
-            let efforts = row["supportedReasoningEfforts"] as? [[String: Any]]
-            if efforts?.isEmpty == true { plain.append(id) }
-            levels[id] = (efforts ?? []).compactMap { $0["reasoningEffort"] as? String }.filter { ThinkingLevel(rawValue: $0) != nil }
+            if let efforts = row["supportedReasoningEfforts"] as? [[String: Any]] {
+                levels[id] = efforts.compactMap { $0["reasoningEffort"] as? String }.filter { ThinkingLevel(rawValue: $0) != nil }
+                if levels[id]?.isEmpty == true { plain.append(id) }
+            }
             if let offered = row["serviceTiers"] as? [[String: Any]], offered.contains(where: { $0["id"] as? String == "priority" }) {
                 tiers[id] = [ServiceTier.standard.rawValue, ServiceTier.fast.rawValue]
             }

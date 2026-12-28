@@ -329,17 +329,8 @@ final class NewDesignState {
     }
 
     func setModel(_ id: String) {
-        if model != id { edited.thinking = false }
         model = id
         edited.model = true
-    }
-
-    /// Only a deliberate picker selection gives a legacy bare row Pi identity.
-    /// A saved or externally requested provider/model remains unqualified.
-    var launchModel: String? {
-        let id = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !id.isEmpty else { return nil }
-        return edited.model && AgentEngine.parseLaunch(id).engine == nil ? "pi:" + id : id
     }
 
     func setThinking(_ level: ThinkingLevel) {
@@ -349,26 +340,7 @@ final class NewDesignState {
 
     /// The levels the chosen model takes before its agent starts; empty when it takes none.
     func thinkingLevels() -> [ThinkingLevel] {
-        guard let listing else { return [] }
-        let id = model.isEmpty ? listing.defaultModel : model
-        guard let id else { return [] }
-        switch AgentEngine.parse(id).engine {
-        case .claude, .codex, .muse:
-            guard listing.thinkingLevels?[id] != nil else { return [] }
-        default: break
-        }
-        return listing.offeredThinkingLevels(id)
-    }
-
-    /// An edited value is a request. A preference, unlike a request, may be
-    /// clamped to known choices. With none to show, don't send a hidden default.
-    static func designThinking(_ preference: ThinkingLevel, edited: Bool, levels: [ThinkingLevel]) throws -> ThinkingLevel? {
-        if edited {
-            guard !levels.isEmpty else { throw LaunchInventory.Problem.unknownThinking }
-            guard levels.contains(preference) else { throw LaunchInventory.Problem.unsupportedThinking }
-            return preference
-        }
-        return levels.isEmpty ? nil : preference.clamped(to: levels)
+        ThinkingLevel.offered(model: model, listing: listing, hostTakesAllLevels: true)
     }
 
     /// The harness the chip names before the model ("Kestrel gpt-6"), where the picker offers more than one; nil where pi is all.
@@ -549,14 +521,8 @@ final class NewDesignState {
         let images = attachments.images
         let submittedImages = attachments.ids
         let system = systemToInstall(vm)
-        let chosenModel = launchModel
-        let level: ThinkingLevel?
-        do {
-            level = host == nil ? try Self.designThinking(thinking, edited: edited.thinking, levels: thinkingLevels()) : nil
-        } catch {
-            self.error = error.localizedDescription
-            return
-        }
+        let chosenModel = model.trimmingCharacters(in: .whitespaces)
+        let level = thinking.clamped(to: thinkingLevels())
         starting = true
         error = nil
         let host = host
@@ -568,7 +534,7 @@ final class NewDesignState {
                     try await vm.createDesign(onHost: host, brief: text, system: system)
                 } else {
                     try await vm.createDesign(brief: text, images: images, system: system,
-                                              model: chosenModel, thinking: level)
+                                              model: chosenModel.isEmpty ? nil : chosenModel, thinking: level)
                 }
                 // Only what went: words typed and images added while it was being made stay for the next one.
                 if brief == submittedBrief { brief = "" }

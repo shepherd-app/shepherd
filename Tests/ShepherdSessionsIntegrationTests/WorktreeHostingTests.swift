@@ -26,7 +26,7 @@ struct WorktreeHostingTests {
         }
     }
 
-    private func host() async throws -> Hosted {
+    private func host(projectBase: String? = nil) async throws -> Hosted {
         let h = try ScratchServer.fresh()
         let queries = h.server.serveAgentQueries(WorktreeHosting(defaults: {
             .init(generateDescription: false)
@@ -40,7 +40,7 @@ struct WorktreeHostingTests {
                      ["config", "user.email", "tests@example.com"], ["add", "."], ["commit", "-qm", "initial"]] {
             try git(args, in: repo)
         }
-        let space = Space(name: "acme-web", path: repo.path)
+        let space = Space(name: "acme-web", path: repo.path, worktreeBase: projectBase)
         try await h.server.addSpace(space)
         let path = h.dir.appendingPathComponent("h.sock").path
         let tokenURL = h.dir.appendingPathComponent("remote-token")
@@ -217,6 +217,130 @@ struct WorktreeHostingTests {
         #expect(hosted.scratch.server.state.spaces.contains { $0.id == id })
     }
 
+    @Test func readOnlyComparisonThroughIsolatedHost() async throws {
+        let hosted = try await host(projectBase: "nightly")
+        defer { hosted.stop() }
+        let repo = hosted.repo
+        try git(["switch", "-qc", "nightly"], in: repo)
+        try commit("release\n", to: "release", message: "release", in: repo)
+        try git(["branch", "--set-upstream-to=main"], in: repo)
+        try "scratch\n".write(to: repo.appendingPathComponent("scratch"), atomically: true, encoding: .utf8)
+        let plain = try await addAgent("plain", cwd: repo.path, in: hosted)
+        let explicit = try await addAgent("recorded", cwd: repo.path, in: hosted, branch: "nightly")
+        func query(_ request: RemoteAgentQuery) async throws -> RemoteAgentResult {
+            try await hosted.client.agentQuery(agentID: plain, query: request)
+        }
+        guard case .changesOverview(let overview) = try await query(.changesOverview()),
+              case .changesList(let files) = try await query(.changesList(scope: overview.defaultScope, options: .init())),
+              case .branchStatus(let before) = try await query(.branchStatus),
+              case .changesList(let manual) = try await query(.changesList(scope: .branch(base: "refs/heads/main"), options: .init())),
+              case .branchStatus(let after) = try await query(.branchStatus),
+              case .changesOverview(let recorded) = try await hosted.client.agentQuery(agentID: explicit, query: .changesOverview())
+        else { Issue.record("Missing host read"); return }
+        #expect(overview.defaultScope == .uncommitted && overview.defaultBase == "nightly" && overview.pullRequest == nil)
+        #expect(files.summary == ["A scratch"] && manual.summary == ["A release", "A scratch"])
+        #expect(before == after && after.additions == 1 && after.pull == nil && after.base == nil)
+        #expect(after.sync == BranchSyncStatus(branch: "nightly", upstream: "refs/heads/main", ahead: 1, behind: 0))
+        #expect(recorded.defaultScope == .branch(base: nil) && recorded.defaultBase == "main")
+    }
+
+    /// An inherited space base is the base Update reads and runs against; when it goes missing,
+    /// status reads no base and Update refuses — even a stale client's origin default — writing nothing.
+    @Test func remoteUpdateHonorsInheritedBaseAndRefusesItWhenMissing() async throws {
+        let hosted = try await host(projectBase: "origin/release")
+        defer { hosted.stop() }
+        let origin = hosted.scratch.dir.appendingPathComponent("origin.git")
+        try git(["init", "-q", "--bare", "--initial-branch=main", origin.path], in: hosted.scratch.dir)
+        try git(["remote", "add", "origin", origin.path], in: hosted.repo)
+        try git(["push", "-q", "-u", "origin", "main"], in: hosted.repo)
+        try git(["remote", "set-head", "origin", "main"], in: hosted.repo)
+        try git(["checkout", "-qb", "release"], in: hosted.repo)
+        try commit("release\n", to: "release.txt", message: "release moves", in: hosted.repo)
+        try git(["push", "-q", "-u", "origin", "release"], in: hosted.repo)
+        try git(["checkout", "-q", "main"], in: hosted.repo)
+
+        let checkout = try GitWorktree.add(repo: hosted.repo.path, branch: "agent/fix-inherited", from: "origin/main")
+        let tree = URL(fileURLWithPath: checkout)
+        try git(["fetch", "-q", "origin"], in: tree)
+        // No worktree override: the space's base is the thread's base.
+        let pane = LeafPane(cwd: checkout)
+        let tab = ShepherdCore.Tab(spaceID: hosted.space.id, order: 0, layout: .leaf(pane))
+        let agent = Agent(name: "fix-inherited", spaceID: hosted.space.id, tabID: tab.id, paneID: pane.id, nameIsFinal: true,
+                          worktreeBranch: "agent/fix-inherited", worktreePath: checkout)
+        try await hosted.scratch.server.addAgent(agent, withTab: tab)
+        func status() async throws -> RemoteBranchStatus? {
+            guard case .branchStatus(let read) = try await hosted.client.agentQuery(agentID: agent.id, query: .branchStatus) else { return nil }
+            return read
+        }
+
+        // Valid inherited base: status reads it and Update runs against it, not origin's default.
+        #expect(try await status()?.base == "release")
+        #expect(try await status()?.behind == 1)
+        guard case .branchUpdate(let stopped) = try await hosted.client.agentQuery(agentID: agent.id, query: .branchUpdate(base: "release", rebase: true)) else {
+            Issue.record("expected an update"); return
+        }
+        #expect(stopped == nil)
+        #expect(try await status()?.behind == 0)
+
+        // The inherited base is deleted everywhere; the checkout prunes its copy.
+        try git(["push", "-q", "origin", "--delete", "release"], in: hosted.repo)
+        try git(["fetch", "-q", "--prune", "origin"], in: tree)
+        #expect(try await status()?.base == nil)
+        let head = try git(["rev-parse", "HEAD"], in: tree)
+        let branches = try git(["branch", "-a"], in: tree)
+        let fetched = try git(["rev-parse", "--path-format=absolute", "--git-path", "FETCH_HEAD"], in: tree)
+            .trimmingCharacters(in: .newlines)
+        let fetchedBefore = try Data(contentsOf: URL(fileURLWithPath: fetched))
+        // A stale client still offering origin's default is refused, as is the recorded name itself.
+        await #expect(throws: (any Error).self) {
+            _ = try await hosted.client.agentQuery(agentID: agent.id, query: .branchUpdate(base: "main", rebase: true))
+        }
+        await #expect(throws: (any Error).self) {
+            _ = try await hosted.client.agentQuery(agentID: agent.id, query: .branchUpdate(base: "release", rebase: true))
+        }
+        // Nothing was written: same HEAD, same branches, clean tree, untouched FETCH_HEAD.
+        #expect(try git(["rev-parse", "HEAD"], in: tree) == head)
+        #expect(try git(["branch", "-a"], in: tree) == branches)
+        #expect(try git(["status", "--porcelain"], in: tree).isEmpty)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: fetched)) == fetchedBefore)
+    }
+
+    /// A worktree override wins over the inherited base; with neither, origin's default stands.
+    @Test func remoteUpdatePrefersOverrideThenDefault() async throws {
+        let hosted = try await host()
+        defer { hosted.stop() }
+        let origin = hosted.scratch.dir.appendingPathComponent("origin.git")
+        try git(["init", "-q", "--bare", "--initial-branch=main", origin.path], in: hosted.scratch.dir)
+        try git(["remote", "add", "origin", origin.path], in: hosted.repo)
+        try git(["push", "-q", "-u", "origin", "main"], in: hosted.repo)
+        try git(["remote", "set-head", "origin", "main"], in: hosted.repo)
+        try commit("# acme-web\nmore\n", to: "README.md", message: "main moves", in: hosted.repo)
+        try git(["push", "-q", "origin", "main"], in: hosted.repo)
+
+        func agentOn(_ branch: String, override: String?) async throws -> AgentID {
+            let checkout = try GitWorktree.add(repo: hosted.repo.path, branch: branch, from: "origin/main")
+            try git(["fetch", "-q", "origin"], in: URL(fileURLWithPath: checkout))
+            let pane = LeafPane(cwd: checkout)
+            let tab = ShepherdCore.Tab(spaceID: hosted.space.id, order: 0, layout: .leaf(pane))
+            let agent = Agent(name: branch, spaceID: hosted.space.id, tabID: tab.id, paneID: pane.id, nameIsFinal: true,
+                              worktreeBranch: branch, worktreeBase: override, worktreePath: checkout)
+            try await hosted.scratch.server.addAgent(agent, withTab: tab)
+            return agent.id
+        }
+        func base(of id: AgentID) async throws -> String? {
+            guard case .branchStatus(let read) = try await hosted.client.agentQuery(agentID: id, query: .branchStatus) else { return "?" }
+            return read.base
+        }
+        let overrideID = try await agentOn("agent/override", override: "origin/main")
+        #expect(try await base(of: overrideID) == "main")
+        guard case .branchUpdate(let stopped) = try await hosted.client.agentQuery(agentID: overrideID, query: .branchUpdate(base: "main", rebase: true)) else {
+            Issue.record("expected an update"); return
+        }
+        #expect(stopped == nil)
+        let defaultID = try await agentOn("agent/default", override: nil)
+        #expect(try await base(of: defaultID) == "main")
+    }
+
     /// A device's branch sheet: the host reads how far the branch is behind its base, runs Update on
     /// the person's tap, and a conflict stops it until Abort puts the branch back.
     @Test func aClientReadsABranchUpdatesItAndAbortsAConflict() async throws {
@@ -252,6 +376,68 @@ struct WorktreeHostingTests {
         _ = try await hosted.client.agentQuery(agentID: agentID, query: .branchAbort)
         #expect(try await status()?.conflict == nil)
         #expect(try git(["rev-parse", "HEAD"], in: tree) == head)
+    }
+
+    @Test func remoteUpdateRejectsCustomFetchBeforeWriting() async throws {
+        let hosted = try await host()
+        defer { hosted.stop() }
+        let checkout = try GitWorktree.add(repo: hosted.repo.path, branch: "agent/fix-login")
+        let tree = URL(fileURLWithPath: checkout)
+        let id = try await addAgent("fix-login", cwd: checkout, in: hosted, branch: "agent/fix-login")
+        let head = try git(["rev-parse", "HEAD"], in: tree)
+        try git(["branch", "victim"], in: tree)
+        try commit("changed\n", to: "README.md", message: "main moves", in: hosted.repo)
+        try git(["remote", "add", "origin", hosted.repo.path], in: tree)
+        try git(["config", "remote.origin.fetch", "+refs/heads/main:refs/heads/victim"], in: tree)
+        let fetchHead = try git(["rev-parse", "--path-format=absolute", "--git-path", "FETCH_HEAD"], in: tree)
+            .trimmingCharacters(in: .newlines)
+        await #expect(throws: (any Error).self) {
+            _ = try await hosted.client.agentQuery(agentID: id, query: .branchUpdate(base: "main", rebase: true))
+        }
+        #expect(!FileManager.default.fileExists(atPath: fetchHead))
+        #expect(try git(["rev-parse", "victim"], in: tree) == head)
+        #expect(try git(["rev-parse", "HEAD"], in: tree) == head)
+    }
+
+    @Test func remoteUpdateUsesOriginPrefixedRecordedBaseAndRefusesManualBase() async throws {
+        let hosted = try await host()
+        defer { hosted.stop() }
+        let origin = hosted.scratch.dir.appendingPathComponent("origin.git")
+        try git(["init", "-q", "--bare", "--initial-branch=main", origin.path], in: hosted.scratch.dir)
+        try git(["remote", "add", "origin", origin.path], in: hosted.repo)
+        try git(["push", "-q", "-u", "origin", "main"], in: hosted.repo)
+        try git(["remote", "set-head", "origin", "main"], in: hosted.repo)
+
+        let checkout = try GitWorktree.add(repo: hosted.repo.path, branch: "agent/fix-origin", from: "origin/main")
+        let tree = URL(fileURLWithPath: checkout)
+        try commit("fix\n", to: "fix.txt", message: "fix", in: tree)
+        let pane = LeafPane(cwd: checkout)
+        let tab = ShepherdCore.Tab(spaceID: hosted.space.id, order: 0, layout: .leaf(pane))
+        let agent = Agent(name: "fix-origin", spaceID: hosted.space.id, tabID: tab.id, paneID: pane.id, nameIsFinal: true,
+                          worktreeBranch: "agent/fix-origin", worktreeBase: "origin/main", worktreePath: checkout)
+        try await hosted.scratch.server.addAgent(agent, withTab: tab)
+
+        // Advance origin/main directly via primary checkout push.
+        try commit("# acme-web\nupstream\n", to: "README.md", message: "upstream", in: hosted.repo)
+        try git(["push", "-q", "origin", "main"], in: hosted.repo)
+        let upstreamTip = try git(["rev-parse", "HEAD"], in: hosted.repo).trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // A manual/non-recorded base is refused.
+        try git(["branch", "other"], in: tree)
+        await #expect(throws: (any Error).self) {
+            _ = try await hosted.client.agentQuery(agentID: agent.id, query: .branchUpdate(base: "other", rebase: true))
+        }
+
+        // The recorded `origin/main` base matches the short base name `"main"` from `.branchStatus`.
+        guard case .branchStatus(let status) = try await hosted.client.agentQuery(agentID: agent.id, query: .branchStatus) else {
+            Issue.record("expected branch status"); return
+        }
+        #expect(status.base == "main")
+        guard case .branchUpdate(let conflict) = try await hosted.client.agentQuery(agentID: agent.id, query: .branchUpdate(base: "main", rebase: true)) else {
+            Issue.record("expected branch update"); return
+        }
+        #expect(conflict == nil)
+        #expect(try git(["rev-parse", "HEAD~1"], in: tree).trimmingCharacters(in: .whitespacesAndNewlines) == upstreamTip)
     }
 
     /// A device stops waiting long before the Mac's own Update would, so the host's limit for it is shorter.

@@ -38,6 +38,10 @@ final class ClaudeAdapter: @unchecked Sendable {
     /// The last turn was too long for the model: the host hands over the whole conversation, compacted, when the thread
     /// next comes back (`ClaudeHarness.pendingHandover`).
     private var refused = false
+    /// A context rejection is safe to retry only before this CLI has done any work.
+    /// The second process stays inside the same host turn and can never retry again.
+    private var canRepack = false
+    private var repack = false
     /// Settings ▸ Claude Code ▸ Memory as this Claude session started. A resumed session keeps its first system prompt,
     /// so a later change reaches only the next session.
     private var remembers = false
@@ -46,7 +50,6 @@ final class ClaudeAdapter: @unchecked Sendable {
     /// How much of `context` the running turn was given. A row that joins the thread mid-turn adds past it, for the next one.
     private var given = 0
     private var sections = [String: String]()
-    private let modelEfforts: [String]
     private var effort: String?
     /// The Fast switch: nil when Claude Code doesn't offer fast mode for this model.
     private var fast: Bool?
@@ -167,7 +170,6 @@ final class ClaudeAdapter: @unchecked Sendable {
         file = URL(fileURLWithPath: path)
         session = file.deletingLastPathComponent().lastPathComponent
         model = alias
-        modelEfforts = (args["--effort-levels"] ?? "").split(separator: ",").map(String.init).filter(Self.effortLevels.contains)
         effort = args["--thinking"]
         fast = args["--fast-mode"].map { $0 == "on" }
         if FileManager.default.fileExists(atPath: path) {
@@ -179,7 +181,7 @@ final class ClaudeAdapter: @unchecked Sendable {
         }
         if FileManager.default.fileExists(atPath: binding.path) {
             let state = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: binding))
-            nativeID = state["id"]
+            nativeID = HarnessHistory.nativeID(state["id"])
             context = state["context"]
             refused = state["refused"] != nil
             remembers = state["memory"] != nil
@@ -192,10 +194,9 @@ final class ClaudeAdapter: @unchecked Sendable {
         if let path = args["--seed-history"] {
             guard var seed = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as? Frame,
                   let messages = seed["messages"] as? [Frame] else { throw CocoaError(.fileReadCorruptFile) }
-            let last = try history.last.map { try JSONSerialization.jsonObject(with: $0) as? Frame }
             // A Pi parent forks directly into the adapter, without HostChildren's portable-history conversion.
             if args["--helper"] != nil { seed["messages"] = messages.map(HarnessHistory.readable) }
-            if let handover = HarnessHistory.handover(seed, after: last.map { $0?["timestamp"] as? Double ?? -1 }) {
+            if let handover = try HarnessHistory.adopting(seed, lines: history, canResume: nativeID != nil && !refused) {
                 if handover.whole { (nativeID, context, refused, counted) = (nil, nil, false, nil) }
                 let data = try JSONSerialization.data(withJSONObject: handover.context, options: .withoutEscapingSlashes)
                 // Earlier turns of this same thread, answered by another harness. Say so, or Claude
@@ -263,11 +264,10 @@ final class ClaudeAdapter: @unchecked Sendable {
         case "set_hidden_tools": relay.hide(command["names"] as? [String] ?? []); reply()
         case "tool_response": relay.answer(command); reply()
         case "get_state":
-            var state: Frame = ["sessionId": session, "sessionFile": file.path, "isStreaming": busy,
-                                "isCompacting": false, "pendingMessageCount": pending.count + steers.count,
-                                "model": ["provider": "anthropic", "id": model, "serviceTiers": fast == nil ? [] : ["standard", "fast"]] as Frame]
-            state["thinkingLevel"] = effort
-            reply(state)
+            reply(["sessionId": session, "sessionFile": file.path, "isStreaming": busy,
+                   "isCompacting": false, "pendingMessageCount": pending.count + steers.count,
+                   "model": ["provider": "anthropic", "id": model, "serviceTiers": fast == nil ? [] : ["standard", "fast"]] as Frame,
+                   "thinkingLevel": effort ?? "off"])
         case "set_service_tier":
             guard let tier = command["tier"] as? String, tier == "standard" || tier == "fast" else {
                 return reply(error: "Choose Standard or Fast.")
@@ -282,12 +282,13 @@ final class ClaudeAdapter: @unchecked Sendable {
         case "register_commands": commands = command["commands"] as? [Frame] ?? []; reply()
         case "get_commands": reply(["commands": commands + ClaudeSkills(skillRoots).commands])
         case "refresh_skills": reply(["changed": true])
-        case "get_available_thinking_levels": reply(["levels": modelEfforts])
+        case "get_available_thinking_levels": reply(["levels": ["off"] + Self.effortLevels])
         case "set_thinking_level":
-            guard let value = command["level"] as? String, modelEfforts.contains(value) else {
+            guard let value = command["level"] as? String, value == "off" || Self.effortLevels.contains(value) else {
                 return reply(error: "Choose a supported Claude Code effort level.")
             }
-            effort = value; reply()
+            // Off leaves the effort to Claude Code's model default.
+            effort = value == "off" ? nil : value; reply()
         case "set_instructions": sections[command["section"] as? String ?? "default"] = command["text"] as? String; reply()
         case "set_session_name": reply()
         case "stop_background_task":
@@ -468,7 +469,7 @@ final class ClaudeAdapter: @unchecked Sendable {
     private func steer(_ command: Frame, into input: FileHandle) throws {
         let custom = Self.isReport(command)
         let raw = command[custom ? "content" : "message"] as? String ?? ""
-        let text = try custom ? raw : ClaudeSkills(skillRoots).expanded(raw)
+        let text = try (custom || command["workerReport"] as? Bool == true) ? raw : ClaudeSkills(skillRoots).expanded(raw)
         var blocks: [Frame] = [["type": "text", "text": text]]
         for image in command["images"] as? [Frame] ?? [] {
             guard let mime = image["mimeType"] as? String, let data = image["data"] as? String else { continue }
@@ -482,6 +483,7 @@ final class ClaudeAdapter: @unchecked Sendable {
         var message: Frame = ["role": custom ? "custom" : "user", "timestamp": now,
                               "content": [["type": "text", "text": raw]] + (command["images"] as? [Frame] ?? [])]
         if custom { for key in ["customType", "details", "display"] { message[key] = command[key] } }
+        canRepack = false
         steers.append((text, message, command))
     }
 
@@ -559,7 +561,7 @@ final class ClaudeAdapter: @unchecked Sendable {
     }
 
     private func prompt(_ command: Frame, custom: Bool, rows: [Frame] = [],
-                        emitUserMessage: Bool = true, resumingRecovery: Bool = false) throws {
+                        emitUserMessage: Bool = true, resumingRecovery: Bool = false, retryText: String? = nil) throws {
         let account = try account?.onActiveRuntime()
         guard let executable = account?.program.path ?? options["--executable"], let instructions = options["--instructions"],
               let config = options["--mcp-config"], let workspace = options["--workspace"], let tools = options["--tools"] else {
@@ -567,14 +569,17 @@ final class ClaudeAdapter: @unchecked Sendable {
         }
         let skills = ClaudeSkills(skillRoots)
         let raw = command[custom ? "content" : "message"] as? String ?? ""
-        let text = try (custom || resumingRecovery) ? raw : skills.expanded(raw)
+        let text = try retryText ?? ((custom || resumingRecovery || command["workerReport"] as? Bool == true) ? raw : skills.expanded(raw))
+        let priorCount = history.count
+        let historyBytes = context?.utf8.count ?? 0
+        let resumed = nativeID != nil
         let images = command["images"] as? [Frame] ?? []
         var message: Frame = ["role": custom ? "custom" : "user", "timestamp": now, "content": [["type": "text", "text": text]] + images]
         if custom {
             if command["triggerTurn"] as? Bool != true { return try join(message, from: command) }
             for key in ["customType", "details", "display"] { message[key] = command[key] }
         }
-        if !resumingRecovery {
+        if !resumingRecovery, retryText == nil {
             recovery = RecoveryState(active: true)
             try? saveRecovery()
         }
@@ -632,7 +637,7 @@ final class ClaudeAdapter: @unchecked Sendable {
             args += ["--disallowedTools", denied.joined(separator: ",")]
         }
         if !tools.isEmpty { args += ["--add-dir", workspace] }
-        if let effort, effort != "off" { args += ["--effort", effort] }
+        if let effort { args += ["--effort", effort] }
         // Only for a model that lists effort levels: another refuses adaptive thinking.
         if !helper, chosen.thinkingSummaries, let account, ClaudeOptions.effortModels(root: account.root).contains(model) {
             args += ["--thinking", "adaptive", "--thinking-display", "summarized"]
@@ -675,8 +680,12 @@ final class ClaudeAdapter: @unchecked Sendable {
         unread.removeAll(); lastFailure = nil
         background.removeAll(); stoppedWork.removeAll(); stoppedByPerson.removeAll(); tasks.removeAll(); reported.removeAll(); backgrounded = false; turnOver = false; idle = false; restarting = false; waitingOn = nil
         if nativeID == nil { counted = 0 }
-        relay.emit(["type": "agent_start"])
-        try appendRows(rows)
+        repack = false
+        canRepack = retryText == nil && priorCount > 0 && historyBytes > 0 && !resumingRecovery && !helper
+        if retryText == nil {
+            relay.emit(["type": "agent_start"])
+            try appendRows(rows)
+        }
         if emitUserMessage {
             relay.emit(["type": "message_start", "message": message]); try finish(message)
         }
@@ -699,6 +708,10 @@ final class ClaudeAdapter: @unchecked Sendable {
                 }
             } catch { lock.withLock { stop() } }
             cli.waitUntilExit()
+            // Wait for exit before creating the replacement. Read only the history before
+            // this prompt; the prompt, images and input-gate rows are supplied separately.
+            let prior = lock.withLock { repack && !aborted ? Array(history.prefix(priorCount)) : [] }
+            let compact = prior.isEmpty ? nil : try? HarnessHistory.repacked(prior, bytes: historyBytes, resumed: resumed)
             lock.withLock {
                 // The reply had ended when the CLI left between turns: nothing was cut short but background work.
                 if turnOver, !aborted { finished = true }
@@ -717,6 +730,26 @@ final class ClaudeAdapter: @unchecked Sendable {
                 _ = gates.takeAll()
                 relay.cancelAll()
                 process = nil
+                if repack, !aborted {
+                    repack = false
+                    let tail = context?.dropFirst(given) ?? ""
+                    let smaller = compact.flatMap { $0.utf8.count + tail.utf8.count < historyBytes ? $0 : nil }
+                    do {
+                        guard let compact = smaller else { throw CocoaError(.fileReadTooLarge) }
+                        (nativeID, context, counted) = (nil, compact + String(tail), nil)
+                        try saveBinding()
+                        try finish(["role": "custom", "customType": "claude-context", "display": true, "timestamp": now,
+                                    "content": [["type": "text", "text": "Claude Code rejected the context. Retrying once with local history excerpts. Full history is unchanged."]]])
+                        try self.prompt(command, custom: custom, rows: rows, emitUserMessage: false, retryText: text)
+                        return
+                    } catch {
+                        recovery.active = false
+                        try? saveRecovery()
+                        try? failure(smaller == nil
+                            ? "Claude Code rejected the context. No smaller handoff was available. Shorten the message or remove large attachments."
+                            : "Could not restart Claude Code with shorter history. Check the installation and retry this message.")
+                    }
+                }
                 // Stop doesn't run on cancellation or failure. Let the host pause any active goal.
                 if gates.settle, aborted || failed || !finished {
                     ask("settle_gate", ["outcome": aborted ? "aborted" : "error"]) { [self] answer in
@@ -851,6 +884,20 @@ final class ClaudeAdapter: @unchecked Sendable {
     }
 
     private func consume(_ event: Frame) throws {
+        if repack { return }
+        // A completed tool is just as unsafe to repeat as one still running. Claude can
+        // emit a synthetic API error assistant before the authoritative result.
+        switch event["type"] as? String {
+        case "assistant":
+            if event["isApiErrorMessage"] as? Bool == true, let message = event["message"] as? Frame,
+               Self.texts(message).first?.hasPrefix("Prompt is too long") == true { return }
+            canRepack = false
+        case "control_request", "stream_event": canRepack = false
+        case "user" where event["isReplay"] as? Bool != true: canRepack = false
+        case "system" where event["subtype"] as? String == "task_started":
+            canRepack = false
+        default: break
+        }
         // Claude Code's own subagents report under the call that started them. Their words and calls aren't the thread's.
         if event["parent_tool_use_id"] is String, ["assistant", "user", "stream_event"].contains(event["type"] as? String) { return }
         // A turn begins, whoever started it: a message of the person's, or Claude Code itself.
@@ -998,13 +1045,18 @@ final class ClaudeAdapter: @unchecked Sendable {
             if failed, (event["result"] as? String)?.hasPrefix("Prompt is too long") == true {
                 refused = true
                 try saveBinding()
-                try failure("This conversation is too long for Claude Code. Switch the thread to Pi or Kestrel, then back: Shepherd compacts it on the way.")
+                if canRepack, !backgrounded, !restarting, steers.isEmpty, !aborted {
+                    repack = true
+                } else {
+                    try failure("Claude Code rejected the context. Check any work already done, then send a shorter message or remove large attachments.")
+                }
             } else if failed { try failure("Claude Code couldn't finish this turn. Check the account and its usage limits in Settings.") }
             else {
                 let unread = context?.dropFirst(given) ?? ""
                 (context, given, refused) = (unread.isEmpty ? nil : String(unread), 0, false)
                 try saveBinding()
             }
+            canRepack = false
             if let usage = event["usage"] as? Frame {
                 let current = Self.tokens(usage)
                 var totals = stats["tokens"] as? [String: Int] ?? [:]
@@ -1040,6 +1092,12 @@ final class ClaudeAdapter: @unchecked Sendable {
             // stdin closed none of that turn's hooks or Shepherd's tools could be answered.
             turnOver = true
             stoppedWork.removeAll()
+            if repack {
+                finished = true
+                closeInput()
+                endProcess()
+                return
+            }
             recovery.active = false
             recovery.activeTools = []
             recovery.interruptedTools = []
@@ -1127,6 +1185,7 @@ final class ClaudeAdapter: @unchecked Sendable {
         guard let writer = input, let id = event["request_id"] as? String,
               let request = event["request"] as? Frame, request["subtype"] as? String == "hook_callback" else { return }
         func answer(_ output: Frame = [:]) {
+            guard input === writer else { return }
             let response: Frame = ["subtype": "success", "request_id": id, "response": output]
             guard let data = try? JSONSerialization.data(withJSONObject: ["type": "control_response", "response": response] as Frame) else { return }
             writes.async { try? writer.write(contentsOf: data + Data([10])) }
@@ -1275,8 +1334,11 @@ final class ClaudeAdapter: @unchecked Sendable {
     }
 
     private func closeInput() {
-        try? input?.close()
+        guard let writer = input else { return }
         input = nil
+        // A rejected or short-lived CLI can exit before the queued write of a
+        // context request. Foundation raises an exception on a closed FileHandle.
+        writes.async { try? writer.close() }
     }
 
     /// Claude Code's categories by its own ids, with its own names as labels. Only what is in the

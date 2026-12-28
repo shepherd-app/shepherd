@@ -374,14 +374,11 @@ public struct ClaudeAccount: Sendable {
             guard let value = row["value"] as? String, validModel(value) else { continue }
             let resolved = (row["resolvedModel"] as? String).flatMap { validModel($0) ? $0 : nil }
             let id = value.contains("[") ? value : resolved ?? value
-            let supports = row["supportsEffort"] as? Bool
-            let reportedLevels = row["supportedEffortLevels"] as? [String]
-            let levels = supports == false ? [] : (reportedLevels ?? []).filter(ClaudeAdapter.effortLevels.contains)
-            let plain = supports == false || (supports == nil && reportedLevels?.isEmpty == true)
+            let levels = row["supportsEffort"] as? Bool == false ? [] : row["supportedEffortLevels"] as? [String] ?? []
             let name = (row["displayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let model = Model(id: id, effortLevels: levels,
+            let model = Model(id: id, effortLevels: levels.filter(ClaudeAdapter.effortLevels.contains),
                               name: name?.isEmpty == false ? name : nil, fast: row["supportsFastMode"] as? Bool == true,
-                              effortKnown: plain || !levels.isEmpty)
+                              effortKnown: row["supportsEffort"] as? Bool == false || row["supportedEffortLevels"] is [String])
             if value == "default" {
                 if resolved != nil { first = model }
                 continue

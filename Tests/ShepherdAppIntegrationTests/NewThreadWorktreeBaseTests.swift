@@ -31,6 +31,7 @@ struct NewThreadWorktreeBaseTests {
         let repo = try Self.repo()
         defer { try? FileManager.default.removeItem(at: repo) }
         let app = try AppHarness()
+        app.settings.defaultModel = "stub/model-a"
         defer { app.stop() }
         let vm = try await app.start(with: ShepherdState(spaces: [Fixture.space("proj", path: repo.path)]))
         vm.openNewThread()
@@ -61,6 +62,7 @@ struct NewThreadWorktreeBaseTests {
         let repo = try Self.repo()
         defer { try? FileManager.default.removeItem(at: repo) }
         let app = try AppHarness()
+        app.settings.defaultModel = "stub/model-a"
         defer { app.stop() }
         let space = Fixture.space("proj", path: repo.path)
         let vm = try await app.start(with: ShepherdState(spaces: [space]))
@@ -84,6 +86,7 @@ struct NewThreadWorktreeBaseTests {
         defer { try? FileManager.default.removeItem(at: repo) }
         for index in 0..<30 { try git(["branch", "feat/ledger-\(index)"], in: repo) }
         let app = try AppHarness()
+        app.settings.defaultModel = "stub/model-a"
         defer { app.stop() }
         let branches = try await app.server.changes.branches(agentID: nil, cwd: repo.path)
         let options = changesBaseOptions(branches, selected: "feat/ledger-1", includeCurrent: true)
@@ -103,6 +106,7 @@ struct NewThreadWorktreeBaseTests {
         let repo = try Self.repo()
         defer { try? FileManager.default.removeItem(at: repo) }
         let app = try AppHarness()
+        app.settings.defaultModel = "stub/model-a"
         defer { app.stop() }
         let vm = try await app.start(with: ShepherdState(spaces: [Fixture.space("proj", path: repo.path)]))
         var chosen: [String] = []
@@ -144,6 +148,7 @@ extension NewThreadWorktreeBaseTests {
         let one = try Self.repo(), two = try Self.repo()
         defer { try? FileManager.default.removeItem(at: one); try? FileManager.default.removeItem(at: two) }
         let app = try AppHarness()
+        app.settings.defaultModel = "stub/model-a"
         defer { app.stop() }
         let first = Fixture.space("one", path: one.path), second = Fixture.space("two", path: two.path)
         let vm = try await app.start(with: ShepherdState(spaces: [first, second]))
@@ -185,6 +190,7 @@ extension NewThreadWorktreeBaseTests {
         #expect(cached != newest)
 
         let app = try AppHarness()
+        app.settings.defaultModel = "stub/model-a"
         defer { app.stop() }
         app.settings.worktreeFetchBeforeCreate = fetch
         let vm = try await app.start(with: ShepherdState(spaces: [Fixture.space("proj", path: sandbox.repo.path)]))
@@ -228,6 +234,7 @@ extension NewThreadWorktreeBaseTests {
         let repo = try Self.repo()
         defer { try? FileManager.default.removeItem(at: repo) }
         let app = try AppHarness()
+        app.settings.defaultModel = "stub/model-a"
         defer { app.stop() }
         let vm = try await app.start(with: ShepherdState(spaces: [Fixture.space("proj", path: repo.path)]))
         vm.openNewThread()
@@ -316,6 +323,7 @@ extension NewThreadWorktreeBaseTests {
         defer { try? FileManager.default.removeItem(at: repo) }
         let app = try AppHarness()
         defer { app.stop() }
+        app.settings.defaultModel = "pi:anthropic/claude-opus-4-5"
         let space = Fixture.space("proj", path: repo.path)
         let vm = try await app.start(with: ShepherdState(spaces: [space]))
         let window = OffscreenWindow(size: CGSize(width: 700, height: 520), dark: true, NewWorktreeSheet(vm: vm, space: space))
@@ -357,6 +365,7 @@ extension NewThreadWorktreeBaseTests {
         let repo = try Self.repo(), plain = try Self.repo()
         defer { try? FileManager.default.removeItem(at: repo); try? FileManager.default.removeItem(at: plain) }
         let app = try AppHarness()
+        app.settings.defaultModel = "stub/model-a"
         defer { app.stop() }
         let pinned = Space(name: "pinned", path: repo.path, worktreeBase: "release")
         let other = Fixture.space("plain", path: plain.path)
@@ -391,6 +400,7 @@ extension NewThreadWorktreeBaseTests {
         let repo = try Self.repo()
         defer { try? FileManager.default.removeItem(at: repo) }
         let app = try AppHarness()
+        app.settings.defaultModel = "stub/model-a"
         defer { app.stop() }
         let space = Space(name: "pinned", path: repo.path, worktreeBase: "gone")
         let vm = try await app.start(with: ShepherdState(spaces: [space]))

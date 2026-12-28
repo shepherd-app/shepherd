@@ -50,11 +50,7 @@ final class MuseBridge: ToolHookAdapter {
     private var instructions = [String: String]()
     var sentInstructions = [String: String]()
     var history: MuseHistory
-    var model: String {
-        didSet {
-            if oldValue != model { invalidateEfforts() }
-        }
-    }
+    var model: String
     var thinking: String?
     var turn: String?
     var started = false
@@ -71,17 +67,7 @@ final class MuseBridge: ToolHookAdapter {
     private var nextID = 0
     private var ready = false
     private var waiting: [MuseFrame] = []
-    // Only the current session's own model/list can authorize a live change.
-    private var switchingModel = false
-    private var selectionRevision = 0
-    private var modelEfforts: [String]?
-
-    private func invalidateEfforts() {
-        selectionRevision += 1
-        modelEfforts = nil
-    }
-
-    var currentEfforts: [String] { switchingModel ? [] : modelEfforts ?? [] }
+    static let levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
 
     init(configuration: MuseConfiguration, host: @escaping Sink, server: @escaping Sink) throws {
         var configuration = configuration
@@ -290,7 +276,6 @@ final class MuseBridge: ToolHookAdapter {
             try destination.bind(id)
             // A subagent of the session left behind can still have a card up.
             if replacing != nil { for key in Array(bridge.dialogs.keys) { try bridge.settled(key, timedOut: nil) } }
-            bridge.invalidateEfforts()
             bridge.history = destination
             bridge.reports.removeAll()
             bridge.sentInstructions.removeAll()
@@ -345,6 +330,8 @@ final class MuseBridge: ToolHookAdapter {
         }
     }
 
+    private static let inputTooLarge = "The message is too large for Muse Code. Shorten it or remove an attachment."
+
     /// An MSP authRequired on a send isn't account/read: neither logout nor the
     /// underlying reason is known. Point at the billing lane this adapter used.
     var sendAuthenticationFailure: String {
@@ -363,7 +350,7 @@ final class MuseBridge: ToolHookAdapter {
             switch (error?["data"] as? MuseFrame)?["kind"] as? String {
             case "authRequired" where method == "turn/start" || method == "turn/steer":
                 failure = sendAuthenticationFailure
-            case "inputTooLarge": failure = "The message is too large for Muse Code. Shorten it or remove an attachment."
+            case "inputTooLarge": failure = Self.inputTooLarge
             case "backpressured", "overloaded": failure = "Muse Code is busy. Try again shortly."
             case "sessionInUse": failure = "This Muse Code session is already open."
             case "sessionNotFound": failure = "Muse Code could not find this saved session."
@@ -417,7 +404,6 @@ final class MuseBridge: ToolHookAdapter {
             var data: MuseFrame = ["sessionId": history.session, "sessionFile": history.file.path,
                                    "model": ["provider": "meta", "id": model], "isStreaming": turn != nil || settling != nil || waitingEnding != nil]
             data["thinkingLevel"] = thinking
-            data["thinkingLevels"] = currentEfforts
             try respond(frame, data)
         case "get_messages": try respond(frame, history.page(frame))
         case "get_session_stats": try respond(frame, stats)
@@ -426,17 +412,7 @@ final class MuseBridge: ToolHookAdapter {
             try respond(frame)
         case "get_commands": try respond(frame, ["commands": commands + MuseSkills(configuration.skillRoots).commands])
         case "refresh_skills": try respond(frame, ["changed": true])
-        case "get_available_thinking_levels":
-            if switchingModel || modelEfforts != nil { return try respond(frame, ["levels": currentEfforts]) }
-            let revision = selectionRevision
-            try request("model/list", [:]) { bridge, result, error in
-                guard revision == bridge.selectionRevision else { return try bridge.respond(frame, error: "Model changed.") }
-                let rows = error == nil ? result["models"] as? [MuseFrame] : nil
-                if let rows, let levels = MuseHarness.listing(rows).thinkingLevels?["meta/" + bridge.model] {
-                    bridge.modelEfforts = levels
-                }
-                try bridge.respond(frame, ["levels": bridge.currentEfforts])
-            }
+        case "get_available_thinking_levels": try respond(frame, ["levels": Self.levels])
         case "prompt": try prompt(frame)
         case "abort", "abort_retry":
             // A report held for a turn of its own must not restart what was stopped; its words go with the next prompt.
@@ -483,24 +459,15 @@ final class MuseBridge: ToolHookAdapter {
             guard frame["provider"] as? String == "meta", let id = frame["modelId"] as? String, !id.isEmpty else {
                 return try respond(frame, error: "Choose a Muse Code model.")
             }
-            guard !switchingModel else { return try respond(frame, error: "Model change in progress.") }
-            // The server may switch before acknowledging. Block effort writes now,
-            // not just when the reply or modelChanged event arrives. A rejection
-            // leaves the old evidence intact unless an event changed the model.
-            switchingModel = true
-            selectionRevision += 1
             try command("session/setModel", ["model": ["modelId": id, "providerId": "meta"]]) { bridge, _, error in
-                bridge.switchingModel = false
                 if error == nil { try bridge.changeContextModel(id) }
                 try bridge.respond(frame, error: error)
             }
         case "set_thinking_level":
-            guard let level = frame["level"] as? String, currentEfforts.contains(level) else {
+            guard let level = frame["level"] as? String, Self.levels.contains(level) else {
                 return try respond(frame, error: "Unsupported Muse Code reasoning level.")
             }
-            let revision = selectionRevision
             try command("session/setReasoningEffort", ["reasoningEffort": level == "off" ? "none" : level]) { bridge, _, error in
-                guard revision == bridge.selectionRevision else { return try bridge.respond(frame, error: "Model changed.") }
                 if error == nil { bridge.thinking = level }
                 try bridge.respond(frame, error: error)
             }
@@ -657,7 +624,7 @@ final class MuseBridge: ToolHookAdapter {
     }
 
     private func deliver(_ frame: MuseFrame) throws {
-        if frame["type"] as? String == "prompt", let config = configuration.skillConfig,
+        if frame["type"] as? String == "prompt", frame["workerReport"] as? Bool != true, let config = configuration.skillConfig,
            let text = frame["message"] as? String, text.contains("$") || text.contains("/skill:") {
             let selected: MuseSkills.Selection?
             do { selected = try MuseSkills(configuration.skillRoots).selection(text, in: config) }
@@ -683,7 +650,7 @@ final class MuseBridge: ToolHookAdapter {
         }
     }
 
-    private func submit(_ frame: MuseFrame, selection: MuseSkills.Selection?,
+    private func submit(_ frame: MuseFrame, selection: MuseSkills.Selection?, retry: Bool = false,
                         then: ((MuseBridge, _ error: String?) throws -> Void)? = nil) throws {
         let id = Self.commandID()
         let steering = turn != nil && frame["streamingBehavior"] as? String == "steer"
@@ -733,7 +700,16 @@ final class MuseBridge: ToolHookAdapter {
             if error != nil {
                 bridge.reports.insert(contentsOf: context, at: 0)
                 for section in due.keys { bridge.sentInstructions.removeValue(forKey: section) }
-                bridge.submissions.removeValue(forKey: id)
+                let outstanding = bridge.submissions.removeValue(forKey: id)
+                // MSP rejected turn/start before accepting the command. Never replay
+                // an accepted submission, a steer, or a request that Stop overtook.
+                if error == Self.inputTooLarge, !retry, !steering, outstanding != nil, !bridge.stopSent,
+                   !bridge.started, bridge.turn == nil, bridge.submissions.isEmpty, try bridge.history.reduceHandoff() {
+                    try bridge.finish(["role": "custom", "customType": "muse-context", "display": true,
+                                       "timestamp": Date().timeIntervalSince1970 * 1000,
+                                       "content": [["type": "text", "text": "Muse Code rejected the context. Retrying once with local history excerpts. Full history is unchanged."]]])
+                    return try bridge.submit(frame, selection: selection, retry: true, then: then)
+                }
                 // The run it was to carry on is over: its goal stops on the person.
                 if carried, bridge.turn == nil {
                     var failed = bridge.assistant([], stop: "error")

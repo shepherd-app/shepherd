@@ -11,11 +11,15 @@ extension ShepherdViewModel {
     /// No pull request, or none gh can find, drops the tab.
     func refreshBranchPullRequest(_ agentID: AgentID) {
         guard let ref = localRef(agentID), state.agents.contains(where: { $0.id == agentID }) else { return }
+        guard !isOnBaseBranch(agentID) else {
+            if branchPullRequests[agentID] != nil { branchPullRequests.removeValue(forKey: agentID) }
+            return
+        }
         Task {
             // The host looks it up (and pushes the sidebar's badge).
             var link: ThreadPullRequest?
             if case .pullRequest(let found)? = try? await remoteHosts.agentQuery(ref, query: .pullRequest) { link = found }
-            guard let ref = link?.ref, state.agents.contains(where: { $0.id == agentID }) else {
+            guard let ref = link?.ref, state.agents.contains(where: { $0.id == agentID }), !isOnBaseBranch(agentID) else {
                 if branchPullRequests[agentID] != nil { branchPullRequests.removeValue(forKey: agentID) }
                 return
             }

@@ -127,6 +127,20 @@ struct AntigravityAdapterTests {
         }
     }
 
+    @Test func quotedMissingSkillIsLiteralOnlyForWorkerReports() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        let text = "Worker quoted:\n> /skill:missing"
+        try fixture.prompt(bridge, text)
+        #expect(fixture.events("response").last?["success"] as? Bool == false)
+        #expect(fixture.prompts.isEmpty)
+        try bridge.receiveHost(["type": "prompt", "id": "report", "message": text, "workerReport": true])
+        #expect(fixture.events("response").last?["success"] as? Bool == true)
+        #expect(fixture.prompts.first?.last == text)
+        let content = try #require(fixture.messages.first?["content"] as? [AntigravityFrame])
+        #expect(content.first?["text"] as? String == text)
+    }
+
     @Test func instructionsGoOnceAndAPickedSkillPointsAtItsFile() throws {
         let fixture = Fixture()
         let skill = fixture.directory.appendingPathComponent("skills/release/SKILL.md")
@@ -481,6 +495,73 @@ struct AntigravityAdapterTests {
         try bridge.receiveHost(["type": "extension_ui_response", "id": try #require(card["id"] as? String), "values": ["unit", "docs"]])
         let content = try #require(fixture.action(40)?["content"] as? AntigravityFrame)
         #expect(content["checks"] as? [String] == ["unit", "docs"])
+    }
+
+    @Test(arguments: [false, true])
+    func deliveredWholeHistoryRetainsItsBudgetAfterReopen(digest: Bool) throws {
+        let fixture = Fixture()
+        try FileManager.default.createDirectory(at: fixture.directory, withIntermediateDirectories: true)
+        let seed = fixture.directory.appendingPathComponent("seed.json")
+        let long = "Decision: keep SQLite. " + String(repeating: "log ", count: 5000)
+        let rows: [AntigravityFrame] = [["role": "user", "content": "No push", "timestamp": 1],
+                                        ["role": "assistant", "content": long, "timestamp": 2]]
+        var document: AntigravityFrame = ["messages": rows]
+        if !digest { document["context"] = [rows[0]] }
+        let data = try JSONSerialization.data(withJSONObject: document)
+        let sizes = HarnessHistory.handoverSizes(seed: data, held: nil)
+        let transfer = HarnessHistory.Transfer.choose(sizes: sizes, waiting: (0, false, true), limit: 6000)
+        #expect(transfer == (digest ? .digest(5744) : .whole(5744)))
+        try transfer.prepare(data).write(to: seed)
+        let first = try fixture.open(["SHEPHERD_ANTIGRAVITY_SEED": seed.path])
+        try fixture.prompt(first, "check")
+        try fixture.say(first, "checked")
+        try fixture.reply(first, "session/prompt", ["stopReason": "end_turn"])
+        let binding = fixture.directory.appendingPathComponent("sessions/thread.acp.json")
+        let saved = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: binding)) as? AntigravityFrame)
+        #expect(saved["handoff"] == nil && saved[HarnessHistory.fallbackKey] as? Int == 5744)
+
+        let next = try fixture.make()
+        try next.initialize()
+        try fixture.reply(next, "initialize", ["protocolVersion": 1])
+        try fixture.fail(next, "session/resume", code: -32002)
+        try fixture.reply(next, "session/new", ["sessionId": "replacement", "configOptions": Fixture.options()])
+        try fixture.prompt(next, "continue")
+        let quote = try #require(fixture.prompts.last?.first)
+        #expect(quote.utf8.count <= 6000 && quote.contains("Local excerpts"))
+        #expect(quote.contains("No push") && quote.contains("keep SQLite"))
+        #expect(fixture.prompts.last?.last == "continue")
+        let archive = fixture.directory.appendingPathComponent("sessions/thread.harness-transcript")
+        #expect(try String(contentsOf: archive, encoding: .utf8).contains(long))
+    }
+
+    @Test func missingNativeSessionRebudgetsEvenATinyDelta() throws {
+        let fixture = Fixture()
+        let first = try fixture.open()
+        try fixture.prompt(first, "No push")
+        let long = "Decision: keep SQLite. " + String(repeating: "log ", count: 5000)
+        try fixture.say(first, long)
+        try fixture.reply(first, "session/prompt", ["stopReason": "end_turn"])
+        let file = fixture.directory.appendingPathComponent("sessions/thread.harness-transcript")
+        let held = try Data(contentsOf: file)
+        var rows = try held.split(separator: 10).map { try #require(try JSONSerialization.jsonObject(with: $0) as? AntigravityFrame) }
+        rows.append(["role": "user", "content": "Verify schema", "timestamp": 3_000_000_000_000.0])
+        let data = try JSONSerialization.data(withJSONObject: ["messages": rows])
+        let sizes = HarnessHistory.handoverSizes(seed: data, held: held)
+        #expect(sizes.new < 500 && sizes.whole > 6000)
+        let transfer = HarnessHistory.Transfer.choose(sizes: sizes, waiting: (0, false, false), limit: 6000)
+        let seed = fixture.directory.appendingPathComponent("seed.json")
+        try transfer.prepare(data).write(to: seed)
+        let bridge = try fixture.make(["SHEPHERD_ANTIGRAVITY_SEED": seed.path])
+        try bridge.initialize()
+        try fixture.reply(bridge, "initialize", ["protocolVersion": 1])
+        try fixture.fail(bridge, "session/resume", code: -32002)
+        try fixture.reply(bridge, "session/new", ["sessionId": "replacement", "configOptions": Fixture.options()])
+        try fixture.prompt(bridge, "go on")
+        let quote = try #require(fixture.prompts.last?.first)
+        #expect(quote.utf8.count <= 6000 && quote.contains("Local excerpts"))
+        #expect(quote.contains("No push") && quote.contains("keep SQLite") && quote.contains("Verify schema"))
+        #expect(fixture.prompts.last?.last == "go on")
+        #expect(try String(contentsOf: file, encoding: .utf8).contains(long))
     }
 
     @Test func aLostConversationIsHandedShepherdsCopyAndSaysSo() throws {

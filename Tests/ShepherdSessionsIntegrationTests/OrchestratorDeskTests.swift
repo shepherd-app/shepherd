@@ -21,9 +21,15 @@ struct OrchestratorDeskTests {
         let hosting: ThreadHosting
         private var reporters: [Int: ExtensionClient] = [:]
 
-        init() async throws {
+        init(modelCatalog: SessionServer.ModelCatalog? = nil, isolatedPi: Bool = false) async throws {
             try StubPi.installAsEngine()
-            h = try ScratchServer.fresh()
+            if isolatedPi || modelCatalog != nil {
+                let dir = try makeScratchDirectory("srv")
+                let pi = isolatedPi ? PiSetup(engine: PiSetup.app.engine, home: dir.appendingPathComponent("pi"), userHome: dir.path) : .app
+                h = try ScratchServer(dir: dir, modelCatalog: modelCatalog ?? { ScratchServer.standInModels }, pi: pi)
+            } else {
+                h = try ScratchServer.fresh()
+            }
             root = try makeScratchDirectory("orch")
             repo = root.appendingPathComponent("shop")
             try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
@@ -62,7 +68,10 @@ struct OrchestratorDeskTests {
         func news(_ words: String) async throws -> String {
             let client = Unchecked(value: mail)
             while true {
-                if case .message(_, let text, _) = try await blocking({ try client.value.readReply(timeout: .seconds(30)) }), text.contains(words) { return text }
+                if case .message(let id, let text, _) = try await blocking({ try client.value.readReply(timeout: .seconds(30)) }) {
+                    try mail.send(.peerMessageReceived(agentID: lead, deliveryID: id))
+                    if text.contains(words) { return text }
+                }
             }
         }
 
@@ -89,6 +98,11 @@ struct OrchestratorDeskTests {
                     && self.h.server.queue.sync { self.h.server.rpcThread(forAgent: id)?.running == false }
             }
             try reporters[work]?.send(.setAgentStatus(agentID: id, status: .done))
+        }
+
+        func mailStatus(_ status: AgentStatus) async throws {
+            try mail.send(.setAgentStatus(agentID: lead, status: status))
+            try await eventuallyOnMain("lead status") { self.h.server.state.agents.first { $0.id == self.lead }?.status == status }
         }
 
         func stop() {
@@ -143,6 +157,26 @@ struct OrchestratorDeskTests {
         #expect(Set((1...12).compactMap { s.thread($0)?.worktreePath }).count == 12)
     }
 
+    @Test func manyDispatchedItemsStartInBoundedWavesButAllRun() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        let gauge = Locked((current: 0, high: 0))
+        let create = try #require(s.h.server.onRemoteCreateAgent)
+        s.h.server.onRemoteCreateAgent = { request, completion in
+            gauge.withValue { $0.current += 1; $0.high = max($0.high, $0.current) }
+            create(request) { result in
+                gauge.withValue { $0.current -= 1 }
+                completion(result)
+            }
+        }
+        _ = try await s.desk.perform(.dispatch(work: (1...8).map { .init(title: "Piece \($0)", brief: "stall") }), from: s.lead)
+        for work in 1...8 { try await s.runs(work) }
+        #expect((1...8).allSatisfy { s.thread($0)?.status == .working }, "all eight run")
+        let high = gauge.withValue { $0.high }
+        #expect(high <= OrchestratorDesk.maxConcurrentStarts, "launches run at most \(OrchestratorDesk.maxConcurrentStarts) at once, saw \(high)")
+        #expect(high >= 2, "starts still overlap, saw a high of \(high)")
+    }
+
     @Test func dependentWorkBuildsOnTheUnmergedBranchAndAMergeClosesItsThread() async throws {
         let s = try await Setup()
         defer { s.stop() }
@@ -186,14 +220,11 @@ struct OrchestratorDeskTests {
     }
 
     @Test func aLimitMovesWorkToTheApprovedModelAndItGoesOn() async throws {
-        let s = try await Setup()
+        let catalog = ModelListing(models: ["stub/model-a", "stub/model-b", "anthropic/claude-sonnet"], defaultModel: "stub/model-a")
+        let s = try await Setup(modelCatalog: { catalog })
         defer { s.stop() }
-        let lead = s.lead
-        try await s.h.server.commitStateOffQueue { state in
-            guard let index = state.agents.firstIndex(where: { $0.id == lead }) else { return }
-            // The first is the limited provider's own: it can't help.
-            state.agents[index].orchestrator?.fallbackModels = ["stub/model-b", "anthropic/claude-sonnet"]
-        }
+        // The first is the limited provider's own: it can't help.
+        _ = try await s.desk.perform(.setFallbacks(models: ["stub/model-b", "anthropic/claude-sonnet"]), from: s.lead)
         try await s.dispatch(.init(title: "Limited", brief: "limit"))
         try await s.runs(1)
         let worker = try ExtensionClient(path: s.h.socketPath)
@@ -208,6 +239,165 @@ struct OrchestratorDeskTests {
         }
         #expect(text.contains("you now run on anthropic/claude-sonnet"))
         #expect(s.record.updates.isEmpty, "the lead has nothing to do about it")
+    }
+
+    private struct StubHarness: AgentHarness {
+        let id: AgentEngine
+        let name: String
+        let note = "Stub"
+        let listed: [String]
+        let logFile: URL?
+
+        init(id: AgentEngine, name: String, models: [String], logFile: URL? = nil) {
+            self.id = id
+            self.name = name
+            self.listed = models
+            self.logFile = logFile
+        }
+
+        func models() -> ModelListing { ModelListing(models: listed, defaultModel: listed.first) }
+        func runs(_ config: NewAgentConfig) -> Bool { true }
+        func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
+            var env: [String: String] = ["SHEPHERD_HARNESS_ENGINE": id.rawValue]
+            if let logFile { env["STUB_PI_LOG"] = logFile.path }
+            if let model = launch.model {
+                let parts = model.split(separator: "/", maxSplits: 1).map(String.init)
+                if parts.count == 2 {
+                    env["STUB_PI_MODEL"] = #"{"provider":"\#(parts[0])","id":"\#(parts[1])"}"#
+                }
+            }
+            return SessionCommand(argv: ["/usr/bin/env", "python3", StubPi.path], env: env)
+        }
+    }
+
+    private func activateScratchRuntime(_ engine: AgentEngine, in serverDir: URL) throws {
+        let version = engine == .muse ? "1.0.0-R1.0" : "1.0.0"
+        let root = serverDir.appendingPathComponent("harnesses/\(engine.rawValue)", isDirectory: true)
+        let versionDir = root.appendingPathComponent("versions/\(version)", isDirectory: true)
+        let binary: URL
+        if engine == .claude {
+            try FileManager.default.createDirectory(at: versionDir, withIntermediateDirectories: true)
+            binary = versionDir.appendingPathComponent("claude")
+        } else {
+            let helpers = versionDir.appendingPathComponent("Helpers", isDirectory: true)
+            try FileManager.default.createDirectory(at: helpers, withIntermediateDirectories: true)
+            binary = helpers.appendingPathComponent(engine.rawValue)
+        }
+        try "#!/bin/sh\nexit 0\n".write(to: binary, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
+        try Data(#"{"active":"\#(version)"}"#.utf8).write(to: root.appendingPathComponent("current.json"), options: .atomic)
+    }
+
+    private func configureMultiHarnesses(on s: Setup, museLog: URL? = nil, antigravityLog: URL? = nil) throws {
+        let server = s.h.server
+        try activateScratchRuntime(.muse, in: s.h.dir)
+        try activateScratchRuntime(.claude, in: s.h.dir)
+        try activateScratchRuntime(.kestrel, in: s.h.dir)
+        server.harnessOffer.antigravity = AntigravityDiscovery(runtimes: nil, found: .ready(version: "1.0.0", binary: URL(fileURLWithPath: "/usr/bin/true")))
+        server.harnessOffer.codex = CodexDiscovery(runtimes: nil, found: .ready(version: "1.0.0", binary: URL(fileURLWithPath: "/usr/bin/true")))
+        server.harnesses = [
+            .muse: StubHarness(id: .muse, name: "Muse", models: ["meta/muse-spark-1.3", "meta/muse-wonder-1.0"], logFile: museLog),
+            .antigravity: StubHarness(id: .antigravity, name: "Antigravity", models: ["google/gemini-4-neon-high"], logFile: antigravityLog),
+            .kestrel: StubHarness(id: .kestrel, name: "Kestrel", models: ["anthropic/claude-sonnet"]),
+            .claude: StubHarness(id: .claude, name: "Claude", models: ["anthropic/claude-opus-4-6"]),
+            .codex: StubHarness(id: .codex, name: "Codex", models: ["openai/gpt-5.4"]),
+        ]
+    }
+
+    @Test func setFallbacksAcceptsMultiHarnessModelsAndRejectsUnknownOrDisabled() async throws {
+        let catalog = ModelListing(models: ["anthropic/claude-sonnet"], defaultModel: "anthropic/claude-sonnet")
+        let s = try await Setup(modelCatalog: { catalog }, isolatedPi: true)
+        defer { s.stop() }
+        try configureMultiHarnesses(on: s)
+
+        // Pi disabled, only Muse and Antigravity enabled.
+        s.h.server.setHarnesses(["pi": false, "muse": true, "antigravity": true, "kestrel": false, "claude": false, "codex": false])
+        let saved = try await s.desk.perform(.setFallbacks(models: ["muse:meta/muse-spark-1.3", "antigravity:google/gemini-4-neon-high"]), from: s.lead)
+        #expect(saved.contains("muse:meta/muse-spark-1.3, then antigravity:google/gemini-4-neon-high"))
+        #expect(s.record.fallbackModels == ["muse:meta/muse-spark-1.3", "antigravity:google/gemini-4-neon-high"])
+
+        // Disabled harness and Pi models while Pi is off are rejected, as are unknown models.
+        await #expect(throws: OrchestratorRefusal.self) {
+            try await s.desk.perform(.setFallbacks(models: ["anthropic/claude-sonnet"]), from: s.lead)
+        }
+        await #expect(throws: OrchestratorRefusal.self) {
+            try await s.desk.perform(.setFallbacks(models: ["kestrel:anthropic/claude-sonnet"]), from: s.lead)
+        }
+        await #expect(throws: OrchestratorRefusal.self) {
+            try await s.desk.perform(.setFallbacks(models: ["muse:meta/does-not-exist"]), from: s.lead)
+        }
+
+        // All harnesses enabled: accepts every harness and canonicalizes explicit pi: prefix.
+        s.h.server.setHarnesses(["pi": true, "muse": true, "antigravity": true, "kestrel": true, "claude": true, "codex": true])
+        _ = try await s.desk.perform(.setFallbacks(models: [
+            "muse:meta/muse-spark-1.3",
+            "antigravity:google/gemini-4-neon-high",
+            "kestrel:anthropic/claude-sonnet",
+            "claude:anthropic/claude-opus-4-6",
+            "codex:openai/gpt-5.4",
+            "pi:anthropic/claude-sonnet",
+        ]), from: s.lead)
+        #expect(s.record.fallbackModels == [
+            "muse:meta/muse-spark-1.3",
+            "antigravity:google/gemini-4-neon-high",
+            "kestrel:anthropic/claude-sonnet",
+            "claude:anthropic/claude-opus-4-6",
+            "codex:openai/gpt-5.4",
+            "anthropic/claude-sonnet",
+        ])
+
+        let cleared = try await s.desk.perform(.setFallbacks(models: []), from: s.lead)
+        #expect(cleared == "Work waits when its provider is limited.")
+        #expect(s.record.fallbackModels.isEmpty)
+    }
+
+    @Test func aLimitMovesWorkAcrossHarnessesAndSkipsSameProviderOrUnavailableModels() async throws {
+        let piModel = "anthropic/claude-opus-4-5"
+        let catalog = ModelListing(models: [piModel], defaultModel: piModel)
+        let s = try await Setup(modelCatalog: { catalog }, isolatedPi: true)
+        defer { s.stop() }
+        let museLog = s.root.appendingPathComponent("muse.log")
+        let agyLog = s.root.appendingPathComponent("agy.log")
+        try configureMultiHarnesses(on: s, museLog: museLog, antigravityLog: agyLog)
+        s.h.server.setHarnesses(["pi": true, "claude": true, "muse": true, "antigravity": true, "kestrel": false, "codex": false])
+
+        _ = try await s.desk.perform(.setFallbacks(models: [
+            "claude:anthropic/claude-opus-4-6",
+            "muse:meta/muse-spark-1.3",
+            "antigravity:google/gemini-4-neon-high",
+        ]), from: s.lead)
+
+        // 1. Pi (anthropic) hits limit -> skips claude:anthropic/... (same provider) and switches to Muse (meta).
+        try await s.dispatch(.init(title: "Cross harness", brief: "limit", model: piModel))
+        try await s.finishes(1)
+        try await eventuallyOnMain("W1 to move from Pi to Muse", timeout: .seconds(40)) {
+            s.record[1]?.model == "muse:meta/muse-spark-1.3" && s.thread(1)?.engine == .muse
+        }
+        try await eventuallyOnMain("Muse to receive continuation prompt", timeout: .seconds(30)) {
+            ((try? String(contentsOf: museLog, encoding: .utf8)) ?? "").contains("you now run on muse:meta/muse-spark-1.3")
+        }
+
+        // 2. Disable Muse so its saved fallback is now unavailable -> skips same provider AND unavailable Muse, switches to Antigravity (google).
+        s.h.server.setHarnesses(["pi": true, "claude": true, "muse": false, "antigravity": true, "kestrel": false, "codex": false])
+        try await s.dispatch(.init(title: "Skip unavailable", brief: "limit", model: piModel))
+        try await s.finishes(2)
+        try await eventuallyOnMain("W2 to skip unavailable Muse and move to Antigravity", timeout: .seconds(40)) {
+            s.record[2]?.model == "antigravity:google/gemini-4-neon-high" && s.thread(2)?.engine == .antigravity
+        }
+        try await eventuallyOnMain("Antigravity to receive continuation prompt", timeout: .seconds(30)) {
+            ((try? String(contentsOf: agyLog, encoding: .utf8)) ?? "").contains("you now run on antigravity:google/gemini-4-neon-high")
+        }
+
+        // 3. Non-Pi to non-Pi (Muse meta -> Antigravity google) with Pi disabled.
+        s.h.server.setHarnesses(["pi": false, "claude": false, "muse": true, "antigravity": true, "kestrel": false, "codex": false])
+        _ = try await s.desk.perform(.setFallbacks(models: [
+            "muse:meta/muse-wonder-1.0",
+            "antigravity:google/gemini-4-neon-high",
+        ]), from: s.lead)
+        try await s.dispatch(.init(title: "Meta to Google", brief: "limit", model: "muse:meta/muse-spark-1.3"))
+        try await eventuallyOnMain("W3 to move from Muse to Antigravity", timeout: .seconds(40)) {
+            s.record[3]?.model == "antigravity:google/gemini-4-neon-high" && s.thread(3)?.engine == .antigravity
+        }
     }
 
     @Test func stopEndsWhatRunsAndKeepsWhatWaitsFromStarting() async throws {
@@ -285,6 +475,186 @@ struct OrchestratorDeskTests {
         try await server.stopOrchestrator(lead)
         try await eventuallyOnMain("its turn to end", timeout: .seconds(30)) { running() == false }
         #expect(s.record.stopped)
+    }
+
+    @Test func reconcileOnlyUncoveredWorkAcrossTicksAndHandoff() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        // Hold the lead while both concurrent results arrive: one batch, not two assumed deliveries.
+        try await s.mailStatus(.working)
+        try await s.dispatch(.init(title: "A", brief: "Say hello"), .init(title: "B", brief: "Say hello"),
+                             .init(title: "Unrelated", brief: "stall"))
+        try await s.runs(3)
+        let pinned = try git(["rev-parse", "HEAD"], in: s.repo).trimmingCharacters(in: .whitespacesAndNewlines)
+        for work in 1...2 {
+            try await s.finishes(work)
+            try await s.settled(work, .inReview)
+            let thread = try #require(s.thread(work))
+            let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: work)
+            s.desk.pullRequestSeen(thread.id, ThreadPullRequest(ref: ref, state: .open, headRefOid: work == 1 ? pinned : "head2"))
+            try await eventuallyOnMain("PR linked") { s.record[work]?.pullRequest?.number == work }
+        }
+        let original = URL(fileURLWithPath: try #require(s.thread(1)?.worktreePath))
+        _ = try git(["commit", "--allow-empty", "-qm", "unpublished"], in: original)
+        let ahead = try git(["rev-parse", "HEAD"], in: original)
+        #expect(ahead.trimmingCharacters(in: .whitespacesAndNewlines) != pinned)
+        try await s.dispatch(.init(title: "Review A", brief: "stall", reviews: 1))
+        try await s.runs(4)
+        try await eventuallyOnMain("review started") { s.record[4]?.brief == nil }
+        let checkout = URL(fileURLWithPath: try #require(s.thread(4)?.worktreePath))
+        #expect(try git(["rev-parse", "HEAD"], in: checkout).trimmingCharacters(in: .whitespacesAndNewlines) == pinned)
+        #expect(try git(["rev-parse", "HEAD"], in: original) == ahead)
+        #expect(throws: GitWorktree.Failure.self) { try GitWorktree.verifyReviewHead(worktree: original.path, expected: pinned) }
+        let board = try await s.desk.perform(.status(work: nil), from: s.lead)
+        #expect(board.contains("W1 A | reviewing"))
+        #expect(board.contains("W2 B | awaitingReview"))
+        await s.desk.tick()
+        #expect(s.record[2]?.reminded == false)
+        #expect(s.record.updates.count == 2)
+        try await s.mailStatus(.done)
+        let batch = try await s.news("finished a turn")
+        #expect(batch.contains("W1") && batch.contains("W2"))
+        try await eventuallyOnMain("news accepted and lead rested") {
+            s.record.updates.isEmpty && s.h.server.queue.sync {
+                s.h.server.rpcThread(forAgent: s.lead)?.canRecoverCheckpoint() == true
+            }
+        }
+        await s.desk.tick()
+        await s.desk.tick()
+        let message = try await s.news("Unattended work")
+        #expect(message.contains("W2 B") && !message.contains("W1 A"))
+        try await eventuallyOnMain("reminder saved") { s.record[2]?.reminded == true }
+        try await s.updateHost {}
+        await s.desk.tick()
+        #expect(s.record.awaitingAttention.isEmpty)
+        let box = Unchecked(value: s.mail)
+        #expect((try? await blocking({ try box.value.readReply(timeout: .milliseconds(300)) })) == nil)
+        let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 2)
+        var head = "head2"
+        s.h.server.servePullRequestLinks(.init(closeOnMerge: { false }, lookup: { _ in
+            ThreadPullRequest(ref: ref, state: .open, headRefOid: head)
+        }, removeWorktreeAgent: { _ in nil }))
+        _ = try await s.desk.perform(.review(work: 2, head: "head2", action: .verifying, evidence: "Running suite"), from: s.lead)
+        #expect(s.record[2]?.reviewMark?.action == .verifying)
+        let thread = try #require(s.thread(2))
+        head = "next"
+        await s.h.server.pullRequestLinks?.refresh(thread.id)
+        try await eventuallyOnMain("mark revoked") { s.record[2]?.reviewMark == nil }
+        await #expect(throws: OrchestratorRefusal.self) {
+            try await s.desk.perform(.review(work: 2, head: "head2", action: .readyToMerge, evidence: "Old suite"), from: s.lead)
+        }
+    }
+
+    @Test func unacknowledgedNewsSurvivesReconnectAndAcceptedReplayIsNotSentTwice() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Investigate", brief: "Say hello", kind: .research))
+        try await s.finishes(1)
+        let box = Unchecked(value: s.mail)
+        guard case .message(let lost, let firstText, .task) = try await blocking({ try box.value.readReply(timeout: .seconds(30)) }) else {
+            Issue.record("missing delivery"); return
+        }
+        let pending = s.record.updates
+        let operation = try #require(pending.first?.deliveryID)
+        var outbox = s.record
+        let wake = try #require(OrchestratorWake.reserve(&outbox, reconcile: false, newID: UUID()))
+        let expected = try #require(wake.report)
+        #expect(firstText == expected.text)
+        let worker = try #require(s.thread(1)?.id)
+        #expect(expected.batch.id == operation)
+        #expect(s.h.server.queue.sync { s.h.server.rpcThread(forAgent: s.lead)?.dispatches.isEmpty == true })
+        s.mail.closeConnection()
+        let replacement = try ExtensionClient(path: s.h.socketPath)
+        defer { replacement.closeConnection() }
+        try replacement.send(.helloAgent(agentID: s.lead))
+        try replacement.send(.peerMessageReceived(agentID: s.lead, deliveryID: lost))
+        try await s.updateHost {}
+        let receiver = Unchecked(value: replacement)
+        guard case .message(let second, let retryText, .task) = try await blocking({ try receiver.value.readReply(timeout: .seconds(30)) }) else {
+            Issue.record("no retry after reconnect"); return
+        }
+        #expect(second != lost)
+        #expect(retryText == firstText)
+        #expect(s.record.updates == pending)
+        let preparing = Locked<(() -> Void)?>(nil)
+        let server = s.h.server, agent = s.lead
+        try await server.enqueue { @Sendable in
+            server.rpcThread(forAgent: agent)?.beforePrompt = { send in preparing.withValue { $0 = send } }
+        }
+        try replacement.send(.peerMessageReceived(agentID: s.lead, deliveryID: second))
+        try await eventuallyOnMain("extension received, thread not admitted") { preparing.current != nil }
+        #expect(s.record.updates == pending)
+        try await server.enqueue { @Sendable in
+            let thread = try #require(server.rpcThread(forAgent: agent))
+            #expect(!wake.survived(in: thread))
+            let dispatches = thread.dispatches
+            #expect(dispatches.map(\.id) == [operation])
+            #expect(dispatches.first?.workReportBatch == expected.batch)
+            preparing.current?()
+        }
+        try await eventuallyOnMain("tracked input accepted") { s.record.updates.isEmpty }
+        try await eventuallyOnMain("receipt in transcript") {
+            server.queue.sync { server.rpcThread(forAgent: agent).map { wake.survived(in: $0) } == true }
+        }
+        try replacement.send(.peerMessageReceived(agentID: s.lead, deliveryID: second))
+        // Crash window: transcript survived but state.json still contains the offered batch.
+        let lead = s.lead
+        try await s.updateHost {
+            try await s.h.server.commitStateOffQueue { state in
+                if let i = state.agents.firstIndex(where: { $0.id == lead }) { state.agents[i].orchestrator?.updates = pending }
+            }
+        }
+        try await eventuallyOnMain("replay reconciled") { s.record.updates.isEmpty }
+        #expect((try? await blocking({ try receiver.value.readReply(timeout: .milliseconds(300)) })) == nil)
+        guard case .snapshot(let saved) = try await s.h.server.nativeThread(agentID: lead, request: .snapshot()) else {
+            Issue.record("Missing lead transcript"); return
+        }
+        let rows = saved.messages.filter { $0.operationID == operation }
+        #expect(rows.count == 1)
+        #expect(rows.first?.workReportBatch == expected.batch)
+        let reports = saved.messages.flatMap(\.workReports)
+        #expect(reports == expected.batch.reports(in: firstText))
+        #expect(reports.count == 1)
+        #expect(reports.first?.id == OrchestratorText.reportID(operation: operation, work: 1))
+        #expect(reports.first?.threadID == worker)
+    }
+
+    @Test func firstOfflinePollRetriesWithinBudgetAndRevokesStaleReadiness() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.mailStatus(.working)
+        try await s.dispatch(.init(title: "A", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        let worker = try #require(s.thread(1))
+        let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 10)
+        var link = ThreadPullRequest(ref: ref, state: .open, headRefOid: "abc")
+        link.checks = .absent
+        var offline = true
+        let calls = Locked(0)
+        let hosting = PullRequestLinkHosting(closeOnMerge: { false }, lookup: { cwd in
+            guard cwd == worker.worktreePath else { return nil }
+            calls.withValue { $0 += 1 }
+            if offline { throw URLError(.notConnectedToInternet) }
+            return link
+        }, removeWorktreeAgent: { _ in nil })
+        let links = s.h.server.servePullRequestLinks(hosting)
+        await links.poll()
+        #expect(links.links[worker.id] == nil)
+        offline = false
+        await links.poll()
+        try await eventuallyOnMain("found after transient error") { s.record[1]?.pullRequest?.head == "abc" }
+        _ = try await s.desk.perform(.review(work: 1, head: "abc", action: .readyToMerge,
+                                            evidence: "Passed local suite", proof: .local), from: s.lead)
+        #expect(s.record.reviewStage(for: 1, agents: []) == .readyToMerge)
+        offline = true
+        await links.poll()
+        try await eventuallyOnMain("stale readiness cleared") { s.record[1]?.reviewMark == nil }
+        #expect(s.record[1]?.pullRequest?.checks == nil)
+        links.forget(worker.id)
+        calls.withValue { $0 = 0 }
+        for _ in 0..<7 { await links.poll() }
+        #expect(calls.withValue { $0 } == 4)
     }
 
     @Test func anOrdinaryThreadCannotDispatch() async throws {

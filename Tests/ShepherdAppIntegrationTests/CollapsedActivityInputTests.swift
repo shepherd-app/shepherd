@@ -6,6 +6,7 @@ import ShepherdProtocol
 import ShepherdRemote
 import ShepherdTestSupport
 import ShepherdUI
+import ShepherdViews
 import SwiftUI
 import Testing
 @testable import ShepherdApp
@@ -48,6 +49,40 @@ struct CollapsedActivityInputTests {
             await completingScenario { try await Self.growingAndReopening() }
         }
         expectScenarioCompleted(result)
+    }
+
+    @MainActor
+    @Test func computerUseImagesOpenWithTheirActivityDetails() async throws {
+        AccessibilityNode.enable()
+        let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8, bitsPerSample: 8, samplesPerPixel: 4,
+                                      hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        let data = try #require(bitmap.representation(using: .png, properties: [:]))
+        let ref = NativeImageRef(id: "observation", mimeType: "image/png", width: 8, height: 8, byteCount: data.count)
+        let images = NativeThreadImages()
+        images.hold(local: ref.id, data)
+        let call = NativeActivityCall(NativeThreadMessage(entryID: "screen-result", role: "toolResult", blocks: [
+            NativeThreadBlock(kind: .unsupportedImage, text: "[Image unavailable in native thread]", imageID: ref.id,
+                              mimeType: ref.mimeType, width: ref.width, height: ref.height, byteCount: ref.byteCount),
+        ], toolName: "get_window_state", toolCallID: "screen", argumentsText: #"{"app":"Safari"}"#, status: "complete"))
+        var opened: (ThreadImageSet, Int)?
+        let fixture = ActivityInputFixture([call])
+        let window = OffscreenWindow(size: CGSize(width: 760, height: 720), dark: true,
+            ScrollView {
+                ActivityLineView(burst: fixture.burst).equatable().padding(SH.Space.xl)
+            }
+            .environment(\.threadImages, images)
+            .environment(\.viewImages, ThreadImageOpener { set, index in opened = (set, index) }))
+        defer { window.close() }
+
+        #expect(!window.controls().contains { $0.label?.contains("Image 1") == true }, "a closed activity has no loose image row")
+        try window.press(fixture.burst.accessibilityLabel)
+        try await eventuallyOnMain("the observation opens with its activity details") {
+            ListPerf.settle(window)
+            return window.controls().contains { $0.label?.hasPrefix("Open Image 1") == true }
+        }
+        let picture = try #require(window.controls().first { $0.label?.hasPrefix("Open Image 1") == true }?.label)
+        try window.press(picture)
+        #expect(opened?.0.refs == [ref] && opened?.1 == 0, "expanded details keep the image viewer connected to its returned image")
     }
 
     fileprivate static func code(_ marker: String) -> String {

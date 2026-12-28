@@ -16,10 +16,6 @@ struct KestrelDesignAgentTests {
     /// A 1×1 PNG, as the app's renderer answers a board's picture.
     static let picture = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 
-    /// The fixture model as an engine that reports reasoning levels lists it: the design
-    /// starts below pick thinking explicitly, which needs known levels to validate.
-    static let listedModels = #"{"version":1,"models":[{"provider":"fixture","id":"fixture","images":true,"thinkingLevels":["low","high"]}]}"#
-
     static func json(_ value: Any) -> String {
         String(decoding: try! JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .withoutEscapingSlashes]), as: UTF8.self)
     }
@@ -63,7 +59,7 @@ struct KestrelDesignAgentTests {
     /// each run it is told what pi's is (who it is, its skill, its design's boards as they are now), and its status is the
     /// Designs page's.
     @Test func aDesignsAgentOnKestrelReadsWritesAndSeesItsDesign() async throws {
-        let kestrel = try await KestrelHost.launch(listedModels: Self.listedModels)
+        let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }
         Self.render(kestrel)
         let (design, thread) = try await Self.design(kestrel)
@@ -130,7 +126,7 @@ struct KestrelDesignAgentTests {
     /// A design agent's helper on Kestrel uses the design tools its profile lists through its parent, on the parent's
     /// connection, as a pi design agent's helpers do; a tool the profile didn't list it is never offered.
     @Test func aKestrelHelperUsesItsDesignAgentsToolsThroughIt() async throws {
-        let kestrel = try await KestrelHost.launch(listedModels: Self.listedModels)
+        let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }
         let (thread, ready) = try await Self.drafterDesign(kestrel)
 
@@ -153,7 +149,7 @@ struct KestrelDesignAgentTests {
     /// A Kestrel helper whose model can't view images gets a rendered board's words without the picture, and pi's note on
     /// why, as a pi helper's bridge does for its own model (`pictureForModel`): Kestrel's model list says which can't.
     @Test func aKestrelHelperWhoseModelCantViewImagesGetsTheWordsAlone() async throws {
-        let kestrel = try await KestrelHost.launch(listedModels: #"{"version":1,"models":[{"provider":"fixture","id":"fixture","images":true,"thinkingLevels":["low","high"]},"#
+        let kestrel = try await KestrelHost.launch(listedModels: #"{"version":1,"models":[{"provider":"fixture","id":"fixture","images":true},"#
                                                    + #"{"provider":"fixture","id":"plain","images":false}]}"#)
         defer { kestrel.stop() }
         let (thread, ready) = try await Self.drafterDesign(kestrel)
@@ -172,7 +168,7 @@ struct KestrelDesignAgentTests {
         let directory = try makeScratchDirectory("design-children-pi")
         let engine = try #require(BundledPiEngine(contents: staged.package.deletingLastPathComponent().deletingLastPathComponent()))
         let pi = PiSetup(engine: .bundled(engine), home: directory.appendingPathComponent("pi"), userHome: directory.appendingPathComponent("home").path)
-        let kestrel = try await KestrelHost.launch(pi: pi, listedModels: Self.listedModels)
+        let kestrel = try await KestrelHost.launch(pi: pi)
         defer { kestrel.stop() }
         try kestrel.installPiFixture(input: ["text", "image"])
         try Self.drafter(pi.files.sharedSubagents)
@@ -195,13 +191,10 @@ struct KestrelDesignAgentTests {
         let directory = try makeScratchDirectory("design-switch-pi")
         let engine = try #require(BundledPiEngine(contents: staged.package.deletingLastPathComponent().deletingLastPathComponent()))
         let pi = PiSetup(engine: .bundled(engine), home: directory.appendingPathComponent("pi"), userHome: directory.appendingPathComponent("home").path)
-        let kestrel = try await KestrelHost.launch(pi: pi, listedModels: Self.listedModels)
+        let kestrel = try await KestrelHost.launch(pi: pi)
         defer { kestrel.stop() }
         try kestrel.installPiFixture(input: ["text", "image"])
         kestrel.host.server.setHarnesses(["kestrel": true])
-        // pi creates auth.json and models-store.json on its first boot, which moves the
-        // launch identity under the probe: warm the home once before the design starts.
-        _ = await kestrel.host.server.launchInventory()
         // Both fixtures offer fixture/fixture, which no verified launch resolves
         // unqualified: the design starts on pi's, then moves as before.
         let (design, thread) = try await Self.design(kestrel, model: "pi:fixture/fixture")

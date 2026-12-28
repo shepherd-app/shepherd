@@ -596,7 +596,7 @@ final class KestrelFeatures {
             else if let confirmed { reply(.confirmed(confirmed)) }
             else { reply(value.map(DialogAnswer.value) ?? .cancelled) }
             return true
-        case .prompt(let message, _, _):
+        case .prompt(let message, _, _, _):
             guard let goal, let result = goal.command(message) else { return false }
             if let failure = result {
                 // As pi reports a command that threw: the thread hears it before the prompt's answer.

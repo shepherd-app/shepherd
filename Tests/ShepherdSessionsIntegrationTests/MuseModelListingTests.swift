@@ -85,39 +85,6 @@ struct MuseModelListingTests {
         }
     }
 
-    @Test(arguments: [nil, "low"] as [String?])
-    func museModelAndOptionalEffortSurviveRestart(level: String?) async throws {
-        let muse = try StubMuse()
-        let setup = PiSetup(engine: .missing(app: muse.dir), home: muse.dir.appendingPathComponent("pi"), userHome: muse.dir.path)
-        let host = try ScratchServer(dir: muse.dir, pi: setup)
-        let space = Space(name: "model", path: muse.dir.path)
-        var fixture = Fixture.agent(in: space)
-        fixture.agent.engine = .muse
-        fixture.agent.model = "meta/old"
-        fixture.agent.thinkingLevel = .high
-        let id = fixture.agent.id
-        do {
-            try await host.seed(Fixture.workspace([fixture], space: space))
-            try await host.server.enqueue {
-                host.server.rememberHarnessSetting(agentID: id, model: "meta/new", thinking: level)
-            }
-        } catch {
-            host.stop()
-            throw error
-        }
-        host.stop(keepFiles: true)
-        let reopened = try ScratchServer(dir: muse.dir, pi: setup)
-        defer { reopened.stop() }
-        let saved = try #require(reopened.server.state.agents.first { $0.id == id })
-        #expect(saved.model == "meta/new" && saved.thinkingLevel?.rawValue == level)
-        let effort = AgentEngine.muse.launchThinking(saved.thinkingLevel, inherited: .high)
-        let launch = AgentHarnessLaunch(model: saved.model, thinking: effort, userHome: muse.dir.path,
-                                        socketPath: reopened.socketPath, instructionsDirectory: muse.dir)
-        let command = try MuseHarness(home: muse.home).command(for: saved, cwd: muse.dir.path, launch: launch)
-        #expect(command.env["SHEPHERD_MUSE_MODEL"] == "new")
-        #expect(command.env["SHEPHERD_MUSE_THINKING"] == level)
-    }
-
     @Test func malformedAccountReplyThenRecovery() throws {
         let muse = try StubMuse()
         let accounts = MuseAccounts(home: muse.home, executable: { muse.binary }, readKey: { nil }, writeKey: { _ in })

@@ -4,7 +4,7 @@ import ShepherdCore
 import ShepherdProtocol
 
 extension HostChildren {
-    static let startFields = ["task", "delivery", "agent", "name", "context", "cwd", "model", "thinking"]
+    static let startFields = ["task", "delivery", "agent", "name", "context", "cwd", "model", "thinking", "speed"]
     static let thinkingSuffix = #/:(off|minimal|low|medium|high|xhigh|max)$/#
 
     // MARK: - What is kept
@@ -153,10 +153,23 @@ extension HostChildren {
         try one("context", ["fresh", "fork"])
         try text("cwd", 0...4096); try text("model", 0...256)
         try one("thinking", ChildProfiles.thinkingLevels)
+        try one("speed", ["standard", "fast"])
         return params
     }
 
     // MARK: - Starting a helper
+
+    /// A resume is new work. Persist only the request, never an approval. Only Codex routes carry account binding
+    /// the host can verify (`SpawnSpeed`): every Kestrel Fast route is excluded fail-closed before the host is asked.
+    func authorizeSpeed(_ speed: ServiceTier?, engine: AgentEngine, model: String, cwd: String, message: String,
+                        cancellation: ToolCallCancellation?) throws {
+        guard speed == .fast else { return }
+        guard engine == .codex, AgentEngine.parse(model).engine == engine else {
+            throw Failure("Fast requires a listed Codex model offering Fast. Do not retry.")
+        }
+        try host.authorizeFast(model, cwd, message, cancellation)
+        try cancellation?.check()
+    }
 
     /// `shepherd_child_start`, a workflow's `runs.run`, and the app's Run in subagent. Returns the record (`brief`).
     func start(_ raw: [String: Any], cancellation: ToolCallCancellation?, workflowID: String? = nil, toolCallID: String? = nil,
@@ -229,6 +242,10 @@ extension HostChildren {
         let skills = try childSkills(profile, cwd: cwd)
         try cancellation?.check()
 
+        let task = params["task"] as? String ?? ""
+        let speed = (params["speed"] as? String).flatMap(ServiceTier.init(rawValue:))
+        try authorizeSpeed(speed, engine: model.engine, model: model.engine.qualified(model.model), cwd: cwd,
+                           message: queueInput?.text ?? task, cancellation: cancellation)
         let id = "native-\(UUID().uuidString.lowercased())"
         let dir = configuration.root.appendingPathComponent(id, isDirectory: true)
         try FileManager.default.createDirectory(at: dir.appendingPathComponent("control/steer-requests"), withIntermediateDirectories: true,
@@ -236,11 +253,12 @@ extension HostChildren {
         let parent = host.parentModel()
         let thinking = (params["thinking"] as? String) ?? model.thinking ?? profile.thinking ?? configuration.defaults.thinking ?? parent.thinking ?? "off"
         let run = Run(id: id, dir: dir, owner: configuration.owner, role: roleName, name: label, model: model.engine.qualified(model.model),
-                      engine: model.engine, cwd: cwd, thinking: thinking, task: params["task"] as? String ?? "",
+                      engine: model.engine, cwd: cwd, thinking: thinking, task: task,
                       context: params["context"] as? String ?? profile.context ?? configuration.defaults.context,
                       delivery: params["delivery"] as? String ?? "continue",
                       tools: requestedTools.filter { ChildProfiles.parentAllows($0, configuration.parentTools) },
                       sessionFile: ChildLauncher.sessionFile(dir: dir, engine: model.engine).path)
+        run.speed = speed
         run.profileSource = profile.source; run.systemPromptMode = profile.systemPromptMode; run.inheritProjectContext = profile.inheritProjectContext
         run.extensions = profile.extensions; run.skills = skills; run.workflowID = workflowID; run.queueRequestID = queueInput?.requestID
         run.toolCallID = toolCallID; run.stepIndex = stepIndex; run.projectScope = projectScope
@@ -388,6 +406,7 @@ extension HostChildren {
                                          systemPromptMode: run.systemPromptMode, inheritProjectContext: run.inheritProjectContext,
                                          skills: run.skills, extensions: run.extensions, attempt: run.attempt, seed: seed,
                                          ownedThread: configuration.ownedThread)
+            plan.speed = run.speed
             if run.engine == .pi, !relaySpecs.isEmpty {
                 plan.relay = (try? JSONSerialization.data(withJSONObject: relaySpecs, options: [.sortedKeys, .withoutEscapingSlashes])).map { String(decoding: $0, as: UTF8.self) }
             }
@@ -451,6 +470,10 @@ extension HostChildren {
                 try checkScope(run.projectScope)
                 guard current(run), !run.cancelled else { throw Failure("Parent session ended or dispatch cancelled") }
             }
+            if let speed = run.speed {
+                let actual = state?["serviceTier"] as? String ?? ServiceTier.standard.rawValue
+                guard actual == speed.rawValue else { throw Failure("Helper did not open at the requested speed. Do not retry.") }
+            }
             var fields: [String: Any] = ["message": message]
             if !images.isEmpty { fields["images"] = images }
             try command(run, "prompt", fields, expected: closed, resuming: question)
@@ -508,6 +531,7 @@ extension HostChildren {
         let projectScope = try authorizeScope()
         try checkScope(projectScope)
         try cancellation?.check()
+        try authorizeSpeed(run.speed, engine: run.engine, model: run.model, cwd: run.cwd, message: message, cancellation: cancellation)
         let transcript = run.engine == .kestrel ? run.dir.appendingPathComponent("session.harness-session").path : run.sessionFile
         guard FileManager.default.fileExists(atPath: transcript) else { throw Failure("Child transcript is missing") }
         if run.engine == .muse, !FileManager.default.fileExists(atPath: run.dir.appendingPathComponent("sessions/session.msp.json").path) {

@@ -46,7 +46,7 @@ extension RPCThreadState {
 
     /// Serialize input preflights while control commands and abort bypass this lane.
     /// A timeout fences the lane until its matching response or restart, without retrying the send.
-    func requestInput(prompt: String, images: [NativeImage], delivery: RPCStreamingBehavior,
+    func requestInput(prompt: String, images: [NativeImage], delivery: RPCStreamingBehavior, workerReport: Bool = false,
                       timeout: TimeInterval = RPCThreadState.promptTimeout, expiresAt: Double? = nil,
                       canSend: @escaping () -> Bool = { true }, admitted: @escaping () -> Void = {},
                       accepted: @escaping (String?) -> Void = { _ in },
@@ -79,7 +79,7 @@ extension RPCThreadState {
                     completion(.failure(code: "send_cancelled", message: "The send was cancelled before pi started it."))
                     return
                 }
-                self.requestInput(prompt: prompt, images: images, delivery: delivery, timeout: timeout, expiresAt: expiresAt,
+                self.requestInput(prompt: prompt, images: images, delivery: delivery, workerReport: workerReport, timeout: timeout, expiresAt: expiresAt,
                                   canSend: canSend, admitted: admitted, accepted: accepted, completion: completion)
             }
             return
@@ -122,13 +122,13 @@ extension RPCThreadState {
             let preparationBytes = textBytes * 12
                 + images.reduce(0) { $0 + $1.data.count } * 6 + 64 * 1024
             session.requestPrepared(type: "prompt", timeout: timeout, expiresAt: expiresAt, preparationBytes: preparationBytes, prepare: {
-                .prompt(message: prompt, images: images.map { RPCImage(data: $0.data.base64EncodedString(), mimeType: $0.mimeType) }, streamingBehavior: delivery)
+                .prompt(message: prompt, images: images.map { RPCImage(data: $0.data.base64EncodedString(), mimeType: $0.mimeType) }, streamingBehavior: delivery, workerReport: workerReport)
             }, isCurrent: { [weak self] in
                 guard let self else { return false }
                 return self.generation == generation && self.inputPreparationVersion == preparationVersion && self.workAdmission() && canSend()
             }, onAdmitted: admitted, onLateResponse: late, completion: receive)
         } else {
-            session.request(.prompt(message: prompt, streamingBehavior: delivery), timeout: timeout,
+            session.request(.prompt(message: prompt, streamingBehavior: delivery, workerReport: workerReport), timeout: timeout,
                             onAdmitted: admitted, onLateResponse: late, completion: receive)
         }
     }
@@ -160,18 +160,18 @@ extension RPCThreadState {
         record(level: goal ? .info : .error, text: shown.map { "/\($0) failed: \(error)" } ?? error)
     }
 
-    private func record(level: NoticeLevel, text: String, kept: Bool = false) {
+    private func record(level: NoticeLevel, text: String, kept: Bool = false, at: Double? = nil) {
         let text = AppProcesses.stripANSI(text).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         let notice = CommandNotice(id: UUID(), level: level, text: Self.clippedText(text, limit: Self.noticeBytes),
-                                   at: Date().timeIntervalSince1970 * 1000)
+                                   at: at ?? Date().timeIntervalSince1970 * 1000)
         commandNotices.append(notice)
         if commandNotices.count > Self.noticeLimit {
             let dropped = Set(commandNotices.prefix(commandNotices.count - Self.noticeLimit).map(\.id))
             commandNotices.removeFirst(dropped.count)
             live.removeAll { if case .notice(let id) = $0.kind { dropped.contains(id) } else { false } }
         }
-        live.append(LiveItem(kind: .notice(notice.id), value: Self.message(notice), raw: nil, ended: true))
+        if at == nil { live.append(LiveItem(kind: .notice(notice.id), value: Self.message(notice), raw: nil, ended: true)) }
         if kept { keepOriginChange(.notice(notice)) }
     }
 
@@ -195,7 +195,10 @@ extension RPCThreadState {
     }
 
     /// Keeps where the conversation moved to another harness, and places its line in history now.
-    func recordHarnessSwitch(_ mark: ThreadOriginStore.HarnessSwitch) {
+    func recordHarnessSwitch(_ mark: ThreadOriginStore.HarnessSwitch, preparation: String?) {
+        // Preparation belongs immediately before the switch, never after a queued
+        // reply that the new engine may already have delivered while starting.
+        if let preparation { record(level: .info, text: preparation, kept: true, at: mark.at.nextDown) }
         keepOriginChange(.harnessSwitch(mark))
         refreshMessages()
     }

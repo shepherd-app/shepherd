@@ -226,8 +226,7 @@ public final class PiModelCatalog: @unchecked Sendable {
             guard before == lock.withLock({ generation }) else { return nil }
             return LaunchIdentity(generation: before, version: version, inputs: inputs, settings: settings)
         } catch {
-            return nil
-        }
+            return nil }
     }
 
     /// Preparation may install settings. Serialize it separately from the long
@@ -238,11 +237,34 @@ public final class PiModelCatalog: @unchecked Sendable {
         guard var before = launchIdentity else { return nil }
         return preparing.withLock {
             guard available, ready(), let prepared = launchIdentity else { return nil }
-            // Only settings may change during preparation. Never adopt a new
-            // account, catalog generation or engine on behalf of this caller.
+            // Only settings may change during preparation, plus the first-boot
+            // creation of still-empty identity files (install() pre-creates them;
+            // pi would create them under the probe). Never adopt a new account,
+            // catalog generation or engine on behalf of this caller.
             before.settings = prepared.settings
-            return before == prepared ? prepared : nil
+            guard before.generation == prepared.generation, before.version == prepared.version,
+                  onlyEmptyCreations(from: before.inputs, to: prepared.inputs) else { return nil }
+            return prepared
         }
+    }
+
+    /// True when every changed input went from absent to pi's empty first-boot
+    /// file. A replacement, a deletion, or a file already holding an account
+    /// is a changed authority, never a first boot.
+    private func onlyEmptyCreations(from before: [FileIdentity?], to after: [FileIdentity?]) -> Bool {
+        guard before.count == after.count, before.count == Self.inputs.count else { return false }
+        for index in before.indices {
+            if before[index] == after[index] { continue }
+            guard before[index] == nil, after[index] != nil,
+                  Self.isEmptyFirstBootFile(home.appendingPathComponent(Self.inputs[index])) else { return false }
+        }
+        return true
+    }
+
+    private static func isEmptyFirstBootFile(_ url: URL) -> Bool {
+        guard let data = try? Data(contentsOf: url) else { return false }
+        let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return text == "{}"
     }
 
     /// Only a successful get_available_models for the current home. Neither configured rows
@@ -254,6 +276,19 @@ public final class PiModelCatalog: @unchecked Sendable {
         // before assembly. Both sides of the RPC must match the prepared flight.
         guard available, expected == launchIdentity, let output = ask(),
               expected == launchIdentity, let current = Self.availableEntries(output) else {
+            throw LaunchInventory.Problem.checking
+        }
+        return ModelListing(entries: current, defaultModel: nil)
+    }
+
+    /// Only a successful get_available_models for the current home. Neither configured rows
+    /// nor a debug table establish provider readiness. Never use the automatic default.
+    func launchListing() throws -> ModelListing {
+        loading.lock()
+        defer { loading.unlock() }
+        guard available, ready() else { throw LaunchInventory.Problem.checking }
+        let key = changeKey
+        guard let output = ask(), let current = Self.availableEntries(output), key == changeKey else {
             throw LaunchInventory.Problem.checking
         }
         return ModelListing(entries: current, defaultModel: nil)

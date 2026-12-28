@@ -58,11 +58,22 @@ test('an Orchestrator gets its tools and its way of working, and loses no tool',
 
 test('a call reaches the host in the shape it decodes', async t => {
   const { calls, tools } = await launch(t, '1');
-  const work = [{ title: 'Fix', brief: 'Do it', after: ['W1'] }];
+  const item = tools.get('orchestrator_dispatch').parameters.properties.work.items;
+  assert.deepEqual(item.properties.speed.enum, ['standard', 'fast']);
+  assert.ok(!item.required.includes('speed'));
+  const work = [{ title: 'Fix', brief: 'Do it', after: ['W1'], thinking: 'high', speed: 'standard' },
+    { title: 'Check', brief: 'Review', reviews: 1, speed: 'fast' }];
   const result = await tools.get('orchestrator_dispatch').execute('c1', { work });
   assert.deepEqual(result.content, [{ type: 'text', text: 'ok' }]);
   await tools.get('orchestrator_status').execute('c2', {});
   assert.deepEqual(calls.map(({ agentID, request }) => [agentID, request]), [['lead', { dispatch: { work } }], ['lead', { status: {} }]]);
+});
+
+test('review decisions carry the observed head and evidence', async t => {
+  const { calls, tools } = await launch(t, '1');
+  const review = { work: 2, head: 'abc', action: 'readyToMerge', evidence: 'Unit suite passed', proof: 'local' };
+  await tools.get('orchestrator_review').execute('c3', review);
+  assert.deepEqual(calls[0].request, { review });
 });
 
 test("the host's refusal is the model's error; a lost answer says to look first", async t => {

@@ -143,6 +143,157 @@ class SkipTests(unittest.TestCase):
         with patch.object(check, "fingerprint", lambda: None):
             self.assertEqual([self.run_builds(), self.run_builds()], [1, 1])
 
+    def test_a_real_build_shares_packages_first_and_a_skip_shares_nothing(self):
+        """A fresh worktree clones its build-rooted packages from a donor instead of refetching;
+        a skipped build touches no other worktree at all."""
+        self.assertEqual(check.shared_packages.share.call_count, 0)
+        self.run_builds()
+        self.assertEqual(check.shared_packages.share.call_count, 1)
+        self.run_builds()
+        self.assertEqual(check.shared_packages.share.call_count, 1)
+
+
+class CacheSharingTests(unittest.TestCase):
+    """Sibling worktrees share one SwiftPM cache directory (the manifest database and whatever
+    else SwiftPM deems shareable), while each worktree's .build keeps its products: compiled
+    modules embed absolute worktree paths, so sharing those would corrupt parallel builds."""
+
+    def derive(self, common_dir=None, **environment):
+        """shared_cache_dir() with git answering common_dir (or failing when None)."""
+        def git(command, **options):
+            if common_dir is None:
+                raise subprocess.CalledProcessError(128, command)
+            return subprocess.CompletedProcess(command, 0, common_dir + "\n", "")
+
+        with patch.dict(os.environ, environment), patch.object(check.subprocess, "run", git):
+            if "SHEPHERD_SHARED_CACHE_DIR" not in environment:
+                os.environ.pop("SHEPHERD_SHARED_CACHE_DIR", None)
+            return check.shared_cache_dir()
+
+    def test_the_shared_dir_is_stable_per_repo_family_and_never_prohibited(self):
+        first = self.derive("/main/.git")
+        self.assertEqual(first, self.derive("/main/.git"))
+        self.assertNotEqual(first, self.derive("/other/.git"))
+        self.assertTrue(first.match(f"shepherd-build-cache-{os.getuid()}-????????????"))
+        self.assertEqual(first.parent, Path("/tmp"))
+        forbidden = [Path.home() / "Library/Application Support/Shepherd", Path.home() / "Library/Application Support/Shepherd Nightly",
+                     Path.home() / ".pi", Path.home() / ".agents", Path("/Applications")]
+        for common in ("/main/.git", ".git", "/private/tmp/x/.git"):
+            derived = self.derive(common)
+            for root in forbidden:
+                self.assertFalse(derived.is_relative_to(root), (derived, root))
+
+    def test_a_relative_common_dir_resolves_against_the_worktree(self):
+        with patch.object(check, "ROOT", Path("/w/sib")), patch("os.path.realpath", lambda p: p):
+            derived = self.derive(".git")
+        self.assertEqual(derived, self.derive("/w/sib/.git"))
+
+    def test_an_override_wins_and_git_trouble_means_no_sharing(self):
+        self.assertEqual(self.derive("/main/.git", SHEPHERD_SHARED_CACHE_DIR="/tmp/mine"), Path("/tmp/mine"))
+        self.assertIsNone(self.derive(None))
+        self.assertIsNone(self.derive(""))
+
+    def build_command(self, shared):
+        seen = {}
+
+        def run(command, **options):
+            seen["command"] = command
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with contextlib.redirect_stdout(io.StringIO()), patch.object(check, "shared_cache_dir", lambda: shared), \
+                patch.object(check.subprocess, "run", run):
+            check.build(TARGET, False)
+        return seen["command"]
+
+    def test_the_build_shares_the_cache_but_relocates_no_products_and_disables_nothing(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        shared = Path(folder.name) / "cache"
+        command = self.build_command(shared)
+        self.assertIn("--cache-path", command)
+        self.assertEqual(command[command.index("--cache-path") + 1], str(shared / "swiftpm-cache"))
+        self.assertTrue((shared / "swiftpm-cache").is_dir())
+        for flag in ("--build-path", "--config-path", "--disable-dependency-cache"):
+            self.assertNotIn(flag, command)
+        if "--manifest-cache" in command:
+            self.assertEqual(command[command.index("--manifest-cache") + 1], "shared")
+
+    def test_without_a_shared_dir_the_build_uses_swiftpms_defaults(self):
+        self.assertNotIn("--cache-path", self.build_command(None))
+
+    def test_a_planted_shared_path_falls_back_to_swiftpms_defaults(self):
+        real_uid = os.getuid()
+        for case in ("symlink at shared", "symlink at leaf", "file at shared", "foreign owner"):
+            with self.subTest(case):
+                folder = tempfile.TemporaryDirectory()
+                self.addCleanup(folder.cleanup)
+                root = Path(folder.name)
+                shared = root / "shared"
+                if case == "symlink at shared":
+                    (root / "target").mkdir()
+                    shared.symlink_to(root / "target")
+                elif case == "symlink at leaf":
+                    (shared / "swiftpm-cache").parent.mkdir(parents=True)
+                    (shared / "swiftpm-cache").symlink_to(root)
+                    os.chmod(shared, 0o700)
+                elif case == "file at shared":
+                    shared.write_text("planted")
+                else:
+                    shared.mkdir()
+                extra = [patch.object(check.os, "getuid", lambda: real_uid + 999999)] if case == "foreign owner" else []
+                with contextlib.ExitStack() as patches:
+                    for patcher in extra:
+                        patches.enter_context(patcher)
+                    command = self.build_command(shared)
+                self.assertNotIn("--cache-path", command, case)
+                self.assertFalse((root / "target" / "swiftpm-cache").exists(), "nothing is made through the link")
+
+    def test_a_loose_preexisting_dir_is_declined_unchanged(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        shared = Path(folder.name) / "shared"
+        shared.mkdir()
+        os.chmod(shared, 0o777)
+        (shared / "marker.txt").write_text("mine")
+        command = self.build_command(shared)
+        self.assertNotIn("--cache-path", command)
+        self.assertEqual(oct(shared.stat().st_mode & 0o777), "0o777")
+        self.assertEqual((shared / "marker.txt").read_text(), "mine")
+
+    def test_symlinks_at_either_level_leave_their_targets_untouched(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        targets = {"shared": root / "shared-target", "leaf": root / "leaf-target"}
+        for name, target in targets.items():
+            target.mkdir()
+            (target / "marker.txt").write_text(f"contents of {name}")
+            os.chmod(target, 0o755)
+        for case in ("shared", "leaf"):
+            with self.subTest(case):
+                shared = root / f"link-{case}"
+                if case == "shared":
+                    shared.symlink_to(targets["shared"])
+                else:
+                    shared.mkdir(mode=0o700)
+                    (shared / "swiftpm-cache").symlink_to(targets["leaf"])
+                self.assertNotIn("--cache-path", self.build_command(shared))
+        for name, target in targets.items():
+            self.assertEqual(oct(target.stat().st_mode & 0o777), "0o755", name)
+            self.assertEqual((target / "marker.txt").read_text(), f"contents of {name}", name)
+        self.assertFalse((targets["shared"] / "swiftpm-cache").exists())
+
+    def test_safe_dir_rejects_anything_but_an_owned_private_directory(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        (root / "dir").mkdir(mode=0o700)
+        (root / "file").write_text("x")
+        (root / "link").symlink_to(root / "dir")
+        self.assertTrue(check.safe_dir(root / "dir"))
+        for path in (root / "missing", root / "file", root / "link"):
+            self.assertFalse(check.safe_dir(path), path)
+
 
 class WidthTests(unittest.TestCase):
     def width(self, target, **environment):

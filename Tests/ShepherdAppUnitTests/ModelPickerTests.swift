@@ -74,14 +74,6 @@ struct ModelPickerTests {
         #expect(ModelCatalog.empty.list(query: "", recent: recent, current: nil).options.map(\.title) == ["model-x", "gpt-5"])
     }
 
-    @Test func unknownEffortIsNeitherStandardNorNoThinking() throws {
-        let id = "claude:anthropic/alias"
-        let catalog = ModelCatalog([PiModelCatalog.Entry(id: id)], levels: [id: []])
-        let row = try #require(catalog.list(query: "", recent: [], current: nil).options.first)
-        #expect(row.subtitle == nil)
-        #expect(catalog.model(id)?.levels == [])
-    }
-
     /// Each row's second line lists the levels its model takes (the user's decision over the
     /// board's notes): pi's standard five for a reasoning model, Extra high and Max where
     /// models.json configures them, "No thinking" without reasoning, and nothing else.
@@ -96,6 +88,22 @@ struct ModelPickerTests {
         #expect(subtitles["openrouter/openai/gpt-5-mini"] == "Off, Low, Medium, High, Extra high")
         #expect(subtitles["anthropic/claude-haiku-4-5"] == "No thinking")
         #expect(subtitles["gone/model-x"] == .some(nil), "a model the catalog lacks has no second line")
+    }
+
+    @Test func astraRPCLevelsReachTheCurrentPickerWithoutOffOrMinimal() throws {
+        let id = "openai-codex/gpt-6.3-astra"
+        let fixture = Data(#"{"id":"astra-fixture","type":"response","command":"get_available_thinking_levels","success":true,"data":{"levels":["low","medium","high","xhigh","max"]}}"#.utf8)
+        let levels = try #require(JSONDecoder().decode(RPCResponse.self, from: fixture).thinkingLevels)
+        let generic = "openai-codex/gpt-6"
+        let catalog = ModelCatalog([PiModelCatalog.Entry(id: id), PiModelCatalog.Entry(id: generic)],
+                                   levels: [id: ["off", "low", "medium", "high", "max"],
+                                            generic: ["off", "low", "medium", "high", "max"]])
+        let list = catalog.list(query: "", recent: [], current: id, currentLevels: levels)
+
+        #expect(catalog.model(id)?.levels == ["off", "low", "medium", "high", "max"], "the catalog remains a fallback until Kestrel RPC answers")
+        #expect(NativeThinkingLevel.levels(levels).map(\.id) == ["low", "medium", "high", "xhigh", "max"])
+        #expect(list.options.first { $0.id == id }?.subtitle == "Low, Medium, High, Extra high, Max")
+        #expect(list.options.first { $0.id == generic }?.subtitle == "Off, Low, Medium, High, Max")
     }
 
     /// The thread's current model shows the levels pi reports for it, which are live; without

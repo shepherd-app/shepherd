@@ -133,6 +133,8 @@ extension SessionServer {
         try Task.checkCancellation()
         var (agent, tab, _) = config.thread(id: id, in: state, defaultServiceTier: defaultServiceTier)
         if engine != .pi { agent.engine = engine }
+        // From its first push: lists never show it idle or at work before its harness is up.
+        agent.startPhase = .starting
         try await addAgent(agent, withTab: tab)
         StartTimeline.mark("thread.added", id.rawValue)
         var started: SessionID?
@@ -141,12 +143,16 @@ extension SessionServer {
             if let prepare {
                 try await prepare(id)
                 try Task.checkCancellation()
+                guard state.agents.contains(where: { $0.id == id && $0.tabID == tab.id }) else {
+                    throw AgentStartFailure(message: "the thread was closed while it started")
+                }
                 StartTimeline.mark("thread.prepared", id.rawValue)
             }
             let (prepared, pane) = try LaunchFence.prepared(agent, in: state)
             guard Self.folderExists(pane.cwd) else { throw AgentStartFailure(message: "The prepared folder is missing.") }
             var spawn = AgentSpawn(agent: prepared, cwd: AgentLaunch.resolvedCwd(pane.cwd), settings: launch)
             spawn.fence = LaunchFence(agent: prepared, pane: pane, key: admission.key, resume: admission.resume)
+            spawn.requiresFast = config.startedBy != nil && config.serviceTier == .fast
             spawn.isAutomation = config.isAutomation
             spawn.mcp = mcp
             let opening = OpeningPrompt(config.initialPrompt, images: config.initialImages, agentID: id)

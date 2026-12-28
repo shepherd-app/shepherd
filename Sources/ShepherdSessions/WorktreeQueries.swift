@@ -389,16 +389,21 @@ extension SessionServer {
         }
         switch query {
         case .branchStatus:
-            let base = agent.worktreeBase
-            let branch = agent.checkout?.branch ?? agent.worktreeBranch
-            let forge = forge
-            async let read = Task.detached { (BranchCardGitReader.read(cwd: cwd, base: base), BranchGit.conflict(cwd: cwd)) }.value
-            async let pull: PullRequestSummary? = if let branch { await forge.pullRequest(directory: (cwd as NSString).expandingTildeInPath, branch: branch) } else { nil }
-            let (git, stopped) = await read
-            // The base branch itself has no pull request of its own.
+            let preference = agent.changesBase(in: state)
+            let (git, stopped) = await Task.detached {
+                (BranchCardGitReader.status(cwd: cwd, base: preference, changesBase: preference),
+                 BranchGit.conflict(cwd: cwd))
+            }.value
+            var pull: PullRequestSummary?
+            if let branch = git.featureBranch {
+                pull = await forge.pullRequest(directory: (cwd as NSString).expandingTildeInPath, branch: branch)
+            }
             return .branchStatus(RemoteBranchStatus(base: git.base, behind: git.behind, additions: git.additions, deletions: git.deletions,
-                                                    pull: git.base == branch ? nil : await pull, conflict: conflict(stopped)))
+                                                    pull: pull, conflict: conflict(stopped), sync: git.sync))
         case .branchUpdate(let base, let rebase):
+            let recorded = agent.changesBase(in: state)
+            let requireOrigin = recorded?.hasPrefix("origin/") ?? true
+            let branch = agent.checkout?.branch ?? agent.worktreeBranch
             // Update rewrites the tree for the person: no turn running meanwhile takes it for the agent's.
             let span = UUID()
             try? changes.personWriteBegan(span, agentID: agentID, paths: nil)
@@ -408,7 +413,15 @@ extension SessionServer {
             let limit = BranchGit.deviceUpdateTimeout
             // The device's dialog says the base is fetched first, and it shows nothing but a failure.
             let outcome = try await Task.detached {
-                try BranchGit.update(cwd: cwd, base: base, rebase: rebase, timeout: limit, requiresFetch: true)
+                // The recorded base re-resolved fresh: a missing explicit base refuses, even against
+                // origin's default; only no recorded base at all falls back to it. A stale client
+                // sending another base fails the match below.
+                let allowed = BranchCardGitReader.read(cwd: cwd, base: recorded).base
+                guard let allowed, allowed.utf8.elementsEqual(base.utf8), let branch else {
+                    throw BranchGit.Failure(message: "Refresh the thread’s branch and base before updating.")
+                }
+                return try BranchGit.update(cwd: cwd, base: allowed, rebase: rebase, timeout: limit,
+                                            requiresFetch: true, expectedBranch: branch, requireOrigin: requireOrigin)
             }.value
             if case .conflict(let stopped) = outcome { return .branchUpdate(conflict(stopped)) }
             return .branchUpdate(nil)
