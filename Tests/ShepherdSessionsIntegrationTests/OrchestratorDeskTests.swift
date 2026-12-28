@@ -1736,4 +1736,128 @@ struct OrchestratorDeskTests {
         try await s.finishes(1)
         try await s.settled(1, .inReview)
     }
+
+    enum FallbackReceiptMutation: CaseIterable, Equatable { case approvalRevoked, assignmentChanged, leadStopped }
+
+    @Test(arguments: FallbackReceiptMutation.allCases)
+    func fallbackContinuationRechecksOwnerAtPeerReceipt(mutation: FallbackReceiptMutation) async throws {
+        let catalog = ModelListing(models: ["stub/model-a", "stub/model-b", "anthropic/claude-opus-4-5"], defaultModel: "stub/model-a")
+        let s = try await Setup(modelCatalog: { catalog }, environment: [
+            "STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#,
+            "STUB_PI_MODEL_APIS": #"{"stub/model-a":"stub-api"}"#,
+        ]) { lead, _ in
+            lead.fallbackModels = ["anthropic/claude-opus-4-5"]
+        }
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Revocable fallback", brief: "limit"))
+        try await s.runs(1)
+        let server = s.h.server
+        let id = try #require(s.thread(1)?.id)
+        let worker = try ExtensionClient(path: s.h.socketPath)
+        defer { worker.closeConnection() }
+        try worker.send(.helloAgent(agentID: id))
+        try await s.finishes(1)
+        try await eventuallyOnMain("the approved fallback to be queued") {
+            s.record[1]?.model == "anthropic/claude-opus-4-5" && s.record[1]?.isPending == true
+        }
+        let box = Unchecked(value: worker)
+        guard case .message(let deliveryID, let text, _) = try await blocking({ try box.value.readReply(timeout: .seconds(10)) }) else {
+            Issue.record("missing fallback delivery"); return
+        }
+        #expect(text.contains("you now run on anthropic/claude-opus-4-5"))
+        let countBefore = await server.enqueueValue { @Sendable in server.rpcThread(forAgent: id)?.history.count ?? 0 }
+
+        switch mutation {
+        case .approvalRevoked:
+            try await server.commitStateOffQueue { state in
+                guard let leadIndex = state.agents.firstIndex(where: { $0.id == s.lead }) else { return }
+                state.agents[leadIndex].orchestrator?.fallbackModels = []
+            }
+        case .assignmentChanged:
+            try await server.commitStateOffQueue { state in
+                guard let leadIndex = state.agents.firstIndex(where: { $0.id == s.lead }),
+                      var lead = state.agents[leadIndex].orchestrator,
+                      let workIndex = lead.work.firstIndex(where: { $0.threadID == id }) else { return }
+                lead.work[workIndex].model = "stub/model-b"
+                lead.work[workIndex].updatedAt = Date()
+                state.agents[leadIndex].orchestrator = lead
+            }
+        case .leadStopped:
+            try await s.desk.stop(s.lead)
+        }
+
+        try worker.send(.peerMessageReceived(agentID: id, deliveryID: deliveryID))
+        try await eventuallyOnMain("the revoked fallback to stay out of the worker history") {
+            server.queue.sync {
+                let thread = server.rpcThread(forAgent: id)
+                return !((thread?.running) ?? false) && (thread?.history.count ?? countBefore) == countBefore
+            }
+        }
+        switch mutation {
+        case .approvalRevoked:
+            try await s.settled(1, .needsYou)
+            #expect(s.record[1]?.detail.localizedCaseInsensitiveContains("revoked") == true)
+        case .assignmentChanged:
+            #expect(s.record[1]?.model == "stub/model-b", "the changed assignment remains untouched")
+        case .leadStopped:
+            #expect(s.record[1]?.state == .stopped)
+        }
+    }
+
+    enum FallbackAdmissionMutation: CaseIterable, Equatable { case approvalRevoked, leadStopped }
+
+    @Test(arguments: FallbackAdmissionMutation.allCases)
+    func fallbackContinuationRechecksOwnerAtQueueAdmission(mutation: FallbackAdmissionMutation) async throws {
+        let catalog = ModelListing(models: ["stub/model-a", "stub/model-b", "anthropic/claude-opus-4-5"], defaultModel: "stub/model-a")
+        let s = try await Setup(modelCatalog: { catalog }, environment: [
+            "STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#,
+            "STUB_PI_MODEL_APIS": #"{"stub/model-a":"stub-api"}"#,
+        ]) { lead, _ in
+            lead.fallbackModels = ["anthropic/claude-opus-4-5"]
+        }
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Revocable fallback", brief: "limit"))
+        try await s.runs(1)
+        let server = s.h.server
+        let id = try #require(s.thread(1)?.id)
+        let worker = try ExtensionClient(path: s.h.socketPath)
+        defer { worker.closeConnection() }
+        try worker.send(.helloAgent(agentID: id))
+        try await s.finishes(1)
+        let box = Unchecked(value: worker)
+        guard case .message(let deliveryID, let text, _) = try await blocking({ try box.value.readReply(timeout: .seconds(40)) }) else {
+            Issue.record("missing fallback delivery"); return
+        }
+        #expect(text.contains("you now run on anthropic/claude-opus-4-5"))
+
+        let resumeAdmission = Locked<(() -> Void)?>(nil)
+        try await server.enqueue { @Sendable in
+            server.rpcThread(forAgent: id)?.beforePrompt = { resume in resumeAdmission.withValue { $0 = resume } }
+        }
+        try worker.send(.peerMessageReceived(agentID: id, deliveryID: deliveryID))
+        try await eventuallyOnMain("fallback to reach queue admission", timeout: .seconds(30)) { resumeAdmission.current != nil }
+        let historyCount = server.queue.sync { server.rpcThread(forAgent: id)?.history.count ?? 0 }
+
+        switch mutation {
+        case .approvalRevoked:
+            try await server.commitStateOffQueue { state in
+                guard let leadIndex = state.agents.firstIndex(where: { $0.id == s.lead }) else { return }
+                state.agents[leadIndex].orchestrator?.fallbackModels = []
+            }
+        case .leadStopped:
+            try await s.desk.stop(s.lead)
+        }
+        try await server.enqueue { @Sendable in resumeAdmission.current?() }
+
+        switch mutation {
+        case .approvalRevoked:
+            try await s.settled(1, .needsYou)
+            #expect(s.record[1]?.detail.localizedCaseInsensitiveContains("revoked") == true)
+        case .leadStopped:
+            #expect(s.record[1]?.state == .stopped)
+        }
+        try await eventuallyOnMain("revoked fallback to stay out of worker history") {
+            server.queue.sync { (server.rpcThread(forAgent: id)?.history.count ?? 0) == historyCount }
+        }
+    }
 }

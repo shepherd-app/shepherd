@@ -827,6 +827,26 @@ final class OrchestratorDesk {
         try? await server.markCompletionSeen(agent, upTo: stamp)
     }
 
+    /// A queued fallback can be revoked after its peer receipt but before the worker admits it.
+    /// The queue's authorization check is synchronous; report that refusal on the main actor
+    /// while the exact pending assignment still owns the row.
+    private func fallbackAuthorizationWasRevoked(_ id: AgentID, agent: AgentID, assignment: OrchestratorWork) {
+        let now = Date()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let changed = try await Self.save(id, on: server) { lead, _ in
+                    guard !lead.stopped, lead[assignment.id] == assignment else { return false }
+                    lead.needsPerson(agent,
+                                     "The approved fallback was revoked before its continuation could start. Approve a fallback or continue after the limit resets.",
+                                     tellLead: true, at: now)
+                    return true
+                }
+                if changed { tell(id) }
+            } catch { ShepherdLog.warning("orchestrator \(id): revoked fallback could not be saved: \(error)") }
+        }
+    }
+
     /// Goes on with the first model the person approved from another provider. With none, the work waits for them.
     /// Probe outside the save queue so Stop and changed approvals can win. Rejoin
     /// it for the switch, its saved result and delivery, never for a fresh launch.
@@ -908,29 +928,41 @@ final class OrchestratorDesk {
                 return
             }
             let now = Date()
-            let saved: Bool
+            let pendingAssignment: OrchestratorWork?
             do {
-                saved = try await Self.save(id, on: server) { lead, state in
+                pendingAssignment = try await Self.save(id, on: server) { lead, state in
                     guard authorized(state, confirmed.sessionID),
-                          let index = lead.work.firstIndex(where: { $0.id == item.id }) else { return false }
+                          let index = lead.work.firstIndex(where: { $0.id == item.id }) else { return nil }
                     lead.work[index].model = next
                     lead.work[index].brief = nil
                     lead.pending(agent, "Moved to \(next); waiting for a turn", at: now)
-                    return true
+                    return lead.work[index]
                 }
             } catch {
                 await recordNeedsPerson(expectedSession: confirmed.sessionID, allowAnySession: true)
                 return
             }
-            guard saved else {
+            guard let pendingAssignment else {
                 await recordNeedsPerson(expectedSession: confirmed.sessionID, allowAnySession: true)
                 return
             }
             if let hook = beforeFallbackContinuation { await hook() }
-            let pendingAuthorized: @Sendable (ShepherdState) -> Bool = { state in
+            let samePendingAssignment: @Sendable (ShepherdState) -> Bool = { state in
                 guard let lead = state.agents.first(where: { $0.id == id })?.orchestrator,
                       let work = lead.work(of: agent) else { return false }
-                return !lead.stopped && work.id == item.id && work.isPending && work.brief == nil && work.updatedAt == now
+                return !lead.stopped && work == pendingAssignment && work.threadID == agent
+                    && work.isPending && work.brief == nil && work.model == next
+            }
+            let pendingAuthorized: @Sendable (ShepherdState) -> Bool = { [weak self] state in
+                guard let lead = state.agents.first(where: { $0.id == id })?.orchestrator,
+                      samePendingAssignment(state) else { return false }
+                guard lead.fallbackModels.contains(next) else {
+                    Task { @MainActor [weak self] in
+                        self?.fallbackAuthorizationWasRevoked(id, agent: agent, assignment: pendingAssignment)
+                    }
+                    return false
+                }
+                return true
             }
             let delivery = await server.pushBoundContinuation(
                 toAgent: agent,
@@ -945,8 +977,14 @@ final class OrchestratorDesk {
             let failedAt = Date()
             do {
                 try await Self.save(id, on: server) { lead, state in
-                    guard pendingAuthorized(state),
+                    guard samePendingAssignment(state),
                           let index = lead.work.firstIndex(where: { $0.id == item.id }) else { return }
+                    if !lead.fallbackModels.contains(next) {
+                        lead.needsPerson(agent,
+                                         "The approved fallback changed before its continuation was dispatched. Tell the Orchestrator which other model it may use.",
+                                         tellLead: true, at: failedAt)
+                        return
+                    }
                     if delivery == .mismatched { lead.work[index].model = item.model }
                     lead.couldNotStart(item.id, thread: agent, failureDetail, keepThread: true, at: failedAt)
                 }
