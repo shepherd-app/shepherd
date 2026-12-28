@@ -421,14 +421,59 @@ struct OrchestratorDeskTests {
         let open = try lead.add(.init(title: "Next", brief: "Do it", spaceID: space.id, after: [done]), at: now)
         var owner = Fixture.agent(in: space, name: "lead")
         owner.agent.orchestrator = lead
-        try await h.seed(Fixture.workspace([owner], space: space))
+        // Clearing history touches only the lead's records: threads, checkouts and user files stay.
+        let checkout = try makeScratchDirectory("kept-checkout")
+        defer { try? FileManager.default.removeItem(at: checkout) }
+        try "user work".write(to: checkout.appendingPathComponent("notes.txt"), atomically: true, encoding: .utf8)
+        var kept = Fixture.agent(in: space, name: "worker")
+        kept.agent.worktreeBranch = "worker"
+        kept.agent.worktreePath = checkout.path
+        try await h.seed(Fixture.workspace([owner, kept], space: space))
         try await h.server.clearOrchestratorPastWork(owner.agent.id)
-        let kept = h.server.state.agents.first { $0.id == owner.agent.id }?.orchestrator
-        #expect(kept?.work.map(\.id) == [done, open])
+        let state = h.server.state
+        #expect(state.agents.first { $0.id == owner.agent.id }?.orchestrator?.work.map(\.id) == [done, open])
         #expect(try h.persisted().agents.first { $0.id == owner.agent.id }?.orchestrator?.work.map(\.id) == [done, open])
+        #expect(state.agents.contains { $0.id == kept.agent.id })
+        #expect(try String(contentsOf: checkout.appendingPathComponent("notes.txt"), encoding: .utf8) == "user work")
         await #expect(throws: OrchestratorRefusal.self, "only a lead clears") {
             try await h.server.clearOrchestratorPastWork(AgentID())
         }
+    }
+
+    @Test func markReportSeenAcknowledgesOnlyTheConsumedTurn() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        h.server.serveOrchestrators(ThreadHosting(defaults: {
+            ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head,
+                                   worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        let space = Fixture.space(path: NSTemporaryDirectory())
+        let now = Date()
+        var lead = OrchestratorLead()
+        let id = try lead.add(.init(title: "Work", brief: "Do it", spaceID: space.id), at: now)
+        var worker = Fixture.agent(in: space, name: "worker", status: .done)
+        worker.agent.completedAt = 1000
+        _ = lead.claim(id, thread: worker.agent.id, branch: "work", at: now)
+        _ = lead.started(id, thread: worker.agent.id, model: nil)
+        // The lead is mid-turn, so the worker's report is recorded but not delivered (no pi here).
+        var owner = Fixture.agent(in: space, name: "lead", status: .working)
+        owner.agent.orchestrator = lead
+        try await h.seed(Fixture.workspace([owner, worker], space: space))
+        // The turn ends: the desk captures this completion, then a newer turn lands across its awaits.
+        h.server.onAgentStatus?(worker.agent.id, .working, nil)
+        h.server.onAgentStatus?(worker.agent.id, .done, nil)
+        var newer = h.server.state
+        let at = try #require(newer.agents.firstIndex { $0.id == worker.agent.id })
+        newer.agents[at].completedAt = 2000
+        try await h.server.putState(newer)
+        // Only the consumed turn is acknowledged; the newer one stays unread.
+        try await eventuallyOnMain("the consumed turn to be marked seen") {
+            h.server.state.agents.first { $0.id == worker.agent.id }?.seenCompletedAt == 1000
+        }
+        let settled = try #require(h.server.state.agents.first { $0.id == worker.agent.id })
+        #expect(settled.completedAt == 2000)
+        #expect(settled.completionSeen == false)
+        #expect(h.server.state.agents.first { $0.id == owner.agent.id }?.orchestrator?[id]?.state == .inReview)
     }
 
     /// As after a host that crashed: the thread is there, idle, and this host never saw it work.

@@ -606,9 +606,6 @@ public enum GitWorktree {
         enum Policy: Sendable { case orchestrator, mergedPullRequest }
         let policy: Policy
         private let fingerprint: String
-        /// Ignored files at capture (`git ls-files --others --ignored`): an orchestrator's settled checkout may hold ignored
-        /// build outputs (`.build/` from its own test runs), so only what arrived after the safety check blocks removal.
-        private let ignored: String
 
         init(repo: String, path: String, branch: String, pushedHead: String, policy: Policy) throws {
             guard !branch.isEmpty, path.hasPrefix("/") else { throw Failure(message: "Unknown checkout identity.") }
@@ -619,21 +616,7 @@ public enum GitWorktree {
             self.pushedHead = pushedHead
             try verifyIdentity(worktree: path, repo: repo, branch: branch)
             fingerprint = try deletionFingerprint(worktree: path)
-            ignored = try run(["-C", path, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"])
             try validate()
-        }
-
-        /// The verdict over already-read git output, or nil when the checkout is clean enough to remove: no tracked
-        /// modifications, no unignored untracked files, and — for an orchestrator — no ignored files past what the capture
-        /// saw. A merged pull request still refuses any ignored files at all.
-        static func cleanlinessBlocker(status: String, capturedIgnored: String, currentIgnored: String, policy: Policy) -> String? {
-            guard status.isEmpty else { return "Checkout changed or contains ignored files." }
-            switch policy {
-            case .orchestrator:
-                return currentIgnored == capturedIgnored ? nil : "Checkout changed or contains ignored files."
-            case .mergedPullRequest:
-                return currentIgnored.isEmpty ? nil : "Checkout changed or contains ignored files."
-            }
         }
 
         func validate() throws {
@@ -654,12 +637,9 @@ public enum GitWorktree {
             if let reason { throw Failure(message: reason) }
             // Git can hide untracked files by configuration, and worktree remove
             // can discard ignored files even without --force.
-            let status = try run(["-C", path, "status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=none"])
-            let currentIgnored = try run(["-C", path, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"])
-            if let blocker = Self.cleanlinessBlocker(status: status, capturedIgnored: ignored, currentIgnored: currentIgnored, policy: policy) {
-                throw Failure(message: blocker)
-            }
-            guard try deletionFingerprint(worktree: path) == fingerprint else {
+            guard try run(["-C", path, "status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=none"]).isEmpty,
+                  try run(["-C", path, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]).isEmpty,
+                  try deletionFingerprint(worktree: path) == fingerprint else {
                 throw Failure(message: "Checkout changed or contains ignored files.")
             }
         }
