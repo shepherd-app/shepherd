@@ -49,7 +49,7 @@ struct ExtensionMessageTests {
             return Wire.caseName(message)
         }
     }
-    static let caseCount = 95
+    static let caseCount = 96
     static let design = DesignID(rawValue: "d1")
 
     static let samples: [ExtensionMessage] = [
