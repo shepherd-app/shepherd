@@ -163,6 +163,11 @@ public enum BranchGit {
             throw Failure(message: "Checkout or origin changed. Refresh first.")
         }
         onPhase?(.beforeTransport)
+        // Last look before sending: rewriting reaches even aliased transport, so anything here
+        // refuses before a single byte is written.
+        guard (try? hasURLRewriting(cwd: cwd)) != true else {
+            throw Failure(message: "Checkout or origin changed. Refresh first.")
+        }
         do {
             try git(["push", "--no-progress", "--no-follow-tags", "--recurse-submodules=no", "--", alias, "\(validated.head):refs/heads/\(branch)"], cwd: cwd, timeout: 120, env: destination)
         } catch {
@@ -171,21 +176,27 @@ public enum BranchGit {
             }
             throw redactedPushFailure(error, branch: branch, cwd: cwd, validated: validated)
         }
-        // URL rewriting is the one config change that still reaches aliased transport; a rewrite
-        // that appeared mid-push fails loud instead of landing silently elsewhere.
-        if (try? hasURLRewriting(cwd: cwd)) == true {
-            throw Failure(message: "The origin configuration changed during the push. Verify where \(branch) landed in Git.")
-        }
-        if !validated.configured {
-            // An aliased push leaves no tracking ref behind, so record exactly what landed, then
-            // bind tracking to it. Local only; the branch name is validated already.
-            let ref = "refs/remotes/origin/\(branch)"
-            guard (try? raw(["symbolic-ref", "--quiet", ref], cwd: cwd)) == nil,
-                  (try? git(["update-ref", ref, validated.head], cwd: cwd)) != nil,
-                  (try? git(["branch", "--show-current"], cwd: cwd))?.utf8.elementsEqual(branch.utf8) == true,
-                  (try? git(["branch", "--set-upstream-to=\(ref)", branch], cwd: cwd)) != nil else {
-                throw Failure(message: "Pushed \(branch), but couldn’t set its upstream. Fetch and configure tracking in Git.")
+        // Only bind local tracking state while origin still is the validated destination: after a
+        // swap the replacement must never be marked as holding the commit.
+        let ref = "refs/remotes/origin/\(branch)"
+        let originSteady = (try? raw(["remote", "get-url", "--all", "origin"], cwd: cwd)) == validated.checkout.origin
+        let noSymref = (try? raw(["symbolic-ref", "--quiet", ref], cwd: cwd)) == nil
+        if validated.configured {
+            // Advance the tracking ref like before, without overwriting a concurrent update.
+            if originSteady, noSymref, let tip = validated.upstreamTip,
+               (try? git(["update-ref", ref, validated.head, tip], cwd: cwd)) == nil,
+               (try? git(["rev-parse", "--verify", ref], cwd: cwd)) != validated.head {
+                return
             }
+            return
+        }
+        // First publish: the ref must still be absent; then record exactly what landed and bind
+        // tracking to it. Local only; the branch name is validated already.
+        guard originSteady, noSymref,
+              (try? git(["update-ref", ref, validated.head, String(repeating: "0", count: 40)], cwd: cwd)) != nil,
+              (try? git(["branch", "--show-current"], cwd: cwd))?.utf8.elementsEqual(branch.utf8) == true,
+              (try? git(["branch", "--set-upstream-to=\(ref)", branch], cwd: cwd)) != nil else {
+            throw Failure(message: "Pushed \(branch), but couldn’t set its upstream. Fetch and configure tracking in Git.")
         }
     }
 
