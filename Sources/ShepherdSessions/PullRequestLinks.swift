@@ -263,7 +263,7 @@ public final class PullRequestLinks {
         if status == .working {
             working.insert(id)
         } else if working.remove(id) != nil, status == .done || status == .idle {
-            Task { await refresh(id) }
+            Task { await automaticRefresh(id) }
         }
     }
 
@@ -272,6 +272,24 @@ public final class PullRequestLinks {
     @discardableResult
     public func refresh(_ id: AgentID) async -> ThreadPullRequest? {
         await freshPull(id) ?? links[id]
+    }
+
+    /// The automatic paths' refresh — the poll, a turn's end, the lead's rest — skipped past the
+    /// failure budget, returning what is already known. An open link never rests, and an answer the
+    /// pass already read for the checkout costs nothing, so neither is gated. Explicit callers (the
+    /// side pane, a review check) use `refresh`, which always asks.
+    @discardableResult
+    public func automaticRefresh(_ id: AgentID) async -> ThreadPullRequest? {
+        await automaticRefresh(id, usingPassAnswer: false) ?? links[id]
+    }
+
+    private func automaticRefresh(_ id: AgentID, usingPassAnswer: Bool) async -> ThreadPullRequest? {
+        if usingPassAnswer, let state = workspace, let agent = state.agents.first(where: { $0.id == id }),
+           passAnswers?[Self.cwd(of: agent, in: state)] != nil {
+            return await refresh(id, usingPassAnswer: true)
+        }
+        if links[id]?.isOpen != true, lookupFailures[id, default: 0] > Self.lookupRetries { return nil }
+        return await refresh(id, usingPassAnswer: usingPassAnswer)
     }
 
     /// An explicit decision must never bind to the cached head after a lookup failure.
@@ -333,6 +351,10 @@ public final class PullRequestLinks {
         // The answer is about the checkout asked in: moved meanwhile, it belongs to nobody.
         guard let now = workspace, let current = now.agents.first(where: { $0.id == id }),
               Self.cwd(of: current, in: now) == cwd else { return nil }
+        // A switch to base in the same directory leaves the cwd unchanged: an answer for the old
+        // feature branch must not follow the thread there and attach to its work. A rename from one
+        // feature branch to another still records.
+        if let found, Self.isBaseBranchNow(current, spaces: now.spaces, otherThan: found.headRefName) { return nil }
         lookupFailures[id] = nil
         if links[id] != found {
             links[id] = found
@@ -372,7 +394,6 @@ public final class PullRequestLinks {
         for id in Set(links.keys).union(closeNotes.keys).union(polled) where !ids.contains(id) { forget(id) }
         passAnswers = [:]
         let watched = Self.watchedWorkers(in: state, links: links)
-            .filter { lookupFailures[$0, default: 0] <= Self.lookupRetries }
         for agent in state.agents where state.isOrdinaryThread(agent) {
             let id = agent.id
             let lookedUp = polled.contains(id)
@@ -384,7 +405,7 @@ public final class PullRequestLinks {
                 guard !closing.contains(id), await closeTarget(id) != nil else { continue }
                 await refresh(id)
             } else {
-                _ = await refresh(id, usingPassAnswer: true)
+                _ = await automaticRefresh(id, usingPassAnswer: true)
             }
         }
         passAnswers = nil
@@ -429,6 +450,17 @@ public final class PullRequestLinks {
             return branch != "main" && branch != "master"
         }
         return BranchCardGitReader.baseName(base) != branch
+    }
+
+    /// Whether the thread now sits on a base branch while `head` names another: the answer belongs
+    /// to a checkout it left, so it is discarded before any callback can attach or settle it. What
+    /// the records cannot prove a base — a rename still being read, a checkout never read — records
+    /// as before.
+    nonisolated static func isBaseBranchNow(_ agent: Agent, spaces: [Space], otherThan head: String) -> Bool {
+        guard agent.worktreePath != nil, !head.isEmpty,
+              let branch = agent.checkout?.branch ?? agent.worktreeBranch,
+              branch != head else { return false }
+        return !isFeatureBranchCheckout(agent, spaces: spaces)
     }
 
     /// A deleted thread's link goes with it.

@@ -987,6 +987,118 @@ struct OrchestratorDeskTests {
         #expect(s.record.reviewStage(for: 1, agents: s.h.server.state.agents) == .closed)
     }
 
+    /// Polls, rests and turn ends share one failure budget: under rate limiting the worker is
+    /// asked four times in total no matter how the triggers interleave. The stub counts at entry and
+    /// a failure lands without suspending, so the count proves the budget state; an explicit refresh
+    /// still asks, and its answer puts the worker back under watch.
+    @Test func automaticPathsShareOneFailureBudget() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Refunds", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        let worker = try #require(s.thread(1))
+        let path = try #require(worker.worktreePath)
+        let branch = worker.worktreeBranch ?? ""
+        // 0: rate limited; 1: the pull request opened.
+        let mode = Locked(0)
+        let calls = Locked(0)
+        let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 75)
+        let hosting = PullRequestLinkHosting(closeOnMerge: { false }, lookup: { cwd in
+            guard cwd == path else { return nil }
+            calls.withValue { $0 += 1 }
+            if mode.current == 0 { throw PullRequestLookupFailure(status: 1, said: "API rate limit exceeded.", elsewhere: nil) }
+            return ThreadPullRequest(ref: ref, state: .open, headRefName: branch, headRefOid: "abc")
+        }, removeWorktreeAgent: { _ in nil })
+        let links = s.h.server.servePullRequestLinks(hosting)
+
+        await links.poll()
+        #expect(calls.withValue { $0 } == 1)
+
+        try await s.finishes(1)
+        try await eventuallyOnMain("turn's lookup landed") { calls.current == 2 }
+
+        try await s.mailStatus(.working)
+        try await s.mailStatus(.done)
+        try await eventuallyOnMain("rest's lookup landed") { calls.current == 3 }
+
+        await links.poll()
+        #expect(calls.withValue { $0 } == 4)
+
+        // Past the budget every automatic path rests, however it is triggered.
+        try await s.mailStatus(.working)
+        try await s.mailStatus(.done)
+        try await s.finishes(1)
+        await links.poll()
+        #expect(calls.withValue { $0 } == 4)
+
+        await links.refresh(worker.id)
+        #expect(calls.withValue { $0 } == 5, "an explicit refresh always asks")
+        mode.withValue { $0 = 1 }
+        await links.refresh(worker.id)
+        #expect(calls.withValue { $0 } == 6)
+        await links.poll()
+        try await eventuallyOnMain("PR linked") { s.record[1]?.pullRequest?.number == 75 }
+        #expect(calls.withValue { $0 } == 7)
+    }
+
+    /// gh answers for the feature branch while the thread switches to base in the same directory:
+    /// the cwd check passes, but the answer names a checkout it left, so it is discarded — never
+    /// recorded, attached or settled. A later feature answer still records.
+    @Test func anAnswerForABranchLeftForBaseIsDiscarded() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Refunds", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        let worker = try #require(s.thread(1))
+        let path = try #require(worker.worktreePath)
+        let feature = worker.worktreeBranch ?? ""
+        // 1: the stale merged answer; 2: a later feature answer.
+        let phase = Locked(1)
+        let calls = Locked(0)
+        let entered = Locked(false)
+        let gate = Gate()
+        let hosting = PullRequestLinkHosting(closeOnMerge: { false }, lookup: { cwd in
+            guard cwd == path else { return nil }
+            calls.withValue { $0 += 1 }
+            if phase.current == 2 {
+                return ThreadPullRequest(ref: ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 72),
+                                         state: .open, headRefName: "feature/pickup", headRefOid: "def")
+            }
+            entered.withValue { $0 = true }
+            await gate.wait()
+            return ThreadPullRequest(ref: ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 71),
+                                     state: .merged, headRefName: feature, headRefOid: "abc")
+        }, removeWorktreeAgent: { _ in nil })
+        let links = s.h.server.servePullRequestLinks(hosting)
+        let pass = Task { await links.poll() }
+        try await eventuallyOnMain("lookup under way") { entered.current }
+        _ = try git(["switch", "-qc", "w1-base"], in: URL(fileURLWithPath: path))
+        try await s.h.server.commitStateOffQueue { state in
+            let index = try #require(state.agents.firstIndex { $0.id == worker.id })
+            state.agents[index].worktreeBranch = "w1-base"
+            state.agents[index].worktreeBase = "origin/w1-base"
+            state.agents[index].checkout = AgentCheckout(branch: "w1-base", changedFiles: 0)
+        }
+        gate.open()
+        await pass.value
+        #expect(links.links[worker.id] == nil)
+        #expect(s.record[1]?.pullRequest == nil && s.record[1]?.state == .inReview)
+
+        _ = try git(["switch", "-qc", "feature/pickup"], in: URL(fileURLWithPath: path))
+        try await s.h.server.commitStateOffQueue { state in
+            let index = try #require(state.agents.firstIndex { $0.id == worker.id })
+            state.agents[index].worktreeBranch = "feature/pickup"
+            state.agents[index].worktreeBase = "origin/main"
+            state.agents[index].checkout = AgentCheckout(branch: "feature/pickup", changedFiles: 0)
+        }
+        phase.withValue { $0 = 2 }
+        await links.poll()
+        try await eventuallyOnMain("PR linked") { s.record[1]?.pullRequest?.number == 72 }
+        #expect(calls.withValue { $0 } == 2)
+    }
+
     /// Past the failure budget the poll rests — but an explicit refresh always asks, and its
     /// authoritative answer puts the worker back under watch.
     @Test func anExplicitRefreshRecoversAnExhaustedBudget() async throws {

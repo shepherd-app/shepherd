@@ -343,7 +343,7 @@ final class OrchestratorDesk {
         } else {
             let text = server.lastAssistantText(agent) ?? ""
             // Only the lookup callback distinguishes an authoritative absence from an offline cached result.
-            await server.pullRequestLinks?.refresh(agent)
+            await server.pullRequestLinks?.automaticRefresh(agent)
             await noting?.value
             await note(id) { lead, now in lead.turnEnded(agent, text: text, pullRequest: nil, at: now) }
         }
@@ -523,7 +523,7 @@ final class OrchestratorDesk {
             }.compactMap(\.threadID)
             await withTaskGroup(of: Void.self) { group in
                 for thread in threads {
-                    group.addTask { await self.server.pullRequestLinks?.refresh(thread) }
+                    group.addTask { await self.server.pullRequestLinks?.automaticRefresh(thread) }
                 }
             }
             await noting?.value
