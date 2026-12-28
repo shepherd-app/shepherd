@@ -26,6 +26,7 @@ public struct ThreadActivityLine<OutputSheet: View>: View, Equatable {
     private let didPrepareInputs: ((Int) -> Void)?
     /// Renders images returned by computer-use calls inside the expanded activity details.
     private let imageDetails: ((NativeActivityCall) -> AnyView)?
+    private let hasImageDetails: Bool
     private let outputSheet: (ThreadToolOutput, @escaping () -> Void) -> OutputSheet
     @State private var expanded: Bool
     @State private var expandedCalls: Set<String>
@@ -44,6 +45,7 @@ public struct ThreadActivityLine<OutputSheet: View>: View, Equatable {
         self.presents = presents
         self.didPrepareInputs = didPrepareInputs
         self.imageDetails = imageDetails
+        hasImageDetails = imageDetails != nil
         outputSheet = sheet
         _expanded = State(initialValue: expanded)
         _expandedCalls = State(initialValue: expandedCalls)
@@ -51,7 +53,7 @@ public struct ThreadActivityLine<OutputSheet: View>: View, Equatable {
 
     nonisolated public static func == (lhs: ThreadActivityLine, rhs: ThreadActivityLine) -> Bool {
         lhs.burst == rhs.burst && (lhs.review == nil) == (rhs.review == nil) && lhs.presents == rhs.presents
-            && (lhs.imageDetails == nil) == (rhs.imageDetails == nil)
+            && lhs.hasImageDetails == rhs.hasImageDetails
     }
 
     public var body: some View {
