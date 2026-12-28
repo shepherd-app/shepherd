@@ -1664,15 +1664,16 @@ final class RPCThreadState {
     /// A waiting send's result is tied to its effective payload, independent of the session and
     /// generation that changed while pi was starting. Its thread owns the operation table.
     static func operationFingerprint(_ request: NativeThreadRequest, alone: Bool = false) throws -> Data {
-        if case .send = request, let item = heldItem(for: request, alone: alone) {
-            return heldSendFingerprint(item)
-        }
-        var normalized = request.withDesignReferences(request.designReferences?.map { reference in
+        let canonical = request.withDesignReferences(request.designReferences?.map { reference in
             var reference = reference
             if reference.width == 0 { reference.width = 0 }
             if reference.height == 0 { reference.height = 0 }
             return reference
         })
+        if case .send = canonical, let item = heldItem(for: canonical, alone: alone) {
+            return heldSendFingerprint(item)
+        }
+        var normalized = canonical
         if case .send(let session, let generation, let operation, let text, let delivery, let images, let context, let references, let elements) = normalized {
             normalized = .send(expectedSessionID: session, generation: generation, operationID: operation, text: text, delivery: delivery,
                                images: images?.map { NativeImage(mimeType: $0.mimeType, data: Data(SHA256.hash(data: $0.data)), name: $0.name) },
@@ -1705,15 +1706,22 @@ final class RPCThreadState {
             var designPayloads: [UUID]
             var direct: Bool
             var fleetResultID: UUID?
+            var imagesWereProvided: Bool
         }
         let payload = Payload(id: item.entry.id, text: item.entry.text, imageMetadata: item.entry.images,
                               images: item.images.map { Image(mimeType: $0.mimeType, name: $0.name, digest: Data(SHA256.hash(data: $0.data))) },
                               elements: item.entry.elements, delivery: item.sendDelivery ?? .followUp,
-                              context: item.context, designPayloads: item.designPayloads,
-                              direct: item.direct, fleetResultID: item.fleetResultID)
+                              context: item.context?.replacingOccurrences(of: #"nonce="[0-9a-fA-F]{12}""#,
+                                                                          with: #"nonce="000000000000""#,
+                                                                          options: .regularExpression),
+                              designPayloads: item.designPayloads,
+                              direct: item.direct, fleetResultID: item.fleetResultID,
+                              imagesWereProvided: item.sendImagesWereProvided ?? !item.images.isEmpty)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return Data(SHA256.hash(data: (try? encoder.encode(payload)) ?? Data()))
+        let encoded = (try? encoder.encode(payload)) ?? Data()
+        let text = String(decoding: encoded, as: UTF8.self).precomposedStringWithCanonicalMapping
+        return Data(SHA256.hash(data: Data(text.utf8)))
     }
 
     /// Records the accepted result when a pre-start send moves into the live thread. Retries
@@ -2442,7 +2450,8 @@ final class RPCThreadState {
                                                     sentAt: Date().timeIntervalSince1970 * 1000, elements: elements.map(\.withoutHTML)),
                          images: images, goesAlone: alone || !references.isEmpty || !elements.isEmpty,
                          context: sendContext(designContext, references: designReferences, elements: elements),
-                         designPayloads: references.compactMap(\.payloadID), sendDelivery: delivery)
+                         designPayloads: references.compactMap(\.payloadID), sendDelivery: delivery,
+                         sendImagesWereProvided: sent != nil)
     }
 
     /// A client's send while pi starts (`handle(holdsSendsWhileStarting:)`): held with the opening prompt and sent to pi after it,

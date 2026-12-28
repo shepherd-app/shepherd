@@ -67,6 +67,8 @@ extension RPCThreadState {
         /// original content stays in Up next until a person retries it on this Mac.
         var reviewFingerprint: Data?
         var sendDelivery: NativeThreadDelivery?
+        /// Preserve nil versus an explicitly empty image list in the original send request.
+        var sendImagesWereProvided: Bool? = nil
 
         /// What pi is handed for it: the fenced record, then the message.
         var promptText: String { RPCThreadState.prompt(entry.text, context: context) }
@@ -1752,5 +1754,6 @@ extension RPCThreadState.QueueItem {
         operationFingerprint = try c.decodeIfPresent(Data.self, forKey: .operationFingerprint)
         reviewFingerprint = try c.decodeIfPresent(Data.self, forKey: .reviewFingerprint)
         sendDelivery = try c.decodeIfPresent(NativeThreadDelivery.self, forKey: .sendDelivery)
+        sendImagesWereProvided = try c.decodeIfPresent(Bool.self, forKey: .sendImagesWereProvided)
     }
 }
