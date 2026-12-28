@@ -195,6 +195,10 @@ final class NewThreadState {
     private(set) var loadingDefaults = false
     private(set) var starting = false
     var error: String?
+    /// One remote draft's creation id across taps: retrying the same draft reuses it, so a lost reply never duplicates the thread.
+    @ObservationIgnored private var remoteAttemptIDs = CreationAttemptIDs()
+    /// The generated worktree branch of the current remote draft, memoized so retries reuse both the branch and the id.
+    @ObservationIgnored private var generatedBranchMemo: (creation: NewThreadCreation, images: [NativeImage], host: UUID, branch: String)?
     /// Bumped to give the field the keyboard (⌘N, the destination).
     var focusRequest = 0
     /// Choose Space… or Choose Model… pressed over the page: which menu to open, bumped each time.
@@ -737,6 +741,30 @@ final class NewThreadState {
     }
 
     /// Send: creates the agent with the prompt as its opening message, in a new worktree when
+    /// One remote draft's creation id and generated branch across taps: retrying the same draft
+    /// reuses both, so a lost reply lands on the first attempt's thread instead of duplicating it.
+    private func remoteAttempt(host: UUID, spaceID: SpaceID, cwd: String?, model: String?, thinking: ThinkingLevel,
+                               prompt: String?, worktree: Bool, images: [NativeImage], tier: ServiceTier?,
+                               thinkingPicked: Bool) -> (branch: String?, id: AgentID, taps: Int) {
+        var key = NewThreadCreation(spaceID: spaceID, cwd: cwd, model: model, thinking: thinking, initialPrompt: prompt,
+                                    worktreeBranch: nil, worktreeBase: nil, worktreeFetchFirst: nil)
+        key.serviceTier = tier
+        key.thinkingPicked = thinkingPicked
+        let branch: String?
+        if worktree {
+            if let memo = generatedBranchMemo, memo.creation == key, memo.images == images, memo.host == host {
+                branch = memo.branch
+            } else {
+                let fresh = NewThreadRules.generatedBranch()
+                generatedBranchMemo = (key, images, host, fresh)
+                branch = fresh
+            }
+        } else { branch = nil }
+        key.worktreeBranch = branch
+        let (id, taps) = remoteAttemptIDs.id(for: key, images: images, host: host)
+        return (branch, id, taps)
+    }
+
     /// asked, and selects it. The draft clears once the agent exists.
     func send(_ vm: ShepherdViewModel) {
         guard blocker(vm) == nil, let place else {
@@ -774,6 +802,8 @@ final class NewThreadState {
         func clearSent() {
             guard !cleared else { return }
             cleared = true
+            generatedBranchMemo = nil
+            remoteAttemptIDs.opened()
             if prompt == submittedPrompt { prompt = "" }
             // A sent harness choice is now a per-host preference, not an edit to the next draft.
             // Revalidate it on opening in case the harness has since been turned off.
@@ -825,20 +855,26 @@ final class NewThreadState {
                 }
                 if let host = place.host, place.space == nil {
                     // The host makes the thread's folder as it starts it (`createAgentNoSpaceCapability`).
+                    let attempt = remoteAttempt(host: host, spaceID: SpaceID(rawValue: ""), cwd: nil, model: launchModel,
+                                                thinking: level, prompt: text, worktree: false, images: images, tier: tier,
+                                                thinkingPicked: thinkingPicked)
                     try await vm.createRemoteAgent(
                         hostID: host, spaceID: SpaceID(rawValue: ""), cwd: nil, model: launchModel,
                         thinking: level, initialPrompt: text, initialImages: images, serviceTier: tier, thinkingPicked: thinkingPicked,
-                        shown: remoteShown)
+                        agentID: attempt.id, attemptTaps: attempt.taps, shown: remoteShown)
                 } else if let host = place.host {
                     guard let space = vm.remoteHosts.allConnections.first(where: { $0.id == host })?.state.spaces
                         .first(where: { $0.id == place.space }) else { throw AgentStartFailure(message: "That space is gone.") }
                     // The host resolves the new worktree's base itself, with its own fetch setting, as it makes the checkout: asking
                     // for it first cost a round trip and a second fetch before the thread could start.
+                    let attempt = remoteAttempt(host: host, spaceID: space.id, cwd: space.path, model: launchModel,
+                                                thinking: level, prompt: text, worktree: useWorktree, images: images, tier: tier,
+                                                thinkingPicked: thinkingPicked)
                     try await vm.createRemoteAgent(
                         hostID: host, spaceID: space.id, cwd: space.path, model: launchModel,
                         thinking: level, initialPrompt: text,
-                        worktreeBranch: useWorktree ? NewThreadRules.generatedBranch() : nil, initialImages: images, serviceTier: tier,
-                        thinkingPicked: thinkingPicked, shown: remoteShown)
+                        worktreeBranch: attempt.branch, initialImages: images, serviceTier: tier,
+                        thinkingPicked: thinkingPicked, agentID: attempt.id, attemptTaps: attempt.taps, shown: remoteShown)
                 } else {
                     let spaceID: SpaceID
                     let directory: String

@@ -107,12 +107,15 @@ extension SessionServer {
         // From its first push: lists never show it idle or at work before its harness is up.
         agent.startPhase = .starting
         let opening = OpeningPrompt(config.initialPrompt, images: config.initialImages, agentID: id)
-        if let receipt = config.localOpeningReceipt, let opening {
-            guard !config.isAutomation, config.coordinatorFor == nil, config.designID == nil else {
-                throw AgentStartFailure(message: "This kind of thread cannot claim a local draft.")
-            }
-            agent.localOpeningReceipt = receipt
-            try await addWithLocalOpening(agent, tab: tab, opening: opening)
+        let stagesOpening = opening != nil && !config.isAutomation && config.coordinatorFor == nil && config.designID == nil
+        if config.localOpeningReceipt != nil, !stagesOpening, opening != nil {
+            throw AgentStartFailure(message: "This kind of thread cannot claim a local draft.")
+        }
+        if stagesOpening, let opening {
+            // Every client's opening is staged before its agent exists, not only a local
+            // receipt's: presence of the agent then proves the opening is recoverable.
+            agent.localOpeningReceipt = config.localOpeningReceipt
+            try await addWithStagedOpening(agent, tab: tab, opening: opening)
         } else {
             try await addAgent(agent, withTab: tab)
         }

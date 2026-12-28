@@ -213,6 +213,10 @@ final class RPCThreadState {
     /// Recovery observes intent even when a change does not alter the rendered snapshot.
     var onRecoveryChanged: (() -> Bool)?
     var onPrepareRecovery: ((AgentRecoveryStore.Checkpoint?, Progress, @escaping () -> Bool, @escaping (Bool) -> Void) -> Void)?
+    /// Server queue: durably stage a send held while starting, before `holdSend` accepts it, so an
+    /// accepted send survives a crash. Nil accepts in memory (threads without recovery). The server
+    /// merges by operation id, so a retried stage never duplicates.
+    var onStageOpening: ((QueueItem, @escaping (Bool) -> Void) -> Void)?
     var recoveryWritePending = false
     var recoveryWriteAttempts = 0
     var recoveryEpoch: UInt64 = 0
@@ -2460,7 +2464,10 @@ final class RPCThreadState {
         if isServable {
             for item in incoming { hold(item) }
         } else {
-            openingPrompts += incoming.filter { item in !openingPrompts.contains { $0.entry.id == item.entry.id } }
+            // The previous attempt's unread messages are older than anything collected since the
+            // replacement spawned: they go first, in order, without duplicating an already-held copy.
+            let have = Set(openingPrompts.map(\.entry.id))
+            openingPrompts = incoming.filter { !have.contains($0.entry.id) } + openingPrompts
             commit()
         }
     }
@@ -2494,9 +2501,9 @@ final class RPCThreadState {
     }
 
     /// A client's send while pi starts (`handle(holdsSendsWhileStarting:)`): held with the opening prompt and sent to pi after it,
-    /// in order, the moment the thread serves, whatever it carries (`heldItem`). Answered at once, so the composer never waits
-    /// for pi. The operation is recorded as accepted, so a client that asks again with the same operation gets the same answer
-    /// and nothing goes twice.
+    /// in order, the moment the thread serves, whatever it carries (`heldItem`). Acceptance is the durability promise: the
+    /// send is staged on disk first (`onStageOpening`), so it survives a crash, and only then recorded as accepted, so a
+    /// client that asks again with the same operation gets the same answer and nothing goes twice.
     private func holdSend(_ request: NativeThreadRequest, alone: Bool, completion: @escaping (NativeThreadResult) -> Void) -> Bool {
         guard case .send(_, _, let operationID, _, _, _, _, _, _) = request, bootstrapFailure == nil, session.isAlive,
               let item = Self.heldItem(for: request, alone: alone),
@@ -2518,16 +2525,37 @@ final class RPCThreadState {
             completion(.failure(code: "operation_conflict", message: "Refresh the thread before sending."))
             return true
         }
-        let accepted = NativeThreadResult.accepted(operationID: operationID)
-        let operation = Operation(fingerprint: fingerprint)
-        operation.result = accepted
-        operations.append((key, operation))
-        if operations.count > Self.operationTableSize { operations.removeFirst() }
-        lastInputFromPerson = true
-        openingPrompts.append(item)
-        commit()
-        bumpRevision()
-        completion(accepted)
+        let accept: () -> Void = { [weak self] in
+            guard let self else { return }
+            let accepted = NativeThreadResult.accepted(operationID: operationID)
+            let operation = Operation(fingerprint: fingerprint)
+            operation.result = accepted
+            self.operations.append((key, operation))
+            if self.operations.count > Self.operationTableSize { self.operations.removeFirst() }
+            self.lastInputFromPerson = true
+            if self.isServable {
+                // The thread served while the stage landed: deliver at once instead of
+                // stranding the message in a list the serve already drained.
+                self.hold(item)
+            } else {
+                self.openingPrompts.append(item)
+            }
+            self.commit()
+            self.bumpRevision()
+            completion(accepted)
+        }
+        guard let stage = onStageOpening else {
+            accept()
+            return true
+        }
+        stage(item) { [weak self] staged in
+            guard let self else { return }
+            guard staged else {
+                completion(.failure(code: "persist_failed", message: "The message could not be saved. Try again once the agent is running."))
+                return
+            }
+            accept()
+        }
         return true
     }
 
@@ -2551,16 +2579,17 @@ final class RPCThreadState {
 
     /// `attempt`: a held message the queue could not save, because every save slot was busy or the turn ahead of it changed
     /// meanwhile (`persist_failed`, which took nothing), is sent again after a while; then it waits in the paused queue.
-    /// A held message that pi refused gives back the design references' copies it carried (`onDesignPayloadsWithdrawn`).
-    /// Its sender was already told it was taken, so the thread says why it wasn't, with its words.
+    /// Only `outcome_unknown` drops one: delivery is uncertain, so the words stay in a notice and nothing resends. Every
+    /// other failure proves pi never took it (a Stop's cancellation, a refusal, a lost save), so the message waits visibly
+    /// queued instead; its sender was already told it was taken.
     private func deliverOpeningPrompt(_ item: QueueItem, attempt: Int = 0, fenced: Bool = false, then next: @escaping () -> Void = {}) {
         let sessionID = session.id, id = item.entry.id, generation = generation
         guard NativeImage.fitOneSend(item.images) else {
             startup?.refused(id, reason: "Opening images exceed the size limit.")
             ShepherdLog.warning("rpc session \(sessionID) refused its opening prompt: its images are over the limits")
-            stagingOpenings.removeAll { $0.entry.id == id }
-            if !item.designPayloads.isEmpty { onDesignPayloadsWithdrawn?(item.designPayloads) }
-            next()
+            queueStagedOpenings(notice: "An opening message's images exceed the size limit. Delete it from the queue or send it smaller.")
+            commit()
+            idleAfterQueue()
             return
         }
         // Commands can bypass normal message admission. Retire the durable unread
@@ -2569,7 +2598,12 @@ final class RPCThreadState {
             let candidate = checkpointForInput(item, pending: true)
             prepareRecovery(candidate, operation: id) { [weak self] saved in
                 guard let self, self.session.isAlive, self.stagingOpenings.contains(where: { $0.entry.id == id }) else { return }
-                guard saved else { self.sendOpeningLater(item, attempt: attempt, then: next); return }
+                guard saved else {
+                    self.sendOpeningLater(item, attempt: attempt, code: "persist_failed",
+                                          message: "The opening message could not be saved.",
+                                          generation: self.generation, then: next)
+                    return
+                }
                 self.openingTracked(id)
                 self.deliverOpeningPrompt(item, attempt: attempt, fenced: true, then: next)
             }
@@ -2579,15 +2613,12 @@ final class RPCThreadState {
         pushAwaitingStart = !running
         send(id: id, text: item.entry.text, delivery: .followUp, images: item.images, alone: item.goesAlone, context: item.context,
              designPayloads: item.designPayloads, elements: item.entry.elements) { [weak self] result in
-            if case .failure("persist_failed", _) = result, let self, self.generation == generation, self.session.isAlive {
-                self.sendOpeningLater(item, attempt: attempt, then: next)
+            if case .failure(let code, let message) = result, code != "outcome_unknown" {
+                self?.sendOpeningLater(item, attempt: attempt, code: code, message: message, generation: generation, then: next)
                 return
             }
             self?.stagingOpenings.removeAll { $0.entry.id == id }
             if case .failure(let code, let message) = result {
-                if code != "outcome_unknown" {
-                    self?.startup?.refused(id, reason: message.isEmpty ? code : message)
-                }
                 ShepherdLog.warning("rpc session \(sessionID) refused its opening prompt: \(code) \(message)")
                 let words = item.entry.text.isEmpty ? "" : "\n\nYour message: \(item.entry.text)"
                 self?.recordHostNotice(message + words)
@@ -2599,20 +2630,33 @@ final class RPCThreadState {
         }
     }
 
-    private func sendOpeningLater(_ item: QueueItem, attempt: Int, then next: @escaping () -> Void) {
+    private func sendOpeningLater(_ item: QueueItem, attempt: Int, code: String, message: String, generation: String,
+                                  then next: @escaping () -> Void) {
         let id = item.entry.id
-        if !stagingOpenings.contains(where: { $0.entry.id == id }) { stagingOpenings.append(item) }
+        // The message on its way is the oldest staged: back at the head, never appended after its followers.
+        if !stagingOpenings.contains(where: { $0.entry.id == id }) { stagingOpenings.insert(item, at: 0) }
+        // A retry can only help a live transient (a lost save, a cancellation, an update). A refusal, a dead
+        // session, a changed session or a Stop goes straight to the paused queue: retrying would only repeat it.
+        let transient = code == "persist_failed" || code == "send_cancelled" || code == "host_updating" || code == "input_pending"
         let retry: (RPCThreadState) -> Void = { thread in
             // Stop may have queued it meanwhile.
             guard thread.stagingOpenings.contains(where: { $0.entry.id == id }) else { return }
             thread.deliverOpeningPrompt(item, attempt: attempt + 1, then: next)
         }
-        if !stopRequested, retryAfterSaveRefusal(attempt: attempt, retry) {
+        if transient, !stopRequested, self.generation == generation, session.isAlive, retryAfterSaveRefusal(attempt: attempt, retry) {
             commit()
             return
         }
-        startup?.refused(id, reason: "The opening message could not be saved.")
-        queueStagedOpenings(notice: stopRequested ? nil : "A message could not be saved for recovery, so the queue is waiting. Resume the queue to send it.")
+        startup?.refused(id, reason: message.isEmpty ? code : message)
+        if stopRequested {
+            queueStagedOpenings(notice: nil)
+        } else if code == "stale_session" {
+            queueStagedOpenings(notice: "An input's delivery is uncertain: the session changed while it was sending. Check the conversation before sending the queued input.")
+        } else if transient {
+            queueStagedOpenings(notice: "A message could not be saved for recovery, so the queue is waiting. Resume the queue to send it.")
+        } else {
+            queueStagedOpenings(notice: message.isEmpty ? code : message)
+        }
         commit()
         idleAfterQueue()
     }

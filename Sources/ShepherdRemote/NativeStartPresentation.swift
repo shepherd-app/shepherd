@@ -242,7 +242,8 @@ extension NativeStartProblem {
         }
         switch kind {
         case .folderMissing: return canLocateFolder ? [.locateFolder] : []
-        case .resumedAsNew: return [.startNewConversation, .retry]
+        // Nothing was ever read, so there is no conversation to start new: a held message goes only by Retry.
+        case .resumedAsNew: return heldOpening == nil ? [.startNewConversation, .retry] : [.retry]
         default: return [.retry]
         }
     }

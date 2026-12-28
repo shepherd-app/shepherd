@@ -648,8 +648,12 @@ public final class RemoteHostClient: @unchecked Sendable {
         guard case .state(_, let state) = reply else { throw Self.unexpected(reply, "Unexpected state reply") }
         if state.pendingLocalStarts?.contains(agent) == true { return nil }
         guard let row = state.agents.first(where: { $0.id == agent }) else { return false }
-        // Older hosts cannot prove which input a provisional row owns.
-        if let receipt, row.localOpeningReceipt != receipt { return nil }
+        if let receipt {
+            // An older host publishes no receipt: reserved ids are fresh, so presence is proof.
+            if row.localOpeningReceipt == nil { return true }
+            // Another creation holds this id; waiting cannot settle it.
+            if row.localOpeningReceipt != receipt { return false }
+        }
         return true
     }
 

@@ -207,6 +207,29 @@ struct LocalHostRoutingTests {
         #expect(s.vm.newThread.prompt.isEmpty && s.vm.newThread.error == nil)
     }
 
+    @Test func localStartResultTreatsARowWithoutAReceiptAsAnOlderHost() async throws {
+        try StubPi.installAsEngine()
+        let host = try ScratchServer()
+        defer { host.stop() }
+        let cwd = host.dir.appendingPathComponent("work")
+        try FileManager.default.createDirectory(at: cwd, withIntermediateDirectories: true)
+        let space = Space(name: "scratch", path: cwd.path)
+        try await host.server.addSpace(space)
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_EXIT": "1"]
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: cwd.path, model: "pi:stub/model-a", thinking: .low)
+        let id = try await host.server.startNewAgent(config, launch: launch, defaultServiceTier: .standard)
+        let path = host.dir.appendingPathComponent("h.sock").path
+        let tokenURL = host.dir.appendingPathComponent("remote-token")
+        try host.server.startLocalListener(path: path, tokenURL: tokenURL)
+        let client = RemoteHostClient(localSocket: path)
+        defer { client.disconnect() }
+        let token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = try await client.connect(host: "", port: 0, token: token, clientName: "Shepherd")
+        // No receipt on the row is an older host's shape: reserved ids are fresh, so presence is proof.
+        #expect(try await client.localStartResult(id, receipt: UUID()) == true)
+    }
+
     @Test func aNewThreadStartsOnTheHostAndIsSelectedHere() async throws {
         try StubPi.installAsEngine()
         let s = try await Self.setUp()
@@ -316,7 +339,8 @@ struct LocalHostRoutingTests {
         let token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
         _ = try await client.connect(host: "", port: 0, token: token, clientName: "Shepherd")
         #expect(try await client.localStartResult(agent.id, receipt: receipt) == true)
-        #expect(try await client.localStartResult(agent.id, receipt: UUID()) == nil)
+        // Another creation holds this id: definitive, not pending — waiting cannot settle it.
+        #expect(try await client.localStartResult(agent.id, receipt: UUID()) == false)
 
         FileManager.default.createFile(atPath: gate.path, contents: nil)
         try await eventuallyOnMain("its pi in the checkout", timeout: .seconds(20)) { pane()?.sessionID != nil }

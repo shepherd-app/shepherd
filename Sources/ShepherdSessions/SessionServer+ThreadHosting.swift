@@ -386,8 +386,12 @@ extension SessionServer {
             let stale = RemoteCreateAgentError("Refresh the thread and choose Retry for its current message.")
             if let retry {
                 guard !newConversation, let model, thread.sessionID == retry.sessionID,
-                      await enqueueValue({ self.canRetry(retry, agent: agentID) }),
                       let agent = state.agents.first(where: { $0.id == agentID }) else { throw stale }
+                let (current, payload) = await enqueueValue { (self.currentHold(retry, agent: agentID), self.unsupportedRetryPayload(retry)) }
+                guard current else { throw stale }
+                if let payload {
+                    throw RemoteCreateAgentError("Retry can't resend this message's \(payload), which review can't show. Delete this thread and send it again.")
+                }
                 let target = AgentEngine.parse(model).engine
                 if target != (agent.engine ?? .pi) {
                     let route = try await checkRetry(agent, model: model)

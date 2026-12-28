@@ -97,6 +97,13 @@ struct NativeStartPresentationTests {
         #expect(none.missingModel == nil && none.title == "pi can't reach a model.")
     }
 
+    @Test func aHeldMessageLeavesOnlyRetryOnAResumedConversation() {
+        var problem = NativeStartProblem(kind: .resumedAsNew)
+        problem.heldOpening = HeldOpening(sessionID: SessionID(), operationID: UUID())
+        #expect(problem.actions(canRestart: true, canLocateFolder: true) == [.retry])
+        #expect(problem.actions(canRestart: false, canLocateFolder: true).isEmpty)
+    }
+
     @Test func aConversationItCouldNotFindOffersStartNewConversationBesideRetry() {
         let problem = NativeStartProblem(kind: .resumedAsNew)
         #expect(problem.actions(canRestart: true, canLocateFolder: true) == [.startNewConversation, .retry])

@@ -3434,10 +3434,12 @@ public final class SessionServer: @unchecked Sendable {
         restoreUnreadOpenings()
     }
 
-    /// The local create push may be the last thing the app sees before a
-    /// checkout stalls or the host dies. Publish the receipt only after the
-    /// full opening is recoverable. A failed add removes only its own stage.
-    func addWithLocalOpening(_ agent: Agent, tab: Tab, opening: OpeningPrompt) async throws {
+    /// The create push may be the last thing the client sees before a
+    /// checkout stalls or the host dies. The agent exists only after the
+    /// full opening is recoverable, so presence proves durability for every
+    /// client; a local receipt is published with it. A failed add removes
+    /// only its own stage.
+    func addWithStagedOpening(_ agent: Agent, tab: Tab, opening: OpeningPrompt) async throws {
         let id = agent.id
         let item = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: opening.operationID, text: opening.text,
             images: opening.images.map { NativeQueuedImage(mimeType: $0.mimeType, name: $0.name) },
@@ -3493,6 +3495,36 @@ public final class SessionServer: @unchecked Sendable {
             try agentRecovery.save(checkpoint, for: agent, force: true)
             thread?.recoveryHeld = true
         } catch { ShepherdLog.warning("Could not save the failed start's reason") }
+    }
+
+    /// Server queue: merge one held opening into the agent's durable unread set, in acceptance
+    /// order. Acceptance is the durability promise, so this is strict: it merges only into an
+    /// absent checkpoint or a staged one (paused, inactive, no live items or operation, unread
+    /// exactly its pending), and refuses anything else — a live turn's checkpoint must never gain
+    /// an unread opening it would then restore beside. True without writing for threads without
+    /// recovery, whose sends stay memory-only as before. Idempotent by operation id.
+    func stageHeldOpening(_ item: RPCThreadState.QueueItem, agentID: AgentID, thread: RPCThreadState? = nil) -> Bool {
+        guard isStarted, handingOff.contains(agentID) || (thread?.goal == nil && allowsAgentRecovery(agentID)) else { return true }
+        guard let conversation = store.state.agents.first(where: { $0.id == agentID })?.effectivePiSessionID else { return false }
+        do {
+            if var saved = try agentRecovery.checkpoint(for: agentID) {
+                guard saved.sessionID == conversation,
+                      saved.paused, !saved.active, saved.items.isEmpty, saved.operationID == nil,
+                      let ids = saved.unreadOpenings, !ids.isEmpty, ids == saved.pending.map(\.entry.id) else { return false }
+                guard !ids.contains(item.entry.id) else { return true }
+                saved.pending.append(item)
+                saved.unreadOpenings = ids + [item.entry.id]
+                saved.attempts = 0
+                try agentRecovery.save(saved, for: agentID)
+            } else {
+                try agentRecovery.save(.init(sessionID: conversation, active: false, items: [], pending: [item],
+                                             paused: true, mode: defaultQueueMode, unreadOpenings: [item.entry.id]), for: agentID)
+            }
+            return true
+        } catch {
+            ShepherdLog.warning("Could not stage a held opening")
+            return false
+        }
     }
 
     /// Only complete, session-matching, never-dispatched checkpoints become failed
@@ -3922,6 +3954,13 @@ public final class SessionServer: @unchecked Sendable {
         // A pi that stopped, before it served or on its own after: its agent waits, and says why (or
         // that Retry is starting it again).
         if let sessionID = leaf.sessionID, let kept = keptStarts[sessionID], sessions[sessionID]?.isAlive != true {
+            // A send already waiting for the restart answers the same: its operation goes once.
+            // The first send demanded the restart; this one only confirms it is still held.
+            if case .send(_, _, let operationID, _, _, _, _, _, _) = request,
+               waitingForPi[agentID]?.contains(where: { $0.entry.id == operationID }) == true {
+                completion(.result(.accepted(operationID: operationID)))
+                return
+            }
             if !kept.retrying, var problem = kept.problem {
                 if !kept.openingPrompts.isEmpty {
                     if includeHeldOpening { problem.heldOpening = heldIdentity(sessionID) }
@@ -3945,6 +3984,10 @@ public final class SessionServer: @unchecked Sendable {
                    fleet?.dispatch.isMoving(agentID) != true, store.state.isOrdinaryThread(agent), transportAuthorization(),
                    case .send(_, _, let operationID, _, _, _, _, _, _) = request,
                    let item = RPCThreadState.heldItem(for: request, alone: olderClient) {
+                    guard stageHeldOpening(item, agentID: agentID) else {
+                        completion(.failure(code: "persist_failed", message: "The message could not be saved. Try again once the agent is running."))
+                        return
+                    }
                     keptStarts[sessionID]?.retrying = true
                     startProblemCleared(kept, sessionID: sessionID)
                     waitingForPi[agentID, default: []].append(item)
@@ -4015,9 +4058,15 @@ public final class SessionServer: @unchecked Sendable {
                         completion(.failure(code: "thread_moving", message: "This thread is moving to another Mac."))
                         return
                     }
-                    if !waitingForPi[agentID, default: []].contains(where: { $0.entry.id == operationID }) {
-                        waitingForPi[agentID, default: []].append(item)
+                    if waitingForPi[agentID, default: []].contains(where: { $0.entry.id == operationID }) {
+                        completion(.result(.accepted(operationID: operationID)))
+                        return
                     }
+                    guard stageHeldOpening(item, agentID: agentID) else {
+                        completion(.failure(code: "persist_failed", message: "The message could not be saved. Try again once the agent is running."))
+                        return
+                    }
+                    waitingForPi[agentID, default: []].append(item)
                     completion(.result(.accepted(operationID: operationID)))
                     return
                 }
@@ -5247,9 +5296,14 @@ public final class SessionServer: @unchecked Sendable {
             }
         case .agentAction(let id, let agentID, let action):
             if case .restartPi(_, _, let retry?) = action {
-                guard let review = client.openingReviews[agentID], review.revision == retry.revision,
-                      review.complete, canRetry(retry, agent: agentID) else {
+                guard currentHold(retry, agent: agentID),
+                      let review = client.openingReviews[agentID], review.revision == retry.revision, review.complete else {
                     send(.error(id: id, code: "review_required", message: "Review every held message and attachment before Retry."), to: client)
+                    return
+                }
+                if let payload = unsupportedRetryPayload(retry) {
+                    send(.error(id: id, code: "retry_unsupported",
+                        message: "Retry can't resend this message's \(payload), which review can't show. Delete this thread and send it again."), to: client)
                     return
                 }
             }
@@ -5683,9 +5737,11 @@ public final class SessionServer: @unchecked Sendable {
             }
         case .createAgent(let id, let spaceID, let cwd, let model, let thinking, let initialPrompt, let worktreeBranch, let worktreeBase, let worktreeFetchFirst, let initialImages, let serviceTier, let chosenID, let thinkingPicked):
             let images = initialImages ?? []
-            // A client's chosen id names a new thread only (`createAgentIDCapability`).
+            // A client's chosen id is its creation's idempotency key (`createAgentIDCapability`):
+            // a retry of the same draft after a lost reply lands on the thread the first attempt
+            // made, instead of failing beside it or, with a fresh id, duplicating it.
             if let chosenID, store.state.agents.contains(where: { $0.id == chosenID }) {
-                send(.error(id: id, code: "invalid", message: "A thread with that id already exists."), to: client)
+                send(.agentCreated(id: id, agentID: chosenID), to: client)
                 return
             }
             // Refused before anything is made: pi would refuse them once the agent exists.
@@ -10313,8 +10369,12 @@ public final class SessionServer: @unchecked Sendable {
             if let previous, previous != sessionID, let kept = self.keptStarts.removeValue(forKey: previous) {
                 self.startProblemCleared(kept, sessionID: sessionID ?? previous)
                 if let sessionID, self.keptStarts[sessionID] != nil {
-                    // The replacement also exited before its pane was bound.
-                    self.keptStarts[sessionID]?.openingPrompts.append(contentsOf: kept.openingPrompts)
+                    // The replacement also exited before its pane was bound. The previous attempt's
+                    // unread messages are older than anything the replacement collected: first, in
+                    // order, without duplicating a copy the replacement already holds.
+                    let have = Set(self.keptStarts[sessionID]?.openingPrompts.map(\.entry.id) ?? [])
+                    let older = kept.openingPrompts.filter { !have.contains($0.entry.id) }
+                    self.keptStarts[sessionID]?.openingPrompts.insert(contentsOf: older, at: 0)
                 } else if let sessionID, let thread = self.sessions[sessionID]?.thread {
                     thread.takeOver(kept.openingPrompts)
                 }
@@ -12505,7 +12565,7 @@ public final class SessionServer: @unchecked Sendable {
     /// (`updatePaneSession`), which takes the opening prompt the stopped pi never read.
     public func retryStart(sessionID: SessionID) async {
         await enqueueValue {
-            guard let kept = self.keptStarts[sessionID], !kept.retrying else { return }
+            guard let kept = self.keptStarts[sessionID], !kept.retrying, kept.openingPrompts.isEmpty else { return }
             self.keptStarts[sessionID]?.retrying = true
             self.startProblemCleared(kept, sessionID: sessionID)
             if kept.problem?.kind != .stopped, let agent = self.agentID(forSession: sessionID) { self.announceStartPhase(.starting, agentID: agent) }
@@ -12515,12 +12575,20 @@ public final class SessionServer: @unchecked Sendable {
     /// Server queue. The visible review can never authorize a hidden context
     /// payload. Do not expose design copies or raw page markup to make it pass.
     func canRetry(_ retry: HeldOpening, agent: AgentID) -> Bool {
-        currentHold(retry, agent: agent) && keptStarts[retry.sessionID]?.openingPrompts.allSatisfy {
-            $0.context == nil && $0.designPayloads.isEmpty && $0.fleetResultID == nil
-        } == true
+        currentHold(retry, agent: agent) && unsupportedRetryPayload(retry) == nil
     }
 
-    private func currentHold(_ retry: HeldOpening, agent: AgentID) -> Bool {
+    /// Server queue: what the held set carries that no review can authorize, in words for the refusal.
+    func unsupportedRetryPayload(_ retry: HeldOpening) -> String? {
+        for item in keptStarts[retry.sessionID]?.openingPrompts ?? [] {
+            if !item.designPayloads.isEmpty { return "design references" }
+            if item.fleetResultID != nil { return "a fleet result" }
+            if item.context != nil { return item.entry.elements.isEmpty ? "attached context" : "page elements" }
+        }
+        return nil
+    }
+
+    func currentHold(_ retry: HeldOpening, agent: AgentID) -> Bool {
         !movingThreads.contains(agent) && agentID(forSession: retry.sessionID) == agent
             && heldIdentity(retry.sessionID) == retry && sessions[retry.sessionID]?.isAlive != true
     }
@@ -13068,6 +13136,14 @@ public final class SessionServer: @unchecked Sendable {
             thread.onPrepareRecovery = { [weak serverWeak, weak thread] candidate, progress, authorized, done in
                 guard let server = serverWeak, let thread else { done(false); return }
                 server.stageAgentRecovery(sessionID: sid, thread: thread, candidate: candidate, cancellation: progress, authorized: authorized, completion: done)
+            }
+            thread.onStageOpening = { [weak serverWeak, weak thread] item, done in
+                guard let server = serverWeak, let thread else { done(false); return }
+                server.queue.async {
+                    guard server.sessions[sid]?.thread === thread,
+                          let agent = server.recoveryAgentID(sessionID: sid) else { done(false); return }
+                    done(server.stageHeldOpening(item, agentID: agent, thread: thread))
+                }
             }
             thread.onRevision = { [weak serverWeak] in serverWeak?.threadRevised(sessionID: sid) }
             thread.onQuestionsRestored = { [weak serverWeak] in
@@ -13874,12 +13950,27 @@ public final class SessionServer: @unchecked Sendable {
             if problem?.kind == .stopped, store.state.agents.first(where: { $0.id == agent })?.engine == .claude {
                 problem?.resumesOnSend = true
             }
+            var unread = thread?.unreadOpeningPrompts ?? []
+            if thread?.isServable != true, let agent, let saved = try? agentRecovery.checkpoint(for: agent),
+               let ids = saved.unreadOpenings, !ids.isEmpty {
+                // A send stages before this snapshot runs; a Stop landing between the two still
+                // keeps it. Disk order is acceptance order, after what memory already holds.
+                let have = Set(unread.map(\.entry.id))
+                unread.append(contentsOf: saved.pending.filter { ids.contains($0.entry.id) && !have.contains($0.entry.id) })
+            }
+            if problem == nil, !unread.isEmpty {
+                // A stop Shepherd asked for (a move, a fleet cancel, an update) keeps no problem,
+                // but unsent messages must still surface: otherwise the thread reads "starting"
+                // forever, with no Retry and nothing saved for a crash.
+                problem = NativeStartProblem(kind: .refused, lines: ["The agent stopped before sending this message."],
+                                             holdsMessage: true)
+            }
             if problem != nil, problem?.kind != .stopped {
                 let owner = store.state.agents.first { $0.id == agent }
                 problem = problem?.explained(stop: record.stop, harness: (owner?.engine ?? .pi).rawValue, model: owner?.model,
-                                             holdsMessage: thread?.unreadOpeningPrompts.isEmpty == false)
+                                             holdsMessage: !unread.isEmpty)
             }
-            keptStarts[sessionID] = KeptStart(problem: problem, openingPrompts: thread?.unreadOpeningPrompts ?? [])
+            keptStarts[sessionID] = KeptStart(problem: problem, openingPrompts: unread)
             if let agent { rememberOpeningFailure(sessionID, agent: agent) }
             // A stop Shepherd asked for is followed by what it stopped it for.
             if let agent { announceStartPhase(problem.flatMap { $0.kind == .stopped ? nil : .cantStart }, agentID: agent) }
@@ -14510,7 +14601,12 @@ public final class SessionServer: @unchecked Sendable {
             guard allowsAgentRecovery(id, thread: thread), var checkpoint = thread.recoveryAtLaunch,
                   checkpoint.sessionID == thread.piSessionID,
                   !handingOff.contains(id) || admitProjectHandOff(id, thread: thread) else {
-                try agentRecovery.save(nil, for: id)
+                // A fresh session drops its launch checkpoint — unless the thread still holds
+                // unserved openings: their own sends retire the durable proof as each goes, and
+                // clearing here would lose what a crash then caught mid-delivery.
+                if thread.unreadOpeningPrompts.isEmpty && thread.openingsAwaitingSave.isEmpty {
+                    try agentRecovery.save(nil, for: id)
+                }
                 restored = true
                 return
             }

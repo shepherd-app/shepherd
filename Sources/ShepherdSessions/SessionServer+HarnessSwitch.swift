@@ -74,9 +74,14 @@ extension SessionServer {
     func retryOnAnotherHarness(_ agent: Agent, retry: HeldOpening, model: String) async throws {
         let result = await withCheckedContinuation { (done: CheckedContinuation<NativeThreadResult, Never>) in
             queue.async {
-                guard self.canRetry(retry, agent: agent.id), self.harnessSwitches[agent.id] == nil,
+                guard self.currentHold(retry, agent: agent.id), self.harnessSwitches[agent.id] == nil,
                       self.store.state.agents.first(where: { $0.id == agent.id }) == agent else {
                     done.resume(returning: Self.staleHandOff)
+                    return
+                }
+                if let payload = self.unsupportedRetryPayload(retry) {
+                    done.resume(returning: .failure(code: "retry_unsupported",
+                        message: "Retry can't resend this message's \(payload), which review can't show. Delete this thread and send it again."))
                     return
                 }
                 let pick = NativeThreadRequest.setModel(expectedSessionID: "", generation: "", operationID: UUID(), model: model)
