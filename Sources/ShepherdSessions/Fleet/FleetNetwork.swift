@@ -11,11 +11,14 @@ struct FleetNetwork: Sendable {
     /// Calls `onChange` (from any thread) when an interface comes or goes or its address changes. Returns what stops it.
     var watch: @Sendable (_ onChange: @escaping @Sendable () -> Void) -> @Sendable () -> Void
 
+    /// Scratch networks never consult this Mac's path or power state.
+    var systemAvailability = false
+
     /// The system's: the interfaces' addresses, this Mac's names, and the system configuration's notice of a change in either.
     static let system = FleetNetwork(routes: { FleetAddresses.reportable() }, watch: { onChange in
         let watcher = InterfaceWatcher(onChange)
         return { watcher.stop() }
-    })
+    }, systemAvailability: true)
 
     /// A Mac that reports nothing and never changes.
     static let silent = FleetNetwork(routes: { [] }, watch: { _ in {} })

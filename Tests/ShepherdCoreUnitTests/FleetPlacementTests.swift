@@ -21,6 +21,29 @@ struct FleetPlacementTests {
         return nil
     }
 
+    @Test func observedAvailabilityOnlyTipsCloseAutomaticChoices() throws {
+        let now = Date()
+        var history = FleetReliability.History()
+        history.record(.unreachable, of: Self.mini, at: now.addingTimeInterval(-86400))
+        history.record(.reachable, of: Self.mini, at: now)
+        let mini = Self.mac(Self.mini, "Mini")
+        let close = [mini, Self.mac(Self.studio, "Studio", sample: FleetRoomTests.sample(cpu: 0.05))]
+        let normal = FleetPlacement.place(host: nil, macs: close)
+        #expect(Self.placed(normal)?.0 == Self.mini)
+        #expect(FleetPlacement.place(host: nil, macs: close, observed: (.init(), now)) == normal)
+        let tipped = FleetPlacement.place(host: "Auto", macs: close, observed: (history, now))
+        #expect(Self.placed(tipped)?.0 == Self.studio)
+        #expect(Self.placed(tipped)?.1.first?.code == .observedAvailability)
+        #expect(FleetPlacement.place(host: "Mini", macs: close, observed: (history, now)) ==
+            .place(hostID: Self.mini, reasons: [.init(.named)]))
+        let decisive = [mini, Self.mac(Self.studio, "Studio", sample: Self.busy())]
+        #expect(FleetPlacement.place(host: nil, macs: decisive, observed: (history, now)) ==
+            FleetPlacement.place(host: nil, macs: decisive))
+        let local = [mini, Self.mac(Self.here, "Here", local: true, sample: FleetRoomTests.sample(cpu: 0.4))]
+        #expect(Self.placed(FleetPlacement.place(host: nil, macs: local))?.0 == Self.mini)
+        #expect(Self.placed(FleetPlacement.place(host: nil, macs: local, observed: (history, now)))?.0 == Self.here)
+    }
+
     // MARK: Auto
 
     @Test func autoSendsWorkToAMacWithAtLeastTheMarginMoreRoom() throws {

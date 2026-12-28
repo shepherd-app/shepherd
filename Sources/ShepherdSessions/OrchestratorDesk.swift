@@ -77,10 +77,30 @@ final class OrchestratorDesk {
     /// says is never undone by an earlier one that was slower to save.
     @discardableResult
     func change<T: Sendable>(_ id: AgentID, _ body: @escaping @Sendable (inout OrchestratorLead, Date) throws -> T) async throws -> T {
+        try await change(id, dispatchCall: nil) { lead, now, _ in try body(&lead, now) }
+    }
+
+    private func change<T: Sendable>(_ id: AgentID, dispatchCall: String?, _ body: @escaping @Sendable (inout OrchestratorLead, Date, Range<Int>?) throws -> T) async throws -> T {
         let before = saving, now = Date()
         let save = Task { @MainActor [server] in
             await before?.value
-            return try await Self.save(id, on: server) { try body(&$0, now) }
+            let lookup: DispatchHistory.LeadLookup?
+            if let dispatchCall, let lead = server.state.agents.first(where: { $0.id == id })?.orchestrator,
+               lead.dispatchWitness != nil || (lead.dispatchReceipts?.count ?? 0) >= DispatchHistory.LeadLookup.inlineLimit {
+                let directory = server.supportDirectory
+                lookup = try await Task.detached {
+                    try DispatchHistory.LeadLookup(lead, owner: id, call: dispatchCall, directory: directory)
+                }.value
+            } else {
+                lookup = nil
+            }
+            return try await Self.save(id, on: server) { lead in
+                if dispatchCall != nil, lookup == nil, lead.dispatchWitness != nil {
+                    throw OrchestratorRefusal("Dispatch history changed. Retry this call.")
+                }
+                let prior = try lookup?.apply(to: &lead)
+                return try body(&lead, now, prior)
+            }
         }
         saving = Task { _ = await save.result }
         return try await save.value
@@ -145,9 +165,13 @@ final class OrchestratorDesk {
             guard !ready.isEmpty else { throw OrchestratorRefusal("Name at least one piece of work.") }
             let asked = ready
             // All or none: a refused item leaves nothing half dispatched.
-            let made = try await change(id) { lead, now in
+            let (numbers, made) = try await change(id, dispatchCall: callID) { lead, now, prior in
                 guard !lead.stopped else { throw OrchestratorRefusal("The person stopped this work.") }
-                return try lead.dispatch(asked, callID: callID, at: now).compactMap { lead[$0] }
+                let numbers = try lead.dispatchAfterLookup(asked, callID: callID, archived: prior, at: now)
+                return (numbers, numbers.compactMap { lead[$0] })
+            }
+            if numbers.count != made.count {
+                return "Already dispatched " + numbers.map { "W\($0)" }.joined(separator: ", ") + ". Older settled work has left the board."
             }
             pump(id)
             return "Dispatched " + made.map { item in
@@ -252,8 +276,12 @@ final class OrchestratorDesk {
         let space = server.state.spaces.first { $0.id == item.spaceID }
         let defaults = hosting.defaults()
         let model = item.model ?? sender.model.map { sender.engine?.qualified($0) ?? $0 } ?? defaults.model
+        let localDetail: String
         do {
-            if try await startOnFleet(item, parent: sender, lead: current, space: space, model: model, defaults: defaults) { return }
+            switch try await startOnFleet(item, parent: sender, lead: current, space: space, model: model, defaults: defaults) {
+            case .submitted: return
+            case .local(let detail): localDetail = detail
+            }
         } catch let wait as OrchestratorFlight.Deferred {
             if item.detail != wait.reason {
                 await note(id) { lead, _ in
@@ -271,7 +299,7 @@ final class OrchestratorDesk {
         let thread = AgentID()
         let branch = space.flatMap { GitWorktree.isRepo($0.path) ? "orchestrator/w\(item.id)-\(GitWorktree.generatedBranch())" : nil }
         do {
-            guard try await change(id, { lead, now in lead.claim(item.id, thread: thread, branch: branch, at: now) }) else { return }
+            guard try await change(id, { lead, now in lead.claim(item.id, thread: thread, branch: branch, detail: localDetail, at: now) }) else { return }
         } catch {
             // Still waiting, so the next tick tries again.
             ShepherdLog.warning("orchestrator \(id): W\(item.id) could not be claimed: \(error)")

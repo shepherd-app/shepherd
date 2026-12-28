@@ -139,6 +139,8 @@ public struct FleetPlacementReason: Codable, Hashable, Sendable {
         case named
         /// It scored highest among the Macs with room.
         case mostRoom
+        /// Observed availability changed the Auto decision. Older readers ignore unknown reason lists.
+        case observedAvailability
         /// It was the only Mac that could take the work.
         case onlyChoice
         /// The sending Mac couldn't take it; `skip` says why.
