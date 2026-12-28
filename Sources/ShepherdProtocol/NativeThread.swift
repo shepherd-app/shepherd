@@ -209,6 +209,9 @@ public struct NativeQueuedMessage: Codable, Hashable, Sendable, Identifiable {
     /// The browser elements it carries, without their markup (the host keeps the fence).
     /// Absent from the wire when empty, and from older hosts.
     public var elements: [BrowserElement]
+    /// Host to client only. Use workReports instead of the raw queue text when nonempty.
+    public var workReportBatch: NativeWorkReportBatch?
+    public var workReports: [NativeWorkReport] { workReportBatch?.reports(in: text) ?? [] }
 
     public init(id: UUID, text: String, images: [NativeQueuedImage] = [], sentAt: Double, state: State = .queued, held: Bool = false,
                 elements: [BrowserElement] = []) {
@@ -221,7 +224,7 @@ public struct NativeQueuedMessage: Codable, Hashable, Sendable, Identifiable {
         self.elements = elements
     }
 
-    private enum CodingKeys: String, CodingKey { case id, text, images, sentAt, state, held, elements }
+    private enum CodingKeys: String, CodingKey { case id, text, images, sentAt, state, held, elements, workReportBatch }
 
     public func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
@@ -231,6 +234,7 @@ public struct NativeQueuedMessage: Codable, Hashable, Sendable, Identifiable {
         try values.encode(sentAt, forKey: .sentAt)
         try values.encode(state, forKey: .state)
         try values.encode(held, forKey: .held)
+        try values.encodeIfPresent(workReportBatch, forKey: .workReportBatch)
         if !elements.isEmpty { try values.encode(elements, forKey: .elements) }
     }
 
@@ -242,6 +246,7 @@ public struct NativeQueuedMessage: Codable, Hashable, Sendable, Identifiable {
         sentAt = try values.decodeIfPresent(Double.self, forKey: .sentAt) ?? 0
         state = try values.decodeIfPresent(State.self, forKey: .state) ?? .queued
         held = try values.decodeIfPresent(Bool.self, forKey: .held) ?? false
+        workReportBatch = try? values.decodeIfPresent(NativeWorkReportBatch.self, forKey: .workReportBatch)
         elements = try values.decodeIfPresent([BrowserElement].self, forKey: .elements) ?? []
     }
 }
@@ -888,6 +893,8 @@ public struct NativeThreadMessage: Codable, Hashable, Sendable {
     public var typedCommand: String?
     /// The sender's Fleet dispatch for this result message. Not part of pi's prompt text.
     public var fleetResultID: UUID?
+    /// Set only on a delivery of dispatched work. Read the ordered bodies with `workReports`.
+    public var workReportBatch: NativeWorkReportBatch?
     /// User messages a Project's owner delivered to its coordinator (`NativeProjectInput`), as pi's session marks them. Absent from
     /// older hosts and sessions, where the delivery IDs still recognize a wake-up (`ProjectWakeups`).
     public var projectInput: NativeProjectInput?
@@ -947,7 +954,7 @@ public struct NativeThreadMessage: Codable, Hashable, Sendable {
         case entryID, role, customType, blocks, toolName, toolCallID, argumentsText, status, isError, truncated
         case timestamp, startedAt, thinkingSeconds, origin, operationID, compaction, question, provider, model
         case designReferences, browserElements, projectAction, timing, argumentBytes, typedCommand, hook, designBoard, fleetResultID
-        case projectInput
+        case projectInput, workReportBatch
     }
 
     public init(from decoder: Decoder) throws {
@@ -979,6 +986,7 @@ public struct NativeThreadMessage: Codable, Hashable, Sendable {
         argumentBytes = try? c.decodeIfPresent(Int.self, forKey: .argumentBytes)
         typedCommand = try? c.decodeIfPresent(String.self, forKey: .typedCommand)
         fleetResultID = try? c.decodeIfPresent(UUID.self, forKey: .fleetResultID)
+        workReportBatch = try? c.decodeIfPresent(NativeWorkReportBatch.self, forKey: .workReportBatch)
         hook = try? c.decodeIfPresent(NativeHookRecord.self, forKey: .hook)
         designBoard = try? c.decodeIfPresent(UUID.self, forKey: .designBoard)
         projectInput = try? c.decodeIfPresent(NativeProjectInput.self, forKey: .projectInput)

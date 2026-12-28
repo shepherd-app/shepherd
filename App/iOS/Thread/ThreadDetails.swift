@@ -115,6 +115,9 @@ struct ThreadDetailsCard: View {
             SHDetailsRow(symbol: SHGlyph.gitBranch.symbolName, label: branch.branch, mono: true, chevron: .right)
         }
         .buttonStyle(.shRow(radius: SH.Radius.m))
+        if let sync = store.status?.sync, sync.branch == branch.branch {
+            SHDetailsRow(symbol: SHGlyph.resync.symbolName, label: "Sync") { Text(sync.detail) }
+        }
         if let pull = store.status?.pull {
             Button { go { navigator.open(.forge(.pullRequest(host: source.ref.host, ref: pull.ref))) } } label: {
                 SHDetailsRow(symbol: ForgeGlyph.pullRequest, label: "Pull request #\(pull.ref.number)", chevron: .right) {

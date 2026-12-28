@@ -143,6 +143,7 @@ public func changesScopeOptions(_ overview: ChangesOverview, selected: ChangesSc
             scope = .branch(base: base)
             if let base = base ?? overview.defaultBase { detail = "\(head) vs \(base)" }
         case .pullRequest:
+            guard overview.pullRequest != nil else { return nil }
             scope = .pullRequest
             trailing = overview.pullRequest?.label
         }
@@ -194,7 +195,8 @@ public func changesAgeText(_ date: Date, now: Date = Date()) -> String {
 
 /// A branch in the base picker (ChangesStates › BasePicker).
 public struct ChangesBaseOption: Identifiable, Equatable, Sendable {
-    public var id: String { name }
+    public var id: String { comparisonRef ?? name }
+    public var comparisonRef: String?
     public var name: String
     /// "default" for the default base, "worktree" for a branch checked out elsewhere.
     public var tag: String?
@@ -206,23 +208,39 @@ public struct ChangesBaseOption: Identifiable, Equatable, Sendable {
 /// (`includeCurrent`, the new-worktree chooser). `query` filters by name, ignoring case.
 public func changesBaseOptions(_ branches: ChangesBranches, selected: String?, query: String = "",
                                includeCurrent: Bool = false) -> [ChangesBaseOption] {
-    let current = includeCurrent ? [] : Set(branches.branches.filter(\.isCurrent).map(\.name))
-    let worktrees = Set(branches.branches.filter { $0.worktree != nil }.map(\.name))
-    let known = Set(branches.branches.map(\.name))
-    var order: [String] = []
-    var seen: Set<String> = []
-    func add(_ name: String?) {
-        guard let name, !name.isEmpty, !current.contains(name), seen.insert(name).inserted else { return }
-        order.append(name)
+    // Keep checkout/creation names unchanged. A comparison carries the full ref
+    // through ordering, deduplication, selection and recents, not just the label.
+    let sorted = branches.branches.sorted { $0.committedAt > $1.committedAt }
+    func key(_ branch: ChangesBranch) -> String {
+        includeCurrent ? branch.name : branch.comparisonRef ?? branch.name
     }
-    add(branches.defaultBase)
-    for recent in branches.recents where known.contains(recent) || recent == branches.defaultBase { add(recent) }
-    for branch in branches.branches.sorted(by: { $0.committedAt > $1.committedAt }) { add(branch.name) }
+    let refs = Dictionary(sorted.map { (key($0), $0) }, uniquingKeysWith: { a, _ in a })
+    func identity(_ name: String) -> String {
+        if includeCurrent {
+            // Checkout/creation names are short: resolve a qualified recent, default or
+            // selection against the branch table instead of dropping it or echoing it raw.
+            guard name.hasPrefix("refs/") else { return name }
+            return sorted.first { $0.comparisonRef == name }.map(key) ?? name
+        }
+        guard !name.hasPrefix("refs/") else { return name }
+        let prefix = name.hasPrefix("origin/") ? "refs/remotes/" : "refs/heads/"
+        if refs[prefix + name] != nil { return prefix + name }
+        return sorted.first { $0.name == name }?.comparisonRef ?? name
+    }
+    let base = branches.defaultBase.map(identity)
+    let chosen = selected.map(identity) ?? base
+    var seen = Set<String>()
     let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
-    let chosen = selected ?? branches.defaultBase
-    return order.filter { needle.isEmpty || $0.lowercased().contains(needle) }.map { name in
-        ChangesBaseOption(name: name, tag: name == branches.defaultBase ? "default" : worktrees.contains(name) ? "worktree" : nil,
-                          selected: name == chosen)
+    let order = [base].compactMap { $0 } + branches.recents.map(identity) + sorted.map(key)
+    return order.compactMap { ref in
+        let branch = refs[ref]
+        guard seen.insert(ref).inserted, branch != nil || ref == base,
+              includeCurrent || branch?.isCurrent != true else { return nil }
+        let label = branch?.name ?? ref
+        guard needle.isEmpty || label.lowercased().contains(needle) else { return nil }
+        return ChangesBaseOption(comparisonRef: includeCurrent ? nil : branch?.comparisonRef, name: label,
+                                 tag: ref == base ? "default" : branch?.worktree != nil ? "worktree" : nil,
+                                 selected: ref == chosen)
     }
 }
 

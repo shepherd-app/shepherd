@@ -1,6 +1,6 @@
 // @ts-nocheck -- loaded by pi/jiti.
 //
-// An Orchestrator's own thread (SHEPHERD_ORCHESTRATOR=1): an ordinary thread, with every tool it has anyway, plus the five here
+// An Orchestrator's own thread (SHEPHERD_ORCHESTRATOR=1): an ordinary thread, with every tool it has anyway, plus the tools here
 // and the way of working below. The threads it dispatches to are ordinary too and never load this.
 //
 // Wire (ShepherdProtocol/OrchestratorCall.swift): one JSON line to SHEPHERD_SOCKET,

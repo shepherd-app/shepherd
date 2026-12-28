@@ -202,8 +202,9 @@ enum ChangesParse {
             // A remote's HEAD is a pointer to one of its branches, not a branch.
             if isRemote, ref.hasSuffix("/HEAD") { return nil }
             let worktree = parts.count > 3 && !parts[3].isEmpty ? parts[3] : nil
-            return ChangesBranch(name: name, isRemote: isRemote, worktree: name == current ? nil : worktree,
-                                 isCurrent: name == current, committedAt: Double(parts[2]) ?? 0)
+            let isCurrent = current.map { "refs/heads/\($0)" == ref } ?? false
+            return ChangesBranch(name: name, isRemote: isRemote, worktree: isCurrent ? nil : worktree,
+                                 isCurrent: isCurrent, committedAt: Double(parts[2]) ?? 0, comparisonRef: ref)
         }
     }
 

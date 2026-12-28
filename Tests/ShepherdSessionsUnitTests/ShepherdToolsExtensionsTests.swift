@@ -25,7 +25,7 @@ struct ShepherdToolsExtensionsTests {
                                              "project_assign", "project_follow_up", "project_resolve", "project_outcome", "project_list_spaces",
                                              "project_propose_space", "project_no_reply", "project_remember", "project_pin", "project_unpin",
                                              "project_set_reminder", "project_cancel_reminder", "project_ask_decision", "project_close_decision"]
-    private static let orchestrator = ["orchestrator_dispatch", "orchestrator_send", "orchestrator_status", "orchestrator_finish", "orchestrator_fallbacks"]
+    private static let orchestrator = ["orchestrator_dispatch", "orchestrator_send", "orchestrator_status", "orchestrator_finish", "orchestrator_fallbacks", "orchestrator_review"]
     private static let project = #"{"projectID":"p1","goal":"ship"}"#
 
     /// A driver that lists a few of its tools, and one of its own that no thread is offered.
