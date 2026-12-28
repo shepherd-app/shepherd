@@ -1601,4 +1601,55 @@ struct ClaudeAdapterTests {
         #expect(recorded.contains("MAX=7200000"))
         #expect(recorded.contains("DEFAULT=UNSET"))
     }
+
+    /// Overlapping calls with a follow-up sent mid-turn, through a scripted CLI: the calls start in order and end in
+    /// reverse, the follow-up rides stdin, and the reopened transcript reads replies, results in completion order,
+    /// then the follow-up's turn.
+    @Test func overlappingCallsWithAFollowUpReadTheSameLiveAndReopened() async throws {
+        let f = try GateFixture(scratch.make(), script: #"""
+        record
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Starting extract."},{"type":"tool_use","id":"a","name":"Bash","input":{"command":"python3 extract.py"}}]}}'
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Working on it."},{"type":"tool_use","id":"b","name":"Bash","input":{"command":"ls -la"}}]}}'
+        echo '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"local_bash","description":"Render"}]}'
+        while [ ! -f go ]; do sleep 0.02; done
+        printf '%s\n' '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b","content":[{"type":"text","text":"total 8\nb-marker"}]},{"type":"tool_result","tool_use_id":"a","content":[{"type":"text","text":"extracted\na-marker"}]}]}}'
+        echo '{"type":"result","is_error":false}'
+        record
+        echo '{"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":"and tests"}]}}'
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Noted."}]}}'
+        echo '{"type":"system","subtype":"background_tasks_changed","tasks":[]}'
+        echo '{"type":"result","is_error":false}'
+        echo '{"type":"system","subtype":"session_state_changed","state":"idle"}'
+        record
+        echo '{"type":"control_response","response":{"subtype":"success","request_id":"shepherd-context","response":{}}}'
+        """#)
+        try f.adapter.receive(["type": "prompt", "message": "go"])
+        try await f.event("tool_execution_start", index: 1)
+        try f.adapter.receive(["type": "prompt", "message": "and tests", "streamingBehavior": "followUp"])
+        try Data().write(to: f.root.appendingPathComponent("go"))
+        try await f.event("agent_settled")
+        // Live: starts in start order, ends in completion order; the follow-up queues, then rides stdin over.
+        #expect(try f.events("tool_execution_start").map { $0["toolCallId"] as? String } == ["a", "b"])
+        #expect(try f.events("tool_execution_end").map { $0["toolCallId"] as? String } == ["b", "a"])
+        #expect(try f.events("agent_start").count == 1, "one CLI run: the follow-up rides stdin, not a respawn")
+        #expect(try f.events("queue_update").contains { ($0["followUp"] as? [String])?.contains("and tests") == true })
+        #expect(try String(contentsOf: f.root.appendingPathComponent("received"), encoding: .utf8).contains("and tests"))
+        // Reopened: the transcript reads the replies, the results in completion order, then the follow-up's turn.
+        let rows = try f.read("messages.jsonl")
+        #expect(rows.map { $0["role"] as? String } == ["user", "assistant", "assistant", "toolResult", "toolResult", "user", "assistant"])
+        let results = rows.filter { $0["role"] as? String == "toolResult" }
+        #expect(results.map { $0["toolCallId"] as? String } == ["b", "a"])
+        #expect(results.compactMap { (($0["content"] as? [Frame])?.first?["text"] as? String) } == ["total 8\nb-marker", "extracted\na-marker"])
+        let messages = try JSONDecoder().decode([RPCMessage].self, from: JSONSerialization.data(withJSONObject: rows))
+        let reopened = RPCThreadState.projectHistory(messages)
+        #expect(reopened.filter { $0.role == "toolResult" }.map(\.toolCallID) == ["b", "a"])
+        #expect(reopened.filter { $0.role == "toolResult" }.map(\.entryID) == ["t:b", "t:a"])
+        let presentation = nativeTurnPresentation(reopened, live: false)
+        let prose = presentation.items.compactMap { if case .prose(_, let text, _) = $0 { text } else { nil } }
+        #expect(prose == ["Starting extract.", "Working on it.", "Noted."])
+        let calls = presentation.items.flatMap { item -> [String] in
+            if case .activity(_, let bursts) = item { bursts.flatMap(\.calls).map { "\($0.id)\n\($0.output)" } } else { [] }
+        }
+        #expect(calls == ["b\ntotal 8\nb-marker", "a\nextracted\na-marker"])
+    }
 }
