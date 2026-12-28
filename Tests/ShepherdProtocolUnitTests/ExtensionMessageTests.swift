@@ -35,7 +35,7 @@ struct ExtensionMessageTests {
     static func caseName(_ message: ExtensionMessage) -> String {
         switch message {
         case .setAgentStatus, .setAgentName, .setAgentSession, .setAgentChildren, .notify, .helloAgent, .responseTiming, .nativeQueueBoundary, .parkForUpdate,
-             .helloChildren, .stopBashProcesses, .childScope, .childFast, .childCommandResult, .prepareProjectConfiguration, .listPanes, .openPane, .closePane, .focusPane,
+             .helloChildren, .stopBashProcesses, .resolveChildModel, .cancelChildModel, .childScope, .childFast, .childCommandResult, .prepareProjectConfiguration, .listPanes, .openPane, .closePane, .focusPane,
              .sendPaneInput, .readPane, .requestReview, .app, .generateTitle, .listAgents, .sendToAgent, .spawnAgent, .moveAgent, .renameAgent, .groupAgents, .peerMessageReceived,
              .coordinateAgent, .agentResponse, .cancelAgentRequest, .createAutomation, .listAutomations,
              .updateAutomation, .deleteAutomation, .startAutomation, .stopAutomation, .suggestInstruction, .mcpSetup,
@@ -49,7 +49,7 @@ struct ExtensionMessageTests {
             return Wire.caseName(message)
         }
     }
-    static let caseCount = 94
+    static let caseCount = 96
     static let design = DesignID(rawValue: "d1")
 
     static let samples: [ExtensionMessage] = [
@@ -96,6 +96,9 @@ struct ExtensionMessageTests {
         .helloAgent(agentID: agent),
         .helloChildren(agentID: agent, projectScopes: true),
         .stopBashProcesses(agentID: agent, bashScope: UUID(uuidString: "10000000-0000-0000-0000-000000000000")!),
+        .cancelChildModel(id: 74, agentID: agent),
+        .resolveChildModel(id: 75, agentID: agent, model: "openai/fixture", thinking: "high"),
+        .resolveChildModel(id: 76, agentID: agent, model: "pi:fixture/fixture", thinking: nil),
         .childFast(id: 76, agentID: agent, sessionID: "session", model: "codex:openai/gpt-fixture", cwd: "/fixture", prompt: "Inspect"),
         .childScope(id: 77, agentID: agent, sessionID: "session", userTimestamp: 1234),
         .childCommandResult(id: 2, error: "Child is not running"),
@@ -288,7 +291,7 @@ struct ExtensionMessageTests {
         "startAutomation", "stopAutomation",
     ]
     /// Messages that carry an `id` and are never answered with one.
-    static let neverAnswered: Set<String> = ["childCommandResult", "cancelAgentRequest"]
+    static let neverAnswered: Set<String> = ["childCommandResult", "cancelAgentRequest", "cancelChildModel"]
 
     /// The server serves a message only on a connection opened by the pi of the agent it speaks
     /// for: that agent is the one the message's wire form names as `agentID`.
@@ -523,7 +526,7 @@ struct ExtensionReplyTests {
 
     static func caseName(_ reply: ExtensionReply) -> String {
         switch reply {
-        case .parentInput, .drainingForUpdate, .stopManagedBash, .childCommand, .childStart, .childScope, .projectChildren, .ok, .error, .panes, .paneOpened, .paneContent, .reviewResult, .generatedTitle, .appResult, .loopResult, .automations,
+        case .parentInput, .drainingForUpdate, .stopManagedBash, .childCommand, .childStart, .childModel, .childScope, .projectChildren, .ok, .error, .panes, .paneOpened, .paneContent, .reviewResult, .generatedTitle, .appResult, .loopResult, .automations,
              .agents, .fleetHosts, .fleetDispatch, .fleetDispatches, .message, .agentRequest, .agentResult, .agentRenamed, .suggestion, .mcpSetup, .designList, .design, .designBoard, .designWritten, .designEdited,
              .designComments, .designComment, .designSystems, .designSystem, .designSystemWritten, .designProposals,
              .designBatchEdited, .designSearchResult, .designCheckpoints, .designRendered, .designExported, .designExtracted,
@@ -531,7 +534,7 @@ struct ExtensionReplyTests {
             return Wire.caseName(reply)
         }
     }
-    static let caseCount = 52
+    static let caseCount = 53
     static let system = DesignSystemSummary(
         info: DesignSystemInfo(namespace: "acme-web", title: "acme-web", revision: 3, createdAt: 1_000, updatedAt: 2_000,
                                syncedAt: 2_000, ownerDesignID: DesignID(rawValue: "d1"), spaceID: SpaceID(rawValue: "s1"),
@@ -559,6 +562,7 @@ struct ExtensionReplyTests {
     )
 
     static let samples: [ExtensionReply] = [
+        .childModel(id: 75, model: "codex:openai/fixture"),
         .childScope(id: 78, scope: nil),
         .childScope(id: 80, scope: .init(key: Wire.projectKey, workerAgentID: AgentID(rawValue: "worker"), sessionID: "session", generation: "generation"), deadline: 1_800_000),
         .projectChildren(id: 79, scope: .init(key: Wire.projectKey, workerAgentID: AgentID(rawValue: "worker"), sessionID: "session", generation: "generation"), action: .stop),
