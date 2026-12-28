@@ -30,7 +30,9 @@ extension SessionServer {
             throw RemoteCreateAgentError("The model gave no name for “\(agent.name)”. Check Short text in Settings ▸ Models, then try again.")
         }
         let name = KestrelNamer.distinguish(title, prompt: task, siblings: siblings)
+        let assignmentCheck = Self.remoteAssignmentCheck
         try await mutateStateOffQueue { state in
+            try assignmentCheck?()
             guard let index = state.agents.firstIndex(where: { $0.id == agentID }) else { throw SessionServerError.noSuchAgent(agentID) }
             // Named by hand meanwhile.
             guard state.agents[index].name == agent.name || !state.agents[index].nameIsFinal else { return }

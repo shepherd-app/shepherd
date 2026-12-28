@@ -763,6 +763,156 @@ struct OrchestratorFleetTests {
         #expect(a.server.browserOwnerFD(of: owner) == nil)
     }
 
+    @Test func renameRechecksGrantBetweenPreparationAndCommit() async throws {
+        let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model],
+                                             modelsB: [Self.model], orchestrators: true)
+        defer { a.stop(); b.stop() }
+        let (parent, desk) = try await lead(on: a, running: true)
+        let owner = parent.agent.id
+        _ = try await desk.perform(.dispatch(work: [.init(title: "stall", brief: "stall", host: b.name)]), from: owner)
+        try await Fleet.wait("running worker") { a.sent().first?.state == .running }
+        let (phone, client) = try await FleetDeviceViewTests.phone(port: a.port, local: a.local)
+        defer { phone.stop() }
+        let device = phone.intro.deviceID
+        let before = try #require(a.server.state.agents.first { $0.id == owner }?.name)
+        try await a.local.setAssignmentControl(device: device, lead: owner, allowed: true)
+
+        // Revoke after the rename's preparation captured its candidate, before it commits.
+        let revokedAtStage = Locked(false)
+        await a.server.queue.run {
+            a.server.stateWritePrepared = { [weak server = a.server] in
+                guard !revokedAtStage.current else { return }
+                revokedAtStage.withValue { $0 = true }
+                server?.assignmentGrants[device]?.remove(owner)
+            }
+        }
+        do {
+            try await client.agentAction(agentID: owner, action: .rename(name: "revoked title"))
+            Issue.record("Revoked rename committed")
+        } catch RemoteHostClientError.rejected(let code, _) {
+            #expect(code == FleetProtocol.Code.forbidden)
+        }
+        await a.server.queue.run { a.server.stateWritePrepared = nil }
+        #expect(revokedAtStage.current)
+        #expect(a.server.state.agents.first { $0.id == owner }?.name == before)
+
+        // Without a grant the automatic rename is refused before it can name anything.
+        do {
+            try await client.agentAction(agentID: owner, action: .autoRename)
+            Issue.record("Revoked autoRename ran")
+        } catch RemoteHostClientError.rejected(let code, _) {
+            #expect(code == FleetProtocol.Code.forbidden)
+        }
+        #expect(a.server.state.agents.first { $0.id == owner }?.name == before)
+
+        // Granted again, the rename goes through.
+        try await a.local.setAssignmentControl(device: device, lead: owner, allowed: true)
+        try await client.agentAction(agentID: owner, action: .rename(name: "granted title"))
+        #expect(a.server.state.agents.first { $0.id == owner }?.name == "granted title")
+    }
+
+    @Test func grantChangesReachDeviceWithoutOpenThread() async throws {
+        let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model],
+                                             modelsB: [Self.model], orchestrators: true)
+        defer { a.stop(); b.stop() }
+        let (parent, desk) = try await lead(on: a, running: true)
+        let owner = parent.agent.id
+        _ = try await desk.perform(.dispatch(work: [.init(title: "stall", brief: "stall", host: b.name)]), from: owner)
+        try await Fleet.wait("running worker") { a.sent().first?.state == .running }
+        let (phone, client) = try await FleetDeviceViewTests.phone(port: a.port, local: a.local)
+        defer { phone.stop() }
+        let device = phone.intro.deviceID
+        // The phone never opens the thread, so nothing here is watched.
+        let pushes = Locked(0)
+        client.onNativeThreadChanged = { agentID in
+            if agentID == owner { pushes.withValue { $0 += 1 } }
+        }
+        try await a.local.setAssignmentControl(device: device, lead: owner, allowed: true)
+        try await Fleet.wait("grant reaches unwatched device") { pushes.current == 1 }
+        try await a.local.setAssignmentControl(device: device, lead: owner, allowed: false)
+        try await Fleet.wait("revocation reaches unwatched device") { pushes.current == 2 }
+    }
+
+    @Test func revokedHeldSendStaysDroppedAcrossPiRestart() async throws {
+        let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model],
+                                             modelsB: [Self.model], orchestrators: true)
+        defer { a.stop(); b.stop() }
+        let (parent, desk) = try await lead(on: a, running: true)
+        let owner = parent.agent.id
+        _ = try await desk.perform(.dispatch(work: [.init(title: "stall", brief: "stall", host: b.name)]), from: owner)
+        try await Fleet.wait("running worker") { a.sent().first?.state == .running }
+        let (phone, client) = try await FleetDeviceViewTests.phone(port: a.port, local: a.local)
+        defer { phone.stop() }
+        let device = phone.intro.deviceID
+        func paneSession() -> SessionID? {
+            a.server.state.tabs.first { $0.id == parent.agent.tabID }?.layout.leaf(withID: parent.agent.paneID ?? PaneID())?.sessionID
+        }
+        func messages(containing text: String, in snap: NativeThreadSnapshot?) -> Bool {
+            (snap?.messages ?? []).flatMap(\.blocks).map(\.text).joined(separator: "\n").contains(text)
+        }
+        try await a.local.setAssignmentControl(device: device, lead: owner, allowed: true)
+
+        // Hold one remote and one local send, then kill pi before either serves.
+        let firstSession = try #require(paneSession())
+        a.server.pauseServableForTest(owner)
+        let revokedOp = UUID()
+        let heldRemote = try await client.nativeThread(agentID: owner, request: .send(
+            expectedSessionID: "s", generation: "g", operationID: revokedOp, text: "g1 revoked held", delivery: .followUp))
+        if case .accepted(let opID) = heldRemote { #expect(opID == revokedOp) } else { Issue.record("Expected held send acceptance") }
+        let localOp = UUID()
+        let heldLocal = try await a.local.nativeThread(agentID: owner, request: .send(
+            expectedSessionID: "s", generation: "g", operationID: localOp, text: "g1 local held", delivery: .followUp))
+        if case .accepted(let opID) = heldLocal { #expect(opID == localOp) } else { Issue.record("Expected local held send acceptance") }
+        a.server.killSession(firstSession)
+        try await Fleet.wait("stopped pi keeps both held sends") { a.server.keptOpeningPromptCount(firstSession) == 2 }
+        // Revoke while the remote worker is still active, then Retry: the kept remote send
+        // must stay dropped while the kept local send delivers.
+        #expect(a.sent().first?.state == .running)
+        try await a.local.setAssignmentControl(device: device, lead: owner, allowed: false)
+        await a.server.retryStart(sessionID: firstSession)
+        await MainActor.run { a.server.onNativeThreadDemand?(owner) }
+        var rebound: NativeThreadSnapshot?
+        try await Fleet.wait("rebound pi delivers kept local send") {
+            do {
+                if case .snapshot(let snap) = try await a.local.nativeThread(agentID: owner, request: .snapshot()) {
+                    rebound = snap
+                    return messages(containing: "g1 local held", in: snap)
+                }
+            } catch RemoteHostClientError.rejected(let code, _) where code == NativeThreadCode.starting {
+                return false
+            }
+            return false
+        }
+        #expect(messages(containing: "g1 local held", in: rebound))
+        #expect(!messages(containing: "g1 revoked held", in: rebound))
+
+        // Still-authorized control: a held remote send kept across a restart delivers.
+        try await a.local.setAssignmentControl(device: device, lead: owner, allowed: true)
+        let secondSession = try #require(paneSession())
+        a.server.pauseServableForTest(owner)
+        let authorizedOp = UUID()
+        let heldAuthorized = try await client.nativeThread(agentID: owner, request: .send(
+            expectedSessionID: "s", generation: "g", operationID: authorizedOp, text: "g1 authorized held", delivery: .followUp))
+        if case .accepted(let opID) = heldAuthorized { #expect(opID == authorizedOp) } else { Issue.record("Expected held send acceptance") }
+        a.server.killSession(secondSession)
+        try await Fleet.wait("stopped pi keeps authorized held send") { a.server.keptOpeningPromptCount(secondSession) == 1 }
+        await a.server.retryStart(sessionID: secondSession)
+        await MainActor.run { a.server.onNativeThreadDemand?(owner) }
+        var reboundAgain: NativeThreadSnapshot?
+        try await Fleet.wait("rebound pi delivers kept authorized send") {
+            do {
+                if case .snapshot(let snap) = try await a.local.nativeThread(agentID: owner, request: .snapshot()) {
+                    reboundAgain = snap
+                    return messages(containing: "g1 authorized held", in: snap)
+                }
+            } catch RemoteHostClientError.rejected(let code, _) where code == NativeThreadCode.starting {
+                return false
+            }
+            return false
+        }
+        #expect(messages(containing: "g1 authorized held", in: reboundAgain))
+    }
+
     @Test(arguments: [false, true])
     func scopedFollowUpRunsOnceOrHoldsAcrossRestart(interrupt: Bool) async throws {
         let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])

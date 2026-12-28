@@ -168,8 +168,17 @@ final class RPCThreadState {
     /// Per-item live authorization checks for remote sends held while pi starts (`holdSend` / `hold`).
     /// Re-checked right before releasing to pi so a grant or device revocation drops the held send.
     private var heldAuthorizations: [UUID: () -> Bool] = [:]
+    /// The grant-level checks for held sends from remote clients: unlike the thread-bound checks
+    /// above, these survive pi exiting before serving, moving to the server with the unread prompts.
+    private var heldTransportAuthorizations: [UUID: () -> Bool] = [:]
     /// The held messages pi never read (it stopped before the thread served).
     var unreadOpeningPrompts: [QueueItem] { openingPrompts }
+    /// The surviving checks for the unread held sends from remote clients, for the server to keep
+    /// when pi exits (`keptStarts`) and re-check before the next pi reads them.
+    func unreadTransportAuthorizations() -> [UUID: () -> Bool] {
+        let ids = Set(openingPrompts.map(\.entry.id))
+        return heldTransportAuthorizations.filter { ids.contains($0.key) }
+    }
     /// The held messages while their recovery checkpoints stage, before `dispatch` or the queue adds their rows: the first
     /// snapshot still shows them (#449).
     private var stagingOpenings: [QueueItem] = []
@@ -1495,10 +1504,13 @@ final class RPCThreadState {
     /// (its `hello` listed no `native.queue.v1`); its queued sends go to pi alone.
     /// `isolateSend`: host-managed operation identity must survive even an all-at-once queue.
     /// `holdsSendsWhileStarting`: a person's send from a client while pi starts is held and answered at once (`holdSend`).
+    /// `transportAuthorization`/`remoteHeld`: the grant-level check for a remote client's held send, kept across a
+    /// restart (`heldTransportAuthorizations`) while the thread-bound `inputAuthorization` cannot survive one.
     func handle(_ request: NativeThreadRequest, olderClient: Bool = false, isolateSend: Bool = false, startupDialogs: Bool = true,
                 holdsSendsWhileStarting: Bool = false,
                 recoveryBinding: CheckpointRecoveryBinding? = nil, recoveryAuthorization: @escaping () -> Bool = { true },
                 inputAuthorization: @escaping () -> Bool = { true },
+                transportAuthorization: @escaping () -> Bool = { true }, remoteHeld: Bool = false,
                 completion: @escaping (NativeThreadResult) -> Void) {
         if !isServable {
             if !startupDialogs, dialogs.contains(where: { $0.unavailable == nil }) {
@@ -1510,7 +1522,8 @@ final class RPCThreadState {
             case .snapshot(_, nil, _) where startupDialogs && bootstrapFailure == nil && (!dialogs.isEmpty || !questions.isEmpty), .answer:
                 break
             case .send where holdsSendsWhileStarting && inputAuthorization()
-                && holdSend(request, alone: olderClient || isolateSend, authorization: inputAuthorization, completion: completion):
+                && holdSend(request, alone: olderClient || isolateSend, authorization: inputAuthorization,
+                             transportAuthorization: transportAuthorization, remoteHeld: remoteHeld, completion: completion):
                 return
             default:
                 completion(.failure(code: bootstrapFailure == nil ? NativeThreadCode.starting : NativeThreadCode.unavailable,
@@ -1531,7 +1544,8 @@ final class RPCThreadState {
                 }
                 self.handle(request, olderClient: olderClient, isolateSend: isolateSend, startupDialogs: startupDialogs,
                             recoveryBinding: recoveryBinding, recoveryAuthorization: recoveryAuthorization,
-                            inputAuthorization: inputAuthorization, completion: completion)
+                            inputAuthorization: inputAuthorization, transportAuthorization: transportAuthorization,
+                            remoteHeld: remoteHeld, completion: completion)
             }
             return
         }
@@ -2340,8 +2354,12 @@ final class RPCThreadState {
     }
 
     /// Holds `item` until the thread serves (once per id), or sends it now when it does.
+    /// A transferred check is grant-level (it survived a restart already): keep it for the next one too.
     func hold(_ item: QueueItem, authorization: (() -> Bool)? = nil) {
-        if let authorization { heldAuthorizations[item.entry.id] = authorization }
+        if let authorization {
+            heldAuthorizations[item.entry.id] = authorization
+            heldTransportAuthorizations[item.entry.id] = authorization
+        }
         guard isServable else {
             if !openingPrompts.contains(where: { $0.entry.id == item.entry.id }) { openingPrompts.append(item) }
             commit()
@@ -2373,6 +2391,7 @@ final class RPCThreadState {
     /// for pi. The operation is recorded as accepted, so a client that asks again with the same operation gets the same answer
     /// and nothing goes twice.
     private func holdSend(_ request: NativeThreadRequest, alone: Bool, authorization: @escaping () -> Bool = { true },
+                          transportAuthorization: @escaping () -> Bool = { true }, remoteHeld: Bool = false,
                           completion: @escaping (NativeThreadResult) -> Void) -> Bool {
         guard case .send(_, _, let operationID, _, _, _, _, _, _) = request, bootstrapFailure == nil, session.isAlive,
               let item = Self.heldItem(for: request, alone: alone),
@@ -2397,6 +2416,7 @@ final class RPCThreadState {
         if operations.count > Self.operationTableSize { operations.removeFirst() }
         lastInputFromPerson = true
         heldAuthorizations[operationID] = authorization
+        if remoteHeld { heldTransportAuthorizations[operationID] = transportAuthorization }
         openingPrompts.append(item)
         commit()
         bumpRevision()
@@ -2433,6 +2453,7 @@ final class RPCThreadState {
         let authorization = heldAuthorizations[id] ?? { true }
         guard authorization() else {
             heldAuthorizations[id] = nil
+            heldTransportAuthorizations[id] = nil
             stagingOpenings.removeAll { $0.entry.id == id }
             ShepherdLog.warning("rpc session \(sessionID) dropped held send \(id): authorization revoked")
             if !item.designPayloads.isEmpty { onDesignPayloadsWithdrawn?(item.designPayloads) }
@@ -2441,6 +2462,7 @@ final class RPCThreadState {
         }
         guard NativeImage.fitOneSend(item.images) else {
             heldAuthorizations[id] = nil
+            heldTransportAuthorizations[id] = nil
             ShepherdLog.warning("rpc session \(sessionID) refused its opening prompt: its images are over the limits")
             stagingOpenings.removeAll { $0.entry.id == id }
             if !item.designPayloads.isEmpty { onDesignPayloadsWithdrawn?(item.designPayloads) }
@@ -2456,6 +2478,7 @@ final class RPCThreadState {
                 return
             }
             self?.heldAuthorizations[id] = nil
+            self?.heldTransportAuthorizations[id] = nil
             self?.stagingOpenings.removeAll { $0.entry.id == id }
             if case .failure(let code, let message) = result {
                 ShepherdLog.warning("rpc session \(sessionID) refused its opening prompt: \(code) \(message)")
@@ -2504,6 +2527,7 @@ final class RPCThreadState {
         var authorized: [QueueItem] = []
         for item in stagingOpenings {
             let check = heldAuthorizations.removeValue(forKey: item.entry.id)
+            heldTransportAuthorizations[item.entry.id] = nil
             if check?() == false {
                 if !item.designPayloads.isEmpty { onDesignPayloadsWithdrawn?(item.designPayloads) }
                 continue
