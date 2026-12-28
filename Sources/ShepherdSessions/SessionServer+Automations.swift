@@ -133,7 +133,8 @@ extension SessionServer {
         }
         guard creatingAgents.insert(id).inserted else { throw AgentStartFailure(message: "Thread is already starting.") }
         defer { creatingAgents.remove(id) }
-        try LaunchFence.checkAuthority(key: admission.key, resume: admission.resume, offer: harnessOffer)
+        try LaunchFence.checkAuthority(key: admission.key, resume: admission.resume,
+                                       kestrelResume: admission.kestrelResume, offer: harnessOffer)
         return try await startAdmitted(id: id, admission: admission, launch: launch,
                                        defaultServiceTier: defaultServiceTier, mcp: mcp, prepare: nil)
     }
@@ -172,7 +173,8 @@ extension SessionServer {
             let (prepared, pane) = try LaunchFence.prepared(agent, in: state)
             guard Self.folderExists(pane.cwd) else { throw AgentStartFailure(message: "The prepared folder is missing.") }
             var spawn = AgentSpawn(agent: prepared, cwd: AgentLaunch.resolvedCwd(pane.cwd), settings: launch)
-            spawn.fence = LaunchFence(agent: prepared, pane: pane, key: admission.key, resume: admission.resume)
+            spawn.fence = LaunchFence(agent: prepared, pane: pane, key: admission.key, resume: admission.resume,
+                                       kestrelResume: admission.kestrelResume)
             spawn.seedProof = admission.resume
             spawn.requiresFast = config.startedBy != nil && config.serviceTier == .fast
             spawn.isAutomation = config.isAutomation
