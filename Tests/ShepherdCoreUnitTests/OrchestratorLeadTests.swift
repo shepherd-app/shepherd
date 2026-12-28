@@ -114,35 +114,21 @@ import Testing
         #expect(lead.base(of: lead[next]!) == "fix/badge")
     }
 
-    @Test func aPullRequestHeadIsAVerifiedCommit() throws {
+    @Test func aPullRequestHeadAloneVerifiesNothing() throws {
         var (lead, thread) = try inReview()
-        let next = try lead.add(draft("Then this", after: [1]), at: now)
+        _ = try lead.add(draft("Then this", after: [1]), at: now)
         #expect(lead.startable.isEmpty)
+        // The head is recorded, but only the desk adopts heads, after checking the branch
+        // still contains them — a cached head never restores an invalidated commit by itself.
         lead.pullRequestSeen(thread, .init(number: 4, url: "u", merged: false, head: Self.tip), at: now)
-        #expect(lead[1]?.verifiedCommit == Self.tip)
-        #expect(lead.startable.map(\.id) == [next])
-        // A head that is no commit id is no evidence.
-        lead.pullRequestSeen(thread, .init(number: 4, url: "u", merged: false, head: "head2"), at: now)
-        lead.invalidateCommit(thread, at: now)
-        lead.pullRequestSeen(thread, .init(number: 4, url: "u", merged: false, head: "head2"), at: now)
+        #expect(lead[1]?.pullRequest?.head == Self.tip)
         #expect(lead[1]?.verifiedCommit == nil)
         #expect(lead.startable.isEmpty)
-    }
-
-    @Test func anUnchangedPullRequestStillReconcilesLegacyWork() throws {
-        var (lead, thread) = try inReview()
-        let next = try lead.add(draft("Then this", after: [1]), at: now)
-        let seen = OrchestratorPullRequest(number: 4, url: "u", merged: false, head: Self.tip)
-        let first = lead.pullRequestSeen(thread, seen, at: now)
-        #expect(!first)
-        #expect(lead[1]?.verifiedCommit == Self.tip)
-        // Seen again with nothing changed: still evidence, still no merge news.
+        lead.commitVerified(thread, commit: Self.tip)
         lead.invalidateCommit(thread, at: now)
+        lead.pullRequestSeen(thread, .init(number: 4, url: "u", merged: false, head: Self.tip), at: now)
+        #expect(lead[1]?.verifiedCommit == nil)
         #expect(lead.startable.isEmpty)
-        let again = lead.pullRequestSeen(thread, seen, at: now)
-        #expect(!again)
-        #expect(lead[1]?.verifiedCommit == Self.tip)
-        #expect(lead.startable.map(\.id) == [next])
     }
 
     @Test func invalidatingAClearedBranchHoldsDependentsAndTellsTheLead() throws {

@@ -503,6 +503,144 @@ struct OrchestratorDeskTests {
         #expect(creates.withValue { $0 } == 0, "nothing was created from lost metadata")
     }
 
+    /// A switch to another line plus deleting the original is not a rename: followers hold.
+    @Test func aSwitchPlusDeleteOfTheOriginalHoldsItsDependent() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "First", brief: "tools:0 hold-settle"), .init(title: "Second", brief: "stall", after: ["First"]))
+        try await s.commitFile("first.txt", "first\n", in: 1)
+        let checkout = URL(fileURLWithPath: try #require(s.thread(1)?.worktreePath))
+        let branch = try #require(s.record[1]?.branch)
+        _ = try git(["checkout", "-b", "side"], in: checkout)
+        try "side\n".write(to: checkout.appendingPathComponent("side.txt"), atomically: true, encoding: .utf8)
+        _ = try git(["add", "side.txt"], in: checkout)
+        _ = try git(["commit", "-qm", "side"], in: checkout)
+        _ = try git(["branch", "-D", branch], in: checkout)
+        try await s.release(1)
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        try await eventuallyOnMain("the uncertain line to hold", timeout: .seconds(30)) {
+            s.record[1]?.detail == OrchestratorWork.unprovableDetail
+        }
+        #expect(s.record[1]?.verifiedCommit == nil)
+        #expect(s.record[1]?.branch == branch, "an unproven line never reconciles the record")
+        #expect(s.record[2]?.state == .waiting)
+        #expect(s.thread(2) == nil)
+    }
+
+    /// A project removed before its work starts fails the work without ever running it:
+    /// no thread, no checkout, no intermediate assignment.
+    @Test func workForARemovedProjectFailsWithoutStarting() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        let doomed = s.root.appendingPathComponent("doomed")
+        try FileManager.default.createDirectory(at: doomed, withIntermediateDirectories: true)
+        try await s.h.server.addSpace(Space(name: "Doomed", path: doomed.path))
+        try await s.dispatch(.init(title: "First", brief: "tools:0 hold-settle"),
+                             .init(title: "Second", brief: "stall", project: "Doomed", after: ["First"]))
+        try await s.commitFile("first.txt", "first\n", in: 1)
+        let doomedID = try #require(s.h.server.state.spaces.first { $0.name == "Doomed" }?.id)
+        try await s.h.server.deleteSpace(doomedID)
+        let secondCreates = Locked(0)
+        let create = try #require(s.h.server.onRemoteCreateAgent)
+        s.h.server.onRemoteCreateAgent = { request, completion in
+            if request.worktreeBranch?.contains("/w2-") == true { secondCreates.withValue { $0 += 1 } }
+            create(request, completion)
+        }
+        try await s.release(1)
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        try await eventuallyOnMain("the orphaned work to fail", timeout: .seconds(30)) {
+            s.record[2]?.state == .failed
+        }
+        #expect(s.record[2]?.detail.contains("was removed from Shepherd") == true)
+        #expect(secondCreates.withValue { $0 } == 0, "nothing was created for a removed project")
+    }
+
+    /// An invalidated head is never restored from cache: not by ticks, not by an unchanged
+    /// pull request — only a head the branch still contains releases again.
+    @Test func anInvalidatedHeadIsNeverRestoredFromCache() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "First", brief: "tools:0 hold-settle"))
+        try await s.commitFile("first.txt", "first\n", in: 1)
+        try await s.release(1)
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        let h1 = try #require(s.record[1]?.verifiedCommit)
+        let first = try #require(s.thread(1))
+        let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 7)
+        let seen = ThreadPullRequest(ref: ref, state: .open, headRefOid: h1)
+        s.desk.pullRequestSeen(first.id, seen)
+        try await eventuallyOnMain("the head to be recorded", timeout: .seconds(30)) {
+            s.record[1]?.pullRequest?.head == h1
+        }
+        let checkout = URL(fileURLWithPath: try #require(s.thread(1)?.worktreePath))
+        let main = try git(["rev-parse", "main"], in: s.repo).trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = try git(["reset", "--hard", main], in: checkout)
+        try await s.dispatch(.init(title: "Second", brief: "stall", after: ["W1"]))
+        try await eventuallyOnMain("the reset to invalidate", timeout: .seconds(30)) {
+            s.record[1]?.detail.contains("no longer has the verified commit") == true
+        }
+        #expect(s.record[1]?.verifiedCommit == nil)
+        // Any restore releases the follower into a start attempt, so attempts prove restores
+        // even though a failed attempt invalidates again.
+        let attempts = Locked(0)
+        let create = try #require(s.h.server.onRemoteCreateAgent)
+        s.h.server.onRemoteCreateAgent = { request, completion in
+            if request.worktreeBranch?.contains("/w2-") == true { attempts.withValue { $0 += 1 } }
+            create(request, completion)
+        }
+        await s.desk.tick()
+        await s.desk.tick()
+        s.desk.pullRequestSeen(first.id, seen)
+        try await Task.sleep(for: .seconds(2))
+        #expect(attempts.withValue { $0 } == 0, "ticks and an unchanged PR restore nothing")
+        #expect(s.record[1]?.verifiedCommit == nil)
+        #expect(s.record[2]?.state == .waiting)
+        #expect(s.thread(2) == nil)
+    }
+
+    /// Real recovery releases exactly once: a new head the branch contains verifies on sight,
+    /// and later ticks keep it without starting anything twice.
+    @Test func aContainedNewHeadReleasesAfterInvalidation() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "First", brief: "tools:0 hold-settle"))
+        try await s.commitFile("first.txt", "first\n", in: 1)
+        try await s.release(1)
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        let first = try #require(s.thread(1))
+        let checkout = URL(fileURLWithPath: try #require(s.thread(1)?.worktreePath))
+        let main = try git(["rev-parse", "main"], in: s.repo).trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = try git(["reset", "--hard", main], in: checkout)
+        try await s.dispatch(.init(title: "Second", brief: "stall", after: ["W1"]))
+        try await eventuallyOnMain("the reset to invalidate", timeout: .seconds(30)) {
+            s.record[1]?.detail.contains("no longer has the verified commit") == true
+        }
+        let secondCreates = Locked(0)
+        let create = try #require(s.h.server.onRemoteCreateAgent)
+        s.h.server.onRemoteCreateAgent = { request, completion in
+            if request.worktreeBranch?.contains("/w2-") == true { secondCreates.withValue { $0 += 1 } }
+            create(request, completion)
+        }
+        // Commit directly: commitFile would mark the thread working again, resurrecting
+        // finished work into a turn that never ends.
+        try "recovered\n".write(to: checkout.appendingPathComponent("second.txt"), atomically: true, encoding: .utf8)
+        _ = try git(["add", "second.txt"], in: checkout)
+        _ = try git(["commit", "-qm", "second"], in: checkout)
+        let h2 = try git(["rev-parse", "HEAD"], in: checkout).trimmingCharacters(in: .whitespacesAndNewlines)
+        let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 7)
+        s.desk.pullRequestSeen(first.id, ThreadPullRequest(ref: ref, state: .open, headRefOid: h2))
+        try await eventuallyOnMain("recovery to release", timeout: .seconds(30)) { s.thread(2) != nil }
+        #expect(s.record[1]?.verifiedCommit == h2)
+        await s.desk.tick()
+        await s.desk.tick()
+        #expect(secondCreates.withValue { $0 } == 1, "the follower starts exactly once")
+        #expect(s.record[1]?.verifiedCommit == h2, "ticks keep the recovered head")
+    }
+
     @Test func aSettledThreadIsClosedWithItsCheckout() async throws {
         let s = try await Setup()
         defer { s.stop() }

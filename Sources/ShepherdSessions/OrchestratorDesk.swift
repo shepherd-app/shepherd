@@ -375,13 +375,19 @@ final class OrchestratorDesk {
         do {
             guard try await change(id, { lead, now in
                 guard lead[item.id] == item else { return false }
+                // Its project is gone: fail inside this same mutation, so no running
+                // assignment is ever persisted on the way to the refusal.
+                guard let spaceName = space?.name else {
+                    guard lead.claim(item.id, thread: thread, branch: nil, at: now) else { return false }
+                    lead.couldNotStart(item.id, thread: thread, "Its project was removed from Shepherd.", at: now)
+                    return false
+                }
                 // No git checkout to start a constrained base from: claim and refuse atomically
                 // instead of starting silently in the project's live files. Decided here, on the
                 // fresh record, so a parent that just merged still starts — and anything undecided
                 // never launches. The recorded update goes out on the next trigger; telling now
                 // would start the lead's harness mid-pump and race sibling launches.
-                if branch == nil, let spaceName = space?.name,
-                   let need = lead.base(of: item) ?? lead.requiredCommit(of: item) {
+                if branch == nil, let need = lead.base(of: item) ?? lead.requiredCommit(of: item) {
                     guard lead.claim(item.id, thread: thread, branch: nil, at: now) else { return false }
                     lead.couldNotStart(item.id, thread: thread, "W\(item.id) must start from \(need), but \(spaceName) is not a git checkout.", at: now)
                     return false
@@ -670,11 +676,27 @@ final class OrchestratorDesk {
                 if item.pullRequest != nil { await note(id) { lead, _ in lead.pullRequestAbsent(agent) } }
                 return
             }
-            // An unchanged pull request with a head still reconciles work that predates verification.
-            guard seen != item.pullRequest || seen.merged || (seen.head != nil && item.verifiedCommit == nil) else { return }
+            // A head adopts only when the live branch still contains it: a cached head from
+            // before a reset must never restore an invalidated commit.
+            var adopt: String? = nil
+            if let head = seen.head, GitWorktree.isCommitOID(head), item.verifiedCommit == nil,
+               let branch = item.branch,
+               let repo = server.state.spaces.first(where: { $0.id == item.spaceID })?.path {
+                let contains = await Task.detached(priority: .userInitiated) {
+                    GitWorktree.branchContains(repo: repo, branch: branch, commit: head)
+                }.value
+                if contains { adopt = head }
+            }
+            // An unchanged pull request with a newly verifiable head still reconciles.
+            guard seen != item.pullRequest || seen.merged || adopt != nil else { return }
             let outcome = try? await change(id, { lead, now in
                 let had = lead.work(of: agent)?.verifiedCommit != nil
                 let merged = lead.pullRequestSeen(agent, seen, at: now)
+                // Revalidate after the awaits: same thread on the same branch, still unverified.
+                if let adopt, let live = lead.work(of: agent), live.threadID == agent,
+                   live.branch == item.branch, live.verifiedCommit == nil {
+                    lead.commitVerified(agent, commit: adopt)
+                }
                 return (merged, !had && lead.work(of: agent)?.verifiedCommit != nil)
             })
             guard let outcome else { return }
@@ -832,9 +854,9 @@ final class OrchestratorDesk {
         }
     }
 
-    /// Work resting without a verified commit reconciles from safe evidence: a recorded pull-request head is taken at
-    /// once, otherwise its pull request is refreshed once per host run and its checkout verified. What stays
-    /// unprovable says so on its row, with what to do — never a silent wait.
+    /// Work resting without a verified commit reconciles from safe evidence: a recorded pull-request head the
+    /// live branch still contains is adopted, otherwise its pull request is refreshed once per host run and its
+    /// checkout verified. What stays unprovable says so on its row, with what to do — never a silent wait.
     private func reconcileUnverified(_ id: AgentID) async {
         guard let current = lead(id), !current.stopped else { return }
         let candidates = current.work.filter {
@@ -842,10 +864,20 @@ final class OrchestratorDesk {
         }
         guard !candidates.isEmpty else { return }
         for item in candidates where item.pullRequest?.head != nil {
-            guard let thread = item.threadID else { continue }
+            guard let thread = item.threadID,
+                  let head = item.pullRequest?.head, GitWorktree.isCommitOID(head),
+                  let branch = item.branch,
+                  let repo = server.state.spaces.first(where: { $0.id == item.spaceID })?.path else { continue }
+            // A cached head adopts only while the branch contains it: after local ancestry loss
+            // the same head comes back every tick and must never restore what was invalidated.
+            let contains = await Task.detached(priority: .userInitiated) {
+                GitWorktree.branchContains(repo: repo, branch: branch, commit: head)
+            }.value
+            guard contains else { continue }
             await note(id) { lead, _ in
-                guard lead[item.id]?.threadID == thread, lead[item.id]?.verifiedCommit == nil,
-                      let head = lead[item.id]?.pullRequest?.head else { return }
+                // Revalidate after the await: same thread on the same branch, still unverified.
+                guard lead[item.id]?.threadID == thread, lead[item.id]?.branch == branch,
+                      lead[item.id]?.verifiedCommit == nil else { return }
                 lead.commitVerified(thread, commit: head)
             }
         }

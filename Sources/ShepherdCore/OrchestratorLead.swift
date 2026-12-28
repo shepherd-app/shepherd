@@ -296,12 +296,8 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     public mutating func pullRequestSeen(_ thread: AgentID, _ seen: OrchestratorPullRequest, at now: Date) -> Bool {
         guard let index = work.firstIndex(where: { $0.threadID == thread }) else { return false }
         let before = work[index].pullRequest
-        // A head GitHub names is evidence even when nothing else about the pull request changed: work that predates
-        // verification reconciles the first time its pull request is seen again.
-        if let head = seen.head, OrchestratorWork.isCommitOID(head), work[index].verifiedCommit != head {
-            work[index].verifiedCommit = head
-            OrchestratorWork.clearVerificationDetail(&work[index])
-        }
+        // A head is recorded, never adopted: only the desk verifies one, after checking the
+        // live branch still contains it — a cached head must never restore an invalidated commit.
         guard before != seen || (seen.merged && work[index].state != .merged) else { return false }
         guard work[index].state != .merged else { return false }
         let samePR = before?.url == seen.url && before?.number == seen.number
