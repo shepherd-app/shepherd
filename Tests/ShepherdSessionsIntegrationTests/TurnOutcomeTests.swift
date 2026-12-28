@@ -59,6 +59,28 @@ struct TurnOutcomeTests {
         #expect(agent.current == .done)
     }
 
+    /// The settled turn's own last words are captured where its failure is: a newer turn starting
+    /// before anyone reads them invalidates the snapshot instead of leaking across turns.
+    @Test func settledTurnEvidenceDiesWithANewerTurn() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let agent = try await launch(h)
+        defer { agent.status.closeConnection() }
+        let pi = agent.pi
+        _ = try await pi.send("quota-text", from: try await pi.snapshot())
+        _ = try await pi.snapshot("the quota turn to settle") { !$0.running }
+        try agent.report(.done)
+        try await eventually("the done to be recorded") { agent.current == .done }
+        let settled = await h.server.settledTurnAssistantText(agent.id)
+        #expect(settled?.contains("Individual quota reached") == true)
+        _ = try await pi.send("slow", from: try await pi.snapshot())
+        _ = try await pi.snapshot("the next turn to start") { $0.running }
+        #expect(await h.server.settledTurnAssistantText(agent.id) == nil)
+        pi.release(1)
+        pi.release(2)
+        _ = try await pi.snapshot("the held turn to settle") { !$0.running }
+    }
+
     /// The failure outlives the relaunch along with its done, and is how the thread still says it
     /// failed. The next good turn clears it.
     @Test func aFailedTurnIsRememberedAcrossARelaunchUntilATurnEndsWell() async throws {

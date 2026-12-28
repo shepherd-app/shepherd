@@ -456,7 +456,7 @@ final class OrchestratorDesk {
     private func turnEnded(_ agent: AgentID, _ failure: TurnFailure?, lead id: AgentID) async {
         // The turn's own last words, when it printed any: never a previous turn's, so a stale notice cannot fail
         // over an unrelated failure, while a repeated identical notice still counts as new.
-        let printed = server.lastTurnAssistantText(agent)
+        let printed = await server.settledTurnAssistantText(agent)
         let exhausted = printed.map(ProviderLimit.isQuotaExhaustion) ?? false
         if let failure {
             let reason = failure.message ?? "Its turn failed."

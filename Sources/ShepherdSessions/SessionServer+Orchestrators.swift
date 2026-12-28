@@ -63,13 +63,16 @@ extension SessionServer {
         }
     }
 
-    /// The just-settled turn's own last assistant message, as its own words: nil when the turn printed none.
-    /// Unlike `lastAssistantText`, this can never be a previous turn's, while a repeated identical notice still
-    /// counts as new; read it where the turn's failure is read.
-    func lastTurnAssistantText(_ agentID: AgentID) -> String? {
-        queue.sync {
-            guard let thread = rpcThread(forAgent: agentID), let last = thread.lastTurnAssistant else { return nil }
-            return last.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n")
+    /// The just-settled turn's own last assistant message, as its own words: nil when the turn printed none,
+    /// when a newer turn began since it settled, or when no settle was seen (a restart took over mid-turn).
+    /// Captured on the server queue where the turn's failure is captured, so judging the turn never blocks
+    /// the main actor on the server — and fenced by turn, so a newer turn across the suspension cannot be
+    /// mistaken for the settled one. Unlike `lastAssistantText`, a repeated identical notice still counts as new.
+    func settledTurnAssistantText(_ agentID: AgentID) async -> String? {
+        await enqueueValue {
+            guard let settled = self.settledTurnEvidence[agentID],
+                  self.rpcThread(forAgent: agentID)?.turnSequence == settled.turn else { return nil }
+            return settled.text
         }
     }
 
