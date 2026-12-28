@@ -84,7 +84,7 @@ struct MuseAccountTests {
             echo '{"jsonrpc":"2.0","id":3,"result":{"verificationUrl":"https://dev.meta.ai/device","userCode":"ABCD-1234"}}'
             echo login >> logins
             if test -f wait; then read -r request; exit 6; fi
-            if test -f double || test -f after-eof || test -f buffered || test -f duplicate || test -f escaped || test -f truncated-grant || test -f outcome-wrongtype || test -f completion-noparams || test -f chatty-malformed; then
+            if test -f double || test -f after-eof || test -f buffered || test -f duplicate || test -f escaped || test -f truncated-grant || test -f outcome-wrongtype || test -f completion-noparams || test -f chatty-malformed || test -f dup-method-trailing || test -f dup-method-escaped; then
                 save
                 if test -f double; then
                     printf '%s\n%s\n' "$grant" "$denial"
@@ -109,6 +109,11 @@ struct MuseAccountTests {
                 elif test -f chatty-malformed; then
                     # Even beside a grant, a malformed line confirms nothing.
                     printf '%s\n%s\n' "$grant" '{broken-json'
+                elif test -f dup-method-trailing; then
+                    # A denial hiding behind a duplicate top-level key is still a conflict.
+                    printf '%s\n%s\n' "$grant" '{"jsonrpc":"2.0","method":"tick","method":"account/loginCompleted","params":{"outcome":"denied"}}'
+                elif test -f dup-method-escaped; then
+                    printf '%s\n%s\n' "$grant" '{"jsonrpc":"2.0","method":"tick","meth\u006fd":"account/loginCompleted","params":{"outcome":"denied"}}'
                 else
                     printf '%s\n' '{"jsonrpc":"2.0","method":"account/loginCompleted","params":{"outcome":"granted","out\u0063ome":"denied"}}'
                 fi
@@ -311,7 +316,7 @@ struct MuseAccountTests {
 
     @Test func conflictingCompletionsFailEvenAcrossGracefulShutdown() async throws {
         for marker in ["double", "after-eof", "buffered", "duplicate", "escaped", "truncated-grant", "outcome-wrongtype",
-                       "completion-noparams", "chatty-malformed"] {
+                       "completion-noparams", "chatty-malformed", "dup-method-trailing", "dup-method-escaped"] {
             try await signIn([marker]) { home, store, ended in
                 #expect(ended.phase == .failed, "\(marker)")
                 #expect(lines("reads", in: home) == 2 && !exists("signed-out", in: home))

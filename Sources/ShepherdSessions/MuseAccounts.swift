@@ -169,38 +169,40 @@ public struct MuseAccounts: Sendable {
             let decoder = JSONDecoder()
             let shape = try decoder.decode(Shape.self, from: line)
             // A notification this exchange ignores may carry params this version does not
-            // know: arrays, numbers, anything well-formed. Only inspect the payload where
-            // its values decide something: replies and account/loginCompleted. Anything
-            // else needs only a well-formed envelope to be safely ignored.
-            var result: Payload?, params: Payload?
-            if shape.id != nil || shape.method == "account/loginCompleted" {
-                var objects: [Set<String>] = []
-                var start: Int?
-                var escaped = false
-                for i in line.indices {
-                    let byte = line[i]
-                    if let quote = start {
-                        if escaped { escaped = false; continue }
-                        if byte == UInt8(ascii: "\\") { escaped = true; continue }
-                        guard byte == UInt8(ascii: "\"") else { continue }
-                        start = nil
-                        var next = i + 1
-                        while next < line.endIndex && whitespace.contains(line[next]) { next += 1 }
-                        if next < line.endIndex, line[next] == UInt8(ascii: ":") {
-                            let key = try decoder.decode(String.self, from: line[quote...i])
-                            guard !objects.isEmpty, objects[objects.count - 1].insert(key).inserted else {
-                                throw MuseAccounts.unsupported
-                            }
-                        }
-                    } else {
-                        switch byte {
-                        case UInt8(ascii: "\""): start = i
-                        case UInt8(ascii: "{"): objects.append([])
-                        case UInt8(ascii: "}"): _ = objects.popLast()
-                        default: break
-                        }
+            // know: arrays, numbers, anything well-formed. But duplicate top-level keys
+            // always fail closed on every frame: which copy a decoder honors must never
+            // decide what a frame is. Nested keys and the payload only matter where their
+            // values decide something: replies and account/loginCompleted.
+            let relevant = shape.id != nil || shape.method == "account/loginCompleted"
+            var objects: [Set<String>] = []
+            var start: Int?
+            var escaped = false
+            for i in line.indices {
+                let byte = line[i]
+                if let quote = start {
+                    if escaped { escaped = false; continue }
+                    if byte == UInt8(ascii: "\\") { escaped = true; continue }
+                    guard byte == UInt8(ascii: "\"") else { continue }
+                    start = nil
+                    var next = i + 1
+                    while next < line.endIndex && whitespace.contains(line[next]) { next += 1 }
+                    if next < line.endIndex, line[next] == UInt8(ascii: ":") {
+                        let key = try decoder.decode(String.self, from: line[quote...i])
+                        guard !objects.isEmpty else { throw MuseAccounts.unsupported }
+                        let duplicate = !objects[objects.count - 1].insert(key).inserted
+                        if duplicate, objects.count == 1 || relevant { throw MuseAccounts.unsupported }
+                    }
+                } else {
+                    switch byte {
+                    case UInt8(ascii: "\""): start = i
+                    case UInt8(ascii: "{"): objects.append([])
+                    case UInt8(ascii: "}"): _ = objects.popLast()
+                    default: break
                     }
                 }
+            }
+            var result: Payload?, params: Payload?
+            if relevant {
                 if shape.id != nil {
                     result = try decoder.decode(ResultBox.self, from: line).result
                 } else {
