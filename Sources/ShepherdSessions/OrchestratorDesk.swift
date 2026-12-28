@@ -736,6 +736,17 @@ final class OrchestratorDesk {
         let live = if let session = attempt.session { await server.sessionInfo(sessionID: session)?.isAlive == true } else { false }
         let saved = await server.enqueueValue { [server] in server.handOffCheckpoint(for: worker) }
         guard wanted(attempt) else { cancelContinuation(worker); return }
+        let expectedSession = attempt.session
+        let currentGeneration = await server.enqueueValue { [server] () -> String? in
+            guard let expectedSession, let thread = server.rpcThread(forAgent: worker),
+                  thread.session.id == expectedSession, thread.session.isAlive else { return nil }
+            return thread.generation
+        }
+        guard wanted(attempt) else { cancelContinuation(worker); return }
+        if let currentGeneration {
+            attempt.generation = currentGeneration
+            interrupted[worker] = attempt
+        }
         let checkpoint = saved?.sessionID == attempt.conversation ? saved : nil
         if let operation = attempt.item.continuation?.operation,
            checkpoint?.items.contains(where: { $0.entry.id == operation }) == true {
