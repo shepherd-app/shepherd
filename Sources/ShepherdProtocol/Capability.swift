@@ -132,6 +132,7 @@ public struct Capability: RawRepresentable, Hashable, Sendable {
     public static let nativeThreadStalled = Capability("native.thread.stalled.v1")
     public static let nativeThreadV2 = Capability("native.thread.v2")
     public static let orchestrators = Capability("orchestrators.v2")
+    public static let orchestratorClearPastWork = Capability("orchestrators.clearPastWork.v1")
     public static let paneControl = Capability("pane.control.v1")
     public static let paste = Capability("session.paste.v1")
     public static let piSkills = Capability("skills.pi.v1")

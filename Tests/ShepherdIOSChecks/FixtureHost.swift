@@ -101,6 +101,10 @@ final class FixtureHost: @unchecked Sendable {
             guard let at = index(agent), state.agents[at].orchestrator != nil else { return .error(id: id, code: "fixture", message: "Not an Orchestrator.") }
             _ = state.agents[at].orchestrator?.resume(at: Date())
             reply = .ok(id: id)
+        case .clearPastWork(let agent):
+            guard let at = index(agent), state.agents[at].orchestrator != nil else { return .error(id: id, code: "fixture", message: "Not an Orchestrator.") }
+            _ = state.agents[at].orchestrator?.clearPastWork()
+            reply = .ok(id: id)
         case .start(let start):
             guard let at = state.agents.firstIndex(where: { data.threads[$0.id] != nil }), let prompt = start.prompt else {
                 return .error(id: id, code: "fixture", message: "No thread to answer with.")

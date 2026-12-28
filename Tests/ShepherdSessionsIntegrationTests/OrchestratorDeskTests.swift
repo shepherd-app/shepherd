@@ -418,6 +418,156 @@ struct OrchestratorDeskTests {
         #expect(s.record[2]?.state == .waiting, "what never started is back in line behind it")
     }
 
+    @Test func clearPastWorkDropsOnlySettledUnreferencedRows() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let space = Fixture.space(path: NSTemporaryDirectory())
+        let now = Date()
+        var lead = OrchestratorLead()
+        let mergedWorker = Fixture.agent(in: space, name: "merged", status: .done)
+        let doneWorker = Fixture.agent(in: space, name: "done", status: .done)
+        let merged = try lead.add(.init(title: "Merged", brief: "Do it", spaceID: space.id), at: now)
+        _ = lead.claim(merged, thread: mergedWorker.agent.id, branch: "merged", at: now)
+        _ = lead.started(merged, thread: mergedWorker.agent.id, model: nil)
+        lead.turnEnded(mergedWorker.agent.id, text: "Opened the pull request", pullRequest: nil, at: now)
+        lead.pullRequestSeen(mergedWorker.agent.id, .init(number: 4, url: "u", merged: true), at: now)
+        let done = try lead.add(.init(title: "Done", brief: "Do it", kind: .research, spaceID: space.id), at: now)
+        _ = lead.claim(done, thread: doneWorker.agent.id, branch: "done", at: now)
+        _ = lead.started(done, thread: doneWorker.agent.id, model: nil)
+        lead.turnEnded(doneWorker.agent.id, text: "Found it", pullRequest: nil, at: now)
+        try lead.settle(done, .done, note: "", at: now)
+        let open = try lead.add(.init(title: "Next", brief: "Do it", spaceID: space.id, after: [done]), at: now)
+        // Stopped with every thread present: the desk's tick is a no-op, so only the clear mutates.
+        lead.stopped = true
+        var owner = Fixture.agent(in: space, name: "lead")
+        owner.agent.orchestrator = lead
+        // Clearing history touches only the lead's records: threads, checkouts and user files stay.
+        let checkout = try makeScratchDirectory("kept-checkout")
+        defer { try? FileManager.default.removeItem(at: checkout) }
+        try "user work".write(to: checkout.appendingPathComponent("notes.txt"), atomically: true, encoding: .utf8)
+        var kept = Fixture.agent(in: space, name: "worker")
+        kept.agent.worktreeBranch = "worker"
+        kept.agent.worktreePath = checkout.path
+        try await h.seed(Fixture.workspace([owner, mergedWorker, doneWorker, kept], space: space))
+        // Served after the seed: nothing races the seeded state's broadcast.
+        h.server.serveOrchestrators(ThreadHosting(defaults: {
+            ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head,
+                                   worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        try await h.server.clearOrchestratorPastWork(owner.agent.id)
+        let state = h.server.state
+        #expect(state.agents.first { $0.id == owner.agent.id }?.orchestrator?.work.map(\.id) == [done, open])
+        #expect(state.agents.first { $0.id == owner.agent.id }?.orchestrator?.clearedThreads == [mergedWorker.agent.id])
+        #expect(try h.persisted().agents.first { $0.id == owner.agent.id }?.orchestrator?.work.map(\.id) == [done, open])
+        #expect(state.agents.contains { $0.id == kept.agent.id })
+        #expect(try String(contentsOf: checkout.appendingPathComponent("notes.txt"), encoding: .utf8) == "user work")
+        await #expect(throws: OrchestratorRefusal.self, "only a lead clears") {
+            try await h.server.clearOrchestratorPastWork(AgentID())
+        }
+    }
+
+    @Test func clearPastWorkKeepsUnheardNewsUntilTheLeadHearsItExactlyOnce() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Old", brief: "Say hello", kind: .research))
+        try await s.finishes(1)
+        try await s.settled(1, .done)
+        #expect(try await s.news("W1").contains("Old"), "the heard row's report was delivered")
+        try await eventuallyOnMain("Old heard") { s.record.updates.isEmpty }
+        let oldThread = try #require(s.thread(1)?.id)
+        // Hold the lead: the next report stays pending.
+        try await s.mailStatus(.working)
+        try await s.dispatch(.init(title: "New", brief: "Say hello", kind: .research))
+        try await s.finishes(2)
+        try await s.settled(2, .done)
+        #expect(s.record.updates.map(\.work) == [2])
+        // Clearing drops the heard row and keeps the unheard row with its news.
+        try await s.h.server.clearOrchestratorPastWork(s.lead)
+        #expect(s.record.work.map(\.id) == [2])
+        #expect(s.record.updates.map(\.work) == [2])
+        #expect(s.record.clearedThreads == [oldThread])
+        // The lead rests, hears the report exactly once, and the row becomes eligible.
+        let newThread = try #require(s.thread(2)?.id)
+        try await s.mailStatus(.done)
+        #expect(try await s.news("W2").contains("New"))
+        try await eventuallyOnMain("New heard") { s.record.updates.isEmpty }
+        let box = Unchecked(value: s.mail)
+        #expect((try? await blocking({ try box.value.readReply(timeout: .milliseconds(300)) })) == nil, "no duplicate delivery")
+        guard case .snapshot(let saved) = try await s.h.server.nativeThread(agentID: s.lead, request: .snapshot()) else {
+            Issue.record("Missing lead transcript"); return
+        }
+        #expect(saved.messages.flatMap(\.workReports).filter { $0.threadID == newThread }.count == 1)
+        try await s.h.server.clearOrchestratorPastWork(s.lead)
+        #expect(s.record.work.isEmpty, "eligible after acknowledgement")
+    }
+
+    @Test func stopClearAndResumeThroughTheServerPreservesParkedWorkAndEdges() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Old", brief: "Say hello", kind: .research))
+        try await s.finishes(1)
+        try await s.settled(1, .done)
+        _ = try await s.news("W1")
+        try await eventuallyOnMain("Old heard") { s.record.updates.isEmpty }
+        try await s.dispatch(.init(title: "Runs", brief: "stall"), .init(title: "Waits", brief: "stall", after: ["Runs"]))
+        try await s.runs(2)
+        #expect(s.record[3]?.state == .waiting)
+        let running = try #require(s.thread(2)?.id)
+        try await s.h.server.stopOrchestrator(s.lead)
+        try await eventuallyOnMain("the thread to stop", timeout: .seconds(30)) {
+            s.h.server.queue.sync { s.h.server.rpcThread(forAgent: running)?.running == false }
+        }
+        try await s.h.server.clearOrchestratorPastWork(s.lead)
+        #expect(s.record.work.map(\.id) == [2, 3], "parked Stop All rows stay")
+        #expect(s.record[3]?.after == [2])
+        let saved = try s.h.persisted()
+        #expect(saved.agents.first { $0.id == s.lead }?.orchestrator?.work.map(\.id) == [2, 3])
+        #expect(saved.agents.first { $0.id == s.lead }?.orchestrator?[3]?.after == [2])
+        try await s.h.server.resumeOrchestrator(s.lead)
+        #expect(try await s.news("resumed").contains("W2 Runs"), "the lead takes up what was interrupted")
+        #expect(s.record[3]?.state == .waiting, "what never started is back in line behind it")
+        #expect(s.record[3]?.after == [2])
+        #expect(s.record.work.map(\.id) == [2, 3], "the cleared row stays gone")
+    }
+
+    @Test func markReportSeenAcknowledgesOnlyTheConsumedTurn() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let space = Fixture.space(path: NSTemporaryDirectory())
+        let now = Date()
+        var lead = OrchestratorLead()
+        let id = try lead.add(.init(title: "Work", brief: "Do it", spaceID: space.id), at: now)
+        var worker = Fixture.agent(in: space, name: "worker", status: .done)
+        worker.agent.completedAt = 1000
+        _ = lead.claim(id, thread: worker.agent.id, branch: "work", at: now)
+        _ = lead.started(id, thread: worker.agent.id, model: nil)
+        // The lead is mid-turn, so the worker's report is recorded but not delivered (no pi here).
+        var owner = Fixture.agent(in: space, name: "lead", status: .working)
+        owner.agent.orchestrator = lead
+        try await h.seed(Fixture.workspace([owner, worker], space: space))
+        // Served after the seed: nothing races the seeded state's broadcast. The mid-turn lead hears nothing,
+        // so only the consumed turn is recorded and marked.
+        h.server.serveOrchestrators(ThreadHosting(defaults: {
+            ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head,
+                                   worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        // The turn ends: the desk captures this completion, then a newer turn lands across its awaits.
+        h.server.onAgentStatus?(worker.agent.id, .working, nil)
+        h.server.onAgentStatus?(worker.agent.id, .done, nil)
+        var newer = h.server.state
+        let at = try #require(newer.agents.firstIndex { $0.id == worker.agent.id })
+        newer.agents[at].completedAt = 2000
+        try await h.server.putState(newer)
+        // Only the consumed turn is acknowledged; the newer one stays unread.
+        try await eventuallyOnMain("the consumed turn to be marked seen") {
+            h.server.state.agents.first { $0.id == worker.agent.id }?.seenCompletedAt == 1000
+        }
+        let settled = try #require(h.server.state.agents.first { $0.id == worker.agent.id })
+        #expect(settled.completedAt == 2000)
+        #expect(settled.completionSeen == false)
+        #expect(h.server.state.agents.first { $0.id == owner.agent.id }?.orchestrator?[id]?.state == .inReview)
+    }
+
     /// As after a host that crashed: the thread is there, idle, and this host never saw it work.
     @Test func workARestartInterruptedIsToldToGoOnOnce() async throws {
         let s = try await Setup()

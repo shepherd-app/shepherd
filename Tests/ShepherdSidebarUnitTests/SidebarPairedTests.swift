@@ -260,9 +260,18 @@ struct SidebarPairedTests {
             child.worktreePath = "/fixture/\(id)"
             child.worktreeBranch = "fix"
             child.checkout = .init(branch: "fix", changedFiles: 2)
-            if state == .merged {
+            switch state {
+            case .merged:
                 record.pullRequestSeen(child.id, .init(number: 1, url: "u", merged: true), at: now)
-            } else if state != .working {
+            case .inReview:
+                record.turnEnded(child.id, text: "Opened the pull request", pullRequest: nil, at: now)
+            case .failed:
+                record.turnFailed(child.id, "It broke", at: now)
+            case .needsYou:
+                record.needsPerson(child.id, "Pick one", tellLead: false, at: now)
+            case .working:
+                break
+            case .waiting, .done, .stopped:
                 try record.settle(id, state, note: "", at: now)
             }
             children.append(child)
@@ -283,7 +292,7 @@ struct SidebarPairedTests {
         #expect(raw.visibleRows(collapsed: []).map(\.title) == ["lead", "working"])
         let past = try #require(raw.orchestrators.first { $0.title == "stopped" })
         let key = try #require(past.pastKey)
-        #expect(closed.items(collapsed: []).contains(.pastWork(.init(key: key), count: 3)))
+        #expect(closed.items(collapsed: []).contains(.pastWork(.init(key: key), count: 3, lead: closed.orchestrators[0].id)))
         #expect(raw.sentFoldsToReveal(for: closed.orchestrators[0].id).isEmpty)
         #expect(raw.sentFoldsToReveal(for: closed.orchestrators[1].id).isEmpty)
         let keys = Set(raw.sentFoldsToReveal(for: past.id))
@@ -293,7 +302,7 @@ struct SidebarPairedTests {
         #expect(opened.orchestrators[2].selected && opened.orchestrators[2].worktree)
         #expect(raw.shortcutRows(collapsed: [], openFolds: keys)[2].id == past.id)
         let items = opened.items(collapsed: [], openRunGroups: keys)
-        #expect(items.contains(.pastWork(.init(key: key, open: true), count: 3)))
+        #expect(items.contains(.pastWork(.init(key: key, open: true), count: 3, lead: closed.orchestrators[0].id)))
         #expect(items.scrollID(of: past.id) == AnyHashable(SentRowID(row: past.id)))
         #expect(raw.presented(selected: past.id, shortcuts: false).orchestrators.count == 2)
         #expect(state.agents[1].checkout?.changedFiles == 2)
@@ -409,6 +418,172 @@ struct SidebarPairedTests {
         try first[0].orchestrator?.resumed(1, at: Date(timeIntervalSince1970: 2))
         let resumed = SidebarDerivation.lists(.init(local: .init(agents: first)))
         #expect(resumed.shortcutRows.map(\.id) == first.map { .local($0.id) })
+    }
+
+    /// Clear Past Work through the sidebar, across a reload: the settled disclosure goes, while the retained threads
+    /// stay reachable under the lead and open dependencies, pins, Needs You and unread user-facing work are untouched.
+    /// Clearing a collapsed Past work exposes no old rows: cleared quiet threads leave the lead's visible rows even
+    /// expanded, until a new completion brings one back.
+    @Test func clearPastWorkRemovesTheSettledDisclosureAndKeepsTheRest() throws {
+        let now = Date(timeIntervalSince1970: 1)
+        var lead = agent("lead", .working, at: 8)
+        var record = OrchestratorLead()
+        var children: [Agent] = []
+        func child(_ name: String, _ status: AgentStatus, at: Double, id: Int) -> Agent {
+            var child = agent(name, status, at: at)
+            child.startedBy = StartedBy(agentID: lead.id, agentTitle: "lead", at: Double(id), depth: 1)
+            return child
+        }
+        // Settled history with its threads retained: consumed routine turns, already seen.
+        var settled: [Agent] = []
+        for (offset, name) in ["settled-done", "settled-merged", "settled-stopped"].enumerated() {
+            var worker = child(name, .done, at: Double(7 - offset), id: offset + 1)
+            worker.completedAt = 1000
+            worker.seenCompletedAt = 1000
+            settled.append(worker)
+        }
+        let done = try record.add(.init(title: "Done", brief: "Do it", kind: .research, spaceID: SpaceID()), at: now)
+        _ = record.claim(done, thread: settled[0].id, branch: "done", at: now)
+        _ = record.started(done, thread: settled[0].id, model: nil)
+        record.turnEnded(settled[0].id, text: "Found it", pullRequest: nil, at: now)
+        try record.settle(done, .done, note: "", at: now)
+        let merged = try record.add(.init(title: "Merged", brief: "Do it", spaceID: SpaceID()), at: now)
+        _ = record.claim(merged, thread: settled[1].id, branch: "merged", at: now)
+        _ = record.started(merged, thread: settled[1].id, model: nil)
+        record.turnEnded(settled[1].id, text: "Opened the pull request", pullRequest: nil, at: now)
+        record.pullRequestSeen(settled[1].id, .init(number: 1551, url: "u", merged: true), at: now)
+        let stopped = try record.add(.init(title: "Stopped", brief: "Do it", spaceID: SpaceID()), at: now)
+        _ = record.claim(stopped, thread: settled[2].id, branch: "stopped", at: now)
+        _ = record.started(stopped, thread: settled[2].id, model: nil)
+        try record.settle(stopped, .stopped, note: "", at: now)
+        children += settled
+        // Open work: running, asking the person, failed, and waiting on the running work.
+        let running = child("running", .working, at: 4, id: 4)
+        let runningWork = try record.add(.init(title: "Running", brief: "Do it", spaceID: SpaceID()), at: now)
+        _ = record.claim(runningWork, thread: running.id, branch: "running", at: now)
+        _ = record.started(runningWork, thread: running.id, model: nil)
+        children.append(running)
+        var asking = child("asking", .blocked, at: 5, id: 5)
+        asking.waitingOn = "Which one?"
+        asking.waitingReason = "which?"
+        let askingWork = try record.add(.init(title: "Asking", brief: "Do it", spaceID: SpaceID()), at: now)
+        _ = record.claim(askingWork, thread: asking.id, branch: "asking", at: now)
+        _ = record.started(askingWork, thread: asking.id, model: nil)
+        record.needsPerson(asking.id, "Pick one", tellLead: false, at: now)
+        children.append(asking)
+        let failed = child("failed", .done, at: 3, id: 6)
+        let failedWork = try record.add(.init(title: "Failed", brief: "Do it", spaceID: SpaceID()), at: now)
+        _ = record.claim(failedWork, thread: failed.id, branch: "failed", at: now)
+        _ = record.started(failedWork, thread: failed.id, model: nil)
+        record.turnFailed(failed.id, "It broke", at: now)
+        children.append(failed)
+        let next = try record.add(.init(title: "Next", brief: "Do it", spaceID: SpaceID(), after: [runningWork]), at: now)
+        // Ordinary completed children: one sent by a plain thread, one recordless under the lead with no clearing
+        // mark. Missing records alone prove nothing, so both stay visible before and after clearing unrelated work.
+        let sender = agent("sender", .idle, at: 9)
+        var plainChild = agent("plain-child", .done, at: 10)
+        plainChild.startedBy = StartedBy(agentID: sender.id, agentTitle: "sender", at: 7, depth: 1)
+        plainChild.completedAt = 800
+        plainChild.seenCompletedAt = 800
+        var legacy = agent("legacy", .done, at: 11)
+        legacy.startedBy = StartedBy(agentID: lead.id, agentTitle: "lead", at: 8, depth: 1)
+        legacy.completedAt = 700
+        legacy.seenCompletedAt = 700
+        let pinned = agent("pinned", .idle, at: 2)
+        var fresh = agent("fresh", .done, at: 1)
+        fresh.completedAt = 900
+        var pins = FleetSidebarState()
+        pins.pin(FleetRef(host: studio, agent: pinned.id))
+        lead.orchestrator = record
+        let agents = [lead] + children + [sender, plainChild, legacy, pinned, fresh]
+        func project(_ agents: [Agent]) -> SidebarLists {
+            lists([.init(id: studio, name: "Studio", state: ShepherdState(agents: agents))], state: pins)
+        }
+        func expanded(_ lists: SidebarLists) throws -> SidebarLists {
+            // Past the lead's fold: with folded children the disclosure's carrier row is hidden too.
+            let fold = try #require(lists.orchestrators.first { $0.title == "lead" }?.fold?.key)
+            return lists.presented(selected: nil, shortcuts: false, openFolds: [fold])
+        }
+        func disclosures(_ lists: SidebarLists) throws -> [(count: Int, lead: SidebarRowID)] {
+            try expanded(lists).items(collapsed: []).compactMap {
+                if case .pastWork(_, let count, let lead) = $0 { (count, lead) } else { nil }
+            }
+        }
+        let leadRow = SidebarRowID.remote(.init(hostID: studio, agentID: lead.id))
+        let before = project(agents)
+        #expect(try disclosures(before).count == 1)
+        #expect(try disclosures(before).first?.count == 3)
+        #expect(try disclosures(before).first?.lead == leadRow)
+        #expect(try expanded(before).orchestrators.map(\.title) == ["lead", "running", "asking", "failed", "legacy"])
+        #expect(try expanded(before).recents.map(\.title) == ["sender", "plain-child"])
+        #expect(SidebarDerivation.summary(try #require(agents[0].orchestrator))
+            == ["1 needs you", "1 failed", "1 working", "1 waiting", "1 merged"])
+
+        var cleared = agents
+        #expect(cleared[0].orchestrator?.clearPastWork() == 3)
+        // Across a reload: what was cleared stays cleared, and the projection reads the loaded state.
+        let reloaded = try JSONDecoder().decode(ShepherdState.self, from: JSONEncoder().encode(ShepherdState(agents: cleared)))
+        let after = project(reloaded.agents)
+        #expect(try disclosures(after).isEmpty, "no settled rows, no disclosure")
+        let kept = try #require(reloaded.agents.first { $0.id == lead.id }?.orchestrator)
+        #expect(kept.work.map(\.id) == [runningWork, askingWork, failedWork, next])
+        let nextWork = try #require(kept[next])
+        #expect(nextWork.after == [runningWork] && kept.blocker(of: nextWork) == "Waiting for W\(runningWork)")
+        #expect(SidebarDerivation.summary(kept) == ["1 needs you", "1 failed", "1 working", "1 waiting"])
+        let nested = after.orchestrators.map(\.title)
+        #expect(["settled-done", "settled-merged", "settled-stopped"].allSatisfy(nested.contains), "retained threads stay reachable")
+        #expect(after.activity.map(\.title).contains("settled-merged"), "history still reaches the #1551 thread")
+        #expect(try expanded(after).orchestrators.map(\.title) == ["lead", "running", "asking", "failed", "legacy"],
+            "clearing a collapsed Past work exposes no old rows, even expanded")
+        #expect(try expanded(after).recents.map(\.title) == ["sender", "plain-child"],
+            "ordinary completed children stay visible after clearing unrelated work")
+        #expect(after.orchestrators.first { $0.title == "lead" }?.help.contains("1 waiting") == true)
+        #expect(after.needsYou.map(\.title) == ["asking"])
+        let failedRow = try #require(after.orchestrators.first { $0.title == "failed" })
+        #expect(failedRow.subtitle?.text == "Failed")
+        #expect(failedRow.subtitle?.tone == .failed)
+        #expect(after.pinned.map(\.title) == ["pinned"])
+        #expect(after.done.map(\.title) == ["fresh"])
+
+        // A subsequent new completion brings its thread back; the other cleared quiet threads stay out.
+        var completed = reloaded.agents
+        let settledDone = try #require(completed.firstIndex { $0.name == "settled-done" })
+        completed[settledDone].completedAt = 2000
+        let latest = project(completed)
+        #expect(try expanded(latest).orchestrators.map(\.title)
+            == ["lead", "settled-done", "running", "asking", "failed", "legacy"])
+        #expect(latest.done.map(\.title) == ["fresh"], "a nested unread row reads under its lead")
+    }
+
+    /// Sent counts skip cleared quiet threads: with only one, the lead carries no "sent, back" line and shows alone,
+    /// while an unread one still counts and shows.
+    @Test func sentCountsSkipClearedQuietThreadsButKeepUnreadOnes() throws {
+        let now = Date(timeIntervalSince1970: 1)
+        var lead = agent("lead", .working, at: 3)
+        var quiet = agent("quiet", .done, at: 1)
+        quiet.startedBy = StartedBy(agentID: lead.id, agentTitle: "lead", at: 1, depth: 1)
+        quiet.completedAt = 1000
+        quiet.seenCompletedAt = 1000
+        var record = OrchestratorLead()
+        let done = try record.add(.init(title: "Done", brief: "Do it", kind: .research, spaceID: SpaceID()), at: now)
+        _ = record.claim(done, thread: quiet.id, branch: "quiet", at: now)
+        _ = record.started(done, thread: quiet.id, model: nil)
+        record.turnEnded(quiet.id, text: "Found it", pullRequest: nil, at: now)
+        try record.settle(done, .done, note: "", at: now)
+        let cleared = record.clearPastWork()
+        #expect(cleared == 1)
+        lead.orchestrator = record
+        let raw = SidebarDerivation.lists(.init(local: .init(agents: [lead, quiet])))
+        #expect(raw.orchestrators.map(\.title) == ["lead", "quiet"], "the raw lists keep it reachable")
+        #expect(raw.orchestrators.first?.subtitle == nil, "nothing visible to count")
+        #expect(raw.presented(selected: nil, shortcuts: false).orchestrators.map(\.title) == ["lead"])
+
+        var unread = agent("unread", .done, at: 2)
+        unread.startedBy = StartedBy(agentID: lead.id, agentTitle: "lead", at: 2, depth: 1)
+        unread.completedAt = 1000
+        let mixed = SidebarDerivation.lists(.init(local: .init(agents: [lead, quiet, unread])))
+        #expect(mixed.orchestrators.first?.subtitle?.text == "1 sent, 1 back")
+        #expect(mixed.presented(selected: nil, shortcuts: false).orchestrators.map(\.title) == ["lead", "unread"])
     }
 
     @Test func completionsAreTheOnesFleetStateObserved() {

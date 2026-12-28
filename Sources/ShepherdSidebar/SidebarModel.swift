@@ -127,9 +127,14 @@ public struct SidebarListRow: Identifiable, Equatable {
     struct PastDisclosure: Equatable {
         let key: String
         let count: Int
+        /// The sender whose settled threads it folds: the row it follows can be the last active child instead.
+        let lead: SidebarRowID
     }
     var pastDisclosure: PastDisclosure?
     var pastKey: String?
+    /// Cleared history on a quiet retained thread (`SidebarSentInfo.clearedQuiet`): the raw lists keep it for
+    /// navigation, history and search, while `foldingSent` leaves it out of visible rows and counts.
+    var clearedQuiet = false
 
     var sentSummary: String?
     /// Presentation only: retain the full sent summary for help and assistive technology.
@@ -216,12 +221,14 @@ extension SidebarListRow {
 }
 
 extension [SidebarListRow] {
-    /// The rows with each sender's fold set from `open` (the remembered keys), and the threads under a closed sender left out.
+    /// The rows with each sender's fold set from `open` (the remembered keys): the threads under a closed sender, past
+    /// threads under a closed disclosure, and cleared quiet threads (open or closed) are left out.
     public func foldingSent(open: Set<String>) -> [SidebarListRow] {
-        guard contains(where: { $0.fold != nil || $0.pastKey != nil }) else { return self }
+        guard contains(where: { $0.fold != nil || $0.pastKey != nil || $0.clearedQuiet }) else { return self }
         var closed: Set<SidebarRowID> = []
         var rows: [SidebarListRow] = []
         for var row in self {
+            if row.clearedQuiet { continue }
             if var fold = row.fold {
                 fold.open = open.contains(fold.key)
                 row.fold = fold

@@ -242,4 +242,186 @@ import Testing
         let next = try lead.add(draft("Next"), at: now)
         #expect(next == 2)
     }
+
+    @Test func aRoutineTurnLeavesNoUnreadWhileWorkNeedingThePersonStillDoes() throws {
+        var (lead, thread) = try inReview()
+        #expect(!lead.reportNeedsPerson(thread))
+        // A research turn settles as done: also routine.
+        var research = OrchestratorLead()
+        let found = try research.add(draft("Look", kind: .research), at: now), foundThread = AgentID()
+        _ = research.claim(found, thread: foundThread, branch: "look", at: now)
+        _ = research.started(found, thread: foundThread, model: nil)
+        research.turnEnded(foundThread, text: "Found it", pullRequest: nil, at: now)
+        #expect(!research.reportNeedsPerson(foundThread))
+        // A failure still surfaces until the lead moves it on; so does work that needs the person.
+        var failed = OrchestratorLead()
+        let bad = try failed.add(draft("Bad"), at: now), badThread = AgentID()
+        _ = failed.claim(bad, thread: badThread, branch: "bad", at: now)
+        _ = failed.started(bad, thread: badThread, model: nil)
+        failed.turnFailed(badThread, "It broke", at: now)
+        #expect(failed.reportNeedsPerson(badThread))
+        var needy = OrchestratorLead()
+        let stuck = try needy.add(draft("Stuck"), at: now), stuckThread = AgentID()
+        _ = needy.claim(stuck, thread: stuckThread, branch: "stuck", at: now)
+        _ = needy.started(stuck, thread: stuckThread, model: nil)
+        needy.needsPerson(stuckThread, "Pick one", tellLead: true, at: now)
+        #expect(needy.reportNeedsPerson(stuckThread))
+        // Threads no lead owns are left alone.
+        #expect(lead.reportNeedsPerson(AgentID()))
+    }
+
+    @Test func clearPastWorkDropsOnlySettledRowsNoOpenWorkReferences() throws {
+        var lead = OrchestratorLead()
+        let merged = try lead.add(draft("Merged"), at: now), mergedThread = AgentID()
+        _ = lead.claim(merged, thread: mergedThread, branch: "merged", at: now)
+        _ = lead.started(merged, thread: mergedThread, model: nil)
+        lead.turnEnded(mergedThread, text: "Opened the pull request", pullRequest: nil, at: now)
+        lead.pullRequestSeen(mergedThread, .init(number: 4, url: "u", merged: true), at: now)
+        let done = try lead.add(draft("Done", kind: .research), at: now), doneThread = AgentID()
+        _ = lead.claim(done, thread: doneThread, branch: "done", at: now)
+        _ = lead.started(done, thread: doneThread, model: nil)
+        lead.turnEnded(doneThread, text: "Found it", pullRequest: nil, at: now)
+        try lead.settle(done, .done, note: "", at: now)
+        let stopped = try lead.add(draft("Stopped"), at: now)
+        try lead.settle(stopped, .stopped, note: "No longer wanted", at: now)
+        // Settled, but open work still builds on it: kept.
+        let kept = try lead.add(draft("Kept", kind: .research), at: now), keptThread = AgentID()
+        _ = lead.claim(kept, thread: keptThread, branch: "kept", at: now)
+        _ = lead.started(kept, thread: keptThread, model: nil)
+        lead.turnEnded(keptThread, text: "Found it", pullRequest: nil, at: now)
+        let next = try lead.add(draft("Next", after: [kept]), at: now)
+        // Open rows stay, whatever their state.
+        let stuck = try lead.add(draft("Stuck"), at: now), stuckThread = AgentID()
+        _ = lead.claim(stuck, thread: stuckThread, branch: "stuck", at: now)
+        _ = lead.started(stuck, thread: stuckThread, model: nil)
+        lead.needsPerson(stuckThread, "Pick one", tellLead: true, at: now)
+        let bad = try lead.add(draft("Bad"), at: now), badThread = AgentID()
+        _ = lead.claim(bad, thread: badThread, branch: "bad", at: now)
+        _ = lead.started(bad, thread: badThread, model: nil)
+        lead.turnFailed(badThread, "It broke", at: now)
+        // Settled, kept by open work, still naming a row that goes: its edge is scrubbed.
+        let scrubbed = try lead.add(draft("Scrubbed", kind: .research, after: [merged]), at: now), scrubbedThread = AgentID()
+        _ = lead.claim(scrubbed, thread: scrubbedThread, branch: "scrubbed", at: now)
+        _ = lead.started(scrubbed, thread: scrubbedThread, model: nil)
+        lead.turnEnded(scrubbedThread, text: "Found it", pullRequest: nil, at: now)
+        let last = try lead.add(draft("Last", after: [scrubbed]), at: now)
+
+        #expect(lead.clearablePastWork.map(\.id) == [merged, done, stopped])
+        #expect(lead.clearPastWork() == 3)
+        #expect(lead.work.map(\.id) == [kept, next, stuck, bad, scrubbed, last])
+        #expect(lead[scrubbed]?.after == [])
+        #expect(lead.updates.contains { $0.work == scrubbed }, "a kept row's unheard news survives")
+        #expect(lead.clearedThreads == [mergedThread, doneThread])
+        #expect(lead.clearPastWork() == 0, "clearing twice clears once")
+    }
+
+    @Test func clearPastWorkNeverDropsUnheardNewsPendingOrInFlight() throws {
+        var lead = OrchestratorLead()
+        let heard = try lead.add(draft("Heard", kind: .research), at: now), heardThread = AgentID()
+        _ = lead.claim(heard, thread: heardThread, branch: "heard", at: now)
+        _ = lead.started(heard, thread: heardThread, model: nil)
+        lead.turnEnded(heardThread, text: "Found it", pullRequest: nil, at: now)
+        try lead.settle(heard, .done, note: "", at: now)
+        let pending = try lead.add(draft("Pending", kind: .research), at: now), pendingThread = AgentID()
+        _ = lead.claim(pending, thread: pendingThread, branch: "pending", at: now)
+        _ = lead.started(pending, thread: pendingThread, model: nil)
+        lead.turnEnded(pendingThread, text: "Found it", pullRequest: nil, at: now)
+        // Still listed after a failed delivery stamped it in flight.
+        let at = try #require(lead.updates.firstIndex { $0.work == pending })
+        lead.updates[at].deliveryID = UUID()
+        #expect(lead.clearablePastWork.map(\.id) == [heard])
+        #expect(lead.clearPastWork() == 1)
+        #expect(lead.work.map(\.id) == [pending])
+        #expect(lead.updates.map(\.work) == [pending], "the unheard update is never dropped")
+        // Once the lead acknowledges it, the row is eligible.
+        lead.updates.removeAll { $0.work == pending }
+        #expect(lead.clearablePastWork.map(\.id) == [pending])
+        #expect(lead.clearPastWork() == 1)
+        #expect(lead.work.isEmpty)
+        #expect(lead.clearedThreads == [heardThread, pendingThread])
+    }
+
+    @Test func stopAllClearReloadResumePreservesParkedWorkAndEdges() throws {
+        var lead = OrchestratorLead()
+        let old = try lead.add(draft("Old", kind: .research), at: now), oldThread = AgentID()
+        _ = lead.claim(old, thread: oldThread, branch: "old", at: now)
+        _ = lead.started(old, thread: oldThread, model: nil)
+        lead.turnEnded(oldThread, text: "Found it", pullRequest: nil, at: now)
+        try lead.settle(old, .done, note: "", at: now)
+        let base = try lead.add(draft("Base"), at: now), baseThread = AgentID()
+        _ = lead.claim(base, thread: baseThread, branch: "base", at: now)
+        _ = lead.started(base, thread: baseThread, model: nil)
+        lead.turnEnded(baseThread, text: "Opened the pull request", pullRequest: nil, at: now)
+        lead.pullRequestSeen(baseThread, .init(number: 1, url: "u", merged: true), at: now)
+        let failed = try lead.add(draft("Failed"), at: now), failedThread = AgentID()
+        _ = lead.claim(failed, thread: failedThread, branch: "failed", at: now)
+        _ = lead.started(failed, thread: failedThread, model: nil)
+        lead.turnFailed(failedThread, "It broke", at: now)
+        let running = try lead.add(draft("Running", after: [base]), at: now), runningThread = AgentID()
+        let claimed = lead.claim(running, thread: runningThread, branch: "running", at: now)
+        #expect(claimed)
+        _ = lead.started(running, thread: runningThread, model: nil)
+        let waiting = try lead.add(draft("Waiting", after: [failed]), at: now)
+        // Stop All parks running and waiting work, resumably.
+        lead.stop(at: now)
+        #expect(lead.work.map(\.state) == [.done, .merged, .failed, .stopped, .stopped])
+        // Clearing drops only settled history; parked rows stay, and so does what they build on.
+        #expect(lead.clearablePastWork.map(\.id) == [old])
+        #expect(lead.clearPastWork() == 1)
+        #expect(lead.work.map(\.id) == [base, failed, running, waiting])
+        #expect(lead.clearedThreads == [oldThread])
+        #expect(lead.clearablePastWork.isEmpty && lead.clearPastWork() == 0, "menu and host agree: nothing left to clear")
+        // Across a reload, Resume restores the parked work with its edges.
+        let reloaded = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        #expect(reloaded.clearedThreads == [oldThread])
+        var restored = reloaded
+        #expect(restored.resume(at: now).map(\.id) == [running])
+        #expect(restored[running]?.state == .stopped, "interrupted work waits for its thread's go-on")
+        #expect(restored[base]?.state == .merged, "parked edges pin their settled dependencies")
+        #expect(restored[waiting]?.state == .waiting)
+        #expect(restored[waiting]?.after == [failed])
+        #expect(restored[running]?.after == [base])
+        #expect(restored.work.map(\.id) == [base, failed, running, waiting])
+    }
+
+    @Test func onlyParkedStopsAreExcludedFromClear() throws {
+        var lead = OrchestratorLead()
+        let unwanted = try lead.add(draft("Unwanted"), at: now)
+        try lead.settle(unwanted, .stopped, note: "No longer wanted", at: now)
+        let deleted = try lead.add(draft("Deleted"), at: now), deletedThread = AgentID()
+        _ = lead.claim(deleted, thread: deletedThread, branch: "deleted", at: now)
+        _ = lead.started(deleted, thread: deletedThread, model: nil)
+        lead.threadGone(deletedThread, at: now)
+        let parked = try lead.add(draft("Parked"), at: now), parkedThread = AgentID()
+        _ = lead.claim(parked, thread: parkedThread, branch: "parked", at: now)
+        _ = lead.started(parked, thread: parkedThread, model: nil)
+        lead.stop(at: now)
+        #expect(lead.clearablePastWork.map(\.id) == [unwanted, deleted])
+        #expect(lead.clearPastWork() == 2)
+        #expect(lead.work.map(\.id) == [parked])
+        #expect(lead.clearedThreads.isEmpty, "threadless rows record no thread")
+    }
+
+    @Test func clearPastWorkRecordsClearedThreadsAndLegacyStatesHideNothing() throws {
+        var lead = OrchestratorLead()
+        let done = try lead.add(draft("Done", kind: .research), at: now), doneThread = AgentID()
+        _ = lead.claim(done, thread: doneThread, branch: "done", at: now)
+        _ = lead.started(done, thread: doneThread, model: nil)
+        lead.turnEnded(doneThread, text: "Found it", pullRequest: nil, at: now)
+        try lead.settle(done, .done, note: "", at: now)
+        let threadless = try lead.add(draft("Threadless", kind: .research), at: now)
+        try lead.settle(threadless, .done, note: "", at: now)
+        #expect(lead.clearPastWork() == 2)
+        #expect(lead.clearedThreads == [doneThread])
+        // The mark survives a reload.
+        let reloaded = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        #expect(reloaded.clearedThreads == [doneThread])
+        // Legacy states without the key hide nothing.
+        var legacy = String(decoding: try JSONEncoder().encode(lead), as: UTF8.self)
+        if let start = legacy.range(of: "\"clearedThreads\":["),
+           let end = legacy[start.upperBound...].range(of: "],") {
+            legacy.removeSubrange(start.lowerBound..<end.upperBound)
+        }
+        #expect(try JSONDecoder().decode(OrchestratorLead.self, from: Data(legacy.utf8)).clearedThreads.isEmpty)
+    }
 }

@@ -1586,6 +1586,7 @@ public final class SessionServer: @unchecked Sendable {
                 && ($0 != RemoteProtocol.threadGroupsCapability || threadGroupsEnabled)
                 && ($0 != RemoteProtocol.orchestratorsExperimentCapability || orchestratorsEnabled != nil)
                 && ($0 != RemoteProtocol.orchestratorsCapability || orchestratorsAvailable)
+                && ($0 != RemoteProtocol.orchestratorClearPastWorkCapability || orchestratorsAvailable)
         }
         // A retired host offers no logical Project capability at all (a separate step, not another term of the filter above).
         return retiresLogicalProjects ? offered.filter { !Self.logicalProjectCapabilities.contains($0) } : offered
@@ -5285,13 +5286,16 @@ public final class SessionServer: @unchecked Sendable {
                 made.agentID = start.agentID
                 made.orchestrator = true
                 remoteCreateAgent(id: id, request: made, client: client)
-            case .stop(let agentID), .resume(let agentID):
+            case .stop(let agentID), .resume(let agentID), .clearPastWork(let agentID):
                 let stopping = if case .stop = request { true } else { false }
+                let clearing = if case .clearPastWork = request { true } else { false }
                 let connection = ChangesUnchecked(value: client)
                 Task { @MainActor in
                     let reply: RemoteReply
                     do {
-                        if stopping { try await self.stopOrchestrator(agentID) } else { try await self.resumeOrchestrator(agentID) }
+                        if stopping { try await self.stopOrchestrator(agentID) }
+                        else if clearing { try await self.clearOrchestratorPastWork(agentID) }
+                        else { try await self.resumeOrchestrator(agentID) }
                         reply = .ok(id: id)
                     } catch { reply = .error(id: id, code: "orchestrator_failed", message: String(describing: error)) }
                     self.queue.async {
