@@ -400,11 +400,13 @@ public final class PullRequestLinks {
             guard !lookedUp || links[id]?.isOpen == true || closeNotes[id] != nil || watched.contains(id) else { continue }
             polled.insert(id)
             guard GitWorktree.isRepo(Self.cwd(of: agent, in: state)) else { continue }
-            if lookedUp, links[id]?.state == .merged {
+            if lookedUp, links[id]?.state == .merged, !watched.contains(id) {
                 // Asked afresh before the close, as the branch may have a new pull request by now.
                 guard !closing.contains(id), await closeTarget(id) != nil else { continue }
                 await refresh(id)
             } else {
+                // A watched worker keeps asking past a merged link too: its checkout may have a
+                // new pull request by now, and settling it is the desk's job either way.
                 _ = await automaticRefresh(id, usingPassAnswer: true)
             }
         }
