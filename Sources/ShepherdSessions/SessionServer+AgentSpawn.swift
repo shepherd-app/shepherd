@@ -9,6 +9,7 @@ struct LaunchFence: Sendable {
     let pane: LeafPane
     let key: LaunchProbes.Key?
     let resume: PiResume?
+    var kestrelResume: KestrelResume?
     var replacing: SessionID?
 
     static func prepared(_ original: Agent, in state: ShepherdState, replacing: SessionID? = nil) throws -> (Agent, LeafPane) {
@@ -32,7 +33,7 @@ struct LaunchFence: Sendable {
 
     func check(in state: ShepherdState, offer: HarnessOffer) throws {
         let (_, current) = try Self.prepared(agent, in: state, replacing: replacing)
-        try Self.checkAuthority(key: key, resume: resume, offer: offer)
+        try Self.checkAuthority(key: key, resume: resume, kestrelResume: kestrelResume, offer: offer)
         guard current.id == pane.id, current.cwd == pane.cwd else {
             throw AgentStartFailure(message: "The folder, harness or sign-in changed while starting. Try again.")
         }
@@ -42,7 +43,10 @@ struct LaunchFence: Sendable {
     /// credentials without re-probing, so a changed account can never authorize
     /// a launch the preflight verified under another. Tolerates Shepherd's own
     /// settings management, which the launch rewrites after the snapshot.
-    static func checkAuthority(key: LaunchProbes.Key?, resume: PiResume?, offer: HarnessOffer) throws {
+    static func checkAuthority(key: LaunchProbes.Key?, resume: PiResume?, kestrelResume: KestrelResume?, offer: HarnessOffer) throws {
+        if let kestrelResume, !kestrelResume.current {
+            throw AgentStartFailure(message: "The original Kestrel conversation changed or is no longer available.")
+        }
         if let resume, !resume.current {
             throw AgentStartFailure(message: "The original Pi conversation changed or is no longer available.")
         }
@@ -345,6 +349,10 @@ extension SessionServer {
             await fleetCredentialFence()
             StartTimeline.mark("spawn.credential-fence", agent.id.rawValue)
             try spawn.fence?.check(in: self.state, offer: harnessOffer)
+            if let proof = spawn.fence?.kestrelResume,
+               kestrelEngine?.sessionFile(sessionID: agent.effectivePiSessionID, cwd: cwd) != proof.file {
+                throw AgentStartFailure(message: "The prepared folder no longer contains the admitted Kestrel conversation.")
+            }
             do {
                 guard let harness = harnesses[engine] else {
                     throw AgentStartFailure(message: "This thread runs on \(engine.rawValue), which this Shepherd doesn't have.")
@@ -360,7 +368,8 @@ extension SessionServer {
                         return listing.defaultModel ?? listing.models.first
                     }.value
                 }
-                let thinking = spawn.takeThinkingOverride() ?? agent.thinkingLevel ?? inherited?.thinking.flatMap(ThinkingLevel.init(rawValue:))
+                let thinking = engine.launchThinking(spawn.takeThinkingOverride() ?? agent.thinkingLevel,
+                                                     inherited: inherited?.thinking.flatMap(ThinkingLevel.init(rawValue:)))
                 var launch = AgentHarnessLaunch(model: model, thinking: thinking, userHome: pi.userHome, socketPath: socketPath,
                                                 instructionsDirectory: instructions.directory)
                 launch.requiresFast = spawn.requiresFast
@@ -541,15 +550,18 @@ extension SessionServer {
 
     /// Server queue. A thread on a harness other than pi keeps its model and thinking level in its agent record, since
     /// only pi's session keeps them: what its engine now runs with is saved for its next start.
-    func rememberHarnessSetting(agentID: AgentID, model: String?, thinking: String?) {
+    func rememberHarnessSetting(agentID: AgentID, model: String?, thinking: RPCThreadState.ThinkingUpdate) {
         guard let agent = store.state.agents.first(where: { $0.id == agentID }), !agent.runsOnPi else { return }
-        let level = thinking.flatMap(ThinkingLevel.init(rawValue:))
-        guard (model != nil && model != agent.model) || (level != nil && level != agent.thinkingLevel) else { return }
+        let level: ThinkingLevel? = switch thinking {
+        case .unchanged: agent.thinkingLevel
+        case .replace(let value): value
+        }
+        guard (model != nil && model != agent.model) || level != agent.thinkingLevel else { return }
         if agent.engine == .kestrel, let model, model != agent.model { kestrelModelChanged(agentID: agentID, model: model) }
         try? mutateState { state in
             guard let index = state.agents.firstIndex(where: { $0.id == agentID }) else { return }
             if let model { state.agents[index].model = model }
-            if let level { state.agents[index].thinkingLevel = level }
+            state.agents[index].thinkingLevel = level
         }
     }
 

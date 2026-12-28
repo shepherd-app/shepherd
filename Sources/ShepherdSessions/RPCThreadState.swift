@@ -251,11 +251,17 @@ final class RPCThreadState {
         if !parked { parkEndedAt = awakeNow() }
         commit()
     }
-    private(set) var model: String?
+    private(set) var model: String? {
+        didSet {
+            if model != oldValue { thinkingLevels = nil }
+        }
+    }
     private(set) var thinking: String?
     /// The levels pi offers `model` (`get_available_thinking_levels`); nil until pi answers, or
     /// from a pi without the command.
     private(set) var thinkingLevels: [String]?
+    // Pending Muse discovery hides the control but cannot invalidate a saved choice.
+    private var thinkingLevelsPending = false
     /// The agent's service tier as the host keeps it (`Agent.serviceTier`): the server sets it
     /// whenever its state changes, and the snapshot shows it beside `serviceTiers`.
     var serviceTier: ServiceTier = .standard {
@@ -786,9 +792,24 @@ final class RPCThreadState {
     /// The engine started a run (true) or settled (false). pi's status extension reports the same over the socket;
     /// an engine with no extensions (Kestrel) has only this.
     var onRunState: ((Bool) -> Void)?
-    /// The engine took a new model or a new thinking level: the one it now runs with. Not for a replayed operation,
-    /// which changes nothing.
-    var onSettingChanged: ((_ model: String?, _ thinking: String?) -> Void)?
+    /// A missing legacy update preserves the preference. An authoritative nil clears it.
+    enum ThinkingUpdate: Equatable {
+        case unchanged
+        case replace(ThinkingLevel?)
+
+        static func reported(_ value: String?, levels: [String]?) -> Self {
+            guard let levels else {
+                // Older engines may omit both the level and the list.
+                guard let value, let level = ThinkingLevel(rawValue: value) else { return .unchanged }
+                return .replace(level)
+            }
+            guard let value, levels.contains(value) else { return .replace(nil) }
+            return .replace(ThinkingLevel(rawValue: value))
+        }
+    }
+    var onSettingChanged: ((_ model: String?, _ thinking: ThinkingUpdate) -> Void)?
+    /// A late list can invalidate a saved level, but never select a model or a default.
+    var onLevelsChanged: ((_ model: String, _ levels: [String]) -> Void)?
     /// Unlike startup idle or agent_end, pi has actually settled this turn.
     private(set) var actualTurnSettled = false
     private(set) var turnSequence = 0
@@ -1750,14 +1771,28 @@ final class RPCThreadState {
         }
         // A client reconciles its picked value on the first pull after acceptance. Publish pi's
         // effective settings first, including a thinking level clamped to what the model supports.
+        let settingGeneration = generation
         func settleSetting(_ result: Result<RPCResponse, RPCError>) {
-            guard Self.dispatchFailure(result) == nil else { settle(result); return }
+            guard Self.dispatchFailure(result) == nil, generation == settingGeneration else { settle(result); return }
+            let sequence = stateRefreshSequence &+ 1
             refreshState { [weak self] read in
-                // What the engine says it now runs with; when it can't be read back, what it accepted.
-                let read = (try? read.get())?.success == true
-                if case .setModel(_, _, _, let model) = request { self?.onSettingChanged?(read ? self?.model : model, nil) }
-                if case .setThinking(_, _, _, let level) = request { self?.onSettingChanged?(nil, read ? self?.thinking : level) }
-                settle(result)
+                defer { settle(result) }
+                guard let self, self.generation == settingGeneration, self.stateRefreshSequence == sequence else { return }
+                let success = (try? read.get())?.success == true
+                if case .setModel(_, _, _, let model) = request {
+                    // A successful read carries the new model and its effective level together.
+                    // Never reuse the previous model's level when the read fails.
+                    if success, let current = self.model {
+                        let update: ThinkingUpdate = self.thinkingLevelsPending ? .unchanged : .reported(self.thinking, levels: self.thinkingLevels)
+                        self.onSettingChanged?(current, update)
+                    } else {
+                        self.onSettingChanged?(model, .replace(nil))
+                    }
+                }
+                if case .setThinking(_, _, _, let level) = request {
+                    let value = success ? self.thinking : level
+                    self.onSettingChanged?(nil, .reported(value, levels: success ? self.thinkingLevels : nil))
+                }
             }
         }
         switch request {
@@ -2297,25 +2332,53 @@ final class RPCThreadState {
 
     // MARK: - Refresh
 
+    private var stateRefreshSequence: UInt64 = 0
+
+    static func thinkingLevelsForActiveModel(_ levels: [String], reportedFor model: String,
+                                             activeModel: String?) -> [String]? {
+        guard activeModel == model else { return nil }
+        return levels
+    }
+
     func refreshState(timeout: TimeInterval = 10, acceptLateResponse: Bool = false,
                       done: ((Result<RPCResponse, RPCError>) -> Void)? = nil) {
-        // The levels follow the model, so they are asked with the state. pi answers stdin in
-        // order, so they land just before it and ride its commit: no revision of their own.
+        // Pi answers requests in order, so its levels arrive just before state. Adapters may
+        // answer after state; in either case, bind the result to this refresh's active model.
+        stateRefreshSequence &+= 1
+        let refreshSequence = stateRefreshSequence
         let generation = generation
+        var stateArrived = false
+        var stateModel: String?
+        var stateReportedLevels = false
+        var earlyLevels: [String]?
         let receiveLevels: (Result<RPCResponse, RPCError>) -> Void = { [weak self] result in
-            guard let self, (!acceptLateResponse || self.generation == generation),
-                  case .success(let response) = result, let levels = response.thinkingLevels,
-                  levels != self.thinkingLevels else { return }
-            self.thinkingLevels = levels
+            guard let self, self.generation == generation, self.stateRefreshSequence == refreshSequence,
+                  case .success(let response) = result, let levels = response.thinkingLevels else { return }
+            guard stateArrived else {
+                earlyLevels = levels
+                return
+            }
+            guard !stateReportedLevels, let model = stateModel,
+                  let current = Self.thinkingLevelsForActiveModel(levels, reportedFor: model, activeModel: self.model) else { return }
+            // Even an unchanged empty list can be the final answer after a pending placeholder.
+            self.thinkingLevelsPending = false
+            self.onLevelsChanged?(model, current)
+            guard current != self.thinkingLevels || self.thinking.map({ !current.contains($0) }) == true else { return }
+            self.thinkingLevels = current
+            if let thinking = self.thinking, !current.contains(thinking) {
+                self.thinking = nil
+            }
+            self.commit()
         }
         session.request(.getAvailableThinkingLevels, timeout: timeout,
-                        onLateResponse: acceptLateResponse ? { receiveLevels(.success($0)) } : nil, completion: receiveLevels)
+                        onLateResponse: acceptLateResponse ? { receiveLevels(.success($0)) } : nil,
+                        completion: receiveLevels)
         let receive: (Result<RPCResponse, RPCError>) -> Void = { [weak self] result in
             var waitsForOrigins = false
             defer {
                 if !waitsForOrigins { done?(result); self?.refreshSkillsIfIdle() }
             }
-            guard let self, (!acceptLateResponse || self.generation == generation),
+            guard let self, self.generation == generation, self.stateRefreshSequence == refreshSequence,
                   case .success(let response) = result, response.success, let data = response.data else { return }
             if let id = data["sessionId"]?.stringValue, id != self.piSessionID {
                 let switched = self.piSessionID != nil
@@ -2363,10 +2426,32 @@ final class RPCThreadState {
                 self.model = nil
                 self.serviceTiers = []
             }
+            let activeModel = self.model
+            stateArrived = true
+            stateModel = activeModel
+            let reported = data["thinkingLevels"]?.arrayValue
+            let pending = reported?.isEmpty == true && data["thinkingLevelsPending"]?.boolValue == true
+            stateReportedLevels = reported != nil && !pending
+            self.thinkingLevelsPending = pending && earlyLevels == nil
+            if activeModel != nil, let reported {
+                self.thinkingLevels = stateReportedLevels ? reported.compactMap(\.stringValue) : earlyLevels ?? []
+            } else if activeModel == nil {
+                self.thinkingLevels = nil
+            } else if let activeModel, let levels = earlyLevels,
+                      let current = Self.thinkingLevelsForActiveModel(levels, reportedFor: activeModel,
+                                                                      activeModel: self.model) {
+                self.thinkingLevels = current
+            }
             self.checkpointRecovery = data["checkpointRecovery"].flatMap { value in
                 (try? JSONEncoder().encode(value)).flatMap { try? JSONDecoder().decode(NativeCheckpointRecovery.self, from: $0) }
             }
             self.thinking = data["thinkingLevel"]?.stringValue
+            // A resumed Muse session can resolve discovery before state, or
+            // include its cached list directly. Apply the same check as a late reply.
+            if let activeModel, let levels = self.thinkingLevels, reported != nil, !self.thinkingLevelsPending {
+                if let level = self.thinking, !levels.contains(level) { self.thinking = nil }
+                self.onLevelsChanged?(activeModel, levels)
+            }
             self.autoCompaction = data["autoCompactionEnabled"]?.boolValue
             self.updateContext()
             if let streaming = data["isStreaming"]?.boolValue, streaming != self.running {

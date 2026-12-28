@@ -411,10 +411,10 @@ public struct RPCResponse: Decodable, Hashable, Sendable {
     }
 
     /// `get_available_thinking_levels`' levels, in pi's order; nil when it failed (a pi without
-    /// the command) or named none.
+    /// the command). An empty successful list explicitly says the model has no level control.
     public var thinkingLevels: [String]? {
-        guard success, let levels = data?["levels"]?.arrayValue?.compactMap(\.stringValue), !levels.isEmpty else { return nil }
-        return levels
+        guard success, let levels = data?["levels"]?.arrayValue else { return nil }
+        return levels.compactMap(\.stringValue)
     }
 
     enum CodingKeys: String, CodingKey { case id, command, success, data, error }

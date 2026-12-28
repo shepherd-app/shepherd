@@ -135,7 +135,8 @@ public enum AgentLaunch {
             // Use another model (an agent not signed in): its next start takes the model picked.
             // A child space's unset startup model and thinking follow its parent spaces (`inherited`).
             model: modelOverride ?? (sessionIsFresh ? agent.model ?? inherited?.model : nil),
-            thinking: sessionIsFresh ? agent.thinkingLevel ?? inherited?.thinking.flatMap(ThinkingLevel.init(rawValue:)) : nil
+            thinking: sessionIsFresh ? AgentEngine.pi.launchThinking(agent.thinkingLevel,
+                                                                     inherited: inherited?.thinking.flatMap(ThinkingLevel.init(rawValue:))) : nil
         )
         command.env.merge(piCommandLimit(settings.harnessOptions)) { $1 }
         return command

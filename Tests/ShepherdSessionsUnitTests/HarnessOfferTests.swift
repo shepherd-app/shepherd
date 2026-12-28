@@ -38,6 +38,37 @@ struct HarnessOfferTests {
         func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand { SessionCommand(argv: [], env: [:]) }
     }
 
+    @Test func expiredClaudeRowsLoseEffortUntilConfirmedAgain() async throws {
+        let root = try makeScratchDirectory("claude-offer")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let install = root.appendingPathComponent("harnesses/claude")
+        let version = install.appendingPathComponent("versions/1.0.0")
+        try FileManager.default.createDirectory(at: version, withIntermediateDirectories: true)
+        try Data(#"{"active":"1.0.0"}"#.utf8).write(to: install.appendingPathComponent("current.json"))
+        let executable = version.appendingPathComponent("claude")
+        try Data("fixture".utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        let offer = HarnessOffer(pi: PiSetup(engine: .missing(app: root), home: root.appendingPathComponent("pi")))
+        let harness = Flaky()
+        harness.id = .claude
+        harness.signedOut = false
+        let id = "anthropic/opus"
+        harness.listed = ModelListing(models: [id], defaultModel: id, thinkingLevels: [id: ["high"]])
+        let now = Date()
+        #expect(offer.models(of: harness, clock: { now }).offeredThinkingLevels(id) == [.high])
+        let later = now.addingTimeInterval(61)
+        await withCheckedContinuation { told in
+            offer.modelsChanged = { told.resume() }
+            let pending = offer.offer(of: harness, refreshing: true, clock: { later }).listing
+            #expect(pending.models == [id] && pending.launchThinking(.high, model: id) == nil)
+        }
+        offer.modelsChanged = nil
+        #expect(offer.models(of: harness, clock: { later }).offeredThinkingLevels(id) == [.high])
+        harness.listed = nil
+        let failed = offer.models(of: harness, clock: { later.addingTimeInterval(61) })
+        #expect(failed.models == [id] && failed.launchThinking(.high, model: id) == nil)
+    }
+
     @Test func museKeepsModelsButMarksAStaleListForRetry() throws {
         // Muse is downloaded-only: the offer checks the installation before asking even a mock.
         let root = try makeScratchDirectory("muse-offer")
