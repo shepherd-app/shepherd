@@ -334,13 +334,26 @@ final class OrchestratorDesk {
         }
     }
 
+    /// Launches that run side by side: everything startable still starts, in waves, but no more than this many
+    /// thread/worktree creations run at once, so dispatching a dozen independent items doesn't stampede git worktree
+    /// locks and hook sockets. Only launches are bounded — how many workers run is still the Orchestrator's to decide.
+    static let maxConcurrentStarts = 4
+
     private func startWork(_ id: AgentID) async {
         let batch = approvals.removeValue(forKey: id)
         guard !server.drainsForUpdate, let current = lead(id) else { return }
-        // Everything that can start does: how much to run at once is the person's and the Orchestrator's to decide, not a number here.
         let next = current.startable
         await withTaskGroup(of: Void.self) { group in
-            for item in next { group.addTask { await self.start(item, for: id, approval: batch?[item]) } }
+            var inFlight = 0
+            for item in next {
+                if inFlight >= Self.maxConcurrentStarts {
+                    _ = await group.next()
+                    inFlight -= 1
+                }
+                let approval = batch?[item]
+                group.addTask { await self.start(item, for: id, approval: approval) }
+                inFlight += 1
+            }
         }
     }
 
