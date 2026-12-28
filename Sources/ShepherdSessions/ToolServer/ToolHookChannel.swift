@@ -19,11 +19,17 @@ final class ToolHookChannel {
         guard fd >= 0 else { throw MuseFailure("Could not start Shepherd's hooks.") }
         listener = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+        // Non-blocking, so the accept drain below never wedges the adapter's poll loop on a wakeup with nothing to take.
+        let flags = fcntl(fd, F_GETFL)
+        guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else {
+            throw MuseFailure("Could not start Shepherd's hooks.")
+        }
         var address = try SessionServer.socketAddress(for: path)
         let status = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
-        guard status == 0, chmod(path, 0o600) == 0, listen(fd, 64) == 0 else {
+        // The whole backlog the kernel offers: a burst of simultaneous hooks must queue, never drop.
+        guard status == 0, chmod(path, 0o600) == 0, listen(fd, SOMAXCONN) == 0 else {
             unlink(path)
             throw MuseFailure("Could not listen for Shepherd's hooks.")
         }
@@ -75,14 +81,21 @@ final class ToolHookChannel {
     }
 
     private func accept(parent: pid_t) {
-        let fd = Darwin.accept(listener.fileDescriptor, nil, nil)
-        guard fd >= 0 else { return }
-        guard trusts(fd), let pid = SessionServer.peerProcessID(of: fd), MuseToolChannel.descends(pid, from: parent, within: Self.depth) else {
-            close(fd)
-            return
+        // Drained one wakeup at a time: a burst of hooks all gets in together, and no single connection's
+        // later reads or answers happen here — each peer is serviced on its own poll events, off this loop.
+        while true {
+            let fd = Darwin.accept(listener.fileDescriptor, nil, nil)
+            guard fd >= 0 else {
+                if errno == EINTR { continue }
+                return
+            }
+            guard trusts(fd), let pid = SessionServer.peerProcessID(of: fd), MuseToolChannel.descends(pid, from: parent, within: Self.depth) else {
+                close(fd)
+                continue
+            }
+            _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+            peers[fd] = (FileHandle(fileDescriptor: fd, closeOnDealloc: true), AdapterLines(), UUID().uuidString)
         }
-        _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
-        peers[fd] = (FileHandle(fileDescriptor: fd, closeOnDealloc: true), AdapterLines(), UUID().uuidString)
     }
 }
 
@@ -111,21 +124,59 @@ public enum ShepherdToolHook {
         return .json(event, ["additionalContext": "Shepherd's hooks couldn't be reached, so this tool's result wasn't reviewed."])
     }
 
-    private static func ask(_ path: String?, _ input: [String: Any]?) -> ToolHookAnswer? {
-        guard let path, let input, var address = try? SessionServer.socketAddress(for: path) else { return nil }
+    /// How a hook asks before it fails closed and blocks the call: a burst of hooks, or a listener still binding,
+    /// looks exactly like a dead one at first, so transient failures are retried briefly with jittered backoff.
+    /// Anything else — no trust, an unreadable answer — fails closed at once. Never retried past ~1s.
+    static let attempts = 4
+    static let retryDelays: [TimeInterval] = [0.1, 0.25, 0.5]
+
+    /// - Parameter trusted: `LocalPeer.isTrusted`; a test stands in its own check.
+    static func ask(_ path: String?, _ input: [String: Any]?, trusted: (Int32) -> Bool = LocalPeer.isTrusted) -> ToolHookAnswer? {
+        guard let path, let input, (try? SessionServer.socketAddress(for: path)) != nil else { return nil }
+        for attempt in 0..<attempts {
+            if attempt > 0 {
+                let delay = retryDelays[min(attempt - 1, retryDelays.count - 1)] * Double.random(in: 0.5...1.5)
+                usleep(useconds_t(delay * 1_000_000))
+            }
+            switch askOnce(path: path, input: input, trusted: trusted) {
+            case .answered(let answer): return answer
+            case .refused: return nil
+            case .retry: continue
+            }
+        }
+        return nil
+    }
+
+    private enum Attempt {
+        case answered(ToolHookAnswer)
+        case refused
+        case retry
+    }
+
+    private static func askOnce(path: String, input: [String: Any], trusted: (Int32) -> Bool) -> Attempt {
+        guard var address = try? SessionServer.socketAddress(for: path) else { return .refused }
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return .retry }
         let status = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
-        guard status == 0, LocalPeer.isTrusted(fd) else { return nil }
+        guard status == 0 else {
+            // ENOENT is the listener binding a moment after its first hook runs.
+            let transient = [EAGAIN, ECONNREFUSED, EINTR, ETIMEDOUT, ENOENT].contains(errno)
+            close(fd)
+            return transient ? .retry : .refused
+        }
+        guard trusted(fd) else { close(fd); return .refused }
         let socket = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        guard (try? AdapterLines.write(["input": input], to: socket)) != nil else { return nil }
+        // The host drops a connection it can't read or answer, so asking again starts clean.
+        guard (try? AdapterLines.write(["input": input], to: socket)) != nil else { return .retry }
         var reply = Data()
         while !reply.contains(10) {
             let chunk = socket.availableData
-            if chunk.isEmpty { return nil }
+            if chunk.isEmpty { return .retry }
             reply.append(chunk)
         }
-        return try? JSONDecoder().decode(ToolHookAnswer.self, from: reply.prefix(while: { $0 != 10 }))
+        guard let answer = try? JSONDecoder().decode(ToolHookAnswer.self, from: reply.prefix(while: { $0 != 10 })) else { return .refused }
+        return .answered(answer)
     }
 }
