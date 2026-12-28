@@ -431,6 +431,9 @@ public final class SessionServer: @unchecked Sendable {
     /// another agent by naming it. Tests that speak as the extension from their own process set
     /// this to allow it. Read on the server queue.
     public var extensionPeerCheck: ((AgentID, pid_t?) -> Bool)?
+    /// Tests only: awaited by a Goal loop's start after its stop fence is captured and before
+    /// its cycle is created, so a test can Delete or Stop mid-launch deterministically.
+    public var cycleStartGate: (() async -> Void)?
     /// The user sent a thread a message (its composer, on this Mac or a remote client: not a
     /// peer's `agent_send`, an automation's prompt or a design comment). The agent gets the browser
     /// back if the user had taken it over. Delivered on the main actor.

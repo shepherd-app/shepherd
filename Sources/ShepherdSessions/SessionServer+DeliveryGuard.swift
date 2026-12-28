@@ -3,7 +3,7 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 
-struct AutomationStopFence: Equatable, Sendable {
+struct AutomationStopFence: Equatable, Sendable, Codable {
     var automationID: AutomationID
     var generation: UInt64
 }

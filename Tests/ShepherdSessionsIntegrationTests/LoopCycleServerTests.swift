@@ -996,4 +996,93 @@ struct LoopCycleServerTests {
         }
         #expect(prompts(in: log).isEmpty, "stale reviewed step retry must not send its opening prompt")
     }
+
+    /// A Stop or Delete landing after a schedule claim but before cycle creation must refuse
+    /// the cycle: no fresh step thread and no opening prompt to pi. "run" is the positive
+    /// control: the same launch uninterrupted creates both.
+    @Test(arguments: ["stop", "delete", "run"])
+    func stopDuringClaimedScheduledStartRefusesCycle(action: String) async throws {
+        let t0 = ISO8601DateFormatter().date(from: "2026-10-30T08:00:00Z")!
+        try await stopDuringClaimedStart(
+            action: action,
+            trigger: .schedule(AutomationSchedule(rrule: "FREQ=HOURLY;BYMINUTE=0")),
+            prepare: { h, _ in
+                await h.server.automationTriggers.setTestClock({ t0 })
+                await h.server.automationTriggers.tick()
+                await h.server.automationTriggers.setTestClock({ t0.addingTimeInterval(3700) })
+            })
+    }
+
+    /// Same as above for a GitHub claim: Stop or Delete between the labeled-issue claim and
+    /// cycle creation refuses the cycle; the control creates it.
+    @Test(arguments: ["stop", "delete", "run"])
+    func stopDuringClaimedGitHubStartRefusesCycle(action: String) async throws {
+        let t0 = ISO8601DateFormatter().date(from: "2026-10-30T08:00:00Z")!
+        let at = t0.addingTimeInterval(115)
+        let item = GitHubItem(repo: "acme/app", number: 1, isPullRequest: false, title: "Issue 1", body: "please fix",
+                              url: "https://github.com/acme/app/issues/1", createdAt: t0,
+                              author: "stranger", association: "NONE", labels: ["shepherd"], headOID: nil, updatedAt: at,
+                              events: [.init(id: "L1-\(Int(at.timeIntervalSince1970))", at: at,
+                                             activity: .labeled(label: "shepherd", actor: "maintainer"))])
+        try await stopDuringClaimedStart(
+            action: action,
+            trigger: .github([GitHubTrigger(events: [.issueLabeled], labels: ["shepherd"])]),
+            prepare: { h, _ in
+                await h.server.automationTriggers.setTestClock({ t0 })
+                await h.server.automationTriggers.setTestSource(AutomationTriggers.Source(activity: { _, _ in [] },
+                                                                                     originRepo: { _ in "acme/app" }))
+                await h.server.automationTriggers.tick()
+                await h.server.automationTriggers.setTestSource(AutomationTriggers.Source(activity: { _, _ in [item] },
+                                                                                     originRepo: { _ in "acme/app" }))
+                await h.server.automationTriggers.setTestClock({ t0.addingTimeInterval(120) })
+            })
+    }
+
+    private func stopDuringClaimedStart(action: String, trigger: AutomationTrigger,
+                                        prepare: (ScratchServer, Automation) async throws -> Void) async throws {
+        try StubPi.installAsEngine()
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let (automation, _) = try await savedLoop(on: h, trigger: trigger)
+        let log = h.dir.appendingPathComponent("pi-stdin.jsonl")
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_LOG": log.path]
+        h.server.serveAutomations(h.server.headlessAutomationHosting(launch: { [launch] in launch }, defaults: { .stub }))
+        try await prepare(h, automation)
+
+        var reaches = 0
+        var releases: [CheckedContinuation<Void, Never>] = []
+        h.server.cycleStartGate = {
+            reaches += 1
+            await withCheckedContinuation { c in releases.append(c) }
+        }
+        let tick = Task { await h.server.automationTriggers.tick() }
+        try await eventuallyOnMain("the claimed start to reach the gate") { !releases.isEmpty }
+        if action == "stop" {
+            let result = await h.server.handleAutomationRequest(.stop(automationID: automation.id))
+            guard case .ok = result else { Issue.record("stop refused: \(result)"); return }
+        } else if action == "delete" {
+            let result = await h.server.handleAutomationRequest(.delete(automationID: automation.id))
+            guard case .ok = result else { Issue.record("delete refused: \(result)"); return }
+        }
+        releases.forEach { $0.resume() }
+        await tick.value
+        h.server.cycleStartGate = nil
+        #expect(reaches == 1, "one claim starts one cycle launch")
+
+        let cycles = try await h.server.enqueue { @Sendable in try h.server.loopStore.cycles(automation.id) }
+        let steps = h.server.state.agents.filter { $0.automationOrigin?.automationID == automation.id }
+        let launches = StubPi.launches().filter { $0.env["SHEPHERD_LOOP_STEP"]?.hasPrefix(automation.id.rawValue) == true }
+        if action != "run" {
+            #expect(cycles.isEmpty, "no cycle may be created after \(action)")
+            #expect(steps.isEmpty, "no step thread may start after \(action)")
+            #expect(launches.isEmpty, "no opening prompt may reach pi after \(action)")
+        } else {
+            try await eventuallyOnMain("the Suggest thread") { self.step(.suggest, of: automation, on: h) != nil }
+            let suggest = try #require(self.step(.suggest, of: automation, on: h))
+            #expect(cycles.count == 1 && cycles[0].phase == .suggesting)
+            try await eventuallyOnMain("its pi to launch") { self.launch(of: suggest.id) != nil }
+            try await eventually("the opening prompt to reach stub pi") { @Sendable in !prompts(in: log).isEmpty }
+        }
+    }
 }

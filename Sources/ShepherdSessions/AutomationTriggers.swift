@@ -251,8 +251,12 @@ public actor AutomationTriggers {
     }
 
     private let url: URL
-    private let source: Source
-    private let clock: @Sendable () -> Date
+    private var source: Source
+    private var clock: @Sendable () -> Date
+
+    /// Tests only: stub GitHub reads and control time.
+    func setTestSource(_ source: Source) { self.source = source }
+    func setTestClock(_ clock: @escaping @Sendable () -> Date) { self.clock = clock }
     /// The host's calendar as of the last tick or status: the Mac's zone can change under a running host.
     private var calendar: Calendar
     private let currentCalendar: @Sendable () -> Calendar

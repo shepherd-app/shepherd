@@ -25,6 +25,8 @@ struct LoopRuntime: Codable {
         var waited = false
         /// Reviewed delivery guard carried across delayed step launch and opening dispatch.
         var deliveryGuard: StepDeliveryGuard? = nil
+        /// Stop fence from the cycle's launch, rechecked before the step's thread and opening.
+        var stopFence: AutomationStopFence? = nil
     }
 }
 
@@ -76,6 +78,10 @@ extension SessionServer {
     @MainActor
     func startCycle(_ automation: Automation, events: [AutomationEvent], scope: AutomationDeliveryScope? = nil) async throws {
         guard let hosting = automationHosting else { throw AgentStartFailure(message: "loops aren't served") }
+        // The launch's identity: a Stop or Delete past this point bumps the generation and
+        // both cycle creation and the step's opening delivery refuse it below.
+        let stopFence = await enqueueValue { AutomationStopFence(automationID: automation.id, generation: self.automationStopGeneration[automation.id, default: 0]) }
+        await cycleStartGate?()
         if let problem = await automationRunHistoryProblem() { throw AgentStartFailure(message: problem) }
         let trigger: String? = if events.isEmpty { "Run now" }
             // A schedule's tick, not every event without a GitHub kind: a slip, a signal and new MCP items have none either.
@@ -83,17 +89,18 @@ extension SessionServer {
             else { AutomationRunText.summary(events) }
         try await enqueue {
             if let scope { try self.checkDelivery(scope) }
-            try self.beginCycle(automation.id, trigger: trigger, events: events, scope: scope)
+            try self.beginCycle(automation.id, trigger: trigger, events: events, scope: scope, stopFence: stopFence)
         }
         hosting.triggersChanged()
     }
 
     /// Server queue.
     private func beginCycle(_ id: AutomationID, trigger: String?, events: [AutomationEvent],
-                            scope: AutomationDeliveryScope? = nil) throws {
+                            scope: AutomationDeliveryScope? = nil, stopFence: AutomationStopFence) throws {
         guard let automation = store.state.automations.first(where: { $0.id == id }), automation.loop != nil else {
             throw AgentStartFailure(message: "The loop no longer exists")
         }
+        try checkStopFence(stopFence)
         let cycles: [LoopCycle]
         do { cycles = try loopStore.cycles(id) } catch { throw AgentStartFailure(message: error.description) }
         if let open = cycles.last(where: LoopCycles.isBeforePick) {
@@ -111,7 +118,7 @@ extension SessionServer {
                                                 now: Date().timeIntervalSince1970)
         do { try loopStore.saveCycle(id, cycle) } catch { throw AgentStartFailure(message: error.description) }
         loopRuntime.cycleEvents[cycle.id] = events
-        perform(effects, automation: automation, cycle: cycle, scope: scope)
+        perform(effects, automation: automation, cycle: cycle, scope: scope, stopFence: stopFence)
     }
 
     // MARK: Events
@@ -150,7 +157,7 @@ extension SessionServer {
     /// Server queue: runs a cycle's effects. A step's thread id is reserved and recorded before the
     /// thread exists, so its first report always finds its step.
     private func perform(_ effects: [LoopCycles.Effect], automation: Automation, cycle: LoopCycle,
-                         scope: AutomationDeliveryScope? = nil) {
+                         scope: AutomationDeliveryScope? = nil, stopFence: AutomationStopFence? = nil) {
         let id = automation.id
         for effect in effects {
             switch effect {
@@ -196,7 +203,7 @@ extension SessionServer {
                 // Recorded now, started when the loop has room: its threads at once is the loop's own limit.
                 loopRuntime.waitingSteps.append(LoopRuntime.WaitingStep(automationID: id, cycleID: cycle.id, step: step,
                                                                         suggestionID: suggestionID, agentID: agentID, events: events,
-                                                                        deliveryGuard: deliveryGuard))
+                                                                        deliveryGuard: deliveryGuard, stopFence: stopFence))
                 startWaitingSteps(id)
             }
         }
@@ -259,7 +266,8 @@ extension SessionServer {
             if next.waited { _ = try? applyLoopEvent(id, cycleID: next.cycleID, .launched(next.agentID), now: now) }
             Task { @MainActor [weak self] in
                 await self?.launchLoopStep(id, cycleID: next.cycleID, step: next.step, suggestionID: next.suggestionID,
-                                           agentID: next.agentID, events: next.events, deliveryGuard: next.deliveryGuard)
+                                           agentID: next.agentID, events: next.events, deliveryGuard: next.deliveryGuard,
+                                           stopFence: next.stopFence)
             }
         }
     }
@@ -276,7 +284,8 @@ extension SessionServer {
     /// Starts a step's thread under its reserved id; a failure fails the step.
     @MainActor
     private func launchLoopStep(_ automationID: AutomationID, cycleID: UUID, step: LoopStep, suggestionID: String?,
-                                agentID: AgentID, events: [AutomationEvent], deliveryGuard: StepDeliveryGuard? = nil) async {
+                                agentID: AgentID, events: [AutomationEvent], deliveryGuard: StepDeliveryGuard? = nil,
+                                stopFence: AutomationStopFence? = nil) async {
         do {
             guard let automation = state.automations.first(where: { $0.id == automationID }), let spec = automation.loop else {
                 throw AgentStartFailure(message: "The loop no longer exists")
@@ -320,7 +329,7 @@ extension SessionServer {
                                           name: LoopPrompt.title(automation, step: step, cycle: input.cycle.number),
                                           branch: LoopPrompt.branch(automation, step: step, cycle: input.cycle.number),
                                           origin: origin, reservedID: agentID, model: stepModel?.model, thinking: stepModel?.thinking,
-                                          stepDeliveryGuard: deliveryGuard)
+                                          stepDeliveryGuard: deliveryGuard, stopFence: stopFence)
         } catch {
             let reason = "its thread didn't start (\(error))"
             let event: LoopCycles.Event
