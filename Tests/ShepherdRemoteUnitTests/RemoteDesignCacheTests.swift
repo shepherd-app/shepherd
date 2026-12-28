@@ -38,7 +38,7 @@ private final class FakeDesignHost: RemoteDesignTransport, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         requests.append(request)
-        let sha = RemoteDesignCache.sha256
+        let sha = FleetSyncProtocol.hash
         switch request {
         case .index:
             let infos = files.keys.sorted().map { RemoteDesignFileInfo(path: $0, sha256: sha(files[$0]!), size: files[$0]!.count) }
@@ -85,7 +85,7 @@ struct RemoteDesignCacheTests {
         let cache = RemoteDesignCache(directory: directory)
         let gone = RemoteDesignCache.Key(host: UUID(), design: DesignID(rawValue: "gone"))
         let kept = RemoteDesignCache.Key(host: UUID(), design: DesignID(rawValue: "kept"))
-        let data = Data("board".utf8), sha = RemoteDesignCache.sha256(data)
+        let data = Data("board".utf8), sha = FleetSyncProtocol.hash(data)
         for key in [gone, kept] {
             #expect(cache.store(data, sha256: sha, in: key))
             cache.setPaths(["A.dc.html": sha], for: key)
@@ -215,9 +215,9 @@ struct RemoteDesignCacheTests {
     @Test func bytesThatDontHashToTheirNameAreNotKept() {
         let cache = RemoteDesignCache()
         let key = RemoteDesignCache.Key(host: Self.host, design: DesignID(rawValue: "d"))
-        #expect(!cache.store(Data("evil".utf8), sha256: RemoteDesignCache.sha256(Data("good".utf8)), in: key))
-        #expect(cache.object(key, sha256: RemoteDesignCache.sha256(Data("good".utf8))) == nil)
-        #expect(cache.store(Data("good".utf8), sha256: RemoteDesignCache.sha256(Data("good".utf8)), in: key))
+        #expect(!cache.store(Data("evil".utf8), sha256: FleetSyncProtocol.hash(Data("good".utf8)), in: key))
+        #expect(cache.object(key, sha256: FleetSyncProtocol.hash(Data("good".utf8))) == nil)
+        #expect(cache.store(Data("good".utf8), sha256: FleetSyncProtocol.hash(Data("good".utf8)), in: key))
     }
 
     @Test func memoryGivesUpTheDesignsUsedLeastRecentlyButKeepsWhatPathsName() {
@@ -225,7 +225,7 @@ struct RemoteDesignCacheTests {
         let keys = ["a", "b", "c"].map { RemoteDesignCache.Key(host: Self.host, design: DesignID(rawValue: $0)) }
         for key in keys {
             let data = Self.bytes(1_000, seed: UInt8(key.design.rawValue.utf8.first!))
-            let sha = RemoteDesignCache.sha256(data)
+            let sha = FleetSyncProtocol.hash(data)
             cache.store(data, sha256: sha, in: key)
             cache.setPaths(["A.dc.html": sha], for: key)
         }
@@ -242,10 +242,10 @@ struct RemoteDesignCacheTests {
         let first = RemoteDesignCache.Key(host: Self.host, design: DesignID(rawValue: "a"))
         let second = RemoteDesignCache.Key(host: Self.host, design: DesignID(rawValue: "b"))
         let data = Self.bytes(1_000)
-        let sha = RemoteDesignCache.sha256(data)
+        let sha = FleetSyncProtocol.hash(data)
         cache.store(data, sha256: sha, in: first)
         cache.setPaths(["A.dc.html": sha], for: first)
-        cache.store(Self.bytes(1_000, seed: 9), sha256: RemoteDesignCache.sha256(Self.bytes(1_000, seed: 9)), in: second)
+        cache.store(Self.bytes(1_000, seed: 9), sha256: FleetSyncProtocol.hash(Self.bytes(1_000, seed: 9)), in: second)
         #expect(cache.file(first, path: "A.dc.html") == data)
 
         cache.remove(first)
@@ -259,6 +259,6 @@ struct RemoteDesignCacheTests {
         let files = source(fake)
         #expect(await files.projectFile("A.dc.html") == Data("<x-dc/>".utf8))
         #expect(await files.projectFile("nothing.css") == nil)
-        #expect(files.cache.paths(files.key) == ["A.dc.html": RemoteDesignCache.sha256(Data("<x-dc/>".utf8))])
+        #expect(files.cache.paths(files.key) == ["A.dc.html": FleetSyncProtocol.hash(Data("<x-dc/>".utf8))])
     }
 }

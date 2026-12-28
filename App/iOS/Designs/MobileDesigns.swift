@@ -471,13 +471,6 @@ final class MobileDesigns {
         }
     }
 
-    /// A build's agent there, while it has one.
-    func buildAgent(host: UUID, build: DesignID) -> AgentRef? {
-        guard let state = hosts.host(host)?.state, let design = state.designs.first(where: { $0.id == build }) else { return nil }
-        let agent = state.agents.first { $0.id == design.agentID } ?? state.agents.first { $0.designID == build }
-        return agent.map { AgentRef(host: host, agent: $0.id) }
-    }
-
     /// The spaces of each host that builds systems for other devices (`design.systems.v1`).
     var buildableSpaces: [(host: UUID, name: String, spaces: [Space])] {
         hosts.hosts.filter { supports($0.id, RemoteProtocol.designSystemsCapability) }.map { host in

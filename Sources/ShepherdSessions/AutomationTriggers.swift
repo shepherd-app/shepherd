@@ -158,9 +158,7 @@ public actor AutomationTriggers {
         }
     }
 
-    struct Damaged: Error, CustomStringConvertible, Equatable {
-        let description: String
-    }
+    typealias Damaged = AutomationFileDamage
 
     struct Pending: Codable, Hashable {
         var event: AutomationEvent
@@ -1318,15 +1316,7 @@ public actor AutomationTriggers {
 
     private static func readDamage(at url: URL, original: Data?, error: any Error) -> Damaged {
         ShepherdLog.error("Couldn't read automation trigger state at \(url.path): \(error)")
-        let reason: String
-        if original != nil {
-            reason = "Invalid trigger state JSON"
-        } else if (error as? CocoaError)?.code == .fileReadNoPermission {
-            reason = "Permission denied reading the trigger state file"
-        } else {
-            reason = "Couldn't read the trigger state file"
-        }
-        return Damaged(description: "\(reason): \(url.path)")
+        return Damaged("trigger state", at: url, original: original, error: error)
     }
 
     private static func notifyDamage(to host: Host) async {

@@ -545,8 +545,7 @@ struct AgentTurn: View, Equatable {
             link: subagents.count == 0 || subagentActions == nil ? nil : nativeCount(subagents.count, "subagent"),
             onLink: openFirstRun,
             onCopy: presentation.hasCopyText ? {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(presentation.copyText, forType: .string)
+                copyToClipboard(presentation.copyText)
             } : nil,
             onRetry: retry,
             timing: presentation.timing.map(SHResponseTimingModel.init))

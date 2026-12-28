@@ -421,21 +421,13 @@ final class AutomationRunLog: @unchecked Sendable {
     @discardableResult
     func agentStopped(_ agentID: AgentID, failure: String, now: Date = Date()) -> Bool {
         let time = now.timeIntervalSince1970
-        return mutate { next in
-            var changed = false
-            for (id, list) in next {
-                next[id] = list.map { run in
-                    guard run.agentID == agentID, run.endedAt == nil, run.settledAt == nil else { return run }
-                    changed = true
-                    var run = run
-                    run.result = .failed
-                    run.failure = String(failure.prefix(500))
-                    run.endedAt = time
-                    run.unread = true
-                    return run
-                }
-            }
-            return changed
+        return mutateRuns { run in
+            guard run.agentID == agentID, run.endedAt == nil, run.settledAt == nil else { return false }
+            run.result = .failed
+            run.failure = String(failure.prefix(500))
+            run.endedAt = time
+            run.unread = true
+            return true
         }
     }
 
@@ -454,37 +446,21 @@ final class AutomationRunLog: @unchecked Sendable {
     /// Clears unread dots: one run, or every run of a thread the user opened. True when any changed.
     @discardableResult
     func markRead(runID: UUID? = nil, agentID: AgentID? = nil) -> Bool {
-        mutate { next in
-            var changed = false
-            for (id, list) in next {
-                next[id] = list.map { run in
-                    guard run.unread, run.id == runID || (agentID != nil && run.agentID == agentID) else { return run }
-                    changed = true
-                    var run = run
-                    run.unread = false
-                    return run
-                }
-            }
-            return changed
+        mutateRuns { run in
+            guard run.unread, run.id == runID || (agentID != nil && run.agentID == agentID) else { return false }
+            run.unread = false
+            return true
         }
     }
 
     /// The pull request a run's thread opened. `onlySettledWithout` leaves a run still working, and one that has
     /// its pull request.
     func setPullRequest(agentID: AgentID, url: String, onlySettledWithout: Bool = false) {
-        mutate { next in
-            var changed = false
-            for (id, list) in next {
-                next[id] = list.map { run in
-                    guard run.agentID == agentID, run.pullRequestURL != url,
-                          !onlySettledWithout || (run.settledAt != nil && run.pullRequestURL == nil) else { return run }
-                    changed = true
-                    var run = run
-                    run.pullRequestURL = url
-                    return run
-                }
-            }
-            return changed
+        mutateRuns { run in
+            guard run.agentID == agentID, run.pullRequestURL != url,
+                  !onlySettledWithout || (run.settledAt != nil && run.pullRequestURL == nil) else { return false }
+            run.pullRequestURL = url
+            return true
         }
     }
 
@@ -493,18 +469,12 @@ final class AutomationRunLog: @unchecked Sendable {
     /// Threads in `keeping` (triggered runs, which outlive a relaunch) stay linked to their run.
     func closeOpenRuns(keeping: Set<AgentID> = [], now: Date = Date()) {
         let time = now.timeIntervalSince1970
-        mutate { next in
-            var changed = false
-            for (id, list) in next {
-                next[id] = list.map { run in
-                    guard run.endedAt == nil else { return run }
-                    changed = true
-                    var closed = Self.closed(run, status: nil, at: time, result: run.settledAt == nil ? .interrupted : .finished)
-                    if let agentID = run.agentID, keeping.contains(agentID) { closed.agentID = agentID }
-                    return closed
-                }
-            }
-            return changed
+        mutateRuns { run in
+            guard run.endedAt == nil else { return false }
+            var closed = Self.closed(run, status: nil, at: time, result: run.settledAt == nil ? .interrupted : .finished)
+            if let agentID = run.agentID, keeping.contains(agentID) { closed.agentID = agentID }
+            run = closed
+            return true
         }
     }
 
@@ -562,6 +532,22 @@ final class AutomationRunLog: @unchecked Sendable {
             if let run = list.last, run.endedAt == nil || (run.agentID != nil && run.settledAt == nil) { open[id] = run }
         }
         openLock.withLock { published = open }
+    }
+
+    /// Every run `change` says it changed. True when one was.
+    @discardableResult
+    private func mutateRuns(_ change: (inout AutomationRun) -> Bool) -> Bool {
+        mutate { next in
+            var changed = false
+            for (id, list) in next {
+                next[id] = list.map { run in
+                    var run = run
+                    if change(&run) { changed = true }
+                    return run
+                }
+            }
+            return changed
+        }
     }
 
     /// Applies `change` to a copy of the history and saves it; `change` returns false when it

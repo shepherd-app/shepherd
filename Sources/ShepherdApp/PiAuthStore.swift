@@ -5,6 +5,7 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSessions
+import ShepherdViews
 
 /// Shepherd's pi's sign-ins (PiAuthStates' `PiAuthStore`): the sign-in sheet while one runs,
 /// sign-outs, what pi said expired, and what agents wait on. Signing in runs pi's own login
@@ -70,10 +71,7 @@ final class PiAuthStore {
     /// Whether Settings ▸ Pi ▸ Subscriptions has Shepherd's Anthropic and Codex usage on.
     @ObservationIgnored var bundledUsage: @MainActor () -> Bool = { true }
     @ObservationIgnored var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
-    @ObservationIgnored var copy: (String) -> Void = { text in
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-    }
+    @ObservationIgnored var copy: @MainActor (String) -> Void = { copyToClipboard($0) }
 
     /// A fixed provider list (previews) is never listed again, nor its usage read, as `YourPiModel`'s fixed survey isn't read again.
     @ObservationIgnored private let fixedProviders: Bool

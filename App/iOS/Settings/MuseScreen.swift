@@ -76,7 +76,9 @@ private struct MuseAccounts: View {
                 SettingsSection("Subscription") {
                     SHListCard {
                         row(subscription, detail: account.subscription(subscription)) {
-                            if subscription.isSignedIn {
+                            if subscription.auth == .checkFailed {
+                                retry
+                            } else if subscription.isSignedIn {
                                 Button("Sign out") { confirming = true }
                                     .alert("Sign out of Muse Code?", isPresented: $confirming) {
                                         Button("Sign out", role: .destructive) { perform(.signOut, for: subscription) }
@@ -104,23 +106,29 @@ private struct MuseAccounts: View {
                 SettingsSection("API keys") {
                     SHListCard {
                         row(provider, detail: MuseAccount.key(provider)) {
-                            if provider.auth == .apiKey {
+                            if provider.auth == .checkFailed {
+                                retry
+                            } else if provider.auth == .apiKey {
                                 Button("Remove") { perform(.signOut, for: provider) }
                             } else if !provider.isSignedIn {
                                 Button("Add API key") { adding = true }
                             }
                         }
                     }
-                    if adding, !provider.isSignedIn, config.canEdit(host) { keyForm(provider) }
+                    if adding, provider.auth == .notSignedIn, config.canEdit(host) { keyForm(provider) }
                 }
                 .onDisappear { key = ""; adding = false }
             }
             if rows.isEmpty { SettingsFootnote("No Muse Code accounts available on \(host.name).") }
         } else if config.problems[host.id] != nil {
-            Button("Try again") { Task { await config.refresh(.muse, on: host) } }.buttonStyle(.shTouchPill)
+            retry.buttonStyle(.shTouchPill)
         } else {
             SettingsFootnote("Reading Muse Code accounts on \(host.name)…").shOnLongWait()
         }
+    }
+
+    private var retry: some View {
+        Button("Try again") { Task { await config.refresh(.muse, on: host) } }
     }
 
     private func row(_ provider: HostProviderStatus, detail: String, @ViewBuilder action: () -> some View) -> some View {

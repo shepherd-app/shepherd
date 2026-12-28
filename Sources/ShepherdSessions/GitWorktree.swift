@@ -167,14 +167,18 @@ public enum GitWorktree {
     /// `checkout: false` (`--no-checkout`) makes the worktree and its branch and leaves the folder empty but for its
     /// `.git` file: a fleet dispatch fills it itself, from files it already holds.
     public static func add(repo: String, branch: String, from startPoint: String? = nil, checkout: Bool = true) throws -> String {
+        let repoPath = (repo as NSString).expandingTildeInPath
+        guard !branch.isEmpty, !branch.hasPrefix("-"), !branch.contains("\0"),
+              (try? run(["-C", repoPath, "check-ref-format", "--branch", branch])) == branch + "\n" else {
+            throw Failure(message: "“\(branch)” isn’t a valid branch name.")
+        }
         let destination = destination(repo: repo, branch: branch)
         let arguments = try addArguments(destination: destination, branch: branch, from: startPoint, checkout: checkout)
-        let repo = (repo as NSString).expandingTildeInPath
         try retryingUnreadableSibling {
-            try run(["-C", repo] + parallelCheckout(repo: repo) + arguments)
+            try run(["-C", repoPath] + parallelCheckout(repo: repoPath) + arguments)
         } cleanup: {
             // git made the branch before it failed; `-b` refuses one that was there already, so this one is ours.
-            _ = try? run(["-C", repo, "branch", "-D", "--", branch])
+            _ = try? run(["-C", repoPath, "branch", "-D", "--", branch])
         }
         return destination
     }
@@ -223,18 +227,56 @@ public enum GitWorktree {
         let repoPath = (repo as NSString).expandingTildeInPath
         let remote = branch.hasPrefix("origin/")
         let local = remote ? String(branch.dropFirst("origin/".count)) : branch
-        guard !local.hasPrefix("-"), (try? run(["-C", repoPath, "check-ref-format", "--branch", local])) != nil else {
+        guard !local.isEmpty, !local.hasPrefix("-"), !local.contains("\0"),
+              (try? run(["-C", repoPath, "check-ref-format", "--branch", local])) == local + "\n" else {
             throw Failure(message: "“\(branch)” isn’t a valid branch name.")
         }
+        @discardableResult
+        func verifyCommitRef(_ ref: String) throws -> String {
+            guard (try? run(["-C", repoPath, "symbolic-ref", "--quiet", ref])) == nil else {
+                throw Failure(message: "“\(branch)” isn’t a branch.")
+            }
+            let oid = try run(["-C", repoPath, "show-ref", "--verify", "--hash", ref])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard try run(["-C", repoPath, "cat-file", "-t", oid]).trimmingCharacters(in: .whitespacesAndNewlines) == "commit" else {
+                throw Failure(message: "“\(branch)” isn’t a branch.")
+            }
+            return oid
+        }
+        let remoteOid = remote ? try verifyCommitRef("refs/remotes/origin/\(local)") : nil
         let destination = destination(repo: repo, branch: local)
         guard !FileManager.default.fileExists(atPath: destination) else { throw Failure(message: "\(destination) already exists") }
-        let hasLocal = (try? run(["-C", repoPath, "rev-parse", "--verify", "--quiet", "refs/heads/\(local)"])) != nil
+        let localRef = "refs/heads/\(local)"
+        let hasLocal = try run(["-C", repoPath, "for-each-ref", "--format=%(refname)", localRef])
+            .split(separator: "\n").contains { $0.utf8.elementsEqual(localRef.utf8) }
+        let expectedOid: String
         if remote, !hasLocal {
+            guard (try? run(["-C", repoPath, "symbolic-ref", "--quiet", localRef])) == nil else {
+                throw Failure(message: "“\(branch)” isn’t a branch.")
+            }
+            expectedOid = remoteOid!
             try retryingUnreadableSibling {
-                try run(["-C", repoPath] + parallelCheckout(repo: repoPath) + ["worktree", "add", "--track", "-b", local, "--", destination, "refs/remotes/\(branch)"])
+                try run(["-C", repoPath] + parallelCheckout(repo: repoPath)
+                        + ["worktree", "add", "--no-guess-remote", "--track", "-b", local, "--", destination, "refs/remotes/origin/\(local)"])
             } cleanup: { _ = try? run(["-C", repoPath, "branch", "-D", "--", local]) }
         } else {
-            try retryingUnreadableSibling { try run(["-C", repoPath] + parallelCheckout(repo: repoPath) + ["worktree", "add", "--", destination, local]) }
+            guard hasLocal else { throw Failure(message: "Branch “\(local)” doesn’t exist.") }
+            expectedOid = try verifyCommitRef(localRef)
+            // `git worktree add` detaches HEAD when given `refs/heads/<local>`, so pass the short
+            // name with `--no-guess-remote` and post-verify attachment to `refs/heads/<local>`
+            // at the branch commit (never detached at a same-named tag).
+            try retryingUnreadableSibling {
+                try run(["-C", repoPath] + parallelCheckout(repo: repoPath) + ["worktree", "add", "--no-guess-remote", "--", destination, local])
+            }
+        }
+        let checkedHead = try? run(["-C", destination, "symbolic-ref", "--quiet", "--no-recurse", "HEAD"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let checkedOid = try? run(["-C", destination, "rev-parse", "--verify", "HEAD"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard checkedHead == localRef, checkedOid == expectedOid else {
+            _ = try? run(["-C", repoPath, "worktree", "remove", "--force", destination])
+            if remote, !hasLocal { _ = try? run(["-C", repoPath, "branch", "-D", "--", local]) }
+            throw Failure(message: "Couldn’t attach the new worktree to branch “\(local)”.")
         }
         return (destination, local)
     }
@@ -250,28 +292,26 @@ public enum GitWorktree {
     public static func defaultBranch(repo: String, network: Bool = true) -> String? {
         let repoPath = (repo as NSString).expandingTildeInPath
         func read() -> String? {
-            guard let out = try? run(["-C", repoPath, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"]) else {
+            guard let out = try? run(["-C", repoPath, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]) else {
                 return nil
             }
-            let short = out.trimmingCharacters(in: .whitespacesAndNewlines)
-            return short.hasPrefix("origin/") ? String(short.dropFirst("origin/".count)) : short
+            let full = out.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard full.hasPrefix("refs/remotes/origin/"), full != "refs/remotes/origin/HEAD" else { return nil }
+            return String(full.dropFirst("refs/remotes/origin/".count))
         }
         if let branch = read() { return branch }
-        if network {
+        if network, BranchGit.hasSafeOrigin(cwd: repoPath) {
             _ = try? run(["-C", repoPath, "remote", "set-head", "origin", "--auto"], timeout: networkTimeout)
             if let branch = read() { return branch }
         }
         return ["main", "master"].first { name in
-            (try? run(["-C", repoPath, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/\(name)"])) != nil
+            BranchGit.hasOriginRef(cwd: repoPath, base: name)
         }
     }
 
     /// Fetch a literal branch, never an option or a refspec; false on failure (offline, no remote).
     public static func fetch(repo: String, branch: String) -> Bool {
-        let repoPath = (repo as NSString).expandingTildeInPath
-        let ref = "refs/heads/\(branch)"
-        guard (try? run(["-C", repoPath, "check-ref-format", ref])) != nil else { return false }
-        return (try? run(["-C", repoPath, "fetch", "--quiet", "--no-progress", "--", "origin", ref], timeout: networkTimeout)) != nil
+        (try? BranchGit.fetchOrigin(cwd: repo, branch: branch, allowOptionLikeName: true)) != nil
     }
 
     /// A branch the user picked as the base honours Settings ▸ Worktrees ▸ Fetch before creating
@@ -541,6 +581,64 @@ public enum GitWorktree {
         let expectedRepo = try primaryCheckout(at: repo)
         guard current.repo == expectedRepo, current.branch == branch else {
             throw Failure(message: "Checkout repository or branch changed. Checkout was kept.")
+        }
+    }
+
+    /// Automatic cleanup is not a user's confirmation to discard files.
+    /// Capture BEFORE checking safety; never adopt a later checkout as the baseline.
+    struct AutomaticClose: Sendable {
+        let repo: String
+        let path: String
+        let branch: String
+        let pushedHead: String
+        enum Policy: Sendable { case orchestrator, mergedPullRequest }
+        let policy: Policy
+        private let fingerprint: String
+
+        init(repo: String, path: String, branch: String, pushedHead: String, policy: Policy) throws {
+            guard !branch.isEmpty, path.hasPrefix("/") else { throw Failure(message: "Unknown checkout identity.") }
+            self.policy = policy
+            self.repo = repo
+            self.path = path
+            self.branch = branch
+            self.pushedHead = pushedHead
+            try verifyIdentity(worktree: path, repo: repo, branch: branch)
+            fingerprint = try deletionFingerprint(worktree: path)
+            try validate()
+        }
+
+        func validate() throws {
+            try verifyIdentity(worktree: path, repo: repo, branch: branch)
+            let root = try run(["-C", path, "rev-parse", "--show-toplevel"]).trimmingCharacters(in: .newlines)
+            guard PiHome.canonical(root) == PiHome.canonical(path) else { throw Failure(message: "Not a checkout root.") }
+            // A stable fingerprint can include dirty files hidden from status. Only
+            // ordinary cached entries (H) are eligible: -v lowercases assume-unchanged,
+            // and skip-worktree entries are S/s, including sparse checkouts.
+            let entries = try run(["-C", path, "ls-files", "-v", "-z"])
+            guard entries.split(separator: "\0").allSatisfy({ $0.hasPrefix("H ") }) else {
+                throw Failure(message: "Cannot verify hidden or nonstandard index entries.")
+            }
+            let reason = switch policy {
+            case .orchestrator: try OrchestratorDesk.closeBlocker(worktree: path, branch: branch, pushedHead: pushedHead)
+            case .mergedPullRequest: try GitWorktree.closeBlocker(worktree: path, pushedHead: pushedHead)
+            }
+            if let reason { throw Failure(message: reason) }
+            // Git can hide untracked files by configuration, and worktree remove
+            // can discard ignored files even without --force.
+            guard try run(["-C", path, "status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=none"]).isEmpty,
+                  try run(["-C", path, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]).isEmpty,
+                  try deletionFingerprint(worktree: path) == fingerprint else {
+                throw Failure(message: "Checkout changed or contains ignored files.")
+            }
+        }
+
+        func remove(verifyUnused: @MainActor @Sendable () async throws -> Void) async throws -> String? {
+            try validate()
+            try await verifyUnused()
+            try run(["-C", repo, "worktree", "remove", path])
+            // Let Git decline branch deletion when it cannot prove the merge.
+            do { try run(["-C", repo, "branch", "-d", "--", branch]); return nil }
+            catch { return branch }
         }
     }
 

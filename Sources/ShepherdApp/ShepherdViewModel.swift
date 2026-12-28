@@ -7,6 +7,7 @@ import ShepherdProtocol
 import ShepherdSessions
 import ShepherdRemote
 import ShepherdSidebar
+import ShepherdViews
 
 /// Disambiguates from SwiftUI.Tab for every file in this module.
 typealias Tab = ShepherdCore.Tab
@@ -145,10 +146,7 @@ final class ShepherdViewModel {
     /// chip's standing again.
     @ObservationIgnored var referenceDesignSignature: [DesignID: [Double]] = [:]
     /// Where Copy reference puts a reference's string: the general pasteboard (tests their own).
-    @ObservationIgnored var copyToPasteboard: (String) -> Void = { text in
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-    }
+    @ObservationIgnored var copyToPasteboard: @MainActor (String) -> Void = { copyToClipboard($0) }
     /// Rename… of a design or a design system, while its sheet is up.
     var designRename: DesignRenameRequest?
     /// An import running (its card first on Designs), and what it asks (ImportFailed,
@@ -290,6 +288,13 @@ final class ShepherdViewModel {
         didSet { sidebarDefaults.set(collapsedActivitySections.map(\.rawValue).sorted(), forKey: Self.collapsedActivitySectionsKey) }
     }
     static let collapsedActivitySectionsKey = "shepherd.sidebar.collapsedActivitySections"
+    /// The order of the Activity sidebar's sections under Needs you. This Mac app's own choice, never synced.
+    var sidebarSectionOrder = SidebarSectionOrder() {
+        didSet { sidebarDefaults.set(sidebarSectionOrder.saved, forKey: Self.sidebarSectionOrderKey) }
+    }
+    /// The section header being dragged, here rather than in the list so Escape can cancel it (`handleNavigationKeyDown`).
+    @ObservationIgnored let sidebarSectionDrag = SidebarSectionDrag()
+    static let sidebarSectionOrderKey = "shepherd.sidebar.sectionOrder"
     /// The threads pinned at the top of the Activity sidebar (Sidebar › Pinned), oldest pin first.
     /// Persisted beside the other sidebar choices; changed only by `pinThread`, `unpinThread`
     /// and `pruneSidebarPins` (ShepherdViewModel+SidebarPins).
@@ -670,6 +675,8 @@ final class ShepherdViewModel {
     var imageViewer: ImageViewerState?
     /// A file an agent edited, open over the window (OutsideFileE); nil when none is.
     var fileViewer: FileViewerState?
+    /// A question's picture open full screen (the question dock's).
+    let questionFullScreen = QuestionFullScreenCenter()
     /// Stable identity in the window environment, independent of shell geometry.
     let diagramPresentation = SHDiagramPresentation()
     /// A Mermaid diagram open full screen (its source); nil when none is.
@@ -834,7 +841,7 @@ final class ShepherdViewModel {
         self.hooks = hooks ?? HooksModel(home: hookHome, support: pi.home.deletingLastPathComponent())
         self.apps = apps ?? AppsModel(home: hookHome)
         self.mcp = mcp ?? MCPStore(dependencies: .app(pi: pi, openURL: { NSWorkspace.shared.open($0) },
-                                                      copy: ShepherdViewModel.copyToPasteboard))
+                                                      copy: copyToClipboard))
         self.installThemeMarker = themeInstaller
         self.yourPi = yourPi ?? YourPiModel(pi: pi)
         self.piAuth = piAuth ?? PiAuthStore(pi: pi)
@@ -864,6 +871,7 @@ final class ShepherdViewModel {
         }
         collapsedActivitySections = Set((sidebarDefaults.stringArray(forKey: Self.collapsedActivitySectionsKey) ?? [])
             .compactMap(SidebarActivitySection.init(rawValue:)))
+        sidebarSectionOrder = SidebarSectionOrder(saved: sidebarDefaults.stringArray(forKey: Self.sidebarSectionOrderKey) ?? [])
         sidebarPins = SidebarPins(defaults: sidebarDefaults)
         spacePins = SpacePins(defaults: sidebarDefaults)
 
@@ -1109,8 +1117,13 @@ final class ShepherdViewModel {
     /// equivalent item would be live, so a dead chord falls through
     /// unchanged. Stands down while the Settings shortcut recorder is
     /// capturing so rebinding these chords still works.
-    private func handleNavigationKeyDown(_ event: NSEvent) -> Bool {
+    func handleNavigationKeyDown(_ event: NSEvent) -> Bool {
         guard !keybindings.isRecording else { return false }
+        // Before anything else reads it: the same Escape would stop the thread's agent.
+        if event.keyCode == 53, sidebarSectionDrag.section != nil {
+            sidebarSectionDrag.cancel()
+            return true
+        }
         let chord = KeyChord(event: event)
         let needingYou = chord == keybindings.chord(for: .nextNeedingYou) || chord == keybindings.chord(for: .previousNeedingYou)
         let action = Self.navigationKeyAction(

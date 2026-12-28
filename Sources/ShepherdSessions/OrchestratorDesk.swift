@@ -161,15 +161,33 @@ final class OrchestratorDesk {
                 throw OrchestratorRefusal("W\(work)'s pull request #\(item.pullRequest?.number ?? 0) is not merged. Merge it, or finish it as stopped or needs_you.")
             }
             try await change(id) { lead, now in try lead.settle(work, state, note: note, at: now) }
-            if state != .needsYou, let thread = item.threadID { server.stopThread(thread); await close(thread, of: id) }
+            if state != .needsYou, let thread = item.threadID {
+                if state == .stopped { server.stopThread(thread) }
+                await close(thread, of: id)
+            }
             pump(id)
             return "W\(work) is \(OrchestratorText.word(state))."
         case .setFallbacks(let models):
-            let known = Set(server.modelListing().models)
-            if let unknown = models.first(where: { !known.contains($0) }) { throw OrchestratorRefusal("\(unknown) is not an available model.") }
-            try await change(id) { lead, _ in lead.fallbackModels = models }
-            return models.isEmpty ? "Work waits when its provider is limited." : "When a provider is limited, work moves to \(models.joined(separator: ", then "))."
+            let available = await availableFallbackModels(for: models)
+            let normalized = try ProviderLimit.validatedFallbacks(models, available: available)
+            try await change(id) { lead, _ in lead.fallbackModels = normalized }
+            return normalized.isEmpty ? "Work waits when its provider is limited." : "When a provider is limited, work moves to \(normalized.joined(separator: ", then "))."
         }
+    }
+
+    /// All models currently offered across enabled harnesses (`SessionServer.offeredModels().forNewThreads.models`),
+    /// fetched off the main actor and server queue because asking a harness may start a process.
+    private func availableFallbackModels(for models: [String]) async -> Set<String> {
+        guard !models.isEmpty else { return [] }
+        let server = self.server
+        let asked = Set(models.map { AgentEngine.parse($0).engine })
+        let codex = asked.contains(.codex) ? server.harnessOffer.codex : nil
+        let antigravity = asked.contains(.antigravity) ? server.harnessOffer.antigravity : nil
+        return await Task.detached(priority: .userInitiated) {
+            codex?.refresh()
+            antigravity?.refresh()
+            return Set(server.offeredModels().forNewThreads.models)
+        }.value
     }
 
     /// The Space `named` (its name or folder), or the lead's own.
@@ -261,9 +279,9 @@ final class OrchestratorDesk {
                 create(request) { done.resume(with: $0.mapError { $0 as Error }) }
             }
             if (try? await change(id, { lead, _ in lead.started(item.id, thread: thread, model: model) })) != true {
-                // Stopped, or the lead was deleted, while the checkout was made: nothing of it is wanted.
+                // The assignment disappeared during launch. Stop, but without a live
+                // assignment we cannot prove the checkout safe for automatic deletion.
                 server.stopThread(thread)
-                try await server.deleteAgentRemovingWorktree(thread)
             }
         } catch {
             let reason = (error as? RemoteCreateAgentError)?.message ?? String(describing: error)
@@ -317,26 +335,39 @@ final class OrchestratorDesk {
     /// Goes on with the first model the person approved from another provider. With none, the work waits for them.
     private func moveOffLimit(_ agent: AgentID, lead id: AgentID, reason: String) async -> Bool {
         guard let current = lead(id), let item = current.work(of: agent) else { return false }
-        let now = item.model.map(ProviderLimit.provider)
-        guard let next = current.fallbackModels.first(where: { ProviderLimit.provider($0) != now }) else {
+        let currentModel = server.state.agents.first { $0.id == agent }.flatMap { thread in
+            thread.model.flatMap { $0.isEmpty ? nil : (thread.engine ?? .pi).qualified($0) }
+        } ?? item.model
+        let limited = currentModel.map(ProviderLimit.provider)
+        let otherProvider = current.fallbackModels.filter { ProviderLimit.provider($0) != limited }
+        let candidates: [String]
+        if otherProvider.isEmpty {
+            candidates = []
+        } else {
+            let available = await availableFallbackModels(for: otherProvider)
+            candidates = ProviderLimit.fallbacks(from: current.fallbackModels, off: currentModel, available: available)
+        }
+        guard !candidates.isEmpty else {
             await note(id) { lead, now in lead.needsPerson(agent, "Its provider's limit was reached. Tell the Orchestrator which other model it may use, or continue it once the limit resets", tellLead: true, at: now) }
             tell(id)
             return true
         }
-        do {
-            try await server.setThreadModel(agent, to: next)
-            guard await deliver(OrchestratorText.moved(to: next), to: agent) else { return false }
-        } catch {
-            ShepherdLog.warning("orchestrator \(id): \(agent) could not move to \(next): \(error)")
-            return false
+        for next in candidates {
+            do {
+                try await server.setThreadModel(agent, to: next)
+                guard await deliver(OrchestratorText.moved(to: next), to: agent) else { return false }
+                await note(id) { lead, date in
+                    guard let index = lead.work.firstIndex(where: { $0.threadID == agent }) else { return }
+                    lead.work[index].model = next
+                    lead.work[index].detail = "Moved to \(next): the other provider's limit was reached"
+                    lead.work[index].updatedAt = date
+                }
+                return true
+            } catch {
+                ShepherdLog.warning("orchestrator \(id): \(agent) could not move to \(next): \(error)")
+            }
         }
-        await note(id) { lead, date in
-            guard let index = lead.work.firstIndex(where: { $0.threadID == agent }) else { return }
-            lead.work[index].model = next
-            lead.work[index].detail = "Moved to \(next): the other provider's limit was reached"
-            lead.work[index].updatedAt = date
-        }
-        return true
+        return false
     }
 
     /// GitHub's word on a worker's pull request, from `PullRequestLinks`.
@@ -359,22 +390,28 @@ final class OrchestratorDesk {
 
     /// Closes a settled thread with its checkout. One that holds work nothing else has is kept: `closeBlocker` says so.
     private func close(_ agent: AgentID, of id: AgentID) async {
-        guard let item = server.state.agents.first(where: { $0.id == agent }), item.status != .working, item.status != .blocked else { return }
+        guard let current = lead(id), let work = current.work(of: agent), current.finishedThreads.contains(agent),
+              let item = server.state.agents.first(where: { $0.id == agent }), item.status != .working, item.status != .blocked else { return }
+        var retirement = AutomaticRetirement(owner: id, work: work, agent: item)
         do {
             if let path = item.worktreePath {
+                guard let branch = item.worktreeOriginalBranch ?? item.worktreeBranch, !branch.isEmpty,
+                      let repo = server.state.spaces.first(where: { $0.id == item.spaceID })?.path else { return }
                 let head = server.pullRequestLinks?.links[agent]?.headRefOid ?? ""
-                let branch = item.worktreeOriginalBranch ?? item.worktreeBranch ?? ""
-                if let reason = try await Task.detached(operation: { try Self.closeBlocker(worktree: path, branch: branch, pushedHead: head) }).value {
+                do {
+                    retirement.checkout = try await Task.detached {
+                        try GitWorktree.AutomaticClose(repo: repo, path: path, branch: branch, pushedHead: head, policy: .orchestrator)
+                    }.value
+                } catch {
+                    let reason = error.localizedDescription
                     await note(id) { lead, _ in
-                        guard let index = lead.work.firstIndex(where: { $0.threadID == agent }) else { return }
+                        guard let index = lead.work.firstIndex(where: { $0 == work }) else { return }
                         lead.work[index].detail = "Thread kept: \(reason)"
                     }
                     return
                 }
-                try await server.deleteAgentRemovingWorktree(agent)
-            } else {
-                try await server.deleteAgent(agent)
             }
+            try await server.retireAutomatically(retirement)
             await note(id) { lead, now in lead.threadGone(agent, at: now) }
         } catch {
             ShepherdLog.warning("orchestrator \(id): kept \(agent): \(error)")
@@ -487,8 +524,39 @@ enum ProviderLimit {
         message.range(of: #"rate.?limit|usage.?limit|quota|too many requests|\b429\b"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
-    /// "anthropic" of "kestrel:anthropic/claude".
+    /// "anthropic" of "kestrel:anthropic/claude" or "meta" of "muse:meta/muse-spark-1.3".
     static func provider(_ model: String) -> String {
-        AgentEngine.parse(model).model.split(separator: "/").first.map(String.init) ?? model
+        let bare = AgentEngine.parse(model).model
+        return (bare.split(separator: "/").first.map(String.init) ?? bare).lowercased()
+    }
+
+    /// Canonicalizes `"pi:provider/id"` to `"provider/id"` while preserving non-Pi harness prefixes.
+    static func canonical(_ model: String) -> String {
+        let parsed = AgentEngine.parse(model)
+        return parsed.engine.qualified(parsed.model)
+    }
+
+    /// Validates approved fallback models against the offered multi-harness catalog.
+    static func validatedFallbacks(_ models: [String], available: Set<String>) throws(OrchestratorRefusal) -> [String] {
+        var normalized: [String] = []
+        for model in models {
+            let candidate = canonical(model)
+            guard available.contains(candidate) else {
+                throw OrchestratorRefusal("\(model) is not an available model.")
+            }
+            normalized.append(candidate)
+        }
+        return normalized
+    }
+
+    /// Eligible fallback models in preference order: available and on a different provider from `currentModel`.
+    static func fallbacks(from candidates: [String], off currentModel: String?, available: Set<String>) -> [String] {
+        let limited = currentModel.map(provider)
+        var seen = Set<String>()
+        return candidates.compactMap { candidate in
+            let normalized = canonical(candidate)
+            guard available.contains(normalized), provider(normalized) != limited, seen.insert(normalized).inserted else { return nil }
+            return normalized
+        }
     }
 }

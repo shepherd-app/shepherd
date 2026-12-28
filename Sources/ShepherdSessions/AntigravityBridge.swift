@@ -303,7 +303,9 @@ final class AntigravityBridge {
             bridge.stats = [:]
             bridge.configOptions = result.given("configOptions")
             if lost {
-                try bridge.notice("Antigravity no longer had this conversation, so a new one was started with Shepherd's copy of it.")
+                try bridge.notice(destination.usedExcerpts
+                    ? "Antigravity lost its session. The new session will use local excerpts. Full history is unchanged."
+                    : "Antigravity no longer had this conversation, so a new one was started with Shepherd's copy of it.")
             }
             try bridge.restoreMode(result, resumed: previous != nil) { bridge in
                 try bridge.applyModel { bridge in
@@ -617,13 +619,9 @@ final class AntigravityBridge {
         }
     }
 
-    private static func contextText(_ rows: [AntigravityFrame]) -> [String] {
-        rows.compactMap { $0["context"] as? Bool == false ? nil : $0["content"] as? String }
-    }
-
     /// Rows the model reads with whatever it is sent next.
     private func keepForModel(_ rows: [AntigravityFrame]) {
-        for text in Self.contextText(rows) {
+        for text in AdapterGates.contextText(rows) {
             nextReport += 1
             reports.append((nextReport, Self.reportHeader + text))
         }
@@ -757,7 +755,7 @@ final class AntigravityBridge {
             let timedOut = answer["timedOut"] as? Bool == true
             let rows = timedOut ? [gates.timeoutNote("before the turn ended")] : answer["messages"] as? [AntigravityFrame] ?? []
             try say(rows)
-            let back = Self.contextText(rows.filter { !AdapterGates.isHelperReport($0) }).joined(separator: "\n")
+            let back = AdapterGates.contextText(rows.filter { !AdapterGates.isHelperReport($0) }).joined(separator: "\n")
             if outcome == "completed", answer["continue"] as? Bool == true, !back.isEmpty {
                 lastReason = "end_turn"
                 keepForModel(rows.filter(AdapterGates.isHelperReport))

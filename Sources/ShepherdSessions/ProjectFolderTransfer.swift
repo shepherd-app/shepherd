@@ -15,9 +15,7 @@ enum ProjectFolderTransfer {
 
     static func plan(space: Space, edit: ProjectEdit, state: ShepherdState, liveDirectories: [String], protectedPaths: [String]) throws -> Plan {
         let fm = FileManager.default
-        func canonical(_ path: String) -> String {
-            URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL.resolvingSymlinksInPath().path
-        }
+        let canonical = SessionServer.canonicalFolder
         let source = canonical(space.path)
         guard let raw = edit.destinationPath, (raw as NSString).expandingTildeInPath.hasPrefix("/"), !raw.contains("\0") else {
             throw ProjectFileError("invalid_destination", "An explicit move or copy needs an absolute destinationPath.")

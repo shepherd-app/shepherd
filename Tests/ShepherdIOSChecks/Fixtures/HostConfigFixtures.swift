@@ -31,6 +31,11 @@ extension FixtureCatalog {
                                   ? "FIXTURE CHECK ok: Muse settings follow the offering Mac"
                                   : "FIXTURE CHECK FAILED: Muse settings visibility or route")
                           }),
+            FixtureScreen(name: "settings-muse-check-failed", hosts: FixtureData.configuredHosts(muse: [
+                .init(id: "meta", name: "Meta", badge: "Subscription", auth: .checkFailed,
+                      problem: "Couldn’t access Muse Code accounts. Update Muse Code on the host and try again."),
+                .init(id: "meta-api", name: "Meta", badge: "API key", auth: .apiKey)
+            ]), routes: [.settings(.muse(host: nil))], tab: .settings),
             FixtureScreen(name: "settings-muse-signed-in", hosts: FixtureData.configuredHosts(muse: FixtureData.museSignedIn),
                           routes: [.settings(.muse(host: nil))], tab: .settings),
             // Codex: signed out, signed in with its usage (the key would replace it), too old and not installed on the host.

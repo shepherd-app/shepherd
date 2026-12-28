@@ -85,16 +85,6 @@ async function bash({ command, id, excludeFromContext }, { session }) {
   return hook.result;
 }
 
-function entries({ since }, { session: { sessionManager } }) {
-  let entries = sessionManager.getEntries();
-  if (since !== undefined) {
-    const cursor = entries.findIndex(entry => entry.id === since);
-    if (cursor < 0) throw new Error(`Entry not found: ${since}`);
-    entries = entries.slice(cursor + 1);
-  }
-  return { entries: sessionManager.getHydratedEntries?.(entries) ?? entries, leafId: sessionManager.getLeafId() };
-}
-
 function sessionState(session) {
   const { model, thinkingLevel, isStreaming, isCompacting, steeringMode, followUpMode, sessionFile,
     sessionId, sessionName, autoCompactionEnabled, pendingMessageCount } = session;
@@ -135,8 +125,6 @@ const piCommands = {
   bash,
   abort_bash: (_, { session }) => session.abortBash(),
   export_html: async ({ outputPath }, { session }) => ({ path: await session.exportToHtml(outputPath) }),
-  get_entries: entries,
-  get_messages: (_, { session }) => ({ messages: session.messages }),
   get_last_assistant_text: (_, { session }) => ({ text: session.getLastAssistantText() ?? null }),
   get_tree: (_, { session: { sessionManager } }) => ({ tree: sessionManager.getTree(), leafId: sessionManager.getLeafId() }),
   get_fork_messages: (_, { session }) => ({ messages: session.getUserMessagesForForking() }),

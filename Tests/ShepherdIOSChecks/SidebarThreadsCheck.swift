@@ -48,6 +48,14 @@ struct SidebarThreadsCheck {
               "pins are saved in pin order and restored")
         check(studio.received.isEmpty && build.received.isEmpty, "pinning sends nothing to any host")
 
+        // The sections' order is this device's too: restored by a new store, gone from the preferences once it is the standard one.
+        check(sidebar.sectionOrder == nil, "no order is saved until the person changes it")
+        sidebar.setSectionOrder(["recents", "designs"])
+        check(SidebarThreads(hosts: hosts, defaults: defaults).sectionOrder == ["recents", "designs"], "the section order is saved and restored")
+        sidebar.setSectionOrder(nil)
+        check(defaults.object(forKey: SidebarThreads.sectionOrderKey) == nil, "the standard order leaves nothing saved")
+        check(studio.received.isEmpty && build.received.isEmpty, "ordering sends nothing to any host")
+
         // Move to Space goes to the thread's own host only, with the exact space; a refusal is the host's reason.
         try await AgentActions.move(studioThread, to: other.id, hosts: hosts)
         check(studio.received == [.move(spaceID: other.id)], "Studio got exactly one move (\(studio.received))")

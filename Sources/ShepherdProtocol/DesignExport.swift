@@ -266,13 +266,7 @@ public enum DesignExportTokens {
     /// The custom properties the boards reference with `var(--name)` that `tokens` declares,
     /// in `tokens`' order.
     public static func used(_ tokens: DesignTokens, in sources: [String]) -> DesignTokens {
-        var names = Set<String>()
-        for source in sources {
-            let ns = source as NSString
-            for match in variablePattern.matches(in: source, range: NSRange(location: 0, length: ns.length)) {
-                names.insert(ns.substring(with: match.range(at: 1)))
-            }
-        }
+        let names = Set(sources.flatMap(DesignReferenceReading.properties(in:)))
         return DesignTokens(colors: tokens.colors.filter { names.contains($0.name) },
                             lengths: tokens.lengths.filter { names.contains($0.name) })
     }
@@ -285,8 +279,6 @@ public enum DesignExportTokens {
         lines.append("}")
         return lines.joined(separator: "\n") + "\n"
     }
-
-    private static let variablePattern = try! NSRegularExpression(pattern: "var\\(\\s*(--[A-Za-z0-9_-]+)")
 }
 
 /// What an export of some boards reads from its design (`DesignStore.exportFiles`).

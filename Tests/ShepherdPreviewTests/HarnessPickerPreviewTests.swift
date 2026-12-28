@@ -93,6 +93,25 @@ struct HarnessPickerPreviewTests {
         }
     }
 
+    @Test(arguments: ["failed", "rejected", "loggedOut", "unknown", "running"])
+    func museAccess(_ page: String) async throws {
+        let listing = ModelListing(models: [], defaultModel: nil, enabledHarnesses: ["muse"],
+                                   failedHarnesses: page == "failed" ? ["muse"] : nil,
+                                   museEmptyReason: ModelListing.MuseEmptyReason(rawValue: page))
+        let current = page == "running" ? "muse:meta/muse-spark-1.3" : nil
+        let models = HarnessModelPicker(listing: listing.forRunningThread(current: current))
+        let state = HarnessPickerState(models, recent: [], current: current)
+        state.choose(tab: "harness:muse")
+        try await Preview.render("harness-picker-muse-" + page, size: CGSize(width: 600, height: 470)) {
+            HarnessPicker(state: state, thinking: [], currentThinking: "high", speeds: Self.speeds,
+                          currentSpeed: "standard", choose: { _ in }, chooseThinking: { _ in },
+                          chooseSpeed: { _ in }, openSettings: { _ in }, close: {})
+                .padding(SH.Space.xxl)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(Color.sh.bgWindow)
+        }
+    }
+
     /// Antigravity's page of the picker: with models, signed out, its list not read, and that list being asked for again.
     @Test(arguments: ["models", "signed-out", "failed", "retrying"])
     func antigravity(_ page: String) async throws {

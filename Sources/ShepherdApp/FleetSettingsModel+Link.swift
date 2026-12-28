@@ -96,7 +96,7 @@ extension FleetSettingsModel {
                 routes.append(FleetReportedRoute(host: host, kind: .hostname))
             }
             ssh = .found(PairTarget(hostID: found.hostID, name: found.name, port: found.port, routes: routes, expiresAt: nil,
-                                    version: [found.app, found.build].compactMap { $0 }.joined(separator: " ").nilIfEmpty))
+                                    version: [found.app, found.build].compactMap { $0 }.joined(separator: " ").nonEmpty))
         } catch let failure as FleetSSHFinder.Failure {
             ssh = .failed(failure.message)
         } catch {
@@ -132,8 +132,4 @@ extension FleetSettingsModel {
             return false
         }
     }
-}
-
-private extension String {
-    var nilIfEmpty: String? { isEmpty ? nil : self }
 }

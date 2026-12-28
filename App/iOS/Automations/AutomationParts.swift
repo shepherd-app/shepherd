@@ -78,19 +78,38 @@ struct AutomationAllRow: View, Equatable {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            if row.abilities.toggle {
-                Toggle(row.name, isOn: Binding(get: { isOn }, set: toggle))
-                    .toggleStyle(.shTouchSwitch)
-                    .labelsHidden()
-                    .disabled(busy)
-            }
+            AutomationRowToggle(row: row, isOn: isOn, busy: busy, toggle: toggle)
         }
-        .padding(.horizontal, MobileLayout.settingsRowInset)
-        .padding(.vertical, MobileLayout.settingsRowPadding)
-        .frame(maxWidth: .infinity, minHeight: MobileLayout.settingsRowHeight, alignment: .leading)
-        .background(selected ? sh.bgSelected : .clear)
-        .accessibilityElement(children: .contain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .automationRowFrame(selected: selected)
+    }
+}
+
+/// A loop or automation row's switch, where its host lets it be turned on and off.
+struct AutomationRowToggle: View {
+    let row: AutomationListRow
+    let isOn: Bool
+    let busy: Bool
+    let toggle: (Bool) -> Void
+
+    var body: some View {
+        if row.abilities.toggle {
+            Toggle(row.name, isOn: Binding(get: { isOn }, set: toggle))
+                .toggleStyle(.shTouchSwitch)
+                .labelsHidden()
+                .disabled(busy)
+        }
+    }
+}
+
+extension View {
+    /// The room, selection and accessibility a loop's row and an automation's share.
+    func automationRowFrame(selected: Bool) -> some View {
+        padding(.horizontal, MobileLayout.settingsRowInset)
+            .padding(.vertical, MobileLayout.settingsRowPadding)
+            .frame(maxWidth: .infinity, minHeight: MobileLayout.settingsRowHeight, alignment: .leading)
+            .background(selected ? Color.sh.bgSelected : .clear)
+            .accessibilityElement(children: .contain)
+            .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

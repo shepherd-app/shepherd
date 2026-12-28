@@ -490,7 +490,7 @@ extension PadDesignCanvas {
                 }
             } catch {
                 markup.finishReading(sent: nil)
-                problem = "Couldn't send the markup: \(Self.message(error))"
+                problem = "Couldn't send the markup: \(MobileDesignsError.words(error))"
             }
         }
     }
@@ -553,7 +553,7 @@ extension PadDesignCanvas {
                 markup.clearSent()
                 if let undelivered { problem = "The comments are on the canvas, but they didn't reach the design agent: \(undelivered)" }
             } catch {
-                problem = "Couldn't \(deliver ? "apply" : "keep") the comments: \(Self.message(error))"
+                problem = "Couldn't \(deliver ? "apply" : "keep") the comments: \(MobileDesignsError.words(error))"
             }
             await refreshComments()
         }

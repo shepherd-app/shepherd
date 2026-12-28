@@ -202,10 +202,11 @@ final class MobileHarnessPicker {
         }
         if case .harness(let engine) = tab, !picker.offersModels(engine) {
             let name = picker.name(of: engine)
+            let words = picker.emptyWords(engine)
             empty = picker.failedToLoad(engine)
                 ? SHHarnessEmpty(title: name, message: HarnessModelPicker.failedMessage, action: HarnessModelPicker.retryTitle, retries: true,
                                  busy: retrying, keepsSettings: current.map { AgentEngine.parse($0).engine } == engine)
-                : SHHarnessEmpty(title: HarnessModelPicker.emptyTitle(name), message: HarnessModelPicker.emptyMessage(engine, name: name),
+                : SHHarnessEmpty(title: words.title, message: words.message,
                                  action: HarnessModelPicker.settingsTitle(name))
             signIn = nil
         } else {
@@ -496,7 +497,9 @@ struct HarnessModelSheet: View {
 
     private func emptyCard(_ empty: SHHarnessEmpty) -> some View {
         VStack(alignment: .leading, spacing: SH.Space.s) {
-            Text(empty.message).shText(.caption).foregroundStyle(Color.sh.textSecondary)
+            // This sheet omits the empty title that distinguishes a rejection from logout.
+            Text(picker.settingsEngine == .muse && !empty.retries ? "\(empty.title). \(empty.message)" : empty.message)
+                .shText(.caption).foregroundStyle(Color.sh.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             Button(empty.action) {
                 if empty.retries { Task { await picker.retry(retry) } } else { openSettings(picker.settingsEngine) }

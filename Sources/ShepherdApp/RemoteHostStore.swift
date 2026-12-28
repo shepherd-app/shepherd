@@ -703,6 +703,7 @@ final class RemoteHostStore {
                         clientName: Host.current().localizedName ?? "shepherd",
                         capabilities: RemoteProtocol.clientCapabilities
                             + [RemoteProtocol.agentChildrenCapability]
+                            + (connection.isLocalHost ? [RemoteProtocol.fastSpawnConfirmationCapability] : [])
                             + [connection.isLocalHost ? RemoteProtocol.localThreadsCapability : RemoteProtocol.harnessAccountsCapability],
                         expectingHostID: expecting,
                         connectTimeout: index < routes.count - 1 ? Self.routeOpenTimeout : Self.lastRouteOpenTimeout,
@@ -994,11 +995,7 @@ final class RemoteHostStore {
 
     /// Stops or resumes an Orchestrator on the Mac it runs on.
     func orchestrator(_ target: RemoteAgentRef, stopped: Bool) async throws {
-        guard let connection = allConnections.first(where: { $0.id == target.hostID }),
-              connection.phase == .connected, let client = connection.client else {
-            throw RemoteHostClientError.disconnected
-        }
-        try await client.orchestrators(stopped ? .stop(target.agentID) : .resume(target.agentID))
+        try await client(target.hostID, connected: true).orchestrators(stopped ? .stop(target.agentID) : .resume(target.agentID))
     }
 
     /// Manage one of a host's automations, or read its runs.

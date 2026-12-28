@@ -228,7 +228,7 @@ public final class BrowserTunnelHub: @unchecked Sendable {
     }
 
     /// Closes `fd` so the peer sees a reset, not a clean end.
-    private static func reset(_ fd: Int32) {
+    static func reset(_ fd: Int32) {
         var linger = linger(l_onoff: 1, l_linger: 0)
         _ = setsockopt(fd, SOL_SOCKET, SO_LINGER, &linger, socklen_t(MemoryLayout<linger>.size))
         Darwin.close(fd)

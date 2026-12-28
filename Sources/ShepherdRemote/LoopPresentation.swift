@@ -395,8 +395,7 @@ public enum LoopWords {
     /// "Cycle 7, started 09:00 on schedule" for the card; "Started today 09:00 on schedule" beside the cycle's title.
     public static func started(_ cycle: LoopCycle, now: Date = Date(), calendar: Calendar = .current) -> String {
         let date = Date(timeIntervalSince1970: cycle.startedAt)
-        let parts = calendar.dateComponents([.hour, .minute], from: date)
-        let clock = String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+        let clock = InstructionsPresentation.clock(date, timeZone: calendar.timeZone)
         let day = calendar.isDate(date, inSameDayAs: now) ? "today " : calendar.isDateInYesterday(date) ? "yesterday " : ""
         let why = cycle.trigger.map { " · " + $0 } ?? ""
         return "Started \(day)\(clock)\(why)"
@@ -405,8 +404,7 @@ public enum LoopWords {
     /// The day column of a journal row: "Today", "Yesterday", "Sep 27"; with the time on today's.
     public static func journalDay(_ at: Double, now: Date = Date(), calendar: Calendar = .current, locale: Locale = .current) -> (day: String, time: String?) {
         let date = Date(timeIntervalSince1970: at)
-        let parts = calendar.dateComponents([.hour, .minute], from: date)
-        let clock = String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+        let clock = InstructionsPresentation.clock(date, timeZone: calendar.timeZone)
         if calendar.isDate(date, inSameDayAs: now) { return ("Today", clock) }
         if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) {
             return ("Yesterday", nil)
@@ -686,22 +684,20 @@ public struct LoopSpecForm: Equatable, Sendable {
     }
 
     public func metricSpec() throws(LoopFormError) -> LoopMetricSpec? {
-        do {
-            let text = metricText.trimmingCharacters(in: .whitespacesAndNewlines)
-            let source: LoopMetricSpec.Source
-            switch metricKind {
-            case .none: return nil
-            case .command: source = .command(text)
-            case .ci: source = .ci(workflow: text, measure: ciMeasure, runs: ciRuns)
-            case .githubCount: source = .githubCount(query: text)
-            case .agent: source = .agent(description: text)
-            case .mcp: source = .mcp(mcpMetric.call, path: mcpMetric.trimmedPath)
-            }
-            let typed = target.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
-            guard let value = Double(typed), value.isFinite else { throw LoopFormError("The target must be a number in \(unit.isEmpty ? "the metric's unit" : unit).") }
-            return LoopMetricSpec(source: source, unit: unit.trimmingCharacters(in: .whitespaces), better: better, target: value,
-                                  intervalSeconds: intervalSeconds, slipPercent: slipPercent)
+        let text = metricText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let source: LoopMetricSpec.Source
+        switch metricKind {
+        case .none: return nil
+        case .command: source = .command(text)
+        case .ci: source = .ci(workflow: text, measure: ciMeasure, runs: ciRuns)
+        case .githubCount: source = .githubCount(query: text)
+        case .agent: source = .agent(description: text)
+        case .mcp: source = .mcp(mcpMetric.call, path: mcpMetric.trimmedPath)
         }
+        let typed = target.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
+        guard let value = Double(typed), value.isFinite else { throw LoopFormError("The target must be a number in \(unit.isEmpty ? "the metric's unit" : unit).") }
+        return LoopMetricSpec(source: source, unit: unit.trimmingCharacters(in: .whitespaces), better: better, target: value,
+                              intervalSeconds: intervalSeconds, slipPercent: slipPercent)
     }
 
     /// The definition to save: nil for a Run loop. Throws what's wrong, in the host's words.

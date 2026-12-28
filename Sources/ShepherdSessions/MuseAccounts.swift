@@ -55,7 +55,14 @@ public struct MuseAccounts: Sendable {
     }
 
     package func inventory() -> [HostProviderStatus] {
-        var subscription = HostProviderStatus(id: "meta", name: "Meta", badge: "Subscription", auth: .notSignedIn)
+        inventory {
+            let answer = try exchange(.read)
+            return (answer.state, answer.label)
+        }
+    }
+
+    func inventory(read: () throws -> (state: String?, label: String?)) -> [HostProviderStatus] {
+        var subscription = HostProviderStatus(id: "meta", name: "Meta", badge: "Subscription", auth: .checkFailed)
         var key = HostProviderStatus(id: "meta-api", name: "Meta", badge: "API key", auth: .notSignedIn)
         do {
             if try readKey() != nil {
@@ -63,14 +70,18 @@ public struct MuseAccounts: Sendable {
                 key.detail = "Saved in Shepherd · overrides subscription"
             }
         } catch {
+            key.auth = .checkFailed
             key.problem = MuseKey.unavailable.message
         }
         do {
-            let state = try exchange(.read)
-            if state.state == "accountLogin" {
+            let state = try read()
+            switch state.state {
+            case "loggedOut": subscription.auth = .notSignedIn
+            case "accountLogin":
                 subscription.auth = .signedIn
                 subscription.detail = state.label
                 if key.auth != .apiKey, key.problem == nil { MuseUsage.apply(to: &subscription, home: home) }
+            default: throw Self.unsupported
             }
         } catch let error as RemoteCreateAgentError {
             subscription.problem = error.message
@@ -87,8 +98,9 @@ public struct MuseAccounts: Sendable {
     }
 
     package func logout() throws {
-        _ = try exchange(.logout)
-        Self.clearKeychainMetaSlot(home: home)
+        try FleetMuseAuth.logout(home: home) { validate in
+            try exchange(.logout, beforeLogout: validate).state == "loggedOut"
+        }
         MuseUsage.clear(home: home)
     }
 
@@ -128,9 +140,13 @@ public struct MuseAccounts: Sendable {
         let id: Int?
         let method: String?
         let result, params: Payload?
+        // Never decode or surface provider error text. A response with both an
+        // error and a result cannot confirm a login or logout.
+        struct RPCError: Decodable {}
+        let error: RPCError?
     }
 
-    private func exchange(_ operation: Operation, challenge: (@Sendable (String, String) -> Void)? = nil) throws -> Frame.Payload {
+    private func exchange(_ operation: Operation, beforeLogout: @escaping () throws -> Void = {}, challenge: (@Sendable (String, String) -> Void)? = nil) throws -> Frame.Payload {
         guard let executable = executable() else { throw RemoteCreateAgentError("Install Muse Code on the host first.") }
         var environment = MuseHarness.environment(home: home, inherited: ProcessInfo.processInfo.environment)
         environment.removeValue(forKey: "META_API_KEY")
@@ -156,7 +172,7 @@ public struct MuseAccounts: Sendable {
                         answer = frame.params
                         return nil
                     }
-                    guard frame.id == expected, let result = frame.result else { throw Self.unsupported }
+                    guard frame.id == expected, frame.method == nil, frame.error == nil, let result = frame.result else { throw Self.unsupported }
                     expected += 1
                     switch frame.id {
                     case 1:
@@ -176,7 +192,8 @@ public struct MuseAccounts: Sendable {
                         case .login:
                             outgoing.append(Data(#"{"jsonrpc":"2.0","id":3,"method":"account/loginStart","params":{"type":"deviceCode"}}"#.utf8) + [10])
                         case .logout:
-                            guard result.state == "accountLogin" else { answer = result; return nil }
+                            guard result.state == "accountLogin" else { answer = Frame.Payload(); return nil }
+                            try beforeLogout()
                             outgoing.append(Data(#"{"jsonrpc":"2.0","id":3,"method":"account/logout"}"#.utf8) + [10])
                         }
                     case 3 where operation == .logout:

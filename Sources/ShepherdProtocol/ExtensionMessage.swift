@@ -117,7 +117,7 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
     /// `model` and `thinking` pin the new thread's model and reasoning level; nil takes Shepherd's defaults. `place` says where it works
     /// (nil: Settings ▸ Agents); `branch` names a worktree's branch, an existing one or a new one.
     case spawnAgent(id: Int, agentID: AgentID, cwd: String, prompt: String, model: String? = nil, thinking: String? = nil,
-                    place: SpawnPlace? = nil, branch: String? = nil)
+                    place: SpawnPlace? = nil, branch: String? = nil, speed: ServiceTier? = nil)
     /// Move an inactive ordinary thread to a registered space on this host.
     case moveAgent(id: Int, agentID: AgentID, targetAgentID: AgentID, spaceID: SpaceID)
     case renameAgent(id: Int, agentID: AgentID, targetAgentID: AgentID?, name: String)
@@ -323,14 +323,13 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
         case paneID, axis, cwd, relativeTo, command, text, submit, reference
         case title, body
         case prompt, enabled, start, deleteAfterRun, settings, automationID, targetAgentID, targetAgentIDs, request, requestID, result, delivery, spaceID, deliveryID
-        case model, thinking, host, dispatchID, task, place, branch
+        case model, thinking, host, dispatchID, task, place, branch, speed
         case error
         case line, reason, file
         case designID, path, source, baseRevision, changes, commentID, edits, tokens, query, options
         case namespace, system
         case call, proposals
         case what
-        case server, challenge, report
         case parentPath, create, projectID, expectedRevision, projectScopes, userTimestamp, bashScope
         case seq, mark, at, expiresAt
         case action, lines, details, appEdit
@@ -552,7 +551,8 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
                 model: try c.decodeIfPresent(String.self, forKey: .model),
                 thinking: try c.decodeIfPresent(String.self, forKey: .thinking),
                 place: try? c.decodeIfPresent(SpawnPlace.self, forKey: .place),
-                branch: try c.decodeIfPresent(String.self, forKey: .branch)
+                branch: try c.decodeIfPresent(String.self, forKey: .branch),
+                speed: c.contains(.speed) ? try c.decode(ServiceTier.self, forKey: .speed) : nil
             )
         case .fleetListHosts:
             self = .fleetListHosts(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID))
@@ -1045,7 +1045,7 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
             try c.encode(agentID, forKey: .agentID)
             try c.encode(targetAgentID, forKey: .targetAgentID)
             try c.encode(spaceID, forKey: .spaceID)
-        case .spawnAgent(let id, let agentID, let cwd, let prompt, let model, let thinking, let place, let branch):
+        case .spawnAgent(let id, let agentID, let cwd, let prompt, let model, let thinking, let place, let branch, let speed):
             try c.encode(Kind.spawnAgent, forKey: .type)
             try c.encode(id, forKey: .id)
             try c.encode(agentID, forKey: .agentID)
@@ -1055,6 +1055,7 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
             try c.encodeIfPresent(thinking, forKey: .thinking)
             try c.encodeIfPresent(place, forKey: .place)
             try c.encodeIfPresent(branch, forKey: .branch)
+            try c.encodeIfPresent(speed, forKey: .speed)
         case .fleetListHosts(let id, let agentID):
             try c.encode(Kind.fleetListHosts, forKey: .type)
             try c.encode(id, forKey: .id)

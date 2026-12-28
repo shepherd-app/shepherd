@@ -92,11 +92,7 @@ public final class WorktreeQueries {
             }
             return .worktreeOperation(operation)
         }
-        let operationID: UUID?
-        switch query {
-        case .deleteWorktree(let id, _, _): operationID = id
-        default: operationID = nil
-        }
+        let operationID: UUID? = if case .deleteWorktree(let id, _, _) = query { id } else { nil }
         if let id = operationID, let operation = operations[id] {
             guard operationAgents[id] == agentID else { throw RemoteCreateAgentError("Operation belongs to another agent") }
             return .worktreeOperation(operation)
@@ -403,6 +399,10 @@ extension SessionServer {
             return .branchStatus(RemoteBranchStatus(base: git.base, behind: git.behind, additions: git.additions, deletions: git.deletions,
                                                     pull: git.base == branch ? nil : await pull, conflict: conflict(stopped)))
         case .branchUpdate(let base, let rebase):
+            let recorded = agent.worktreeBase
+            let recordedName = recorded.map(BranchCardGitReader.baseName)
+            let requireOrigin = recorded?.hasPrefix("origin/") ?? true
+            let branch = agent.checkout?.branch ?? agent.worktreeBranch
             // Update rewrites the tree for the person: no turn running meanwhile takes it for the agent's.
             let span = UUID()
             try? changes.personWriteBegan(span, agentID: agentID, paths: nil)
@@ -412,7 +412,12 @@ extension SessionServer {
             let limit = BranchGit.deviceUpdateTimeout
             // The device's dialog says the base is fetched first, and it shows nothing but a failure.
             let outcome = try await Task.detached {
-                try BranchGit.update(cwd: cwd, base: base, rebase: rebase, timeout: limit, requiresFetch: true)
+                let allowed = recordedName ?? BranchCardGitReader.read(cwd: cwd, base: nil).base
+                guard let allowed, allowed.utf8.elementsEqual(base.utf8), let branch else {
+                    throw BranchGit.Failure(message: "Refresh the thread’s branch and base before updating.")
+                }
+                return try BranchGit.update(cwd: cwd, base: allowed, rebase: rebase, timeout: limit,
+                                            requiresFetch: true, expectedBranch: branch, requireOrigin: requireOrigin)
             }.value
             if case .conflict(let stopped) = outcome { return .branchUpdate(conflict(stopped)) }
             return .branchUpdate(nil)

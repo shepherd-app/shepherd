@@ -25,6 +25,7 @@ public struct AgentHarnessLaunch: Sendable {
     public var options: HarnessSettings.Values = [:]
     /// Only the thread that started it keeps this one from full access, and that thread asks because of Ask before acting.
     public var askedByStarter = false
+    var requiresFast = false
     public var toolEnvironment: [String: String] = [:]
     /// Settings ▸ Tools ▸ MCP servers that a pi thread in the same folder would get (`KestrelMCP`). Shepherd's own
     /// tools are not among them.
@@ -431,11 +432,11 @@ final class HarnessOffer: @unchecked Sendable {
     func name(of model: String) -> String? { lock.withLock { names[model] } }
 
     /// A harness's models, asked for at most once a minute: the ask starts a process and may reach a provider. An ask that
-    /// fails leaves the list this runtime gave last, and is tried again sooner. `failed`: there is no list to give
-    /// because the ask failed (`AgentHarness.listingFailed`).
+    /// fails leaves the list this runtime gave last, and is tried again sooner. `failed`: the ask failed
+    /// (`AgentHarness.listingFailed`) and there's no list, or Muse has only a stale list.
     ///
-    /// `refreshing`: a picker's read, which never waits where there is any earlier list, from before a sign-in, an update or the
-    /// host's start too. That one is given as it is and asked for again in the background; `modelsChanged` says when that found
+    /// `refreshing`: a picker's read, which can reuse an earlier list, even from before a sign-in, an update or the host's
+    /// start, but not an expired Muse account answer. Background refresh calls `modelsChanged` when it found
     /// something else. Whoever decides on the answer once (a loop's run, a thread's start) waits for a current one instead.
     func offer(of harness: any AgentHarness, refreshing inBackground: Bool = false,
                clock: @escaping () -> Date = { Date() }) -> (listing: ModelListing, failed: Bool) {
@@ -446,7 +447,9 @@ final class HarnessOffer: @unchecked Sendable {
         let kept = lock.withLock { cache[harness.id] }
         if let kept, kept.runtime == runtime {
             if clock() < kept.until { return (kept.listing, kept.failed) }
-            if inBackground {
+            // Don't return an expired logout/rejection while rechecking it. With
+            // no models to show this is the same as a cold read.
+            if inBackground, kept.listing.museEmptyReason == nil {
                 refresh(harness, clock: clock)
                 return (kept.listing, kept.failed)
             }
@@ -472,9 +475,11 @@ final class HarnessOffer: @unchecked Sendable {
         let listing: ModelListing, lifetime: TimeInterval, failed: Bool, answered: Bool
         do {
             listing = try harness.models { [weak self] in self?.revise(harness, to: $0, runtime: runtime, version: request) }
-            lifetime = 60
-            failed = false
-            answered = true
+            // Muse discovery may return saved rows alongside an inconclusive
+            // account check. Show the rows with retry, not as a fresh answer.
+            failed = listing.failedHarnesses?.contains(harness.id.rawValue) == true
+            lifetime = failed ? 10 : 60
+            answered = !failed
         } catch {
             ShepherdLog.warning("\(harness.name) didn't list its models: \(error)")
             // The list from before the host started stands in too, but never for a harness that is signed out, or since an account change.
@@ -482,11 +487,13 @@ final class HarnessOffer: @unchecked Sendable {
             let (last, before) = lock.withLock {
                 (cache[harness.id], unread && versions[harness.id, default: 0] == 0 ? earlier[harness.id] : nil)
             }
-            listing = last.flatMap { $0.runtime == runtime ? $0.listing : nil } ?? before
+            listing = last.flatMap { $0.runtime == runtime && $0.listing.museEmptyReason == nil ? $0.listing : nil } ?? before
                 ?? ModelListing(models: [], defaultModel: nil)
             // Short, but kept: a thread's start asks too, and must not wait out the same failure again.
             lifetime = 10
-            failed = listing.models.isEmpty && unread
+            // Muse can return saved models even without a usable account. Keep them
+            // available, but surface the failed check beside them and allow retry.
+            failed = unread && (listing.models.isEmpty || harness.id == .muse)
             // Signed out is an answer, whichever way a harness says it.
             answered = listing.models.isEmpty && !failed
         }
@@ -628,6 +635,7 @@ extension ModelListing {
             for (id, value) in theirs ?? [:] { all[engine.qualified(id)] = value }
             return all.isEmpty ? nil : all
         }
+        if engine == .muse { museEmptyReason = other.museEmptyReason }
         newThreadModels = (newThreadModels ?? []) + ids(other.models)
         // nil is "the host does not say", which keeps every control: only add to what is said.
         if let plain = other.withoutThinking, !plain.isEmpty { withoutThinking = (withoutThinking ?? []) + ids(plain) }
@@ -673,4 +681,10 @@ public enum AgentHarnesses {
         }
         return rows
     }
+}
+
+/// Why a harness can't start or list its models, in words for the person.
+struct HarnessProblem: LocalizedError, CustomStringConvertible {
+    let description: String
+    var errorDescription: String? { description }
 }

@@ -127,8 +127,9 @@ extension ShepherdViewModel {
         let source = sidebarSource
         let pins = sidebarPins
         let seen = sidebarSeenCompletions
-        if let cached = sidebarListsCache, cached.source == source, cached.pins == pins, cached.seen == seen { return cached.lists }
-        let lists = SidebarDerivation.lists(source, pins: pins, seen: seen)
+        if let cached = sidebarListsCache, cached.source == source, cached.pins == pins, cached.seen == seen, cached.lists.order == sidebarSectionOrder { return cached.lists }
+        var lists = SidebarDerivation.lists(source, pins: pins, seen: seen)
+        lists.order = sidebarSectionOrder
         sidebarListsCache = (source, pins, seen, lists)
         return lists
     }

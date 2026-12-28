@@ -86,16 +86,6 @@ extension ReviewSession {
 }
 
 extension ReviewFileStatus {
-    /// The git status letter.
-    var letter: String {
-        switch self {
-        case .added: "A"
-        case .modified: "M"
-        case .deleted: "D"
-        case .renamed: "R"
-        }
-    }
-
     var word: String {
         switch self {
         case .added: "Added"

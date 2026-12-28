@@ -10,18 +10,7 @@ import { test, mock } from "node:test";
 import * as http from "node:http";
 import * as path from "node:path";
 import { spawn } from "node:child_process";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
-
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const pkg = process.env.PI_PACKAGE_DIR;
-if (!pkg) throw Error("Set PI_PACKAGE_DIR to the installed Pi package");
-const require = createRequire(path.join(pkg, "package.json"));
-const { createJiti } = require("jiti");
-const jiti = createJiti(import.meta.url, { alias: {
-  "@earendil-works/pi-coding-agent": path.join(pkg, "dist/index.js"),
-  typebox: path.join(pkg, "node_modules/typebox/build/index.mjs"),
-} });
+import { jiti, pkg, root } from "./fixtures/jiti-loader.mjs";
 const { default: install } = await jiti.import(path.join(root, "Extensions/shepherd-panes.ts"));
 
 const GATED = ["agent_send", "agent_read", "agent_steer", "agent_interrupt"];
@@ -203,6 +192,12 @@ test("agent_spawn offers the harnesses that were on and names another harness's 
   h = await harness({ onFrame: spawned });
   try {
     const tool = h.tools.get("agent_spawn");
+    assert.deepEqual(tool.parameters.properties.speed.anyOf.map((option) => option.const), ["standard", "fast"]);
+    for (const speed of ["standard", "fast", undefined]) {
+      await tool.execute("spawn", { prompt: "Check", speed });
+      assert.equal(h.frames.filter((f) => f.type === "spawnAgent").at(-1).speed, speed);
+    }
+    await assert.rejects(tool.execute("spawn", { prompt: "Check", speed: "normal" }), /speed/);
     assert.deepEqual(tool.parameters.properties.harness.anyOf.map((option) => option.const), ["pi", "kestrel"]);
     for (const [args, model] of [[{ harness: "kestrel", model: "openai-codex/gpt-6" }, "kestrel:openai-codex/gpt-6"],
                                  [{ harness: "kestrel" }, "kestrel:"], [{ harness: "pi", model: "claude-fable-5-1" }, "claude-fable-5-1"],

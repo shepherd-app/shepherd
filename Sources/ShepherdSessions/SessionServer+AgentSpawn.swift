@@ -14,6 +14,7 @@ public struct AgentSpawn {
     public var cwd: String
     public var settings: AgentLaunchSettings
     public var isAutomation = false
+    var requiresFast = false
     /// The model this start takes whatever its session says (Use another model), taken only
     /// once the launch line is built.
     public var takeModelOverride: () -> String? = { nil }
@@ -296,6 +297,7 @@ extension SessionServer {
                 let thinking = agent.thinkingLevel ?? inherited?.thinking.flatMap(ThinkingLevel.init(rawValue:))
                 var launch = AgentHarnessLaunch(model: model, thinking: thinking, userHome: pi.userHome, socketPath: socketPath,
                                                 instructionsDirectory: instructions.directory)
+                launch.requiresFast = spawn.requiresFast
                 launch.piHome = pi.home
                 // What pi reads for a thread here: the space's own, then Settings ▸ Skills', then how to work in Shepherd.
                 let space = URL(fileURLWithPath: cwd, isDirectory: true)

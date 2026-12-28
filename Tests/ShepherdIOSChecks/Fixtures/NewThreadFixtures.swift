@@ -128,6 +128,25 @@ extension FixtureCatalog {
                                   form.panel = .model
                               }
                           }),
+            FixtureScreen(name: "newthread-muse-rejected", hosts: {
+                var hosts = NewThreadFixtures.harnessHosts()
+                hosts[0].enabledHarnesses = ["pi", "kestrel", "muse"]
+                hosts[0].museEmptyReason = .rejected
+                return hosts
+            }(), routes: NewThreadFixtures.behind, presented: NewThreadFixtures.compose,
+                          prepare: { app in
+                              await NewThreadFixtures.form { form in
+                                  form.setModel("anthropic/claude-opus-5")
+                                  form.panel = .model
+                              }
+                              await FixtureWindows.wait("Muse in the host’s model picker", seconds: 10) {
+                                  MobileHarnessPicker.active?.rail.contains { $0.id == "harness:muse" } == true
+                              }
+                              if app.navigator.layout == .pad { await NewThreadPopoverCheck.run("Model") }
+                              MobileHarnessPicker.active?.choose(tab: "harness:muse")
+                              FixtureCheck.check(MobileHarnessPicker.active?.empty?.title == "Meta rejected the credential",
+                                                 "the picker distinguishes rejection from sign-out")
+                          }),
             // Antigravity on and signed in, its list not read: "Couldn't load models" and Try again.
             FixtureScreen(name: "newthread-models-failed", hosts: {
                 var hosts = NewThreadFixtures.harnessHosts()
@@ -352,7 +371,7 @@ enum NewThreadFixtures {
         let microphone = SilentMicrophone()
         MobileDictation.shared.driver.makeEngine = { _ in SilentEngine() }
         MobileDictation.shared.driver.makeMicrophone = { microphone }
-        MobileDictation.shared.toggle(DictationComposer(id: MobileDictation.newThreadKey(window: MobileWindowSeed.lone.id), read: { model.prompt }, write: { model.prompt = $0 },
+        MobileDictation.shared.driver.toggle(DictationComposer(id: MobileDictation.newThreadKey(window: MobileWindowSeed.lone.id), read: { model.prompt }, write: { model.prompt = $0 },
                                                         selection: { nil }, send: {}))
         await FixtureWindows.wait("dictation listening", seconds: 10) { microphone.listening }
         microphone.lose()

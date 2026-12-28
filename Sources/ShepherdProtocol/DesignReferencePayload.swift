@@ -524,9 +524,7 @@ public struct DesignReferenceLookedAt: Codable, Hashable, Sendable {
 extension DesignReferenceReading {
     /// The canvas's boards in its order (`order` first, then the rest by path).
     public static func canvasOrder(_ index: DesignIndex) -> [DesignPath] {
-        var seen = Set<DesignPath>()
-        let listed = index.order.filter { index.boards[$0] != nil && seen.insert($0).inserted }
-        return listed + index.boards.keys.filter { !seen.contains($0) }.sorted()
+        index.inSync().order
     }
 
     /// The tokens a copy keeps, from what the piece reads.
@@ -775,6 +773,6 @@ private extension String {
     var nonEmpty: String? { isEmpty ? nil : self }
 }
 
-private extension Array {
+extension Array {
     subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
 }

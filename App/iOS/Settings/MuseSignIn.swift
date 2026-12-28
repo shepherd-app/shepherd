@@ -41,7 +41,7 @@ struct MuseSignIn: View {
                     Button("Cancel") { Task { await cancel(progress.id) } }.buttonStyle(.settingsLink)
                 }
             }
-            .background { MuseBrowserAnchor(browser: browser).allowsHitTesting(false) }
+            .background { SignInBrowserAnchor(browser: browser).allowsHitTesting(false) }
             .task(id: progress.id) {
                 problem = nil
                 await config.follow(signInOn: host, page: .muse)
@@ -59,12 +59,12 @@ struct MuseSignIn: View {
 @MainActor
 final class MuseVerificationBrowser: UIView {
     private var session: ASWebAuthenticationSession?
-    private var context: Context?
+    private var context: SignInPresentationContext?
 
     func open(_ url: URL) -> Bool {
         guard let window else { return false }
         close()
-        let anchor = Context(window: window)
+        let anchor = SignInPresentationContext(window: window)
         // Device authorization has no callback URL. Polling dismisses the sheet;
         // closing it manually lets the person check the code and reopen the page.
         let auth = ASWebAuthenticationSession(url: url, callbackURLScheme: nil) { _, _ in }
@@ -80,16 +80,4 @@ final class MuseVerificationBrowser: UIView {
         session = nil
         context = nil
     }
-
-    @MainActor private final class Context: NSObject, ASWebAuthenticationPresentationContextProviding {
-        let window: UIWindow
-        init(window: UIWindow) { self.window = window }
-        func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor { window }
-    }
-}
-
-private struct MuseBrowserAnchor: UIViewRepresentable {
-    let browser: MuseVerificationBrowser
-    func makeUIView(context: Context) -> MuseVerificationBrowser { browser }
-    func updateUIView(_ view: MuseVerificationBrowser, context: Context) {}
 }

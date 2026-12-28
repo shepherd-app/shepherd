@@ -63,7 +63,7 @@ final class MuseBridge: ToolHookAdapter {
     var queued: [(turn: String, command: String, text: String)] = []
     var stats: MuseFrame = [:]
     var capabilities: [String] = []
-    private var pending: [Int: Reply] = [:]
+    private var pending: [Int: (method: String, reply: Reply)] = [:]
     private var nextID = 0
     private var ready = false
     private var waiting: [MuseFrame] = []
@@ -110,7 +110,7 @@ final class MuseBridge: ToolHookAdapter {
 
     func request(_ method: String, _ params: MuseFrame, reply: @escaping Reply) throws {
         nextID += 1
-        pending[nextID] = reply
+        pending[nextID] = (method, reply)
         var frame: MuseFrame = ["jsonrpc": "2.0", "id": nextID, "method": method]
         if !params.isEmpty { frame["params"] = params }
         try server(frame)
@@ -168,8 +168,15 @@ final class MuseBridge: ToolHookAdapter {
                     throw MuseFailure("Update Muse Code to verify the subscription before starting a thread.")
                 }
                 try bridge.request("account/read", [:]) { bridge, result, error in
-                    guard error == nil, result["state"] as? String == "accountLogin" else {
+                    guard error == nil, let state = result["state"] as? String,
+                          ["accountLogin", "loggedOut", "apiKey", "envKey"].contains(state) else {
+                        throw MuseFailure("Couldn’t check the Muse Code account. Try again.")
+                    }
+                    if state == "loggedOut" {
                         throw MuseFailure("Sign in to a subscription or add a key in Shepherd Settings ▸ Muse Code.")
+                    }
+                    guard state == "accountLogin" else {
+                        throw MuseFailure("A Muse Code API key takes priority on this Mac. Check your Muse Code account settings.")
                     }
                     bridge.initialized = true
                     try bridge.openWhenRegistered()
@@ -323,16 +330,27 @@ final class MuseBridge: ToolHookAdapter {
         }
     }
 
+    private static let inputTooLarge = "The message is too large for Muse Code. Shorten it or remove an attachment."
+
+    /// An MSP authRequired on a send isn't account/read: neither logout nor the
+    /// underlying reason is known. Point at the billing lane this adapter used.
+    var sendAuthenticationFailure: String {
+        let access = configuration.subscription ? "Meta subscription" : "saved Meta key"
+        return "Muse Code couldn’t authenticate this request. Check your \(access) in Settings ▸ Muse Code, then send your message again."
+    }
+
     func receiveServer(_ frame: MuseFrame) throws {
         guard let method = frame["method"] as? String else {
-            guard let id = frame["id"] as? Int, let reply = pending.removeValue(forKey: id) else { return }
+            guard let id = frame["id"] as? Int, let (method, reply) = pending.removeValue(forKey: id) else { return }
             let error = frame["error"] as? MuseFrame
             let result = frame["result"] as? MuseFrame
             let failure: String?
             // Do not proxy arbitrary error.data or diagnostics: invalid MCP configuration
             // can include credentials. Branch on the stable category, not server prose.
             switch (error?["data"] as? MuseFrame)?["kind"] as? String {
-            case "inputTooLarge": failure = "The message is too large for Muse Code. Shorten it or remove an attachment."
+            case "authRequired" where method == "turn/start" || method == "turn/steer":
+                failure = sendAuthenticationFailure
+            case "inputTooLarge": failure = Self.inputTooLarge
             case "backpressured", "overloaded": failure = "Muse Code is busy. Try again shortly."
             case "sessionInUse": failure = "This Muse Code session is already open."
             case "sessionNotFound": failure = "Muse Code could not find this saved session."
@@ -559,13 +577,9 @@ final class MuseBridge: ToolHookAdapter {
         }
     }
 
-    private static func contextText(_ rows: [MuseFrame]) -> [String] {
-        rows.compactMap { $0["context"] as? Bool == false ? nil : $0["content"] as? String }
-    }
-
     /// Rows the model reads with whatever it is sent next.
     private func keepForModel(_ rows: [MuseFrame]) {
-        reports += Self.contextText(rows).map { Self.reportHeader + $0 }
+        reports += AdapterGates.contextText(rows).map { Self.reportHeader + $0 }
     }
 
     /// What the session spent since the host was last told.
@@ -584,7 +598,7 @@ final class MuseBridge: ToolHookAdapter {
             let timedOut = answer["timedOut"] as? Bool == true
             let rows = timedOut ? [gates.timeoutNote("before the turn ended")] : answer["messages"] as? [MuseFrame] ?? []
             try say(rows)
-            let back = Self.contextText(rows.filter { !AdapterGates.isHelperReport($0) }).joined(separator: "\n")
+            let back = AdapterGates.contextText(rows.filter { !AdapterGates.isHelperReport($0) }).joined(separator: "\n")
             if outcome == "completed", answer["continue"] as? Bool == true, !back.isEmpty {
                 keepForModel(rows.filter(AdapterGates.isHelperReport))
                 try submit(["type": "custom_message", "content": back, "message": back, Self.carried: true,
@@ -636,7 +650,7 @@ final class MuseBridge: ToolHookAdapter {
         }
     }
 
-    private func submit(_ frame: MuseFrame, selection: MuseSkills.Selection?,
+    private func submit(_ frame: MuseFrame, selection: MuseSkills.Selection?, retry: Bool = false,
                         then: ((MuseBridge, _ error: String?) throws -> Void)? = nil) throws {
         let id = Self.commandID()
         let steering = turn != nil && frame["streamingBehavior"] as? String == "steer"
@@ -686,7 +700,16 @@ final class MuseBridge: ToolHookAdapter {
             if error != nil {
                 bridge.reports.insert(contentsOf: context, at: 0)
                 for section in due.keys { bridge.sentInstructions.removeValue(forKey: section) }
-                bridge.submissions.removeValue(forKey: id)
+                let outstanding = bridge.submissions.removeValue(forKey: id)
+                // MSP rejected turn/start before accepting the command. Never replay
+                // an accepted submission, a steer, or a request that Stop overtook.
+                if error == Self.inputTooLarge, !retry, !steering, outstanding != nil, !bridge.stopSent,
+                   !bridge.started, bridge.turn == nil, bridge.submissions.isEmpty, try bridge.history.reduceHandoff() {
+                    try bridge.finish(["role": "custom", "customType": "muse-context", "display": true,
+                                       "timestamp": Date().timeIntervalSince1970 * 1000,
+                                       "content": [["type": "text", "text": "Muse Code rejected the context. Retrying once with local history excerpts. Full history is unchanged."]]])
+                    return try bridge.submit(frame, selection: selection, retry: true, then: then)
+                }
                 // The run it was to carry on is over: its goal stops on the person.
                 if carried, bridge.turn == nil {
                     var failed = bridge.assistant([], stop: "error")

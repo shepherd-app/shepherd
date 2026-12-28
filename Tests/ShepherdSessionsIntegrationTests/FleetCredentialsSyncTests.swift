@@ -371,14 +371,14 @@ struct FleetCredentialsSyncTests {
         let keysA = ScratchKeyStore(), keysB = ScratchKeyStore()
         let secA = ScratchSecurityKeychain(), secB = ScratchSecurityKeychain()
         var kestrelA: URL?, kestrelB: URL?
-        let a = try await Mac("MacBook Pro") { server in
+        let a = try await Mac("MacBook Pro", loopbackOnly: true) { server in
             let file = server.pi.home.deletingLastPathComponent().appendingPathComponent("kestrel-openai/account.json")
             kestrelA = file
             server.fleetKestrelOpenAIFile = file
             server.fleetHarnessKeyStore = keysA
             server.fleetSecurityKeychain = secA
         }
-        let b = try await Mac("Mac mini") { server in
+        let b = try await Mac("Mac mini", loopbackOnly: true) { server in
             let file = server.pi.home.deletingLastPathComponent().appendingPathComponent("kestrel-openai/account.json")
             kestrelB = file
             server.fleetKestrelOpenAIFile = file
@@ -452,6 +452,7 @@ struct FleetCredentialsSyncTests {
         // 4. Muse Code subscription (`config/muse/auth.json`) syncs, rotates at launch fence, and signs out.
         let museA = MuseSessionFile.home(beside: a.server.pi.home).appendingPathComponent("config/muse/auth.json")
         let museB = MuseSessionFile.home(beside: b.server.pi.home).appendingPathComponent("config/muse/auth.json")
+        try Data(#"{"schema_version":1,"providers":{"other":"local"}}"#.utf8).write(to: museB, options: .atomic)
         try Data(#"{"schema_version":1,"providers":{"meta":{"mechanism":"oauth","access_token":"fake-m-a1","refresh_token":"fake-m-r1"}}}"#.utf8).write(to: museA, options: .atomic)
         try await eventually("Mac mini to hold Muse subscription") {
             ((Self.contents(museB)["providers"] as? [String: Any])?["meta"] as? [String: Any])?["refresh_token"] as? String == "fake-m-r1"
@@ -460,8 +461,30 @@ struct FleetCredentialsSyncTests {
         try Data(#"{"schema_version":1,"providers":{"meta":{"mechanism":"oauth","access_token":"fake-m-a2","refresh_token":"fake-m-r2"}}}"#.utf8).write(to: museA, options: .atomic)
         await b.server.fleetCredentialFence()
         #expect(((Self.contents(museB)["providers"] as? [String: Any])?["meta"] as? [String: Any])?["refresh_token"] as? String == "fake-m-r2")
-        try FileManager.default.removeItem(at: museA)
-        try await eventually("Mac mini to be signed out of Muse subscription") { !FileManager.default.fileExists(atPath: museB.path) }
+        let home = MuseSessionFile.home(beside: a.server.pi.home)
+        let helper = home.appendingPathComponent("logout-fixture")
+        let script = #"""
+        #!/bin/sh
+        set -eu
+        test "$MUSE_HOME" -ef "$PWD"
+        read -r initialize
+        echo '{"jsonrpc":"2.0","id":1,"result":{"experimentalApi":true}}'
+        read -r initialized
+        read -r request
+        echo '{"jsonrpc":"2.0","id":2,"result":{"state":"accountLogin"}}'
+        read -r request
+        case "$request" in *'"account/logout"'*) ;; *) exit 2 ;; esac
+        echo '{"schema_version":1,"providers":{}}' > config/muse/auth.json
+        echo '{"jsonrpc":"2.0","id":3,"result":{"state":"loggedOut"}}'
+        """#
+        try script.write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        let accounts = MuseAccounts(home: home, executable: { helper }, readKey: { nil }, writeKey: { _ in })
+        try accounts.logout()
+        try await eventually("only the matched subscription signs out") {
+            guard let providers = Self.contents(museB)["providers"] as? [String: Any] else { return false }
+            return providers["meta"] == nil && (providers["other"] as? String) == "local"
+        }
 
         // 5. Claude Code subscription and Antigravity (`/usr/bin/security` Keychain) sync across distinct CLAUDE_CONFIG_DIR hashes and catch up at launch fence.
         let claudeSvcA = FleetSecurityKeychainEntry.claudeServiceName(configDirectory: a.server.pi.home.deletingLastPathComponent().appendingPathComponent("ClaudeCode/config", isDirectory: true))

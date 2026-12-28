@@ -431,10 +431,6 @@ public enum DesignReferenceReading {
         pattern: "<x-import\\b[^>]*?\\bcomponent-from-global-scope\\s*=\\s*(\"([^\"]*)\"|'([^']*)')", options: [.caseInsensitive])
 }
 
-private extension Array {
-    subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
-}
-
 /// The files of a reference's kept copy, named for its board's stem and element's tid, so each is
 /// one plain path segment (`Hero@2x.png`, `Hero-12.element.html`); a whole design's boards are
 /// numbered in canvas order (`01-Hero@2x.png`).

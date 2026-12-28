@@ -117,7 +117,6 @@ struct DesignReferenceService: Sendable {
             var snapshot = try await server.designs.snapshot(reference.designID)
             var boards: [(source: DesignBoardSource, isCurrent: Bool)] = []
             var revision = snapshot.revision
-            var boardCount = snapshot.index.boards.count
             let older = reference.revision.flatMap { $0 != snapshot.revision ? $0 : nil }
             if let page = reference.page {
                 if let wanted = older, let render = try await server.designs.pinnedRender(reference.designID, revision: wanted, boards: []) {
@@ -153,14 +152,13 @@ struct DesignReferenceService: Sendable {
             } else if let wanted = older, let kept = try await server.designs.pinnedDesign(reference.designID, revision: wanted) {
                 // The boards it held then, as they were, even if the canvas has others first now.
                 boards = kept.boards.map { ($0, $0.sha256 == snapshot.boards[$0.path]) }
-                boardCount = kept.boardCount
                 revision = wanted
             } else if let wanted = older, exact {
                 throw DesignReferenceError.versionGone(wanted)
             } else {
                 let order = DesignReferenceReading.canvasOrder(snapshot.index).filter { snapshot.boards[$0] != nil }
                 let held = Array(order.prefix(DesignReferencePayload.maxBoards))
-                let pinned = try await server.designs.pinBoards(reference.designID, paths: held, wholeDesign: boardCount)
+                let pinned = try await server.designs.pinBoards(reference.designID, paths: held, wholeDesign: snapshot.index.boards.count)
                 revision = pinned.first?.revision ?? snapshot.revision
                 boards = pinned.map { ($0, $0.sha256 == snapshot.boards[$0.path]) }
             }
@@ -172,7 +170,7 @@ struct DesignReferenceService: Sendable {
             }
             snapshot.index = render.files.index
             snapshot.revision = revision
-            boardCount = reference.page != nil ? boards.count : render.files.index.boards.count
+            let boardCount = reference.page != nil ? boards.count : render.files.index.boards.count
             var label: String?
             var name: String?
             if let element = reference.element, let source = boards.first?.source.source {
