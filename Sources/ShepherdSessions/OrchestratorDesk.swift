@@ -468,9 +468,10 @@ final class OrchestratorDesk {
         } else if exhausted {
             // A limit printed as the turn's last words instead of failing it: the work moves providers rather than
             // being reported as finished, so it resumes instead of stalling with its edits uncommitted. A printed
-            // notice the work cannot move off records the turn as failed, never as finished.
+            // notice the work cannot move off records the turn as failed with a fixed sanitized reason, never as
+            // finished and never with the turn's own words.
             if await moveOffLimit(agent, lead: id, reason: printed ?? "") { return }
-            await note(id) { lead, now in lead.turnFailed(agent, printed ?? "Its provider's limit was reached.", at: now) }
+            await note(id) { lead, now in lead.turnFailed(agent, OrchestratorText.limitUnmoved, at: now) }
         } else {
             let text = server.lastAssistantText(agent) ?? ""
             // Only the lookup callback distinguishes an authoritative absence from an offline cached result.
@@ -482,6 +483,31 @@ final class OrchestratorDesk {
         pump(id)
     }
 
+    /// Points where tests pause a provider move: before the fallback catalog fetch, a model switch, and the
+    /// continuation delivery; `fenced` fires when the Stop fence trips instead of moving.
+    enum MoveGatePoint: Sendable { case catalog, move, deliver, fenced }
+
+    /// Test-only gate `moveOffLimit` waits at: gated scratch tests pause the move, stop the work, release, and prove
+    /// no continuation goes out. Nil everywhere else. Per desk, so parallel tests never share it.
+    var moveGate: ((MoveGatePoint) async -> Void)?
+
+    /// Whether the work is still the same live turn that hit the limit: anything that touched it since (a stop, a
+    /// resume, a send) invalidates the move, so a stale continuation can never revive or overwrite stopped work.
+    private func moveStillWanted(_ agent: AgentID, lead id: AgentID, since: Date, site: String) -> Bool {
+        guard let current = lead(id), !current.stopped,
+              let item = current.work(of: agent),
+              item.state == .working, item.threadID == agent, item.updatedAt == since else {
+            return false
+        }
+        return true
+    }
+
+    /// Gives up a fenced-off move: nothing about the touched work changes. Signals gated tests.
+    private func abortMove() async -> Bool {
+        await moveGate?(.fenced)
+        return false
+    }
+
     /// Goes on with the first model the person approved from another provider. With none, the work waits for them.
     private func moveOffLimit(_ agent: AgentID, lead id: AgentID, reason: String) async -> Bool {
         guard let current = lead(id), let item = current.work(of: agent) else { return false }
@@ -491,6 +517,7 @@ final class OrchestratorDesk {
             tell(id)
             return true
         }
+        var moveToken = item.updatedAt
         let currentModel = server.state.agents.first { $0.id == agent }.flatMap { thread in
             thread.model.flatMap { $0.isEmpty ? nil : (thread.engine ?? .pi).qualified($0) }
         } ?? item.model
@@ -500,7 +527,10 @@ final class OrchestratorDesk {
         if otherProvider.isEmpty {
             candidates = []
         } else {
+            await moveGate?(.catalog)
+            guard moveStillWanted(agent, lead: id, since: moveToken, site: "pre-catalog") else { return await abortMove() }
             let available = await availableFallbackModels(for: otherProvider)
+            guard moveStillWanted(agent, lead: id, since: moveToken, site: "post-catalog") else { return await abortMove() }
             candidates = ProviderLimit.fallbacks(from: current.fallbackModels, off: currentModel, available: available)
         }
         guard !candidates.isEmpty else {
@@ -512,17 +542,55 @@ final class OrchestratorDesk {
             do {
                 // In place: the same live worker thread keeps its worktree, branch, conversation and pull request
                 // link; only its model changes, and one continuation turn resumes it. Nothing is dispatched.
+                await moveGate?(.move)
+                guard moveStillWanted(agent, lead: id, since: moveToken, site: "pre-switch") else { return await abortMove() }
                 try await server.setThreadModel(agent, to: next)
+                guard moveStillWanted(agent, lead: id, since: moveToken, site: "post-switch") else {
+                    // The switch already happened: keep the model truthful without touching the stopped
+                    // work's state or detail.
+                    await note(id) { lead, _ in
+                        guard let index = lead.work.firstIndex(where: { $0.threadID == agent }) else { return }
+                        lead.work[index].model = next
+                    }
+                    return await abortMove()
+                }
                 // Recorded before the continuation goes out: the thread already runs on the next model, so a
-                // continuation that never arrives must not leave the work pointing at the limited one.
+                // continuation that never arrives must not leave the work pointing at the limited one. Only a
+                // still-live turn takes the move detail; the guard inside keeps a stop that lands between the
+                // check above and this write from losing its state or detail.
                 await note(id) { lead, date in
-                    guard let index = lead.work.firstIndex(where: { $0.threadID == agent }) else { return }
+                    guard let index = lead.work.firstIndex(where: { $0.threadID == agent }),
+                          !lead.stopped, lead.work[index].state == .working else { return }
                     lead.work[index].model = next
                     lead.work[index].detail = "Moved to \(next): the previous provider's limit was reached"
                     lead.work[index].updatedAt = date
                 }
-                guard await deliver(OrchestratorText.moved(to: next), to: agent).delivered else { return false }
-                return true
+                // Our own record write above moved updatedAt: re-capture so the pre-deliver check only trips on
+                // something else touching the work. If the record was skipped (stopped), the re-captured state
+                // trips it instead.
+                moveToken = lead(id)?.work(of: agent)?.updatedAt ?? moveToken
+                await moveGate?(.deliver)
+                guard moveStillWanted(agent, lead: id, since: moveToken, site: "pre-deliver") else {
+                    // The switch already happened: keep the model truthful without touching the stopped work's
+                    // state or detail.
+                    await note(id) { lead, _ in
+                        guard let index = lead.work.firstIndex(where: { $0.threadID == agent }) else { return }
+                        lead.work[index].model = next
+                    }
+                    return await abortMove()
+                }
+                switch await deliver(OrchestratorText.moved(to: next), to: agent) {
+                case .sent:
+                    return true
+                case .refused(let refusal):
+                    // Defensive: the Fast guard above keeps Fast work from reaching the loop. If policy ever refuses
+                    // here, the person must decide; the refusal text is fixed Shepherd prose, never the turn's words.
+                    await note(id) { lead, now in lead.needsPerson(agent, refusal, tellLead: true, at: now) }
+                    tell(id)
+                    return true
+                case .unavailable:
+                    return false
+                }
             } catch {
                 ShepherdLog.warning("orchestrator \(id): \(agent) could not move to \(next): \(error)")
             }
@@ -607,6 +675,12 @@ final class OrchestratorDesk {
         }
     }
 
+    /// Whether `id` belongs to work a stop ended: continuations and retries must not revive it.
+    private func deliverStopped(_ id: AgentID) -> Bool {
+        guard let leadID = leadID(of: id), let current = lead(leadID) else { return false }
+        return current.stopped || current.work(of: id)?.state == .stopped
+    }
+
     /// Writes to a thread, starting its agent first when none runs: after a restart a resting thread has none until someone opens it.
     private func deliver(_ text: String, to id: AgentID, wake: OrchestratorWake? = nil) async -> DeliveryResult {
         func stillWanted() -> Bool {
@@ -614,7 +688,7 @@ final class OrchestratorDesk {
             guard let agent = server.state.agents.first(where: { $0.id == id }), let current = agent.orchestrator else { return false }
             return agent.canHearWork && wake.matches(current) && server.orchestratorDesk === self
         }
-        guard stillWanted(), let agent = server.state.agents.first(where: { $0.id == id }) else { return .unavailable }
+        guard stillWanted(), let agent = server.state.agents.first(where: { $0.id == id }), !deliverStopped(id) else { return .unavailable }
         let work = leadID(of: id).flatMap { lead($0)?.work(of: id) }
         if let refusal = SpawnSpeed.deliveryRefusal(to: agent, requested: work?.speed, model: work?.model) {
             return .refused(refusal)
@@ -624,11 +698,11 @@ final class OrchestratorDesk {
         let runs = if let session { await server.sessionInfo(sessionID: session)?.isAlive == true } else { false }
         guard stillWanted() else { return .unavailable }
         if runs, wake != nil { return .unavailable } // retry undelivered news on the next idle event or tick
-        if !runs { await server.startThreadPi(id, hosting: hosting) }
+        if !runs, !deliverStopped(id) { await server.startThreadPi(id, hosting: hosting) }
         // Its extensions connect a moment after it starts. Under the tools' own 30 seconds.
         let deadline = ContinuousClock.now + .seconds(25)
         for _ in 0..<50 {
-            guard stillWanted(), ContinuousClock.now < deadline,
+            guard stillWanted(), ContinuousClock.now < deadline, !deliverStopped(id),
                   let live = server.state.agents.first(where: { $0.id == id }) else { return .unavailable }
             if let refusal = SpawnSpeed.deliveryRefusal(to: live, requested: work?.speed, model: work?.model) {
                 return .refused(refusal)
@@ -753,13 +827,25 @@ enum ProviderLimit {
     }
 
     /// A limit a harness printed as the turn's last words instead of failing it (Antigravity's "Individual quota
-    /// reached. Please upgrade your subscription to increase your limits. Resets in ..."). Only a line that stands
-    /// alone as a recognized provider notice counts: a worker's own prose can mention quotas and rate limits in
-    /// passing ("Fixed handling of Too Many Requests and added tests"), quote them, fence them as examples, or
-    /// report a limit of its own ("I hit the usage limit, so I stopped here"), and none of that is the harness
-    /// speaking.
+    /// reached. Please upgrade your subscription to increase your limits. Resets in ..."). Only a notice that runs
+    /// to the end of the message counts: a worker's own prose can mention quotas and rate limits in passing
+    /// ("Fixed handling of Too Many Requests and added tests"), quote them, fence them as examples, report a limit
+    /// of its own ("I hit the usage limit, so I stopped here"), or show one mid-message and go on to succeed, and
+    /// none of that is the harness failing the turn.
     static func isQuotaExhaustion(_ text: String) -> Bool {
-        noticeLines(text).contains(where: isNoticeLine)
+        let lines = noticeLines(text)
+        guard !lines.isEmpty else { return false }
+        // Terminal: walk back over Antigravity's tail sentences to the notice head, which must be a notice line.
+        var head = lines.count - 1
+        while head > 0, isAntigravityTail(lines[head]) { head -= 1 }
+        return isNoticeLine(lines[head])
+    }
+
+    /// A later sentence of Antigravity's quota notice on its own line ("Please upgrade your subscription ...",
+    /// "Resets in ..."): only meaningful trailing the notice head, never alone.
+    private static func isAntigravityTail(_ line: String) -> Bool {
+        line.range(of: #"^(please upgrade your subscription\b.*|to increase your limits\.?|increase your limits\.?|resets? in\b.*)$"#,
+                   options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     /// The message's lines outside fenced code blocks: a fenced quota example in a successful report is the

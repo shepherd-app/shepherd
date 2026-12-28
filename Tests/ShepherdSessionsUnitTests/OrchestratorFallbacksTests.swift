@@ -159,6 +159,17 @@ struct OrchestratorFallbacksTests {
         #expect(ProviderLimit.isQuotaExhaustion("```\nquota exceeded\n```\nIndividual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h."))
     }
 
+    @Test func onlyTerminalNoticesFailOver() {
+        // A notice followed by success is not terminal: the turn went on fine.
+        #expect(!ProviderLimit.isQuotaExhaustion("Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 3h 12m.\nAll done, the PR is up."))
+        #expect(!ProviderLimit.isQuotaExhaustion("quota exceeded\nAll done, PR is up."))
+        #expect(!ProviderLimit.isQuotaExhaustion("Too many requests.\nRetried with backoff and it went through."))
+        #expect(!ProviderLimit.isQuotaExhaustion("The quota notice said:\n```\nquota exceeded\n```\nAll green now."))
+        // The observed Antigravity notice still counts, whole or split across lines, at the end.
+        #expect(ProviderLimit.isQuotaExhaustion("Individual quota reached.\nPlease upgrade your subscription to increase your limits.\nResets in 3h 12m."))
+        #expect(ProviderLimit.isQuotaExhaustion("Working on it...\nIndividual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h."))
+    }
+
     @Test func canonicalTrimsAndNormalizesHarnessPrefix() {
         #expect(ProviderLimit.canonical("  antigravity:google/gemini-4-neon-high  ") == "antigravity:google/gemini-4-neon-high")
         #expect(ProviderLimit.canonical("Muse:meta/muse-spark-1.3") == "muse:meta/muse-spark-1.3")

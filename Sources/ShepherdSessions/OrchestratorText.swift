@@ -159,6 +159,9 @@ enum OrchestratorText {
         "[Shepherd] The provider you ran on reached its limit, so you now run on \(model). Your last turn hit that limit; go on with your task from where it stopped."
     }
 
+    /// A printed limit the work could not move off: fixed and sanitized, never the turn's own words.
+    static let limitUnmoved = "Its provider's limit was reached and it could not move to another approved model."
+
     /// To a worker whose turn a restart cut short. What its last command did is unknown, so it looks before it repeats anything.
     static let interrupted = "[Shepherd] Shepherd restarted while you were working, so your last command may not have finished. Check where things stand (git status, your branch and its pull request), then go on with your task."
 

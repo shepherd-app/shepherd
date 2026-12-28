@@ -86,8 +86,9 @@
            provider "anthropic"), which pi doesn't retry here; "limit again" hits it again when the
            turn is continued
   "quota-text"  a turn that ends well but only to say the provider's quota ran out, as Antigravity
-           does when it prints its quota notice instead of failing the turn; also matches a framed
-           "quota-text" send, which ends with the brief instead of starting with it
+           does when it prints its quota notice instead of failing the turn
+  Framed sends ("[from: ...] <brief>", as an Orchestrator's send arrives) match briefs by the
+           words under the header, as an unframed turn would.
   "quota-fenced"  a successful turn whose report only shows a quota error as a fenced example
   "stall"  a turn that sends its request and hears nothing back until `abort`, which ends it
            with an aborted reply, as pi ends a request it stopped
@@ -2189,6 +2190,8 @@ for raw in sys.stdin.buffer:
             RUN["thread"] = threading.Thread(target=agent_run, args=((message, cmd.get("images") or [], now_ms()),), daemon=True)
             RUN["thread"].start()
             continue
+        # An Orchestrator's send arrives framed; the briefs below match the words under the header.
+        message = re.sub(r"^\[from: [^\]]*\] ", "", message, count=1)
         # An Orchestrator's worker gets its brief with how to finish under it.
         if message.startswith("stall\n"):
             message = "stall"
@@ -2276,7 +2279,7 @@ for raw in sys.stdin.buffer:
         elif message == "stream":
             turn_thread = threading.Thread(target=paced_turn, args=(message,), daemon=True)
             turn_thread.start()
-        elif message.startswith("quota-text") or message.endswith("quota-text"):
+        elif message.startswith("quota-text"):
             turn_aborted = False
             turn_thread = threading.Thread(target=quota_text_turn, args=(user_message(message, cmd.get("images") or [], now_ms()),),
                                            daemon=True)
