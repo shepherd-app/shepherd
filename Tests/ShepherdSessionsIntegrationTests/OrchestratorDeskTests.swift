@@ -421,25 +421,23 @@ struct OrchestratorDeskTests {
     @Test func clearPastWorkDropsOnlySettledUnreferencedRows() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        h.server.serveOrchestrators(ThreadHosting(defaults: {
-            ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head,
-                                   worktreeFetchBeforeCreate: false)
-        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
         let space = Fixture.space(path: NSTemporaryDirectory())
         let now = Date()
         var lead = OrchestratorLead()
+        let mergedWorker = Fixture.agent(in: space, name: "merged", status: .done)
+        let doneWorker = Fixture.agent(in: space, name: "done", status: .done)
         let merged = try lead.add(.init(title: "Merged", brief: "Do it", spaceID: space.id), at: now)
-        let mergedThread = AgentID()
-        _ = lead.claim(merged, thread: mergedThread, branch: "merged", at: now)
-        _ = lead.started(merged, thread: mergedThread, model: nil)
-        lead.turnEnded(mergedThread, text: "Opened the pull request", pullRequest: nil, at: now)
-        lead.pullRequestSeen(mergedThread, .init(number: 4, url: "u", merged: true), at: now)
+        _ = lead.claim(merged, thread: mergedWorker.agent.id, branch: "merged", at: now)
+        _ = lead.started(merged, thread: mergedWorker.agent.id, model: nil)
+        lead.turnEnded(mergedWorker.agent.id, text: "Opened the pull request", pullRequest: nil, at: now)
+        lead.pullRequestSeen(mergedWorker.agent.id, .init(number: 4, url: "u", merged: true), at: now)
         let done = try lead.add(.init(title: "Done", brief: "Do it", kind: .research, spaceID: space.id), at: now)
-        let doneThread = AgentID()
-        _ = lead.claim(done, thread: doneThread, branch: "done", at: now)
-        _ = lead.started(done, thread: doneThread, model: nil)
-        lead.turnEnded(doneThread, text: "Found it", pullRequest: nil, at: now)
+        _ = lead.claim(done, thread: doneWorker.agent.id, branch: "done", at: now)
+        _ = lead.started(done, thread: doneWorker.agent.id, model: nil)
+        lead.turnEnded(doneWorker.agent.id, text: "Found it", pullRequest: nil, at: now)
         let open = try lead.add(.init(title: "Next", brief: "Do it", spaceID: space.id, after: [done]), at: now)
+        // Stopped with every thread present: the desk's tick is a no-op, so only the clear mutates.
+        lead.stopped = true
         var owner = Fixture.agent(in: space, name: "lead")
         owner.agent.orchestrator = lead
         // Clearing history touches only the lead's records: threads, checkouts and user files stay.
@@ -449,7 +447,12 @@ struct OrchestratorDeskTests {
         var kept = Fixture.agent(in: space, name: "worker")
         kept.agent.worktreeBranch = "worker"
         kept.agent.worktreePath = checkout.path
-        try await h.seed(Fixture.workspace([owner, kept], space: space))
+        try await h.seed(Fixture.workspace([owner, mergedWorker, doneWorker, kept], space: space))
+        // Served after the seed: nothing races the seeded state's broadcast.
+        h.server.serveOrchestrators(ThreadHosting(defaults: {
+            ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head,
+                                   worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
         try await h.server.clearOrchestratorPastWork(owner.agent.id)
         let state = h.server.state
         #expect(state.agents.first { $0.id == owner.agent.id }?.orchestrator?.work.map(\.id) == [done, open])
@@ -464,10 +467,6 @@ struct OrchestratorDeskTests {
     @Test func markReportSeenAcknowledgesOnlyTheConsumedTurn() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        h.server.serveOrchestrators(ThreadHosting(defaults: {
-            ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head,
-                                   worktreeFetchBeforeCreate: false)
-        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
         let space = Fixture.space(path: NSTemporaryDirectory())
         let now = Date()
         var lead = OrchestratorLead()
@@ -480,6 +479,12 @@ struct OrchestratorDeskTests {
         var owner = Fixture.agent(in: space, name: "lead", status: .working)
         owner.agent.orchestrator = lead
         try await h.seed(Fixture.workspace([owner, worker], space: space))
+        // Served after the seed: nothing races the seeded state's broadcast. The mid-turn lead hears nothing,
+        // so only the consumed turn is recorded and marked.
+        h.server.serveOrchestrators(ThreadHosting(defaults: {
+            ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head,
+                                   worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
         // The turn ends: the desk captures this completion, then a newer turn lands across its awaits.
         h.server.onAgentStatus?(worker.agent.id, .working, nil)
         h.server.onAgentStatus?(worker.agent.id, .done, nil)

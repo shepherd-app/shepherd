@@ -167,10 +167,6 @@ struct OrchestratorCheckoutTests {
 
         let host = try ScratchServer.fresh()
         defer { host.stop() }
-        host.server.serveOrchestrators(ThreadHosting(defaults: {
-            ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head,
-                                   worktreeFetchBeforeCreate: false)
-        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
         let space = Fixture.space(path: repo.path)
         var owner = Fixture.agent(in: space, name: "lead")
         var worker = Fixture.agent(in: space, status: .done)
@@ -182,8 +178,15 @@ struct OrchestratorCheckoutTests {
         _ = lead.claim(id, thread: worker.agent.id, branch: "worker", at: now)
         _ = lead.started(id, thread: worker.agent.id, model: nil)
         lead.turnEnded(worker.agent.id, text: "Opened the pull request", pullRequest: nil, at: now)
+        // Stopped with its thread present: the desk's tick is a no-op, so only the merge settles and retains.
+        lead.stopped = true
         owner.agent.orchestrator = lead
         try await host.seed(Fixture.workspace([owner, worker], space: space))
+        // Served after the seed: nothing races the seeded state's broadcast.
+        host.server.serveOrchestrators(ThreadHosting(defaults: {
+            ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head,
+                                   worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
         let desk = try #require(host.server.orchestratorDesk)
         let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 1551)
         desk.pullRequestSeen(worker.agent.id, ThreadPullRequest(ref: ref, state: .merged, headRefName: "worker"))

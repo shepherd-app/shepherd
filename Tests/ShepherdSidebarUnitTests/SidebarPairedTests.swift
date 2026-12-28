@@ -422,6 +422,8 @@ struct SidebarPairedTests {
 
     /// Clear Past Work through the sidebar, across a reload: the settled disclosure goes, while the retained threads
     /// stay reachable under the lead and open dependencies, pins, Needs You and unread user-facing work are untouched.
+    /// Clearing a collapsed Past work exposes no old rows: cleared quiet threads leave the lead's visible rows even
+    /// expanded, until a new completion brings one back.
     @Test func clearPastWorkRemovesTheSettledDisclosureAndKeepsTheRest() throws {
         let now = Date(timeIntervalSince1970: 1)
         var lead = agent("lead", .working, at: 8)
@@ -486,10 +488,13 @@ struct SidebarPairedTests {
         func project(_ agents: [Agent]) -> SidebarLists {
             lists([.init(id: studio, name: "Studio", state: ShepherdState(agents: agents))], state: pins)
         }
-        func disclosures(_ lists: SidebarLists) throws -> [(count: Int, lead: SidebarRowID)] {
+        func expanded(_ lists: SidebarLists) throws -> SidebarLists {
             // Past the lead's fold: with folded children the disclosure's carrier row is hidden too.
             let fold = try #require(lists.orchestrators.first { $0.title == "lead" }?.fold?.key)
-            return lists.presented(selected: nil, shortcuts: false, openFolds: [fold]).items(collapsed: []).compactMap {
+            return lists.presented(selected: nil, shortcuts: false, openFolds: [fold])
+        }
+        func disclosures(_ lists: SidebarLists) throws -> [(count: Int, lead: SidebarRowID)] {
+            try expanded(lists).items(collapsed: []).compactMap {
                 if case .pastWork(_, let count, let lead) = $0 { (count, lead) } else { nil }
             }
         }
@@ -498,6 +503,7 @@ struct SidebarPairedTests {
         #expect(try disclosures(before).count == 1)
         #expect(try disclosures(before).first?.count == 3)
         #expect(try disclosures(before).first?.lead == leadRow)
+        #expect(try expanded(before).orchestrators.map(\.title) == ["lead", "running", "asking", "failed"])
         #expect(SidebarDerivation.summary(try #require(agents[0].orchestrator))
             == ["1 needs you", "1 failed", "1 working", "1 waiting", "1 merged"])
 
@@ -514,6 +520,9 @@ struct SidebarPairedTests {
         #expect(SidebarDerivation.summary(kept) == ["1 needs you", "1 failed", "1 working", "1 waiting"])
         let nested = after.orchestrators.map(\.title)
         #expect(["settled-done", "settled-merged", "settled-stopped"].allSatisfy(nested.contains), "retained threads stay reachable")
+        #expect(after.activity.map(\.title).contains("settled-merged"), "history still reaches the #1551 thread")
+        #expect(try expanded(after).orchestrators.map(\.title) == ["lead", "running", "asking", "failed"],
+            "clearing a collapsed Past work exposes no old rows, even expanded")
         #expect(after.orchestrators.first { $0.title == "lead" }?.help.contains("1 waiting") == true)
         #expect(after.needsYou.map(\.title) == ["asking"])
         let failedRow = try #require(after.orchestrators.first { $0.title == "failed" })
@@ -521,6 +530,39 @@ struct SidebarPairedTests {
         #expect(failedRow.subtitle?.tone == .failed)
         #expect(after.pinned.map(\.title) == ["pinned"])
         #expect(after.done.map(\.title) == ["fresh"])
+
+        // A subsequent new completion brings its thread back; the other cleared quiet threads stay out.
+        var completed = reloaded.agents
+        let settledDone = try #require(completed.firstIndex { $0.name == "settled-done" })
+        completed[settledDone].completedAt = 2000
+        let latest = project(completed)
+        #expect(try expanded(latest).orchestrators.map(\.title)
+            == ["lead", "settled-done", "running", "asking", "failed"])
+        #expect(latest.done.map(\.title) == ["fresh"], "a nested unread row reads under its lead")
+    }
+
+    /// Sent counts skip cleared quiet threads: with only one, the lead carries no "sent, back" line and shows alone,
+    /// while an unread one still counts and shows.
+    @Test func sentCountsSkipClearedQuietThreadsButKeepUnreadOnes() throws {
+        var lead = agent("lead", .working, at: 3)
+        lead.orchestrator = OrchestratorLead()
+        func retained(_ name: String, seen: Bool, at: Double) -> Agent {
+            var child = agent(name, .done, at: at)
+            child.startedBy = StartedBy(agentID: lead.id, agentTitle: "lead", at: at, depth: 1)
+            child.completedAt = 1000
+            if seen { child.seenCompletedAt = 1000 }
+            return child
+        }
+        let quiet = retained("quiet", seen: true, at: 1)
+        let raw = SidebarDerivation.lists(.init(local: .init(agents: [lead, quiet])))
+        #expect(raw.orchestrators.map(\.title) == ["lead", "quiet"], "the raw lists keep it reachable")
+        #expect(raw.orchestrators.first?.subtitle == nil, "nothing visible to count")
+        #expect(raw.presented(selected: nil, shortcuts: false).orchestrators.map(\.title) == ["lead"])
+
+        let unread = retained("unread", seen: false, at: 2)
+        let mixed = SidebarDerivation.lists(.init(local: .init(agents: [lead, quiet, unread])))
+        #expect(mixed.orchestrators.first?.subtitle?.text == "1 sent, 1 back")
+        #expect(mixed.presented(selected: nil, shortcuts: false).orchestrators.map(\.title) == ["lead", "unread"])
     }
 
     @Test func completionsAreTheOnesFleetStateObserved() {
