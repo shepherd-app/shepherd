@@ -304,14 +304,7 @@ struct ThreadHostingTests {
         }
     }
 
-    /// An explicit Fast on a Kestrel route is refused before any approval is sought: the host cannot verify its account
-    /// binding, so no listing, approval or default can authorize it. Omitted and standard speeds still ride the user's own
-    /// setting, which Kestrel launches keep honoring. Capture the real Kestrel command at the engine boundary.
-    /// Never contact a provider.
-    @Test func agentSpawnFastExcludesKestrelRoutesFailClosed() async throws {
-        try StubPi.installAsEngine()
-        let (h, path, token) = try host()
-        defer { h.stop() }
+    private func kestrelSpeedFixture(_ h: ScratchServer) throws -> URL {
         let script = h.dir.appendingPathComponent("fixture")
         try """
             #!/bin/sh
@@ -324,7 +317,434 @@ struct ThreadHostingTests {
             """.write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
         let engine = KestrelEngine(command: [script.path], home: h.dir.appendingPathComponent("kestrel"))
-        h.server.harnesses = [.kestrel: KestrelHarness(engine)]
+        h.server.harnesses[.kestrel] = KestrelHarness(engine)
+        return script
+    }
+
+    private func codexSpeedFixture(_ h: ScratchServer) throws -> (codex: StubCodex, adapter: URL) {
+        let codex = try StubCodex.install(in: makeScratchDirectory("codex-speed"))
+        let adapter = h.dir.appendingPathComponent("adapter")
+        try """
+            #!/bin/sh
+            env > "$0.env"
+            exec /bin/sleep 30
+            """.write(to: adapter, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: adapter.path)
+        h.server.harnesses[.codex] = CodexHarness(home: codex.home,
+                                                  discovery: CodexDiscovery(found: .ready(version: "0.154.0", binary: codex.binary)),
+                                                  executable: adapter)
+        return (codex, adapter)
+    }
+
+    /// Explicit orchestrator Fast excludes Kestrel fail-closed before any approval, even when Kestrel offers Fast and
+    /// even when the user's new-thread default is Fast. Omitted and standard speeds still ride Kestrel normally.
+    @Test func orchestratorFastExcludesKestrelRoutesFailClosed() async throws {
+        try StubPi.installAsEngine()
+        let (h, path, token) = try host()
+        defer { h.stop() }
+        let args = try kestrelSpeedFixture(h).appendingPathExtension("args")
+        h.server.setHarnesses(["kestrel": true])
+        let model = "kestrel:openai-codex/gpt-fixture"
+        var tier = ServiceTier.standard
+        let hosting = ThreadHosting(defaults: {
+            .init(model: model, thinking: .medium, serviceTier: tier, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
+        h.server.serveThreads(hosting)
+        let space = Space(name: "work", path: h.dir.path)
+        try await h.server.addSpace(space)
+        let pane = LeafPane(cwd: space.path)
+        let tab = ShepherdCore.Tab(spaceID: space.id, order: 0, layout: .leaf(pane))
+        var lead = Agent(name: "lead", spaceID: space.id, tabID: tab.id, paneID: pane.id, nameIsFinal: true)
+        lead.orchestrator = OrchestratorLead()
+        lead.serviceTier = .fast
+        try await h.server.addAgent(lead, withTab: tab)
+        h.server.serveOrchestrators(hosting)
+        let create = try #require(h.server.onRemoteCreateAgent)
+        var requests = [RemoteCreateAgentRequest]()
+        h.server.onRemoteCreateAgent = { request, completion in
+            requests.append(request)
+            create(request, completion)
+        }
+        let desk = try #require(h.server.orchestratorDesk)
+        let app = RemoteHostClient(localSocket: path)
+        defer { app.disconnect() }
+        var questions = [AppRelayJob]()
+        app.onAppRelay = { [weak app] token, job in
+            questions.append(job)
+            app?.appRelayAnswer(token: token, result: .done(text: "approve_fast"))
+        }
+        _ = try await app.connect(host: "", port: 0, token: token, clientName: "Shepherd",
+                                  capabilities: RemoteProtocol.clientCapabilities + [RemoteProtocol.fastSpawnConfirmationCapability])
+        let fast = OrchestratorCall.Dispatch(title: "Fast", brief: "Person approved", kind: .research, thinking: .high, speed: .fast)
+        let normal = OrchestratorCall.Dispatch(title: "Normal", brief: "Second", kind: .research, speed: .standard)
+        func refused(_ work: [OrchestratorCall.Dispatch]) async throws {
+            let agents = h.server.state.agents.count
+            let requestCount = requests.count
+            let workCount = h.server.state.agents.first { $0.id == lead.id }?.orchestrator?.work.count ?? 0
+            do {
+                _ = try await desk.perform(.dispatch(work: work), from: lead.id)
+                Issue.record("Unexpectedly dispatched")
+            } catch is AgentStartFailure {} catch is OrchestratorRefusal {}
+            #expect(h.server.state.agents.count == agents)
+            #expect(requests.count == requestCount)
+            #expect((h.server.state.agents.first { $0.id == lead.id }?.orchestrator?.work.count ?? 0) == workCount)
+            #expect(!FileManager.default.fileExists(atPath: args.path))
+        }
+        try await refused([fast])
+        try await refused([normal, fast])
+        try await refused([.init(title: "Named Kestrel", brief: "B", kind: .research, model: model, speed: .fast)])
+        tier = .fast
+        try await refused([fast])
+        #expect(questions.isEmpty)
+
+        func launch(_ work: OrchestratorCall.Dispatch, expected: ServiceTier) async throws {
+            _ = try await desk.perform(.dispatch(work: [work]), from: lead.id)
+            try await eventuallyOnMain("the Kestrel worker launch") {
+                let item = h.server.state.agents.first { $0.id == lead.id }?.orchestrator?.work.last
+                return item?.brief == nil && (try? String(contentsOf: args, encoding: .utf8))?.contains("gpt-fixture") == true
+            }
+            let request = try #require(requests.last)
+            #expect(request.serviceTier == work.speed)
+            let command = try String(contentsOf: args, encoding: .utf8)
+            #expect(command.contains("--speed\nfast\n") == (expected == .fast))
+            let record = try #require(h.server.state.agents.first { $0.id == lead.id }?.orchestrator)
+            let item = try #require(record.work.last)
+            #expect(item.speed == work.speed)
+            #expect(h.server.state.agents.first { $0.id == item.threadID }?.serviceTier == expected)
+            try FileManager.default.removeItem(at: args)
+        }
+        try await launch(normal, expected: .standard)
+        try await launch(.init(title: "Default", brief: "Rides user Fast default", kind: .research), expected: .fast)
+        #expect(questions.isEmpty)
+    }
+
+    @Test func orchestratorSpeedIsAtomicAndScopedToTheFirstLaunch() async throws {
+        try StubPi.installAsEngine()
+        let (h, path, token) = try host()
+        defer { h.stop() }
+        let (codex, adapter) = try codexSpeedFixture(h)
+        let kestrelArgs = try kestrelSpeedFixture(h).appendingPathExtension("args")
+        h.server.setHarnesses(["codex": true, "kestrel": true])
+        let launched = adapter.appendingPathExtension("env")
+        let model = "codex:openai/gpt-fixture"
+        var tier = ServiceTier.standard
+        let hosting = ThreadHosting(defaults: {
+            .init(model: model, thinking: .medium, serviceTier: tier, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
+        h.server.serveThreads(hosting)
+        let space = Space(name: "work", path: h.dir.path)
+        try await h.server.addSpace(space)
+        let pane = LeafPane(cwd: space.path)
+        let tab = ShepherdCore.Tab(spaceID: space.id, order: 0, layout: .leaf(pane))
+        var lead = Agent(name: "lead", spaceID: space.id, tabID: tab.id, paneID: pane.id, nameIsFinal: true)
+        lead.orchestrator = OrchestratorLead()
+        lead.serviceTier = .fast
+        try await h.server.addAgent(lead, withTab: tab)
+        h.server.serveOrchestrators(hosting)
+        let create = try #require(h.server.onRemoteCreateAgent)
+        var requests = [RemoteCreateAgentRequest]()
+        h.server.onRemoteCreateAgent = { request, completion in
+            requests.append(request)
+            create(request, completion)
+        }
+        let desk = try #require(h.server.orchestratorDesk)
+        let fast = OrchestratorCall.Dispatch(title: "Fast", brief: "Person approved", kind: .research, thinking: .high, speed: .fast)
+        let normal = OrchestratorCall.Dispatch(title: "Normal", brief: "Second", kind: .research, speed: .standard)
+        func refused(_ work: [OrchestratorCall.Dispatch]) async throws {
+            let agents = h.server.state.agents.count
+            let requestCount = requests.count
+            let workCount = h.server.state.agents.first { $0.id == lead.id }?.orchestrator?.work.count ?? 0
+            do {
+                _ = try await desk.perform(.dispatch(work: work), from: lead.id)
+                Issue.record("Unexpectedly dispatched")
+            } catch is AgentStartFailure {} catch is OrchestratorRefusal {}
+            #expect(h.server.state.agents.count == agents)
+            #expect(requests.count == requestCount)
+            #expect((h.server.state.agents.first { $0.id == lead.id }?.orchestrator?.work.count ?? 0) == workCount)
+            #expect(!FileManager.default.fileExists(atPath: launched.path))
+            #expect(!FileManager.default.fileExists(atPath: kestrelArgs.path))
+        }
+        try await refused([normal, fast])
+        let app = RemoteHostClient(localSocket: path)
+        defer { app.disconnect() }
+        var questions = [AppRelayJob]()
+        app.onAppRelay = { [weak app] token, job in
+            questions.append(job)
+            app?.appRelayAnswer(token: token, result: .done(text: questions.count == 1 ? "approve_fast" : "cancel"))
+        }
+        _ = try await app.connect(host: "", port: 0, token: token, clientName: "Shepherd",
+                                  capabilities: RemoteProtocol.clientCapabilities + [RemoteProtocol.fastSpawnConfirmationCapability])
+        try await refused([fast, .init(title: "Invalid", brief: "B", after: ["W999"])])
+        try await refused([fast, .init(title: "Kestrel", brief: "B", model: "kestrel:openai-codex/gpt-fixture", speed: .fast)])
+        try await refused([fast, .init(title: "Unsupported", brief: "B", model: "codex:openai/gpt-image-1", speed: .fast)])
+        #expect(questions.isEmpty)
+        func launch(_ work: OrchestratorCall.Dispatch, expected: ServiceTier, requireFast: Bool = false) async throws {
+            _ = try await desk.perform(.dispatch(work: [work]), from: lead.id)
+            try await eventuallyOnMain("the worker's first launch") {
+                let item = h.server.state.agents.first { $0.id == lead.id }?.orchestrator?.work.last
+                return item?.brief == nil && (try? String(contentsOf: launched, encoding: .utf8))?.contains("SHEPHERD_AGENT_ID=") == true
+            }
+            let request = try #require(requests.last)
+            #expect(request.serviceTier == work.speed)
+            #expect(request.thinking == (work.thinking ?? .medium))
+            #expect(request.initialPrompt?.hasPrefix(work.brief) == true)
+            let env = try String(contentsOf: launched, encoding: .utf8)
+            #expect(env.contains("SHEPHERD_CODEX_SERVICE_TIER=\(expected.rawValue)\n"))
+            #expect(env.contains("SHEPHERD_CODEX_REQUIRE_FAST=1\n") == requireFast)
+            let record = try #require(h.server.state.agents.first { $0.id == lead.id }?.orchestrator)
+            let item = try #require(record.work.last)
+            #expect(item.speed == work.speed)
+            #expect(item.model == model)
+            #expect(h.server.state.agents.first { $0.id == item.threadID }?.serviceTier == expected)
+            try FileManager.default.removeItem(at: launched)
+        }
+        try await launch(fast, expected: .fast, requireFast: true)
+        let prompt = try #require(requests.first?.initialPrompt)
+        #expect(questions == [.confirmFastSpawn(sender: lead.id, model: model, cwd: space.path, prompt: prompt)])
+        tier = .fast
+        try await launch(normal, expected: .standard)
+        try await launch(.init(title: "Default", brief: "Third"), expected: .fast)
+        try await launch(fast, expected: .fast, requireFast: true)
+        #expect(questions.count == 1)
+
+        // The default no longer authorizes the delayed launch when its dependency finishes.
+        var delayed = fast
+        delayed.after = ["W4"]
+        _ = try await desk.perform(.dispatch(work: [delayed]), from: lead.id)
+        tier = .standard
+        let id = lead.id, settled = Date()
+        try await h.server.commitStateOffQueue { state in
+            guard let index = state.agents.firstIndex(where: { $0.id == id }) else { return }
+            try state.agents[index].orchestrator?.settle(4, .done, note: "Ready", at: settled)
+        }
+        desk.pump(id)
+        try await eventuallyOnMain("fresh consent refused") {
+            h.server.state.agents.first { $0.id == id }?.orchestrator?[5]?.state == .failed
+        }
+        #expect(questions.count == 2)
+        #expect(requests.count == 4)
+
+        // No sign-in, no binding: refused before any approval even with a Fast default.
+        #expect(FileManager.default.createFile(atPath: codex.folder.appendingPathComponent("signed-out").path, contents: nil))
+        tier = .fast
+        try await refused([fast])
+        #expect(questions.count == 2)
+    }
+
+    /// Follow-ups respect a person turning Fast on for an explicit-standard worker, surface the real speed-policy refusal
+    /// (never false start-retry advice) when an explicit-Fast worker moved off its approved Codex model or onto Kestrel,
+    /// and keep the start-failure message for genuine unavailable threads.
+    @Test func orchestratorSendAllowsPersonFastUpgradeAndSurfacesPolicyRefusal() async throws {
+        try StubPi.installAsEngine()
+        let (h, _, _) = try host()
+        defer { h.stop() }
+        let hosting = ThreadHosting(defaults: {
+            .init(model: "codex:openai/gpt-fixture", thinking: .medium, serviceTier: .standard,
+                  worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
+        h.server.serveThreads(hosting)
+        let space = Space(name: "work", path: h.dir.path)
+        try await h.server.addSpace(space)
+        let now = Date()
+        func addThread(_ name: String, engine: AgentEngine, model: String, tier: ServiceTier) async throws -> Agent {
+            let pane = LeafPane(cwd: space.path)
+            let tab = ShepherdCore.Tab(spaceID: space.id, order: 0, layout: .leaf(pane))
+            var agent = Agent(name: name, spaceID: space.id, tabID: tab.id, paneID: pane.id, nameIsFinal: true)
+            agent.engine = engine
+            agent.model = model
+            agent.serviceTier = tier
+            try await h.server.addAgent(agent, withTab: tab)
+            return agent
+        }
+        // W1: explicit-standard worker that the person later toggled to Fast.
+        let standardUpgraded = try await addThread("w1", engine: .codex, model: "openai/gpt-fixture", tier: .fast)
+        // W2: explicit-fast Codex worker whose model moved off the approved one.
+        let movedModel = try await addThread("w2", engine: .codex, model: "openai/gpt-other", tier: .fast)
+        // W3: explicit-fast worker on an unbound Kestrel route.
+        let kestrelFast = try await addThread("w3", engine: .kestrel, model: "openai-codex/gpt-fixture", tier: .fast)
+        // W4: thread that disappears from server state right before delivery (genuine unavailability).
+        let goneAgent = try await addThread("w4", engine: .codex, model: "openai/gpt-fixture", tier: .standard)
+
+        var orchestrator = OrchestratorLead()
+        for (title, speed, model, threadID) in [
+            ("Standard", ServiceTier.standard, "codex:openai/gpt-fixture", standardUpgraded.id),
+            ("Moved", ServiceTier.fast, "codex:openai/gpt-fixture", movedModel.id),
+            ("Kestrel", ServiceTier.fast, "kestrel:openai-codex/gpt-fixture", kestrelFast.id),
+            ("Gone", ServiceTier.standard, "codex:openai/gpt-fixture", goneAgent.id),
+        ] {
+            var draft = OrchestratorWork.Draft(title: title, brief: "Do it", kind: .research, spaceID: space.id, model: model, speed: speed)
+            draft.model = model
+            let number = try orchestrator.add(draft, at: now)
+            _ = orchestrator.claim(number, thread: threadID, branch: nil, at: now)
+            _ = orchestrator.started(number, thread: threadID, model: model)
+            orchestrator.turnEnded(threadID, text: "Done", pullRequest: nil, at: now)
+        }
+        let leadPane = LeafPane(cwd: space.path)
+        let leadTab = ShepherdCore.Tab(spaceID: space.id, order: 0, layout: .leaf(leadPane))
+        var lead = Agent(name: "lead", spaceID: space.id, tabID: leadTab.id, paneID: leadPane.id, nameIsFinal: true)
+        lead.orchestrator = orchestrator
+        try await h.server.addAgent(lead, withTab: leadTab)
+        h.server.serveOrchestrators(hosting)
+        let desk = try #require(h.server.orchestratorDesk)
+
+        // Register live extension connections for W1, W2, W3 so delivery succeeds immediately when policy allows.
+        let w1Client = try ExtensionClient(path: h.socketPath)
+        try w1Client.send(.helloAgent(agentID: standardUpgraded.id))
+        let w2Client = try ExtensionClient(path: h.socketPath)
+        try w2Client.send(.helloAgent(agentID: movedModel.id))
+        let w3Client = try ExtensionClient(path: h.socketPath)
+        try w3Client.send(.helloAgent(agentID: kestrelFast.id))
+        // Synchronize registration on the server queue before sending.
+        try w1Client.send(.listAgents(id: 1, agentID: standardUpgraded.id))
+        _ = try await w1Client.reply()
+        try w2Client.send(.listAgents(id: 2, agentID: movedModel.id))
+        _ = try await w2Client.reply()
+        try w3Client.send(.listAgents(id: 3, agentID: kestrelFast.id))
+        _ = try await w3Client.reply()
+
+        // F1: person turning Fast on for an explicit-standard worker must NOT block orchestrator_send.
+        let sent = try await desk.perform(.send(work: 1, text: "Please follow up"), from: lead.id)
+        #expect(sent == "Sent to W1.")
+        guard case .message(_, let delivered, .task) = try await w1Client.reply() else {
+            Issue.record("Expected pushed task message to W1"); return
+        }
+        #expect(delivered.contains("Please follow up"))
+
+        // F2: policy refusal surfaces the speed-policy reason, never "could not be started / Try again in a moment".
+        for (workNumber, label) in [(2, "moved model"), (3, "unbound Kestrel")] {
+            do {
+                _ = try await desk.perform(.send(work: workNumber, text: "No fast carry"), from: lead.id)
+                Issue.record("Expected policy refusal for \(label)")
+            } catch let refusal as OrchestratorRefusal {
+                #expect(refusal.description.contains("approved Codex model"))
+                #expect(!refusal.description.contains("could not be started"))
+                #expect(!refusal.description.contains("Try again in a moment"))
+            }
+        }
+
+        // Genuine unavailable thread keeps the original start-failure message.
+        let goneID = goneAgent.id
+        try await h.server.commitStateOffQueue { state in
+            state.agents.removeAll { $0.id == goneID }
+        }
+        do {
+            _ = try await desk.perform(.send(work: 4, text: "Are you there?"), from: lead.id)
+            Issue.record("Expected unavailable refusal for W4")
+        } catch let refusal as OrchestratorRefusal {
+            #expect(refusal.description.contains("could not be started"))
+            #expect(refusal.description.contains("Try again in a moment"))
+        }
+    }
+
+    /// Unrelated lead mutations during the Fast confirmation prompt (another worker finishing, PR link, reminder) do not
+    /// invalidate the person's approval or trigger a second prompt; real stop or review-target conflicts still refuse.
+    @Test func orchestratorFastApprovalSurvivesUnrelatedLeadMutationDuringPrompt() async throws {
+        try StubPi.installAsEngine()
+        let (h, path, token) = try host()
+        defer { h.stop() }
+        let (_, adapter) = try codexSpeedFixture(h)
+        h.server.setHarnesses(["codex": true])
+        let launched = adapter.appendingPathExtension("env")
+        let model = "codex:openai/gpt-fixture"
+        let hosting = ThreadHosting(defaults: {
+            .init(model: model, thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
+        h.server.serveThreads(hosting)
+        let space = Space(name: "work", path: h.dir.path)
+        try await h.server.addSpace(space)
+        let now = Date()
+        let w1Thread = AgentID(), w2Thread = AgentID()
+        var orchestrator = OrchestratorLead()
+        _ = try orchestrator.add(.init(title: "Unrelated", brief: "Busy", kind: .change, spaceID: space.id), at: now)
+        _ = orchestrator.claim(1, thread: w1Thread, branch: "orchestrator/w1-a", at: now)
+        _ = orchestrator.started(1, thread: w1Thread, model: model)
+        _ = try orchestrator.add(.init(title: "Review target", brief: "Ready", kind: .change, spaceID: space.id), at: now)
+        _ = orchestrator.claim(2, thread: w2Thread, branch: "orchestrator/w2-b", at: now)
+        _ = orchestrator.started(2, thread: w2Thread, model: model)
+        orchestrator.turnEnded(w2Thread, text: "Ready", pullRequest: nil, at: now)
+
+        let pane = LeafPane(cwd: space.path)
+        let tab = ShepherdCore.Tab(spaceID: space.id, order: 0, layout: .leaf(pane))
+        var lead = Agent(name: "lead", spaceID: space.id, tabID: tab.id, paneID: pane.id, nameIsFinal: true)
+        lead.orchestrator = orchestrator
+        try await h.server.addAgent(lead, withTab: tab)
+        h.server.serveOrchestrators(hosting)
+        let desk = try #require(h.server.orchestratorDesk)
+
+        let app = RemoteHostClient(localSocket: path)
+        defer { app.disconnect() }
+        var questions = [AppRelayJob]()
+        var onPrompt: (() async -> Void)?
+        app.onAppRelay = { [weak app] token, job in
+            questions.append(job)
+            let hook = onPrompt
+            onPrompt = nil
+            Task { @MainActor in
+                await hook?()
+                app?.appRelayAnswer(token: token, result: .done(text: "approve_fast"))
+            }
+        }
+        _ = try await app.connect(host: "", port: 0, token: token, clientName: "Shepherd",
+                                  capabilities: RemoteProtocol.clientCapabilities + [RemoteProtocol.fastSpawnConfirmationCapability])
+
+        // 1. Unrelated worker W1 finishes + gets a reminder while the Fast confirmation prompt is open for W3.
+        let leadID = lead.id
+        onPrompt = {
+            try? await h.server.commitStateOffQueue { state in
+                guard let index = state.agents.firstIndex(where: { $0.id == leadID }) else { return }
+                state.agents[index].orchestrator?.turnEnded(w1Thread, text: "W1 finished", pullRequest: nil, at: now)
+                _ = state.agents[index].orchestrator?.unattended()
+            }
+        }
+        let fastChange = OrchestratorCall.Dispatch(title: "Fast change", brief: "Person approved", kind: .change, speed: .fast)
+        _ = try await desk.perform(.dispatch(work: [fastChange]), from: leadID)
+        try await eventuallyOnMain("the Fast worker launches with the single approval") {
+            let item = h.server.state.agents.first { $0.id == leadID }?.orchestrator?[3]
+            return item?.brief == nil && (try? String(contentsOf: launched, encoding: .utf8))?.contains("SHEPHERD_AGENT_ID=") == true
+        }
+        let env = try String(contentsOf: launched, encoding: .utf8)
+        #expect(env.contains("SHEPHERD_CODEX_SERVICE_TIER=fast\n"))
+        #expect(env.contains("SHEPHERD_CODEX_REQUIRE_FAST=1\n"))
+        #expect(questions.count == 1)
+        try FileManager.default.removeItem(at: launched)
+
+        // 2. Real conflict: review target W2 settles while the Fast review confirmation prompt is open -> refused.
+        onPrompt = {
+            try? await h.server.commitStateOffQueue { state in
+                guard let index = state.agents.firstIndex(where: { $0.id == leadID }) else { return }
+                try? state.agents[index].orchestrator?.settle(2, .done, note: "Merged", at: now)
+            }
+        }
+        do {
+            _ = try await desk.perform(.dispatch(work: [.init(title: "Fast review", brief: "Review W2", speed: .fast, reviews: 2)]), from: leadID)
+            Issue.record("Expected settled review target to refuse dispatch")
+        } catch is OrchestratorRefusal {}
+        #expect(h.server.state.agents.first { $0.id == leadID }?.orchestrator?.work.count == 3)
+        #expect(!FileManager.default.fileExists(atPath: launched.path))
+
+        // 3. Real stop: person stops the lead while the Fast confirmation prompt is open -> refused.
+        onPrompt = {
+            try? await desk.stop(leadID)
+        }
+        do {
+            _ = try await desk.perform(.dispatch(work: [.init(title: "After stop", brief: "Should not run", kind: .research, speed: .fast)]), from: leadID)
+            Issue.record("Expected stop during confirmation to refuse dispatch")
+        } catch let refusal as OrchestratorRefusal {
+            #expect(refusal.description.contains("stopped"))
+        }
+        #expect(h.server.state.agents.first { $0.id == leadID }?.orchestrator?.work.count == 3)
+        #expect(!FileManager.default.fileExists(atPath: launched.path))
+    }
+
+    /// An explicit Fast on a Kestrel route is refused before any approval is sought: the host cannot verify its account
+    /// binding, so no listing, approval or default can authorize it. Omitted and standard speeds still ride the user's own
+    /// setting, which Kestrel launches keep honoring. Capture the real Kestrel command at the engine boundary.
+    /// Never contact a provider.
+    @Test func agentSpawnFastExcludesKestrelRoutesFailClosed() async throws {
+        try StubPi.installAsEngine()
+        let (h, path, token) = try host()
+        defer { h.stop() }
+        let script = try kestrelSpeedFixture(h)
         h.server.setHarnesses(["kestrel": true])
         var tier = ServiceTier.standard
         h.server.serveThreads(ThreadHosting(defaults: {
@@ -387,17 +807,7 @@ struct ThreadHostingTests {
         try StubPi.installAsEngine()
         let (h, path, token) = try host()
         defer { h.stop() }
-        let codex = try StubCodex.install(in: makeScratchDirectory("codex-speed"))
-        let adapter = h.dir.appendingPathComponent("adapter")
-        try """
-            #!/bin/sh
-            env > "$0.env"
-            exec /bin/sleep 30
-            """.write(to: adapter, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: adapter.path)
-        h.server.harnesses = [.codex: CodexHarness(home: codex.home,
-                                                  discovery: CodexDiscovery(found: .ready(version: "0.154.0", binary: codex.binary)),
-                                                  executable: adapter)]
+        let (codex, adapter) = try codexSpeedFixture(h)
         h.server.setHarnesses(["codex": true])
         var tier = ServiceTier.standard
         h.server.serveThreads(ThreadHosting(defaults: {
@@ -467,17 +877,8 @@ struct ThreadHostingTests {
         try StubPi.installAsEngine()
         let (h, path, token) = try host()
         defer { h.stop() }
-        let codex = try StubCodex.install(in: makeScratchDirectory("codex-space-model"))
-        let adapter = h.dir.appendingPathComponent("adapter")
-        try """
-            #!/bin/sh
-            env > "$0.env"
-            exec /bin/sleep 30
-            """.write(to: adapter, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: adapter.path)
-        h.server.harnesses = [.codex: CodexHarness(home: codex.home,
-                                                  discovery: CodexDiscovery(found: .ready(version: "0.154.0", binary: codex.binary)),
-                                                  executable: adapter)]
+        let (codex, adapter) = try codexSpeedFixture(h)
+        _ = codex
         h.server.setHarnesses(["codex": true])
         h.server.serveThreads(ThreadHosting(defaults: {
             .init(model: nil, thinking: .medium, serviceTier: .standard,

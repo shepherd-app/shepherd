@@ -6,6 +6,23 @@ import ShepherdProtocol
 /// longer offered, while Kestrel reports no account identity the host could check and a Kestrel launch carries no record
 /// of this authorization, so every Kestrel Fast route is excluded fail-closed.
 enum SpawnSpeed {
+    /// A follow-up uses the thread as it is. Never carry an explicit Fast assignment onto a different
+    /// model or an unbound route. A person turning Fast on or off on the worker is always respected.
+    static func deliveryRefusal(to agent: Agent, requested: ServiceTier?, model: String?) -> String? {
+        guard agent.serviceTier == .fast, requested == .fast else { return nil }
+        guard agent.engine == .codex, let actual = agent.model,
+              AgentEngine.codex.qualified(actual) == model,
+              actual.hasPrefix("openai/"),
+              ServiceTierSupport.tiers(for: .init(provider: "openai", id: String(actual.dropFirst("openai/".count)))).contains(.fast) else {
+            return "This Fast worker is no longer on its approved Codex model, so Shepherd will not send follow-up work on Fast. Turn Fast off on that thread or dispatch new work."
+        }
+        return nil
+    }
+
+    static func allowsDelivery(to agent: Agent, requested: ServiceTier?, model: String?) -> Bool {
+        deliveryRefusal(to: agent, requested: requested, model: model) == nil
+    }
+
     static func supportsFast(engine: AgentEngine, model: String, listing: ModelListing) -> Bool {
         guard listing.models.contains(model),
               listing.serviceTiers?[model]?.contains(ServiceTier.fast.rawValue) == true else { return false }
@@ -31,6 +48,15 @@ extension SessionServer {
     func authorizeSpawnSpeed(_ speed: ServiceTier?, model: String?, sender: AgentID, cwd: String, prompt: String,
                              defaults: @MainActor () -> ThreadHosting.Defaults) async throws -> ServiceTier? {
         guard speed == .fast else { return speed }
+        let model = try await validateFastSpawn(model: model)
+        try await confirmFastSpawn(model: model, sender: sender, cwd: cwd, prompt: prompt, defaults: defaults)
+        return .fast
+    }
+
+    /// Batch callers check every capability before asking the person about any one assignment.
+    @MainActor
+    @discardableResult
+    func validateFastSpawn(model: String?) async throws -> String {
         let unsupported = AgentStartFailure(message: "Fast requires a listed Codex model offering Fast. Do not retry.")
         guard let model else { throw unsupported }
         let picked = AgentEngine.parse(model)
@@ -41,6 +67,12 @@ extension SessionServer {
         // Picker caches can include a previous listing after discovery failed.
         guard let listing = try? await Task.detached(operation: { try harness.models() }).value,
               SpawnSpeed.supportsFast(engine: picked.engine, model: picked.model, listing: listing) else { throw unsupported }
+        return model
+    }
+
+    @MainActor
+    func confirmFastSpawn(model: String, sender: AgentID, cwd: String, prompt: String,
+                          defaults: @MainActor () -> ThreadHosting.Defaults) async throws {
         if defaults().serviceTier != .fast {
             let approved = await withCheckedContinuation { continuation in
                 relayToApp(.confirmFastSpawn(sender: sender, model: model, cwd: cwd, prompt: prompt)) { result in
@@ -51,6 +83,5 @@ extension SessionServer {
                 throw AgentStartFailure(message: "Fast was not approved in Shepherd on this Mac. Do not retry.")
             }
         }
-        return .fast
     }
 }
