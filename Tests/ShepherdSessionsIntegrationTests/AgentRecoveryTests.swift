@@ -373,7 +373,8 @@ struct AgentRecoveryTests {
         let operation = UUID()
         let (owner, _) = try await reserveInterruptedWork(on: pi, operation: operation)
         let queued = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: operation, text: OrchestratorText.interrupted,
-                                                                           sentAt: Date().timeIntervalSince1970 * 1000), images: [])
+                                                                           sentAt: Date().timeIntervalSince1970 * 1000), images: [],
+                                               authorizationIDs: [UUID()])
         try store(h).save(.init(sessionID: "stub-session", active: false, items: [queued], pending: [], paused: true,
                                 mode: .oneAtATime), for: pi.agent.id)
         h.server.originStore.flush()

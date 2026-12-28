@@ -220,12 +220,20 @@ extension RPCThreadState {
         return { [weak self] in
             guard let self else { return false }
             return ids.allSatisfy { self.queuedAuthorizations[$0]?() == true }
+                && queued.allSatisfy { item in
+                    guard let review = item.review else { return true }
+                    return self.collectingReview?(review) == true
+                }
         }
     }
 
     private func discardStaleAuthorizedItems() -> Bool {
+        // Stop and uncertain recovery intentionally leave the queue paused. Keep its rows
+        // available for inspection until a person resumes input; never let stale authority
+        // make a paused message disappear during recovery.
+        guard !paused else { return false }
         let stale = Set(items.filter { item in
-            guard let ids = item.authorizationIDs, !ids.isEmpty else { return false }
+            guard item.review != nil || item.authorizationIDs?.isEmpty == false else { return false }
             return !queueAuthorization([item])()
         }.map(\.entry.id))
         guard !stale.isEmpty else { return false }
@@ -1802,5 +1810,6 @@ extension RPCThreadState.QueueItem {
         fleetResultID = try c.decodeIfPresent(UUID.self, forKey: .fleetResultID)
         workReportBatch = try? c.decodeIfPresent(NativeWorkReportBatch.self, forKey: .workReportBatch)
         authorizationIDs = try c.decodeIfPresent([UUID].self, forKey: .authorizationIDs)
+        review = try c.decodeIfPresent(ReviewDispatch.self, forKey: .review)
     }
 }

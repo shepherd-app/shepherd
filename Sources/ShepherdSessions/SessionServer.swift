@@ -9097,7 +9097,9 @@ public final class SessionServer: @unchecked Sendable {
         let authorization = pending.authorization
         let targetAgentID = pending.agentID
         let operation = wake?.operation ?? UUID()
-        let authorizationID = authorization == nil && wake == nil ? nil : UUID()
+        // A durable wake is already accepted into the queue under its operation ID. Only
+        // the host-local permit needs a runtime queue authority that must expire on Stop.
+        let authorizationID = authorization == nil ? nil : UUID()
         thread.send(id: operation, text: pending.text, delivery: .followUp, images: [], alone: true, fleetResultID: pending.fleetResultID,
                     workReportBatch: pending.workReportBatch, fromPerson: false, authorizationID: authorizationID,
                     authorization: { [weak self] in
@@ -9207,7 +9209,7 @@ public final class SessionServer: @unchecked Sendable {
                 thread.lastInputFromPerson = false
                 // A durable wake keeps its own recovery identity; the review token names the captured reply.
                 let operation = wake?.operation ?? review ?? UUID()
-                let authorizationID = authorization == nil && wake == nil && review == nil ? nil : UUID()
+                let authorizationID = authorization == nil ? nil : UUID()
                 let wakeAuth = wakeAuthorization(wake, for: agentID)
                 thread.send(id: operation, text: text, delivery: .followUp, images: [], alone: true,
                             fleetResultID: fleetResultID, workReportBatch: batch, fromPerson: false, authorizationID: authorizationID,
