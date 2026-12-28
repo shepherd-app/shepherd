@@ -53,6 +53,7 @@ struct NewThreadDesignTests {
     static func workspace() async throws -> Workspace {
         try StubPi.installAsEngine()
         let app = try AppHarness()
+        app.settings.defaultModel = "stub/model-a"
         app.settings.designToolEnabled = true
         let space = Fixture.space(path: app.dir.path)
         var drawer = Fixture.agent("Checkout", in: space, order: 1)
@@ -287,6 +288,8 @@ struct NewThreadDesignTests {
     @Test func aProjectOnAnotherHostTakesNoDesignAndSaysSo() async throws {
         try StubPi.installAsEngine()
         let local = try AppHarness(), remote = try RemoteHostHarness()
+        remote.host.settings.defaultModel = "stub/model-a"
+        local.settings.defaultModel = "stub/model-a"
         defer { local.stop(); remote.stop() }
         local.settings.designToolEnabled = true
         let hostSpace = Fixture.space("remote", path: remote.host.dir.path)

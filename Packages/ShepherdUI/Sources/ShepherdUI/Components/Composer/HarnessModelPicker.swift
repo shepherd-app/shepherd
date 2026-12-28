@@ -11,8 +11,11 @@ public struct SHHarnessRailItem: Identifiable, Equatable, Sendable {
     public var title: String
     public var count: Int?
     public var signIn: Bool
+    /// Why the saved model there can't run ("Needs sign-in"): the harness is listed for it.
+    public var warning: String?
 
-    public init(id: String, title: String, count: Int? = nil, signIn: Bool = false) {
+    public init(id: String, title: String, count: Int? = nil, signIn: Bool = false, warning: String? = nil) {
+        self.warning = warning
         self.id = id
         self.title = title
         self.count = count
@@ -31,9 +34,12 @@ public struct SHHarnessModelRow: Identifiable, Equatable, Sendable {
     public var name: String
     /// What VoiceOver names it: what its harness calls it where it says, else `name`.
     public var spoken: String
+    /// It is the saved choice and can't run now, `note` saying why: it shows, and picks nothing.
+    public var unavailable: Bool
 
     public init(id: String, title: String, note: String? = nil, fast: Bool = false, isCurrent: Bool = false, name: String? = nil,
-                spoken: String? = nil) {
+                spoken: String? = nil, unavailable: Bool = false) {
+        self.unavailable = unavailable
         self.name = name ?? id
         self.spoken = spoken ?? name ?? id
         self.id = id
@@ -45,7 +51,7 @@ public struct SHHarnessModelRow: Identifiable, Equatable, Sendable {
 
     /// What its row is labelled, under Recent with its provider.
     public func spokenLabel(source: String?) -> String {
-        spoken + (source.map { ", \($0)" } ?? "") + (isCurrent ? ", current" : "") + (fast ? ", offers Fast" : "")
+        spoken + (source.map { ", \($0)" } ?? "") + (isCurrent ? ", current" : "") + (unavailable ? note.map { ", \($0)" } ?? ", unavailable" : "") + (fast ? ", offers Fast" : "")
     }
 }
 
@@ -80,6 +86,50 @@ public struct SHHarnessEmpty: Equatable, Sendable {
         self.retries = retries
         self.busy = busy
         self.keepsSettings = keepsSettings
+    }
+}
+
+/// Why New thread can't start on the model it holds, in the picker (HarnessReadyMac): over the harness's list, or the whole picker
+/// where the Mac has no harness to list.
+public struct SHHarnessNotice: Equatable, Sendable {
+    public var title: String
+    public var message: String
+    /// What its buttons say, in order; the caller knows them by place.
+    public var actions: [String]
+
+    public init(title: String, message: String, actions: [String]) {
+        self.title = title
+        self.message = message
+        self.actions = actions
+    }
+}
+
+/// The notice as the popover and the compact sheet draw it.
+public struct SHHarnessNoticeView: View {
+    let notice: SHHarnessNotice
+    let act: (Int) -> Void
+
+    public init(_ notice: SHHarnessNotice, act: @escaping (Int) -> Void) {
+        self.notice = notice
+        self.act = act
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: SH.Space.s) {
+            Text(notice.title).font(.sh(.ui, weight: .semibold)).foregroundStyle(Color.sh.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            Text(notice.message).font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            SHFlowLayout(spacing: SH.Space.m, lineSpacing: SH.Space.s) {
+                ForEach(Array(notice.actions.enumerated()), id: \.offset) { index, title in
+                    Button(title) { act(index) }.buttonStyle(.sh(.secondary))
+                }
+            }
+            .padding(.top, SH.Space.xs)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -173,6 +223,7 @@ struct SHHarnessListItem: Identifiable, Equatable {
 
     var selectable: Bool {
         if case .header = kind { return false }
+        if case .model(let row) = kind, row.unavailable { return false }
         return true
     }
 }
@@ -189,6 +240,9 @@ public struct SHHarnessModelPicker: View {
     let tab: String?
     /// The harness showing has nothing signed in, or its list couldn't be read.
     let empty: SHHarnessEmpty?
+    /// Why the saved model can't run, over its harness's list; with an empty `rail`, the whole picker.
+    let notice: SHHarnessNotice?
+    let actOnNotice: (Int) -> Void
     /// No list has come yet: the picker is blank rather than say there are no models.
     let loading: Bool
     let thinking: [SHThinkingOption]
@@ -224,9 +278,11 @@ public struct SHHarnessModelPicker: View {
     static let settingsID = "#settings"
     static let signInID = "#sign-in"
     static let failureID = "#failure"
+    static let noticeID = "#notice"
 
     public init(query: Binding<String>, rail: [SHHarnessRailItem], tab: String?, sections: [SHHarnessModelSection],
-                empty: SHHarnessEmpty? = nil, signIn: String? = nil, failure: SHHarnessEmpty? = nil, loading: Bool = false,
+                empty: SHHarnessEmpty? = nil, signIn: String? = nil, failure: SHHarnessEmpty? = nil, notice: SHHarnessNotice? = nil,
+                actOnNotice: @escaping (Int) -> Void = { _ in }, loading: Bool = false,
                 thinking: [SHThinkingOption], currentThinking: String?, speeds: [SHSpeedOption], currentSpeed: String,
                 modelEnabled: Bool = true, thinkingEnabled: Bool = true, speedEnabled: Bool = true,
                 shortcut: String? = nil, maxHeight: CGFloat? = nil,
@@ -237,6 +293,8 @@ public struct SHHarnessModelPicker: View {
         self.rail = rail
         self.tab = tab
         self.empty = empty
+        self.notice = notice
+        self.actOnNotice = actOnNotice
         self.loading = loading
         self.thinking = thinking
         self.currentThinking = currentThinking
@@ -274,6 +332,9 @@ public struct SHHarnessModelPicker: View {
 
     /// The empty harness's page shows (no search): no list, and no Thinking or Speed unless they are of its own model.
     private var showsEmpty: Bool { empty != nil && query.isEmpty }
+    private var showsNotice: Bool { notice != nil && query.isEmpty }
+    /// About the rows a notice takes: its title, two lines and its buttons.
+    private static let noticeRows = 4
     private var showsSettings: Bool { !showsEmpty || empty?.keepsSettings == true }
     private var showsThinking: Bool { !thinking.isEmpty && showsSettings }
     private var showsSpeed: Bool { !speeds.isEmpty && showsSettings }
@@ -284,7 +345,7 @@ public struct SHHarnessModelPicker: View {
     /// The row to light first: the current model, else the first.
     private var opening: String? {
         if showsEmpty { return stops.first }
-        if query.isEmpty, let current = items.first(where: { if case .model(let row) = $0.kind { row.isCurrent } else { false } }) {
+        if query.isEmpty, let current = items.first(where: { if case .model(let row) = $0.kind { row.isCurrent && !row.unavailable } else { false } }) {
             return current.id
         }
         // A failure above the models is stepped to, not opened on.
@@ -299,7 +360,7 @@ public struct SHHarnessModelPicker: View {
 
     private var bodyHeight: CGFloat {
         let room = (maxHeight ?? .infinity) - SHHarnessPickerMetrics.searchHeight
-        let height = SHHarnessPickerMetrics.preferredHeight(tabs: tabs.count, rows: items.count, empty: showsEmpty,
+        let height = SHHarnessPickerMetrics.preferredHeight(tabs: tabs.count, rows: items.count + (showsNotice ? Self.noticeRows : 0), empty: showsEmpty,
                                                             settings: [showsThinking, showsSpeed].filter { $0 }.count, reset: reset != nil)
         return max(SHHarnessPickerMetrics.rowHeight * 4, min(height, room))
     }
@@ -308,6 +369,42 @@ public struct SHHarnessModelPicker: View {
         let sh = Color.sh
         let _ = actions.update(chooseModel: chooseModel, openSettings: openSettings, retry: retry, modelEnabled: modelEnabled)
         VStack(spacing: 0) {
+            if let notice, rail.isEmpty {
+                // No harness, so nothing to search or list.
+                SHHarnessNoticeView(notice, act: actOnNotice)
+                    .padding(SH.Space.xl)
+                    .onKeyPress(.escape) { close(); return .handled }
+            } else {
+                pickerBody
+            }
+        }
+        // The board's width, or narrower when that is all the room offered (a composer beside a docked pane).
+        .frame(idealWidth: SHHarnessPickerMetrics.width, maxWidth: SHHarnessPickerMetrics.width)
+        .background(sh.bgRaised)
+        .shPopover()
+        .task {
+            // On the Mac typing searches at once. Touch leaves the keyboard down until the search is tapped: it would cover the list.
+            #if os(macOS)
+            // The picker can replace a focused menu: let its focus release finish before claiming the search field.
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            searching = true
+            #endif
+        }
+        .onChange(of: tab) { _, _ in highlighted = nil; zone = .list }
+        .onChange(of: query) { _, _ in highlighted = nil; zone = .list }
+        .onChange(of: items) { _, _ in if let highlighted, !stops.contains(highlighted) { self.highlighted = nil } }
+        .shSpeaksAfterTyping(query.isEmpty ? nil : query) {
+            guard zone == .list else { return nil }
+            return lit.flatMap { spokenLabel($0) } ?? emptyText
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(rail.contains { $0.id == "reset" } ? "Choose model" : "Model, thinking and speed")
+    }
+
+    private var pickerBody: some View {
+        let sh = Color.sh
+        return VStack(spacing: 0) {
             searchRow
             VStack(spacing: 0) {
                 if let reset {
@@ -355,28 +452,6 @@ public struct SHHarnessModelPicker: View {
             .frame(idealHeight: bodyHeight, maxHeight: bodyHeight)
             #endif
         }
-        // The board's width, or narrower when that is all the room offered (a composer beside a docked pane).
-        .frame(idealWidth: SHHarnessPickerMetrics.width, maxWidth: SHHarnessPickerMetrics.width)
-        .background(sh.bgRaised)
-        .shPopover()
-        .task {
-            // On the Mac typing searches at once. Touch leaves the keyboard down until the search is tapped: it would cover the list.
-            #if os(macOS)
-            // The picker can replace a focused menu: let its focus release finish before claiming the search field.
-            await Task.yield()
-            guard !Task.isCancelled else { return }
-            searching = true
-            #endif
-        }
-        .onChange(of: tab) { _, _ in highlighted = nil; zone = .list }
-        .onChange(of: query) { _, _ in highlighted = nil; zone = .list }
-        .onChange(of: items) { _, _ in if let highlighted, !stops.contains(highlighted) { self.highlighted = nil } }
-        .shSpeaksAfterTyping(query.isEmpty ? nil : query) {
-            guard zone == .list else { return nil }
-            return lit.flatMap { spokenLabel($0) } ?? emptyText
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(rail.contains { $0.id == "reset" } ? "Choose model" : "Model, thinking and speed")
     }
 
     // MARK: Search
@@ -439,6 +514,13 @@ public struct SHHarnessModelPicker: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
+                    // It scrolls with the rows: a popover with little room under its anchor is shorter than the notice.
+                    if showsNotice, let notice {
+                        SHHarnessNoticeView(notice, act: actOnNotice)
+                            .padding(EdgeInsets(top: SH.Space.l - SHHarnessPickerMetrics.listInset, leading: SH.Space.l - SHHarnessPickerMetrics.listInset,
+                                                bottom: SH.Space.l, trailing: SH.Space.l - SHHarnessPickerMetrics.listInset))
+                            .id(Self.noticeID)
+                    }
                     if items.isEmpty, !loading {
                         Text(emptyText).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
                             .padding(.horizontal, SH.Space.m)
@@ -457,7 +539,7 @@ public struct SHHarnessModelPicker: View {
                 .padding(.horizontal, SHHarnessPickerMetrics.listInset)
             }
             .scrollBounceBehavior(.basedOnSize)
-            .modifier(SHMenuListStartsAtTop(top: items.first?.id, proxy: proxy, list: listMotion))
+            .modifier(SHMenuListStartsAtTop(top: showsNotice ? Self.noticeID : items.first?.id, proxy: proxy, list: listMotion))
             // Outside the scroll view, as the menus' lists have it: the first row's top is the list's top.
             .padding(.vertical, SHHarnessPickerMetrics.listInset)
             .frame(maxHeight: .infinity)
@@ -630,7 +712,7 @@ public struct SHHarnessModelPicker: View {
     func choose(_ item: SHHarnessListItem) {
         switch item.kind {
         case .header: break
-        case .model(let row): if modelEnabled { chooseModel(row.id) }
+        case .model(let row): if modelEnabled, !row.unavailable { chooseModel(row.id) }
         case .signIn: openSettings()
         case .failure(let failure): if !failure.busy { retry() }
         }
@@ -690,7 +772,10 @@ struct SHHarnessRailButton: View {
         }
         .frame(maxWidth: .infinity, minHeight: SHHarnessPickerMetrics.railItemHeight)
         .overlay(alignment: .bottomTrailing) {
-            if item.signIn && item.count == nil {
+            if item.warning != nil, item.count == nil {
+                Image(systemName: "exclamationmark.triangle").font(.sh(.caption)).foregroundStyle(AgentState.attention.color)
+                    .background(sh.bgWindow, in: Circle())
+            } else if item.signIn && item.count == nil {
                 Image(systemName: "key").font(.sh(.caption)).foregroundStyle(sh.textSecondary)
                     .background(sh.bgWindow, in: Circle())
             }
@@ -699,11 +784,11 @@ struct SHHarnessRailButton: View {
         .contentShape(shape)
         .onTapGesture(perform: choose)
         .onHover { hovering = $0 }
-        .help(item.signIn ? "\(item.title) · Sign in" : item.title)
+        .help((item.warning ?? (item.signIn ? "Sign in" : nil)).map { "\(item.title) · \($0)" } ?? item.title)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(item.title)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityValue(item.signIn ? "Sign in" : item.count.map { "\($0) models" } ?? "")
+        .accessibilityValue(item.warning ?? (item.signIn ? "Sign in" : nil) ?? item.count.map { "\($0) models" } ?? "")
         .accessibilityAction { choose() }
     }
 
@@ -786,7 +871,7 @@ struct SHHarnessListRow: View, Equatable {
                 SHMenuRow(highlighted: highlighted, padding: EdgeInsets(top: 0, leading: SH.Space.m, bottom: 0, trailing: SH.Space.m),
                           height: M.rowHeight, highlight: sh.bgSelected, radius: M.rowRadius, action: choose, onHover: hover) {
                     check(row.isCurrent)
-                    Text(row.title).font(.shMono(M.idSize)).foregroundStyle(sh.textPrimary)
+                    Text(row.title).font(.shMono(M.idSize)).foregroundStyle(row.unavailable ? sh.textTertiary : sh.textPrimary)
                         .lineLimit(1).truncationMode(.middle)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if let source = item.source {

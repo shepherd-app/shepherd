@@ -32,6 +32,7 @@ struct NewThreadSlashMenuTests {
     @MainActor
     static func attachingASkill() async throws {
         let app = try AppHarness()
+        app.settings.defaultModel = "stub/model-a"
         defer { app.stop() }
         app.settings.skillsInSlashMenu = false
         let (vm, window) = try await page(in: app, listing: [
@@ -64,6 +65,7 @@ struct NewThreadSlashMenuTests {
     @MainActor
     static func listingAndChoosing() async throws {
         let app = try AppHarness()
+        app.settings.defaultModel = "stub/model-a"
         defer { app.stop() }
         app.settings.hiddenSlashCommands = ["release-notes"]
         let (vm, window) = try await page(in: app, listing: [

@@ -105,6 +105,40 @@ struct KestrelLaunchTests {
         #expect(listing.name(of: "kestrel:anthropic/claude-sonnet-5") == nil)
     }
 
+    @Test func workerFollowUpsRespectPersonFastToggleAndGuardExplicitFast() {
+        let model = "codex:openai/gpt-6"
+        var worker = Agent(name: "worker", spaceID: SpaceID(), tabID: TabID())
+        worker.engine = .codex
+        worker.model = "openai/gpt-6"
+        worker.serviceTier = .fast
+        #expect(SpawnSpeed.allowsDelivery(to: worker, requested: .fast, model: model))
+        #expect(SpawnSpeed.deliveryRefusal(to: worker, requested: .fast, model: model) == nil)
+        // A person enabling Fast on an explicit-standard worker authorizes the spend; never lock out follow-ups.
+        #expect(SpawnSpeed.allowsDelivery(to: worker, requested: .standard, model: model))
+        #expect(SpawnSpeed.deliveryRefusal(to: worker, requested: .standard, model: model) == nil)
+        // An explicit Fast assignment never carries Fast onto a different or non-chat Codex model.
+        worker.model = "openai/gpt-other"
+        #expect(!SpawnSpeed.allowsDelivery(to: worker, requested: .fast, model: model))
+        #expect(SpawnSpeed.deliveryRefusal(to: worker, requested: .fast, model: model) != nil)
+        worker.model = "openai/gpt-image-1"
+        #expect(!SpawnSpeed.allowsDelivery(to: worker, requested: .fast, model: "codex:openai/gpt-image-1"))
+        #expect(SpawnSpeed.allowsDelivery(to: worker, requested: nil, model: nil))
+        // A person turning Fast off on the worker is always respected.
+        worker.serviceTier = .standard
+        #expect(SpawnSpeed.allowsDelivery(to: worker, requested: .fast, model: model))
+        // Kestrel has no host-verifiable account binding: explicit Fast is refused fail-closed,
+        // while omitted speed (user default) and person-upgraded standard still deliver.
+        var kestrel = Agent(name: "kestrel-worker", spaceID: SpaceID(), tabID: TabID())
+        kestrel.engine = .kestrel
+        kestrel.model = "openai-codex/gpt-6"
+        kestrel.serviceTier = .fast
+        #expect(!SpawnSpeed.allowsDelivery(to: kestrel, requested: .fast, model: "kestrel:openai-codex/gpt-6"))
+        #expect(SpawnSpeed.deliveryRefusal(to: kestrel, requested: .fast, model: "kestrel:openai-codex/gpt-6") != nil)
+        #expect(SpawnSpeed.allowsDelivery(to: kestrel, requested: .standard, model: "kestrel:openai-codex/gpt-6"))
+        #expect(SpawnSpeed.allowsDelivery(to: kestrel, requested: nil, model: "kestrel:openai-codex/gpt-6"))
+        kestrel.serviceTier = .standard
+        #expect(SpawnSpeed.allowsDelivery(to: kestrel, requested: .standard, model: "kestrel:openai-codex/gpt-6"))
+    }
     /// An agent-spawned Fast needs a route bound to the signed-in account, not just a listing that claims a tier:
     /// Kestrel reports no binding the host can verify (however the model is named, however the endpoint is served),
     /// and a Codex route needs a listed `openai/` chat model offering Fast.
@@ -407,6 +441,25 @@ struct KestrelLaunchTests {
         #expect(!KestrelLaunch.line(engine: engine, cwd: "/work", sessionID: "s1",
                                     model: KestrelLaunch.Model(provider: "anthropic", label: "anthropic", id: "claude"),
                                     thinking: nil, instructionsFile: nil).script.contains("--seed-history"))
+    }
+
+    @Test func switchingToANonReasoningModelMatchesAFreshKestrelLaunch() throws {
+        let model = "google/fixture", chatGPT = "openai-codex/fixture"
+        let listing = ModelListing(models: [model, chatGPT], defaultModel: nil, withoutThinking: [model],
+                                   thinkingLevels: [chatGPT: ["off", "low", "medium", "high", "max"]])
+        let home = try makeScratchDirectory("kestrel-switch")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let agent = Agent(name: "test", spaceID: SpaceID(), tabID: TabID())
+        func launch(_ level: ThinkingLevel) throws -> [String] {
+            try KestrelLaunch.command(for: agent, cwd: home.path, engine: engine, model: model, thinking: level,
+                                      instructionsDirectory: home, userHome: home.path, socketPath: "/s").argv
+        }
+        #expect(KestrelHarness(engine).relaunches(from: chatGPT, to: model))
+        let moved = SessionServer.handOffLevel(.high, model: model, listing: listing)
+        #expect(moved == .off)
+        let fresh = try launch(.off)
+        #expect(try launch(moved) == fresh)
+        #expect(SessionServer.handOffLevel(.high, model: chatGPT, listing: listing) == .high)
     }
 
     @Test func kestrelStartsAgainOnlyForAnotherProvider() {

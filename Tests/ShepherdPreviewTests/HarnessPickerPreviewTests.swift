@@ -4,7 +4,7 @@ import Testing
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
-import ShepherdSessions
+@testable import ShepherdSessions
 import ShepherdTestSupport
 import ShepherdUI
 @testable import ShepherdApp
@@ -58,6 +58,44 @@ struct HarnessPickerPreviewTests {
             NewThreadPage(vm: vm, chrome: PageHeaderChrome(), settingsOpen: true, modelQuery: state == "search" ? "opus" : "",
                           modelTab: empty ? "harness:kestrel" : nil)
         }
+    }
+
+    /// Kestrel with no provider signed in: it answers, and has nothing to offer.
+    private struct SignedOutKestrel: AgentHarness {
+        let id = AgentEngine.kestrel, name = "Kestrel", note = "Experimental"
+        func models() -> ModelListing { ModelListing(models: [], defaultModel: nil) }
+        func runs(_ config: NewAgentConfig) -> Bool { true }
+        func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
+            SessionCommand(argv: ["/bin/sh", "-c", "sleep 30"], env: [:])
+        }
+    }
+
+    /// New thread that can't start (HarnessReadyMac): no harness on, and a saved model whose harness isn't signed in. At rest and with
+    /// the picker open on why.
+    @Test(arguments: ["none", "signin"])
+    func newThreadReadiness(_ state: String) async throws {
+        let listing = Self.listing(kestrel: false)
+        let workspace = try PreviewWorkspace(modelCatalog: { listing })
+        defer { workspace.stop() }
+        let vm = workspace.vm
+        // Another preview's last model would be this one's saved choice.
+        LastNewThreadModel.setOpening("", host: nil)
+        workspace.server.harnesses[.kestrel] = SignedOutKestrel()
+        let on = state == "none" ? ["pi": false] : ["pi": true, "kestrel": true]
+        vm.settings.harnesses = on
+        if state == "signin" { vm.settings.defaultModel = "kestrel:openai/gpt-6" }
+        try await workspace.seed(ShepherdState(spaces: [Space(name: "acme-web", path: workspace.dir.path)]))
+        workspace.server.setHarnesses(on)
+        vm.openNewThread()
+        let title = state == "none" ? "No harness is set up on this Mac" : "Kestrel isn’t signed in to OpenAI on this Mac"
+        try await eventuallyOnMain("New thread to say why it can't start") { vm.newThread.readiness(vm)?.card?.title == title }
+        vm.newThread.prompt = "Add a retry budget to the payments webhook worker, and cover the give-up path with a test."
+        for open in [false, true] {
+            try await Preview.render("harness-ready-\(state)\(open ? "-picker" : "")", size: CGSize(width: 1100, height: 760)) {
+                NewThreadPage(vm: vm, chrome: PageHeaderChrome(), settingsOpen: open)
+            }
+        }
+        #expect(vm.newThread.prompt.hasPrefix("Add a retry budget") && workspace.server.state.agents.isEmpty)
     }
 
     @Test func modelOnlySettings() async throws {

@@ -60,10 +60,25 @@ public enum BoundedCommand {
                     // the deadline may be noticed.
                     idle: Int32 = 20,
                     didSpawn: (@Sendable (pid_t) -> Void)? = nil,
+                    // Opt-in, for an exchange that asked the command to save something, or that must
+                    // see everything the command said before its answer counts: once the exchange
+                    // ends, close stdin and give the leader this long to exit by itself before the
+                    // usual kill. Not interrupted by cancellation, which could cut a write short,
+                    // and not cut short by `timeout`: the deadline bounds the wait for the answer,
+                    // the settle window bounds what follows it. The status is 0 if it did not exit in time.
+                    settle: TimeInterval = 0,
+                    // Lockstep RPC only: stdout must follow a fully written request. Retain
+                    // bounded trailing output during settle so the caller can validate it.
+                    strictExchange: Bool = false,
+                    // Let cancellation interrupt the settle window. Only for exchanges with
+                    // nothing left to save: a read draining trailing output. A change keeps
+                    // the default, so cancelling cannot cut its write short.
+                    settleCancellable: Bool = false,
                     // No controlling terminal. The leader still leads its process group, so the same kill ends it.
                     ownSession: Bool = false) throws -> Result {
         precondition(!argv.isEmpty && timeout.isFinite && timeout > 0 && timeout <= 86_400)
         precondition(outputLimit >= 0)
+        precondition(settle >= 0 && (settle == 0 || streamInput == nil))
         try Task.checkCancellation()
         var pipes = [[Int32]](repeating: [-1, -1], count: 3)
         defer { for pair in pipes { for fd in pair where fd >= 0 { Darwin.close(fd) } } }
@@ -146,6 +161,7 @@ public enum BoundedCommand {
         let exitFD = wakeFD < 0 ? kqueue() : -1
         defer { if exitFD >= 0 { Darwin.close(exitFD) } }
         var exiting = false, pause = idle
+        var settleBy: UInt64?
         if exitFD >= 0 {
             _ = fcntl(exitFD, F_SETFD, FD_CLOEXEC)
             var exit = kevent(ident: UInt(pid), filter: Int16(EVFILT_PROC), flags: UInt16(EV_ADD),
@@ -154,14 +170,54 @@ public enum BoundedCommand {
             if kevent(exitFD, &exit, 1, nil, 0, nil) != 0, errno == ESRCH { exiting = true; pause = 1 }
         }
         while true {
-            try Task.checkCancellation()
-            if let streamInput {
-                precondition(exchange != nil)
-                if written > 0 { input.removeFirst(written); written = 0 }
-                let next = try streamInput()
-                guard next.count <= outputLimit - input.count else { throw Failure.outputTooLarge }
-                input.append(next)
-            } else if DispatchTime.now().uptimeNanoseconds >= deadline { throw Failure.timedOut }
+            if let settleBy {
+                if settleCancellable { try Task.checkCancellation() }
+                if DispatchTime.now().uptimeNanoseconds >= settleBy {
+                    // The bound ends here, but what the leader already said is evidence: drain
+                    // whatever is already in the pipes, without waiting, so the caller validates
+                    // every byte from before the bound however the last poll lined up with it.
+                    // Capped per pipe, like the loop: a leader still writing past its bound
+                    // must not hold this return past it.
+                    for i in [0, 1] {
+                        guard i == 0 ? outputOpen : errorsOpen else { continue }
+                        // Without strictExchange the loop discards stdout during settle; so does this.
+                        guard i == 1 || strictExchange else { continue }
+                        let fd = i == 0 ? outputFD : errorFD
+                        var room = i == 0 ? outputLimit - output.count : 64 << 10
+                        while room > 0 {
+                            let count = Darwin.read(fd, &buffer, buffer.count)
+                            if count > 0 {
+                                let take = min(count, room)
+                                if i == 0 {
+                                    output.append(contentsOf: buffer.prefix(take))
+                                    if take < count { throw Failure.outputTooLarge }
+                                } else {
+                                    errors.append(contentsOf: buffer.prefix(take))
+                                    if errors.count > 64 << 10 { errors = errors.suffix(64 << 10) }
+                                }
+                                room -= take
+                            } else if count == 0 || errno != EINTR {
+                                break
+                            }
+                        }
+                        if i == 0, room == 0 {
+                            // Stdout already at its limit with more waiting is the same
+                            // overflow the loop rejects.
+                            if Darwin.read(fd, &buffer, 1) > 0 { throw Failure.outputTooLarge }
+                        }
+                    }
+                    return Result(output: output, errors: errors, status: 0)
+                }
+            } else {
+                try Task.checkCancellation()
+                if let streamInput {
+                    precondition(exchange != nil)
+                    if written > 0 { input.removeFirst(written); written = 0 }
+                    let next = try streamInput()
+                    guard next.count <= outputLimit - input.count else { throw Failure.outputTooLarge }
+                    input.append(next)
+                } else if DispatchTime.now().uptimeNanoseconds >= deadline { throw Failure.timedOut }
+            }
             if exchange == nil && inputOpen && written == input.count {
                 Darwin.close(inputFD); pipes[0][1] = -1; inputOpen = false
             }
@@ -195,16 +251,37 @@ public enum BoundedCommand {
                 let count = Darwin.read(fds[i].fd, &buffer, buffer.count)
                 if count > 0 {
                     if i == 0 {
+                        if strictExchange && written < input.count { throw Failure.io(EPROTO) }
+                        if settleBy != nil && !strictExchange { continue }
                         if streamInput == nil {
                             guard count <= outputLimit - output.count else { throw Failure.outputTooLarge }
                             output.append(contentsOf: buffer.prefix(count))
                         }
+                        if settleBy != nil { continue }
                         if let exchange {
                             guard let next = try exchange(Data(buffer.prefix(count))) else {
-                                return Result(output: output, errors: errors, status: 0)
+                                guard settle > 0 else { return Result(output: output, errors: errors, status: 0) }
+                                settleBy = DispatchTime.now().uptimeNanoseconds + UInt64(settle * 1_000_000_000)
+                                if inputOpen { Darwin.close(inputFD); pipes[0][1] = -1; inputOpen = false }
+                                continue
                             }
                             if streamInput != nil, next.count > outputLimit - (input.count - written) { throw Failure.outputTooLarge }
                             input.append(next)
+                            // Lockstep RPC only: a queued request goes out before the next poll,
+                            // so bytes the next read finds arrived after it was written. Without
+                            // this the write lags a full poll behind the queue, and any benign
+                            // notification arriving in between would fail the EPROTO check above.
+                            // Anything still unwritten stays for the write phase.
+                            if strictExchange {
+                                while inputOpen && written < input.count {
+                                    let count = input.withUnsafeBytes { Darwin.write(inputFD, $0.baseAddress!.advanced(by: written), min(64 << 10, input.count - written)) }
+                                    if count > 0 { written += count }
+                                    else if count == 0 || errno == EAGAIN || errno == EINTR { break }
+                                    else if errno == EPIPE {
+                                        Darwin.close(inputFD); pipes[0][1] = -1; inputOpen = false
+                                    } else { throw Failure.io(errno) }
+                                }
+                            }
                         }
                     } else {
                         errors.append(contentsOf: buffer.prefix(count))

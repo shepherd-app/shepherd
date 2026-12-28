@@ -35,6 +35,8 @@ final class NewThreadModel {
     private(set) var hostID: UUID?
     private(set) var spaceID: SpaceID?
     private(set) var defaults = NewThreadDefaults()
+    /// The model is one picked for the last thread, not a saved default (`NewThreadReadiness.Choice.picked`).
+    private var startsOnPicked = false
     private(set) var modelOptions: [String] = []
     /// The host's catalog, once it answers: whether the chosen model takes a thinking level.
     private(set) var models: ModelListing? {
@@ -46,8 +48,9 @@ final class NewThreadModel {
     private(set) var hostDefaultModel: String?
     /// The chosen repo's Startup model, as the same answer says it.
     @ObservationIgnored private var spaceModel: String?
-    /// Another repo was chosen and its Startup model hasn't answered.
-    @ObservationIgnored private var spaceModelUnread = false
+    /// Cached rows are for display; Send needs the current connection's answer.
+    private var verifiedCatalog: UUID?
+    @ObservationIgnored private var catalogRequest = UUID()
     private(set) var repoQuery = ""
     /// The repo list's rows matching `repoQuery`.
     private(set) var repoMatches: [NewThreadRepoRow] = []
@@ -94,7 +97,7 @@ final class NewThreadModel {
                  spaceID: creation.spaceID, cwd: creation.cwd, model: creation.model, thinking: creation.thinking,
                  initialPrompt: creation.initialPrompt, worktreeBranch: creation.worktreeBranch,
                  worktreeBase: creation.worktreeBase, worktreeFetchFirst: creation.worktreeFetchFirst,
-                 initialImages: images, serviceTier: creation.serviceTier, agentID: id)
+                 initialImages: images, serviceTier: creation.serviceTier, agentID: id, thinkingPicked: creation.thinkingPicked)
          }) {
         self.hosts = hosts
         self.threads = threads
@@ -181,7 +184,7 @@ final class NewThreadModel {
         if space == nil, !noSpace, pendingSpace == nil || pendingSpace != spaceID, let first = Self.fallbackSpace(host) {
             spaceID = first
             rebuildRows()
-            if defaults.ready { loadSpaceModel() }
+            loadDefaults()
         }
         // A host that comes back (or a repo that arrives) gets its defaults once per connection.
         if host.phase.isConnected, !defaults.ready, !defaults.loading, space != nil || noSpace, sessions[host.id] != defaultsSession {
@@ -264,7 +267,7 @@ final class NewThreadModel {
             let changed = spaceID != id.space
             spaceID = id.space
             rebuildRows()
-            if changed || (!defaults.ready && !defaults.loading) { spaceChanged() }
+            if changed || (!defaults.ready && !defaults.loading) { loadDefaults() }
         }
         refreshBase()
     }
@@ -329,18 +332,40 @@ final class NewThreadModel {
         defaults.edit(model: id)
     }
 
-    /// Why the chosen model can't start, where the host says what New thread offers (a harness beside pi, or pi off):
-    /// only that starts, never pi's default behind it.
-    var modelBlocker: String? {
-        // "Host default" is no model named: the host's own.
-        let chosen = defaults.model.isEmpty ? hostDefaultModel ?? "" : defaults.model
-        guard models?.newThreadModels != nil, !modelOptions.contains(chosen) else { return nil }
-        return modelOptions.isEmpty ? "No models available. In Settings, choose a harness to enable it or sign in." : "Choose a model."
+    /// Why the form can't start on the model it holds, or that none is chosen; nil when it can, and while the host's answers are
+    /// still to come. Nothing is ever picked in its place.
+    var readiness: NewThreadReadiness? {
+        guard defaults.ready else { return nil }
+        let picked = defaults.modelEdited || startsOnPicked
+        let choice = NewThreadReadiness.Choice(model: defaults.model, picked: picked,
+                                               savedThinking: picked || defaults.thinkingEdited ? nil : defaults.thinking,
+                                               requestedThinking: defaults.thinkingEdited ? defaults.thinking : nil)
+        let current = hostID.flatMap { hosts.host($0)?.modelCatalogID }
+        let fresh = verifiedCatalog != nil && verifiedCatalog == current
+        return NewThreadReadiness(choice, listing: fresh ? models : nil, levels: thinkingLevels,
+                                  host: host?.name ?? "the host", installs: false)
+    }
+
+    /// Why Send is off for the model, for its hint.
+    var modelBlocker: String? { readiness?.blocker }
+
+    /// What a button of the readiness card does. Those that fix a harness open its page in Settings, where the form's draft waits.
+    func act(on action: NewThreadReadiness.Action) {
+        switch action {
+        // Settings' list, which names every harness: none is the one to set up.
+        case .setUpHarnesses: openSettings(.root)
+        case .signIn(let engine, _), .turnOn(let engine), .install(let engine): openSettings(engine)
+        case .chooseModel, .chooseThinking: panel = .model
+        case .use(let model):
+            setModel(model)
+            panel = nil
+        case .tryAgain: Task { await retryModels() }
+        }
     }
 
     /// Thinking is offered only for a model that takes a level (DESIGN › Composer); a catalog
-    /// still loading, or one that does not know the model, keeps it.
-    var offersThinking: Bool { !thinkingLevels.isEmpty }
+    /// still loading, or one that does not know the model, keeps it. While no model is chosen there is none to set.
+    var offersThinking: Bool { !thinkingLevels.isEmpty && readiness?.keepsChoice != false }
 
     /// The levels the host offers the chosen model before its pi starts (`ThinkingLevel.offered`).
     var thinkingLevels: [ThinkingLevel] {
@@ -349,7 +374,7 @@ final class NewThreadModel {
     }
 
     /// The level the thread starts with: the chosen one, or the one pi would use for it.
-    var thinking: ThinkingLevel { defaults.thinking.clamped(to: thinkingLevels) }
+    var thinking: ThinkingLevel { defaults.thinkingEdited ? defaults.thinking : defaults.thinking.clamped(to: thinkingLevels) }
 
     func setThinking(_ level: ThinkingLevel) {
         defaults.edit(thinking: level)
@@ -374,11 +399,13 @@ final class NewThreadModel {
 
     /// The picker's "Sign in to another provider…" or an empty harness's Open Settings: the form goes (it comes back on the next
     /// New thread, as it was), and Settings opens on the harness's page.
-    func openSettings(_ engine: AgentEngine) {
+    func openSettings(_ engine: AgentEngine) { openSettings(SettingsPage.harness(engine).route(host: hostID)) }
+
+    private func openSettings(_ route: SettingsRoute) {
         panel = nil
         Self.reclaimed = self
         navigator.dismissPresented()
-        navigator.open(.settings(SettingsPage.harness(engine).route(host: hostID)))
+        navigator.open(.settings(route))
     }
 
     func retry(host id: UUID) { hosts.retry(id) }
@@ -397,25 +424,35 @@ final class NewThreadModel {
         modelOptions = models?.models ?? []
         hostDefaultModel = nil
         spaceModel = nil
-        spaceModelUnread = false
-        guard let client = hosts.host(hostID)?.connectedClient, let spaceID else {
+        verifiedCatalog = nil
+        guard let host = hosts.host(hostID), let client = host.connectedClient, let spaceID else {
             defaults.fail(requestID: requestID)
             return
         }
+        let read = UUID()
+        catalogRequest = read
+        let revision = host.modelCatalogID
         Task {
             do {
-                let options = try await client.creationOptions(spaceID: spaceID, cwd: nil, fetchFirst: nil)
+                async let optionsTask = client.creationOptions(spaceID: spaceID, cwd: nil, fetchFirst: nil)
+                async let listingTask = try? ComposerStates.shared.read(host).forNewThreads
+                let options = try await optionsTask
+                let listing = await listingTask
                 guard defaults.requestID == requestID, self.hostID == hostID else { return }
+                if let listing, catalogRequest == read, host.connectedClient === client, host.modelCatalogID == revision {
+                    verifiedCatalog = revision
+                    modelOptions = listing.models
+                    models = listing
+                }
                 defaults.apply(requestID: requestID, model: options.spaceModel ?? options.model, thinking: options.thinking,
                                serviceTier: options.serviceTier)
                 hostDefaultModel = options.model
-                if self.spaceID == spaceID {
-                    spaceModel = options.spaceModel
-                    if models != nil { applyStartingModel(hostID: hostID) }
-                } else {
-                    loadSpaceModel()
+                spaceModel = options.spaceModel
+                applyStartingModel(hostID: hostID)
+                // If the host's catalog rotated while defaults loaded, verify the newer revision now.
+                if host.connectedClient === client, host.modelCatalogID != revision {
+                    await loadCatalog(client, hostID: hostID, requestID: requestID)
                 }
-                await loadCatalog(client, hostID: hostID, requestID: requestID)
             } catch {
                 guard defaults.requestID == requestID else { return }
                 defaults.fail(requestID: requestID)
@@ -424,33 +461,13 @@ final class NewThreadModel {
         }
     }
 
-    /// Another repo on the same host: while defaults are still to come they start over, keeping edits; loaded ones stay,
-    /// and only the repo's Startup model is read again, so the form never empties.
-    private func spaceChanged() {
-        if defaults.ready { loadSpaceModel() } else { loadDefaults() }
-    }
 
-    private func loadSpaceModel() {
-        guard let hostID, let spaceID else { return }
-        let requestID = defaults.requestID
-        // The last repo's Startup model doesn't go with this one.
-        spaceModel = nil
-        spaceModelUnread = true
-        applyStartingModel(hostID: hostID)
-        guard let client = hosts.host(hostID)?.connectedClient else { return }
-        Task {
-            guard let options = try? await client.creationOptions(spaceID: spaceID, cwd: nil, fetchFirst: nil),
-                  defaults.requestID == requestID, self.spaceID == spaceID else { return }
-            spaceModel = options.spaceModel
-            spaceModelUnread = false
-            applyStartingModel(hostID: hostID)
-        }
-    }
 
     private func applyStartingModel(hostID: UUID) {
         guard !defaults.modelEdited else { return }
-        defaults.model = LastNewThreadModel.starting(spaceModel: spaceModel, hostModel: hostDefaultModel, listing: models, host: hostID,
-                                                     spaceModelUnread: spaceModelUnread)
+        let choice = LastNewThreadModel.starting(spaceModel: spaceModel, hostModel: hostDefaultModel, listing: models, host: hostID)
+        startsOnPicked = choice.picked
+        defaults.model = choice.model
     }
 
     /// The picker's Try again: the host asks the harnesses it couldn't read again.
@@ -459,11 +476,17 @@ final class NewThreadModel {
         await loadCatalog(client, hostID: hostID, requestID: defaults.requestID, retryFailed: true)
     }
 
-    /// A catalog failure leaves the editable defaults usable. A late answer must not undo a newer sign-in.
+    /// Keep cached rows visible but never admit a failed or superseded read.
     private func loadCatalog(_ client: RemoteHostClient, hostID: UUID, requestID: UUID, retryFailed: Bool = false) async {
-        guard let host = hosts.host(hostID), host.connectedClient === client,
-              let listing = try? await ComposerStates.shared.read(host, retryFailed: retryFailed).forNewThreads,
-              defaults.requestID == requestID, self.hostID == hostID else { return }
+        guard defaults.requestID == requestID, let host = hosts.host(hostID), host.connectedClient === client else { return }
+        let read = UUID()
+        catalogRequest = read
+        verifiedCatalog = nil
+        let revision = host.modelCatalogID
+        guard let listing = try? await ComposerStates.shared.read(host, retryFailed: retryFailed).forNewThreads,
+              defaults.requestID == requestID, self.hostID == hostID, catalogRequest == read,
+              host.connectedClient === client, host.modelCatalogID == revision else { return }
+        verifiedCatalog = revision
         // Someone is writing with a model on the chip: a list that arrives now doesn't change it.
         let settled = models != nil && !defaults.model.isEmpty && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         modelOptions = listing.models
@@ -517,12 +540,18 @@ final class NewThreadModel {
     /// only while the initiating presentation still owns completion.
     @discardableResult
     func start() -> Task<Void, Never>? {
-        guard let creation = NewThreadRules.creation(draft), let hostID, let client = hosts.host(hostID)?.connectedClient else { return nil }
-        if let modelBlocker { errorText = modelBlocker; return nil }
+        guard var creation = NewThreadRules.creation(draft), let hostID, let client = hosts.host(hostID)?.connectedClient else { return nil }
+        // The card says why; the prompt stays.
+        guard defaults.ready, readiness == nil else { return nil }
         starting = true
         errorText = nil
         keptPrompt.send(prompt)
-        if let model = creation.model { LastNewThreadModel.record(model, host: hostID) }
+        let listed = creation.model
+        if let listed { LastNewThreadModel.record(listed, host: hostID) }
+        // A row of pi's says so to a host that finds its bare id on several harnesses.
+        creation.model = listed.map { NewThreadReadiness.launchModel($0, listing: models) }
+        // Only a level the person picked, and that the model is known to take, is held to.
+        creation.thinkingPicked = defaults.thinkingEdited
         let images = attachments.map(\.image)
         let presentationID = navigator.presented?.id
         // A host that takes the phone's id for it adds the thread, and pushes it, before its checkout and pi are ready: it opens
@@ -537,7 +566,7 @@ final class NewThreadModel {
             keptPrompt.opened()
             // The prompt shows while the host's pi starts, as the row the host's first snapshot carries.
             if let opening = OpeningPrompt(creation.initialPrompt, agentID: agentID) {
-                threads.store(for: ref).preview(opening.preview(model: creation.model, thinking: creation.thinking.rawValue))
+                threads.store(for: ref).preview(opening.preview(model: listed, thinking: creation.thinking.rawValue))
             }
             starting = false
             guard let presentationID, navigator.presented?.id == presentationID else { return }
@@ -567,6 +596,8 @@ final class NewThreadModel {
                 errorText = Self.message(error)
                 starting = false
                 keptPrompt.failed(prompt)
+                // The host turned it down on what it knows now: the list here may be older, and its card says how to fix it.
+                await loadCatalog(client, hostID: hostID, requestID: defaults.requestID)
                 // It opened, then failed to start (its checkout couldn't be made) and went: the form comes back with the draft,
                 // unless the person went elsewhere.
                 if let opened, navigator.selectedThread == opened || navigator.selectedThread == nil, navigator.presented == nil {
@@ -603,7 +634,7 @@ final class NewThreadModel {
             if host?.spaces.contains(where: { $0.id == id }) != true { pendingSpace = id }
             spaceID = id
             rebuildRows()
-            spaceChanged()
+            loadDefaults()
             refreshBase()
             return true
         } catch {

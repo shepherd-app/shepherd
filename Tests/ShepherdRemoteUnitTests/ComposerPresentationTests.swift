@@ -49,6 +49,22 @@ struct ComposerPresentationTests {
         #expect(rows.map(\.kind) == [.steering, .cleared(count: 2)])
     }
 
+    @Test func queuedWorkerReportsCannotRunInSubagent() {
+        let report = NativeWorkReport(work: 1, title: "Finding", status: .quiet, body: "done",
+                                      threadID: nil, pullRequestNumber: nil, clippedSummary: nil)
+        let text = "Warning\n" + report.body
+        let batch = NativeWorkReportBatch(prompt: text, reports: [("Warning\n".utf8.count, report)])
+        var waiting = message(Self.a, text)
+        waiting.workReportBatch = batch
+        let paste = message(Self.b, text)
+        var altered = message(Self.c, text + "!")
+        altered.workReportBatch = batch
+        let steering = message(UUID(), "steering", state: .steering)
+        let undo = NativeQueueUndo(messages: [message(UUID(), "gone")], index: 2, cleared: false)
+        let rows = NativeQueueStack.rows([steering, waiting, paste, altered], undo: [undo])
+        #expect(rows.map(\.canRunInSubagent) == [false, false, true, false, true])
+    }
+
     @Test(arguments: [(true, "Steer now"), (false, "Send now")])
     func aRowSteersWhilePiWorksAndSendsWhileItIsIdle(running: Bool, label: String) {
         #expect(NativeQueueStack.steerLabel(running: running) == label)

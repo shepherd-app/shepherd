@@ -95,11 +95,15 @@ struct AntigravityDiscoveryTests {
         // Nothing has looked for agy yet, as when an automation fires with the host just up.
         _ = server.harnessOffer.set(["antigravity": true])
         server.harnessOffer.antigravity = discovery(root)
+        server.harnesses[.antigravity] = AntigravityHarness(home: host.dir.appendingPathComponent("antigravity"),
+                                                           discovery: server.harnessOffer.antigravity, catalog: AntigravityModelCache())
         await #expect(throws: Reached.self) { try await start() }
         #expect(started.current == [.antigravity])
 
         try stub.script(version: "1.4.8")
         server.harnessOffer.antigravity = discovery(root)
+        server.harnesses[.antigravity] = AntigravityHarness(home: host.dir.appendingPathComponent("antigravity"),
+                                                           discovery: server.harnessOffer.antigravity, catalog: AntigravityModelCache())
         let old = await #expect(throws: AgentStartFailure.self) { try await start() }
         #expect(old?.message.contains("1.4.8 is too old") == true)
         #expect(started.current.count == 1 && server.state.agents.isEmpty)
@@ -107,6 +111,7 @@ struct AntigravityDiscoveryTests {
 
     /// A run missed while the host was down fires as it comes up, before anything has looked for agy.
     @Test @MainActor func aRunPinnedToAntigravityWaitsForTheFirstLookForAgy() async throws {
+        try StubPi.installAsEngine()
         struct Reached: Error {}
         let host = try ScratchServer.fresh()
         defer { host.stop() }
@@ -267,8 +272,10 @@ struct AntigravityDiscoveryTests {
     @Test @MainActor func aThreadNeedsAUsableAgyToStart() async throws {
         let host = try ScratchServer(pi: Fixture.isolatedHarnessHome())
         defer { host.stop() }
+        let missing = discovery(host.dir)
+        host.server.harnessOffer.antigravity = missing
         host.server.harnesses[.antigravity] = AntigravityHarness(home: host.dir.appendingPathComponent("antigravity"),
-                                                                 discovery: discovery(host.dir))
+                                                                 discovery: missing)
         var made = Agent(name: "Test", spaceID: SpaceID(), tabID: TabID())
         made.engine = .antigravity
         let agent = made
