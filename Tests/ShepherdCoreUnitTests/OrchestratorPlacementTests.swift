@@ -141,7 +141,19 @@ struct OrchestratorPlacementTests {
         var stopped = lead
         for state in [OrchestratorWork.State.done, .failed, .inReview, .needsYou] {
             let id = try stopped.add(.init(title: state.rawValue, brief: "Run", spaceID: SpaceID()), at: now)
-            try stopped.settle(id, state, note: "Keep", at: now)
+            switch state {
+            case .done, .needsYou:
+                try stopped.settle(id, state, note: "Keep", at: now)
+            case .failed:
+                stopped.refusePlacement(id, "Keep", at: now)
+            case .inReview:
+                let thread = AgentID()
+                #expect(stopped.claim(id, thread: thread, branch: "fleet/\(id)", at: now))
+                #expect(stopped.started(id, thread: thread, model: nil))
+                stopped.turnEnded(thread, text: "Keep", pullRequest: nil, at: now)
+            default:
+                Issue.record("Unsupported state in the settled-work fixture: \(state.rawValue)")
+            }
         }
         let settled = Array(stopped.work.dropFirst())
         _ = stopped.stop(at: now)
