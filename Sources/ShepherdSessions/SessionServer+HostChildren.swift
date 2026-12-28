@@ -9,6 +9,14 @@ extension SessionServer {
     /// In a harness thread's launch: the conversation its records belong to (`KestrelLaunch` passes the session id).
     static let harnessSessionKey = "SHEPHERD_HARNESS_SESSION"
 
+    private var helperLookup: @Sendable (String, AgentEngine) async -> Result<LaunchInventory.Resolution, LaunchInventory.Problem> {
+        { [weak self] model, engine in
+            guard let self else { return .failure(.checking) }
+            do throws(LaunchInventory.Problem) { return .success(try await self.resolveLaunch(model, engine: engine)) }
+            catch { return .failure(error) }
+        }
+    }
+
     /// One assignment, one live parent. Never use a parent's tier, profile or turn text as authorization.
     @MainActor
     func authorizeChildFast(agentID: AgentID, owner: String, session: RPCSession,
@@ -129,7 +137,8 @@ extension SessionServer {
                 }
                 if let reason = refusal.withLock({ $0 }) { throw HostChildren.Failure(reason) }
             },
-            kestrelModels: { kestrelHarness.map { offer.models(of: $0) } ?? ModelListing(models: [], defaultModel: nil) }))
+            kestrelModels: { kestrelHarness.map { offer.models(of: $0) } ?? ModelListing(models: [], defaultModel: nil) },
+            resolveLaunch: helperLookup))
         HostChildren.register(runtime)
         if let adopting { runtime.adopt(adopting) }
         HostChildren.noticeIO.async { runtime.restore() }
