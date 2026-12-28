@@ -323,8 +323,45 @@ struct OrchestratorFleetTests {
         let sha = try Fleet.head(folder)
         try "private edit".write(to: folder.appendingPathComponent("private.txt"), atomically: true, encoding: .utf8)
         try b.report(producer.id, .done)
-        try await Fleet.wait("source receipt") {
-            desk.lead(owner)?[1]?.placement?.remote?.head == sha && b.taken().first?.state == .done && a.sent().first?.state == .done
+        // Scratch diagnosis (G1): the synthetic .done is held while the turn runs, so wait for the
+        // settle first: a timeout here means the worker turn is stuck, while a later receipt timeout
+        // with a settled worker means transfer/ack. Same waits, no relaxation.
+        try await Fleet.wait("worker settled") {
+            b.server.queue.sync { b.server.rpcThread(forAgent: producer.id)?.running == false }
+        }
+        // Scratch diagnosis (G1): on a stuck receipt, capture the worker and both ledger sides so a
+        // synthetic .done held during Pi reads differently from a lost ack. Same wait, no relaxation.
+        func receiptStuckDetail() -> String {
+            let worker = b.server.queue.sync { () -> (running: Bool, held: Bool, busy: Bool) in
+                let thread = b.server.rpcThread(forAgent: producer.id)
+                return (thread?.running ?? false, thread?.doneHeld ?? false, thread?.piBusy ?? false)
+            }
+            let (running, held, busy) = (worker.running, worker.held, worker.busy)
+            let taken = b.taken().first
+            let sent = a.sent().first
+            let head = desk.lead(owner)?[1]?.placement?.remote?.head ?? "nil"
+            let verdict: String
+            if running {
+                verdict = "worker still running"
+            } else if held {
+                verdict = "synthetic .done held during Pi (piBusy=\(busy))"
+            } else if taken?.state == .done && sent?.state != .done {
+                verdict = "B ledger done but A unacked (lost ack?)"
+            } else if taken?.state != .done {
+                verdict = "B ledger never reached done"
+            } else {
+                verdict = "ledgers done but head mismatch"
+            }
+            return "\(verdict); running=\(running) doneHeld=\(held) piBusy=\(busy) head=\(head) want=\(sha) " +
+                "taken=\(taken?.state.rawValue ?? "nil")/rev\(taken?.workerRevision.map(String.init) ?? "nil")\(taken?.failure.map { "/\($0)" } ?? "") " +
+                "sent=\(sent?.state.rawValue ?? "nil")/rev\(sent?.workerRevision.map(String.init) ?? "nil")\(sent?.failure.map { "/\($0)" } ?? "")"
+        }
+        do {
+            try await Fleet.wait("source receipt") {
+                desk.lead(owner)?[1]?.placement?.remote?.head == sha && b.taken().first?.state == .done && a.sent().first?.state == .done
+            }
+        } catch {
+            throw WireError("timed out waiting for source receipt (\(mode)): \(receiptStuckDetail())")
         }
         let remote = try #require(desk.lead(owner)?[1]?.placement?.remote)
         let dependency = try #require(FleetWorkerDependency(work: 1, remote: remote))
