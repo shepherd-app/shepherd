@@ -203,27 +203,46 @@ struct OrchestratorRecoveryStopFenceTests {
                 message.blocks.contains(where: { $0.text == "register peer receiver" })
             })
         }
+        let authorization = try #require(await MainActor.run { () -> (@Sendable () -> Bool)? in
+            guard let desk = server.orchestratorDesk,
+                  let permit = desk.deliveryFence.permit(for: setup.lead) else { return nil }
+            return desk.deliveryFence.authorization(for: permit)
+        })
+        let controlText = "authorized W467 control"
+        #expect(await server.pushMessage(toAgent: setup.worker.agent.id, text: controlText, wake: nil,
+                                         authorizedBy: setup.lead, authorization: authorization))
+        guard case .message(let controlID, let control, .task) = try receiver.readReply() else {
+            Issue.record("The authorized control did not reach the peer")
+            return
+        }
+        #expect(control == controlText)
+        try receiver.send(.peerMessageReceived(agentID: setup.worker.agent.id, deliveryID: controlID))
+        _ = try await setup.worker.snapshot("the authorized control to reach the RPC transcript") { @Sendable in
+            !$0.running && $0.messages.contains(where: { message in
+                message.blocks.contains(where: { $0.text == controlText })
+            })
+        }
         let promptCount = setup.worker.stdin("prompt").count
 
         let pending = try await holdBeforePrompt(setup)
-        let recovery = Task { await server.orchestratorDesk?.continueInterrupted(after: 0) }
+        let staleText = "stale W467 continuation"
+        #expect(await server.pushMessage(toAgent: setup.worker.agent.id, text: staleText, wake: nil,
+                                         authorizedBy: setup.lead, authorization: authorization))
         guard case .message(let deliveryID, let text, .task) = try receiver.readReply(timeout: .seconds(10)) else {
-            Issue.record("The reserved recovery continuation did not reach the peer")
+            Issue.record("The authorized message did not reach the peer")
             return
         }
-        #expect(text.contains("Shepherd restarted while you were working"))
+        #expect(text == staleText)
         try receiver.send(.peerMessageReceived(agentID: setup.worker.agent.id, deliveryID: deliveryID))
-        try await eventually("the acknowledged recovery to reach its final RPC preflight") { pending.current != nil }
+        try await eventually("the acknowledged message to reach its final RPC preflight") { pending.current != nil }
 
         try await server.stopOrchestrator(setup.lead)
         try await release(pending, on: server)
-        await recovery.value
-        await server.orchestratorDesk?.continueInterrupted(after: 0)
 
         #expect(setup.worker.stdin("prompt").count == promptCount, "Stop between peer acknowledgement and RPC delivery withholds the continuation.")
         let final = try await setup.worker.snapshot("the stopped worker to remain without the recovery prompt")
         #expect(!final.messages.contains(where: { message in
-            message.blocks.contains(where: { $0.text.contains("restarted while") || $0.text.contains("interrupted while") })
+            message.blocks.contains(where: { $0.text.contains(staleText) })
         }))
     }
 
