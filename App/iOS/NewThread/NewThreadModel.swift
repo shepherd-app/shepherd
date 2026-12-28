@@ -558,10 +558,14 @@ final class NewThreadModel {
         let presentationID = navigator.presented?.id
         // A host that takes the phone's id for it adds the thread, and pushes it, before its checkout and pi are ready: it opens
         // then. An older host's opens at its answer.
-        let (chosen, taps): (AgentID?, Int) = if client.supports(.createAgentID) {
-            let (id, taps) = attemptIDs.id(for: creation, images: images, host: hostID)
-            (id, taps)
-        } else { (nil, 1) }
+        let chosen: AgentID?
+        let taps: Int
+        if client.supports(.createAgentID) {
+            let attempt = attemptIDs.id(for: creation, images: images, host: hostID)
+            (chosen, taps) = (attempt.0, attempt.1)
+        } else {
+            (chosen, taps) = (nil, 1)
+        }
         var opened: AgentRef?
         func open(_ agentID: AgentID) {
             guard opened == nil else { return }
