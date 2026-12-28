@@ -12861,7 +12861,7 @@ public final class SessionServer: @unchecked Sendable {
                        fence: LaunchFence? = nil, interrupted: InterruptedWork? = nil) async throws -> SessionInfo {
         try await enqueue {
             if let interrupted, self.drainingForUpdate || !interrupted.matches(self.store.state) { throw CancellationError() }
-            try self.launchOnQueue(params: params, resuming: resuming, startup: startup, fence: fence)
+            return try self.launchOnQueue(params: params, resuming: resuming, startup: startup, fence: fence)
         }
     }
 
