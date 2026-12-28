@@ -113,16 +113,114 @@ public enum BranchGit {
 
     // MARK: Changing
 
-    /// `git push -u origin refs/heads/<b>:refs/heads/<b>`: never forced, so a diverged remote refuses.
-    /// A rejection after the branch was rewritten here (amended after it was pushed) says so.
+    /// `git push origin refs/heads/<b>:refs/heads/<b>`: never forced, so a diverged remote refuses.
+    /// Pushes only to a same-name origin upstream, or on an explicit first publish after verifying
+    /// origin has no such branch. A rejection after the branch was rewritten here (amended after
+    /// it was pushed) says so.
     public static func push(cwd: String, branch: String) throws {
+        try push(cwd: cwd, branch: branch, expected: nil)
+    }
+
+    public static func push(cwd: String, branch: String, expected: PushConfirmation?) throws {
         try checkName(branch, cwd: cwd)
+        if conflict(cwd: cwd) != nil { throw Failure(message: "Checkout changed or integration in progress. Refresh first.") }
+        let current = try confirmPush(cwd: cwd, branch: branch)
+        if let expected {
+            guard current.checkout == expected.checkout, current.upstreamTip == expected.upstreamTip,
+                  current.configured == expected.configured else {
+                throw Failure(message: "Checkout or origin changed. Refresh first.")
+            }
+        }
+        if !current.configured {
+            // No tracking configuration is not proof the remote branch is new. Never adopt
+            // an existing branch, even when a push would be a fast-forward.
+            let remote: String
+            do {
+                remote = try git(["ls-remote", "--heads", "origin", "refs/heads/\(branch)"], cwd: cwd, timeout: 30)
+            } catch {
+                throw Failure(message: "Couldn’t verify origin has no \(branch). Check the connection and try again.")
+            }
+            guard remote.isEmpty else {
+                throw Failure(message: "This branch exists on origin. Fetch and configure tracking first.")
+            }
+            let reverified = try confirmPush(cwd: cwd, branch: branch)
+            guard reverified.checkout == current.checkout else {
+                throw Failure(message: "Checkout or origin changed. Refresh first.")
+            }
+        }
         do {
-            try git(["push", "--no-progress", "--set-upstream", "--", "origin", "refs/heads/\(branch):refs/heads/\(branch)"], cwd: cwd, timeout: 120)
+            try git(["push", "--no-progress", "--no-follow-tags", "--recurse-submodules=no"] + (current.configured ? [] : ["--set-upstream"]) + ["--", "origin", "refs/heads/\(branch):refs/heads/\(branch)"], cwd: cwd, timeout: 120)
         } catch {
             guard rewrittenAfterPush(cwd: cwd, branch: branch) else { throw error }
             throw Failure(message: "\(branch) was amended after it was pushed; push with --force-with-lease in a terminal if you mean to replace it.")
         }
+    }
+
+    /// Commit and push deliberately advances HEAD, not the approved destination or upstream.
+    public static func pushCommitted(cwd: String, commit: String, branch: String, expected: PushConfirmation?) throws {
+        guard !commit.isEmpty,
+              (try? git(["rev-parse", "--verify", "HEAD"], cwd: cwd))?.hasPrefix(commit) == true,
+              (try? git(["branch", "--show-current"], cwd: cwd))?.utf8.elementsEqual(branch.utf8) == true,
+              conflict(cwd: cwd) == nil else {
+            throw Failure(message: "Checkout or upstream changed after committing. Review before pushing.")
+        }
+        try push(cwd: cwd, branch: branch, expected: expected)
+    }
+
+    /// Opaque, local-only push confirmation. No URLs, paths or config values leave the process.
+    public struct PushConfirmation: Sendable {
+        fileprivate let checkout: Checkout
+        fileprivate let upstreamTip: String?
+        fileprivate let configured: Bool
+        public var branch: String { checkout.branch }
+        public var head: String { checkout.head }
+    }
+
+    /// Verify the checkout is on `branch`, origin is safe to push to, and tracking is either a
+    /// same-name origin upstream or absent for a first publish. Fails closed on any unsafe destination.
+    public static func confirmPush(cwd: String, branch: String) throws -> PushConfirmation {
+        try checkName(branch, cwd: cwd)
+        if conflict(cwd: cwd) != nil { throw Failure(message: "Checkout changed or integration in progress. Refresh first.") }
+        guard hasSafeOrigin(cwd: cwd) else {
+            throw Failure(message: "Check the origin push destination and tracking in Git.")
+        }
+        let state = try checkout(cwd, checkMergeOptions: false)
+        guard state.branch.utf8.elementsEqual(branch.utf8), state.origin != nil else {
+            throw Failure(message: "Checkout changed or integration in progress. Refresh first.")
+        }
+        // Push must go where fetch comes from, with nothing redirecting this branch elsewhere.
+        let config = try Configuration(cwd)
+        guard (try? raw(["remote", "get-url", "--push", "--all", "origin"], cwd: cwd)) == state.origin else {
+            throw Failure(message: "Check the origin push destination and tracking in Git.")
+        }
+        let pushRemote = config.values("branch.\(branch).pushremote")
+        let pushDefault = config.values("remote.pushdefault")
+        guard pushRemote.isEmpty || pushRemote == [Data("origin".utf8)],
+              pushDefault.isEmpty || pushDefault == [Data("origin".utf8)] else {
+            throw Failure(message: "Check the origin push destination and tracking in Git.")
+        }
+        let remoteKey = "branch.\(branch).remote", mergeKey = "branch.\(branch).merge"
+        let remote = config.values(remoteKey), merge = config.values(mergeKey)
+        guard remote.count <= 1, merge.count <= 1 else {
+            throw Failure(message: "Check the origin push destination and tracking in Git.")
+        }
+        if remote.isEmpty, merge.isEmpty {
+            // Unconfigured, but a local tracking ref means origin had (or has) this branch.
+            let ref = "refs/remotes/origin/\(branch)"
+            let listed = (try? raw(["for-each-ref", "--format=%(refname)", ref], cwd: cwd)) ?? Data()
+            let symref = (try? raw(["symbolic-ref", "--quiet", ref], cwd: cwd)) != nil
+            guard listed.isEmpty, !symref else {
+                throw Failure(message: "Fetch origin and repair tracking in Git.")
+            }
+            return PushConfirmation(checkout: state, upstreamTip: nil, configured: false)
+        }
+        guard remote == [Data("origin".utf8)], merge == [Data("refs/heads/\(branch)".utf8)] else {
+            throw Failure(message: "Only a same-name origin upstream can push here. Use Git for other tracking configurations.")
+        }
+        guard let tip = try? tip("refs/remotes/origin/\(branch)", cwd: cwd) else {
+            throw Failure(message: "Fetch origin or repair the missing upstream.")
+        }
+        return PushConfirmation(checkout: state, upstreamTip: tip, configured: true)
     }
 
     /// origin's copy of `branch` was once this branch's tip and HEAD has moved off it (an amend or
@@ -242,15 +340,17 @@ public enum BranchGit {
         }
     }
 
-    private static func checkout(_ cwd: String) throws -> Checkout {
+    private static func checkout(_ cwd: String, checkMergeOptions: Bool = true) throws -> Checkout {
         let output = try raw(["symbolic-ref", "--no-recurse", "HEAD"], cwd: cwd)
         guard output.last == 10, let ref = String(data: output.dropLast(), encoding: .utf8),
               ref.hasPrefix("refs/heads/") else { throw changed }
         let branch = String(ref.dropFirst("refs/heads/".count))
         try checkName(branch, cwd: cwd)
         let config = try Configuration(cwd)
-        guard config.values("branch.\(branch).mergeoptions").isEmpty else {
-            throw Failure(message: "Branch merge options can change Update’s behavior. Review them in Git first.")
+        if checkMergeOptions {
+            guard config.values("branch.\(branch).mergeoptions").isEmpty else {
+                throw Failure(message: "Branch merge options can change Update’s behavior. Review them in Git first.")
+            }
         }
         let origin = try config.origin(cwd)
         let head = try tip(ref, cwd: cwd)

@@ -107,6 +107,81 @@ struct BranchGitTests {
         #expect(throws: BranchGit.Failure.self) { try BranchGit.push(cwd: repo.clone.path, branch: "--force") }
     }
 
+    @Test func firstPublishRequiresAnUnconfiguredAndAbsentDestination() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        _ = try BranchGit.confirmPush(cwd: cwd, branch: branch)
+        try git(["branch", branch], in: repo.origin)
+        try repo.commit("new", "ours", in: repo.clone)
+        let before = try git(["rev-parse", branch], in: repo.origin)
+        let current = try BranchGit.confirmPush(cwd: cwd, branch: branch)
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.push(cwd: cwd, branch: branch, expected: current) }
+        #expect(try git(["rev-parse", branch], in: repo.origin) == before)
+        try git(["fetch", "-q"], in: repo.clone)
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.confirmPush(cwd: cwd, branch: branch) }
+        try git(["branch", "--set-upstream-to=origin/\(branch)"], in: repo.clone)
+        _ = try BranchGit.confirmPush(cwd: cwd, branch: branch)
+        try git(["update-ref", "-d", "refs/remotes/origin/\(branch)"], in: repo.clone)
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.confirmPush(cwd: cwd, branch: branch) }
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.push(cwd: cwd, branch: branch) }
+    }
+
+    @Test func commitAndPushRejectsChangedDestinationEvenAfterSuccessfulCommit() throws {
+        let repo = try Clone(), replacement = try Clone()
+        defer { repo.remove(); replacement.remove() }
+        let cwd = repo.clone.path
+        let before = try BranchGit.confirmPush(cwd: cwd, branch: repo.branch())
+        try repo.commit("file", "committed", in: repo.clone)
+        let commit = try repo.head()
+        try git(["remote", "set-url", "--push", "origin", replacement.origin.path], in: repo.clone)
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.confirmPush(cwd: cwd, branch: repo.branch()) }
+        #expect(throws: BranchGit.Failure.self) {
+            try BranchGit.pushCommitted(cwd: cwd, commit: commit, branch: before.branch, expected: before)
+        }
+        #expect(try git(["branch", "--list", before.branch], in: replacement.origin).isEmpty)
+        #expect(try repo.head() == commit)
+        // Both URLs moved together to another safe origin: only the confirmation catches it.
+        try git(["remote", "set-url", "origin", replacement.origin.path], in: repo.clone)
+        try git(["remote", "set-url", "--push", "origin", replacement.origin.path], in: repo.clone)
+        _ = try BranchGit.confirmPush(cwd: cwd, branch: repo.branch())
+        #expect(throws: BranchGit.Failure.self) {
+            try BranchGit.pushCommitted(cwd: cwd, commit: commit, branch: before.branch, expected: before)
+        }
+        #expect(try git(["branch", "--list", before.branch], in: replacement.origin).isEmpty)
+    }
+
+    @Test func changedTrackingOrOriginInvalidatesPushConfirmation() throws {
+        let repo = try Clone(), other = try Clone()
+        defer { repo.remove(); other.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try repo.commit("new", "ours", in: repo.clone)
+        try BranchGit.push(cwd: cwd, branch: branch)
+        let expected = try BranchGit.confirmPush(cwd: cwd, branch: branch)
+        try git(["remote", "set-url", "origin", other.origin.path], in: repo.clone)
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.push(cwd: cwd, branch: branch, expected: expected) }
+        #expect(try git(["branch", "--list", branch], in: other.origin).isEmpty)
+        try git(["remote", "set-url", "origin", repo.origin.path], in: repo.clone)
+        try git(["branch", "--set-upstream-to=origin/main"], in: repo.clone)
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.push(cwd: cwd, branch: branch, expected: expected) }
+        try git(["switch", "-q", "main"], in: repo.clone)
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.push(cwd: cwd, branch: branch, expected: expected) }
+    }
+
+    @Test func trackingAnotherBranchOrMissingTipDoesNotPush() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path
+        let branch = try repo.branch()
+        try git(["branch", "--set-upstream-to=origin/main"], in: repo.clone)
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.confirmPush(cwd: cwd, branch: branch) }
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.push(cwd: cwd, branch: branch) }
+        try git(["config", "branch.\(branch).merge", "refs/heads/\(branch)"], in: repo.clone)
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.confirmPush(cwd: cwd, branch: branch) }
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.push(cwd: cwd, branch: branch) }
+        #expect(try git(["branch", "--list", branch], in: repo.origin).isEmpty)
+    }
+
     /// "Fetched 2m ago" is about the branch's own upstream: a fetch of the base alone says nothing of it.
     @Test func theFetchAgeIsTheBranchsOwn() throws {
         let repo = try Clone()
