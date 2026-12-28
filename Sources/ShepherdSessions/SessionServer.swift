@@ -15358,7 +15358,8 @@ extension SessionServer {
         nextPeerDeliveryID = held.nextDeliveryID
         for saved in held.deliveries {
             var pending = PendingPeerDelivery(agentID: saved.agentID, client: saved.fd.flatMap { clients[$0] }, sessionID: saved.sessionID,
-                                              text: saved.text, delivery: saved.delivery, fleetResultID: saved.fleetResultID, workReportBatch: saved.workReportBatch)
+                                              text: saved.text, delivery: saved.delivery, fleetResultID: saved.fleetResultID,
+                                              workReportBatch: saved.workReportBatch, authorizationLead: nil, authorization: nil)
             pending.received = saved.received
             pending.dispatched = saved.dispatched
             peerDeliveries[saved.id] = pending
