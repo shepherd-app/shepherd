@@ -797,6 +797,7 @@ struct MuseAdapterTests {
         try bridge.receiveHost(["type": "get_state", "id": "state-1"])
         let state = try #require(fixture.host.last?["data"] as? MuseFrame)
         #expect(try #require(state["thinkingLevels"] as? [String]).isEmpty)
+        #expect(state["thinkingLevelsPending"] as? Bool == true)
         let rows: [MuseFrame] = [["modelId": "spark", "variants": ["high"]]]
         try bridge.receiveServer(["id": listing, "result": ["models": rows]])
         let first = try #require(fixture.host.last?["data"] as? MuseFrame)

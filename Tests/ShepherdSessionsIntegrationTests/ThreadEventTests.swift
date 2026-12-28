@@ -86,14 +86,19 @@ struct ThreadEventTests {
         }
     }
 
-    @Test func delayedMuseLevelsPublishAfterStateArrivesFirst() async throws {
+    @Test(arguments: [false, true]) func delayedMuseLevelsPublishAfterStateArrivesFirst(pending: Bool) async throws {
         let gate = "release-muse-levels"
-        let t = try Thread(bootstrap: false, env: [
+        var env = [
             "STUB_PI_MODEL": #"{"provider":"muse","id":"opus"}"#,
             "STUB_PI_THINKING_LEVELS": "off,low,high",
             "STUB_PI_THINKING_LEVELS_GATE": gate,
             "STUB_PI_LOG": "thinking-refresh.jsonl",
-        ])
+        ]
+        if pending {
+            env["STUB_PI_STATE_THINKING_LEVELS"] = "[]"
+            env["STUB_PI_LEVELS_PENDING"] = "1"
+        }
+        let t = try Thread(bootstrap: false, env: env)
         defer { t.stop() }
 
         t.queue.async { t.state.refreshState(timeout: 20, acceptLateResponse: true) }
@@ -101,7 +106,7 @@ struct ThreadEventTests {
             t.queue.sync { t.state.model == "muse/opus" && t.state.piSessionID == "stub-session" }
         }
         let afterState = t.queue.sync { (t.state.thinkingLevels, t.state.revision) }
-        #expect(afterState.0 == nil)
+        #expect(afterState.0 == (pending ? [] : nil))
         let input = try String(contentsOf: t.dir.appendingPathComponent("thinking-refresh.jsonl"), encoding: .utf8)
             .split(separator: "\n").compactMap { try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
         #expect(input.prefix(2).compactMap { $0["type"] as? String } == ["get_available_thinking_levels", "get_state"])
@@ -116,6 +121,9 @@ struct ThreadEventTests {
         #expect(try fence.get().success)
         let afterLevels = t.queue.sync { (t.state.thinkingLevels, t.state.revision) }
         #expect(afterLevels.0 == ["off", "low", "high"])
+        let picker = NativeThinkingLevel.live(NativeThinkingLevel.levels(afterLevels.0), engine: .muse,
+                                              catalog: ["off", "low", "high"])
+        #expect(picker.map(\.id) == ["off", "low", "high"])
         #expect(afterLevels.1 > afterState.1, "a changed late response commits its published levels")
     }
 

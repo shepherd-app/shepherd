@@ -2378,9 +2378,10 @@ final class RPCThreadState {
             let activeModel = self.model
             stateArrived = true
             stateModel = activeModel
-            stateReportedLevels = data["thinkingLevels"]?.arrayValue != nil
-            if let activeModel, let reported = data["thinkingLevels"]?.arrayValue {
-                self.thinkingLevels = reported.compactMap(\.stringValue)
+            let reported = data["thinkingLevels"]?.arrayValue
+            stateReportedLevels = reported != nil && !(reported?.isEmpty == true && data["thinkingLevelsPending"]?.boolValue == true)
+            if activeModel != nil, let reported {
+                self.thinkingLevels = stateReportedLevels ? reported.compactMap(\.stringValue) : earlyLevels ?? []
             } else if activeModel == nil {
                 self.thinkingLevels = nil
             } else if let activeModel, let levels = earlyLevels,

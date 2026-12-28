@@ -171,7 +171,7 @@ final class ClaudeAdapter: @unchecked Sendable {
         file = URL(fileURLWithPath: path)
         session = file.deletingLastPathComponent().lastPathComponent
         model = alias
-        modelEfforts = (args["--effort-levels"] ?? "").split(separator: ",").map(String.init).filter(Self.effortLevels.contains)
+        modelEfforts = (args["--effort-levels"] ?? "").split(separator: ",").map(String.init).filter { $0 == "off" || Self.effortLevels.contains($0) }
         effort = args["--thinking"]
         fast = args["--fast-mode"].map { $0 == "on" }
         if FileManager.default.fileExists(atPath: path) {

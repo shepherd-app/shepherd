@@ -18,6 +18,8 @@ public struct ClaudeHarness: AgentHarness {
         var kept: (key: String, at: Date, models: [ClaudeAccount.Model])?
         /// Counts invalidations, so a catalog downloaded for an earlier sign-in isn't kept.
         var generation = Lookup()
+        // A background download may publish twice under one lookup.
+        var publication = 0
         /// The generation whose catalog is being waited for.
         var downloading: Lookup?
 
@@ -30,6 +32,7 @@ public struct ClaudeHarness: AgentHarness {
 
         mutating func publish(_ models: [ClaudeAccount.Model], key: String, lookup: Lookup) -> Bool {
             guard generation == lookup, !Task.isCancelled else { return false }
+            publication += 1
             kept = (key, Date(), models)
             return true
         }
@@ -136,8 +139,11 @@ public struct ClaudeHarness: AgentHarness {
         guard !models.isEmpty else { throw AgentStartFailure(message: "Claude Code listed no models.") }
         guard downloading ? Self.listed.withLock({ $0.generation == generation })
                           : Self.keep(models, key: key, generation: generation) else { throw LaunchInventory.Problem.checking }
-        // The account's own list, however old, before the shipped one.
-        let shown = if downloading, let hit, hit.key == key { hit.models } else { models }
+        // Keep names visible during download without authorizing stale or shipped effort.
+        let suggestions = hit?.key == key ? hit?.models ?? models : models
+        let shown = downloading ? suggestions.map {
+            ClaudeAccount.Model(id: $0.id, effortLevels: [], name: $0.name, fast: $0.fast, effortKnown: false)
+        } : models
         // Before the download, whose own list must not be written over.
         Self.saveEffortModels(shown, root: home)
         // Behind an answer that is already given: the first catalog, or one with models released since.
@@ -274,7 +280,7 @@ public struct ClaudeHarness: AgentHarness {
         // never shipped suggestions or the set of levels understood by the parser.
         // spawnHarnessAgent builds this command on a detached task. Refresh outside
         // the lock and discard the result if the catalog moved under it.
-        let (hit, generation) = Self.listed.withLock { ($0.kept, $0.generation) }
+        let (hit, generation, publication) = Self.listed.withLock { ($0.kept, $0.generation, $0.publication) }
         let matches: (ClaudeAccount.Model) -> Bool = { "anthropic/" + $0.id == model }
         var row: ClaudeAccount.Model?
         if let hit, hit.key == executable.path, now.timeIntervalSince(hit.at) < 600 {
@@ -285,14 +291,18 @@ public struct ClaudeHarness: AgentHarness {
         if row == nil { row = try? refresh().first(where: matches) }
         // The refresh can outlive the catalog it read: refuse when the account
         // changed or a newer listing won the sequence since this lookup began.
-        let current = Self.listed.withLock({ $0.generation })
-        guard current == generation, generation.account == accountGeneration,
+        let current = Self.listed.withLock { $0.generation == generation && $0.publication == publication }
+        guard current, generation.account == accountGeneration,
               !Task.isCancelled else { throw LaunchInventory.Problem.checking }
         if let row {
             args += ["--effort-levels", row.effortLevels.joined(separator: ",")]
         }
         if let level = launch.thinking {
-            args += ["--thinking", level == .minimal ? "low" : level.rawValue]
+            guard let row, row.effortKnown else { throw LaunchInventory.Problem.unknownThinking }
+            guard row.effortLevels.contains(level.rawValue) || (level == .off && row.effortLevels.isEmpty) else {
+                throw LaunchInventory.Problem.unsupportedThinking
+            }
+            args += ["--thinking", level.rawValue]
         }
         if let seed = launch.seedHistory { args += ["--seed-history", seed.path] }
         if supportsFast(model, fast: agent.serviceTier == .fast) {

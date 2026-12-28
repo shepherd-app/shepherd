@@ -55,6 +55,14 @@ struct ClaudeHarnessTests {
                 return [.init(id: "opus", effortLevels: ["max"])]
             }
         }
+        // A background download can also replace the rows under the same lookup.
+        #expect(throws: LaunchInventory.Problem.checking) {
+            try harness.command(for: agent, cwd: root.path, launch: launch, executable: executable,
+                                environment: [:], now: expired) {
+                try publish([.init(id: "opus", effortLevels: ["low"])], now: .now)
+                return [.init(id: "opus", effortLevels: ["max"])]
+            }
+        }
         // An unchanged lookup still uses its refresh.
         let command = try harness.command(for: agent, cwd: root.path, launch: launch, executable: executable,
                                           environment: [:], now: expired) {
@@ -84,6 +92,31 @@ struct ClaudeHarnessTests {
         #expect(try levels(at: .now, reported: ["high"]) == "high")
         #expect(try levels(at: Date().addingTimeInterval(601), reported: ["low"]) == "low")
         #expect(try levels(at: Date().addingTimeInterval(601), reported: nil) == nil)
+    }
+
+    @Test func pickerEffortMustStillBeAuthorizedAtClaudeSpawn() throws {
+        let root = try makeScratchDirectory("claude-spawn")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let harness = ClaudeHarness(support: root)
+        let agent = Agent(name: "Test", spaceID: SpaceID(), tabID: TabID())
+        let rows = ClaudeAccount.models(from: [["value": "opus", "supportedEffortLevels": ["off", "high"]]])
+        let listing = ClaudeHarness.listing(rows)
+        let model = "anthropic/opus"
+        let pick = listing.launchThinking(.off, model: model)
+        #expect(pick == .off)
+        let launch = AgentHarnessLaunch(model: model, thinking: pick, userHome: root.path,
+                                        socketPath: "fixture", instructionsDirectory: root)
+        func command(_ current: [ClaudeAccount.Model]) throws -> SessionCommand {
+            try harness.command(for: agent, cwd: root.path, launch: launch,
+                                executable: root.appendingPathComponent("fixture"), environment: [:]) { current }
+        }
+        let args = try command(rows).argv
+        let index = try #require(args.firstIndex(of: "--thinking"))
+        #expect(args[index + 1] == "off")
+        #expect(throws: LaunchInventory.Problem.unknownThinking) { try command([]) }
+        #expect(throws: LaunchInventory.Problem.unsupportedThinking) {
+            try command([.init(id: "opus", effortLevels: ["high"])])
+        }
     }
 
     @Test func liveEffortIsRestrictedToTheChosenClaudeRow() throws {

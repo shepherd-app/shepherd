@@ -376,7 +376,7 @@ public struct ClaudeAccount: Sendable {
             let id = value.contains("[") ? value : resolved ?? value
             let supports = row["supportsEffort"] as? Bool
             let reportedLevels = row["supportedEffortLevels"] as? [String]
-            let levels = supports == false ? [] : (reportedLevels ?? []).filter(ClaudeAdapter.effortLevels.contains)
+            let levels = supports == false ? [] : (reportedLevels ?? []).filter { $0 == "off" || ClaudeAdapter.effortLevels.contains($0) }
             let plain = supports == false || (supports == nil && reportedLevels?.isEmpty == true)
             let name = (row["displayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let model = Model(id: id, effortLevels: levels,

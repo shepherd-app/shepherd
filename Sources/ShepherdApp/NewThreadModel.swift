@@ -890,9 +890,8 @@ final class NewThreadState {
                     // Design pieces go in the message the thread starts with, which the host sends once
                     // pi serves (`deliverOpeningDesignReferences`); the prompt waits for it, with the images.
                     let withPieces = !submittedReferences.isEmpty
-                    // `thinking` is the caller's fallback: the preference stands in where the listing reports no usable level.
                     var config = NewAgentConfig(spaceID: spaceID, workingDirectory: directory,
-                                                model: launchModel, thinking: level ?? preference,
+                                                model: launchModel, thinking: level,
                                                 initialPrompt: withPieces ? nil : text)
                     config.reservedAgentID = threadID
                     config.requestedThinking = thinkingPicked ? level : nil

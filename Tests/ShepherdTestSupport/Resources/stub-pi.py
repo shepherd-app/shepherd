@@ -1803,6 +1803,8 @@ for raw in sys.stdin.buffer:
         embedded_levels = os.environ.get("STUB_PI_STATE_THINKING_LEVELS")
         if embedded_levels is not None:
             state["thinkingLevels"] = json.loads(embedded_levels)
+        if os.environ.get("STUB_PI_LEVELS_PENDING"):
+            state["thinkingLevelsPending"] = True
         respond(cmd, t, data=state)
         if held_history_request is not None:
             respond(held_history_request, "get_messages", data={"messages": stale_history})

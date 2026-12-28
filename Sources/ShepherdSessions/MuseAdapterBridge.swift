@@ -420,6 +420,9 @@ final class MuseBridge: ToolHookAdapter {
                                    "model": ["provider": "meta", "id": model], "isStreaming": turn != nil || settling != nil || waitingEnding != nil]
             data["thinkingLevel"] = thinking
             data["thinkingLevels"] = currentEfforts
+            // Suppress fallback controls while model/list is outstanding. Its reply can
+            // still fill this placeholder for the same selection.
+            if !switchingModel && modelEfforts == nil { data["thinkingLevelsPending"] = true }
             try respond(frame, data)
         case "get_messages": try respond(frame, history.page(frame))
         case "get_session_stats": try respond(frame, stats)
