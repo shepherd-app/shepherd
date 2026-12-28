@@ -24,8 +24,9 @@ final class OrchestratorDesk {
     private var working: Set<AgentID> = []
     private var lastSeen: [AgentID: Date] = [:]
     private let startedAt = Date()
-    /// Told to go on after this host's start. Once each.
-    private var continued: Set<AgentID> = []
+    /// Only work captured when this desk took ownership may be continued after a restart.
+    private var interrupted: [AgentID: InterruptedWork] = [:]
+    private var continuing: Set<AgentID> = []
     /// Only for the first pump of a newly accepted batch. Never a property of persisted work.
     private struct Approval: Equatable, Sendable {
         let cwd: String
@@ -61,6 +62,14 @@ final class OrchestratorDesk {
             status?(id, now, failure)
             MainActor.assumeIsolated { self?.statusChanged(id, now, failure) }
         }
+        let state = server.state
+        for agent in state.agents {
+            for item in agent.orchestrator?.work ?? [] where item.state == .working {
+                if let attempt = InterruptedWork(leadID: agent.id, item: item, state: state) {
+                    interrupted[attempt.worker] = attempt
+                }
+            }
+        }
         if tookOver { takeOver() }
         ticker = Task { [weak self] in
             while !Task.isCancelled {
@@ -79,8 +88,9 @@ final class OrchestratorDesk {
             for item in agent.orchestrator?.work ?? [] where item.state == .working && item.brief == nil {
                 guard let thread = item.threadID, let status = server.state.agents.first(where: { $0.id == thread })?.status else { continue }
                 switch status {
-                case .working, .blocked: working.insert(thread); continued.insert(thread)
+                case .working, .blocked: working.insert(thread); cancelContinuation(thread)
                 case .done:
+                    cancelContinuation(thread)
                     let stamp = server.state.agents.first(where: { $0.id == thread })?.completedAt
                     Task { await turnEnded(thread, nil, lead: agent.id, completedStamp: stamp) }
                 case .idle: break
@@ -307,6 +317,7 @@ final class OrchestratorDesk {
 
     func stop(_ id: AgentID) async throws {
         let threads = try await change(id) { lead, now in lead.stop(at: now) }
+        for worker in interrupted.values.filter({ $0.leadID == id }).map(\.worker) { cancelContinuation(worker) }
         approvals[id] = nil
         for thread in threads { working.remove(thread); server.stopThread(thread) }
         server.stopThread(id)
@@ -445,7 +456,7 @@ final class OrchestratorDesk {
         switch status {
         case .working:
             working.insert(agent)
-            continued.insert(agent)
+            cancelContinuation(agent)
             guard let state = lead(id)?.work(of: agent)?.state, state != .working else { return }
             Task { await note(id) { lead, now in lead.workingAgain(agent, at: now) } }
         case .blocked:
@@ -454,6 +465,7 @@ final class OrchestratorDesk {
                 await note(id) { lead, now in lead.needsPerson(agent, "Asked you a question in its thread", tellLead: false, at: now) }
             }
         case .done:
+            cancelContinuation(agent)
             guard working.remove(agent) != nil else { return }
             // Captured at the status edge, before the awaits below: only this turn is ever acknowledged, never a newer
             // one that lands while its report is being recorded.
@@ -685,29 +697,128 @@ final class OrchestratorDesk {
         }
     }
 
+    func cancelContinuations() {
+        for attempt in interrupted.values { attempt.cancellation.cancel() }
+        interrupted.removeAll()
+    }
+
+    private func cancelContinuation(_ worker: AgentID) {
+        interrupted.removeValue(forKey: worker)?.cancellation.cancel()
+    }
+
     /// Work whose turn went with the last host: its thread is back but idle, and with nobody watching nothing would continue it.
     func continueInterrupted(after grace: TimeInterval = restartGrace) async {
         guard Date().timeIntervalSince(startedAt) >= grace else { return }
-        var threads: [AgentID] = []
-        for case let current? in leads.map(\.orchestrator) where !current.stopped {
-            for item in current.work where item.state == .working && item.brief == nil {
-                guard item.reviews == nil || current.isCurrentReviewer(item),
-                      let id = item.threadID, !continued.contains(id),
-                      let status = server.state.agents.first(where: { $0.id == id })?.status, status == .idle || status == .done else { continue }
-                threads.append(id)
-            }
-        }
         await withTaskGroup(of: Void.self) { group in
-            for thread in threads {
+            for worker in interrupted.keys where continuing.insert(worker).inserted {
                 group.addTask { @MainActor in
-                    // One that couldn't be reached is tried again next tick; a deterministic policy refusal is not retried.
-                    switch await self.deliver(OrchestratorText.interrupted, to: thread) {
-                    case .sent, .refused: self.continued.insert(thread)
-                    case .unavailable: break
-                    }
+                    defer { self.continuing.remove(worker) }
+                    await self.continueWorker(worker)
                 }
             }
         }
+    }
+
+    private func continueWorker(_ worker: AgentID) async {
+        guard var attempt = interrupted[worker] else { return }
+        func wanted(_ candidate: InterruptedWork) -> Bool {
+            server.orchestratorDesk === self && candidate.matches(server.state)
+        }
+        guard wanted(attempt) else { cancelContinuation(worker); return }
+        guard let agent = server.state.agents.first(where: { $0.id == worker }) else { cancelContinuation(worker); return }
+        if let refusal = SpawnSpeed.deliveryRefusal(to: agent, requested: attempt.item.speed, model: attempt.item.model) {
+            await note(attempt.leadID) { lead, now in
+                lead.needsPerson(worker, refusal, tellLead: true, at: now)
+            }
+            cancelContinuation(worker)
+            return
+        }
+        let live = if let session = attempt.session { await server.sessionInfo(sessionID: session)?.isAlive == true } else { false }
+        let saved = await server.enqueueValue { [server] in server.handOffCheckpoint(for: worker) }
+        guard wanted(attempt) else { cancelContinuation(worker); return }
+        let checkpoint = saved?.sessionID == attempt.conversation ? saved : nil
+        if let operation = attempt.item.continuation?.operation,
+           checkpoint?.items.contains(where: { $0.entry.id == operation }) == true {
+            cancelContinuation(worker)
+            return
+        }
+        if let wake = OrchestratorWake.continuation(attempt),
+           await server.enqueueValue({ [server] in
+               guard wake.receiptCurrent(on: server, for: worker), let thread = server.rpcThread(forAgent: worker) else { return false }
+               return wake.survived(in: thread)
+           }) {
+            cancelContinuation(worker)
+            return
+        }
+        // A durable queue already owns the next input. An unresolved write-ahead send or a
+        // paused/failed recovery is uncertain, so leave it for the person to inspect.
+        if checkpoint?.items.isEmpty == false || checkpoint?.paused == true || (checkpoint?.attempts ?? 0) >= AgentRecoveryStore.attemptLimit
+            || checkpoint?.pending.isEmpty == false || checkpoint?.operationID != nil {
+            let original = attempt
+            await note(attempt.leadID) { lead, now in
+                guard original.matches(lead) else { return }
+                lead.needsPerson(worker, "Recovery paused. Check the worker’s last actions and queue before sending a message to continue.",
+                                 tellLead: true, at: now)
+            }
+            cancelContinuation(worker)
+            return
+        }
+        if attempt.item.continuation == nil {
+            let original = attempt, operation = UUID()
+            guard let reserved = try? await change(attempt.leadID, { lead, _ in
+                original.reserve(in: &lead, operation: operation)
+            }) else {
+                if !wanted(attempt) { cancelContinuation(worker) }
+                return
+            }
+            attempt.item = reserved
+            guard wanted(attempt) else { cancelContinuation(worker); return }
+            interrupted[worker] = attempt
+        }
+
+        if !live {
+            // A dead session can leave a stale generation; only this fenced start may replace it.
+            attempt.generation = nil
+            interrupted[worker] = attempt
+            guard let session = await server.startThreadPi(worker, hosting: hosting, interrupted: attempt) else {
+                if !wanted(attempt) { cancelContinuation(worker) }
+                return
+            }
+            attempt.session = session
+            guard wanted(attempt) else { cancelContinuation(worker); return }
+            interrupted[worker] = attempt
+        }
+        let deadline = ContinuousClock.now + .seconds(25)
+        repeat {
+            guard wanted(attempt) else { cancelContinuation(worker); return }
+            let expectedSession = attempt.session
+            let currentGeneration = await server.enqueueValue { [server] () -> String? in
+                guard let thread = server.rpcThread(forAgent: worker), thread.session.id == expectedSession else { return nil }
+                return thread.generation
+            }
+            if let currentGeneration {
+                if attempt.generation != currentGeneration {
+                    attempt.generation = currentGeneration
+                    interrupted[worker] = attempt
+                }
+            } else {
+                guard wanted(attempt) else { cancelContinuation(worker); return }
+                return
+            }
+            guard wanted(attempt), let wake = OrchestratorWake.continuation(attempt) else {
+                cancelContinuation(worker)
+                return
+            }
+            if await server.pushMessage(toAgent: worker, text: OrchestratorText.interrupted, wake: wake) {
+                cancelContinuation(worker)
+                return
+            }
+            // A live worker can retry on its next idle event. Give a newly started extension time to connect.
+            guard !Task.isCancelled else { return }
+            guard wanted(attempt) else { cancelContinuation(worker); return }
+            guard !live else { return }
+            try? await Task.sleep(for: .milliseconds(500))
+        } while ContinuousClock.now < deadline
     }
 
     /// Once a minute, and as the host starts: work that waited out a restart, deleted threads, quiet ones, and news not delivered yet.

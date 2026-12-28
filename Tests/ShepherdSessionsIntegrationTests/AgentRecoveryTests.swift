@@ -17,12 +17,18 @@ struct AgentRecoveryTests {
         AgentRecoveryStore(directory: host.dir.appendingPathComponent("agent-recovery"))
     }
 
-    /// Copies only the durable files, before any shutdown: the snapshot gets no graceful-quit callbacks.
+    /// Copies durable state, recovery, and transcript-origin files before shutdown, with no graceful-quit callbacks.
     private func crashCopy(of h: ScratchServer) throws -> URL {
         let directory = try makeScratchDirectory("recover")
         try FileManager.default.copyItem(at: h.stateURL, to: directory.appendingPathComponent("state.json"))
-        try FileManager.default.copyItem(at: h.dir.appendingPathComponent("agent-recovery"),
-                                        to: directory.appendingPathComponent("agent-recovery"))
+        let recovery = h.dir.appendingPathComponent("agent-recovery")
+        if FileManager.default.fileExists(atPath: recovery.path) {
+            try FileManager.default.copyItem(at: recovery, to: directory.appendingPathComponent("agent-recovery"))
+        }
+        let origins = h.dir.appendingPathComponent("thread-origins")
+        if FileManager.default.fileExists(atPath: origins.path) {
+            try FileManager.default.copyItem(at: origins, to: directory.appendingPathComponent("thread-origins"))
+        }
         return directory
     }
 
@@ -266,6 +272,69 @@ struct AgentRecoveryTests {
             state.agents[index].orchestrator = candidate
             return wake
         }
+    }
+
+    private func reserveInterruptedWork(on pi: PiAgent, operation: UUID) async throws -> (owner: AgentID, wake: OrchestratorWake) {
+        let ready = try await pi.ready()
+        let worker = pi.agent.id
+        let owner = Fixture.agent(in: try #require(pi.server.state.spaces.first { $0.id == pi.agent.spaceID }), name: "Lead")
+        var lead = OrchestratorLead()
+        let work = try lead.add(.init(title: "Change", brief: "Make", spaceID: pi.agent.spaceID), at: Date())
+        _ = lead.claim(work, thread: worker, branch: "change", at: Date())
+        _ = lead.started(work, thread: worker, model: nil)
+        lead.work[0].continuation = .init(operation: operation, conversation: ready.piSessionID)
+        var ownerAgent = owner.agent
+        ownerAgent.orchestrator = lead
+        try await pi.server.addAgent(ownerAgent, withTab: owner.tab)
+        try await pi.server.commitStateOffQueue { state in
+            guard let index = state.agents.firstIndex(where: { $0.id == worker }) else { throw SessionServerError.noSuchAgent(worker) }
+            state.agents[index].piSessionID = ready.piSessionID
+        }
+        let state = pi.server.state
+        let row = try #require(state.agents.first { $0.id == ownerAgent.id }?.orchestrator?[work])
+        var attempt = try #require(InterruptedWork(leadID: ownerAgent.id, item: row, state: state))
+        attempt.generation = ready.generation
+        return (ownerAgent.id, try #require(OrchestratorWake.continuation(attempt)))
+    }
+
+    @Test(arguments: [false, true])
+    func interruptedContinuationReusesItsOperationAcrossCrash(afterSend: Bool) async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let messages = h.dir.appendingPathComponent("saved.json")
+        let pi = try await PiAgent.launch(on: h, env: ["STUB_PI_MESSAGES_FILE": messages.path], engine: .kestrel)
+        _ = try await pi.ready()
+        let operation = UUID()
+        let (owner, original) = try await reserveInterruptedWork(on: pi, operation: operation)
+        if afterSend {
+            #expect(await h.server.pushMessage(toAgent: pi.agent.id, text: OrchestratorText.interrupted, wake: original))
+            _ = try await pi.snapshot("the interrupted continuation to reach the transcript") {
+                !$0.running && $0.messages.contains { $0.operationID == operation }
+            }
+        }
+        h.server.originStore.flush()
+        let directory = try crashCopy(of: h)
+        h.stop(keepFiles: true)
+
+        let restarted = try ScratchServer(dir: directory)
+        defer { restarted.stop() }
+        let restored = try await resume(pi, on: restarted, env: ["STUB_PI_MESSAGES_FILE": messages.path])
+        _ = try await restored.ready()
+        let hosting = ThreadHosting(defaults: {
+            ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
+                                   worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
+        await MainActor.run {
+            restarted.server.serveThreads(hosting)
+            restarted.server.serveOrchestrators(hosting)
+        }
+        await restarted.server.orchestratorDesk?.continueInterrupted(after: 0)
+        let delivered = try await restored.snapshot("the continuation receipt after restart") {
+            !$0.running && $0.messages.contains { $0.operationID == operation }
+        }
+        #expect(delivered.messages.filter { $0.operationID == operation }.count == 1)
+        await restarted.server.orchestratorDesk?.continueInterrupted(after: 0)
+        #expect(restored.stdin("prompt").count == (afterSend ? 0 : 1))
     }
 
     @Test func consumedBatchSurvivesLatePullAndLegacyReviewUpgrade() async throws {

@@ -52,6 +52,57 @@ import ShepherdCore
         #expect(OrchestratorWake.reserve(&rebooted, reconcile: true, newID: UUID()) == nil)
     }
 
+    @Test func interruptedWorkKeepsItsOperationAndRejectsChangedAssignments() throws {
+        var lead = OrchestratorLead()
+        try lead.add(.init(title: "Change", brief: "Make", spaceID: space), at: now)
+        _ = lead.claim(1, thread: worker, branch: "change", at: now)
+        _ = lead.started(1, thread: worker, model: nil)
+        lead.work[0].pullRequest = .init(number: 7, url: "pr", merged: false, head: "abc", checks: .pending, availability: .open)
+
+        let pane = LeafPane(cwd: "/", agentID: worker)
+        let tab = Tab(spaceID: space, order: 0, layout: .leaf(pane))
+        var owner = Agent(id: AgentID(), name: "Owner", spaceID: space, tabID: TabID(), paneID: PaneID())
+        owner.orchestrator = lead
+        var agent = Agent(id: worker, name: "Worker", spaceID: space, tabID: tab.id, paneID: pane.id)
+        agent.piSessionID = "conversation"
+        var state = ShepherdState(tabs: [tab], agents: [owner, agent])
+        let item = try #require(lead[1])
+        var attempt = try #require(InterruptedWork(leadID: owner.id, item: item, state: state))
+
+        let operation = UUID()
+        let reserved = try #require(attempt.reserve(in: &lead, operation: operation))
+        attempt.item = reserved
+        state.agents[0].orchestrator = lead
+        let wake = try #require(OrchestratorWake.continuation(attempt))
+        #expect(wake.operation == operation)
+        let restored = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        #expect(restored[1]?.continuation?.operation == operation)
+
+        var checksOnly = restored
+        _ = checksOnly.pullRequestSeen(worker, .init(number: 7, url: "pr", merged: false, head: "abc", checks: .passed, availability: .open), at: now)
+        #expect(attempt.matches(checksOnly), "A checks refresh does not replace the worker assignment.")
+
+        var staleHead = restored
+        _ = staleHead.pullRequestSeen(worker, .init(number: 7, url: "pr", merged: false, head: "def", availability: .open), at: now)
+        #expect(!attempt.matches(staleHead))
+        var closed = restored
+        _ = closed.pullRequestSeen(worker, .init(number: 7, url: "pr", merged: false, head: "abc", availability: .closed), at: now)
+        #expect(!attempt.matches(closed))
+
+        var moved = state
+        moved.agents[1].spaceID = SpaceID()
+        #expect(!attempt.matches(moved))
+        var newConversation = state
+        newConversation.agents[1].piSessionID = "replacement"
+        #expect(!attempt.matches(newConversation))
+
+        var stopped = restored
+        _ = stopped.stop(at: now)
+        #expect(!attempt.matches(stopped))
+        _ = stopped.resume(at: now)
+        #expect(!attempt.matches(stopped))
+    }
+
     @Test func exhaustedReminderNamesHumanDecisionInsteadOfStrandedReviewer() throws {
         var lead = try fixture()
         let draft = OrchestratorWork.Draft(title: "Reader", brief: "Read", spaceID: space, reviews: 1)

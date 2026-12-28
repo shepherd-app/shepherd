@@ -236,8 +236,10 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         guard before != seen || (seen.merged && work[index].state != .merged) else { return false }
         guard work[index].state != .merged else { return false }
         if before?.head != seen.head || before?.url != seen.url {
+            work[index].continuation = nil
             invalidateReview(of: work[index].id)
         } else if seen.checks != before?.checks || seen.availability != before?.availability {
+            if seen.availability == .closed { work[index].continuation = nil }
             work[index].reminded = false
             if let mark = work[index].reviewMark, mark.action == .readyToMerge, !seen.allowsReadiness(mark.proof) {
                 work[index].reviewMark = nil
@@ -486,6 +488,18 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     public internal(set) var reviewingHead: String?
     public internal(set) var obsoleteReview: Bool?
     var roundsByHead: [String: Int]?
+    /// The host's one recovery offer for an interrupted working attempt. Its ID is also the
+    /// operation ID written to the worker queue and transcript, so a restart can detect a send.
+    public struct Continuation: Codable, Hashable, Sendable {
+        public let operation: UUID
+        public let conversation: String
+
+        public init(operation: UUID, conversation: String) {
+            self.operation = operation
+            self.conversation = conversation
+        }
+    }
+    public var continuation: Continuation?
     public var reminderID: UUID?
     public var pullRequest: OrchestratorPullRequest?
     /// Kept only until its thread has it.
@@ -507,6 +521,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     }
 
     mutating func set(_ state: State, _ detail: String, at now: Date) {
+        continuation = nil
         reviewMark = nil
         self.state = state
         self.detail = detail
@@ -528,7 +543,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, title, kind, spaceID, state, detail, threadID, branch, model, thinking, speed, after, reviews, reviewRounds
-        case reviewMark, reviewingHead, obsoleteReview, roundsByHead, reminderID
+        case reviewMark, reviewingHead, obsoleteReview, roundsByHead, continuation, reminderID
         case pullRequest, brief, reminded, createdAt, updatedAt
     }
 
@@ -551,6 +566,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         reviewMark = try? c.decodeIfPresent(OrchestratorReviewMark.self, forKey: .reviewMark)
         obsoleteReview = try c.decodeIfPresent(Bool.self, forKey: .obsoleteReview)
         roundsByHead = try c.decodeIfPresent([String: Int].self, forKey: .roundsByHead)
+        continuation = try c.decodeIfPresent(Continuation.self, forKey: .continuation)
         reminderID = try c.decodeIfPresent(UUID.self, forKey: .reminderID)
         reviewingHead = try? c.decodeIfPresent(String.self, forKey: .reviewingHead)
         reviewRounds = try c.decodeIfPresent(Int.self, forKey: .reviewRounds) ?? 0

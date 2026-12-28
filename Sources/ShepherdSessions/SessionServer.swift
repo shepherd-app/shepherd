@@ -9045,7 +9045,7 @@ public final class SessionServer: @unchecked Sendable {
         let batch = wake == nil ? workReportBatch : wake?.report?.batch
         return await withCheckedContinuation { continuation in
             queue.async { [self] in
-                if let wake, wake.current(on: self, for: agentID),
+                if let wake, wake.receiptCurrent(on: self, for: agentID),
                    let thread = rpcThread(forAgent: agentID), thread.isServable {
                     // A failed history read is not evidence the previous host never
                     // sent this operation. Reconcile on the next idle wake after a full read.
@@ -10475,6 +10475,15 @@ public final class SessionServer: @unchecked Sendable {
         paneID: PaneID,
         sessionID: SessionID?
     ) async throws {
+        try await updatePaneSession(tabID: tabID, paneID: paneID, sessionID: sessionID, interrupted: nil)
+    }
+
+    func updatePaneSession(
+        tabID: TabID,
+        paneID: PaneID,
+        sessionID: SessionID?,
+        interrupted: InterruptedWork?
+    ) async throws {
         // Refuse a process started for a moving thread before staging; retry validation below
         // has no effects, and is rerun after every conflicting workspace commit.
         let expected = try await enqueue {
@@ -10490,6 +10499,7 @@ public final class SessionServer: @unchecked Sendable {
             return (tab.spaceID, leaf.cwd, leaf.agentID, leaf.sessionID)
         }
         try await mutateStateOffQueue({ state in
+            if let interrupted, !interrupted.matches(state) { throw CancellationError() }
             guard let index = state.tabs.firstIndex(where: { $0.id == tabID }) else { throw SessionServerError.noSuchTab(tabID) }
             guard let leaf = state.tabs[index].layout.leaf(withID: paneID) else { throw SessionServerError.noSuchPane(paneID) }
             guard state.tabs[index].spaceID == expected.0, leaf.cwd == expected.1,
@@ -12701,9 +12711,10 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     func createSession(params: CreateSessionParams, resuming: String? = nil, startup: AgentStartup?,
-                       fence: LaunchFence? = nil) async throws -> SessionInfo {
+                       fence: LaunchFence? = nil, interrupted: InterruptedWork? = nil) async throws -> SessionInfo {
         try await enqueue {
-            try self.launchOnQueue(params: params, resuming: resuming, startup: startup, fence: fence)
+            if let interrupted, self.drainingForUpdate || !interrupted.matches(self.store.state) { throw CancellationError() }
+            return try self.launchOnQueue(params: params, resuming: resuming, startup: startup, fence: fence)
         }
     }
 
