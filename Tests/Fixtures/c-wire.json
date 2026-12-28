@@ -2006,6 +2006,13 @@
       {
         "reply": {
           "defaultModel": "stub/model-a",
+          "harnessProblems": {
+            "antigravity": "notInstalled",
+            "claude": "notInstalled",
+            "codex": "notInstalled",
+            "kestrel": "off",
+            "muse": "notInstalled"
+          },
           "id": 17,
           "models": [
             "stub/model-a",
