@@ -80,9 +80,13 @@ extension SessionServer {
             Task { @MainActor in
                 guard let self else { return completion(.failure(RemoteCreateAgentError("host is shutting down"))) }
                 do {
-                    let receipt = try await self.startHostedThread(request, hosting: hosting, source: .client)
-                    self.stashStartupReceipt(receipt)
-                    completion(.success(receipt.agentID))
+                    if let moved = request.moved {
+                        completion(.success(try await self.adoptMovedThread(request, moved, hosting: hosting)))
+                    } else {
+                        let receipt = try await self.startHostedThread(request, hosting: hosting, source: .client)
+                        self.stashStartupReceipt(receipt)
+                        completion(.success(receipt.agentID))
+                    }
                 }
                 catch { completion(.failure(RemoteCreateAgentError(String(describing: error)))) }
             }
@@ -260,7 +264,12 @@ extension SessionServer {
     @MainActor
     func stashStartupReceipt(_ receipt: AgentStartupReceipt) {
         startupReceipts.append((receipt.agentID, receipt))
-        if startupReceipts.count > 64 { startupReceipts.removeFirst(startupReceipts.count - 64) }
+        if startupReceipts.count > 64 {
+            // Never evict a pending receipt under unrelated launches: only receipts for deleted agents go.
+            let live = Set(state.agents.map(\.id))
+            startupReceipts.removeAll { !live.contains($0.0) }
+        }
+        if startupReceipts.count > 1024 { startupReceipts.removeFirst(startupReceipts.count - 1024) }
     }
 
     @MainActor

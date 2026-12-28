@@ -574,10 +574,12 @@ struct OrchestratorDeskTests {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
         let space = Fixture.space(path: NSTemporaryDirectory())
+        // The desk only hears statuses for a bound live session; the worker's pane has one.
+        let live = try await h.shell("sleep 30")
         let now = Date()
         var lead = OrchestratorLead()
         let id = try lead.add(.init(title: "Work", brief: "Do it", spaceID: space.id), at: now)
-        var worker = Fixture.agent(in: space, name: "worker", status: .done)
+        var worker = Fixture.agent(in: space, name: "worker", status: .done, sessionID: live.id)
         worker.agent.completedAt = 1000
         _ = lead.claim(id, thread: worker.agent.id, branch: "work", at: now)
         _ = lead.started(id, thread: worker.agent.id, model: nil)
@@ -1318,5 +1320,185 @@ struct OrchestratorDeskTests {
         try await s.settled(2, .needsYou)
         try await s.desk.stop(s.lead)
         #expect(s.record.work.map(\.state) == [.stopped, .stopped])
+    }
+
+    @Test func stopDuringSlotWaitPreventsCreationAndResumeRunsOneWorker() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        // The first four creations hold every launch slot; W5 can only wait for one.
+        let gate = Gate()
+        let entered = Locked(0)
+        let create = Unchecked(value: try #require(s.h.server.onRemoteCreateAgent))
+        s.h.server.onRemoteCreateAgent = { request, completion in
+            let n = entered.withValue { $0 += 1; return $0 }
+            if n <= 4 {
+                let done = Unchecked(value: completion)
+                Task { await gate.wait(); create.value(request) { done.value($0) } }
+            } else {
+                create.value(request, completion)
+            }
+        }
+        _ = try await s.desk.perform(.dispatch(work: (1...5).map { .init(title: "Piece \($0)", brief: "stall") }), from: s.lead)
+        try await eventuallyOnMain("four launches to reach creation", timeout: .seconds(30)) { entered.withValue { $0 } == 4 }
+        try await eventuallyOnMain("W5 to wait for a slot", timeout: .seconds(30)) { s.record[5]?.isPending == true }
+        let reserved = try #require(s.record[5]?.threadID)
+        try await s.desk.stop(s.lead)
+        #expect(s.record[5]?.threadID == nil, "Stop during the slot wait releases the uncreated thread")
+        gate.open()
+        try await eventuallyOnMain("the four held launches to land", timeout: .seconds(30)) { s.h.server.state.agents.count == 5 }
+        #expect(entered.withValue { $0 } == 4, "the stopped wait never reaches creation")
+        #expect(!s.h.server.state.agents.contains { $0.id == reserved }, "no orphan worker is created for the stopped wait")
+        try await s.desk.resume(s.lead)
+        try await s.runs(5)
+        try await eventuallyOnMain("W5's turn to confirm", timeout: .seconds(30)) { s.record[5]?.brief == nil }
+        #expect(!s.h.server.state.agents.contains { $0.id == reserved }, "Resume runs one new worker, not the released reservation")
+        #expect(s.record[5]?.state == .working)
+    }
+
+    @Test func missingReceiptFailsSafeWithNoDuplicate() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        // The callback answers without the server: no agent, no receipt. The claim must fail, never confirm.
+        let returned = Locked(AgentID?.none)
+        s.h.server.onRemoteCreateAgent = { [setup = Unchecked(value: s)] _, completion in
+            let done = Unchecked(value: completion)
+            Task { @MainActor in
+                let thread = setup.value.record[1]?.threadID ?? AgentID()
+                returned.withValue { $0 = thread }
+                done.value(.success(thread))
+            }
+        }
+        try await s.dispatch(.init(title: "Lost receipt", brief: "stall"))
+        try await s.settled(1, .failed)
+        #expect(returned.withValue { $0 } != nil, "the callback answered")
+        #expect(s.record[1]?.threadID == nil, "no thread without a server behind it")
+        #expect(s.record[1]?.detail.contains("Delivery is uncertain") == true)
+        #expect(s.h.server.state.agents.count == 1, "nothing was created, nothing relaunches")
+        #expect(s.record.startable.isEmpty)
+    }
+
+    @Test func fastCompletionAcrossANewDeskEndsTheTurnAndAcksItsStamp() async throws {
+        let s = try await Setup(environment: ["STUB_PI_PROMPT_GATE": "wait"])
+        defer { s.stop() }
+        try Data().write(to: s.repo.appendingPathComponent("wait"))
+        try await s.dispatch(.init(title: "Fast", brief: "stall"))
+        try await s.runs(1)
+        let thread = try #require(s.record[1]?.threadID)
+        let stamp = Date().timeIntervalSince1970 * 1000
+        try await s.h.server.commitStateOffQueue { state in
+            guard let index = state.agents.firstIndex(where: { $0.id == thread }) else { return }
+            state.agents[index].completedAt = stamp
+        }
+        // The build changes over with the opening unconfirmed; the completion lands on the new desk.
+        s.h.server.orchestratorDesk = nil
+        s.h.server.serveOrchestrators(s.hosting, tookOver: true)
+        s.h.server.onAgentStatus?(thread, .done, nil)
+        try await s.settled(1, .inReview)
+        #expect(s.record[1]?.brief == nil, "the recovered turn consumes its brief")
+        #expect(s.thread(1)?.seenCompletedAt == stamp, "exactly the consumed turn is acknowledged")
+        #expect(s.h.server.state.agents.count == 2, "no duplicate worker")
+    }
+
+    @Test func adoptedOpeningAcrossHandoffEndsWithoutAStamp() async throws {
+        let s = try await Setup(environment: ["STUB_PI_PROMPT_GATE": "wait"])
+        defer { s.stop() }
+        try Data().write(to: s.repo.appendingPathComponent("wait"))
+        try await s.dispatch(.init(title: "Adopted", brief: "stall"))
+        try await s.runs(1)
+        let thread = try #require(s.record[1]?.threadID)
+        // No completion recorded: only the handoff adopting the live turn can end it.
+        s.h.server.orchestratorDesk = nil
+        s.h.server.serveOrchestrators(s.hosting, tookOver: true)
+        s.h.server.onAgentStatus?(thread, .done, nil)
+        try await s.settled(1, .inReview)
+        #expect(s.record[1]?.brief == nil)
+        #expect(s.thread(1)?.seenCompletedAt == nil, "without a stamp nothing is acknowledged")
+        #expect(s.h.server.state.agents.count == 2, "no duplicate worker")
+    }
+
+    @Test func completionEvidenceEndsAnOpeningTheHandoffNeverSawRunning() async throws {
+        let s = try await Setup(environment: ["STUB_PI_PROMPT_GATE": "wait"])
+        defer { s.stop() }
+        try Data().write(to: s.repo.appendingPathComponent("wait"))
+        try await s.dispatch(.init(title: "Unseen", brief: "stall"))
+        // Creation without any status mail: the handoff sees an idle thread, never a live turn.
+        try await eventuallyOnMain("W1 to claim", timeout: .seconds(30)) { s.record[1]?.threadID != nil }
+        let id = try #require(s.record[1]?.threadID)
+        try await eventuallyOnMain("W1's thread to start", timeout: .seconds(60)) {
+            s.h.server.queue.sync { s.h.server.rpcThread(forAgent: id) != nil }
+        }
+        let stamp = Date().timeIntervalSince1970 * 1000
+        try await s.h.server.commitStateOffQueue { state in
+            guard let index = state.agents.firstIndex(where: { $0.id == id }) else { return }
+            state.agents[index].completedAt = stamp
+        }
+        s.h.server.orchestratorDesk = nil
+        s.h.server.serveOrchestrators(s.hosting, tookOver: true)
+        s.h.server.onAgentStatus?(id, .done, nil)
+        try await s.settled(1, .inReview)
+        #expect(s.record[1]?.brief == nil)
+        #expect(s.thread(1)?.seenCompletedAt == stamp)
+        #expect(s.h.server.state.agents.count == 2, "no duplicate worker")
+    }
+
+    @Test func failedCompletionAcrossANewDeskFailsTheOpening() async throws {
+        let s = try await Setup(environment: ["STUB_PI_PROMPT_GATE": "wait"])
+        defer { s.stop() }
+        try Data().write(to: s.repo.appendingPathComponent("wait"))
+        try await s.dispatch(.init(title: "Failed fast", brief: "stall"))
+        try await s.runs(1)
+        let thread = try #require(s.record[1]?.threadID)
+        let stamp = Date().timeIntervalSince1970 * 1000
+        try await s.h.server.commitStateOffQueue { state in
+            guard let index = state.agents.firstIndex(where: { $0.id == thread }) else { return }
+            state.agents[index].completedAt = stamp
+        }
+        s.h.server.orchestratorDesk = nil
+        s.h.server.serveOrchestrators(s.hosting, tookOver: true)
+        s.h.server.onAgentStatus?(thread, .done, TurnFailure(message: "boom"))
+        try await s.settled(1, .failed)
+        #expect(s.record[1]?.detail.contains("boom") == true)
+        #expect(s.record[1]?.threadID == thread, "the worker thread stays for inspection")
+        #expect(s.h.server.state.agents.count == 2, "nothing relaunches")
+    }
+
+    @Test func fastCompletionAcrossColdRestartEndsTheTurnWithoutReplay() async throws {
+        let s = try await Setup(environment: ["STUB_PI_PROMPT_GATE": "wait"])
+        defer { s.stop() }
+        try Data().write(to: s.repo.appendingPathComponent("wait"))
+        try await s.dispatch(.init(title: "Cold", brief: "stall"))
+        try await eventuallyOnMain("W1 to claim", timeout: .seconds(30)) { s.record[1]?.threadID != nil }
+        let id = try #require(s.record[1]?.threadID)
+        try await eventuallyOnMain("W1's thread to start", timeout: .seconds(60)) {
+            s.h.server.queue.sync { s.h.server.rpcThread(forAgent: id) != nil }
+        }
+        let stamp = Date().timeIntervalSince1970 * 1000
+        try await s.h.server.commitStateOffQueue { state in
+            guard let index = state.agents.firstIndex(where: { $0.id == id }) else { return }
+            state.agents[index].completedAt = stamp
+        }
+        try s.restart()
+        await s.desk.tick()
+        try await s.settled(1, .inReview)
+        #expect(s.record[1]?.brief == nil)
+        #expect(s.record[1]?.threadID == id, "the same thread, not a relaunch")
+        #expect(s.h.server.state.agents.count == 2, "no duplicate worker")
+    }
+
+    @Test func freshDeskDoesNotFailAnOpeningWithALiveTurn() async throws {
+        let s = try await Setup(environment: ["STUB_PI_PROMPT_GATE": "wait"])
+        defer { s.stop() }
+        try Data().write(to: s.repo.appendingPathComponent("wait"))
+        try await s.dispatch(.init(title: "Live", brief: "Say hello"))
+        try await s.runs(1)
+        // A new desk on the live server, without a handoff: its tick must adopt the live turn, never fail it.
+        s.h.server.orchestratorDesk = nil
+        s.h.server.serveOrchestrators(s.hosting)
+        await s.desk.tick()
+        #expect(s.record[1]?.isPending == true, "the live opening stays pending, not failed")
+        let path = try #require(s.thread(1)?.worktreePath)
+        try Data().write(to: URL(fileURLWithPath: path).appendingPathComponent("wait"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
     }
 }

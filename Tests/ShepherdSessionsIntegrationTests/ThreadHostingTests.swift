@@ -1949,6 +1949,25 @@ struct ThreadHostingTests {
         }
         #expect(await focused().isEmpty)
     }
+
+    @Test func pendingStartupReceiptsSurviveManyUnrelatedLaunches() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let space = Space(name: "Shop", path: h.dir.path)
+        try await h.server.addSpace(space)
+        var ids: [AgentID] = []
+        for _ in 0..<70 {
+            let id = AgentID()
+            let pane = LeafPane(cwd: h.dir.path, agentID: id)
+            let tab = Tab(spaceID: space.id, order: 0, layout: .leaf(pane))
+            try await h.server.addAgent(Agent(id: id, name: "w", spaceID: space.id, tabID: tab.id, paneID: pane.id), withTab: tab)
+            ids.append(id)
+            h.server.stashStartupReceipt(AgentStartupReceipt(agentID: id, sessionID: SessionID(), openingID: nil,
+                                                             updates: AsyncStream { _ in }, isRetry: false))
+        }
+        let first = try #require(h.server.takeStartupReceipt(for: ids[0]), "the first launch's receipt survives 69 unrelated launches")
+        #expect(first.agentID == ids[0])
+    }
 }
 
 /// A harness that lists two models and starts nothing, for agent_spawn's choice of harness.
