@@ -303,7 +303,17 @@ public enum BranchGit {
               current.upstreamTip == expected.upstreamTip, current.rewrites == expected.rewrites else {
             throw Failure(message: "Checkout or upstream changed after committing. Review before pushing.")
         }
-        guard !commit.isEmpty, current.head.hasPrefix(commit) else {
+        // Bind the full produced object: a short prefix match can't distinguish it from a
+        // hook-swapped sibling, and HEAD no longer containing it means it was replaced.
+        guard !commit.isEmpty else {
+            throw Failure(message: "Checkout or upstream changed after committing. Review before pushing.")
+        }
+        let producedFull = try? git(["rev-parse", "--verify", "\(commit)^{commit}"], cwd: cwd)
+        guard producedFull == current.head else {
+            if producedFull != nil,
+               (try? git(["merge-base", "--is-ancestor", commit, "HEAD"], cwd: cwd)) == nil {
+                throw Failure(message: "The new commit was replaced before pushing. Review in Git before pushing.")
+            }
             throw Failure(message: "Checkout or upstream changed after committing. Review before pushing.")
         }
         // The produced commit is exactly one transition from the confirmed tip: a child of it, or
@@ -603,7 +613,10 @@ public enum BranchGit {
 
     /// `git commit --only -- <paths>`: the ticked files as they are now, whatever else is staged
     /// stays staged. `amend` replaces the last commit instead (`amendBlocked` must be nil; with no
-    /// paths only the message changes). Returns the new commit's short id.
+    /// paths only the message changes). Returns the produced commit's short id, read from the
+    /// summary git prints for the object it created: post-commit hooks run before that print but
+    /// their output goes to stderr, so the stdout summary names the produced commit even when a
+    /// hook then replaces HEAD. Missing or ambiguous evidence fails closed.
     @discardableResult
     public static func commit(cwd: String, paths: [String], message: String, amend: Bool) throws -> String {
         if conflict(cwd: cwd) != nil { throw Failure(message: "A rebase or merge is in progress here. Finish or abort it first.") }
@@ -618,8 +631,9 @@ public enum BranchGit {
         // Hook output is untrusted: when a commit hook could run, failures stay generic instead
         // of quoting it. The checks above already cover the common git failures specifically.
         let hooksPossible = hooksMayRun(cwd: cwd, names: ["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "post-rewrite"])
+        let output: String
         do {
-            try git(["--literal-pathspecs", "commit", "-q", "-m", message] + (amend ? ["--amend"] : []) + ["--only", "--"] + paths, cwd: cwd, timeout: writeTimeout)
+            output = try git(["--literal-pathspecs", "commit", "-m", message] + (amend ? ["--amend"] : []) + ["--only", "--"] + paths, cwd: cwd, timeout: writeTimeout)
         } catch {
             if !untracked.isEmpty { _ = try? git(["--literal-pathspecs", "reset", "-q", "--"] + untracked, cwd: cwd) }
             if hooksPossible {
@@ -627,7 +641,28 @@ public enum BranchGit {
             }
             throw error
         }
-        return try git(["rev-parse", "--short", "HEAD"], cwd: cwd)
+        // Bind the produced object, not post-hook HEAD: a hook may have replaced it already.
+        // The short id must resolve unambiguously to a commit; anything else fails closed.
+        guard let short = Self.commitSummaryShortId(output),
+              (try? git(["rev-parse", "--verify", "\(short)^{commit}"], cwd: cwd)) != nil else {
+            throw Failure(message: "Couldn’t verify the new commit. Check it in Git before pushing.")
+        }
+        return short
+    }
+
+    /// The short id from git-commit's summary line (`[branch abc1234] subject`; also covers
+    /// `[branch (root-commit) abc1234]` and detached HEAD). The first summary-shaped line wins:
+    /// git prints exactly one, hook output can't reach stdout, and anything else-shaped is not
+    /// evidence.
+    private static func commitSummaryShortId(_ output: String) -> String? {
+        for line in output.split(separator: "\n") {
+            guard line.hasPrefix("["), let end = line.firstIndex(of: "]") else { continue }
+            let fields = line[line.index(after: line.startIndex)..<end].split(separator: " ")
+            guard fields.count >= 2, let short = fields.last.map(String.init),
+                  short.count >= 4, short.count <= 40, short.allSatisfy(\.isHexDigit) else { continue }
+            return short
+        }
+        return nil
     }
 
     /// Whether this checkout holds a copy of origin's `base`, fetched now or before.

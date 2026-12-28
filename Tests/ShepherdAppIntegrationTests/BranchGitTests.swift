@@ -541,9 +541,10 @@ struct BranchGitTests {
         #expect(throws: (any Error).self) { try git(["config", "--get", "branch.\(branch).remote"], in: repo.clone) }
     }
 
-    /// W469: Commit & push binds the actual commit produced even when a post-commit hook
-    /// replaces HEAD with a sibling of it (same parent, the hook's content).
-    @Test func commitBindsActualOutputWhenPostCommitHookReplacesHEADWithSibling() throws {
+    /// W469 F1: A post-commit hook swapping in a sibling refuses. The person approved the
+    /// ledger.go commit, so sibling.txt must never ship on that approval, and the remote stays
+    /// unchanged. Commit binds the produced object, not post-hook HEAD.
+    @Test func commitPushRefusesWhenPostCommitHookSwapsInASibling() throws {
         let repo = try Clone()
         defer { repo.remove() }
         let cwd = repo.clone.path, branch = try repo.branch()
@@ -555,9 +556,19 @@ struct BranchGitTests {
         let expected = try BranchGit.confirmPush(cwd: cwd, branch: branch)
         try repo.hook("post-commit", "git reset -q --soft \(sibling)")
         let produced = try BranchGit.commit(cwd: cwd, paths: ["ledger.go"], message: "Emit refunds", amend: false)
-        #expect(sibling.hasPrefix(produced), "commit returns the actual post-hook HEAD")
-        try BranchGit.pushCommitted(cwd: cwd, commit: produced, branch: branch, amend: false, expected: expected)
-        #expect(try git(["rev-parse", branch], in: repo.origin).trimmingCharacters(in: .whitespacesAndNewlines) == sibling)
+        #expect(try repo.head() == sibling, "the hook really swapped HEAD")
+        #expect(try git(["rev-parse", produced], in: repo.clone).trimmingCharacters(in: .whitespacesAndNewlines)
+            == git(["rev-parse", "HEAD@{1}"], in: repo.clone).trimmingCharacters(in: .whitespacesAndNewlines),
+            "commit binds the produced object, not post-hook HEAD")
+        do {
+            try BranchGit.pushCommitted(cwd: cwd, commit: produced, branch: branch, amend: false, expected: expected)
+            Issue.record("expected refusal when the hook swapped in a sibling")
+        } catch let failure as BranchGit.Failure {
+            #expect(failure.message.contains("replaced"), "says the commit was replaced: \(failure.message)")
+        }
+        #expect(throws: (any Error).self, "the remote stays unchanged") {
+            try git(["rev-parse", "--verify", branch], in: repo.origin)
+        }
     }
 
     /// W469: ...but a hook replacing HEAD with something that isn't the commit's output
