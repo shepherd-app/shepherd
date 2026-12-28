@@ -253,7 +253,8 @@ struct LaunchSource: Sendable {
                 if plain.contains(id) {
                     levels = [.off]
                 } else if let names = listing.thinkingLevels?[id] {
-                    levels = names.compactMap(ThinkingLevel.init(rawValue:))
+                    let recognized = names.compactMap(ThinkingLevel.init(rawValue:))
+                    levels = recognized.isEmpty ? nil : recognized
                 } else {
                     // In particular, agy only reports the current model's levels.
                     levels = nil
@@ -513,7 +514,20 @@ extension SessionServer {
             }
             let choice = resolution.choice
             config.model = legacy && choice.engine == .pi ? bare : choice.model
-            config.thinking = resolution.thinking ?? config.thinking.clamped(to: choice.levels ?? [])
+            let preference = choice.engine.launchThinking(config.requestedThinking,
+                                                          inherited: config.thinking ?? config.inheritedThinking)
+            if let resolved = resolution.thinking {
+                config.thinking = resolved
+            } else {
+                switch choice.levels {
+                case .some(let levels) where levels.isEmpty:
+                    config.thinking = nil
+                case .some(let levels):
+                    config.thinking = preference.map { $0.clamped(to: levels) } ?? (levels == [.off] ? .off : nil)
+                case nil:
+                    config.thinking = preference
+                }
+            }
             guard let key = snapshot.keys[choice.engine] else { throw LaunchInventory.Problem.checking }
             return Admission(config: config, engine: choice.engine, key: key, resume: seedProof)
         } catch let problem as LaunchInventory.Problem {

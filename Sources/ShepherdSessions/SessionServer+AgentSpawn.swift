@@ -360,7 +360,8 @@ extension SessionServer {
                         return listing.defaultModel ?? listing.models.first
                     }.value
                 }
-                let thinking = spawn.takeThinkingOverride() ?? agent.thinkingLevel ?? inherited?.thinking.flatMap(ThinkingLevel.init(rawValue:))
+                let thinking = engine.launchThinking(spawn.takeThinkingOverride() ?? agent.thinkingLevel,
+                                                     inherited: inherited?.thinking.flatMap(ThinkingLevel.init(rawValue:)))
                 var launch = AgentHarnessLaunch(model: model, thinking: thinking, userHome: pi.userHome, socketPath: socketPath,
                                                 instructionsDirectory: instructions.directory)
                 launch.requiresFast = spawn.requiresFast

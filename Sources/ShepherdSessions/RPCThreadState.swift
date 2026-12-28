@@ -251,7 +251,11 @@ final class RPCThreadState {
         if !parked { parkEndedAt = awakeNow() }
         commit()
     }
-    private(set) var model: String?
+    private(set) var model: String? {
+        didSet {
+            if model != oldValue { thinkingLevels = nil }
+        }
+    }
     private(set) var thinking: String?
     /// The levels pi offers `model` (`get_available_thinking_levels`); nil until pi answers, or
     /// from a pi without the command.
@@ -2283,25 +2287,47 @@ final class RPCThreadState {
 
     // MARK: - Refresh
 
+    private var stateRefreshSequence: UInt64 = 0
+
+    static func thinkingLevelsForActiveModel(_ levels: [String], reportedFor model: String,
+                                             activeModel: String?) -> [String]? {
+        guard activeModel == model else { return nil }
+        return levels
+    }
+
     func refreshState(timeout: TimeInterval = 10, acceptLateResponse: Bool = false,
                       done: ((Result<RPCResponse, RPCError>) -> Void)? = nil) {
-        // The levels follow the model, so they are asked with the state. pi answers stdin in
-        // order, so they land just before it and ride its commit: no revision of their own.
+        // Pi answers requests in order, so its levels arrive just before state. Adapters may
+        // answer after state; in either case, bind the result to this refresh's active model.
+        stateRefreshSequence &+= 1
+        let refreshSequence = stateRefreshSequence
         let generation = generation
+        var stateArrived = false
+        var stateModel: String?
+        var stateReportedLevels = false
+        var earlyLevels: [String]?
         let receiveLevels: (Result<RPCResponse, RPCError>) -> Void = { [weak self] result in
-            guard let self, (!acceptLateResponse || self.generation == generation),
-                  case .success(let response) = result, let levels = response.thinkingLevels,
-                  levels != self.thinkingLevels else { return }
-            self.thinkingLevels = levels
+            guard let self, self.generation == generation, self.stateRefreshSequence == refreshSequence,
+                  case .success(let response) = result, let levels = response.thinkingLevels else { return }
+            guard stateArrived else {
+                earlyLevels = levels
+                return
+            }
+            guard !stateReportedLevels, let model = stateModel,
+                  let current = Self.thinkingLevelsForActiveModel(levels, reportedFor: model, activeModel: self.model),
+                  current != self.thinkingLevels else { return }
+            self.thinkingLevels = current
+            self.commit()
         }
         session.request(.getAvailableThinkingLevels, timeout: timeout,
-                        onLateResponse: acceptLateResponse ? { receiveLevels(.success($0)) } : nil, completion: receiveLevels)
+                        onLateResponse: acceptLateResponse ? { receiveLevels(.success($0)) } : nil,
+                        completion: receiveLevels)
         let receive: (Result<RPCResponse, RPCError>) -> Void = { [weak self] result in
             var waitsForOrigins = false
             defer {
                 if !waitsForOrigins { done?(result); self?.refreshSkillsIfIdle() }
             }
-            guard let self, (!acceptLateResponse || self.generation == generation),
+            guard let self, self.generation == generation, self.stateRefreshSequence == refreshSequence,
                   case .success(let response) = result, response.success, let data = response.data else { return }
             if let id = data["sessionId"]?.stringValue, id != self.piSessionID {
                 let switched = self.piSessionID != nil
@@ -2348,6 +2374,19 @@ final class RPCThreadState {
             } else {
                 self.model = nil
                 self.serviceTiers = []
+            }
+            let activeModel = self.model
+            stateArrived = true
+            stateModel = activeModel
+            stateReportedLevels = data["thinkingLevels"]?.arrayValue != nil
+            if let activeModel, let reported = data["thinkingLevels"]?.arrayValue {
+                self.thinkingLevels = reported.compactMap(\.stringValue)
+            } else if activeModel == nil {
+                self.thinkingLevels = nil
+            } else if let activeModel, let levels = earlyLevels,
+                      let current = Self.thinkingLevelsForActiveModel(levels, reportedFor: activeModel,
+                                                                      activeModel: self.model) {
+                self.thinkingLevels = current
             }
             self.checkpointRecovery = data["checkpointRecovery"].flatMap { value in
                 (try? JSONEncoder().encode(value)).flatMap { try? JSONDecoder().decode(NativeCheckpointRecovery.self, from: $0) }

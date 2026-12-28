@@ -6,6 +6,16 @@ import ShepherdProtocol
 @testable import ShepherdSessions
 
 struct LaunchReadinessTests {
+    @Test func harnessThinkingDoesNotInheritHostDefaultsAndKeepsExplicitOff() {
+        for engine in [AgentEngine.codex, .muse, .claude] {
+            #expect(engine.launchThinking(nil, inherited: .high) == nil)
+            #expect(engine.launchThinking(.off, inherited: .high) == .off)
+            #expect(engine.launchThinking(.low, inherited: .high) == .low)
+        }
+        #expect(AgentEngine.pi.launchThinking(nil, inherited: .high) == .high)
+        #expect(AgentEngine.kestrel.launchThinking(nil, inherited: .medium) == .medium)
+    }
+
     @Test func providerAuthIsNotGuessed() throws {
         #expect(try CodexHarness.accountReady(["requiresOpenaiAuth": false]))
         #expect(try CodexHarness.accountReady(["account": ["type": "chatgpt"]]))

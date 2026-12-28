@@ -404,16 +404,20 @@ struct HarnessHistoryTests {
         #expect(!written.contains("Codex compacted"))
     }
 
-    /// A level the new model's list leaves out is moved to one it takes; a model the list says nothing of keeps it.
+    /// A level the new model's list leaves out is moved to one it takes; an unknown catalog stays omitted.
     @Test func aMovedThreadsLevelIsOneItsNewModelTakes() {
-        let listing = ModelListing(models: ["acme/large", "acme/small"], defaultModel: nil, thinkingLevels: ["acme/large": ["off", "high"]])
-        #expect(SessionServer.handOffLevel(.medium, model: "acme/large", listing: listing) == .high)
-        #expect(SessionServer.handOffLevel(.max, model: "acme/large", listing: listing) == .high)
-        #expect(SessionServer.handOffLevel(.medium, model: "acme/small", listing: listing) == .medium)
+        let listing = ModelListing(models: ["acme/large", "acme/small", "acme/future", "acme/plain"], defaultModel: nil,
+                                   withoutThinking: ["acme/plain"],
+                                   thinkingLevels: ["acme/large": ["off", "high"], "acme/future": ["ultra"]])
+        #expect(SessionServer.handOffLevel(.medium, model: "acme/large", listing: listing) == .some(.high))
+        #expect(SessionServer.handOffLevel(.max, model: "acme/large", listing: listing) == .some(.high))
+        #expect(SessionServer.handOffLevel(.medium, model: "acme/small", listing: listing) == .some(.medium))
+        #expect(SessionServer.handOffLevel(.medium, model: "acme/future", listing: listing) == nil)
+        #expect(SessionServer.handOffLevel(.medium, model: "acme/plain", listing: listing) == .some(.off))
         // Claude Code takes Off on every model with effort levels.
         let claude = ClaudeHarness.listing([.init(id: "opus", effortLevels: ["low", "high"])])
-        #expect(SessionServer.handOffLevel(.off, model: "anthropic/opus", listing: claude) == .off)
-        #expect(SessionServer.handOffLevel(.medium, model: "anthropic/opus", listing: claude) == .high)
+        #expect(SessionServer.handOffLevel(.off, model: "anthropic/opus", listing: claude) == .some(.off))
+        #expect(SessionServer.handOffLevel(.medium, model: "anthropic/opus", listing: claude) == .some(.high))
     }
 
     @Test func aSwitchIsAQuietLineWhereItHappenedThatOutlivesTheThread() throws {
