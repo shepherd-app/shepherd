@@ -104,7 +104,7 @@ struct AutomationTriggersTests {
                 if w.editDuringLookup { w.automations[0].destination = .newThread }
                 return w.thread
             } },
-            start: { automation, events in
+            start: { automation, events, _ in
                 try world.with { w in
                     if let hold = w.hold { throw AutomationTriggers.SourceError(hold, permanent: false) }
                     w.attempts += 1
@@ -1580,7 +1580,7 @@ struct AutomationTriggersTests {
             automations: { world.with { $0.automations } },
             liveRuns: { id in world.with { $0.live[id] ?? [] } },
             threadState: { _ in .idle },
-            start: { _, _ in },
+            start: { _, _, _ in },
             recordFailure: { _, event, message in world.with { $0.failures.append("\(event?.id ?? "-"): \(message)") } },
             notify: { title, _ in world.with { $0.notes.append(title) } },
             holdReason: { _ in world.with { $0.hold } }
@@ -1620,7 +1620,7 @@ struct AutomationTriggersTests {
             automations: { world.with { $0.automations } },
             liveRuns: { id in world.with { $0.live[id] ?? [] } },
             threadState: { _ in .idle },
-            start: { automation, events in
+            start: { automation, events, _ in
                 world.with { w in
                     w.started.append(events)
                     w.live[automation.id, default: []].append(events.first?.id)

@@ -44,6 +44,14 @@ public actor AutomationTriggers {
     /// A reading this recent is reused instead of read again (`readNow`).
     public static let freshReading: TimeInterval = 60
 
+    /// Claim-time authority a triggered start carries to creation: the claim epoch when its
+    /// event was claimed. Stop/Delete pauses (bumping the epoch), so a launch that claimed
+    /// before the stop but captures its stop fence after is still refused at creation.
+    public struct LaunchAuthority: Sendable {
+        public var epoch: UInt64
+        public init(epoch: UInt64) { self.epoch = epoch }
+    }
+
     /// What the engine needs from the app. Every closure may be called from any task.
     public struct Host: Sendable {
         /// Every automation, as currently saved.
@@ -54,7 +62,7 @@ public actor AutomationTriggers {
         public var threadState: @Sendable (AgentID) async -> ThreadState
         /// Start one run. New-thread destinations get one event (or none: Run now); a thread
         /// destination gets every event delivered at once.
-        public var start: @Sendable (Automation, [AutomationEvent]) async throws -> Void
+        public var start: @Sendable (Automation, [AutomationEvent], LaunchAuthority) async throws -> Void
         var reviewedStart: (@Sendable (Automation, [AutomationEvent], AutomationDeliveryScope) async throws -> Void)?
         var validateDelivery: (@Sendable (AutomationDeliveryScope) async throws -> Void)?
         /// Record a run that never started.
@@ -70,7 +78,7 @@ public actor AutomationTriggers {
         public init(automations: @escaping @Sendable () async -> [Automation],
                     liveRuns: @escaping @Sendable (AutomationID) async -> [String?],
                     threadState: @escaping @Sendable (AgentID) async -> ThreadState,
-                    start: @escaping @Sendable (Automation, [AutomationEvent]) async throws -> Void,
+                    start: @escaping @Sendable (Automation, [AutomationEvent], LaunchAuthority) async throws -> Void,
                     recordFailure: @escaping @Sendable (AutomationID, AutomationEvent?, String) async -> Void,
                     notify: @escaping @Sendable (String, String) async -> Void,
                     changed: @escaping @Sendable () -> Void = {},
@@ -274,6 +282,9 @@ public actor AutomationTriggers {
     private var origins: [String: String?] = [:]
     /// Each repository's last read this tick round and how far back it went, shared by automations watching it.
     private var reads: [String: (at: Date, since: Date, result: Result<[GitHubItem], SourceError>)] = [:]
+    /// Claim epochs by automation, bumped on pause: a launch carries its claim's epoch and
+    /// creation refuses it when a Stop/Delete landed since. Memory-only: no launch survives a restart.
+    private var claimEpoch: [String: UInt64] = [:]
 
     public init(url: URL, source: Source = .gh(), clock: @escaping @Sendable () -> Date = { Date() },
                 calendar: Calendar? = nil, currentCalendar: (@Sendable () -> Calendar)? = nil) {
@@ -417,6 +428,9 @@ public actor AutomationTriggers {
         try checkStorage()
         guard file.allPaused != paused else { return }
         file.allPaused = paused
+        if paused {
+            for id in file.records.keys { claimEpoch[id, default: 0] += 1 }
+        }
         if !paused {
             let now = clock().timeIntervalSince1970
             for id in file.records.keys.map({ $0 }) {
@@ -430,8 +444,15 @@ public actor AutomationTriggers {
         host?.changed()
     }
 
+    /// The current claim epoch: a launch compares its claim's authority against this at creation.
+    func currentEpoch(for id: AutomationID) -> UInt64 { claimEpoch[id.rawValue, default: 0] }
+
     public func pause(_ id: AutomationID) throws {
+        let wasPaused = file.records[id.rawValue]?.pausedReason != nil
         try update(id) { $0.pausedReason = "" }
+        // A Stop/Delete in progress invalidates claims made before it: their launches refuse
+        // at creation even when they capture a fresh stop fence after the stop completes.
+        if !wasPaused { claimEpoch[id.rawValue, default: 0] += 1 }
     }
 
     /// The process failed after dispatch returned. Don't pause an edited or
@@ -510,6 +531,9 @@ public actor AutomationTriggers {
         let now = clock().timeIntervalSince1970
         record.starts.append(now)
         if let key = pending.event.itemKey { record.windows[key] = Window(start: now) }
+        // The claim's authority, captured in the claim's own turn: a Stop/Delete that
+        // completes before the launch captures its stop fence must still refuse it.
+        let authority = LaunchAuthority(epoch: claimEpoch[automation.id.rawValue, default: 0])
         try commitClaim(record, id: automation.id.rawValue)
         host.changed()
         do {
@@ -517,7 +541,7 @@ public actor AutomationTriggers {
                 guard let start = host.reviewedStart else { throw AgentStartFailure(message: "The host cannot verify this delivery.") }
                 try await start(automation, [pending.event], scope)
             } else {
-                try await host.start(automation, [pending.event])
+                try await host.start(automation, [pending.event], authority)
             }
         } catch {
             // A delivery-guard rejection prevented any launch: restore the pending event
@@ -563,6 +587,7 @@ public actor AutomationTriggers {
     /// The automation was removed: forget its cursors and queue.
     public func forget(_ id: AutomationID) {
         guard (try? checkStorage()) != nil, file.records.removeValue(forKey: id.rawValue) != nil else { return }
+        claimEpoch.removeValue(forKey: id.rawValue)
         save()
         host?.changed()
     }
@@ -967,9 +992,12 @@ public actor AutomationTriggers {
             claim.pending.removeAll { group.contains($0) }
             claim.starts.append(time)
             for pending in group { if let key = pending.event.itemKey { claim.windows[key] = Window(start: time) } }
+            // The claim's authority, captured in the claim's own turn: a Stop/Delete that
+            // completes before the launch captures its stop fence must still refuse it.
+            let authority = LaunchAuthority(epoch: claimEpoch[id, default: 0])
             guard (try? commitClaim(claim, id: id)) != nil else { return }
             do {
-                try await host.start(automation, group.map(\.event))
+                try await host.start(automation, group.map(\.event), authority)
             } catch {
                 let message = "\(error)"
                 let unchanged = await host.automations().contains(automation)

@@ -302,10 +302,10 @@ extension SessionServer {
         }
         // A weak reference the trigger actor's closures can share.
         weak let server = self
-        let start: @Sendable (Automation, [AutomationEvent], AutomationDeliveryScope?) async throws -> Void = { automation, events, scope in
+        let start: @Sendable (Automation, [AutomationEvent], AutomationDeliveryScope?, AutomationTriggers.LaunchAuthority?) async throws -> Void = { automation, events, scope, authority in
             guard let server else { throw AgentStartFailure(message: "Shepherd is shutting down") }
             do {
-                try await server.startTriggeredRun(automation, events: events, scope: scope)
+                try await server.startTriggeredRun(automation, events: events, scope: scope, authority: authority)
             } catch let failure as AgentStartFailure {
                 guard let startup = failure.automationAdmission else { throw failure }
                 await server.recordAutomationFailure(automation.id, trigger: events.first?.summary, triggerURL: events.first?.url,
@@ -320,7 +320,7 @@ extension SessionServer {
                 return server.liveTriggeredRuns(id, runs: await server.automationRuns(id))
             },
             threadState: { agentID in server?.triggerThreadState(agentID) ?? .gone },
-            start: { try await start($0, $1, nil) },
+            start: { try await start($0, $1, nil, $2) },
             recordFailure: { id, event, message in
                 await server?.recordAutomationFailure(id, trigger: event?.summary, triggerURL: event?.url, message: message)
                 await MainActor.run { server?.automationHosting?.triggersChanged() }
@@ -339,7 +339,7 @@ extension SessionServer {
             guard let server else { throw AgentStartFailure(message: "Shepherd is shutting down") }
             try await server.enqueue { try server.checkDelivery(scope) }
         }
-        host.reviewedStart = { try await start($0, $1, $2) }
+        host.reviewedStart = { try await start($0, $1, $2, nil) }
         host.loopReading = { id, reading in await server?.loopReading(id, reading) }
         startLoopClock()
         let triggers = automationTriggers
@@ -450,6 +450,10 @@ extension SessionServer {
                 guard state.automations.contains(where: { $0.id == automationID }) else {
                     return .failed(code: "not_found", message: "unknown loop \(automationID)")
                 }
+                // Invalidate admission before any suspension: starts admitted after this
+                // refuse at entry, while ones admitted before capture a stale fence.
+                stoppingAutomations.insert(automationID)
+                defer { stoppingAutomations.remove(automationID) }
                 // A Goal loop's cycles' threads stop before its run does: the run's stop
                 // withdraws openings, which records startup-cancelled on the cycle; a Stop
                 // applied after that finds no running step and aborts no live thread.
@@ -461,6 +465,7 @@ extension SessionServer {
                 } catch is AutomationTriggers.Damaged {
                     // The trigger already cannot fire. Deleting its definition doesn't need to rewrite its state.
                 }
+                await deleteRemovalGate?()
                 try await removeAutomation(automationID)
                 await automationTriggers.forget(automationID)
                 automationHosting?.stateChanged()
@@ -472,6 +477,10 @@ extension SessionServer {
                 guard state.automations.contains(where: { $0.id == automationID }) else {
                     return .failed(code: "not_found", message: "unknown loop \(automationID)")
                 }
+                // Invalidate admission before any suspension: starts admitted after this
+                // refuse at entry, while ones admitted before capture a stale fence.
+                stoppingAutomations.insert(automationID)
+                defer { stoppingAutomations.remove(automationID) }
                 try await stopAutomation(automationID)
                 return .ok
             }
@@ -684,10 +693,12 @@ extension SessionServer {
     /// One run: a new thread (worktree by default), a message to the automation's thread, or a
     /// Project task.
     @MainActor
-    public func startTriggeredRun(_ automation: Automation, events: [AutomationEvent], scope: AutomationDeliveryScope? = nil) async throws {
+    public func startTriggeredRun(_ automation: Automation, events: [AutomationEvent], scope: AutomationDeliveryScope? = nil,
+                                   authority: AutomationTriggers.LaunchAuthority? = nil) async throws {
+        await triggeredStartGate?()
         guard let hosting = automationHosting else { throw AgentStartFailure(message: "loops aren't served") }
         // A Goal loop's event starts a cycle; a Run loop's starts one run, as always.
-        if automation.loop != nil { return try await startCycle(automation, events: events, scope: scope) }
+        if automation.loop != nil { return try await startCycle(automation, events: events, scope: scope, authority: authority) }
         if let problem = await automationRunHistoryProblem() { throw AgentStartFailure(message: problem) }
         let prompt = AutomationRunText.prompt(automation, events: events, now: Date())
         if let projectID = automation.projectID {

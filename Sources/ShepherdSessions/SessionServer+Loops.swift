@@ -76,8 +76,14 @@ extension SessionServer {
     /// One cycle of a Goal loop: Suggest starts now. An event that fires while a cycle is still before
     /// Pick waits in the loop's inbox for the next Suggest; Run now then refuses.
     @MainActor
-    func startCycle(_ automation: Automation, events: [AutomationEvent], scope: AutomationDeliveryScope? = nil) async throws {
+    func startCycle(_ automation: Automation, events: [AutomationEvent], scope: AutomationDeliveryScope? = nil,
+                    authority: AutomationTriggers.LaunchAuthority? = nil) async throws {
         guard let hosting = automationHosting else { throw AgentStartFailure(message: "loops aren't served") }
+        // A Stop or Delete already in progress refuses the start here: with the flag set,
+        // the stop's generation bump is still to come, so a fence captured now would be fresh.
+        guard !stoppingAutomations.contains(automation.id) else {
+            throw AgentStartFailure(message: "the loop was stopped")
+        }
         // The launch's identity: a Stop or Delete past this point bumps the generation and
         // both cycle creation and the step's opening delivery refuse it below.
         let stopFence = await enqueueValue { AutomationStopFence(automationID: automation.id, generation: self.automationStopGeneration[automation.id, default: 0]) }
@@ -87,20 +93,33 @@ extension SessionServer {
             // A schedule's tick, not every event without a GitHub kind: a slip, a signal and new MCP items have none either.
             else if events.allSatisfy({ $0.id.hasPrefix("schedule:") }) { "Scheduled run" }
             else { AutomationRunText.summary(events) }
+        // A claimed start compares its claim's epoch against the current one: a Stop/Delete
+        // that completed before the fence was captured still refuses it. Read last, so the
+        // stop it can miss lands in the sliver between this read and creation. Unclaimed
+        // starts (Run now, reviewed) skip it: they carry no claim to be stale.
+        var epochCheck: (claimed: UInt64, current: UInt64)?
+        if let epoch = authority?.epoch {
+            epochCheck = (epoch, await automationTriggers.currentEpoch(for: automation.id))
+        }
         try await enqueue {
             if let scope { try self.checkDelivery(scope) }
-            try self.beginCycle(automation.id, trigger: trigger, events: events, scope: scope, stopFence: stopFence)
+            try self.beginCycle(automation.id, trigger: trigger, events: events, scope: scope, stopFence: stopFence,
+                                epochCheck: epochCheck)
         }
         hosting.triggersChanged()
     }
 
     /// Server queue.
     private func beginCycle(_ id: AutomationID, trigger: String?, events: [AutomationEvent],
-                            scope: AutomationDeliveryScope? = nil, stopFence: AutomationStopFence) throws {
+                            scope: AutomationDeliveryScope? = nil, stopFence: AutomationStopFence,
+                            epochCheck: (claimed: UInt64, current: UInt64)? = nil) throws {
         guard let automation = store.state.automations.first(where: { $0.id == id }), automation.loop != nil else {
             throw AgentStartFailure(message: "The loop no longer exists")
         }
         try checkStopFence(stopFence)
+        if let check = epochCheck, check.claimed != check.current {
+            throw AgentStartFailure(message: "the loop was stopped")
+        }
         let cycles: [LoopCycle]
         do { cycles = try loopStore.cycles(id) } catch { throw AgentStartFailure(message: error.description) }
         if let open = cycles.last(where: LoopCycles.isBeforePick) {
@@ -322,7 +341,7 @@ extension SessionServer {
             if try await placeLoopStep(automation, spec: spec, ref, prompt: prompt,
                                        title: LoopPrompt.title(automation, step: step, cycle: input.cycle.number),
                                        model: stepModel?.model ?? automation.model, thinking: (stepModel?.thinking ?? automation.thinking)?.rawValue,
-                                       deliveryGuard: deliveryGuard) {
+                                       deliveryGuard: deliveryGuard, stopFence: stopFence) {
                 return
             }
             _ = try await startLoopThread(automation, prompt: prompt,
@@ -471,7 +490,8 @@ extension SessionServer {
     /// A named Mac that can't take it (gone, or a Shepherd without `fleet.dispatch.loop.v1`) fails the step with why.
     @MainActor
     func placeLoopStep(_ automation: Automation, spec: LoopSpec, _ step: FleetLoopStep, prompt: String, title: String,
-                       model: String?, thinking: String?, deliveryGuard: StepDeliveryGuard? = nil) async throws -> Bool {
+                       model: String?, thinking: String?, deliveryGuard: StepDeliveryGuard? = nil,
+                       stopFence: AutomationStopFence? = nil) async throws -> Bool {
         let host: String
         switch spec.placement {
         case .thisMac: return false
@@ -491,6 +511,11 @@ extension SessionServer {
                 // Stopped or delivery evidence changed while its space was found.
                 if let deliveryGuard {
                     do { try self.checkStepDelivery(deliveryGuard) } catch {
+                        return continuation.resume(returning: .failure(error))
+                    }
+                }
+                if let stopFence {
+                    do { try self.checkStopFence(stopFence) } catch {
                         return continuation.resume(returning: .failure(error))
                     }
                 }

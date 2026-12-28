@@ -434,6 +434,12 @@ public final class SessionServer: @unchecked Sendable {
     /// Tests only: awaited by a Goal loop's start after its stop fence is captured and before
     /// its cycle is created, so a test can Delete or Stop mid-launch deterministically.
     public var cycleStartGate: (() async -> Void)?
+    /// Tests only: awaited at a triggered run's entry, before fence capture, so a test can
+    /// Stop or Delete before the launch captures anything deterministically.
+    public var triggeredStartGate: (() async -> Void)?
+    /// Tests only: awaited by Delete after stopping the automation and before removing it,
+    /// so a test can let a pending launch proceed mid-delete deterministically.
+    public var deleteRemovalGate: (() async -> Void)?
     /// The user sent a thread a message (its composer, on this Mac or a remote client: not a
     /// peer's `agent_send`, an automation's prompt or a design comment). The agent gets the browser
     /// back if the user had taken it over. Delivered on the main actor.
@@ -12650,6 +12656,10 @@ public final class SessionServer: @unchecked Sendable {
     private var movingThreads: Set<AgentID> = []
     /// Server queue: bumped on Stop, Pause or Delete so in-flight automation starts fail closed.
     var automationStopGeneration: [AutomationID: UInt64] = [:]
+    /// Main actor: a Stop or Delete is in progress, before its generation bump lands. A loop
+    /// start admitted after the flag is set refuses at entry; one admitted before captures a
+    /// stale fence. Set synchronously at entry, cleared when the request finishes.
+    var stoppingAutomations: Set<AutomationID> = []
     /// Server queue: reviewed delivery evidence for pending existing-thread automation deliveries.
     var automationDeliveryScopes: [UUID: AutomationDeliveryScope] = [:]
     private struct PendingPeerDelivery {
