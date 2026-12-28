@@ -128,30 +128,39 @@ struct AntigravityDiscoveryTests {
             server.harnesses[.antigravity] = AntigravityHarness(home: host.dir.appendingPathComponent("antigravity"), discovery: fresh,
                                                                 catalog: AntigravityModelCache())
         }
-        func automation(_ model: String?) -> Automation {
-            Automation(name: "Checkout", prompt: "Check latency", cwd: host.dir.path,
-                       trigger: .schedule(AutomationSchedule(rrule: "FREQ=WEEKLY;BYDAY=MO;BYHOUR=9")), workspace: .local, model: model)
+        func automation(_ model: String?) async throws -> Automation {
+            let automation = Automation(name: "Checkout", prompt: "Check latency", cwd: host.dir.path,
+                                        trigger: .schedule(AutomationSchedule(rrule: "FREQ=WEEKLY;BYDAY=MO;BYHOUR=9")),
+                                        workspace: .local, model: model)
+            try await server.addAutomation(automation)
+            return automation
         }
 
         justUp()
-        await #expect(throws: Reached.self) { try await server.startTriggeredRun(automation("antigravity:google/gemini-pro"), events: []) }
+        let pinned = try await automation("antigravity:google/gemini-pro")
+        let pinnedFailure = await #expect(throws: RecordedAutomationFailure.self) {
+            try await server.startTriggeredRun(pinned, events: [])
+        }
+        #expect(pinnedFailure?.description == "Reached()")
         #expect(started.current.last?.engine == .antigravity && started.current.last?.model == "google/gemini-pro")
 
         // A loop step's own model.
         justUp()
-        let loop = automation("stub/model-b")
-        await #expect(throws: Reached.self) {
+        let loop = try await automation("stub/model-b")
+        let stepFailure = await #expect(throws: RecordedAutomationFailure.self) {
             try await server.startLoopThread(loop, prompt: "Suggest", name: nil, branch: "loop/checkout",
                                              origin: AutomationOrigin(automationID: loop.id), model: "antigravity:google/gemini-pro")
         }
+        #expect(stepFailure?.description == "Reached()")
         #expect(started.current.last?.engine == .antigravity && started.current.last?.model == "google/gemini-pro")
 
         // Agy reports reasoning only for its current model. Flash can inherit
         // a fallback but cannot verify a requested level.
-        await #expect(throws: Reached.self) {
+        let flashFailure = await #expect(throws: RecordedAutomationFailure.self) {
             try await server.startLoopThread(loop, prompt: "Suggest", name: nil, branch: "loop/checkout",
                                              origin: AutomationOrigin(automationID: loop.id), model: "antigravity:google/gemini-flash")
         }
+        #expect(flashFailure?.description == "Reached()")
         #expect(started.current.last?.engine == .antigravity && started.current.last?.model == "google/gemini-flash")
         let unknown = await #expect(throws: AgentStartFailure.self) {
             try await server.startLoopThread(loop, prompt: "Suggest", name: nil, branch: "loop/checkout",
@@ -161,10 +170,12 @@ struct AntigravityDiscoveryTests {
         #expect(unknown?.message == LaunchInventory.Problem.unknownThinking.localizedDescription)
         // Neither a retired model nor a disabled harness may start a substitute.
         justUp()
-        await #expect(throws: AgentStartFailure.self) { try await server.startTriggeredRun(automation("antigravity:google/retired"), events: []) }
+        let retired = try await automation("antigravity:google/retired")
+        await #expect(throws: AgentStartFailure.self) { try await server.startTriggeredRun(retired, events: []) }
         #expect(started.current.count == 3)
         justUp(switchedOn: false)
-        await #expect(throws: AgentStartFailure.self) { try await server.startTriggeredRun(automation("antigravity:google/gemini-pro"), events: []) }
+        let disabled = try await automation("antigravity:google/gemini-pro")
+        await #expect(throws: AgentStartFailure.self) { try await server.startTriggeredRun(disabled, events: []) }
         #expect(started.current.count == 3)
     }
 

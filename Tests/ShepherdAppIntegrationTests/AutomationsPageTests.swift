@@ -274,6 +274,7 @@ struct AutomationsPageActionTests {
     @Test func aLoopMadeFromABuiltInRunsItsFirstCycle() async throws {
         try StubPi.installAsEngine()
         let app = try AppHarness()
+        app.settings.defaultModel = "stub/model-a"
         defer { app.stop() }
         let vm = try await app.start(with: ShepherdState(spaces: [Fixture.space(path: app.dir.path)]))
         var form = LoopSpecForm()
@@ -296,6 +297,13 @@ struct AutomationsPageActionTests {
         }
         let cycle = try #require(vm.loopRecords[key]?.latest)
         #expect(cycle.steps.first?.step == .suggest)
+        try await eventuallyOnMain("the Suggest step to start or fail") {
+            guard let step = vm.loopRecords[key]?.latest?.steps.first else { return false }
+            return step.state == .failed || step.agentID.map { id in vm.state.agents.contains { $0.id == id } } == true
+        }
+        let step = try #require(vm.loopRecords[key]?.latest?.steps.first)
+        #expect(step.state != .failed, "Suggest startup failed: \(step.failure ?? step.startup?.phase.rawValue ?? "unknown")")
+        guard step.state != .failed else { return }
         try await eventuallyOnMain("the Suggest thread to sit under its loop") {
             vm.sidebarLists.automations.contains { $0.foldedUnder == key && $0.title == "Suggest · Cycle 1" }
         }

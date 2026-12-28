@@ -206,30 +206,40 @@ struct CodexDiscoveryTests {
             server.harnessOffer.codex = fresh
             server.harnesses[.codex] = CodexHarness(home: host.dir.appendingPathComponent("codex"), discovery: fresh)
         }
-        func automation(_ model: String?) -> Automation {
-            Automation(name: "Checkout", prompt: "Check latency", cwd: host.dir.path,
-                       trigger: .schedule(AutomationSchedule(rrule: "FREQ=WEEKLY;BYDAY=MO;BYHOUR=9")), workspace: .local, model: model)
+        func automation(_ model: String?) async throws -> Automation {
+            let automation = Automation(name: "Checkout", prompt: "Check latency", cwd: host.dir.path,
+                                        trigger: .schedule(AutomationSchedule(rrule: "FREQ=WEEKLY;BYDAY=MO;BYHOUR=9")),
+                                        workspace: .local, model: model)
+            try await server.addAutomation(automation)
+            return automation
         }
 
         try justUp()
-        await #expect(throws: Reached.self) { try await server.startTriggeredRun(automation("codex:openai/gpt-a"), events: []) }
+        let pinned = try await automation("codex:openai/gpt-a")
+        let pinnedFailure = await #expect(throws: RecordedAutomationFailure.self) {
+            try await server.startTriggeredRun(pinned, events: [])
+        }
+        #expect(pinnedFailure?.description == "Reached()")
         #expect(started.current.last?.engine == .codex && started.current.last?.model == "openai/gpt-a")
 
         // A loop step's own model.
         try justUp()
-        let loop = automation("stub/model-b")
-        await #expect(throws: Reached.self) {
+        let loop = try await automation("stub/model-b")
+        let stepFailure = await #expect(throws: RecordedAutomationFailure.self) {
             try await server.startLoopThread(loop, prompt: "Suggest", name: nil, branch: "loop/checkout",
                                              origin: AutomationOrigin(automationID: loop.id), model: "codex:openai/gpt-b")
         }
+        #expect(stepFailure?.description == "Reached()")
         #expect(started.current.last?.engine == .codex && started.current.last?.model == "openai/gpt-b")
 
         // Neither a retired model nor a disabled harness may start a substitute.
         try justUp()
-        await #expect(throws: AgentStartFailure.self) { try await server.startTriggeredRun(automation("codex:openai/retired"), events: []) }
+        let retired = try await automation("codex:openai/retired")
+        await #expect(throws: AgentStartFailure.self) { try await server.startTriggeredRun(retired, events: []) }
         #expect(started.current.count == 2)
         try justUp(switchedOn: false)
-        await #expect(throws: AgentStartFailure.self) { try await server.startTriggeredRun(automation("codex:openai/gpt-a"), events: []) }
+        let disabled = try await automation("codex:openai/gpt-a")
+        await #expect(throws: AgentStartFailure.self) { try await server.startTriggeredRun(disabled, events: []) }
         #expect(started.current.count == 2)
     }
 
