@@ -218,7 +218,7 @@ extension ShepherdViewModel {
             serviceTier: config.serviceTier, initialPrompt: config.initialPrompt, initialImages: config.initialImages,
             name: config.initialName, piSessionID: config.piSessionID, agentID: id,
             worktreeBranch: config.worktreeBranch, worktreeBase: config.worktreeBase, worktreePath: config.worktreePath,
-            worktreeBranchExists: config.worktreeBranchExists ? true : nil)
+            worktreeBranchExists: config.worktreeBranchExists ? true : nil, thinkingPicked: config.requestedThinking == nil ? nil : true)
         let show = { @MainActor [weak self] in
             guard let self else { return }
             if selectAfter {

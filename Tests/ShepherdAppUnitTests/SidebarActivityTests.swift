@@ -9,6 +9,54 @@ import Testing
 @Suite("Sidebar activity groups")
 @MainActor
 struct SidebarActivityTests {
+    @Test func startingRowsStayVisibleWithoutCountingAsActive() {
+        var agent = Fixture.agent("worker", in: Fixture.space("workspace")).agent
+        agent.status = .working
+        agent.startPhase = .starting
+        var source = SidebarSource(local: ShepherdState(agents: [agent]),
+                                   hosts: [.init(id: UUID(), name: "orbit", state: ShepherdState(agents: [agent]))])
+        let lists = SidebarDerivation.lists(source)
+        #expect(lists.working.count == 2)
+        #expect(lists.working.allSatisfy { $0.isStarting && $0.accessory == .text("starting") && $0.accessibilityLabel.contains("starting") })
+        #expect(lists.items(collapsed: [.working]).contains(.header(.working, count: 0, collapsed: true)))
+        source.hosts[0].state.agents[0].startPhase = nil
+        #expect(SidebarDerivation.lists(source).items(collapsed: []).contains(.header(.working, count: 1, collapsed: false)))
+
+        let space = Fixture.space("workspace")
+        var starting = Fixture.agent("booting", in: space).agent
+        starting.status = .working
+        starting.startPhase = .starting
+        let startingTree = SidebarDerivation.tree(SidebarSource(local: ShepherdState(spaces: [space], agents: [starting])), options: SidebarTreeOptions())
+        #expect(startingTree.sections.first?.projects.first?.rollup == .quiet)
+        starting.startPhase = nil
+        let runningTree = SidebarDerivation.tree(SidebarSource(local: ShepherdState(spaces: [space], agents: [starting])), options: SidebarTreeOptions())
+        #expect(runningTree.sections.first?.projects.first?.rollup == .running)
+    }
+
+    @Test func startingRunsDoNotCountAsRunningAutomations() {
+        let space = Fixture.space("workspace")
+        let trigger = AutomationTrigger.github([GitHubTrigger(events: [.issueOpened])])
+        let automation = Automation(name: "pr-loop", prompt: "p", cwd: space.path, trigger: trigger)
+        var starting = Fixture.agent("booting", in: space).agent
+        starting.status = .working
+        starting.startPhase = .starting
+        starting.automationOrigin = AutomationOrigin(automationID: automation.id)
+        let local = SidebarDerivation.lists(SidebarSource(
+            local: ShepherdState(spaces: [space], agents: [starting], automations: [automation])))
+        #expect(local.automationRows.map(\.word) == ["watching"])
+        #expect(local.automations.map(\.title) == ["booting"], "the run still folds under its automation")
+        starting.startPhase = nil
+        #expect(SidebarDerivation.lists(SidebarSource(
+            local: ShepherdState(spaces: [space], agents: [starting], automations: [automation])))
+            .automationRows.map(\.word) == ["1 running"])
+        var remote = starting
+        remote.startPhase = .starting
+        let away = SidebarDerivation.lists(SidebarSource(
+            local: ShepherdState(spaces: [space]),
+            hosts: [.init(id: UUID(), name: "orbit", state: ShepherdState(spaces: [space], agents: [remote], automations: [automation]))]))
+        #expect(away.automationRows.map(\.word) == ["watching"])
+    }
+
     @Test func groupsAreExclusiveAndPinnedAlwaysWins() {
         let space = Fixture.space("workspace")
         let pinned = Fixture.agent("pinned", in: space).agent

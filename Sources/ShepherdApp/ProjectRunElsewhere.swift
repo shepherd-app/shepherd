@@ -101,7 +101,7 @@ extension ShepherdViewModel {
         }
         guard let state else { return nil }
         let hidden = Set(state.spaces.filter { !$0.showsThreads }.map(\.id))
-        return state.agents.filter { $0.status == .working && !hidden.contains($0.spaceID) && !state.isDesignAgent($0) }.count
+        return state.agents.filter { $0.status == .working && !$0.isStarting && !hidden.contains($0.spaceID) && !state.isDesignAgent($0) }.count
     }
 }
 

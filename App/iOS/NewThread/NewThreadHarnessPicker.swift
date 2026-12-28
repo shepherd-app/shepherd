@@ -111,6 +111,10 @@ final class MobileHarnessPicker {
     private(set) var signIn: String?
     /// The harness showing lists what it had: its list couldn't be read just now.
     private(set) var failure: SHHarnessEmpty?
+    /// Why New thread can't start on the model it holds, over that model's harness, and what the notice's buttons do. The picker is
+    /// where another model is chosen, so it offers no button for that.
+    private(set) var notice: SHHarnessNotice?
+    @ObservationIgnored private(set) var noticeActions: [NewThreadReadiness.Action] = []
     private(set) var loading = true
     @ObservationIgnored private(set) var picker: HarnessModelPicker?
     @ObservationIgnored private(set) var current: String?
@@ -179,21 +183,28 @@ final class MobileHarnessPicker {
 
     private func rebuild() {
         guard let picker else {
-            (rail, sections, empty, signIn, failure, loading) = ([], [], nil, nil, nil, true)
+            (rail, sections, empty, signIn, failure, notice, noticeActions, loading) = ([], [], nil, nil, nil, nil, [], true)
             return
         }
         loading = false
         rail = picker.rail(query: query).map {
-            SHHarnessRailItem(id: Self.id($0.tab), title: $0.title, count: $0.count, signIn: $0.signIn)
+            SHHarnessRailItem(id: Self.id($0.tab), title: $0.title, count: $0.count, signIn: $0.signIn, warning: $0.warning)
         }
         // Recent is the models new threads on the host started with from this device, newest first.
         let recent = LastNewThreadModel.recent(host: host)
         sections = picker.sections(tab: tab, query: query, recent: recent, current: current).map { section in
             SHHarnessModelSection(id: section.id, title: section.title, rows: section.rows.map {
                 SHHarnessModelRow(id: $0.id, title: $0.title, note: $0.context, fast: $0.fast, isCurrent: $0.isCurrent,
-                                  name: AgentEngine.parse($0.id).model, spoken: $0.name)
+                                  name: AgentEngine.parse($0.id).model, spoken: $0.name, unavailable: $0.unavailable)
             })
         }
+        if let card = picker.card(on: tab) {
+            noticeActions = card.actions.filter { $0 != .chooseModel && $0 != .chooseThinking }
+            notice = SHHarnessNotice(title: card.title, message: card.message, actions: noticeActions.map(\.title))
+            (failure, empty, signIn) = (nil, nil, nil)
+            return
+        }
+        (notice, noticeActions) = (nil, [])
         if case .harness(let engine) = tab, picker.failedBeside(engine) {
             failure = SHHarnessEmpty(title: picker.name(of: engine), message: HarnessModelPicker.failedMessage,
                                      action: HarnessModelPicker.retryTitle, retries: true, busy: retrying)
@@ -243,6 +254,8 @@ struct HarnessModelPopover: View {
     let retry: @MainActor () async -> Void
     let close: () -> Void
     var resetTitle: String? = nil
+    /// What a button of New thread's notice does (`MobileHarnessPicker.notice`).
+    var act: (NewThreadReadiness.Action) -> Void = { _ in }
 
     private var rail: [SHHarnessRailItem] {
         guard let resetTitle, !picker.rail.isEmpty else { return picker.rail }
@@ -254,7 +267,8 @@ struct HarnessModelPopover: View {
     var body: some View {
         SHHarnessModelPicker(
             query: $picker.query, rail: rail, tab: picker.query.isEmpty ? picker.tabID : nil, sections: picker.sections,
-            empty: picker.empty, signIn: picker.signIn, failure: picker.failure, loading: picker.loading,
+            empty: picker.empty, signIn: picker.signIn, failure: picker.failure, notice: picker.notice,
+            actOnNotice: { if picker.noticeActions.indices.contains($0) { act(picker.noticeActions[$0]) } }, loading: picker.loading,
             thinking: settings.thinking, currentThinking: settings.currentThinking,
             speeds: settings.speeds, currentSpeed: settings.currentSpeed,
             modelEnabled: modelEnabled, thinkingEnabled: settings.enabled, speedEnabled: settings.enabled,
@@ -276,14 +290,14 @@ struct NewThreadModelPopover: View {
     let picker: MobileHarnessPicker
 
     var body: some View {
-        HarnessModelPopover(picker: picker, models: model.harnessPicker, current: model.pickerCurrent, host: model.hostID,
+        HarnessModelPopover(picker: picker, models: model.shownPicker, current: model.pickerCurrent, host: model.hostID,
                             settings: NewThreadPickerSettings.settings(model),
                             choose: { id in
                                 model.setModel(id)
                                 model.panel = nil
                             },
                             openSettings: { model.openSettings($0) }, retry: { await model.retryModels() },
-                            close: { model.panel = nil })
+                            close: { model.panel = nil }, act: { model.act(on: $0) })
     }
 }
 
@@ -308,8 +322,11 @@ enum NewThreadPickerSettings {
 }
 
 extension NewThreadModel {
-    /// The chosen model as the picker checks it: the one chosen, else the host's default.
-    var pickerCurrent: String? { defaults.model.isEmpty ? hostDefaultModel : defaults.model }
+    /// The chosen model as the picker checks it: the one chosen, else the default of a host that doesn't say what can run.
+    var pickerCurrent: String? { defaults.model.isEmpty ? (models?.harnessProblems == nil ? hostDefaultModel : nil) : defaults.model }
+
+    /// The host's models with the form's own, when that can't run, and why.
+    var shownPicker: HarnessModelPicker? { harnessPicker?.keeping(defaults.model, readiness: readiness) }
 }
 
 /// New thread's sheet on iPhone: its draft's models, Thinking and Speed.
@@ -318,13 +335,13 @@ struct NewThreadModelSheet: View {
     let picker: MobileHarnessPicker
 
     var body: some View {
-        HarnessModelSheet(picker: picker, models: model.harnessPicker, current: model.pickerCurrent, host: model.hostID,
+        HarnessModelSheet(picker: picker, models: model.shownPicker, current: model.pickerCurrent, host: model.hostID,
                           settings: NewThreadPickerSettings.settings(model),
                           choose: { id in
                               model.setModel(id)
                               model.panel = nil
                           },
-                          openSettings: { model.openSettings($0) }, retry: { await model.retryModels() })
+                          openSettings: { model.openSettings($0) }, retry: { await model.retryModels() }, act: { model.act(on: $0) })
     }
 }
 
@@ -341,6 +358,8 @@ struct HarnessModelSheet: View {
     /// As the popover's.
     let retry: @MainActor () async -> Void
     var resetTitle: String? = nil
+    /// As the popover's.
+    var act: (NewThreadReadiness.Action) -> Void = { _ in }
     @FocusState private var searching: Bool
     @Environment(\.dismiss) private var dismiss
 
@@ -358,12 +377,16 @@ struct HarnessModelSheet: View {
                     .padding(.horizontal, SH.Space.l)
             }
             sheetRule
+            if picker.rail.isEmpty, let notice = picker.notice {
+                ScrollView { noticeView(notice) }
+            } else {
             HStack(spacing: 0) {
                 SHHarnessRail(items: picker.rail, selected: picker.query.isEmpty ? picker.tabID : nil) {
                     picker.choose(tab: $0)
                 }
                 SHHairline(.vertical)
                 modelList
+            }
             }
             if !settings.thinking.isEmpty || !settings.speeds.isEmpty, !short {
                 sheetRule
@@ -401,6 +424,7 @@ struct HarnessModelSheet: View {
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
+                    if picker.query.isEmpty, let notice = picker.notice { noticeView(notice) }
                     if let empty = picker.query.isEmpty ? picker.empty : nil {
                         emptyCard(empty)
                     } else {
@@ -449,13 +473,18 @@ struct HarnessModelSheet: View {
         .frame(maxWidth: .infinity)
     }
 
+    private func noticeView(_ notice: SHHarnessNotice) -> some View {
+        SHHarnessNoticeView(notice) { if picker.noticeActions.indices.contains($0) { act(picker.noticeActions[$0]) } }
+            .padding(SH.Space.l)
+    }
+
     private func row(_ row: SHHarnessModelRow, source: String? = nil) -> some View {
         Button { choose(row.id) } label: {
             HStack(spacing: SH.Space.m) {
                 Image(systemName: "checkmark").font(.sh(.ui, weight: .semibold)).foregroundStyle(Color.sh.lanternText)
                     .opacity(row.isCurrent ? 1 : 0).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: SH.Space.xxs) {
-                    Text(row.title).font(.shMono(MobileLayout.modelSheetNameSize)).foregroundStyle(Color.sh.textPrimary)
+                    Text(row.title).font(.shMono(MobileLayout.modelSheetNameSize)).foregroundStyle(row.unavailable ? Color.sh.textTertiary : Color.sh.textPrimary)
                         .lineLimit(2).truncationMode(.middle)
                         .fixedSize(horizontal: false, vertical: true)
                     if let source { Text(source).shText(.caption).foregroundStyle(Color.sh.textSecondary) }
@@ -475,7 +504,7 @@ struct HarnessModelSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.shRow(selected: false, radius: 0))
-        .disabled(!modelEnabled)
+        .disabled(!modelEnabled || row.unavailable)
         .accessibilityLabel(row.spoken + (source.map { ", \($0)" } ?? "") + (row.fast ? ", offers Fast" : "") + (row.note.map { ", \($0)" } ?? ""))
         .accessibilityAddTraits(row.isCurrent ? .isSelected : [])
     }

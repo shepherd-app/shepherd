@@ -127,6 +127,7 @@ extension ModelListing {
         listing.newThreadModels?.removeAll { !HarnessSupport.does(job, harness: AgentEngine.parse($0).engine.rawValue) }
         listing.enabledHarnesses?.removeAll { !HarnessSupport.does(job, harness: $0) }
         listing.failedHarnesses?.removeAll { !HarnessSupport.does(job, harness: $0) }
+        listing.harnessProblems = listing.harnessProblems?.filter { HarnessSupport.does(job, harness: $0.key) }
         return listing
     }
 }
