@@ -883,7 +883,8 @@ final class ClaudeAdapter: @unchecked Sendable {
         try finish(message)
     }
 
-    private func consume(_ event: Frame) throws {
+    /// A stream-json event from the CLI. Internal so tests can drive the real adapter path on synthetic events.
+    func consume(_ event: Frame) throws {
         if repack { return }
         // A completed tool is just as unsafe to repeat as one still running. Claude can
         // emit a synthetic API error assistant before the authoritative result.

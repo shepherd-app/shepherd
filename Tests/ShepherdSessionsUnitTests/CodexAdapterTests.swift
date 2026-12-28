@@ -1,6 +1,9 @@
 import AppKit
 import Foundation
 import Testing
+import ShepherdCore
+import ShepherdProtocol
+import ShepherdRemote
 @testable import ShepherdSessions
 
 /// Frames as `codex app-server` 0.154.0's generated types shape them. No CLI, account or service is involved.
@@ -2213,7 +2216,7 @@ struct CodexAdapterTests {
         #expect(said == ["The background command finished with exit code 2: sleep 15"])
     }
 
-    /// A host that restarts ends the adapter with a command running; its row must not be left without an end.
+    /// A call saved with no result (an older build, or a torn pair) is stopped when the thread opens again.
     @Test func aCallLeftRunningByAnEndedAdapterIsStoppedWhenTheThreadOpensAgain() throws {
         let fixture = Fixture()
         let first = try fixture.open()
@@ -2233,5 +2236,176 @@ struct CodexAdapterTests {
         #expect(results.first?["stopReason"] as? String == "aborted")
         try reopen()
         #expect(!fixture.messages.contains { $0["role"] as? String == "toolResult" })
+    }
+
+    /// Overlapping commands are saved where they start and read in completion order: the commentary sits between
+    /// each call and its result, and the rows land where they end, live and saved alike.
+    @Test func overlappingCallsSaveAtStartAndReadInCompletionOrder() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.send(bridge, "go", id: "p")
+        try fixture.begin(bridge, turn: "t")
+        try fixture.read(bridge, turn: "t")
+        func tick() { fixture.time.addTimeInterval(1) }
+        tick()
+        try fixture.item(bridge, "item/started", turn: "t", ["type": "commandExecution", "id": "a",
+                                                           "command": "/bin/zsh -lc 'python3 extract.py'", "status": "inProgress"])
+        tick()
+        try bridge.receiveServer(["method": "item/agentMessage/delta",
+                                  "params": ["threadId": "native", "turnId": "t", "itemId": "m", "delta": "Working on it."] as CodexFrame])
+        tick()
+        try fixture.item(bridge, "item/started", turn: "t", ["type": "commandExecution", "id": "b",
+                                                           "command": "/bin/zsh -lc 'ls -la'", "status": "inProgress"])
+        tick()
+        try fixture.item(bridge, "item/completed", turn: "t", ["type": "commandExecution", "id": "b", "command": "ls -la",
+                                                             "status": "completed", "exitCode": 0, "aggregatedOutput": "total 8\nb-marker"])
+        tick()
+        try fixture.item(bridge, "item/completed", turn: "t", ["type": "commandExecution", "id": "a", "command": "python3 extract.py",
+                                                             "status": "completed", "exitCode": 0, "aggregatedOutput": "extracted\na-marker"])
+        try fixture.complete(bridge, turn: "t")
+        let saved = bridge.conversation.transcript.lines.compactMap {
+            try? JSONSerialization.jsonObject(with: $0) as? CodexFrame
+        }
+        #expect(saved.map { $0["role"] as? String } == ["user", "assistant", "assistant", "assistant", "toolResult", "toolResult"])
+        #expect(saved.compactMap { $0["toolCallId"] as? String } == ["b", "a"], "the second command ends, and is saved, first")
+        let calls = saved.compactMap { ($0["content"] as? [CodexFrame])?.first }
+            .filter { $0["type"] as? String == "toolCall" }
+        #expect(calls.map { $0["id"] as? String } == ["a", "b"], "each call is saved where it starts")
+        let order = fixture.host.compactMap { frame -> String? in
+            switch frame["type"] as? String {
+            case "tool_execution_start": return "start:\(frame["toolCallId"] as? String ?? "?")"
+            case "message_end":
+                let message = frame["message"] as? CodexFrame
+                guard message?["role"] as? String == "assistant",
+                      let block = (message?["content"] as? [CodexFrame])?.first,
+                      block["type"] as? String == "toolCall" else { return nil }
+                return "call:\(block["id"] as? String ?? "?")"
+            default: return nil
+            }
+        }
+        #expect(order == ["call:a", "start:a", "call:b", "start:b"],
+                "each call is saved where it starts, then shows live")
+        for frames in [fixture.messages, saved] {
+            let messages = try JSONDecoder().decode([RPCMessage].self, from: JSONSerialization.data(withJSONObject: frames))
+            let rows = RPCThreadState.projectHistory(messages)
+            let tools = rows.filter { $0.role == "toolResult" }
+            #expect(tools.map(\.toolCallID) == ["b", "a"])
+            #expect(tools.map(\.entryID) == ["t:b", "t:a"])
+            #expect(tools.map(\.isError) == [false, false])
+            #expect(tools.compactMap(\.argumentsText).joined(separator: "\n").contains("extract.py"))
+            #expect(tools.compactMap(\.argumentsText).joined(separator: "\n").contains("ls -la"))
+            let presentation = nativeTurnPresentation(rows, live: false)
+            guard presentation.items.count == 3, case .steer(_, "go", _, _, _) = presentation.items[0],
+                  case .prose(_, "Working on it.", _) = presentation.items[1],
+                  case .activity(_, let bursts) = presentation.items[2] else {
+                Issue.record("Expected the prompt, the commentary, then both commands as one activity")
+                continue
+            }
+            #expect(bursts.flatMap(\.calls).map(\.id) == ["b", "a"])
+            #expect(bursts.flatMap(\.calls).map(\.output) == ["total 8\nb-marker", "extracted\na-marker"])
+        }
+    }
+
+    /// A call is durable the moment it starts: the transcript file holds its record, with its original arguments
+    /// and start, before it ends — so a crash loses neither the call nor what it was asked.
+    @Test func aStartedCallIsOnDiskBeforeItEnds() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.send(bridge, "go", id: "p")
+        try fixture.begin(bridge, turn: "t")
+        try fixture.read(bridge, turn: "t")
+        try fixture.item(bridge, "item/started", turn: "t", ["type": "commandExecution", "id": "a",
+                                                           "command": "/bin/zsh -lc 'python3 extract.py'", "status": "inProgress"])
+        // No completion, no cleanup: what the file holds now is what a crash would leave.
+        let lines = try Data(contentsOf: bridge.conversation.transcript.file).split(separator: 10).compactMap {
+            try? JSONSerialization.jsonObject(with: $0) as? CodexFrame
+        }
+        #expect(lines.map { $0["role"] as? String } == ["user", "assistant"])
+        let call = try #require((lines.last?["content"] as? [CodexFrame])?.first)
+        #expect(call["type"] as? String == "toolCall")
+        #expect(call["id"] as? String == "a")
+        // `script(of:)` saves the command as the model wrote it, without Codex's shell wrapper.
+        #expect((call["arguments"] as? CodexFrame)?["command"] as? String == "python3 extract.py")
+        let times = lines.compactMap { $0["timestamp"] as? Double }
+        #expect(times.count == 2 && times[1] >= times[0])
+    }
+
+    /// The process dies with calls running and no cleanup: reopening heals each once — no call lost, none doubled,
+    /// and a second reopen writes nothing more.
+    @Test func callsRunningWhenTheProcessDiesReopenWithoutLossOrDuplicates() throws {
+        let fixture = Fixture()
+        let first = try fixture.open()
+        try fixture.send(first, "go", id: "p")
+        try fixture.begin(first, turn: "t")
+        try fixture.read(first, turn: "t")
+        try fixture.item(first, "item/started", turn: "t", ["type": "commandExecution", "id": "a",
+                                                          "command": "sleep 60", "status": "inProgress"])
+        try fixture.item(first, "item/started", turn: "t", ["type": "commandExecution", "id": "b",
+                                                          "command": "sleep 61", "status": "inProgress"])
+        // The process dies here: no completions, no disconnect, no exit save — `first` is abandoned undriven.
+        let file = first.conversation.transcript.file
+        func transcript() throws -> [CodexFrame] {
+            try Data(contentsOf: file).split(separator: 10).compactMap {
+                try? JSONSerialization.jsonObject(with: $0) as? CodexFrame
+            }
+        }
+        fixture.host.removeAll()
+        _ = try fixture.resume()
+        let lines = try transcript()
+        #expect(lines.map { $0["role"] as? String } == ["user", "assistant", "assistant", "toolResult", "toolResult"])
+        let calls = lines.compactMap { ($0["content"] as? [CodexFrame])?.first }
+            .filter { $0["type"] as? String == "toolCall" }
+        #expect(calls.map { $0["id"] as? String } == ["a", "b"])
+        let results = lines.filter { $0["role"] as? String == "toolResult" }
+        #expect(results.map { $0["toolCallId"] as? String } == ["a", "b"])
+        #expect(results.allSatisfy { $0["stopReason"] as? String == "aborted" })
+        let bytes = try Data(contentsOf: file)
+        _ = try fixture.resume()
+        #expect(try Data(contentsOf: file) == bytes, "a second reopen writes nothing more")
+    }
+
+    /// Reverse completion reopens without loss or duplication: the replay reads B then A with their outputs, B's
+    /// picture still attached once and still fetchable by hash, and a clean reopen writes nothing more.
+    @Test func reverseCompletionReopensWithOutputsAndImagesIntact() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.send(bridge, "go", id: "p")
+        try fixture.begin(bridge, turn: "t")
+        try fixture.read(bridge, turn: "t")
+        try fixture.item(bridge, "item/started", turn: "t", ["type": "commandExecution", "id": "a",
+                                                           "command": "sleep 60", "status": "inProgress"])
+        let base64 = Self.png().base64EncodedString()
+        try fixture.item(bridge, "item/started", turn: "t", ["type": "mcpToolCall", "id": "b", "server": "shepherd",
+                                                           "tool": "get_window_state", "status": "inProgress",
+                                                           "arguments": ["app": "Safari"]])
+        try fixture.item(bridge, "item/completed", turn: "t", ["type": "mcpToolCall", "id": "b", "server": "shepherd",
+                                                             "tool": "get_window_state", "status": "completed",
+                                                             "arguments": ["app": "Safari"],
+                                                             "result": ["content": [["type": "text", "text": "window"],
+                                                                                     ["type": "image", "mimeType": "image/png",
+                                                                                      "data": base64]]]])
+        try fixture.item(bridge, "item/completed", turn: "t", ["type": "commandExecution", "id": "a",
+                                                             "command": "sleep 60", "status": "completed",
+                                                             "aggregatedOutput": "slept"])
+        try fixture.complete(bridge, turn: "t")
+        let file = bridge.conversation.transcript.file
+        let bytes = try Data(contentsOf: file)
+        let reopened = try fixture.resume()
+        #expect(try Data(contentsOf: file) == bytes, "a clean reopen writes nothing more")
+        let messages = try bytes.split(separator: 10).map { try JSONDecoder().decode(RPCMessage.self, from: $0) }
+        let rows = RPCThreadState.projectHistory(messages)
+        let tools = rows.filter { $0.role == "toolResult" }
+        #expect(tools.map(\.toolCallID) == ["b", "a"])
+        #expect(tools.first?.blocks.compactMap(\.text).joined().contains("window") == true)
+        #expect(tools.last?.blocks.compactMap(\.text).joined() == "slept")
+        let result = try #require(messages.last { $0.role == "toolResult" && $0.toolCallId == "b" })
+        let pictures = result.content.compactMap { block -> String? in
+            if case .image(_, let data, _) = block { data } else { nil }
+        }
+        #expect(pictures == [base64])
+        let hash = try #require(ThreadImages.inspect(mimeType: "image/png", base64: base64)?.meta.hash)
+        try reopened.receiveHost(["type": "get_image", "id": "image", "sha256": hash])
+        let reply = try #require(fixture.response("image")?["data"] as? CodexFrame)
+        #expect(reply["mimeType"] as? String == "image/png" && reply["data"] as? String == base64)
     }
 }
