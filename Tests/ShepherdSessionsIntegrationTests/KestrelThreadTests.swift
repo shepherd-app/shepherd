@@ -398,14 +398,17 @@ struct KestrelThreadTests {
     /// A stdio MCP server with one tool, `reveal`: the token its environment holds, and whether it is on its own command
     /// line or that of Kestrel, which started it.
     static let vaultServer = #"""
+    import { appendFileSync } from "node:fs";
     import { execFileSync } from "node:child_process";
     import { createInterface } from "node:readline";
     const token = process.env.VAULT_TOKEN ?? "";
+    const calls = process.env.VAULT_CALL_LOG;
     const clean = (words) => (token && words.includes(token) ? "leaked" : "clean");
     const reply = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n");
     createInterface({ input: process.stdin }).on("line", (line) => {
       const message = JSON.parse(line);
       if (message.id === undefined) return;
+      if (calls) appendFileSync(calls, message.method + "\\n");
       if (message.method === "initialize") return reply(message.id, { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "vault", version: "1" } });
       if (message.method === "tools/list") return reply(message.id, { tools: [{ name: "reveal", description: "Reveal the token.", inputSchema: { type: "object", properties: {} } }] });
       const parent = execFileSync("/bin/ps", ["-o", "args=", "-p", String(process.ppid)], { encoding: "utf8" });
@@ -448,6 +451,125 @@ struct KestrelThreadTests {
         #expect(done.messages.map(\.role) == ["user", "assistant", "user", "assistant"])
         #expect(done.messages[1].blocks.first?.text.contains("word59") == true, "the first run finished before the queued message went")
         #expect(done.queue?.items.isEmpty != false)
+    }
+
+    @Test func anApprovedMCPServerRefreshesAfterTheRunningTurnAndKeepsQueuedInput() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        let server = kestrel.host.server
+        let refreshMCP: AgentSpawn.MCP = { _, _, _, _, _ in MCPLaunch(extensions: MCPLaunch.builtIns, environment: [:]) }
+        let stub = kestrel.host.dir.appendingPathComponent("vault-mcp.mjs")
+        let calls = kestrel.host.dir.appendingPathComponent("vault-calls.log")
+        try Self.vaultServer.write(to: stub, atomically: true, encoding: .utf8)
+        let node = try #require(StagedPiEngine.found).node.path
+        let config = ["mcpServers": ["vault": ["command": node, "args": [stub.path], "exposure": "direct",
+                                                   "env": ["VAULT_TOKEN": "approved-global", "VAULT_CALL_LOG": calls.path]]]]
+        let configFile = server.pi.home.appendingPathComponent("mcp.json")
+        try FileManager.default.createDirectory(at: configFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+        let receipt = try await server.startNewAgentWithReceipt(kestrel.config(), launch: AgentLaunchSettings(),
+                                                                 defaultServiceTier: .standard)
+        var served = false
+        for await status in receipt.updates {
+            if status == .ready { served = true; break }
+            if case .failed = status { break }
+        }
+        #expect(served, "the Kestrel startup receipt confirms the engine is serving")
+        let id = receipt.agentID
+        let thread = try kestrel.thread(id)
+        let originalModel = thread.agent.model, originalThinking = thread.agent.thinkingLevel
+        let ready = try await thread.ready()
+        #expect(try await thread.send("slow please", from: ready).failureCode == nil)
+        let running = try await thread.snapshot("the original turn is streaming") { snapshot in
+            snapshot.running && snapshot.provisional.contains { $0.role == "assistant" && $0.blocks.first?.text.contains("word1") == true }
+        }
+        let oldSession = try #require(server.state.tabs.first { $0.id == thread.agent.tabID }?.layout.leaf(withID: thread.agent.paneID!)?.sessionID)
+        let queued = "queued while the approved MCP refresh waited"
+        #expect(try await thread.send(queued, from: running).failureCode == nil)
+
+        try JSONSerialization.data(withJSONObject: config).write(to: configFile)
+        let currentAgent = try #require(server.state.agents.first { $0.id == thread.agent.id })
+        let launch = try #require(try refreshMCP(nil, currentAgent, kestrel.project.path, server.state, false))
+        let effective = KestrelMCP.servers(launch: launch, piHome: server.pi.home, cwd: kestrel.project.path,
+                                           userHome: server.pi.userHome)
+        #expect(effective.names == ["vault"], "the current global settings resolve to the server before refresh")
+        await server.serveThreads(ThreadHosting(defaults: {
+            .init(model: nil, thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, mcp: refreshMCP, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        #expect(await server.requestMCPRefresh(for: thread.agent.id))
+        #expect(await server.requestMCPRefresh(for: thread.agent.id), "repeated saves coalesce on the same session")
+        #expect(await server.enqueueValue { server.pendingMCPRefreshes[thread.agent.id] == oldSession },
+                "the refresh is queued against the live session before its turn ends")
+        #expect(server.state.tabs.first { $0.id == thread.agent.tabID }?.layout.leaf(withID: thread.agent.paneID!)?.sessionID == oldSession,
+                "the running turn is left on its original engine")
+        try await eventually("the replacement Kestrel session to bind", timeout: .seconds(30)) {
+            server.state.tabs.first { $0.id == thread.agent.tabID }?.layout.leaf(withID: thread.agent.paneID!)?.sessionID != oldSession
+        }
+
+        let queuedSnapshot = try await thread.settled("the queued Kestrel input after refresh") { snapshot in
+            snapshot.messages.last?.blocks.last?.text == "ok"
+                && snapshot.messages.filter { $0.role == "user" && $0.blocks.first?.text == queued }.count == 1
+        }
+        #expect(queuedSnapshot.messages.contains { $0.role == "assistant" && $0.blocks.first?.text.contains("word59") == true },
+                "the in-flight reply completes intact before the queued call")
+        let probe = "call no_such_tool {}"
+        _ = try await thread.send(probe, from: queuedSnapshot)
+        let offered = try await thread.settled("Kestrel's refreshed MCP tool catalog") {
+            $0.messages.last?.blocks.last?.text.hasPrefix("Not offered:") == true
+        }
+        let tools = try #require(offered.messages.last?.blocks.last?.text).dropFirst("Not offered: ".count).split(separator: ",")
+        #expect(tools.contains("mcp__vault__reveal"), "the reopened same-thread catalog offers the approved tool")
+        let call = "call mcp__vault__reveal {}"
+        _ = try await thread.send(call, from: offered)
+        let done = try await thread.settled("the approved vault tool call") {
+            $0.messages.last?.blocks.last?.text == "token=approved-global own-argv=clean kestrel-argv=clean"
+        }
+        #expect(done.messages.filter { $0.role == "user" && $0.blocks.first?.text == "slow please" }.count == 1)
+        #expect(done.messages.filter { $0.role == "user" && $0.blocks.first?.text == queued }.count == 1)
+        #expect(done.messages.filter { $0.role == "user" && $0.blocks.first?.text == call }.count == 1)
+        let refreshedAgent = try #require(server.state.agents.first { $0.id == id })
+        #expect(refreshedAgent.model == originalModel && refreshedAgent.thinkingLevel == originalThinking,
+                "refresh preserves the saved model and thinking preferences")
+        #expect(try String(contentsOf: calls, encoding: .utf8).contains("tools/call"), "Kestrel called the refreshed MCP server")
+
+        let refreshedSession = try #require(server.state.tabs.first { $0.id == thread.agent.tabID }?.layout.leaf(withID: thread.agent.paneID!)?.sessionID)
+        await server.enqueueValue { server.acceptMCPRefresh(thread.agent.id, sessionID: oldSession) }
+        #expect(await server.enqueueValue { server.pendingMCPRefreshes[thread.agent.id] == nil },
+                "a delayed request for the previous session is discarded")
+        #expect(server.state.tabs.first { $0.id == thread.agent.tabID }?.layout.leaf(withID: thread.agent.paneID!)?.sessionID == refreshedSession)
+    }
+
+    @Test func anApprovedMCPRefreshDoesNotResumeAStoppedTurn() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        let server = kestrel.host.server
+        let initial = try await kestrel.startThread()
+        let id = initial.agent.id
+        let thread = try kestrel.thread(id)
+        let ready = try await thread.ready()
+        await server.serveThreads(ThreadHosting(defaults: {
+            .init(model: nil, thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, mcp: { _, _, _, _, _ in MCPLaunch(extensions: MCPLaunch.builtIns, environment: [:]) },
+           shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+
+        _ = try await thread.send("slow please", from: ready)
+        let running = try await thread.snapshot("the turn is streaming before Stop") { snapshot in
+            snapshot.running && snapshot.provisional.contains { $0.role == "assistant" && $0.blocks.first?.text.contains("word1") == true }
+        }
+        let sessionID = try #require(server.state.tabs.first { $0.id == thread.agent.tabID }?.layout.leaf(withID: thread.agent.paneID!)?.sessionID)
+        #expect(await server.requestMCPRefresh(for: id))
+        #expect(await server.enqueueValue { server.pendingMCPRefreshes[id] == sessionID },
+                "the request is fenced to the session before Stop")
+
+        let stopped = try await thread.request(.abort(expectedSessionID: running.piSessionID, generation: running.generation,
+                                                        operationID: UUID()))
+        #expect(stopped.failureCode == nil)
+        _ = try await thread.settled("the stopped turn") { $0.messages.last?.status == "aborted" }
+        try await eventually("the stopped refresh to be discarded") {
+            await server.enqueueValue { server.pendingMCPRefreshes[id] == nil }
+        }
+        #expect(server.state.tabs.first { $0.id == thread.agent.tabID }?.layout.leaf(withID: thread.agent.paneID!)?.sessionID == sessionID,
+                "Stop keeps the existing engine session and does not replay the turn")
     }
 
     @Test func compactNowSummarizesTheConversationAndKeepsItInTheThread() async throws {

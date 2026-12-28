@@ -489,6 +489,9 @@ public final class SessionServer: @unchecked Sendable {
     @MainActor private var checkedBuild: (build: String, starts: Bool, at: ContinuousClock.Instant)?
     /// Sessions a previous build launched: each still runs that build's engine (`refreshAdoptedEngines`).
     private var adoptedSessions: Set<SessionID> = []
+    /// Approved MCP settings saved during a live thread turn, waiting for that exact engine session to reach a safe restart boundary.
+    var pendingMCPRefreshes: [AgentID: SessionID] = [:]
+    var mcpRefreshRetryScheduled = false
     /// The questions open as this build took its agents over, whose banners the build before posted. Written once by
     /// `adoptHandoff`, and read only after it returns.
     private(set) var adoptedQuestions: [AgentID: String] = [:]
@@ -14960,7 +14963,9 @@ extension SessionServer {
             kept: keptStarts.map { HostHandoff.Kept(session: $0.key, problem: $0.value.problem, openingPrompts: $0.value.openingPrompts) },
             retired: retiredRPCSessions, waitingForEngine: waitingForPi,
             moves: harnessSwitches.map { HostHandoff.Move(agentID: $0.key, operationID: $0.value.operationID, target: $0.value.target, model: $0.value.model) },
-            designMerges: designGitMerges, continueOnSwitchedAccount: continueOnSwitchedAccount)
+            designMerges: designGitMerges, continueOnSwitchedAccount: continueOnSwitchedAccount,
+            mcpRefreshes: pendingMCPRefreshes.map { HostHandoff.MCPRefresh(agentID: $0.key, sessionID: $0.value) }
+                .sorted { $0.agentID.rawValue < $1.agentID.rawValue })
     }
 
     /// Server queue, once the agents and their connections are back.
@@ -15009,6 +15014,8 @@ extension SessionServer {
             }
         }
         continueOnSwitchedAccount = held.continueOnSwitchedAccount
+        for refresh in held.mcpRefreshes ?? [] { pendingMCPRefreshes[refresh.agentID] = refresh.sessionID }
+        if !pendingMCPRefreshes.isEmpty { retryMCPRefreshesLater() }
     }
 
     private func adoptConnection(_ saved: HostHandoff.Connection) {
