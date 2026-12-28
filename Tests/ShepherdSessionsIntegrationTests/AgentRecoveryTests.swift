@@ -275,6 +275,7 @@ struct AgentRecoveryTests {
     }
 
     private func reserveInterruptedWork(on pi: PiAgent, operation: UUID) async throws -> (owner: AgentID, wake: OrchestratorWake) {
+        try await pi.bindPane()
         let ready = try await pi.ready()
         let worker = pi.agent.id
         let owner = Fixture.agent(in: try #require(pi.server.state.spaces.first { $0.id == pi.agent.spaceID }), name: "Lead")
