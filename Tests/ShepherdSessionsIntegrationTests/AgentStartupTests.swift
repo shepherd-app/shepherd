@@ -42,18 +42,33 @@ struct AgentStartupTests {
     }
 
     private struct Catalog: AgentHarness {
-        let id = AgentEngine.kestrel
-        let name = "Kestrel"
+        let id: AgentEngine
+        var name: String { id == .claude ? "Claude" : "Kestrel" }
         let note = "scripted"
+        let thinkingLevels: [String: [String]]?
+        var onProbe: @Sendable () -> Void
+        var onCommand: @Sendable (String?) -> Void
+        var listedModels: [String]
+        init(id: AgentEngine = .kestrel, thinkingLevels: [String: [String]]? = nil,
+             onProbe: @escaping @Sendable () -> Void = {},
+             onCommand: @escaping @Sendable (String?) -> Void = { _ in },
+             listedModels: [String] = ["fixture/fixture", "fixture/known", "other/same", "third/same", "only/plain"]) {
+            self.id = id
+            self.thinkingLevels = thinkingLevels
+            self.onProbe = onProbe
+            self.onCommand = onCommand
+            self.listedModels = listedModels
+        }
         func runs(_ config: NewAgentConfig) -> Bool { true }
-        var onProbe: @Sendable () -> Void = {}
-        var listedModels = ["fixture/fixture", "other/same", "third/same", "only/plain"]
         func models() -> ModelListing {
             onProbe()
-            return ModelListing(models: listedModels, defaultModel: nil, withoutThinking: ["only/plain"])
+            return ModelListing(models: listedModels, defaultModel: nil, withoutThinking: ["only/plain"], thinkingLevels: thinkingLevels)
         }
         func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
-            SessionCommand(argv: StubPi.command, env: [:])
+            onCommand(launch.thinking?.rawValue)
+            return SessionCommand(argv: StubPi.command, env: [
+                "SHEPHERD_AGENT_ID": agent.id.rawValue,
+            ])
         }
     }
 
@@ -106,6 +121,41 @@ struct AgentStartupTests {
         #expect(host.server.state.agents.first { $0.id == id }?.thinkingLevel == .off)
     }
 
+    @Test @MainActor func legacyUnpickedAdapterFallbackStaysNilThroughSpawn() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        try RefusedStartTests.install(.claude, in: host.dir)
+        let received = Mutex<[String?]>([])
+        host.server.harnesses = [.claude: Catalog(
+            id: .claude,
+            thinkingLevels: ["fixture/fixture": [], "fixture/known": ["off", "high"]],
+            onCommand: { level in received.withLock { $0.append(level) } })]
+        host.server.setHarnesses(["pi": false, "claude": true])
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await host.server.addSpace(space)
+        let threads = hosting { AgentLaunchSettings() }
+
+        // Legacy clients send a fallback effort but omit `thinkingPicked`.
+        let legacy = RemoteCreateAgentRequest(spaceID: space.id, cwd: nil, model: "claude:fixture/fixture",
+                                              thinking: .medium, initialPrompt: "first")
+        let legacyID = try await host.server.startRequestedAgent(legacy, hosting: threads)
+        #expect(host.server.state.agents.first { $0.id == legacyID }?.thinkingLevel == nil)
+        try await eventuallyOnMain("the adapter spawn to receive no fallback effort") {
+            received.withLock { $0.contains(where: { $0 == nil }) }
+        }
+
+        var explicit = legacy
+        explicit.agentID = AgentID()
+        explicit.model = "claude:fixture/known"
+        explicit.thinking = .off
+        explicit.thinkingPicked = true
+        let explicitID = try await host.server.startRequestedAgent(explicit, hosting: threads)
+        #expect(host.server.state.agents.first { $0.id == explicitID }?.thinkingLevel == .off)
+        try await eventuallyOnMain("the explicit Off choice to reach the adapter spawn") {
+            received.withLock { $0.contains("off") }
+        }
+    }
+
     /// Pi and Kestrel both offer the model. The picker's "pi:" row and the level picked beside it reach the launch as chosen.
     @Test @MainActor func anExplicitPiRowAndLevelSurviveADuplicateModelName() async throws {
         let host = try isolatedHost()
@@ -153,6 +203,46 @@ struct AgentStartupTests {
         #expect(try await server.admittedLaunch(config).1 == .pi)
         config.model = "fixture"
         #expect(try await server.admittedLaunch(config).1 == .kestrel)
+    }
+
+    @Test @MainActor func adapterLaunchKeepsInheritedDefaultSeparateFromExplicitOff() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let server = host.server
+        server.harnesses = [.claude: Catalog(id: .claude, thinkingLevels: ["fixture/fixture": ["off", "high"]])]
+        server.setHarnesses(["claude": true])
+        let fallback = NewAgentConfig(spaceID: SpaceID(), workingDirectory: host.dir.path,
+                                      model: "claude:fixture/fixture", thinking: .high, inheritedThinking: .medium)
+        let (plainDefault, engine) = try await server.admittedLaunch(fallback)
+        #expect(engine == .claude && plainDefault.thinking == nil)
+
+        var explicit = fallback
+        explicit.requestedThinking = .off
+        #expect(try await server.admittedLaunch(explicit).0.thinking == .off)
+        explicit.requestedThinking = .low
+        await #expect(throws: AgentStartFailure.self) { try await server.admittedLaunch(explicit) }
+    }
+
+    @Test @MainActor func unknownAdapterLevelsStayDistinctFromPlainAndExplicitOff() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let server = host.server
+        // A present-empty per-model list is unknown, not an Off-only model.
+        server.harnesses = [.claude: Catalog(id: .claude, thinkingLevels: ["fixture/fixture": []])]
+        server.setHarnesses(["claude": true])
+        let fallback = NewAgentConfig(spaceID: SpaceID(), workingDirectory: host.dir.path,
+                                      model: "claude:fixture/fixture", thinking: .high, inheritedThinking: .medium)
+        let (unknown, engine) = try await server.admittedLaunch(fallback)
+        #expect(engine == .claude && unknown.thinking == nil)
+
+        var explicit = fallback
+        explicit.requestedThinking = .off
+        do {
+            _ = try await server.admittedLaunch(explicit)
+            Issue.record("An explicit level must not be accepted against an unknown catalog")
+        } catch let failure as AgentStartFailure {
+            #expect(failure.message.contains("hasn’t reported reasoning levels"))
+        }
     }
 
     @Test @MainActor func provisioningThrowsLeaveNoEmptyRetryOrDuplicate() async throws {
