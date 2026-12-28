@@ -347,7 +347,7 @@ extension SessionServer {
     @MainActor
     public func holdsReplacedKey(_ agentID: AgentID) -> Bool { replacedKeyAgents.contains(agentID) }
 
-    private func boundSession(of agentID: AgentID) -> SessionID? {
+    func boundSession(of agentID: AgentID) -> SessionID? {
         guard let agent = store.state.agents.first(where: { $0.id == agentID }), let paneID = agent.paneID else { return nil }
         return store.state.tabs.first { $0.id == agent.tabID }?.layout.leaf(withID: paneID)?.sessionID
     }

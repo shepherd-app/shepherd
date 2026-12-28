@@ -60,6 +60,10 @@ public struct HostHandoff: Codable, @unchecked Sendable {
         var workReportBatch: NativeWorkReportBatch?
         var received: Bool
         var dispatched: Bool
+        var expectedPiSessionID: String? = nil
+        var expectedGeneration: String? = nil
+        var expectedEngine: AgentEngine? = nil
+        var expectedModel: String? = nil
     }
 
     /// An agent whose engine stopped, with the messages it never read: they go to the engine Retry starts.

@@ -108,7 +108,13 @@ extension SessionServer {
         // An agent's agent_* tools: its peers are this host's threads.
         serveAgentPeers(AgentPeerHosting(
             defaults: hosting.defaults,
-            startAgent: { [unowned self] request in try await startRequestedAgent(request, hosting: hosting) },
+            startAgent: { [unowned self] request in
+                let receipt = try await startHostedThread(request, hosting: hosting, source: .peer)
+                if let parent = request.startedBy?.agentID {
+                    observePeerStartup(receipt, parent: parent, hosting: hosting)
+                }
+                return receipt.agentID
+            },
             deleteAgent: { [unowned self] id, done in
                 Task { @MainActor in
                     do { try await deleteAgent(id); done(nil) } catch { done(error) }
@@ -242,6 +248,14 @@ extension SessionServer {
     @MainActor
     func startRequestedAgent(_ request: RemoteCreateAgentRequest, hosting: ThreadHosting) async throws -> AgentID {
         if let moved = request.moved { return try await adoptMovedThread(request, moved, hosting: hosting) }
+        return try await startHostedThread(request, hosting: hosting, source: .client).agentID
+    }
+
+    enum ThreadSource { case client, peer, worker }
+
+    /// The receipt-returning creation all hosted threads share. `source` names the caller for launch routing.
+    @MainActor
+    func startHostedThread(_ request: RemoteCreateAgentRequest, hosting: ThreadHosting, source: ThreadSource) async throws -> AgentStartupReceipt {
         let defaults = hosting.defaults()
         var spaceID = request.spaceID, cwd = request.cwd
         var makeCheckout: (@Sendable () async throws -> String)?
@@ -350,8 +364,8 @@ extension SessionServer {
                 if picked == nil { try await self.setAgentWorktree(id, base: base) }
             }
         }
-        return try await startNewAgent(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp,
-                                       prepare: prepare)
+        return try await startNewAgentWithReceipt(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp,
+                                                 prepare: prepare)
     }
 
     /// A client's action on one of its threads.
