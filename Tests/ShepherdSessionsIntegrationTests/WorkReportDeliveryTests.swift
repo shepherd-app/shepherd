@@ -37,8 +37,10 @@ struct WorkReportDeliveryTests {
         let between = UUID(), paste = UUID()
         #expect(try await pi.queue(.steer(ids: [worker]), from: running).failureCode == nil)
         _ = try await pi.waitForStdin("prompt", count: 2)
-        _ = try await pi.send(middle, delivery: .steer, operationID: between, from: running)
-        _ = try await pi.send(text, delivery: .steer, operationID: paste, from: running)
+        let middleSent = try await pi.send(middle, delivery: .steer, operationID: between, from: running)
+        #expect(middleSent == .accepted(operationID: between))
+        let pasteSent = try await pi.send(text, delivery: .steer, operationID: paste, from: running)
+        #expect(pasteSent == .accepted(operationID: paste))
         // Both steers have reached pi: matching never sees a send still on its way.
         try await waitForPrompts(pi, count: 4)
         // If pi has dequeued the report but not yet announced it, the suffix belongs to the person.
@@ -76,8 +78,10 @@ struct WorkReportDeliveryTests {
         let image = NativeImage(mimeType: "image/png", data: Data([1, 2, 3]), name: "human.png")
         #expect(try await pi.queue(.steer(ids: [worker]), from: running).failureCode == nil)
         _ = try await pi.waitForStdin("prompt", count: 2)
-        _ = try await pi.send(middle, delivery: .steer, operationID: between, from: running)
-        _ = try await pi.send(text, delivery: .steer, images: [image], operationID: paste, from: running)
+        let middleSent = try await pi.send(middle, delivery: .steer, operationID: between, from: running)
+        #expect(middleSent == .accepted(operationID: between))
+        let pasteSent = try await pi.send(text, delivery: .steer, images: [image], operationID: paste, from: running)
+        #expect(pasteSent == .accepted(operationID: paste))
         // Both steers have reached pi before the hold and the tool's release.
         try await waitForPrompts(pi, count: 4)
 
