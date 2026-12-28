@@ -372,13 +372,14 @@ public enum PiSessionFile {
     /// user's and the assistant's text along the branch pi is on (walked back from its last
     /// entry by `parentId`), never thinking, tool calls or their results. Nil when the file
     /// is missing or holds nothing said. File work: call it off the main actor.
-    public static func transcript(file: URL) -> String? {
+    /// What dispatched threads reported, as `origins` (the support folder's `thread-origins`) keeps for `sessionID`, is
+    /// "reports: …", never the user's.
+    public static func transcript(file: URL, sessionID: String, origins: URL?) -> String? {
         guard let data = FileManager.default.contents(atPath: file.path) else { return nil }
-        let paragraphs = transcriptMessages(data).map { "\($0.role): \($0.text)" }
-        return paragraphs.isEmpty ? nil : paragraphs.joined(separator: "\n\n")
+        return SavedTranscript.text(branchMessages(data), sessionID: sessionID, origins: origins)
     }
 
-    static func transcriptSnapshot(file: URL?, sessionID: String, beforeEntryID: String?) -> NativeThreadResult {
+    static func transcriptSnapshot(file: URL?, sessionID: String, beforeEntryID: String?, origins: ThreadOriginStore?) -> NativeThreadResult {
         var snapshot = PiSessionPreview.empty(sessionID: sessionID, model: nil, thinking: nil)
         snapshot.supportedActions = []
         guard let file else {
@@ -389,9 +390,7 @@ public enum PiSessionFile {
         }
         // A page from a different file revision must never be mixed into the clipboard.
         snapshot.generation = SHA256.hash(data: data).description
-        let history = transcriptMessages(data).enumerated().map { index, message in
-            NativeThreadMessage(entryID: String(index), role: message.role, blocks: [.init(kind: .text, text: message.text)])
-        }
+        let history = SavedTranscript.rows(branchMessages(data), sessionID: sessionID, origins: origins)
         let end: Int
         if let beforeEntryID {
             guard let index = Int(beforeEntryID), history.indices.contains(index) else { return staleTranscriptCursor }
@@ -413,6 +412,11 @@ public enum PiSessionFile {
     )
 
     static func transcriptMessages(_ data: Data) -> [(role: String, text: String)] {
+        KestrelSessionFile.said(branchMessages(data))
+    }
+
+    /// The user's and the assistant's messages along the branch pi is on, oldest first: their text and time alone.
+    private static func branchMessages(_ data: Data) -> [RPCMessage] {
         var entries: [String: [String: Any]] = [:]
         var order: [String] = []
         for line in data.split(separator: UInt8(ascii: "\n")) {
@@ -432,19 +436,18 @@ public enum PiSessionFile {
             cursor = entry["parentId"] as? String
         }
         if branch.count < order.count, !order.contains(where: { entries[$0]?["parentId"] is String }) { branch = order.reversed() }
-        return branch.reversed().compactMap { id -> (String, String)? in
+        return branch.reversed().compactMap { id -> RPCMessage? in
             guard let entry = entries[id], entry["type"] as? String == "message",
                   let message = entry["message"] as? [String: Any],
                   let role = message["role"] as? String, role == "user" || role == "assistant" else { return nil }
-            let text: String
+            let texts: [String]
             if let plain = message["content"] as? String {
-                text = plain
+                texts = [plain]
             } else {
                 let blocks = message["content"] as? [[String: Any]] ?? []
-                text = blocks.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined(separator: "\n")
+                texts = blocks.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }
             }
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : (role, trimmed)
+            return RPCMessage(role: role, content: texts.map { .text($0) }, timestamp: message["timestamp"] as? Double)
         }
     }
 

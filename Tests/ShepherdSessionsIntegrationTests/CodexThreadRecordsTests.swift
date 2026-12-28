@@ -27,7 +27,7 @@ struct CodexThreadRecordsTests {
         let forked = try #require(try await h.server.forkConversation(of: agent, cwd: cwd))
         #expect(forked != session)
         let file = try #require(PiSessionFile.file(sessionID: forked, cwd: cwd, sessionsRoot: root))
-        #expect(PiSessionFile.transcript(file: file) == "user: pick a day")
+        #expect(PiSessionFile.transcript(file: file, sessionID: "s", origins: nil) == "user: pick a day")
 
         let muse = h.dir.appendingPathComponent("muse", isDirectory: true)
         let found = await PaletteContentSearch.search(query: "pick a", agents: [(agentID, session, cwd)], sessionsRoot: root,

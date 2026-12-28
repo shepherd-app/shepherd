@@ -18,13 +18,15 @@ public struct TurnErrorItem: View {
     let error: NativeTurnError
     let folded: Bool
     let retry: (() -> Void)?
+    let restore: (() -> Void)?
     @Environment(\.turnErrorExpansion) private var expansion
     @Environment(\.turnErrorSignIn) private var signIn
 
-    public init(error: NativeTurnError, folded: Bool = false, retry: (() -> Void)? = nil) {
+    public init(error: NativeTurnError, folded: Bool = false, retry: (() -> Void)? = nil, restore: (() -> Void)? = nil) {
         self.error = error
         self.folded = folded
         self.retry = retry
+        self.restore = restore
     }
 
     public var body: some View {
@@ -32,7 +34,7 @@ public struct TurnErrorItem: View {
         SHTurnError(SHTurnError.Content(error), folded: folded,
                     details: expansion.map { store in Binding { store.detailsOpen.contains(id) } set: { store.setDetails(id, open: $0) } },
                     unfolded: expansion.map { store in Binding { store.unfolded.contains(id) } set: { if $0 { store.unfold(id) } } },
-                    retry: retry, signIn: error.offersSignIn ? signIn : nil)
+                    retry: retry, restore: restore, signIn: error.offersSignIn ? signIn : nil)
     }
 }
 

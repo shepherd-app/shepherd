@@ -21,6 +21,8 @@ public struct WorkReportArchive: Sendable {
     private struct Receipt: Codable {
         let operationID: UUID
         let batch: NativeWorkReportBatch
+        /// Read mid-run, so it stays inside the reply it steered. Absent from older receipts.
+        var steered: Bool?
     }
 
     private let directory: URL
@@ -35,8 +37,8 @@ public struct WorkReportArchive: Sendable {
         directory.appendingPathComponent(Data(entryID.utf8).base64EncodedString().replacingOccurrences(of: "/", with: "_"))
     }
 
-    func record(_ batch: NativeWorkReportBatch, operationID: UUID, entryID: String) throws {
-        let data = try JSONEncoder().encode(Receipt(operationID: operationID, batch: batch))
+    func record(_ batch: NativeWorkReportBatch, operationID: UUID, entryID: String, steered: Bool = false) throws {
+        let data = try JSONEncoder().encode(Receipt(operationID: operationID, batch: batch, steered: steered ? true : nil))
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         try data.write(to: file(entryID), options: .atomic)
@@ -53,6 +55,7 @@ public struct WorkReportArchive: Sendable {
                   let receipt = try? decoder.decode(Receipt.self, from: data),
                   row.operationID == nil || row.operationID == receipt.operationID else { continue }
             rows[index].restoreDelivery(operation: receipt.operationID, batch: receipt.batch)
+            if receipt.steered == true, rows[index].workReportBatch != nil, row.origin == nil { rows[index].origin = .steered }
         }
     }
 
@@ -64,15 +67,28 @@ public struct WorkReportArchive: Sendable {
 }
 
 extension ThreadOriginStore {
+    /// Marks the rows this host delivered as reports, from the session's recent origins and then its receipts. Reads files: not on
+    /// the server queue. A row keeps its batch only when the batch proves its text.
+    func restoreReports(in rows: inout [NativeThreadMessage], sessionID: String) {
+        let batches = Dictionary(loadSession(sessionID: sessionID).entries.compactMap { entry in
+            entry.record.workReportBatch.map { (entry.id, $0) }
+        }, uniquingKeysWith: { $1 })
+        for index in rows.indices where rows[index].role == "user" {
+            rows[index].workReportBatch = batches[rows[index].entryID]
+            if rows[index].workReports.isEmpty { rows[index].workReportBatch = nil }
+        }
+        reports(sessionID).restore(in: &rows)
+    }
+
     func reports(_ sessionID: String) -> WorkReportArchive {
         WorkReportArchive(origins: directory, sessionID: sessionID)
     }
 
     /// Enqueued before the ordinary origin update. One atomic receipt restores both the
     /// batch and the send ID used to fence a pending checkpoint after a crash.
-    func recordReport(_ batch: NativeWorkReportBatch, sessionID: String, entryID: String, operationID: UUID) {
+    func recordReport(_ batch: NativeWorkReportBatch, sessionID: String, entryID: String, operationID: UUID, steered: Bool = false) {
         io.async {
-            do { try self.reports(sessionID).record(batch, operationID: operationID, entryID: entryID) }
+            do { try self.reports(sessionID).record(batch, operationID: operationID, entryID: entryID, steered: steered) }
             catch { ShepherdLog.warning("Worker report receipt could not be saved: \(error.localizedDescription)") }
         }
     }
