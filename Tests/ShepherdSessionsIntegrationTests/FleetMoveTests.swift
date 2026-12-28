@@ -991,8 +991,9 @@ struct FleetMoveTests {
             let code = try #require(try await a.local.fleetAction(.startDeviceCode).deviceCode).code
             _ = try await RemoteHostClient.fleetPairDevice(host: "127.0.0.1", port: a.port, code: code, device: device.intro)
         }
+        // The default hello list doesn't claim move views (the capability's doc): the phone lists it, the older build doesn't.
         _ = try await phone.client.connect(host: "127.0.0.1", port: a.port, token: phone.token, clientName: phone.intro.name,
-                                           capabilities: RemoteProtocol.clientCapabilities)
+                                           capabilities: RemoteProtocol.clientCapabilities + [RemoteProtocol.fleetMoveViewCapability])
         _ = try await old.client.connect(host: "127.0.0.1", port: a.port, token: old.token, clientName: old.intro.name,
                                          capabilities: RemoteProtocol.clientCapabilities.filter { $0 != RemoteProtocol.fleetMoveViewCapability })
         #expect(phone.client.capabilities.contains(RemoteProtocol.fleetMoveViewCapability))
