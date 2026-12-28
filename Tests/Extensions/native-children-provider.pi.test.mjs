@@ -240,12 +240,14 @@ test("a helper exits when its custom provider isn't loaded, and the message carr
       const h = await harness(dir, { models: [{ provider: "fixture", id: "fixture" }, { provider: "custom", id: "fixture-model" }] });
       try {
         await assert.rejects(h.call("start", { task: "x", role: "scout", model: "pi:custom/fixture-model" }), (error) => {
-          assert.match(error.message, /^Child exited before clean settlement \(1\): Error: Model "custom\/fixture-model" not found\./);
-          assert.match(error.message, /custom\/fixture-model resolves in this Pi, so its provider is one the helper doesn't load/);
+          assert.match(error.message, /^Child exited before clean settlement \(1\)$/);
+          assert.doesNotMatch(error.message, /Model "custom\/fixture-model" not found/);
+          assert.doesNotMatch(error.message, /custom\/fixture-model resolves in this Pi/);
           return true;
         });
         const [failed] = await h.call("result", {});
         assert.equal(failed.state, "failed");
+        assert.doesNotMatch(JSON.stringify(failed), /Model "custom\/fixture-model" not found/);
         assert.equal(fixture.requests.length, 0, "no model request was made");
       } finally { await h.shutdown(); }
     });
@@ -480,11 +482,14 @@ test("a Pi parent checks the host route and explicit effort before starting a he
         assert.equal(done.output, "done");
         await until(async () => (await h.call("result", { id: done.id })).state === "complete");
         await assert.rejects(h.call("start", { task: "mute", model: "fixture/fixture:high" }),
-          /acknowledgement timed out.*Whether the helper began the task is unknown.*working folder before retrying/);
+          /The helper's start is uncertain: whether it began the task is unknown.*working folder before deciding what to do next/);
         const { id } = (await h.call("result", {})).find(run => run.task === "mute");
         const mute = await h.call("result", { id });
         assert.equal(mute.state, "failed");
+        assert.ok(mute.error.startsWith("The helper's start is uncertain: whether it began the task is unknown."));
+        assert.ok(Buffer.byteLength(mute.error) <= 2048);
         assert.ok(mute.error.includes(mute.sessionFile));
+        assert.doesNotMatch(mute.error, /failed before doing any work|retry|starting it again/i);
         // Settings pin Pi but neither the default suffix nor default thinking is a request from this call.
         await assert.rejects(h.call("start", { task: "x" }), /did not verify/);
         assert.deepEqual(requests.at(-1), ["fixture", "pi:fixture/fixture", undefined]);

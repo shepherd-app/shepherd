@@ -339,6 +339,8 @@ extension HostChildren {
                  resuming question: String? = nil) throws -> [String: Any]? {
         let id = UUID().uuidString.lowercased()
         let gate = ChildGate()
+        let waiter = CommandWaiter(gate)
+        let isLaunchPrompt = type == "prompt" && fields["streamingBehavior"] == nil && question == nil
         let process: ChildProcess = try lock.withLock {
             guard expected == nil || run.closed === expected, let process = run.process, !run.exited,
                   !run.cancelled || type == "clear_queue" || type == "abort" else { throw Failure("Child is not running") }
@@ -347,8 +349,8 @@ extension HostChildren {
                 try checkQuestion(run, question)
                 run.resumePrompt = (id, question)
             }
-            if type == "prompt", fields["streamingBehavior"] == nil { run.launchPromptID = id }
-            run.waiting[id] = (gate, nil)
+            if isLaunchPrompt { run.launchPromptID = id }
+            run.waiting[id] = waiter
             return process
         }
         defer { lock.withLock { if run.launchPromptID == id { run.launchPromptID = nil } } }
@@ -357,25 +359,57 @@ extension HostChildren {
         frame["type"] = type
         let deadline = DispatchTime.now() + timeout
         guard process.send(frame, timeout: min(timeout, 2)) else {
-            lock.withLock { run.waiting[id] = nil }
+            lock.withLock {
+                run.waiting[id] = nil
+                if run.launchPromptID == id { run.launchPromptID = nil }
+                if run.resumePrompt?.command == id { run.resumePrompt = nil }
+            }
             throw Failure("Child is not running")
         }
         let remaining = Double(deadline.uptimeNanoseconds) - Double(DispatchTime.now().uptimeNanoseconds)
         _ = gate.wait(timeout: max(0, remaining / 1e9))
-        let (result, held): (Result<[String: Any]?, Failure>?, Failure?) = lock.withLock {
-            let result = run.waiting.removeValue(forKey: id)?.result
+        let (result, held, uncertainty): (Result<[String: Any]?, Failure>?, Failure?, String?) = lock.withLock {
+            let result = waiter.result
+            guard result == nil, run.waiting[id] === waiter else {
+                if run.waiting[id] === waiter { run.waiting[id] = nil }
+                return (result, nil, nil)
+            }
             // A launch rejection held for turn evidence is delivered only here, at the wait's end: the waiter
             // never wakes for it early, so a failure can never mask a turn that proves the task was taken.
-            guard result == nil, type == "prompt", fields["streamingBehavior"] == nil, let held = run.launchRejection else {
-                return (result, nil)
+            if isLaunchPrompt, !run.cancelled, let held = run.launchRejection {
+                run.error = held.description
+                run.stalled = true
+                run.launchRejection = nil
+                run.waiting[id] = nil
+                return (nil, held, nil)
             }
-            run.launchRejection = nil
-            // As an immediate rejection would: the answer wasn't taken, so the question stays.
-            if run.resumePrompt?.command == id { run.resumePrompt = nil }
-            return (nil, held)
+            // Commit timeout diagnosis and waiter removal together. Otherwise finish() could publish a generic
+            // exit between those operations while this caller later reports uncertainty.
+            var uncertainty: String?
+            if current(run) {
+                if isLaunchPrompt, !run.cancelled {
+                    let message = Self.promptTimeoutMessage(harness: Self.harnessName(run.engine), sessionFile: run.sessionFile)
+                    run.error = message; run.stalled = true
+                    uncertainty = message
+                } else if run.resumePrompt?.command == id {
+                    let message = Self.interruptedAnswerMessage(harness: Self.harnessName(run.engine), sessionFile: run.sessionFile)
+                    run.error = message
+                    if !run.cancelled { run.stalled = true }
+                    run.needsReply = false; run.questionID = nil; run.questionText = nil
+                    run.questionShort = nil; run.questionOptions = nil; run.questionNotified = false
+                    dropNotice(run.id)
+                    save(run)
+                    uncertainty = message
+                }
+            }
+            run.waiting[id] = nil
+            return (nil, nil, uncertainty)
         }
         if let held { throw held }
-        guard let result else { throw Failure("Child \(type) acknowledgement timed out", code: Self.unanswered) }
+        if let uncertainty { throw Failure(uncertainty, code: Self.unanswered) }
+        guard let result else {
+            throw Failure("Child \(type) acknowledgement timed out", code: Self.unanswered)
+        }
         switch result {
         case .success(let data): return data
         case .failure(let failure): throw failure
@@ -435,20 +469,33 @@ extension HostChildren {
 
     /// A stopped or failed helper's last answer goes with its error; one that failed before any work says it was its model.
     func noticeBody(_ run: Run) -> String {
+        let diagnosis = run.error?.lowercased() ?? ""
+        let uncertain = diagnosis.contains("whether the helper began the task is unknown")
+            || diagnosis.contains("answer may have been consumed")
+        if uncertain, let error = run.error { return error }
         let body: String
         if let error = run.error, !error.isEmpty, !run.output.isEmpty, run.output != error {
             body = "\(error)\nIts last message before that:\n\(run.output)"
         } else {
             body = run.error.flatMap { $0.isEmpty ? nil : $0 } ?? (run.output.isEmpty ? "No text result" : run.output)
         }
-        let idle = run.state == "failed" && run.lastStop == "error" && run.toolCalls == run.launchCounts.toolCalls && run.turns - run.launchCounts.turns <= 1
+        let idle = !uncertain && run.state == "failed" && run.lastStop == "error"
+            && run.toolCalls == run.launchCounts.toolCalls && run.turns - run.launchCounts.turns <= 1
         return idle ? "\(body)\nIt failed before doing any work, so the cause is its model or provider (sign-in, version, model id), not the task. Starting it again with the same model fails the same way: tell the user, or use another model they named." : body
     }
 
     /// A launch prompt the helper died before answering: it may have read the task first. Composed once, at
     /// the exit, so the notice, the record and the caller agree on possible execution and where to inspect.
-    static func exitBeforeAckMessage(harness: String, detail: String, sessionFile: String) -> String {
-        "\(harness) exited before acknowledging the helper's task (\(detail)), so whether it began the task is unknown: it may have read or changed files before it exited. Look at \(sessionFile) and the working folder before deciding what to do next."
+    static func promptTimeoutMessage(harness: String, sessionFile: String) -> String {
+        clip("The helper's start is uncertain: whether it began the task is unknown. \(harness) did not acknowledge before Shepherd stopped it. It may have read or changed files. Inspect \(sessionFile) and the working folder before deciding what to do next.", 2_048)
+    }
+
+    static func exitBeforeAckMessage(harness: String, sessionFile: String) -> String {
+        clip("The helper's start is uncertain: whether it began the task is unknown. \(harness) exited before acknowledging and may have read or changed files. Inspect \(sessionFile) and the working folder before deciding what to do next.", 2_048)
+    }
+
+    static func interruptedAnswerMessage(harness: String, sessionFile: String) -> String {
+        clip("The answer may have been consumed: \(harness) exited before acknowledging the answer to its pending question. Inspect \(sessionFile) before sending it again.", 2_048)
     }
 
     func finish(_ run: Run, code: Int32?, signal: Int32?, expected: ChildGate? = nil) {
@@ -457,39 +504,53 @@ extension HostChildren {
             run.exited = true
             run.drainTimer?.cancel()
             run.exitCode = code
-            let stderr = run.process?.stderr ?? ""
+            let launchWaiter = run.launchPromptID.flatMap { run.waiting[$0] }
+            let interruptedResume = run.resumePrompt
+            let resumeWaiter = interruptedResume.flatMap { run.waiting[$0.command] }
+            let launchUnanswered = launchWaiter.map { $0.result == nil } ?? false
+            let resumeUnanswered = interruptedResume != nil && (resumeWaiter?.result == nil)
+            if run.cancelled && !run.stalled && resumeUnanswered {
+                run.error = Self.interruptedAnswerMessage(harness: Self.harnessName(run.engine), sessionFile: run.sessionFile)
+            }
             if run.cancelled && !run.stalled { run.state = "stopped" }
-            else if run.stalled || !run.settled || run.error != nil || (code != nil && code != 0) || signal != nil {
+            else if run.stalled || !run.settled || run.error != nil || (code != nil && code != 0) || signal != nil
+                || launchUnanswered || resumeUnanswered || run.launchRejection != nil {
                 run.state = "failed"
                 if run.error?.isEmpty ?? true {
                     // A held launch rejection is the start's outcome; the exit is incidental.
                     if let rejection = run.launchRejection { run.error = rejection.description }
-                    else {
+                    else if launchUnanswered {
+                        run.error = Self.exitBeforeAckMessage(harness: Self.harnessName(run.engine), sessionFile: run.sessionFile)
+                    } else if resumeUnanswered {
+                        run.error = Self.interruptedAnswerMessage(harness: Self.harnessName(run.engine), sessionFile: run.sessionFile)
+                    } else {
                         let how = signal.map { "SIG\(String(cString: strsignal($0)).uppercased())" } ?? code.map(String.init) ?? "null"
-                        let exit = "Child exited before clean settlement (\(how))\(stderr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : ": \(stderr)")"
-                        // A launch prompt still waiting for its first answer: the task was sent, so the exit
-                        // leaves whether it began unknown. Classified here, before the record saves and the
-                        // single notice goes out, so all three agree; the caller passes this through unwrapped.
-                        if let id = run.launchPromptID, let waiter = run.waiting[id], waiter.result == nil {
-                            run.error = Self.exitBeforeAckMessage(harness: Self.harnessName(run.engine), detail: exit, sessionFile: run.sessionFile)
-                        } else {
-                            run.error = exit
-                        }
+                        run.error = "Child exited before clean settlement (\(how))"
                     }
                 }
             } else { run.state = "complete" }
-            for (id, waiter) in run.waiting where waiter.result == nil {
+            let waiting = Array(run.waiting)
+            for (id, waiter) in waiting where waiter.result == nil {
                 // A launch rejection held for turn evidence stands: the helper answered, then died. Its waiter is
                 // woken below to deliver it, rather than an exit failure.
-                if id == run.launchPromptID, run.launchRejection != nil { continue }
-                run.waiting[id] = (waiter.gate, .failure(Failure(run.error ?? "Child exited", code: Self.exitedUnanswered)))
-                waiter.gate.open()
+                if id == run.launchPromptID, let rejection = run.launchRejection {
+                    waiter.result = .failure(rejection)
+                } else {
+                    waiter.result = .failure(Failure(run.error ?? "Child exited", code: Self.exitedUnanswered))
+                }
+                run.waiting[id] = nil
             }
-            // Nothing more can arrive after the exit: deliver a held launch rejection now.
-            if let id = run.launchPromptID, let waiter = run.waiting[id] { waiter.gate.open() }
+            run.waiting.removeAll(keepingCapacity: true)
             run.endedAt = Self.now(); run.currentTool = nil; run.runningTools = []; run.paused = false
-            let unconsumed = run.pendingAnswer != nil || run.resumePrompt != nil
+            let interruptedAnswer = resumeUnanswered
+            let unconsumed = run.pendingAnswer != nil || interruptedAnswer
             run.pendingAnswer = nil; run.resumePrompt = nil
+            run.launchPromptID = nil; run.launchRejection = nil
+            if interruptedAnswer {
+                run.needsReply = false; run.questionID = nil; run.questionText = nil
+                run.questionShort = nil; run.questionOptions = nil; run.questionNotified = false
+                dropNotice(run.id)
+            }
             if run.lastActivity?["kind"] as? String == "running" { run.lastActivity?["kind"] = "tool" }
             run.process = nil
             for call in run.relays.values { call.cancel() }
@@ -497,6 +558,7 @@ extension HostChildren {
             save(run)
             releaseWriter(run)
             run.closed.open()
+            for (_, waiter) in waiting where waiter.result != nil { waiter.gate.open() }
             if run.needsReply {
                 // A failure must not replace the question with a result. A steer the harness never
                 // consumed needs another invitation to answer, even if the parent saw the first one.
@@ -522,9 +584,17 @@ extension HostChildren {
                     run.resumePrompt = nil
                     clearQuestion(run, matching: prompt.question)
                 }
-                run.waiting[id] = (waiter.gate, .success(nil))
+                waiter.result = .success(nil)
                 // Proof of consumption overrides a held rejection.
                 run.launchRejection = nil
+                waiter.gate.open()
+            }
+            if !run.cancelled, let prompt = run.resumePrompt, let waiter = run.waiting[prompt.command], waiter.result == nil,
+               ["agent_start", "turn_start", "tool_execution_start", "tool_execution_end", "message_start", "message_end", "agent_settled"].contains(event["type"] as? String ?? ""),
+               event["operationID"] == nil || event["operationID"] as? String == prompt.command {
+                run.resumePrompt = nil
+                clearQuestion(run, matching: prompt.question)
+                waiter.result = .success(nil)
                 waiter.gate.open()
             }
             switch event["type"] as? String {
@@ -544,7 +614,7 @@ extension HostChildren {
                     run.resumePrompt = nil
                     if case .success = result { clearQuestion(run, matching: prompt.question) }
                 }
-                run.waiting[id] = (waiter.gate, result)
+                waiter.result = result
                 waiter.gate.open()
             case "tool_execution_start":
                 let name = Self.clip(event["toolName"] as? String, 160)

@@ -586,7 +586,7 @@ extension HostChildren {
             guard current(run), runs[run.id] === run, !run.cancelled else { throw Failure("Parent session ended or dispatch cancelled") }
             try checkScope(run.projectScope)
             run.waiting = [:]; run.paused = false
-            run.output = ""; run.error = nil; run.stderr = ""; run.lastStop = nil; run.availableTools = nil
+            run.output = ""; run.error = nil; run.lastStop = nil; run.availableTools = nil
             if !run.needsReply { dropNotice(run.id) }
             run.attempt = UUID().uuidString.lowercased()
             run.exitCode = nil; run.endedAt = nil; run.startedAt = Self.now(); run.state = "running"
@@ -617,7 +617,7 @@ extension HostChildren {
         // The helper's own start: its process opening its session and model, then taking the prompt. Each step has its own
         // bound, so one that fails here failed to start, whatever stopped it. Until the prompt is sent no model request
         // exists; after it, only the helper's own signals say whether it took the task (`unacknowledged`).
-        var opening = false, unacknowledged = false
+        var opening = false, unacknowledged = false, interruptedAnswer = false
         func starting<T>(_ step: () throws -> T) throws -> T {
             opening = true
             let value = try step()
@@ -685,14 +685,14 @@ extension HostChildren {
             opening = true
             do { try command(run, "prompt", fields, timeout: configuration.promptBound, expected: closed, resuming: question) }
             catch let failure as Failure where failure.code == Self.unanswered {
-                // Cancellation takes precedence over uncertainty: a prompt withdrawn by a stop, or begun
-                // as its parent went away, was not abandoned, so it reports that instead of asking
-                // whether the task began.
+                // A stopped initial prompt reports the stop. A resumed answer keeps its possible-consumption
+                // warning even on Stop, since asking the parent to send it again could duplicate the answer.
                 if lock.withLock({ run.cancelled || !current(run) }) || cancellation?.isCancelled == true {
                     let stopped = lock.withLock({ run.error }).flatMap { $0.isEmpty ? nil : $0 }
                     throw Failure(stopped ?? "Parent session ended or dispatch cancelled")
                 }
-                unacknowledged = true
+                if question == nil { unacknowledged = true }
+                else { interruptedAnswer = true }
                 throw failure
             }
             opening = false
@@ -706,8 +706,11 @@ extension HostChildren {
                 failure += " \(run.model) resolves in this Pi, so its provider is one the helper doesn't load: a helper loads the user's enabled extensions and a profile's own extensions, not a project's or another CLI-only one."
             }
             if unacknowledged {
-                // Sent, never acknowledged, and no sign of a turn: it may still have read the task before it was stopped.
-                failure = "\(harness) didn't acknowledge the helper's task in time, so Shepherd stopped it. Whether it began the task is unknown: it may have read or changed files before it stopped. Look at \(run.sessionFile) and the working folder before deciding what to do next."
+                failure = lock.withLock { run.error }
+                    ?? Self.promptTimeoutMessage(harness: harness, sessionFile: run.sessionFile)
+            } else if interruptedAnswer {
+                failure = lock.withLock { run.error }
+                    ?? Self.interruptedAnswerMessage(harness: harness, sessionFile: run.sessionFile)
             } else if opening, (error as? Failure)?.code == Self.unanswered {
                 failure = "\(harness) didn't finish starting the helper in time (\(failure)), so Shepherd stopped it before it was given its task. Check that \(harness) is installed and signed in, or pass another model. Nothing was started in its place."
             }

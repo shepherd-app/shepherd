@@ -20,6 +20,11 @@ struct HostChildLaunchTests {
     /// `reject-hang`), refuse it and leave (`refuse-exit`), or die on it (`die-on-prompt`).
     private static let helper = #"""
         #!/bin/sh
+        run_dir=""
+        while [ "$#" -gt 0 ]; do
+          if [ "$1" = "--session-dir" ]; then shift; run_dir="$1"; fi
+          shift
+        done
         case "$HELPER_FIXTURE" in
           exit) echo "fixture: not signed in" >&2; exit 3;;
           hang) exec /bin/sleep 600;;
@@ -64,10 +69,18 @@ struct HostChildLaunchTests {
                   printf '{"type":"response","id":"%s","success":false,"error":"refused: fixture busy"}\n' "$id"
                   exit 3;;
                 die-on-prompt) echo "fixture: died on prompt" >&2; exit 3;;
+                die-on-resume)
+                  if [ -f "$run_dir/resume-fixture" ]; then echo "fixture: answer may have been consumed" >&2; exit 3; fi
+                  : > "$run_dir/resume-fixture";;
+                mute-resume)
+                  if [ -f "$run_dir/resume-fixture" ]; then : > "$run_dir/resume-waiting"; continue; fi
+                  : > "$run_dir/resume-fixture";;
               esac
               if [ "$HELPER_FIXTURE" != noack ]; then printf '{"type":"response","id":"%s","success":true}\n' "$id"; fi
               printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"fixture done"}],"stopReason":"stop"}}'
-              printf '%s\n' '{"type":"agent_settled"}';;
+              printf '%s\n' '{"type":"agent_settled"}'
+              if [ "$HELPER_FIXTURE" = die-on-resume ] || [ "$HELPER_FIXTURE" = mute-resume ]; then exit 0; fi
+              ;;
             *) printf '{"type":"response","id":"%s","success":true}\n' "$id";;
           esac
         done
@@ -745,7 +758,7 @@ struct HostChildLaunchTests {
         let said = refusal(await start(runtime))
         let run = try only(runtime)
         try await settled(runtime, run)
-        #expect(said.contains("Whether it began the task is unknown") && said.contains(run.sessionFile))
+        #expect(said.localizedCaseInsensitiveContains("whether it began the task is unknown") && said.contains(run.sessionFile))
         #expect(!said.contains("before") || said.contains("before deciding"), "no claim that nothing ran")
         #expect(!said.lowercased().contains("retry") && !said.lowercased().contains("again"))
         #expect(run.state == "failed" && run.error == said && !run.live)
@@ -761,6 +774,32 @@ struct HostChildLaunchTests {
         try await settled(runtime, run)
         #expect(run.id == id && run.state == "complete" && run.output == "fixture done" && run.error == nil)
         #expect(runtime.lock.withLock { run.launchRejection == nil }, "the turn overrode the held rejection")
+    }
+
+    @Test func unrelatedSteerRefusalDoesNotSettleLaunchButUntaggedTurnEvidenceDoes() async throws {
+        let runtime = try runtime(mode: "reject-hang", promptBound: 1)
+        defer { runtime.shutdown() }
+        async let started = start(runtime)
+        try await eventually("the launch refusal is held") {
+            runtime.lock.withLock { runtime.runs.values.first?.launchRejection != nil }
+        }
+        let run = try only(runtime)
+        let launchID = try #require(runtime.lock.withLock { run.launchPromptID })
+        let steerID = UUID().uuidString.lowercased()
+        let steerWaiter = HostChildren.CommandWaiter(ChildGate())
+        runtime.lock.withLock { run.waiting[steerID] = steerWaiter }
+        runtime.receive(run, ["type": "response", "id": steerID, "success": false, "error": "unrelated steer refusal"])
+        #expect(runtime.lock.withLock {
+            run.launchRejection?.description == "refused: fixture busy"
+                && run.waiting[launchID]?.gate.isOpen == false
+                && steerWaiter.result != nil
+        }, "a steer response cannot replace or wake the launch waiter")
+        runtime.receive(run, ["type": "agent_start"])
+        let id = try await started.get()
+        #expect(id == run.id && runtime.lock.withLock { run.launchRejection == nil })
+        runtime.cancel(run)
+        try await settled(runtime, run)
+        #expect(run.state == "stopped")
     }
 
     @Test func cancellingAHeldRejectionReportsTheStop() async throws {
@@ -814,11 +853,14 @@ struct HostChildLaunchTests {
         let said = refusal(await start(runtime))
         let run = try only(runtime)
         try await settled(runtime, run)
-        #expect(said.contains("exited before acknowledging") && said.contains("whether it began the task is unknown"))
+        #expect(said.contains("exited before acknowledging") && said.localizedCaseInsensitiveContains("whether it began the task is unknown"))
         #expect(said.contains("may have read or changed files") && said.contains(run.sessionFile))
+        #expect(said.hasPrefix("The helper's start is uncertain"))
+        #expect(said.utf8.count <= 2_048 && !said.contains("fixture: died on prompt"))
         #expect(!said.lowercased().contains("retry") && !said.contains("Nothing was started"))
         #expect(said.components(separatedBy: "exited before acknowledging").count == 2, "composed once, never wrapped twice")
-        #expect(said.hasPrefix("Kestrel exited before acknowledging"))
+        #expect(!runtime.noticeBody(run).contains("It failed before doing any work"), "uncertainty must not be contradicted by idle advice")
+        #expect(runtime.lock.withLock { run.waiting.isEmpty }, "exit settles and removes waiters before publishing")
         #expect(run.state == "failed" && run.exitCode == 3 && run.error == said && !run.live)
     }
 
@@ -852,8 +894,102 @@ struct HostChildLaunchTests {
         }
         let run = try only(runtime)
         try await settled(runtime, run)
-        #expect(failure.description.contains("exited before clean settlement (3)") && failure.description.contains("not signed in"))
+        #expect(failure.description.contains("exited before clean settlement (3)") && !failure.description.contains("not signed in"))
         #expect(run.state == "failed" && run.exitCode == 3 && run.endedAt != nil && !run.live)
+    }
+
+    @Test func anInterruptedResumeAnswerWarnsWithoutPromptingForTheAnswerAgain() async throws {
+        let delivered = OSAllocatedUnfairLock(initialState: [String]())
+        let runtime = try runtime(mode: "die-on-resume", delivered: delivered)
+        defer { runtime.shutdown() }
+        let id = try await start(runtime).get()
+        let run = try only(runtime)
+        #expect(id == run.id)
+        try await settled(runtime, run)
+        let transcript = run.dir.appendingPathComponent("session.harness-session")
+        try Data().write(to: transcript)
+        runtime.lock.withLock {
+            run.needsReply = true; run.questionID = "fixture-question"; run.questionText = "Choose one"
+            run.questionNotified = true; run.state = "complete"; run.settled = true
+        }
+        runtime.parentWorking = false
+        let result = await withCheckedContinuation { continuation in
+            Thread.detachNewThread {
+                do {
+                    _ = try runtime.resume(run, "the answer", cancellation: nil, question: "fixture-question", expected: run.closed)
+                    continuation.resume(returning: Result<Void, HostChildren.Failure>.success(()))
+                } catch let failure as HostChildren.Failure {
+                    continuation.resume(returning: .failure(failure))
+                } catch {
+                    continuation.resume(returning: .failure(HostChildren.Failure(String(describing: error))))
+                }
+            }
+        }
+        let said: String
+        switch result {
+        case .success: Issue.record("the interrupted answer was accepted"); return
+        case .failure(let failure): said = failure.description
+        }
+        #expect(said.contains("answer may have been consumed"), "resume returned: \(said)")
+        try await settled(runtime, run)
+        try await eventually("the one parent warning") { delivered.withLock { $0.count == 1 } }
+        #expect(said.contains("answer may have been consumed") && said.contains("before sending it again"))
+        #expect(run.error == said && !run.needsReply && run.questionID == nil)
+        #expect(delivered.withLock { $0.count == 1 && $0[0].contains(said) })
+    }
+
+    @Test func cancellingAnInFlightResumeAnswerStillWarnsItMayHaveBeenConsumed() async throws {
+        let delivered = OSAllocatedUnfairLock(initialState: [String]())
+        let runtime = try runtime(mode: "mute-resume", delivered: delivered)
+        defer { runtime.shutdown() }
+        let id = try await start(runtime).get()
+        let run = try only(runtime)
+        #expect(id == run.id)
+        try await settled(runtime, run)
+        let transcript = run.dir.appendingPathComponent("session.harness-session")
+        try Data().write(to: transcript)
+        runtime.lock.withLock {
+            run.needsReply = true; run.questionID = "fixture-question"; run.questionText = "Choose one"
+            run.questionNotified = true; run.state = "complete"; run.settled = true
+        }
+        runtime.parentWorking = false
+        let outcome = OSAllocatedUnfairLock(initialState: [String]())
+        Thread.detachNewThread {
+            do {
+                _ = try runtime.resume(run, "the answer", cancellation: nil, question: "fixture-question", expected: run.closed)
+                outcome.withLock { $0 = ["accepted"] }
+            } catch {
+                outcome.withLock { $0 = ["failed", String(describing: error)] }
+            }
+        }
+        defer { runtime.cancel(run) }
+        let waiting = run.dir.appendingPathComponent("resume-waiting")
+        do {
+            try await eventually("the child receives the answer", timeout: .seconds(2)) {
+                FileManager.default.fileExists(atPath: waiting.path)
+            }
+        } catch {
+            let state = runtime.lock.withLock {
+                "state=\(run.state), process=\(run.process != nil), resumePrompt=\(run.resumePrompt?.command ?? "nil"), error=\(run.error ?? "nil")"
+            }
+            Issue.record("resume prompt didn't reach the fixture (\(state))")
+            runtime.cancel(run)
+            try await eventually("resume call returns after Stop") { !outcome.withLock { $0.isEmpty } }
+            return
+        }
+        runtime.cancel(run)
+        try await eventually("resume call returns after Stop") { !outcome.withLock { $0.isEmpty } }
+        let result = outcome.withLock { $0 }
+        guard result.first == "failed", result.count > 1 else {
+            Issue.record("the interrupted answer was accepted")
+            return
+        }
+        let said = result[1]
+        try await settled(runtime, run)
+        try await eventually("the one parent warning") { delivered.withLock { $0.count == 1 } }
+        #expect(said.contains("answer may have been consumed") && said.contains("before sending it again"))
+        #expect(run.state == "stopped" && run.error == said && !run.needsReply && run.questionID == nil)
+        #expect(delivered.withLock { $0.count == 1 && $0[0].contains(said) })
     }
 
     @Test func aHelperThatNeverAnswersIsStoppedAtItsStartBoundAndReadsFailed() async throws {

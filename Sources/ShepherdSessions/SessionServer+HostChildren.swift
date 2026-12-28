@@ -21,8 +21,10 @@ extension SessionServer {
     private var helperLookup: @Sendable (String, AgentEngine) async -> Result<LaunchInventory.Resolution, LaunchInventory.Problem> {
         { [weak self] model, engine in
             guard let self else { return .failure(.checking) }
-            do throws(LaunchInventory.Problem) { return .success(try await self.resolveLaunch(model, engine: engine)) }
-            catch { return .failure(error) }
+            do { return .success(try await self.resolveLaunch(model, engine: engine)) }
+            catch is CancellationError { return .failure(.checking) }
+            catch let problem as LaunchInventory.Problem { return .failure(problem) }
+            catch { return .failure(.checking) }
         }
     }
 

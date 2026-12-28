@@ -81,6 +81,15 @@ final class HostChildren: @unchecked Sendable {
             -> Result<LaunchInventory.Resolution, LaunchInventory.Problem> = { _, _ in .failure(.checking) }
     }
 
+    /// A command keeps its waiter after `finish()` removes it from the run table, so
+    /// exit diagnosis and waiter cleanup can commit together before any exit notice.
+    final class CommandWaiter: @unchecked Sendable {
+        let gate: ChildGate
+        var result: Result<[String: Any]?, Failure>?
+
+        init(_ gate: ChildGate) { self.gate = gate }
+    }
+
     /// One question to the launch inventory, shared by the starts that ask it at once (a workflow's helpers on one model).
     final class LaunchAnswer: @unchecked Sendable {
         let gate = ChildGate()
@@ -373,7 +382,6 @@ extension HostChildren {
         /// That prompt's negative acknowledgement, held without waking its waiter: a later acceptance or turn
         /// settles instead, and the wait's end delivers this. Single flight, as `launchPromptID`. Never a steer.
         var launchRejection: Failure?
-        var stderr = ""
         /// On `Configuration.awakeClock`, not wall time.
         var lastOutputAt = HostChildren.awake()
         var launchCounts = (toolCalls: 0, turns: 0)
@@ -385,7 +393,7 @@ extension HostChildren {
         var controlsPending = false
         var process: ChildProcess?
         var token: String?
-        var waiting: [String: (gate: ChildGate, result: Result<[String: Any]?, Failure>?)] = [:]
+        var waiting: [String: CommandWaiter] = [:]
         var runningTools: [(id: String, name: String, args: [String: Any], activity: [String: Any])] = []
         var availableTools: [String]?
         var stopping: ChildGate?

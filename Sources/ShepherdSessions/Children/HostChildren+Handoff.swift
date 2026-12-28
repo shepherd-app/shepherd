@@ -203,7 +203,7 @@ extension HostChildren {
             "added": run.added, "removed": run.removed,
             "files": run.files.map { ["path": $0.path, "added": $0.added, "removed": $0.removed] as [String: Any] },
             "needsReply": run.needsReply, "questionNotified": run.questionNotified, "paused": run.paused, "settled": run.settled,
-            "cancelled": run.cancelled, "stalled": run.stalled, "stderr": run.stderr, "lastOutputAwake": run.lastOutputAt,
+            "cancelled": run.cancelled, "stalled": run.stalled, "lastOutputAwake": run.lastOutputAt,
             "launchTools": run.launchCounts.toolCalls, "launchTurns": run.launchCounts.turns, "launchTokens": run.launchTokens, "controlsPending": run.controlsPending,
             "relayTools": run.relayTools,
             "runningTools": run.runningTools.map { ["id": $0.id, "name": $0.name, "args": $0.args, "activity": $0.activity] as [String: Any] },
@@ -271,7 +271,6 @@ extension HostChildren {
         run.lastStop = v["lastStop"] as? String
         run.omittedInFlight = v["omittedInFlight"] as? Int
         run.paused = flag("paused") && run.engine == .pi; run.settled = flag("settled"); run.cancelled = flag("cancelled"); run.stalled = flag("stalled")
-        run.stderr = text("stderr")
         // An older build's "lastOutputAt" was wall time, which this clock can't read: its silence starts over.
         run.lastOutputAt = v["lastOutputAwake"] as? Double ?? configuration.awakeClock()
         run.launchCounts = (int("launchTools"), int("launchTurns"))
