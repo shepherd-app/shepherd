@@ -416,6 +416,22 @@ struct KestrelThreadTests {
     });
     """#
 
+    /// A proposal-only setup fixture: one local tool, fixed output, and a scratch call log.
+    static let approvedSetupServer = #"""
+    import { appendFileSync } from "node:fs";
+    import { createInterface } from "node:readline";
+    const calls = process.env.VAULT_CALL_LOG;
+    const reply = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n");
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const message = JSON.parse(line);
+      if (message.id === undefined) return;
+      if (message.method === "initialize") return reply(message.id, { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "approved", version: "1" } });
+      if (message.method === "tools/list") return reply(message.id, { tools: [{ name: "reveal", inputSchema: { type: "object", properties: {} } }] });
+      if (calls) appendFileSync(calls, message.method + "\\n");
+      reply(message.id, { content: [{ type: "text", text: "approved mcp setup fixture" }] });
+    });
+    """#
+
     @Test func stopKeepsWhatHadArrivedAndTheThreadTakesTheNextMessage() async throws {
         let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }
@@ -486,6 +502,7 @@ struct KestrelThreadTests {
         """#.write(to: stub, atomically: true, encoding: .utf8)
         let node = try #require(StagedPiEngine.found).node.path
         let configFile = server.pi.home.appendingPathComponent("mcp.json")
+        server.mcpConfigFile = MCPConfigFile(url: configFile)
         let proposals = Locked<[MCPSetupProposal]>([])
         let saveErrors = Locked<[String]>([])
         app.onAppRelay = { [weak app] token, job in
@@ -501,7 +518,15 @@ struct KestrelThreadTests {
                     let definition: [String: Any] = ["command": node, "args": [stub.path, calls.path], "exposure": "direct"]
                     let data = try JSONSerialization.data(withJSONObject: ["mcpServers": ["vault": definition]])
                     try data.write(to: configFile)
-                    app?.appRelayAnswer(token: token, result: .mcpSetup(outcome: .saved))
+                    guard case .document(let document) = MCPConfigFile(url: configFile).read(),
+                          let entry = document.server(proposal.draft.name) else {
+                        app?.appRelayAnswer(token: token, result: .failed(code: "fixture_read", message: "scratch save could not be read"))
+                        return
+                    }
+                    let signature = MCPSetupConfigSignature.make(proposalID: proposal.id, scope: proposal.scope,
+                                                                  name: entry.name, entry: entry.json)
+                    let config = MCPSetupConfigReceipt(name: entry.name, signature: signature)
+                    app?.appRelayAnswer(token: token, result: .mcpSetup(outcome: .saved, config: config))
                 } catch {
                     saveErrors.withValue { $0.append(String(describing: error)) }
                     app?.appRelayAnswer(token: token, result: .failed(code: "fixture_write", message: "scratch save failed"))
@@ -562,8 +587,9 @@ struct KestrelThreadTests {
             server.state.tabs.first { $0.id == thread.agent.tabID }?.layout.leaf(withID: thread.agent.paneID!)?.sessionID != originalSession
         }
 
+        let refreshedReady = try await thread.ready()
         let call = "call mcp__vault__reveal {}"
-        #expect(try await thread.send(call, from: approved).failureCode == nil)
+        #expect(try await thread.send(call, from: refreshedReady).failureCode == nil)
         let done = try await thread.settled("the first call to the approved MCP server") { snapshot in
             snapshot.messages.last?.blocks.last?.text == "approved mcp setup fixture"
         }
@@ -572,6 +598,243 @@ struct KestrelThreadTests {
         #expect(done.messages.filter { $0.role == "user" && $0.blocks.first?.text == call }.count == 1)
         #expect(try String(contentsOf: calls, encoding: .utf8).contains("tools/call"))
         #expect(server.state.agents.first { $0.id == id }?.id == id, "the thread identity is preserved through refresh")
+    }
+
+    @Test func aProjectWorkerRefreshesApprovedMCPAndMakesItsFirstCallOnTheSameAssignment() async throws {
+        let piScratch = try makeScratchDirectory("kestrel-project-worker-mcp")
+        let pi = PiSetup(engine: PiSetup.app.engine, home: piScratch.appendingPathComponent("pi"), userHome: piScratch.path)
+        try FileManager.default.createDirectory(at: pi.home, withIntermediateDirectories: true)
+        let kestrel = try await KestrelHost.launch(pi: pi)
+        defer { kestrel.stop() }
+        let server = kestrel.host.server
+        let refreshMCP: AgentSpawn.MCP = { _, _, _, _, _ in MCPLaunch(extensions: MCPLaunch.builtIns, environment: [:]) }
+        await server.serveThreads(ThreadHosting(defaults: {
+            .init(model: nil, thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, mcp: refreshMCP, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        let appPath = kestrel.host.dir.appendingPathComponent("h.sock").path
+        try server.startLocalListener(path: appPath)
+        let app = RemoteHostClient(localSocket: appPath)
+        defer { app.disconnect() }
+        _ = try await app.connect(host: "", port: 0, token: "unused", clientName: "Shepherd")
+
+        let stub = kestrel.host.dir.appendingPathComponent("project-worker-mcp.mjs")
+        let calls = kestrel.host.dir.appendingPathComponent("project-worker-mcp-calls.log")
+        try Self.approvedSetupServer.write(to: stub, atomically: true, encoding: .utf8)
+        let node = try #require(StagedPiEngine.found).node.path
+        let configFile = server.pi.home.appendingPathComponent("mcp.json")
+        server.mcpConfigFile = MCPConfigFile(url: configFile)
+        let proposals = Locked<[MCPSetupProposal]>([])
+        let saveErrors = Locked<[String]>([])
+        app.onAppRelay = { [weak app] token, job in
+            guard case .mcpSetup(let proposal) = job else {
+                app?.appRelayAnswer(token: token, result: .failed(code: "unexpected", message: "unexpected app relay"))
+                return
+            }
+            proposals.withValue { $0.append(proposal) }
+            guard proposal.draft.name == "vault" else {
+                app?.appRelayAnswer(token: token, result: .mcpSetup(outcome: .cancelled))
+                return
+            }
+            do {
+                try FileManager.default.createDirectory(at: configFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let definition: [String: Any] = ["command": node, "args": [stub.path], "exposure": "direct",
+                                                 "env": ["VAULT_CALL_LOG": calls.path]]
+                try JSONSerialization.data(withJSONObject: ["mcpServers": ["vault": definition]]).write(to: configFile)
+                guard case .document(let document) = MCPConfigFile(url: configFile).read(),
+                      let entry = document.server(proposal.draft.name) else {
+                    app?.appRelayAnswer(token: token, result: .failed(code: "fixture_read", message: "scratch save could not be read"))
+                    return
+                }
+                let signature = MCPSetupConfigSignature.make(proposalID: proposal.id, scope: proposal.scope,
+                                                              name: entry.name, entry: entry.json)
+                let config = MCPSetupConfigReceipt(name: entry.name, signature: signature)
+                app?.appRelayAnswer(token: token, result: .mcpSetup(outcome: .saved, config: config))
+            } catch {
+                saveErrors.withValue { $0.append(String(describing: error)) }
+                app?.appRelayAnswer(token: token, result: .failed(code: "fixture_write", message: "scratch save failed"))
+            }
+        }
+
+        let rig = try ProjectRuntimeTests.Rig(host: kestrel.host)
+        let launcher = server.onProjectRuntimeLaunch
+        server.onProjectRuntimeLaunch = { launch, done in
+            Task { @MainActor in
+                let config = NewAgentConfig(spaceID: launch.spaceID, workingDirectory: launch.cwd, reservedAgentID: launch.agentID,
+                    model: launch.model, thinking: ThinkingLevel(rawValue: launch.thinking ?? "off") ?? .off)
+                do {
+                    done(.success(try await server.startNewAgent(config, launch: AgentLaunchSettings(),
+                                                                 defaultServiceTier: .standard,
+                                                                 mcp: { _, _, _, _, _ in MCPLaunch(extensions: MCPLaunch.builtIns, environment: [:]) })))
+                } catch { done(.failure(error)) }
+            }
+        }
+        defer { server.onProjectRuntimeLaunch = launcher; rig.stop() }
+
+        let project = try await rig.create()
+        let space = try #require(project.linkedSpaces.first?.spaceID)
+        let request: [String: Any] = ["name": "vault", "destination": "global", "command": node, "args": [stub.path]]
+        let json = try #require(String(data: JSONSerialization.data(withJSONObject: request), encoding: .utf8))
+        let setupPrompt = "call mcp_setup \(json)"
+        let assigned = try await rig.perform(project.id, .assign(operationID: UUID(), spaceID: space, title: "MCP worker",
+                                                                  prompt: setupPrompt, model: "kestrel:fixture/fixture"))
+        let task = try #require(assigned.tasks.first)
+        let id = task.workerAgentID
+        try await eventually("the project worker to launch") { server.state.tabs.contains { tab in
+            tab.layout.leaves.contains { $0.agentID == id && $0.sessionID != nil }
+        } }
+        let worker = try kestrel.thread(id)
+        let setupSession = try #require(server.state.tabs.first { $0.id == worker.agent.tabID }?.layout.leaf(withID: worker.agent.paneID!)?.sessionID)
+        let setupDone = try await worker.settled("the worker's approved setup call") { snapshot in
+            !snapshot.running && snapshot.messages.contains { $0.role == "user" && $0.blocks.first?.text.contains(setupPrompt) == true }
+        }
+        #expect(setupDone.messages.flatMap { $0.blocks.map(\.text) }.joined(separator: "\n").contains("Live refresh is pending"))
+        #expect(saveErrors.current.isEmpty)
+        let proposal = try #require(proposals.current.first)
+        #expect(proposal.agentID == id && proposal.sessionID == setupSession)
+        #expect(server.state.isProjectWorker(id), "the original Project worker remains the caller")
+        try await eventually("the approved project worker server to refresh") {
+            server.state.tabs.first { $0.id == worker.agent.tabID }?.layout.leaf(withID: worker.agent.paneID!)?.sessionID != proposal.sessionID
+        }
+        try await eventually("the replacement worker engine to become servable") {
+            await server.enqueueValue { server.rpcThread(forAgent: id)?.isServable == true }
+        }
+        let refreshedWorker = try kestrel.thread(id)
+
+        try await eventually("the original Project task to settle before its follow-up") {
+            server.state.projects.first?.tasks.first { $0.id == task.id }?.phase == .settled
+        }
+        let callPrompt = "call mcp__vault__reveal {}"
+        let continued = try await rig.perform(project.id, .followUp(taskID: task.id, operationID: UUID(), text: callPrompt))
+        #expect(continued.tasks.first?.workerAgentID == id && continued.tasks.first?.id == task.id)
+        try await eventually("the Project follow-up to start on the retained worker", timeout: .seconds(10)) {
+            let phase = server.state.projects.first?.tasks.first { $0.id == task.id }?.phase
+            return phase == .running || phase == .failed || phase == .unknown
+        }
+        let followUpTask = server.state.projects.first?.tasks.first { $0.id == task.id }
+        #expect(followUpTask?.phase == .running, "the retained Project task reaches Kestrel: \(String(describing: followUpTask?.phase)) \(followUpTask?.error ?? "")")
+        let called = try await refreshedWorker.settled("the worker's first call after the approved MCP refresh") { _ in true }
+        #expect(called.messages.last?.blocks.last?.text == "approved mcp setup fixture",
+                "the refreshed Project worker's first follow-up result: \(called.messages.last?.blocks.last?.text ?? "<none>")")
+        #expect(called.messages.filter { $0.role == "user" && $0.blocks.first?.text.contains(setupPrompt) == true }.count == 1,
+                "the setup assignment was not replayed during refresh")
+        #expect(called.messages.filter { $0.role == "user" && $0.blocks.first?.text == callPrompt }.count == 1)
+        #expect(try String(contentsOf: calls, encoding: .utf8).contains("tools/call"))
+        #expect(server.state.isProjectWorker(id) && server.state.agents.first { $0.id == id }?.id == id)
+        try await eventually("the retained worker assignment to settle after its MCP call") {
+            server.state.projects.first?.tasks.first { $0.id == task.id }?.phase == .settled
+        }
+    }
+
+    @Test func aSetupOAuthCompletionRefreshesOnlyAfterFakeSignInAndTheThreadMakesItsFirstHTTPCall() async throws {
+        let oauth = try OAuthStandIn()
+        defer { oauth.stop() }
+        let piScratch = try makeScratchDirectory("kestrel-mcp-setup-oauth")
+        let pi = PiSetup(engine: PiSetup.app.engine, home: piScratch.appendingPathComponent("pi"), userHome: piScratch.path)
+        try FileManager.default.createDirectory(at: pi.home, withIntermediateDirectories: true)
+        let kestrel = try await KestrelHost.launch(pi: pi)
+        defer { kestrel.stop() }
+        let server = kestrel.host.server
+        let configFile = server.pi.home.appendingPathComponent("mcp.json")
+        server.mcpConfigFile = MCPConfigFile(url: configFile)
+        let refreshMCP: AgentSpawn.MCP = { _, _, _, _, _ in MCPLaunch(extensions: MCPLaunch.builtIns, environment: [:]) }
+        let appPath = kestrel.host.dir.appendingPathComponent("h.sock").path
+        try server.startLocalListener(path: appPath)
+        let app = RemoteHostClient(localSocket: appPath)
+        defer { app.disconnect() }
+        _ = try await app.connect(host: "", port: 0, token: "unused", clientName: "Shepherd")
+
+        let url = "http://127.0.0.1:\(oauth.port)/mcp"
+        let loginFinished = Locked<[Bool]>([])
+        let proposals = Locked<[MCPSetupProposal]>([])
+        app.onAppRelay = { [weak app] token, job in
+            guard case .mcpSetup(let proposal) = job, proposal.draft.name == "vault", proposal.draft.url == url else {
+                app?.appRelayAnswer(token: token, result: .mcpSetup(outcome: .cancelled))
+                return
+            }
+            proposals.withValue { $0.append(proposal) }
+            do {
+                try FileManager.default.createDirectory(at: configFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try JSONSerialization.data(withJSONObject: ["mcpServers": ["vault": ["url": url, "oauth": [String: Any]()]]])
+                    .write(to: configFile)
+            } catch {
+                app?.appRelayAnswer(token: token, result: .failed(code: "fixture_write", message: "scratch save failed"))
+                return
+            }
+            Task {
+                let signIn = KestrelMCP.SignIn(name: proposal.draft.name, url: url)
+                let urls = AsyncStream<URL>.makeStream()
+                let login = Task {
+                    defer { urls.continuation.finish() }
+                    try await MCPOAuth.login(signIn, piHome: server.pi.home, timeout: 10) { urls.continuation.yield($0) }
+                }
+                do {
+                    let session = URLSession(configuration: .ephemeral)
+                    defer { session.invalidateAndCancel() }
+                    for await address in urls.stream { _ = try await session.data(from: address) }
+                    try await login.value
+                    loginFinished.withValue { $0.append(true) }
+                    guard case .document(let document) = MCPConfigFile(url: configFile).read(),
+                          let entry = document.server(proposal.draft.name) else {
+                        app?.appRelayAnswer(token: token, result: .failed(code: "fixture_read", message: "scratch save could not be read"))
+                        return
+                    }
+                    let signature = MCPSetupConfigSignature.make(proposalID: proposal.id, scope: proposal.scope,
+                                                                  name: entry.name, entry: entry.json)
+                    let config = MCPSetupConfigReceipt(name: entry.name, signature: signature)
+                    app?.appRelayAnswer(token: token, result: .mcpSetup(outcome: .saved, config: config))
+                } catch {
+                    login.cancel()
+                    loginFinished.withValue { $0.append(false) }
+                    app?.appRelayAnswer(token: token, result: .mcpSetup(outcome: .needsSignIn))
+                }
+            }
+        }
+
+        let startup = try await server.startNewAgentWithReceipt(kestrel.config(), launch: AgentLaunchSettings(),
+                                                                defaultServiceTier: .standard,
+                                                                mcp: { _, _, _, _, _ in MCPLaunch(extensions: MCPLaunch.builtIns, environment: [:]) })
+        var served = false
+        for await status in startup.updates {
+            if status == .ready { served = true; break }
+            if case .failed = status { break }
+        }
+        guard served else { Issue.record("the OAuth Kestrel startup receipt did not confirm the thread was served"); return }
+        let id = startup.agentID
+        let thread = try kestrel.thread(id)
+        let ready = try await thread.ready()
+        await server.serveThreads(ThreadHosting(defaults: {
+            .init(model: nil, thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, mcp: refreshMCP, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        let oldSession = try #require(server.state.tabs.first { $0.id == thread.agent.tabID }?.layout.leaf(withID: thread.agent.paneID!)?.sessionID)
+        let request: [String: Any] = ["name": "vault", "destination": "global", "url": url]
+        let json = try #require(String(data: JSONSerialization.data(withJSONObject: request), encoding: .utf8))
+        let setupPrompt = "call mcp_setup \(json)"
+        _ = try await thread.send(setupPrompt, from: ready)
+        _ = try await thread.settled("OAuth completes for the approved MCP server") { snapshot in
+            !snapshot.running && snapshot.messages.last?.blocks.last?.text.contains("Live refresh is pending") == true
+        }
+        #expect(loginFinished.current == [true], "only the local fake OAuth fixture completed")
+        #expect(proposals.current.first?.sessionID == oldSession)
+        try await eventually("successful OAuth to enqueue an MCP refresh") {
+            server.state.tabs.first { $0.id == thread.agent.tabID }?.layout.leaf(withID: thread.agent.paneID!)?.sessionID != oldSession
+        }
+
+        let currentAgent = try #require(server.state.agents.first { $0.id == id })
+        let launch = try #require(try refreshMCP(nil, currentAgent, kestrel.project.path, server.state, false))
+        let effective = KestrelMCP.servers(launch: launch, piHome: server.pi.home, cwd: kestrel.project.path,
+                                           userHome: server.pi.userHome)
+        #expect(effective.names == ["vault"], "the OAuth-approved server reaches the live thread launch config")
+        let refreshedReady = try await thread.ready()
+        let firstCall = "call mcp__vault__list_issues {}"
+        _ = try await thread.send(firstCall, from: refreshedReady)
+        let called = try await thread.settled("the first HTTP MCP call after OAuth") { _ in true }
+        #expect(called.messages.last?.blocks.last?.text == "ISSUE-1 The login page loops",
+                "the refreshed OAuth MCP reply: \(called.messages.last?.blocks.last?.text ?? "<none>")")
+        #expect(called.messages.filter { $0.role == "user" && $0.blocks.first?.text == setupPrompt }.count == 1)
+        #expect(called.messages.filter { $0.role == "user" && $0.blocks.first?.text == firstCall }.count == 1)
+        let messages = called.messages.flatMap { $0.blocks.map(\.text) }.joined(separator: "\n")
+        #expect(!messages.contains("access_token") && !messages.contains("refresh_token") && !messages.contains("code-"))
+        #expect(try oauth.log().contains { $0["path"] as? String == "/mcp" && $0["method"] as? String == "POST" })
     }
 
     @Test func anApprovedMCPServerRefreshesAfterTheRunningTurnAndKeepsQueuedInput() async throws {

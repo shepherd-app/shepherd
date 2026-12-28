@@ -436,6 +436,8 @@ final class ShepherdViewModel {
     var mcpSetupReview: MCPSetupReviewPresentation?
     /// Routes this proposal's global OAuth sheet through the app root instead of SettingsMCP.
     var mcpSetupGlobalSignIn = false
+    /// Keeps the original setup approval and session binding until its OAuth flow completes.
+    var mcpSetupPendingSignIn: MCPSetupReviewPresentation?
     /// Keeps the target space model alive while its normal sign-in sheet is presented after saving.
     var mcpSetupSpaceModel: ProjectsModel?
     /// The Experiments drill-in open (`waiting`, `apps`), nil for the list.

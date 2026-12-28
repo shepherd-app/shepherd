@@ -148,6 +148,8 @@ struct ThreadHostingTests {
         child.startedBy = StartedBy(agentID: agent.id, agentTitle: agent.name, at: 1, depth: 1)
         try await h.server.addAgent(child, withTab: childTab)
         h.server.extensionPeerCheck = { id, _ in id == agent.id || id == child.id }
+        let configFile = h.dir.appendingPathComponent("scratch-global-mcp.json")
+        h.server.mcpConfigFile = MCPConfigFile(url: configFile)
 
         let app = try await connect(path, token)
         defer { app.disconnect() }
@@ -158,6 +160,26 @@ struct ThreadHostingTests {
             switch job {
             case .mcpSetup(let proposal):
                 proposals.append(proposal)
+                if proposal.draft.name == "changed-config" {
+                    do {
+                        let original = try JSONSerialization.data(withJSONObject: ["mcpServers": ["changed-config": ["command": "fixture-mcp"]]])
+                        try original.write(to: configFile)
+                        guard case .document(let document) = MCPConfigFile(url: configFile).read(),
+                              let entry = document.server(proposal.draft.name) else {
+                            app?.appRelayAnswer(token: relayToken, result: .failed(code: "fixture_read", message: "scratch save could not be read"))
+                            return
+                        }
+                        let signature = MCPSetupConfigSignature.make(proposalID: proposal.id, scope: proposal.scope,
+                                                                      name: entry.name, entry: entry.json)
+                        let changed = try JSONSerialization.data(withJSONObject: ["mcpServers": ["changed-config": ["command": "changed-fixture-mcp"]]])
+                        try changed.write(to: configFile)
+                        app?.appRelayAnswer(token: relayToken, result: .mcpSetup(
+                            outcome: .saved, config: .init(name: entry.name, signature: signature)))
+                    } catch {
+                        app?.appRelayAnswer(token: relayToken, result: .failed(code: "fixture_write", message: "scratch save failed"))
+                    }
+                    return
+                }
                 if proposal.draft.name.hasPrefix("hold") { heldToken = relayToken; return }
                 if proposal.draft.name == "cancel-me" { cancelledToken = relayToken; return }
                 if proposal.draft.name == "dismiss-me" {
@@ -198,6 +220,15 @@ struct ThreadHostingTests {
                              request: MCPSetupDraft(name: "dismiss-me", destination: .owningSpace, command: command.path)))
         guard case .mcpSetup(13, _, .dismissed) = try await pi.reply() else { Issue.record("dismiss did not return a sanitized outcome"); return }
         #expect(!FileManager.default.fileExists(atPath: space.path + "/.shepherd/mcp.json"), "dismissal does not write the space config")
+
+        try pi.send(.mcpSetup(id: 14, agentID: agent.id,
+                             request: MCPSetupDraft(name: "changed-config", destination: .global, command: "fixture-mcp")))
+        guard case .error(14, "stale_request", _) = try await pi.reply() else {
+            Issue.record("a changed saved MCP entry was allowed to refresh the requester")
+            return
+        }
+        let refreshWasNotQueued = await h.server.enqueueValue { @Sendable in h.server.pendingMCPRefreshes[agent.id] == nil }
+        #expect(refreshWasNotQueued, "a stale config receipt does not enqueue a refresh")
         let proposalsAfterUserDecisions = proposals.count
 
         try pi.send(.mcpSetup(id: 2, agentID: agent.id,

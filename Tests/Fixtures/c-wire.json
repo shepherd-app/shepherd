@@ -1097,7 +1097,8 @@
         "{\"requestToken\":10,\"result\":{\"nativeThread\":{\"result\":{\"failure\":{\"code\":\"starting\",\"message\":\"The agent is starting.\"}}}},\"type\":\"appRelayAnswer\"}\n",
         "{\"requestToken\":11,\"result\":{\"projectExecution\":{\"result\":{\"receipt\":{\"admittedAt\":1790000000,\"key\":{\"operationID\":\"00000000-0000-0000-0000-0000000000C2\",\"ownerID\":\"00000000-0000-0000-0000-0000000000C1\",\"projectID\":\"acme-release\"},\"phase\":\"settled\",\"revision\":1}}}},\"type\":\"appRelayAnswer\"}\n",
         "{\"requestToken\":12,\"result\":{\"mcpSetup\":{\"outcome\":\"needsSignIn\"}},\"type\":\"appRelayAnswer\"}\n",
-        "{\"requestToken\":13,\"result\":{\"mcpSetup\":{\"outcome\":\"refreshPending\"}},\"type\":\"appRelayAnswer\"}\n"
+        "{\"requestToken\":13,\"result\":{\"mcpSetup\":{\"outcome\":\"refreshPending\"}},\"type\":\"appRelayAnswer\"}\n",
+        "{\"requestToken\":14,\"result\":{\"mcpSetup\":{\"config\":{\"name\":\"vault\",\"signature\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"outcome\":\"saved\"}},\"type\":\"appRelayAnswer\"}\n"
       ],
       "apps": [
         "{\"id\":35,\"request\":{\"list\":{\"spaceID\":\"space\"}},\"type\":\"apps\"}\n",

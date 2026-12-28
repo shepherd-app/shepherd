@@ -26,18 +26,22 @@ final class MCPSignInFlow: Identifiable {
     @ObservationIgnored private let openURL: @MainActor (URL) -> Void
     @ObservationIgnored private let copy: @MainActor (String) -> Void
     @ObservationIgnored private let finished: @MainActor () -> Void
+    @ObservationIgnored private let completed: @MainActor (Bool) -> Void
     @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var activeAttempt: UUID?
     @ObservationIgnored private var provider: String
     @ObservationIgnored private var domain: String
 
     init(server: String, url: URL, run: @escaping Run, openURL: @escaping @MainActor (URL) -> Void,
-         copy: @escaping @MainActor (String) -> Void, finished: @escaping @MainActor () -> Void) {
+         copy: @escaping @MainActor (String) -> Void, finished: @escaping @MainActor () -> Void,
+         completed: @escaping @MainActor (Bool) -> Void = { _ in }) {
         self.server = server
         self.url = url
         self.run = run
         self.openURL = openURL
         self.copy = copy
         self.finished = finished
+        self.completed = completed
         provider = Self.providerName(server: server, host: url.host)
         domain = Self.domain(url.host) ?? url.host ?? server
         model = MCPSignInSheetModel(title: "Sign in to \(provider)", subtitle: "Finish signing in on \(domain).", steps: [],
@@ -72,17 +76,21 @@ final class MCPSignInFlow: Identifiable {
     }
 
     func start() {
+        if let activeAttempt { finish(activeAttempt, succeeded: false) }
         task?.cancel()
         succeeded = false
         authorizationURL = nil
         model = MCPSignInSheetModel(title: "Sign in to \(provider)", subtitle: "Finish signing in on \(domain).",
                                     steps: Self.steps(provider: provider, domain: domain), phase: .waiting)
-        task = Task { [weak self] in await self?.signIn() }
+        let attempt = UUID()
+        activeAttempt = attempt
+        task = Task { [weak self] in await self?.signIn(attempt: attempt) }
     }
 
     /// Ends the sign-in: pi's process is stopped and nothing is saved.
     func cancel() {
         task?.cancel()
+        if let activeAttempt { finish(activeAttempt, succeeded: false) }
     }
 
     /// Tests: suspends until this sign-in's task finishes, whatever the outcome.
@@ -121,13 +129,15 @@ final class MCPSignInFlow: Identifiable {
         set("browser", .live, note: .some("Approve access on \(domain) and this closes by itself."))
     }
 
-    private func signIn() async {
+    private func signIn(attempt: UUID) async {
         let result = await run(["login", server, "--timeout", String(Int(Self.timeout))]) { [weak self] line in
             Task { @MainActor in self?.hear(line) }
         }
-        guard !Task.isCancelled else { return }
+        guard activeAttempt == attempt else { return }
+        guard !Task.isCancelled else { finish(attempt, succeeded: false); return }
         guard let result else {
             fail(result: MCPCLIResult(status: 1, stdout: "", stderr: "Shepherd’s pi isn’t ready: see the problem on the page."))
+            finish(attempt, succeeded: false)
             return
         }
         if result.status == 0 {
@@ -139,9 +149,17 @@ final class MCPSignInFlow: Identifiable {
             model.phase = .done
             succeeded = true
             finished()
+            finish(attempt, succeeded: true)
         } else {
             fail(result: result)
+            finish(attempt, succeeded: false)
         }
+    }
+
+    private func finish(_ attempt: UUID, succeeded: Bool) {
+        guard activeAttempt == attempt else { return }
+        activeAttempt = nil
+        completed(succeeded)
     }
 
     /// "(8 tools)" in pi's last line.

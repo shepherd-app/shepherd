@@ -318,6 +318,54 @@ test("a server added mid-session is discoverable and callable in the next turn w
   });
 });
 
+test("a newly approved owning-space server is callable on the same Pi thread with normal parent precedence", { timeout: 120000 }, async (t) => {
+  const options = ownedWorktree();
+  const baseProject = options.project;
+  options.env = (_dir, work) => ({ SHEPHERD_PARENT_PROJECT: work,
+    SHEPHERD_MCP_OWNING_SPACE: path.join(work, "api"), SHEPHERD_MCP_WORKTREE_CWD: checkout(work),
+    SHEPHERD_PARENT_EXCLUDE: JSON.stringify({ mcp: ["docs"] }) });
+  options.project = (dir, work) => {
+    baseProject(dir, work);
+    fs.mkdirSync(path.join(work, "api"), { recursive: true });
+    mcpFile(work, { shared: server(dir, "parent-shared"), docs: server(dir, "parent-docs") });
+    mcpFile(path.join(work, "api"), { shared: server(dir, "own-shared") });
+  };
+  options.onRequest = script([
+    { tool: { name: "tool_search", arguments: { query: "echo the text back", server: "vault" } } },
+    { tool: { name: "mcp__vault__echo", arguments: { text: "approved space save" } } },
+  ]);
+  const extraEnv = options.env;
+  options.env = (dir, work) => {
+    const helper = process.env.SHEPHERD_TEST_MCP_EXECUTABLE ?? path.resolve(root, ".build/debug/shepherd-kestrel-engine");
+    const bridge = path.join(dir, "mcp-bridge");
+    fs.writeFileSync(bridge, `#!/bin/sh\nunset SHEPHERD_MCP_OWNING_SPACE SHEPHERD_MCP_WORKTREE_CWD\nexec ${JSON.stringify(helper)} "$@"\n`, { mode: 0o700 });
+    return { ...extraEnv(dir, work), SHEPHERD_MCP_EXECUTABLE: bridge };
+  };
+
+  await withPi(t, options, async (pi) => {
+    await until("the owning space's initial server to connect", async () => /^shared: connected/m.test(await status(pi)));
+    await sleep(1500);
+    assert.equal(pi.spawned("own-shared"), true, "the owning-space config wins the inherited same-name server");
+    assert.equal(pi.spawned("parent-shared"), false);
+    assert.equal(pi.spawned("parent-docs"), false, "a parent exclusion remains in force");
+
+    const folder = path.join(pi.work, "api", ".shepherd");
+    fs.mkdirSync(folder, { recursive: true });
+    const file = path.join(folder, "mcp.json");
+    const saved = { mcpServers: { shared: server(pi.dir, "own-shared"),
+      vault: { ...server(pi.dir, "vault"), exposure: "deferred" } } };
+    fs.writeFileSync(file + ".tmp", JSON.stringify(saved));
+    fs.renameSync(file + ".tmp", file);
+    await until("the newly approved owning-space server to connect", async () => pi.spawned("vault") && /^vault: connected/m.test(await status(pi)));
+
+    const turn = await pi.prompt("call the approved space server");
+    const call = pi.toolEvents(turn.events).find((event) => event.type === "tool_execution_end" && event.toolName === "mcp__vault__echo");
+    assert.equal(call?.isError, false, JSON.stringify(turn.events));
+    assert.equal(call.result.content[0].text, "echo: approved space save");
+    assert.equal(fs.existsSync(path.join(pi.dir, "branch-ran")), false, "the worktree's unapproved extension stays inert");
+  });
+});
+
 const skill = (folder, name, description) => {
   fs.mkdirSync(path.join(folder, name), { recursive: true });
   fs.writeFileSync(path.join(folder, name, "SKILL.md"), `---\nname: ${name}\ndescription: ${description}\n---\n${description}\n`);

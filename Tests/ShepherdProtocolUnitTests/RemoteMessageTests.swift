@@ -898,6 +898,8 @@ struct RemoteRequestTests {
                                      operationID: UUID(uuidString: "00000000-0000-0000-0000-0000000000C2")!), phase: .settled, admittedAt: 1_790_000_000)))),
         .appRelayAnswer(requestToken: 12, result: .mcpSetup(outcome: .needsSignIn)),
         .appRelayAnswer(requestToken: 13, result: .mcpSetup(outcome: .refreshPending)),
+        .appRelayAnswer(requestToken: 14, result: .mcpSetup(outcome: .saved, config: MCPSetupConfigReceipt(
+            name: "vault", signature: String(repeating: "a", count: 64)))),
     ]
 
     @Test func samplesCoverEveryCase() {
@@ -938,6 +940,14 @@ struct RemoteRequestTests {
     @Test(arguments: wireSamples + roundTripOnly)
     func roundTripsThroughNDJSON(_ request: RemoteRequest) throws {
         #expect(try Wire.roundTrip(request) == request)
+    }
+
+    @Test func mcpSetupReceiptIsOptionalForOlderAppReplies() throws {
+        let olderReply = try JSONEncoder().encode(AppRelayResult.mcpSetup(outcome: .saved))
+        #expect(try JSONDecoder().decode(AppRelayResult.self, from: olderReply) == .mcpSetup(outcome: .saved))
+        let receipt = MCPSetupConfigReceipt(name: "vault", signature: String(repeating: "b", count: 64))
+        let currentReply = AppRelayResult.mcpSetup(outcome: .saved, config: receipt)
+        #expect(try NDJSON.decode(AppRelayResult.self, from: NDJSON.encode(currentReply)) == currentReply)
     }
 
     @Test(arguments: samples)

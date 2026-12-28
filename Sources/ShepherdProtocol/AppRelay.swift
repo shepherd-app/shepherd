@@ -36,7 +36,8 @@ public enum AppRelayResult: Codable, Hashable, Sendable {
     case projectExecution(result: ProjectExecutionResult)
     case nativeThread(result: NativeThreadResult)
     /// The user's decision and save stage for `AppRelayJob.mcpSetup`.
-    case mcpSetup(outcome: MCPSetupOutcome)
+    /// Older app clients omit the optional signature; the host keeps their existing review behavior.
+    case mcpSetup(outcome: MCPSetupOutcome, config: MCPSetupConfigReceipt? = nil)
 }
 
 /// This Mac's own app tells its background host what it knows of the paired Macs a Project may

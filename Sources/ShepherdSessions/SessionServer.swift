@@ -6242,7 +6242,13 @@ public final class SessionServer: @unchecked Sendable {
                 self.reply(.error(id: id, code: "review_unavailable", message: "The local Shepherd app did not complete MCP setup review."), to: client)
                 return
             }
-            guard case .mcpSetup(let outcome) = result else {
+            if case .failed("stale_request", _) = result {
+                self.pendingMCPSetups.removeValue(forKey: proposal.id)
+                self.cancellingMCPSetups.remove(proposal.id)
+                self.reply(.error(id: id, code: "stale_request", message: "The approved MCP configuration or requesting thread changed. Submit the proposal again."), to: client)
+                return
+            }
+            guard case .mcpSetup(let outcome, let configReceipt) = result else {
                 self.pendingMCPSetups.removeValue(forKey: proposal.id)
                 self.cancellingMCPSetups.remove(proposal.id)
                 self.reply(.error(id: id, code: "invalid_reply", message: "The local Shepherd app returned an unexpected MCP setup result."), to: client)
@@ -6257,7 +6263,8 @@ public final class SessionServer: @unchecked Sendable {
             let cancelled = self.cancellingMCPSetups.contains(proposal.id)
             Task { @MainActor [weak self, weak client] in
                 guard let self, let client else { return }
-                let requested = cancelled ? false : self.requestMCPSetupRefreshIfCurrent(pending)
+                let requested = cancelled ? false : self.requestMCPSetupRefreshIfCurrent(pending, proposalID: proposal.id,
+                                                                                          scope: proposal.scope, configReceipt: configReceipt)
                 self.queue.async {
                     guard let latest = self.pendingMCPSetups.removeValue(forKey: proposal.id),
                           latest.fd == client.fd, latest.requestID == id,
@@ -6278,7 +6285,7 @@ public final class SessionServer: @unchecked Sendable {
                         self.reply(.error(id: id, code: "stale_request", message: "The requesting thread or its MCP scope changed. Submit the proposal again."), to: client)
                         return
                     }
-                    let finalOutcome: MCPSetupOutcome = requested == true ? .refreshPending : .saved
+                    let finalOutcome: MCPSetupOutcome = cancelled ? .cancelled : (requested == true ? .refreshPending : .saved)
                     self.reply(.mcpSetup(id: id, scope: proposal.scope, outcome: finalOutcome), to: client)
                 }
             }
@@ -6306,7 +6313,8 @@ public final class SessionServer: @unchecked Sendable {
 
     /// Main actor: revalidates the approved save against the live owner and session before requesting a refresh.
     @MainActor
-    private func requestMCPSetupRefreshIfCurrent(_ pending: PendingMCPSetup) -> Bool? {
+    private func requestMCPSetupRefreshIfCurrent(_ pending: PendingMCPSetup, proposalID: UUID,
+                                                  scope: MCPSetupScope, configReceipt: MCPSetupConfigReceipt?) -> Bool? {
         let currentState = state
         guard let current = currentState.agents.first(where: { $0.id == pending.agentID }),
               current.spaceID == pending.ownerSpaceID, !currentState.isDesignAgent(current), current.designID == nil,
@@ -6319,7 +6327,40 @@ public final class SessionServer: @unchecked Sendable {
             currentState.tabs.first(where: { $0.id == current.tabID })?.layout.leaf(withID: paneID)?.sessionID
         }
         guard currentSessionID == pending.sessionID else { return nil }
+        if let configReceipt,
+           !mcpSetupReceiptIsCurrent(configReceipt, proposalID: proposalID, scope: scope, pending: pending, state: currentState) {
+            return nil
+        }
         return requestMCPRefresh(for: pending.agentID)
+    }
+
+    /// Main actor: a successful OAuth result may refresh only the exact entry the app says it saved.
+    /// Older clients omit the receipt and retain their existing non-OAuth save behavior.
+    private func mcpSetupReceiptIsCurrent(_ receipt: MCPSetupConfigReceipt, proposalID: UUID,
+                                          scope: MCPSetupScope, pending: PendingMCPSetup, state: ShepherdState) -> Bool {
+        guard receipt.signature.count == 64,
+              receipt.signature.allSatisfy({ $0.isHexDigit }) else { return false }
+        let file: MCPConfigFile
+        switch scope.kind {
+        case .global:
+            guard pending.destinationSpaceID == nil else { return false }
+            file = mcpConfigFile
+        case .space:
+            guard let spaceID = scope.spaceID, pending.destinationSpaceID == spaceID,
+                  pending.ownerSpaceID == spaceID,
+                  let space = state.spaces.first(where: { $0.id == spaceID && !$0.hidden }) else { return false }
+            let root = space.path == "~" ? hooks.home
+                : (space.path.hasPrefix("~/") ? hooks.home + space.path.dropFirst(1) : space.path)
+            file = MCPConfigFile(url: URL(fileURLWithPath: root, isDirectory: true)
+                .appendingPathComponent(".shepherd", isDirectory: true).appendingPathComponent("mcp.json"))
+        }
+        guard case .document(let document) = file.read(), let entry = document.server(receipt.name) else { return false }
+        let normalizedName = receipt.name.replacingOccurrences(of: "-", with: "_")
+        guard document.servers.filter({ $0.name.replacingOccurrences(of: "-", with: "_") == normalizedName }).count == 1 else {
+            return false
+        }
+        return receipt.signature == MCPSetupConfigSignature.make(proposalID: proposalID, scope: scope,
+                                                                  name: entry.name, entry: entry.json)
     }
 
     /// Server queue: an agent's app tool. Its space and folder are read here; the apps files and

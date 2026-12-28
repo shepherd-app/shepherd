@@ -92,8 +92,20 @@ extension ShepherdViewModel {
                 self.mcpSetupReview = MCPSetupReviewPresentation(proposal: proposal, client: client, answer: answer)
             case .mcpSetupCancelled(let proposalID):
                 if self.mcpSetupReview?.id == proposalID {
+                    self.mcpSetupReview?.cancelOAuth()
                     self.mcpSetupReview?.respond(.cancelled)
                     self.mcpSetupReview = nil
+                }
+                if self.mcpSetupPendingSignIn?.id == proposalID {
+                    self.mcpSetupPendingSignIn?.cancelOAuth()
+                    self.mcpSetupPendingSignIn = nil
+                    if self.mcpSetupGlobalSignIn {
+                        self.mcp.closeSignIn()
+                        self.mcpSetupGlobalSignIn = false
+                    } else {
+                        self.mcpSetupSpaceModel?.closeMCPSignIn()
+                        self.mcpSetupSpaceModel = nil
+                    }
                 }
                 answer(.done(text: "cancelled"))
             }

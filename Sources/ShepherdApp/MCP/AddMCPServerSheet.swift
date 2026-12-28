@@ -62,10 +62,16 @@ struct AddMCPServerSheet: View {
     var scopeNotice: (@MainActor (String) -> String?)?
     var beforeSave: (@MainActor (String, String?) async throws -> Void)?
     var onSaved: (@MainActor (MCPSetupOutcome) -> Void)?
+    var onSavedEntry: (@MainActor (MCPServerEntry) -> Void)?
+    var onOAuthStarted: (@MainActor (MCPServerEntry) -> Void)?
+    var onOAuthCompleted: (@MainActor (MCPServerEntry, Bool) -> Void)?
 
     init(store: MCPStore, initialKind: Kind?, editing: MCPServerEntry?, draft: Draft? = nil, scopeLabel: String? = nil,
          scopeNotice: (@MainActor (String) -> String?)? = nil,
          beforeSave: (@MainActor (String, String?) async throws -> Void)? = nil, onSaved: (@MainActor (MCPSetupOutcome) -> Void)? = nil,
+         onSavedEntry: (@MainActor (MCPServerEntry) -> Void)? = nil,
+         onOAuthStarted: (@MainActor (MCPServerEntry) -> Void)? = nil,
+         onOAuthCompleted: (@MainActor (MCPServerEntry, Bool) -> Void)? = nil,
          close: @escaping () -> Void) {
         self.store = store
         self.project = nil
@@ -76,12 +82,18 @@ struct AddMCPServerSheet: View {
         self.scopeNotice = scopeNotice
         self.beforeSave = beforeSave
         self.onSaved = onSaved
+        self.onSavedEntry = onSavedEntry
+        self.onOAuthStarted = onOAuthStarted
+        self.onOAuthCompleted = onOAuthCompleted
         self.close = close
     }
 
     init(project: ProjectsModel, initialKind: Kind?, editing: MCPServerEntry?, draft: Draft? = nil, scopeLabel: String? = nil,
          scopeNotice: (@MainActor (String) -> String?)? = nil,
          beforeSave: (@MainActor (String, String?) async throws -> Void)? = nil, onSaved: (@MainActor (MCPSetupOutcome) -> Void)? = nil,
+         onSavedEntry: (@MainActor (MCPServerEntry) -> Void)? = nil,
+         onOAuthStarted: (@MainActor (MCPServerEntry) -> Void)? = nil,
+         onOAuthCompleted: (@MainActor (MCPServerEntry, Bool) -> Void)? = nil,
          close: @escaping () -> Void) {
         self.store = nil
         self.project = project
@@ -92,6 +104,9 @@ struct AddMCPServerSheet: View {
         self.scopeNotice = scopeNotice
         self.beforeSave = beforeSave
         self.onSaved = onSaved
+        self.onSavedEntry = onSavedEntry
+        self.onOAuthStarted = onOAuthStarted
+        self.onOAuthCompleted = onOAuthCompleted
         self.close = close
     }
 
@@ -730,17 +745,28 @@ struct AddMCPServerSheet: View {
                     let entry = try build(secrets: &secrets)
                     if let project { try await saveProjectEntries([entry], in: project) }
                     else if let store { try store.save(entry, secrets: secrets, replacing: editing?.name, onlyIfAbsent: beforeSave != nil) }
+                    let savedEntry = project?.mcp.entries.first { $0.name == entry.name } ?? store?.entry(entry.name) ?? entry
+                    onSavedEntry?(savedEntry)
                     if onSaved != nil {
+                        var signInDidNotStart = false
                         if kind == .remote, signIn == .oauth {
+                            onOAuthStarted?(savedEntry)
                             if let project {
-                                project.beginMCPSignIn(entry.name)
+                                project.beginMCPSignIn(savedEntry.name) { [onOAuthCompleted] succeeded in
+                                    onOAuthCompleted?(savedEntry, succeeded)
+                                }
                                 if project.mcpSignIn != nil { setupOutcome = .needsSignIn }
+                                else { setupOutcome = .needsSignIn; signInDidNotStart = true }
                             } else if let store {
-                                store.beginSignIn(entry.name)
+                                store.beginSignIn(savedEntry.name) { [onOAuthCompleted] succeeded in
+                                    onOAuthCompleted?(savedEntry, succeeded)
+                                }
                                 if store.signIn != nil { setupOutcome = .needsSignIn }
+                                else { setupOutcome = .needsSignIn; signInDidNotStart = true }
                             }
                         }
                         onSaved?(setupOutcome)
+                        if signInDidNotStart { onOAuthCompleted?(savedEntry, false) }
                         close()
                     } else {
                         close()

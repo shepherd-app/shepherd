@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import ShepherdCore
 
 private struct MCPSetupAnyCodingKey: CodingKey {
@@ -100,6 +101,36 @@ public struct MCPSetupProposal: Codable, Hashable, Sendable, Identifiable {
         self.scope = scope
         self.draft = draft
         self.expiresAt = expiresAt
+    }
+}
+
+/// Sanitized proof that the app saved one user-reviewed settings entry. It contains no server
+/// definition or credentials, only the name and a one-way signature for the host to recheck.
+public struct MCPSetupConfigReceipt: Codable, Hashable, Sendable {
+    public var name: String
+    public var signature: String
+
+    public init(name: String, signature: String) {
+        self.name = name
+        self.signature = signature
+    }
+}
+
+/// A one-way receipt for the exact settings entry the person saved. The digest is carried only
+/// between Shepherd's app and its host; it never appears in an agent-facing tool result.
+public enum MCPSetupConfigSignature {
+    private struct Payload: Encodable {
+        var proposalID: UUID
+        var scope: MCPSetupScope
+        var name: String
+        var entry: [String: JSONValue]
+    }
+
+    public static func make(proposalID: UUID, scope: MCPSetupScope, name: String, entry: [String: JSONValue]) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let data = (try? encoder.encode(Payload(proposalID: proposalID, scope: scope, name: name, entry: entry))) ?? Data()
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 }
 

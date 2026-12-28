@@ -702,14 +702,14 @@ final class MCPStore {
     // MARK: Sign-in
 
     /// Opens the sign-in sheet for a server and starts it: pi's own `mcp login`.
-    func beginSignIn(_ name: String) {
+    func beginSignIn(_ name: String, completed: @escaping @MainActor (Bool) -> Void = { _ in }) {
         guard let entry = document.server(name), let url = entry.url.flatMap(URL.init(string:)) else { return }
         closeSignIn()
         let flow = MCPSignInFlow(
             server: name, url: url,
             run: { [weak self] arguments, onLine in await self?.runCLI(arguments, timeout: MCPSignInFlow.timeout + 10, onLine: onLine) },
             openURL: dependencies.openURL, copy: dependencies.copy,
-            finished: { [weak self] in self?.refresh() })
+            finished: { [weak self] in self?.refresh() }, completed: completed)
         signIn = flow
         flow.start()
     }

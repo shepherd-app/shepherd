@@ -410,7 +410,7 @@ extension SessionServer {
               let (session, _) = rpcSession(sessionID), session.isAlive, session.launchAgentID == agentID,
               let agent = store.state.agents.first(where: { $0.id == agentID }), agent.engine != nil, agent.engine != .pi,
               agent.sideChatOf == nil, agent.coordinatorFor == nil, agent.designID == nil, agent.automationOrigin == nil,
-              !store.state.isProjectCoordinator(agentID), !store.state.isProjectWorker(agentID) else { return }
+              !store.state.isProjectCoordinator(agentID), mcpRefreshProjectWorkerIsCurrent(agentID, in: store.state) else { return }
         pendingMCPRefreshes[agentID] = sessionID
         restartForMCPRefresh(agentID)
     }
@@ -422,7 +422,7 @@ extension SessionServer {
               let (session, thread) = rpcSession(requestedSession), session.isAlive, session.launchAgentID == agentID,
               let agent = store.state.agents.first(where: { $0.id == agentID }), let engine = agent.engine, engine != .pi,
               agent.sideChatOf == nil, agent.coordinatorFor == nil, agent.designID == nil, agent.automationOrigin == nil,
-              !store.state.isProjectCoordinator(agentID), !store.state.isProjectWorker(agentID) else {
+              !store.state.isProjectCoordinator(agentID), mcpRefreshProjectWorkerIsCurrent(agentID, in: store.state) else {
             pendingMCPRefreshes.removeValue(forKey: agentID)
             return
         }
