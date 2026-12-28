@@ -445,6 +445,12 @@ extension HostChildren {
         return idle ? "\(body)\nIt failed before doing any work, so the cause is its model or provider (sign-in, version, model id), not the task. Starting it again with the same model fails the same way: tell the user, or use another model they named." : body
     }
 
+    /// A launch prompt the helper died before answering: it may have read the task first. Composed once, at
+    /// the exit, so the notice, the record and the caller agree on possible execution and where to inspect.
+    static func exitBeforeAckMessage(harness: String, detail: String, sessionFile: String) -> String {
+        "\(harness) exited before acknowledging the helper's task (\(detail)), so whether it began the task is unknown: it may have read or changed files before it exited. Look at \(sessionFile) and the working folder before deciding what to do next."
+    }
+
     func finish(_ run: Run, code: Int32?, signal: Int32?, expected: ChildGate? = nil) {
         lock.withLock {
             guard !run.exited, expected == nil || run.closed === expected else { return }
@@ -460,7 +466,15 @@ extension HostChildren {
                     if let rejection = run.launchRejection { run.error = rejection.description }
                     else {
                         let how = signal.map { "SIG\(String(cString: strsignal($0)).uppercased())" } ?? code.map(String.init) ?? "null"
-                        run.error = "Child exited before clean settlement (\(how))\(stderr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : ": \(stderr)")"
+                        let exit = "Child exited before clean settlement (\(how))\(stderr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : ": \(stderr)")"
+                        // A launch prompt still waiting for its first answer: the task was sent, so the exit
+                        // leaves whether it began unknown. Classified here, before the record saves and the
+                        // single notice goes out, so all three agree; the caller passes this through unwrapped.
+                        if let id = run.launchPromptID, let waiter = run.waiting[id], waiter.result == nil {
+                            run.error = Self.exitBeforeAckMessage(harness: Self.harnessName(run.engine), detail: exit, sessionFile: run.sessionFile)
+                        } else {
+                            run.error = exit
+                        }
                     }
                 }
             } else { run.state = "complete" }
