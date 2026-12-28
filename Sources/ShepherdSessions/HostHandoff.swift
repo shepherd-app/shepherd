@@ -72,6 +72,9 @@ public struct HostHandoff: Codable, @unchecked Sendable {
     /// A move to another harness that waits for its run's next boundary.
     struct Move: Codable { var agentID: AgentID; var operationID: UUID; var target: AgentEngine; var model: String }
 
+    /// An MCP refresh that must remain attached to the engine session that requested it.
+    struct MCPRefresh: Codable { var agentID: AgentID; var sessionID: SessionID }
+
     /// What the server itself holds for its agents, beside their threads.
     struct Held: Codable {
         var deliveries: [Delivery] = []
@@ -83,6 +86,8 @@ public struct HostHandoff: Codable, @unchecked Sendable {
         var moves: [Move] = []
         var designMerges: [DesignID: DesignGitMergeRun] = [:]
         var continueOnSwitchedAccount: Set<AgentID> = []
+        /// Optional so a host built before MCP refresh handoff can still be adopted.
+        var mcpRefreshes: [MCPRefresh]?
     }
 
     var version = HostHandoff.version

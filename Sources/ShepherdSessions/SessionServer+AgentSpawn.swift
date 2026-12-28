@@ -18,6 +18,8 @@ public struct AgentSpawn {
     /// The model this start takes whatever its session says (Use another model), taken only
     /// once the launch line is built.
     public var takeModelOverride: () -> String? = { nil }
+    /// A handoff refresh can keep its effective reasoning level without persisting it as a new preference.
+    var takeThinkingOverride: () -> ThinkingLevel? = { nil }
     /// A Project follow-up restores exactly this proven conversation, or refuses (`AgentSpawnRefused`).
     public var requiredHistoryEntryID: String?
     /// A reason to start no pi at all: the agent keeps its place with it (a missing folder).
@@ -300,7 +302,7 @@ extension SessionServer {
                         return listing.defaultModel ?? listing.models.first
                     }.value
                 }
-                let thinking = agent.thinkingLevel ?? inherited?.thinking.flatMap(ThinkingLevel.init(rawValue:))
+                let thinking = spawn.takeThinkingOverride() ?? agent.thinkingLevel ?? inherited?.thinking.flatMap(ThinkingLevel.init(rawValue:))
                 var launch = AgentHarnessLaunch(model: model, thinking: thinking, userHome: pi.userHome, socketPath: socketPath,
                                                 instructionsDirectory: instructions.directory)
                 launch.requiresFast = spawn.requiresFast

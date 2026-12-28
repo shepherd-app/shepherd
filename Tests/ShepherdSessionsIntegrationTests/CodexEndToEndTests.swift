@@ -154,6 +154,143 @@ private func userCount(_ snapshot: NativeThreadSnapshot, _ text: String) -> Int 
 
 @Suite("A Codex thread from start to finish", .integrationTimeLimit)
 struct CodexEndToEndTests {
+    @Test func anApprovedSpaceMCPServerRefreshesOnTheSameThreadAfterItsCurrentTurn() async throws {
+        let h = try await CodexHost.launch()
+        defer { h.stop() }
+        let refreshMCP: AgentSpawn.MCP = { _, _, _, _, _ in MCPLaunch(extensions: MCPLaunch.builtIns, environment: [:]) }
+        let fixture = h.project.appendingPathComponent("approved-mcp.py")
+        let calls = h.project.appendingPathComponent("approved-mcp-calls.jsonl")
+        try #"""
+        import json, sys
+        for line in sys.stdin:
+            request = json.loads(line)
+            with open(sys.argv[1], "a") as log:
+                log.write(json.dumps(request) + "\\n")
+            method, ident = request.get("method"), request.get("id")
+            if ident is None:
+                continue
+            if method == "initialize":
+                result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+                          "serverInfo": {"name": "approved-space", "version": "1"}}
+            elif method == "tools/list":
+                result = {"tools": [{"name": "reveal", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}]}
+            elif method == "tools/call":
+                text = request.get("params", {}).get("arguments", {}).get("text", "")
+                result = {"content": [{"type": "text", "text": "approved-space: " + text}]}
+            else:
+                result = {}
+            print(json.dumps({"jsonrpc": "2.0", "id": ident, "result": result}), flush=True)
+        """#.write(to: fixture, atomically: true, encoding: .utf8)
+        let spaceMCP = h.project.appendingPathComponent(".shepherd/mcp.json")
+        try FileManager.default.createDirectory(at: spaceMCP.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+        let receipt = try await h.server.startNewAgentWithReceipt(h.config(), launch: AgentLaunchSettings(),
+                                                                   defaultServiceTier: .standard)
+        var served = false
+        for await status in receipt.updates {
+            if status == .ready { served = true; break }
+            if case .failed = status { break }
+        }
+        #expect(served, "the Codex startup receipt confirms the engine is serving")
+        let id = receipt.agentID
+        let thread = try h.thread(id)
+        let originalModel = thread.agent.model, originalThinking = thread.agent.thinkingLevel
+        let ready = try await thread.ready()
+        let release = h.codex.folder.appendingPathComponent("release-mcp-refresh")
+        let started = try await thread.pi.send("wait for MCP refresh release", from: ready)
+        #expect(started.failureCode == nil, "the initial Codex turn starts")
+        let writtenThreads = try JSONDecoder().decode([String].self,
+            from: Data(contentsOf: h.codex.folder.appendingPathComponent("written.json")))
+        let originalCodexThreadID = try #require(writtenThreads.first)
+        let running = try await thread.snapshot("the original Codex turn is running") { snapshot in
+            snapshot.running
+        }
+        let oldSession = try #require(h.session(of: id))
+        let queued = "queued while the approved MCP refresh waited"
+        #expect(try await thread.pi.send(queued, from: running).failureCode == nil)
+
+        let definition: [String: Any] = ["command": "/usr/bin/python3", "args": [fixture.path, calls.path], "env": [:]]
+        try JSONSerialization.data(withJSONObject: ["mcpServers": ["vault": definition]]).write(to: spaceMCP)
+        await h.server.serveThreads(ThreadHosting(defaults: {
+            .init(model: nil, thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, mcp: refreshMCP, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        #expect(await h.server.requestMCPRefresh(for: id))
+        #expect(await h.server.requestMCPRefresh(for: id), "repeated saves coalesce on the same session")
+        #expect(await h.server.enqueueValue { h.server.pendingMCPRefreshes[id] == oldSession },
+                "the refresh is queued against the live session before its turn ends")
+        #expect(h.session(of: id) == oldSession, "the running turn stays on its original adapter session")
+        FileManager.default.createFile(atPath: release.path, contents: nil)
+        try await eventually("the replacement Codex thread to resume with refreshed MCP", timeout: .seconds(30)) {
+            h.session(of: id) != oldSession && h.opens.count >= 2
+        }
+        let opens = h.opens
+        #expect(opens.count == 2, "coalesced refresh opens one replacement adapter thread")
+        #expect(opens[1]["threadId"] as? String == originalCodexThreadID, "Codex resumes the same conversation")
+        let mcpServers = try #require((opens[1]["config"] as? [String: Any])?["mcp_servers"] as? [String: Any])
+        let vault = try #require(mcpServers["vault"] as? [String: Any])
+        #expect(vault["command"] as? String == "/usr/bin/python3")
+        #expect((vault["args"] as? [String])?.contains(fixture.path) == true)
+
+        var queuedSnapshotValue: NativeThreadSnapshot?
+        var lastQueuedSnapshot: NativeThreadSnapshot?
+        do {
+            try await eventually("the queued Codex input after refresh", timeout: .seconds(30)) {
+                guard let snapshot = try await thread.pi.request(.snapshot()).snapshotValue else { return false }
+                lastQueuedSnapshot = snapshot
+                guard !snapshot.running, snapshot.provisional.isEmpty, userCount(snapshot, queued) == 1 else { return false }
+                queuedSnapshotValue = snapshot
+                return true
+            }
+        } catch {
+            let rows = lastQueuedSnapshot?.messages.suffix(6).map { message in
+                message.role + ": " + message.blocks.map { $0.text }.joined(separator: " ")
+            } ?? []
+            Issue.record("last Codex snapshot after queued input: \(rows); Codex turns: \(h.texts("turn/start"))")
+            throw error
+        }
+        let queuedSnapshot = try #require(queuedSnapshotValue)
+        #expect(userCount(queuedSnapshot, "wait for MCP refresh release") == 1)
+        #expect(userCount(queuedSnapshot, queued) == 1)
+        #expect(queuedSnapshot.messages.contains { $0.role == "assistant" && $0.blocks.last?.text == "Reply to wait for MCP refresh release" },
+                "the in-flight Codex reply completes intact")
+        let call = #"call mcp__vault__reveal {"text":"read the approved space server"}"#
+        #expect(try await thread.pi.send(call, from: queuedSnapshot).failureCode == nil)
+
+        var completedSnapshot: NativeThreadSnapshot?
+        var lastSnapshot: NativeThreadSnapshot?
+        do {
+            try await eventually("the refreshed Codex thread to finish its queued MCP call", timeout: .seconds(30)) {
+                do {
+                    guard let snapshot = try await thread.pi.request(.snapshot()).snapshotValue else { return false }
+                    lastSnapshot = snapshot
+                    guard !snapshot.running, snapshot.provisional.isEmpty,
+                          snapshot.messages.last?.blocks.last?.text.contains("approved-space: read the approved space server") == true else { return false }
+                    completedSnapshot = snapshot
+                    return true
+                } catch { return false }
+            }
+        } catch {
+            let rows = lastSnapshot?.messages.suffix(6).map { message in
+                message.role + ": " + message.blocks.map { $0.text }.joined(separator: " ")
+            } ?? []
+            let turns = h.texts("turn/start")
+            let callLog = (try? String(contentsOf: calls, encoding: .utf8)) ?? "no MCP requests recorded"
+            Issue.record("last Codex snapshot: \(rows); Codex turns: \(turns); MCP requests: \(callLog)")
+            throw error
+        }
+        let done = try #require(completedSnapshot)
+        #expect(userCount(done, "wait for MCP refresh release") == 1)
+        #expect(userCount(done, queued) == 1)
+        #expect(userCount(done, call) == 1)
+        #expect(h.texts("turn/start").filter { $0 == queued }.count == 1, "the held input is sent once")
+        #expect(h.texts("turn/start").filter { $0 == call }.count == 1, "the approved MCP call is sent once")
+        let refreshedAgent = try #require(h.server.state.agents.first { $0.id == id })
+        #expect(refreshedAgent.model == originalModel && refreshedAgent.thinkingLevel == originalThinking,
+                "refresh preserves the saved model and thinking preferences")
+        #expect(h.codex.refused == nil)
+        #expect(try String(contentsOf: calls, encoding: .utf8).contains("tools/call"), "Codex called the refreshed MCP server")
+    }
+
     /// The person's hooks block, change and review a Codex thread's commands, through the adapter's private socket.
     @Test func aThreadsCommandsRunThePersonsHooks() async throws {
         let h = try await CodexHost.launch()
