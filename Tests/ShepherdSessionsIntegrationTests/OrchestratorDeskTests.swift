@@ -353,13 +353,7 @@ struct OrchestratorDeskTests {
         ]), from: s.lead)
 
         // 1. Pi (anthropic) hits limit -> skips claude:anthropic/... (same provider) and switches to Muse (meta).
-        try await s.dispatch(.init(title: "Cross harness", brief: "limit", model: "anthropic/claude-opus-4-5"))
-        try await eventuallyOnMain("W1's thread", timeout: .seconds(30)) { s.thread(1) != nil }
-        let worker = try #require(s.thread(1)?.id)
-        let branch = s.record[1]?.branch
-        let worktree = s.thread(1)?.worktreePath
-        let agentsBefore = s.h.server.state.agents.count
-        let workBefore = s.record.work.count
+        try await s.dispatch(.init(title: "Cross harness", brief: "limit", model: "anthropic/claude-sonnet"))
         try await s.finishes(1)
         try await eventuallyOnMain("W1 to move from Pi to Muse", timeout: .seconds(40)) {
             s.record[1]?.model == "muse:meta/muse-spark-1.3" && s.thread(1)?.engine == .muse
@@ -367,15 +361,10 @@ struct OrchestratorDeskTests {
         try await eventuallyOnMain("Muse to receive continuation prompt", timeout: .seconds(30)) {
             ((try? String(contentsOf: museLog, encoding: .utf8)) ?? "").contains("you now run on muse:meta/muse-spark-1.3")
         }
-        #expect(s.record[1]?.threadID == worker, "the same live worker thread moves, in place")
-        #expect(s.record[1]?.branch == branch, "its branch is unchanged")
-        #expect(s.thread(1)?.worktreePath == worktree, "its worktree is unchanged")
-        #expect(s.record.work.count == workBefore, "no duplicate work item is dispatched")
-        #expect(s.h.server.state.agents.count == agentsBefore, "no duplicate thread is started")
 
         // 2. Disable Muse so its saved fallback is now unavailable -> skips same provider AND unavailable Muse, switches to Antigravity (google).
         s.h.server.setHarnesses(["pi": true, "claude": true, "muse": false, "antigravity": true, "kestrel": false, "codex": false])
-        try await s.dispatch(.init(title: "Skip unavailable", brief: "limit", model: "anthropic/claude-opus-4-5"))
+        try await s.dispatch(.init(title: "Skip unavailable", brief: "limit", model: "anthropic/claude-sonnet"))
         try await s.finishes(2)
         try await eventuallyOnMain("W2 to skip unavailable Muse and move to Antigravity", timeout: .seconds(40)) {
             s.record[2]?.model == "antigravity:google/gemini-4-neon-high" && s.thread(2)?.engine == .antigravity
@@ -410,12 +399,16 @@ struct OrchestratorDeskTests {
         try await eventuallyOnMain("W1's thread", timeout: .seconds(30)) { s.thread(1) != nil }
         let worker = try #require(s.thread(1)?.id)
         let branch = s.record[1]?.branch
+        let worktree = s.thread(1)?.worktreePath
+        let agentsBefore = s.h.server.state.agents.count
         try await s.finishes(1)
         try await eventuallyOnMain("W1 to move from Pi to Muse on its printed quota", timeout: .seconds(40)) {
             s.record[1]?.model == "muse:meta/muse-spark-1.3" && s.thread(1)?.engine == .muse
         }
         #expect(s.record[1]?.threadID == worker, "the same live worker thread moves, in place")
         #expect(s.record[1]?.branch == branch, "its branch is unchanged")
+        #expect(s.thread(1)?.worktreePath == worktree, "its worktree is unchanged")
+        #expect(s.h.server.state.agents.count == agentsBefore, "no duplicate thread is started")
         #expect(s.record[1]?.state == .working, "the work goes on rather than settling")
         #expect(s.record.updates.isEmpty, "the lead is not interrupted by the move")
         #expect(s.record.work.count == 1, "no duplicate work item is dispatched")
