@@ -9530,6 +9530,9 @@ public final class SessionServer: @unchecked Sendable {
                 return
             }
             failure = thread.turnFailure
+            // The settled turn's own last words, captured with its failure: judging the turn later must
+            // never block on the server queue, nor mistake a newer turn's words for these.
+            settledTurnEvidence[agentID] = (thread.turnSequence, thread.settledAssistantText)
             scheduleAutomationCleanup(agentID: agentID)
         }
         if let index = store.state.agents.firstIndex(where: { $0.id == agentID }) {
@@ -9579,6 +9582,9 @@ public final class SessionServer: @unchecked Sendable {
 
     /// Server queue: where each thread rested when a card went up outside a run (its turn count and status).
     private var restedUnderCard: [AgentID: (turn: Int, status: AgentStatus)] = [:]
+    /// Server queue: each settled turn's own last assistant message by value (its turn count and words), read
+    /// back only while no newer turn began. Memory-only: a restart takes over with no stale evidence.
+    var settledTurnEvidence: [AgentID: (turn: Int, text: String?)] = [:]
 
     /// Server queue: a goal that no longer waits, with no question open, takes its thread out of Needs you.
     private func endRestoredGoalWait(_ agentID: AgentID) {

@@ -85,6 +85,11 @@
   "limit"  a "flaky" turn whose failure is Anthropic's usage limit (a 429 rate_limit_error from
            provider "anthropic"), which pi doesn't retry here; "limit again" hits it again when the
            turn is continued
+  "quota-text"  a turn that ends well but only to say the provider's quota ran out, as Antigravity
+           does when it prints its quota notice instead of failing the turn
+  Framed sends ("[from: ...] <brief>", as an Orchestrator's send arrives) match briefs by the
+           words under the header, as an unframed turn would.
+  "quota-fenced"  a successful turn whose report only shows a quota error as a fenced example
   "stall"  a turn that sends its request and hears nothing back until `abort`, which ends it
            with an aborted reply, as pi ends a request it stopped
   "/shepherd-retry <ms>" Shepherd's Retry, as the status extension runs it in pi: pi answers
@@ -874,6 +879,9 @@ FLAKY = {"failed": False}
 
 USAGE_LIMIT = ('429 {"type":"error","error":{"type":"rate_limit_error",'
                '"message":"This request would exceed your account\'s rate limit. Please try again later."}}')
+QUOTA_TEXT = ("Individual quota reached. Please upgrade your subscription to increase your limits. "
+              "Resets in 3h 12m.")
+QUOTA_FENCED = "Fixed the handler. For example:\n```\nquota exceeded\n```\nAll covered."
 
 
 def flaky_turn(message):
@@ -958,6 +966,25 @@ time.sleep(25)
     emit({"type": "agent_settled"})
     if os.environ.get("STUB_PI_FLAKY_SETTLED_GATE"):
         wait_for_file(os.environ["STUB_PI_FLAKY_SETTLED_GATE"])
+
+
+def quota_text_turn(message, answer=QUOTA_TEXT):
+    """A "quota-text" turn: ends well, but only to say the provider's quota ran out."""
+    emit({"type": "agent_start"})
+    emit({"type": "turn_start"})
+    emit({"type": "message_start", "message": message})
+    emit({"type": "message_end", "message": message})
+    MESSAGES.append(message)
+    STATE["messageCount"] = len(MESSAGES)
+    emit({"type": "message_start", "message": {"role": "assistant", "content": []}})
+    final = {"role": "assistant", "content": [{"type": "text", "text": answer}], "stopReason": "stop",
+             "timestamp": now_ms()}
+    emit({"type": "message_end", "message": final})
+    emit({"type": "turn_end", "message": final, "toolResults": []})
+    MESSAGES.append(final)
+    STATE["messageCount"] = len(MESSAGES)
+    emit({"type": "agent_end", "messages": [final], "willRetry": False})
+    emit({"type": "agent_settled"})
 
 
 RECOVERY_RECEIPTS = {}
@@ -2163,6 +2190,8 @@ for raw in sys.stdin.buffer:
             RUN["thread"] = threading.Thread(target=agent_run, args=((message, cmd.get("images") or [], now_ms()),), daemon=True)
             RUN["thread"].start()
             continue
+        # An Orchestrator's send arrives framed; the briefs below match the words under the header.
+        message = re.sub(r"^\[from: [^\]]*\] ", "", message, count=1)
         # An Orchestrator's worker gets its brief with how to finish under it.
         if message.startswith("stall\n"):
             message = "stall"
@@ -2249,6 +2278,17 @@ for raw in sys.stdin.buffer:
             turn_thread.start()
         elif message == "stream":
             turn_thread = threading.Thread(target=paced_turn, args=(message,), daemon=True)
+            turn_thread.start()
+        elif message.startswith("quota-text"):
+            turn_aborted = False
+            turn_thread = threading.Thread(target=quota_text_turn, args=(user_message(message, cmd.get("images") or [], now_ms()),),
+                                           daemon=True)
+            turn_thread.start()
+        elif message.startswith("quota-fenced"):
+            turn_aborted = False
+            turn_thread = threading.Thread(target=quota_text_turn, args=(user_message(message, cmd.get("images") or [], now_ms()),
+                                                                         QUOTA_FENCED),
+                                           daemon=True)
             turn_thread.start()
         elif message.startswith("flaky") or message.startswith("limit"):
             turn_aborted = False
