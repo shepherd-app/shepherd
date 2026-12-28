@@ -555,4 +555,59 @@ struct OrchestratorPlacementTests {
         let restored = try JSONDecoder().decode(OrchestratorWork.self, from: JSONSerialization.data(withJSONObject: old))
         #expect(restored.requestedHost == nil && restored.placement == nil)
     }
+
+    @Test func remotePullCheckOnlyTransitionsPreservePlacement() throws {
+        var record = FleetDispatchRecord(id: remote.dispatchID, parentHostID: UUID(), parentHostName: "sender",
+            targetHostID: remote.hostID, state: .delivering, title: "Ship", task: "Run", repoKey: remote.repoKey,
+            commitSHA: remote.commit, branch: "fleet/ship", model: "codex:openai/gpt", thinking: "high", remoteAgentID: AgentID(), resultText: "report", createdAt: 0)
+        record.orchestratorWork = 1
+        record.workerRevision = 5
+        record.workerStarted = true
+        let head = String(repeating: "d", count: 40)
+        record.resultBranchFacts = .init(branch: "fleet/ship", head: head)
+        var lead = try claimed()
+        lead.observeRemote(1, dispatch: remote.dispatchID, record: record, at: now)
+        #expect(lead[1]?.state == .inReview)
+        let before = try #require(lead[1]?.placement)
+        let url = "https://github.com/team/web/pull/8"
+        let seen = OrchestratorPullRequest(number: 8, url: url, merged: false, head: head, checks: .pending, availability: .open)
+        let discovered = lead.observeRemotePull(try #require(lead[1]), seen, at: now)
+        #expect(discovered)
+        // CI finishes: same PR, only checks change.
+        var passed = seen
+        passed.checks = .passed
+        let finished = lead.observeRemotePull(try #require(lead[1]), passed, at: now)
+        #expect(finished)
+        #expect(lead[1]?.placement == before)
+        #expect(lead[1]?.pullRequest?.checks == .passed)
+        // A partial read clears checks but keeps the PR identity.
+        var cleared = passed
+        cleared.checks = nil
+        let partial = lead.observeRemotePull(try #require(lead[1]), cleared, at: now)
+        #expect(partial)
+        #expect(lead[1]?.placement == before)
+        #expect(lead[1]?.pullRequest?.checks == nil)
+        #expect(lead[1]?.pullRequest?.number == 8 && lead[1]?.pullRequest?.head == head)
+        // An outage keeps the identity, never the green checks.
+        let gap = lead.observeRemotePull(try #require(lead[1]), nil, at: now)
+        #expect(gap)
+        #expect(lead[1]?.placement == before)
+        #expect(lead[1]?.pullRequest?.availability == nil)
+        #expect(lead[1]?.pullRequest?.number == 8 && lead[1]?.pullRequest?.head == head)
+        // Recovery applies again.
+        let recovered = lead.observeRemotePull(try #require(lead[1]), passed, at: now)
+        #expect(recovered)
+        #expect(lead[1]?.placement == before)
+        // Actual identity changes refuse: a moved head, another PR.
+        var moved = passed
+        moved.head = String(repeating: "e", count: 40)
+        let movedHead = lead.observeRemotePull(try #require(lead[1]), moved, at: now)
+        #expect(!movedHead)
+        var other = passed
+        other.number = 9
+        other.url = "https://github.com/team/web/pull/9"
+        let otherPR = lead.observeRemotePull(try #require(lead[1]), other, at: now)
+        #expect(!otherPR)
+        #expect(lead[1]?.pullRequest == passed && lead[1]?.placement == before)
+    }
 }

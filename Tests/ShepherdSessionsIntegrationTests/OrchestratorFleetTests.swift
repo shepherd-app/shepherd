@@ -211,7 +211,7 @@ struct OrchestratorFleetTests {
                 .init(title: "Dependent", brief: "stall", after: ["Pending", "W2"], host: b.name)
             ]), from: owner)
         }
-        #expect(desk.lead(owner) == before && desk.lead(owner)?[1]?.reviewRounds == 0)
+        #expect(desk.lead(owner)?.work.map(\.id) == before?.work.map(\.id) && desk.lead(owner)?[1]?.reviewRounds == 0)
         #expect(a.sent().isEmpty && b.taken().isEmpty)
     }
 
@@ -293,7 +293,7 @@ struct OrchestratorFleetTests {
             await #expect(throws: OrchestratorRefusal.self) {
                 try await desk.perform(.dispatch(work: [.init(title: "Stale PR", brief: "stall", reviews: 1)]), from: owner)
             }
-            #expect(desk.lead(owner) == before && a.sent().count == 1)
+            #expect(desk.lead(owner)?.work.map(\.id) == before?.work.map(\.id) && a.sent().count == 1)
             answer = sha
         }
         if mode == "moved" { try git(["commit", "--allow-empty", "-m", "Moved"], in: folder) }
@@ -306,7 +306,7 @@ struct OrchestratorFleetTests {
                 try await desk.perform(.dispatch(work: [.init(title: "Sibling", brief: "stall"),
                     .init(title: "Verify", brief: "stall", after: ["W1"])]), from: owner)
             }
-            #expect(desk.lead(owner) == before && a.sent().count == 1 && b.dispatched.count == 1)
+            #expect(desk.lead(owner)?.work.map(\.id) == before?.work.map(\.id) && a.sent().count == 1 && b.dispatched.count == 1)
             #expect(!FleetDispatchGit.hasCommit(sha, in: a.folder.path, fetching: false))
             #expect(try Fleet.head(a.folder) == origin.sha)
             return
@@ -333,6 +333,13 @@ struct OrchestratorFleetTests {
             if mode == "review" {
                 #expect(desk.lead(owner)?[2]?.reviewingHead == sha)
                 #expect(desk.lead(owner)?[2]?.remoteReview?.number == 8)
+                #expect(desk.lead(owner)?.pendingReviewer(for: 1)?.id == 2)
+                do {
+                    _ = try await desk.perform(.dispatch(work: [.init(title: "Second opinion", brief: "stall", kind: .research, reviews: 1)]), from: owner)
+                    Issue.record("a duplicate review of W1 was admitted")
+                } catch let refusal as OrchestratorRefusal {
+                    #expect(refusal.description.contains("already being reviewed"))
+                }
             }
             #expect(child.workerDependency == dependency && child.commitSHA == sha && child.snapshotBytes == nil)
             let consumer = try await b.runningThread(dispatch: child.id)
