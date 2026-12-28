@@ -607,7 +607,7 @@ extension HostChildren {
         // The helper's own start: its process opening its session and model, then taking the prompt. Each step has its own
         // bound, so one that fails here failed to start, whatever stopped it. Until the prompt is sent no model request
         // exists; after it, only the helper's own signals say whether it took the task (`unacknowledged`).
-        var opening = false, unacknowledged = false
+        var opening = false, unacknowledged = false, exitedBeforeAck = false
         func starting<T>(_ step: () throws -> T) throws -> T {
             opening = true
             let value = try step()
@@ -674,7 +674,7 @@ extension HostChildren {
             if !images.isEmpty { fields["images"] = images }
             opening = true
             do { try command(run, "prompt", fields, timeout: configuration.promptBound, expected: closed, resuming: question) }
-            catch let failure as Failure where failure.code == Self.unanswered {
+            catch let failure as Failure where failure.code == Self.unanswered || failure.code == Self.exitedUnanswered {
                 // Cancellation takes precedence over uncertainty: a prompt withdrawn by a stop, or begun
                 // as its parent went away, was not abandoned, so it reports that instead of asking
                 // whether the task began.
@@ -682,7 +682,7 @@ extension HostChildren {
                     let stopped = lock.withLock({ run.error }).flatMap { $0.isEmpty ? nil : $0 }
                     throw Failure(stopped ?? "Parent session ended or dispatch cancelled")
                 }
-                unacknowledged = true
+                if failure.code == Self.exitedUnanswered { exitedBeforeAck = true } else { unacknowledged = true }
                 throw failure
             }
             opening = false
@@ -698,6 +698,9 @@ extension HostChildren {
             if unacknowledged {
                 // Sent, never acknowledged, and no sign of a turn: it may still have read the task before it was stopped.
                 failure = "\(harness) didn't acknowledge the helper's task in time, so Shepherd stopped it. Whether it began the task is unknown: it may have read or changed files before it stopped. Look at \(run.sessionFile) and the working folder before deciding what to do next."
+            } else if exitedBeforeAck {
+                // Sent, and the helper died before answering: it may have read the task first.
+                failure = "\(harness) exited before acknowledging the helper's task (\(failure)), so whether it began the task is unknown: it may have read or changed files before it exited. Look at \(run.sessionFile) and the working folder before deciding what to do next."
             } else if opening, (error as? Failure)?.code == Self.unanswered {
                 failure = "\(harness) didn't finish starting the helper in time (\(failure)), so Shepherd stopped it before it was given its task. Check that \(harness) is installed and signed in, or pass another model. Nothing was started in its place."
             }
@@ -710,6 +713,8 @@ extension HostChildren {
             lock.withLock {
                 if opening, run.closed === closed, !run.cancelled, current(run), cancellation?.isCancelled != true { run.stalled = true }
             }
+            // The process is gone, so stop() below can't carry the reason into the record: write it directly.
+            if exitedBeforeAck { lock.withLock { if run.closed === closed { run.error = failure; save(run) } } }
             stop(run, reason: failure, expected: closed)
             throw Failure(failure)
         }

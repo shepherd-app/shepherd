@@ -15,8 +15,9 @@ struct HostChildLaunchTests {
 
     /// Speaks just enough of the RPC wire to open a session, take one prompt and settle; `HELPER_FIXTURE` makes it leave
     /// at once (`exit`), never answer (`hang`), finish its turn without acknowledging the prompt (`noack`), take the prompt
-    /// and say nothing (`mute`), take it and say nothing while ignoring SIGTERM (`defiant`), or finish a message and then
-    /// refuse the prompt (`weak-negative`).
+    /// and say nothing (`mute`), take it and say nothing while ignoring SIGTERM (`defiant`), finish a message and then
+    /// refuse the prompt (`weak-negative`), refuse the prompt before its turn (`reluctant`), refuse it and hang (`refuse`,
+    /// `reject-hang`), refuse it and leave (`refuse-exit`), or die on it (`die-on-prompt`).
     private static let helper = #"""
         #!/bin/sh
         case "$HELPER_FIXTURE" in
@@ -51,6 +52,18 @@ struct HostChildLaunchTests {
                   printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"fixture weak"}],"stopReason":"stop"}}'
                   printf '{"type":"response","id":"%s","success":false,"error":"negative acknowledgement"}\n' "$id"
                   continue;;
+                reluctant)
+                  printf '{"type":"response","id":"%s","success":false,"error":"negative acknowledgement"}\n' "$id"
+                  printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"fixture done"}],"stopReason":"stop"}}'
+                  printf '%s\n' '{"type":"agent_settled"}'
+                  continue;;
+                reject-hang|refuse)
+                  printf '{"type":"response","id":"%s","success":false,"error":"refused: fixture busy"}\n' "$id"
+                  exec /bin/sleep 600;;
+                refuse-exit)
+                  printf '{"type":"response","id":"%s","success":false,"error":"refused: fixture busy"}\n' "$id"
+                  exit 3;;
+                die-on-prompt) echo "fixture: died on prompt" >&2; exit 3;;
               esac
               if [ "$HELPER_FIXTURE" != noack ]; then printf '{"type":"response","id":"%s","success":true}\n' "$id"; fi
               printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"fixture done"}],"stopReason":"stop"}}'
@@ -698,7 +711,71 @@ struct HostChildLaunchTests {
         #expect(run.state == "failed" && run.error == said && !run.live)
     }
 
+    // MARK: - A launch rejection held for turn evidence
+
+    @Test func aFailureResponseBeforeItsTurnStillCountsAsStarted() async throws {
+        let runtime = try runtime(mode: "reluctant")
+        defer { runtime.shutdown() }
+        let id = try await start(runtime).get()
+        let run = try only(runtime)
+        try await settled(runtime, run)
+        #expect(run.id == id && run.state == "complete" && run.output == "fixture done" && run.error == nil)
+        #expect(runtime.lock.withLock { run.launchRejection == nil }, "the turn overrode the held rejection")
+    }
+
+    @Test func cancellingAHeldRejectionReportsTheStop() async throws {
+        let runtime = try runtime(mode: "reject-hang", promptBound: 0.3)
+        defer { runtime.shutdown() }
+        let cancellation = ToolCallCancellation()
+        async let refused = start(runtime, cancellation: cancellation)
+        try await eventually("the held rejection") {
+            runtime.lock.withLock { runtime.runs.values.first?.launchRejection != nil }
+        }
+        #expect(runtime.lock.withLock {
+            guard let run = runtime.runs.values.first, let id = run.launchPromptID else { return false }
+            return run.waiting[id]?.gate.isOpen == false
+        }, "the waiter never wakes for the rejection itself")
+        cancellation.cancel()
+        let said = refusal(await refused)
+        let run = try only(runtime)
+        try await settled(runtime, run)
+        #expect(said.contains("Cancelled") && !said.contains("refused"))
+        #expect(run.state == "stopped" && run.error == "Cancelled")
+    }
+
+    @Test func aRejectionWithNoTurnStandsAsTheRefusal() async throws {
+        let runtime = try runtime(mode: "refuse", promptBound: 0.3)
+        defer { runtime.shutdown() }
+        let said = refusal(await start(runtime))
+        let run = try only(runtime)
+        try await settled(runtime, run)
+        #expect(said.contains("refused: fixture busy") && !said.contains("unknown"))
+        #expect(run.state == "failed" && run.error == said)
+    }
+
+    @Test func aRejectionBeforeItsExitStandsOverTheExit() async throws {
+        let runtime = try runtime(mode: "refuse-exit")
+        defer { runtime.shutdown() }
+        let said = refusal(await start(runtime))
+        let run = try only(runtime)
+        try await settled(runtime, run)
+        #expect(said.contains("refused: fixture busy") && !said.contains("unknown"))
+        #expect(run.state == "failed" && run.exitCode == 3 && run.error == said)
+    }
+
     // MARK: - A helper that never starts
+
+    @Test func aHelperThatExitsBeforeAcknowledgingItsPromptIsUncertain() async throws {
+        let runtime = try runtime(mode: "die-on-prompt")
+        defer { runtime.shutdown() }
+        let said = refusal(await start(runtime))
+        let run = try only(runtime)
+        try await settled(runtime, run)
+        #expect(said.contains("exited before acknowledging") && said.contains("whether it began the task is unknown"))
+        #expect(said.contains("may have read or changed files") && said.contains(run.sessionFile))
+        #expect(!said.lowercased().contains("retry") && !said.contains("Nothing was started"))
+        #expect(run.state == "failed" && run.exitCode == 3 && run.error == said && !run.live)
+    }
 
     @Test func aHelperThatExitsWhileStartingFailsWithWhatItSaid() async throws {
         let runtime = try runtime(mode: "exit")
