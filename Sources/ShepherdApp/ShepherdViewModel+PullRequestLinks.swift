@@ -28,7 +28,7 @@ extension ShepherdViewModel {
     /// What the sidebar's badges draw: each linked thread's number in its state's color; a merged
     /// one kept open draws in the attention color and its help says why.
     var sidebarPullRequests: [AgentID: SidebarPullRequest] {
-        Dictionary(uniqueKeysWithValues: pullRequestLinks.map { id, link in
+        Dictionary(uniqueKeysWithValues: pullRequestLinks.filter { !isOnBaseBranch($0.key) }.map { id, link in
             let (word, tone) = ForgePresentation.badge(link.state)
             let kept = pullRequestCloseNotes[id]
             return (id, SidebarPullRequest(

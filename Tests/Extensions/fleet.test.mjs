@@ -171,6 +171,10 @@ test("fleet_read against a host too old to list dispatches says so in seconds, n
 test("fleet_dispatch sends the exact message, omits what is unset, and reports the id, state and Mac", async () => {
   const h = await harness({ onFrame: answer(() => info({ state: "placing", host: "Mac mini" })) });
   try {
+    for (const speed of ["standard", "fast"]) {
+      await assert.rejects(h.tools.get("fleet_dispatch").execute("blocked", { task: "No", speed }), /cannot guarantee/);
+    }
+    assert.equal(h.of("fleetDispatch").length, 0);
     const result = await h.tools.get("fleet_dispatch").execute("call-1", {
       task: "Fix the build", title: "Fix build", host: "Mac mini", model: "m1", thinking: "high" });
     const [frame] = h.of("fleetDispatch");

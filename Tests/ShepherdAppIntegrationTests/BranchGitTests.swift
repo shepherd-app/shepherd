@@ -107,6 +107,47 @@ struct BranchGitTests {
         #expect(throws: BranchGit.Failure.self) { try BranchGit.push(cwd: repo.clone.path, branch: "--force") }
     }
 
+    /// "Fetched 2m ago" is about the branch's own upstream: a fetch of the base alone says nothing of it.
+    @Test func theFetchAgeIsTheBranchsOwn() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path
+        try BranchGit.push(cwd: cwd, branch: repo.branch())
+        try git(["fetch", "-q", "origin", "main"], in: repo.clone)
+        #expect(BranchCardGitReader.status(cwd: cwd, base: "main", changesBase: nil).fetchedAt == nil)
+        try git(["fetch", "-q", "origin"], in: repo.clone)
+        #expect(BranchCardGitReader.status(cwd: cwd, base: "main", changesBase: nil).fetchedAt != nil)
+    }
+
+    /// The age follows the upstream's remote branch, not the local name tracking it.
+    @Test func fetchAgeFollowsAnAliasedUpstream() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        // Local `agent/refund-events` tracks origin's `main` under another name.
+        try git(["branch", "--set-upstream-to=origin/main"], in: repo.clone)
+        try git(["fetch", "-q", "origin"], in: repo.clone)
+        #expect(BranchCardGitReader.status(cwd: repo.clone.path, base: "main", changesBase: nil).fetchedAt != nil)
+    }
+
+    /// The same branch name fetched from another remote is not this upstream's fetch, even at the same tip.
+    @Test func fetchAgeIgnoresAnotherRemotesSameNamedBranch() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path
+        try BranchGit.push(cwd: cwd, branch: repo.branch())
+        let second = try makeScratchDirectory("second")
+        defer { try? FileManager.default.removeItem(at: second) }
+        try git(["clone", "-q", "--bare", repo.origin.path, second.path], in: second.deletingLastPathComponent())
+        try git(["remote", "add", "second", second.path], in: repo.clone)
+        try git(["fetch", "-q", "second"], in: repo.clone)
+        // Same tip on both remotes: only the URL tells whose fetch this was.
+        #expect(try git(["rev-parse", "refs/remotes/origin/agent/refund-events"], in: repo.clone)
+            == git(["rev-parse", "refs/remotes/second/agent/refund-events"], in: repo.clone))
+        #expect(BranchCardGitReader.status(cwd: cwd, base: "main", changesBase: nil).fetchedAt == nil)
+        try git(["fetch", "-q", "origin"], in: repo.clone)
+        #expect(BranchCardGitReader.status(cwd: cwd, base: "main", changesBase: nil).fetchedAt != nil)
+    }
+
     @Test func commitTakesOnlyTheTickedFiles() throws {
         let repo = try Clone()
         defer { repo.remove() }

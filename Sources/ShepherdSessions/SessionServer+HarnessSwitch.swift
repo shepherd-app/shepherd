@@ -719,9 +719,10 @@ extension SessionServer {
         }.value
     }
 
-    /// `level` as it is, unless `listing` names the levels `model` takes and it isn't one of them.
+    /// Off for a non-reasoning model. Keep the current level when the listing says nothing about it.
     static func handOffLevel(_ level: ThinkingLevel, model: String, listing: ModelListing) -> ThinkingLevel {
-        level.clamped(to: listing.thinkingLevels?[model]?.compactMap(ThinkingLevel.init(rawValue:)) ?? [])
+        guard listing.takesThinking(model) else { return .off }
+        return level.clamped(to: listing.thinkingLevels?[model]?.compactMap(ThinkingLevel.init(rawValue:)) ?? [])
     }
 
     /// Gives the target harness the conversation the thread had: pi's session as a seed for another harness, another's

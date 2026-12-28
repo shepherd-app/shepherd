@@ -118,6 +118,9 @@ public enum CodexAdapter {
             let hookIndex = fds.count
             fds += hooks?.descriptors ?? []
             var descriptors = fds.map { pollfd(fd: $0, events: Int16(POLLIN), revents: 0) }
+            if let hooks {
+                for i in hookIndex..<descriptors.count { descriptors[i].events = hooks.events(for: descriptors[i].fd) }
+            }
             var wait = bridge.deadline.map { Int32(max(0, min(3_600, $0.timeIntervalSinceNow) * 1000).rounded(.up)) } ?? -1
             if running { wait = wait < 0 ? 1000 : min(wait, 1000) }
             let count = poll(&descriptors, nfds_t(fds.count), wait)

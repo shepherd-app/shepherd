@@ -605,6 +605,8 @@ public struct BranchCardGit: Equatable, Sendable {
     public var behind = 0
     /// Legacy Push eligibility, including first publish. Never display this as a sync count.
     public var ahead = 0
+    /// When this checkout last fetched the branch it is on; nil when its last fetch was of something else.
+    public var fetchedAt: Date?
 
     public init(additions: Int = 0, deletions: Int = 0, base: String? = nil, behind: Int = 0, ahead: Int = 0) {
         self.additions = additions
@@ -640,8 +642,9 @@ public enum BranchCardGitReader {
                   result.status == 0 else { return nil }
             return String(decoding: result.output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        // A worktree's recorded base (origin's copy first, or remote-only when prefixed `origin/`);
-        // else origin's default branch. Always qualify refs so tags or options never match.
+        // The thread's base preference, worktree override else space (origin's copy first, or remote-only
+        // when prefixed `origin/`); else origin's default branch. An explicit base never falls back to the
+        // default when it is missing. Always qualify refs so tags or options never match.
         let candidates: [String]
         if let base {
             let remoteOnly = base.hasPrefix("origin/")
@@ -678,6 +681,9 @@ public enum BranchCardGitReader {
 
         // Leave the legacy Update base/lag and Push eligibility above untouched.
         status.sync = tracking(git)
+        if let upstream = status.sync?.upstream {
+            status.fetchedAt = fetchedUpstreamAt(upstream: upstream, directory: directory, git: git)
+        }
         var from = "HEAD"
         if let branch = status.sync?.branch, let comparison = ChangesService.comparisonBase(preference, git: git),
            branch != comparison.branch {
@@ -701,6 +707,45 @@ public enum BranchCardGitReader {
         defer { try? FileManager.default.removeItem(at: temp) }
         let changes = ChangesService(directory: temp)
         return try changes.snapshot(changes.repository(directory)).tree
+    }
+
+    /// FETCH_HEAD's date, if the last fetch read the branch's own upstream: its remote branch from its
+    /// remote's URL. A local branch tracking another name still matches its upstream (`myfix` tracking
+    /// `origin/main` reads "branch 'main'"); the same branch name fetched from another remote does not.
+    /// Nil for a local upstream, an unreadable FETCH_HEAD, or anything that does not verify.
+    /// Remote URLs are compared in memory only, never kept or logged.
+    private static func fetchedUpstreamAt(upstream: String, directory: String, git: ([String]) -> String?) -> Date? {
+        // Remote-tracking upstreams read "refs/remotes/<remote>/<branch…>"; a remote name with a slash
+        // mis-splits and fails the URL match below, omitting the age rather than misdating it.
+        guard upstream.hasPrefix("refs/remotes/") else { return nil }
+        let rest = String(upstream.dropFirst("refs/remotes/".count))
+        guard let slash = rest.firstIndex(of: "/") else { return nil }
+        let remote = String(rest[..<slash]), branch = String(rest[rest.index(after: slash)...])
+        // The remote reaches a command line: never an option, control byte, or blank.
+        guard !remote.hasPrefix("-"), !remote.isEmpty, remote.unicodeScalars.allSatisfy({ $0.value > 0x20 && $0.value != 0x7f }),
+              let path = git(["rev-parse", "--git-path", "FETCH_HEAD"]),
+              let text = try? String(contentsOf: URL(fileURLWithPath: path, relativeTo: URL(fileURLWithPath: directory, isDirectory: true)),
+                                       encoding: .utf8),
+              let want = git(["remote", "get-url", remote]).map(Self.normalizedRemoteURL) else { return nil }
+        for line in text.split(separator: "\n") {
+            // "<oid>\t[\tnot-for-merge]\tbranch '<branch>' of <url>": the branch matches literally (a quote
+            // in a name fails closed), and the URL is git's effective, normalized form for that fetch.
+            guard let mark = line.range(of: "branch '\(branch)' of ") else { continue }
+            if normalizedRemoteURL(String(line[mark.upperBound...])) == want {
+                let file = URL(fileURLWithPath: path, relativeTo: URL(fileURLWithPath: directory, isDirectory: true))
+                return (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date
+            }
+        }
+        return nil
+    }
+
+    /// Remote URLs as FETCH_HEAD records them: no trailing slashes, no trailing ".git".
+    private static func normalizedRemoteURL(_ url: String) -> String {
+        var rest = url
+        while rest.hasSuffix("/") { rest.removeLast() }
+        if rest.hasSuffix(".git") { rest.removeLast(".git".count) }
+        while rest.hasSuffix("/") { rest.removeLast() }
+        return rest
     }
 
     static func tracking(_ git: ([String]) -> String?) -> BranchSyncStatus? {

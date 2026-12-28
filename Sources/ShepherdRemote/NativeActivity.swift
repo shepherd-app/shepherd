@@ -445,6 +445,9 @@ public struct NativeActivityCall: Equatable, Sendable, Identifiable {
     public var projectPlan: NativeProjectPlan?
     /// Saved output (text blocks joined): the source for Copy Output and the full-output sheet.
     public var output: String
+    /// Pictures returned by Shepherd's computer-use tools are observations for that call, not independent image outputs.
+    /// Only references are kept here; the thread fetches bytes on demand when the activity details open.
+    public var observationImages: [NativeImageRef]
     /// The first lines a finished call expands to, and how many lines there are in all.
     public var outputHead: [String]
     public var outputLineCount: Int
@@ -464,7 +467,7 @@ public struct NativeActivityCall: Equatable, Sendable, Identifiable {
     /// The detail as a line's words name it: nil when there is none.
     var subject: String? { detail.isEmpty ? nil : detail }
     public var running: Bool { state == .running }
-    public var expandable: Bool { outputLineCount > 0 }
+    public var expandable: Bool { outputLineCount > 0 || !observationImages.isEmpty }
 
     /// Seconds from start to result; nil without both stamps.
     public var seconds: Double? {
@@ -515,6 +518,7 @@ extension NativeActivityCall {
         self.designBoard = message.designBoard
         self.projectPlan = NativeProjectPlan(message)
         self.output = output
+        observationImages = NativeComputerActivity.isTool(name) ? message.blocks.compactMap(\.image) : []
         self.outputHead = running ? [] : lines.prefix(Self.outputHeadLines).map(String.init)
         self.outputLineCount = lineCount
         var tail: [String] = []
