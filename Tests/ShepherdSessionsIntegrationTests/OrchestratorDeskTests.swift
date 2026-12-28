@@ -992,6 +992,7 @@ struct OrchestratorDeskTests {
         defer { s.stop() }
         try await s.dispatch(.init(title: "Cut short", brief: "stall"))
         try await eventuallyOnMain("its thread", timeout: .seconds(30)) { s.thread(1) != nil && s.record[1]?.brief == nil }
+        try await s.updateHost {}
         let worker = try ExtensionClient(path: s.h.socketPath)
         defer { worker.closeConnection() }
         try worker.send(.helloAgent(agentID: try #require(s.thread(1)?.id)))
