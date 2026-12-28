@@ -242,7 +242,7 @@ extension SessionServer {
         if let moved = request.moved { return try await adoptMovedThread(request, moved, hosting: hosting) }
         let defaults = hosting.defaults()
         var spaceID = request.spaceID, cwd = request.cwd
-        var makeCheckout: (@Sendable () async throws -> String)?
+        var makeCheckout: (@Sendable () async throws -> (display: String, startCommit: String?))?
         if request.standalone, let agentID = request.agentID {
             (spaceID, cwd) = try await standaloneThreadFolder(for: agentID)
         }
@@ -278,6 +278,7 @@ extension SessionServer {
             let chosen = trimmed?.isEmpty == false ? trimmed : nil
             let exists = request.worktreeBranchExists
             let reviewHead = request.requiredReviewHead
+            let required = request.requiredBaseCommit
             // An existing remote branch ("origin/x") is checked out as a local x tracking it (`addExisting`).
             let local = exists && branch.hasPrefix("origin/") ? String(branch.dropFirst("origin/".count)) : branch
             let path = GitWorktree.destination(repo: repo, branch: local)
@@ -287,8 +288,8 @@ extension SessionServer {
                 }
                 guard !FileManager.default.fileExists(atPath: path) else { throw GitWorktree.Failure(message: "\(path) already exists") }
             }.value
-            // Makes the checkout and returns its base as shown. The fetch and git worktree add take seconds in a real
-            // repository, so this runs once the thread shows.
+            // Makes the checkout and returns its base as shown, with the commit it actually started from. The fetch
+            // and git worktree add take seconds in a real repository, so this runs once the thread shows.
             makeCheckout = {
                 try await Task.detached {
                     let start: (point: String?, display: String)
@@ -307,9 +308,12 @@ extension SessionServer {
                         start = (resolution.startPoint, resolution.display)
                     }
                     if exists { _ = try GitWorktree.addExisting(repo: repo, branch: branch) }
-                    else { _ = try GitWorktree.add(repo: repo, branch: branch, from: start.point) }
+                    else { _ = try GitWorktree.add(repo: repo, branch: branch, from: start.point, requiring: required) }
                     if let reviewHead { try GitWorktree.verifyReviewHead(worktree: path, expected: reviewHead) }
-                    return start.display
+                    // The branch is new (or newly attached): its tip is what this checkout started from, read back
+                    // rather than trusted from the name, which may move. The thread does not exist yet, so nothing
+                    // could have committed to it first.
+                    return (start.display, GitWorktree.branchTip(repo: repo, branch: local))
                 }.value
             }
             config.workingDirectory = path
@@ -328,7 +332,7 @@ extension SessionServer {
         // so its checkout is made before the thread is.
         if let subdirectory = request.subdirectory, config.worktreePath != nil {
             if let made = makeCheckout {
-                config.worktreeBase = try await made()
+                config.worktreeBase = try await made().display
                 makeCheckout = nil
             }
             let folder = URL(fileURLWithPath: config.workingDirectory).appendingPathComponent(subdirectory).path
@@ -338,8 +342,10 @@ extension SessionServer {
         let picked = config.worktreeBase
         let prepare = makeCheckout.map { made in
             { @MainActor (id: AgentID) async throws in
-                let base = try await made()
-                if picked == nil { try await self.setAgentWorktree(id, base: base) }
+                let checkout = try await made()
+                if picked == nil || checkout.startCommit != nil {
+                    try await self.setAgentWorktree(id, base: picked == nil ? checkout.display : nil, baseCommit: checkout.startCommit)
+                }
             }
         }
         return try await startNewAgent(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp,

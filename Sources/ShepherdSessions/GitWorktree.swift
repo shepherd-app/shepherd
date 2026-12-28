@@ -166,11 +166,19 @@ public enum GitWorktree {
     ///
     /// `checkout: false` (`--no-checkout`) makes the worktree and its branch and leaves the folder empty but for its
     /// `.git` file: a fleet dispatch fills it itself, from files it already holds.
-    public static func add(repo: String, branch: String, from startPoint: String? = nil, checkout: Bool = true) throws -> String {
+    ///
+    /// `requiring` binds the checkout to a commit its base must still contain (an orchestrator parent's verified
+    /// tip): when the base was reset or replaced after verification, nothing is left behind and the add fails instead
+    /// of building on the wrong code. Only our own fresh branch and folder are ever removed.
+    public static func add(repo: String, branch: String, from startPoint: String? = nil, checkout: Bool = true,
+                           requiring: String? = nil) throws -> String {
         let repoPath = (repo as NSString).expandingTildeInPath
         guard !branch.isEmpty, !branch.hasPrefix("-"), !branch.contains("\0"),
               (try? run(["-C", repoPath, "check-ref-format", "--branch", branch])) == branch + "\n" else {
             throw Failure(message: "“\(branch)” isn’t a valid branch name.")
+        }
+        if let requiring, !isCommitOID(requiring) {
+            throw Failure(message: "The required base commit isn’t a commit id.")
         }
         let destination = destination(repo: repo, branch: branch)
         let arguments = try addArguments(destination: destination, branch: branch, from: startPoint, checkout: checkout)
@@ -179,6 +187,14 @@ public enum GitWorktree {
         } cleanup: {
             // git made the branch before it failed; `-b` refuses one that was there already, so this one is ours.
             _ = try? run(["-C", repoPath, "branch", "-D", "--", branch])
+        }
+        if let requiring {
+            guard (try? run(["-C", destination, "merge-base", "--is-ancestor", requiring, "HEAD"])) != nil else {
+                // `-b` refused an existing branch and the folder did not exist before: both are ours.
+                _ = try? run(["-C", repoPath, "worktree", "remove", "--force", destination])
+                _ = try? run(["-C", repoPath, "branch", "-D", "--", branch])
+                throw Failure(message: "The base no longer has commit \(requiring.prefix(12)).")
+            }
         }
         return destination
     }
@@ -331,19 +347,37 @@ public enum GitWorktree {
         return succeeds(["show-ref", "--verify", "--quiet", "refs/heads/\(base)"])
     }
 
-    /// Whether `branch` carries a commit beyond `base` (its recorded start point; the default branch, else HEAD,
-    /// when none was recorded): an orchestrator parent releases its dependents on this, never on a turn that ended
-    /// before committing. Local only, no fetch. Anything unverifiable (no repository, unknown ref) answers false.
-    static func branchHasCommit(repo: String, branch: String, base: String?) -> Bool {
+    /// The commit `branch` names in `repo`, nil when it names none.
+    static func branchTip(repo: String, branch: String) -> String? {
+        let repoPath = (repo as NSString).expandingTildeInPath
+        guard let tip = try? run(["-C", repoPath, "rev-parse", "--verify", "\(branch)^{commit}"]) else { return nil }
+        let oid = tip.trimmingCharacters(in: .whitespacesAndNewlines)
+        return isCommitOID(oid) ? oid : nil
+    }
+
+    /// Whether `branch` in `repo` still contains `commit`. False when anything is unverifiable.
+    static func branchContains(repo: String, branch: String, commit: String) -> Bool {
+        guard isCommitOID(commit) else { return false }
         let repoPath = (repo as NSString).expandingTildeInPath
         guard isRepo(repoPath) else { return false }
-        let startPoint: String = {
-            if let base = base?.trimmingCharacters(in: .whitespacesAndNewlines), !base.isEmpty { return base }
-            if let def = defaultBranch(repo: repoPath, network: false) { return "origin/\(def)" }
-            return "HEAD"
-        }()
-        guard let count = try? run(["-C", repoPath, "rev-list", "--count", "\(startPoint)..\(branch)"]) else { return false }
-        return (Int(count.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0) > 0
+        return (try? run(["-C", repoPath, "merge-base", "--is-ancestor", commit, branch])) != nil
+    }
+
+    /// The live state of the owned checkout at `worktree`: its current branch (nil when detached), its tip, and
+    /// whether that tip is ahead of `startCommit`. The anchor is the checkout itself, never a branch name, so a
+    /// rename between reads changes nothing and names are never silently substituted. Local only, no fetch. Nil
+    /// when anything is unverifiable (not our checkout, unknown start).
+    static func verifyCheckout(repo: String, worktree: String, startCommit: String) -> (branch: String?, tip: String, ahead: Bool)? {
+        guard isCommitOID(startCommit),
+              (try? containsCheckout(repo: repo, checkout: worktree)) == true,
+              let branchOut = try? run(["-C", worktree, "branch", "--show-current"]),
+              let tipOut = try? run(["-C", worktree, "rev-parse", "HEAD"]) else { return nil }
+        let tip = tipOut.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isCommitOID(tip),
+              let count = try? run(["-C", worktree, "rev-list", "--count", "\(startCommit)..HEAD"]),
+              let ahead = Int(count.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
+        let branch = branchOut.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (branch.isEmpty ? nil : branch, tip, ahead > 0)
     }
 
     /// The current branch of the primary checkout ("feat/x"), or nil when

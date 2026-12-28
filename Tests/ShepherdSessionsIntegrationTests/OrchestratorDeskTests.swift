@@ -88,6 +88,30 @@ struct OrchestratorDeskTests {
             try await eventuallyOnMain("W\(work) to work", timeout: .seconds(30)) { self.thread(work)?.status == .working }
         }
 
+        /// W`work`'s checkout, once it exists.
+        func checkout(_ work: Int) async throws -> URL {
+            try await runs(work)
+            let checkout = URL(fileURLWithPath: try #require(thread(work)?.worktreePath))
+            try await eventuallyOnMain("W\(work)'s checkout", timeout: .seconds(30)) {
+                FileManager.default.fileExists(atPath: checkout.appendingPathComponent(".git").path)
+            }
+            return checkout
+        }
+
+        /// Commits `text` as `name` in W`work`'s checkout.
+        func commitFile(_ name: String, _ text: String, in work: Int) async throws {
+            let checkout = try await checkout(work)
+            try text.write(to: checkout.appendingPathComponent(name), atomically: true, encoding: .utf8)
+            _ = try git(["add", name], in: checkout)
+            _ = try git(["commit", "-qm", name], in: checkout)
+        }
+
+        /// Lets a "hold-settle" turn end: whatever it did already landed.
+        func release(_ work: Int) async throws {
+            let checkout = try await checkout(work)
+            try Data().write(to: checkout.appendingPathComponent("settle"))
+        }
+
         /// Its turn starts, and ends once the stub has answered or failed.
         func finishes(_ work: Int) async throws {
             try await runs(work)
@@ -97,13 +121,6 @@ struct OrchestratorDeskTests {
                 self.h.server.lastAssistantText(id).map { $0 != "Hello! How can I help?" } == true
                     && self.h.server.queue.sync { self.h.server.rpcThread(forAgent: id)?.running == false }
             }
-            try reporters[work]?.send(.setAgentStatus(agentID: id, status: .done))
-        }
-
-        /// Ends its turn as its status extension would, without waiting for the stub to answer.
-        func endTurn(_ work: Int) async throws {
-            try await runs(work)
-            let id = try #require(record[work]?.threadID)
             try reporters[work]?.send(.setAgentStatus(agentID: id, status: .done))
         }
 
@@ -167,17 +184,13 @@ struct OrchestratorDeskTests {
     @Test func dependentWorkBuildsOnTheUnmergedBranchAndAMergeClosesItsThread() async throws {
         let s = try await Setup()
         defer { s.stop() }
-        try await s.dispatch(.init(title: "First", brief: "stall"), .init(title: "Second", brief: "stall", after: ["First"]))
-        // What follows starts only once the first has a commit: the stalled turn ends by hand after one lands.
-        try await s.runs(1)
+        try await s.dispatch(.init(title: "First", brief: "tools:0 hold-settle"), .init(title: "Second", brief: "stall", after: ["First"]))
+        // What follows starts only once the first has a commit: the stub holds its turn open until the
+        // commit lands and the settle file releases it, so the turn end the desk hears is a real one.
+        try await s.commitFile("first.txt", "first\n", in: 1)
         let checkout = URL(fileURLWithPath: try #require(s.thread(1)?.worktreePath))
-        try await eventuallyOnMain("its checkout", timeout: .seconds(30)) {
-            FileManager.default.fileExists(atPath: checkout.appendingPathComponent(".git").path)
-        }
-        try "first\n".write(to: checkout.appendingPathComponent("first.txt"), atomically: true, encoding: .utf8)
-        _ = try git(["add", "first.txt"], in: checkout)
-        _ = try git(["commit", "-qm", "first"], in: checkout)
-        try await s.endTurn(1)
+        try await s.release(1)
+        try await s.finishes(1)
         try await s.settled(1, .inReview)
         let first = try #require(s.thread(1)), path = try #require(first.worktreePath)
         try await eventuallyOnMain("the second to start without a merge", timeout: .seconds(30)) { s.thread(2) != nil }
@@ -189,6 +202,136 @@ struct OrchestratorDeskTests {
         try await s.settled(1, .merged)
         try await eventuallyOnMain("why it was kept") { s.record[1]?.detail.contains("uncommitted") == true }
         #expect(s.thread(1) != nil && FileManager.default.fileExists(atPath: path))
+    }
+
+    /// F1: what a branch started from is a commit, not a name — a base that moves away strands neither the work
+    /// that started from it nor what follows it.
+    @Test func aCommittedFollowerReleasesWhenItsBaseMovesAway() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Root", brief: "tools:0 hold-settle"),
+                             .init(title: "Middle", brief: "tools:0 hold-settle", after: ["Root"]),
+                             .init(title: "Leaf", brief: "stall", after: ["Middle"]))
+        try await s.commitFile("root.txt", "root\n", in: 1)
+        try await s.release(1)
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        let rootBranch = try #require(s.record[1]?.branch)
+        try await eventuallyOnMain("the middle's thread", timeout: .seconds(30)) { s.thread(2) != nil && s.record[2]?.brief == nil }
+        _ = try git(["branch", "-m", rootBranch, rootBranch + "-moved"], in: s.repo)
+        try await s.commitFile("middle.txt", "middle\n", in: 2)
+        try await s.release(2)
+        try await s.finishes(2)
+        try await s.settled(2, .inReview)
+        try await eventuallyOnMain("the leaf to start", timeout: .seconds(30)) { s.thread(3) != nil }
+        #expect(s.thread(3)?.worktreeBase == s.record[2]?.branch)
+    }
+
+    /// F1: a base that moves backward must not release work that added nothing — the branch is still empty against
+    /// what it started from, and the row says so.
+    @Test func anEmptyFollowerStaysHeldWhenItsBaseMovesBackward() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Root", brief: "tools:0 hold-settle"),
+                             .init(title: "Middle", brief: "tools:0 hold-settle", after: ["Root"]),
+                             .init(title: "Leaf", brief: "stall", after: ["Middle"]))
+        try await s.commitFile("root.txt", "root\n", in: 1)
+        try await s.release(1)
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        try await eventuallyOnMain("the middle's thread", timeout: .seconds(30)) { s.thread(2) != nil && s.record[2]?.brief == nil }
+        let main = try git(["rev-parse", "main"], in: s.repo).trimmingCharacters(in: .whitespacesAndNewlines)
+        let rootCheckout = URL(fileURLWithPath: try #require(s.thread(1)?.worktreePath))
+        _ = try git(["reset", "--hard", main], in: rootCheckout)
+        try await s.release(2)
+        try await s.finishes(2)
+        try await s.settled(2, .inReview)
+        try await eventuallyOnMain("the empty branch to say so", timeout: .seconds(30)) {
+            s.record[2]?.detail == OrchestratorWork.noCommitsDetail
+        }
+        #expect(s.record[3]?.state == .waiting)
+        #expect(s.thread(3) == nil)
+    }
+
+    /// Work after a merge starts from the project's base: there is no unmerged branch left to build on.
+    @Test func aFollowerOfMergedWorkStartsFromTheProjectBase() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "First", brief: "tools:0 hold-settle"))
+        try await s.commitFile("first.txt", "first\n", in: 1)
+        try await s.release(1)
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        let first = try #require(s.thread(1))
+        let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 7)
+        s.desk.pullRequestSeen(first.id, ThreadPullRequest(ref: ref, state: .merged, headRefName: first.worktreeBranch ?? ""))
+        try await s.settled(1, .merged)
+        try await s.dispatch(.init(title: "Second", brief: "stall", after: ["W1"]))
+        try await s.runs(2)
+        #expect(s.thread(2)?.worktreeBase == "main")
+    }
+
+    /// F2: verification anchors on the owned checkout, and the record follows a live rename — the follower builds
+    /// on the new name.
+    @Test func aFollowerBuildsOnTheLiveNameAfterARename() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "First", brief: "tools:0 hold-settle"), .init(title: "Second", brief: "stall", after: ["First"]))
+        try await s.commitFile("first.txt", "first\n", in: 1)
+        let checkout = URL(fileURLWithPath: try #require(s.thread(1)?.worktreePath))
+        let renamed = try #require(s.record[1]?.branch) + "-renamed"
+        _ = try git(["branch", "-m", renamed], in: checkout)
+        try await s.release(1)
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        try await eventuallyOnMain("the second to start", timeout: .seconds(30)) { s.thread(2) != nil }
+        #expect(s.record[1]?.branch == renamed)
+        #expect(s.thread(2)?.worktreeBase == renamed)
+    }
+
+    /// F3: a parent reset after verification holds its dependent instead of building on the wrong code, and says so.
+    @Test func aParentResetAfterVerificationHoldsItsDependent() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "First", brief: "tools:0 hold-settle"))
+        try await s.commitFile("first.txt", "first\n", in: 1)
+        let checkout = URL(fileURLWithPath: try #require(s.thread(1)?.worktreePath))
+        try await s.release(1)
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        let main = try git(["rev-parse", "main"], in: s.repo).trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = try git(["reset", "--hard", main], in: checkout)
+        try await s.dispatch(.init(title: "Second", brief: "stall", after: ["W1"]))
+        try await eventuallyOnMain("the reset to hold the dependent", timeout: .seconds(30)) {
+            s.record[1]?.detail.contains("no longer has the verified commit") == true
+        }
+        #expect(s.record[2]?.state == .waiting)
+        #expect(s.thread(2) == nil)
+    }
+
+    /// F4: a pull-request head is evidence even for a branch with no local proof — including when the pull request
+    /// itself has not changed.
+    @Test func aPullRequestHeadReleasesAnEmptyBranch() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "First", brief: "tools:0 hold-settle"), .init(title: "Second", brief: "stall", after: ["First"]))
+        try await s.runs(1)
+        try await s.release(1)
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        #expect(s.thread(2) == nil)
+        let oid = try git(["rev-parse", "HEAD"], in: s.repo).trimmingCharacters(in: .whitespacesAndNewlines)
+        let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 7)
+        let seen = ThreadPullRequest(ref: ref, state: .open, headRefOid: oid)
+        let first = try #require(s.thread(1))
+        s.desk.pullRequestSeen(first.id, seen)
+        try await eventuallyOnMain("the head to release the dependent", timeout: .seconds(30)) { s.thread(2) != nil }
+        #expect(s.record[1]?.pullRequest?.head == oid)
+        #expect(s.record[1]?.detail.isEmpty == true)
+        // Seen again with nothing changed: still evidence — what follows still starts.
+        s.desk.pullRequestSeen(first.id, seen)
+        try await s.dispatch(.init(title: "Third", brief: "stall", after: ["W1"]))
+        try await eventuallyOnMain("the unchanged head to keep releasing", timeout: .seconds(30)) { s.thread(3) != nil }
     }
 
     @Test func aSettledThreadIsClosedWithItsCheckout() async throws {

@@ -4,6 +4,7 @@ import Testing
 
 @Suite struct OrchestratorLeadTests {
     let space = SpaceID(), now = Date(timeIntervalSince1970: 1_000)
+    static let tip = "0123456789abcdef0123456789abcdef01234567"
 
     private func draft(_ title: String = "Fix the badge", kind: OrchestratorWork.Kind = .change, after: [Int] = [], reviews: Int? = nil) -> OrchestratorWork.Draft {
         .init(title: title, brief: "Do it", kind: kind, spaceID: space, after: after, reviews: reviews)
@@ -31,14 +32,20 @@ import Testing
         let next = try lead.add(draft("Then this", after: [1]), at: now)
         // A turn that ended before committing holds everything built on it.
         #expect(lead.startable.isEmpty)
-        #expect(lead.blocker(of: lead[next]!) == "Waiting for W1")
+        #expect(lead.blocker(of: lead[next]!) == "Waiting for W1 (no verified commit yet)")
         #expect(lead.base(of: lead[next]!) == nil)
-        lead.commitVerified(thread)
+        #expect(lead.requiredCommit(of: lead[next]!) == nil)
+        lead.commitVerified(thread, commit: Self.tip)
         #expect(lead.startable.map(\.id) == [next])
         #expect(lead.base(of: lead[next]!) == "fix/badge")
+        #expect(lead.requiredCommit(of: lead[next]!) == Self.tip)
+        // Only a full commit id is evidence.
+        lead.commitVerified(thread, commit: "head2")
+        #expect(lead[1]?.verifiedCommit == Self.tip)
         // Once merged, the project's own base has it.
         lead.pullRequestSeen(thread, .init(number: 4, url: "u", merged: true), at: now)
         #expect(lead.base(of: lead[next]!) == nil)
+        #expect(lead.requiredCommit(of: lead[next]!) == nil)
         #expect(lead.startable.map(\.id) == [next])
     }
 
@@ -62,7 +69,7 @@ import Testing
         lead.needsPerson(thread, "Which address?", tellLead: true, at: now)
         #expect(lead.startable.isEmpty)
         #expect(lead.blocker(of: lead[next]!) == "Waiting for W1, which needs you")
-        lead.commitVerified(thread)
+        lead.commitVerified(thread, commit: Self.tip)
         #expect(lead.startable.map(\.id) == [next])
         #expect(lead.base(of: lead[next]!) == "fix/badge")
     }
@@ -71,9 +78,69 @@ import Testing
         var (lead, thread) = try inReview()
         let next = try lead.add(draft("Then this", after: [1]), at: now)
         #expect(lead.startable.isEmpty)
-        lead.pullRequestSeen(thread, .init(number: 4, url: "u", merged: false, head: "abc"), at: now)
-        #expect(lead[1]?.hasCommit == true)
+        lead.pullRequestSeen(thread, .init(number: 4, url: "u", merged: false, head: Self.tip), at: now)
+        #expect(lead[1]?.verifiedCommit == Self.tip)
         #expect(lead.startable.map(\.id) == [next])
+        // A head that is no commit id is no evidence.
+        lead.pullRequestSeen(thread, .init(number: 4, url: "u", merged: false, head: "head2"), at: now)
+        lead.invalidateCommit(thread, at: now)
+        lead.pullRequestSeen(thread, .init(number: 4, url: "u", merged: false, head: "head2"), at: now)
+        #expect(lead[1]?.verifiedCommit == nil)
+        #expect(lead.startable.isEmpty)
+    }
+
+    @Test func anUnchangedPullRequestStillReconcilesLegacyWork() throws {
+        var (lead, thread) = try inReview()
+        let next = try lead.add(draft("Then this", after: [1]), at: now)
+        let seen = OrchestratorPullRequest(number: 4, url: "u", merged: false, head: Self.tip)
+        let first = lead.pullRequestSeen(thread, seen, at: now)
+        #expect(!first)
+        #expect(lead[1]?.verifiedCommit == Self.tip)
+        // Seen again with nothing changed: still evidence, still no merge news.
+        lead.invalidateCommit(thread, at: now)
+        #expect(lead.startable.isEmpty)
+        let again = lead.pullRequestSeen(thread, seen, at: now)
+        #expect(!again)
+        #expect(lead[1]?.verifiedCommit == Self.tip)
+        #expect(lead.startable.map(\.id) == [next])
+    }
+
+    @Test func invalidatingAClearedBranchHoldsDependentsAndTellsTheLead() throws {
+        var (lead, thread) = try inReview()
+        let next = try lead.add(draft("Then this", after: [1]), at: now)
+        lead.commitVerified(thread, commit: Self.tip)
+        #expect(lead.startable.map(\.id) == [next])
+        lead.updates.removeAll()
+        lead.invalidateCommit(thread, at: now)
+        #expect(lead[1]?.verifiedCommit == nil)
+        #expect(lead.startable.isEmpty)
+        #expect(lead.blocker(of: lead[next]!) == "Waiting for W1 (no verified commit yet)")
+        #expect(lead[1]?.detail.contains("no longer has the verified commit") == true)
+        #expect(lead.updates.map(\.kind) == [.failed])
+        #expect(lead.updates.first?.text.contains("commit and push again") == true)
+        // Nothing verified, nothing told.
+        lead.updates.removeAll()
+        lead.invalidateCommit(thread, at: now)
+        #expect(lead.updates.isEmpty)
+    }
+
+    @Test func theRecordFollowsARenamedBranch() throws {
+        var (lead, thread) = try inReview()
+        lead.commitVerified(thread, commit: Self.tip)
+        lead.reconcileBranch(thread, to: "fix/renamed", at: now)
+        #expect(lead[1]?.branch == "fix/renamed")
+        #expect(lead[1]?.verifiedCommit == Self.tip, "a rename keeps the evidence")
+        lead.reconcileBranch(thread, to: "../escape", at: now)
+        #expect(lead[1]?.branch == "fix/renamed")
+    }
+
+    @Test func anExplicitBaseNeedsNoRequiredCommit() throws {
+        var lead = OrchestratorLead()
+        var asked = draft("From the branch")
+        asked.baseBranch = "nightly"
+        let id = try lead.add(asked, at: now)
+        #expect(lead.base(of: lead[id]!) == "nightly")
+        #expect(lead.requiredCommit(of: lead[id]!) == nil)
     }
 
     @Test func changeWorkWithoutABranchReleasesAsBefore() throws {
@@ -309,17 +376,17 @@ import Testing
 
     @Test func baseBranchAndCommitVerificationRoundTripAndDefaultFromOldRecords() throws {
         var (lead, thread) = try inReview()
-        lead.commitVerified(thread)
+        lead.commitVerified(thread, commit: Self.tip)
         var asked = draft("From the branch")
         asked.baseBranch = "orchestrator/w31-agent/calm-stone-3831"
         _ = try lead.add(asked, at: now)
         let restored = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
         #expect(restored == lead)
-        #expect(restored[1]?.hasCommit == true)
+        #expect(restored[1]?.verifiedCommit == Self.tip)
         #expect(restored[2]?.baseBranch == "orchestrator/w31-agent/calm-stone-3831")
         let old = try JSONDecoder().decode(OrchestratorLead.self, from: Data(
             #"{"work":[{"id":1,"title":"Old","kind":"change","spaceID":"s1","createdAt":0,"updatedAt":0}]}"#.utf8))
         #expect(old[1]?.baseBranch == nil)
-        #expect(old[1]?.hasCommit == false)
+        #expect(old[1]?.verifiedCommit == nil)
     }
 }
