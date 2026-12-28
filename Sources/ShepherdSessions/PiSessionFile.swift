@@ -592,13 +592,15 @@ public enum PiSessionFile {
 
     /// Validates an image content block: either a valid `RPCImageRef` (when `base64` is absent), or
     /// real raster image bytes whose decoded format matches `mimeType` (and any accompanying `ref`).
+    /// Bounded before anything allocates: an over-long payload never decodes.
     private static func isValidHistoryImage(mimeType: String, base64: String, ref: RPCImageRef?) -> Bool {
         guard NativeImage.threadMimeTypes.contains(mimeType) else { return false }
         if base64.isEmpty {
             guard let ref else { return false }
             return ThreadImages.named(mimeType: mimeType, ref: ref) != nil
         }
-        guard let bytes = Data(base64Encoded: base64), !bytes.isEmpty,
+        guard base64.utf8.count <= (NativeImage.maxBytes * 4 / 3) + 8,
+              let bytes = Data(base64Encoded: base64), !bytes.isEmpty,
               let decoded = decodedImageProperties(bytes), decoded.mimeType == mimeType else { return false }
         if let ref {
             guard let named = ThreadImages.named(mimeType: mimeType, ref: ref),
@@ -612,7 +614,8 @@ public enum PiSessionFile {
     }
 
     private static func decodedImageProperties(_ data: Data) -> (mimeType: String, width: Int, height: Int)? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+        guard data.count <= NativeImage.maxBytes,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
               CGImageSourceGetCount(source) > 0,
               CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
               let detected = CGImageSourceGetType(source) as String?,
@@ -621,7 +624,10 @@ public enum PiSessionFile {
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
-              width > 0, height > 0 else { return nil }
+              NativeImage.fitsPixelBound(width: width, height: height),
+              // Headers alone don't prove an image: the compressed pixels must decode. Bounded above by the byte
+              // count and the pixel dimensions, off the main actor with the rest of install validation.
+              CGImageSourceCreateImageAtIndex(source, 0, nil) != nil else { return nil }
         return (mimeType, width, height)
     }
 

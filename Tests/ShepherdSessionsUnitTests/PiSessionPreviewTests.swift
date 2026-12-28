@@ -1,5 +1,8 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 import Testing
+import UniformTypeIdentifiers
 import ShepherdProtocol
 @testable import ShepherdSessions
 
@@ -564,5 +567,59 @@ struct PiMoveHistoryTests {
         defer { outcome.remove() }
         #expect(!outcome.installResumes, "\(name) on install")
         #expect(!outcome.reopenResumes, "\(name) on reopen")
+    }
+
+    @Test func corruptPixelsWithValidHeadersCannotProveResume() throws {
+        // IHDR intact (properties read), IDAT corrupted (pixels don't decode): headers must not suffice.
+        let png = try #require(Data(base64Encoded: Self.validPNG))
+        #expect(png.count == 68)
+        var corrupt = png
+        corrupt[40] ^= 0xFF
+        corrupt[41] ^= 0xFF
+        let body = #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":[{"type":"image","mimeType":"image/png","data":"\#(corrupt.base64EncodedString())"}]}}"#
+        let outcome = try runMove(body)
+        defer { outcome.remove() }
+        #expect(!outcome.installResumes, "corrupt pixels on install")
+        #expect(!outcome.reopenResumes, "corrupt pixels on reopen")
+    }
+
+    @Test func oversizedImagePayloadCannotProveResume() throws {
+        // Bounded before anything allocates: even a valid image over the byte bound never decodes.
+        let big = try #require(Self.noisePNG(width: 900, height: 900))
+        #expect(big.count > NativeImage.maxBytes)
+        let body = #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":[{"type":"image","mimeType":"image/png","data":"\#(big.base64EncodedString())"}]}}"#
+        let outcome = try runMove(body)
+        defer { outcome.remove() }
+        #expect(!outcome.installResumes, "oversized payload on install")
+        #expect(!outcome.reopenResumes, "oversized payload on reopen")
+    }
+
+    /// A valid PNG of incompressible pixels, deterministically (fixed-seed noise).
+    private static func noisePNG(width: Int, height: Int) -> Data? {
+        var state: UInt64 = 0x9E3779B97F4A7C15
+        let count = width * height * 4
+        var pixels = Data(count: count)
+        pixels.withUnsafeMutableBytes { (buf: UnsafeMutableRawBufferPointer) in
+            for i in 0..<count {
+                state ^= state << 13
+                state ^= state >> 7
+                state ^= state << 17
+                buf[i] = UInt8(truncatingIfNeeded: state)
+            }
+        }
+        let bytes = pixels.withUnsafeBytes { Data($0) }
+        let out = NSMutableData()
+        guard let data = CFDataCreate(nil, bytes.withUnsafeBytes({ $0.bindMemory(to: UInt8.self).baseAddress }), count),
+              let provider = CGDataProvider(data: data),
+              let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                                  provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent),
+              let destination = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil) else {
+            return nil
+        }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return out as Data
     }
 }
