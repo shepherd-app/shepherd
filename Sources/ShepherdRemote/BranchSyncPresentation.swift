@@ -86,6 +86,15 @@ public enum BranchChangesRow: Equatable, Sendable {
 /// "origin/main" reads "main": the branch a base names, wherever its copy is.
 public func changesBaseBranch(_ base: String) -> String { base.hasPrefix("origin/") ? String(base.dropFirst("origin/".count)) : base }
 
+/// The same base in any spelling: "refs/remotes/origin/main" and "origin/main" read alike, as do
+/// "refs/heads/main" and "main". Anything else (tags stay qualified) compares as itself, so genuinely
+/// different refs never match.
+public func changesCanonicalBase(_ ref: String) -> String {
+    if ref.hasPrefix("refs/remotes/") { return String(ref.dropFirst("refs/remotes/".count)) }
+    if ref.hasPrefix("refs/heads/") { return String(ref.dropFirst("refs/heads/".count)) }
+    return ref
+}
+
 /// The picker's "The PR's base"; nil on the base branch itself, whose open pull request (a release) is not this review's.
 public func changesPullRequestBase(_ branches: ChangesBranches, branch: String?) -> String? {
     guard let base = branches.defaultBase, let branch, changesBaseBranch(base) == branch else { return branches.pullRequestBase }
@@ -125,7 +134,11 @@ public func changesComparisonReset(_ scope: ChangesScope?, overview: ChangesOver
     if changesDefaultScope(overview, preference: preference) == .uncommitted {
         return ChangesComparisonReset(title: "Back to uncommitted", scope: .uncommitted, onBase: true)
     }
-    guard let base, base != overview.defaultBase, let name = overview.defaultBase ?? preference else { return nil }
+    guard let base else { return nil }
+    // The picker carries full refs ("refs/remotes/origin/main") where the engine answers shorthand
+    // ("origin/main"): the same base in either spelling is already home, never a way back.
+    if let def = overview.defaultBase, changesCanonicalBase(base) == changesCanonicalBase(def) { return nil }
+    guard let name = overview.defaultBase ?? preference else { return nil }
     return ChangesComparisonReset(title: "Back to \(name)", scope: .branch(base: nil), onBase: false)
 }
 

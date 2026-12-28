@@ -68,6 +68,18 @@ struct BranchSyncPresentationTests {
         #expect(changesComparisonReset(.branch(base: "origin/nightly"), overview: feature, preference: nil) == nil)
     }
 
+    @Test func aPickedDefaultInAnotherSpellingShowsNoWayBack() {
+        let feature = Self.overview(branch: "agent/x", base: "origin/nightly", scope: .branch(base: nil))
+        // The picker carries full refs where the engine answers shorthand: the same base either way.
+        #expect(changesComparisonReset(.branch(base: "refs/remotes/origin/nightly"), overview: feature, preference: nil) == nil)
+        #expect(changesComparisonReset(.branch(base: "origin/nightly"), overview: feature, preference: nil) == nil)
+        // Genuinely different refs still offer the way back.
+        let reset = changesComparisonReset(.branch(base: "refs/remotes/origin/master"), overview: feature, preference: nil)
+        #expect(reset == ChangesComparisonReset(title: "Back to origin/nightly", scope: .branch(base: nil), onBase: false))
+        let local = changesComparisonReset(.branch(base: "refs/heads/nightly"), overview: feature, preference: nil)
+        #expect(local == ChangesComparisonReset(title: "Back to origin/nightly", scope: .branch(base: nil), onBase: false))
+    }
+
     @Test func aFeatureWithoutItsBaseSaysSoRatherThanShowingUncommitted() {
         let missing = Self.overview(branch: "agent/x", base: nil, scope: .uncommitted)
         #expect(changesMissingBase(missing, preference: "origin/nightly") == "origin/nightly")

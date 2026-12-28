@@ -228,10 +228,11 @@ extension ShepherdViewModel {
     private func loadBranchCard(_ id: AgentID, _ card: BranchCardModel) async -> BranchCardStatus {
         guard let directory = card.directory else { return BranchCardStatus(git: BranchCardGit()) }
         let thread = agent(id: id)
-        let base = thread?.worktreeBase
+        // The thread's base preference, worktree override else space: the only base the card reads or offers.
+        // An explicit preference that is missing reads no base at all, never origin's default.
         let preference = thread?.changesBase(in: state)
         let (read, conflict) = await Task.detached {
-            (BranchCardGitReader.status(cwd: directory, base: base, changesBase: preference), BranchGit.conflict(cwd: directory))
+            (BranchCardGitReader.status(cwd: directory, base: preference, changesBase: preference), BranchGit.conflict(cwd: directory))
         }.value
         var status = BranchCardStatus(git: read, conflict: conflict, fetched: read.fetchedAt.map { ForgePresentation.ago($0) })
         if let preference, read.base == nil, let branch = read.sync?.branch, branch != BranchCardGitReader.baseName(preference) {
