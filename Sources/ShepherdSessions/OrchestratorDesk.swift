@@ -72,8 +72,6 @@ final class OrchestratorDesk {
     private var noting: Task<Void, Never>?
     /// Test hook fired right after a fallback move is persisted pending, before continuation delivery.
     var beforeFallbackContinuation: (@MainActor () async -> Void)?
-    /// Test hook: a worker launch begins (true) and ends (false).
-    var launchGauge: (@MainActor (Bool) -> Void)?
 
     init(server: SessionServer, hosting: ThreadHosting, tookOver: Bool = false) {
         self.server = server
@@ -467,15 +465,10 @@ final class OrchestratorDesk {
 
     private func launch(_ item: OrchestratorWork, thread: AgentID, branch: String?, space: Space?, sender: Agent, current: OrchestratorLead, approval: Approval?) async {
         let id = sender.id
-        await acquireLaunchSlot()
-        launchGauge?(true)
-        defer {
-            launchGauge?(false)
-            releaseLaunchSlot()
-        }
         do {
             guard !Task.isCancelled, lead(id)?[item.id]?.isPending == true else { return }
             guard let space else { throw OrchestratorRefusal("Its project was removed from Shepherd.") }
+            guard let create = server.onRemoteCreateAgent else { throw OrchestratorRefusal("This Mac can't start threads right now.") }
             let defaults = hosting.defaults()
             let model = item.model ?? sender.model.map { (sender.engine ?? .pi).qualified($0) } ?? defaults.model
             let scope = Approval(item, in: current, cwd: space.path)
@@ -512,22 +505,43 @@ final class OrchestratorDesk {
                 request.worktreeFetchFirst = false
             } else if branch != nil { request.worktreeBase = current.base(of: item) }
             // An earlier worker's branch is local, so work that follows it needs no push and no merge.
-            let receipt = try await server.startHostedThread(request, hosting: hosting, source: .worker)
-            guard !Task.isCancelled, lead(id)?[item.id]?.threadID == thread else {
-                server.stopThread(thread)
-                return
-            }
-            await followOpening(receipt, item: item, thread: thread, lead: id)
+            guard let receipt = try await createWorker(request, create: create, item: item, thread: thread, id: id, model: model) else { return }
+            let agent = server.state.agents.first { $0.id == thread }
+            let admitted = agent?.model.map { (agent?.engine ?? .pi).rawValue + ":" + $0 }
+            await note(id) { lead, _ in lead.admitted(item.id, thread: thread, model: admitted) }
+            await followOpening(receipt, item: item, thread: thread, lead: id, admitted: admitted)
         } catch {
             let reason = (error as? RemoteCreateAgentError)?.message ?? String(describing: error)
             await startFailed(item.id, thread, id, reason)
         }
     }
 
+    /// Creates the worker thread under the launch bound; the opening is followed after the slot is free, so a slow one
+    /// never starves other launches. Throws without recording; the caller fails the work. Nil when stopped meanwhile.
+    private func createWorker(_ request: RemoteCreateAgentRequest,
+                              create: @escaping (RemoteCreateAgentRequest, @escaping (Result<AgentID, RemoteCreateAgentError>) -> Void) -> Void,
+                              item: OrchestratorWork, thread: AgentID, id: AgentID, model: String?) async throws -> AgentStartupReceipt? {
+        await acquireLaunchSlot()
+        defer { releaseLaunchSlot() }
+        let created = try await withCheckedThrowingContinuation { (done: CheckedContinuation<AgentID, Error>) in
+            create(request) { done.resume(with: $0.mapError { $0 as Error }) }
+        }
+        guard !Task.isCancelled, created == thread, lead(id)?[item.id]?.threadID == thread else {
+            server.stopThread(created)
+            return nil
+        }
+        guard let receipt = server.takeStartupReceipt(for: thread) else {
+            // The callback answered without the server: record the start as before.
+            if (try? await change(id, { lead, _ in lead.started(item.id, thread: thread, model: model) })) != true {
+                server.stopThread(thread)
+            }
+            return nil
+        }
+        return receipt
+    }
+
     /// A cancellable wait for the opening's confirmed turn. Stop and finish end it; anything else it reports ends it.
-    private func followOpening(_ receipt: AgentStartupReceipt, item: OrchestratorWork, thread: AgentID, lead id: AgentID) async {
-        let agent = server.state.agents.first { $0.id == thread }
-        let admitted = agent?.model.map { (agent?.engine ?? .pi).rawValue + ":" + $0 }
+    private func followOpening(_ receipt: AgentStartupReceipt, item: OrchestratorWork, thread: AgentID, lead id: AgentID, admitted: String?) async {
         await server.followChild(receipt, hosting: hosting, wanted: {
             !Task.isCancelled && self.lead(id)?[item.id]?.threadID == thread
         }) { status in

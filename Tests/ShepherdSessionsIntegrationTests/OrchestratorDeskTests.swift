@@ -197,8 +197,13 @@ struct OrchestratorDeskTests {
         let s = try await Setup()
         defer { s.stop() }
         let gauge = Locked((current: 0, high: 0))
-        s.desk.launchGauge = { began in
-            gauge.withValue { $0.current += began ? 1 : -1; $0.high = max($0.high, $0.current) }
+        let create = try #require(s.h.server.onRemoteCreateAgent)
+        s.h.server.onRemoteCreateAgent = { request, completion in
+            gauge.withValue { $0.current += 1; $0.high = max($0.high, $0.current) }
+            create(request) { result in
+                gauge.withValue { $0.current -= 1 }
+                completion(result)
+            }
         }
         _ = try await s.desk.perform(.dispatch(work: (1...8).map { .init(title: "Piece \($0)", brief: "stall") }), from: s.lead)
         for work in 1...8 { try await s.runs(work) }
