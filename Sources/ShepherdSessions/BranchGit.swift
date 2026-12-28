@@ -127,9 +127,10 @@ public enum BranchGit {
         try push(cwd: cwd, branch: branch, expected: expected, onPhase: nil)
     }
 
-    /// Test seams around the transport: after validation (before the final gate) and after the
-    /// final gate (before the push runs). Production passes nil.
-    enum PushPhase: Equatable { case afterValidation, beforeTransport }
+    /// Test seams around the transport: after validation (before the final gate), after the
+    /// final gate (before the push runs), and after the push lands (before tracking is bound).
+    /// Production passes nil.
+    enum PushPhase: Equatable { case afterValidation, beforeTransport, beforeTrackingWrite }
 
     static func push(cwd: String, branch: String, expected: PushConfirmation?, onPhase: ((PushPhase) -> Void)?) throws {
         try checkName(branch, cwd: cwd)
@@ -163,9 +164,12 @@ public enum BranchGit {
             throw Failure(message: "Checkout or origin changed. Refresh first.")
         }
         onPhase?(.beforeTransport)
-        // Last look before sending: rewriting reaches even aliased transport, so anything here
-        // refuses before a single byte is written.
-        guard (try? hasURLRewriting(cwd: cwd)) != true else {
+        // Last look before sending: rewriting reaches even aliased transport, so the rules must
+        // be exactly those validated. Only a proven match proceeds: git has no way to freeze
+        // file config for one transport while running the user's hooks, so a rewrite landing
+        // between this read and git's config read inside the push below is the irreducible
+        // residual (sub-execution window, needs local config-write access).
+        guard let rewriting = try? rewriteFingerprint(cwd: cwd), rewriting == validated.rewrites else {
             throw Failure(message: "Checkout or origin changed. Refresh first.")
         }
         do {
@@ -178,6 +182,7 @@ public enum BranchGit {
         }
         // Only bind local tracking state while origin still is the validated destination: after a
         // swap the replacement must never be marked as holding the commit.
+        onPhase?(.beforeTrackingWrite)
         let ref = "refs/remotes/origin/\(branch)"
         let originSteady = (try? raw(["remote", "get-url", "--all", "origin"], cwd: cwd)) == validated.checkout.origin
         let noSymref = (try? raw(["symbolic-ref", "--quiet", ref], cwd: cwd)) == nil
@@ -216,9 +221,18 @@ public enum BranchGit {
             let alias = String(format: "shepherd-push-%016llx%016llx", UInt64.random(in: .min ... .max), UInt64.random(in: .min ... .max))
             let remotes = (try? git(["remote"], cwd: cwd))?.split(separator: "\n").map(String.init) ?? []
             if remotes.contains(alias) { continue }
-            return (alias, ["GIT_CONFIG_COUNT": "2",
-                            "GIT_CONFIG_KEY_0": "remote.\(alias).url", "GIT_CONFIG_VALUE_0": url,
-                            "GIT_CONFIG_KEY_1": "remote.\(alias).pushurl", "GIT_CONFIG_VALUE_1": url])
+            let env = ["GIT_CONFIG_COUNT": "2",
+                       "GIT_CONFIG_KEY_0": "remote.\(alias).url", "GIT_CONFIG_VALUE_0": url,
+                       "GIT_CONFIG_KEY_1": "remote.\(alias).pushurl", "GIT_CONFIG_VALUE_1": url]
+            // The alias must resolve back to the validated URL: rules that rewrite their own
+            // output would otherwise send somewhere unconfirmed. Fetch resolution is observable
+            // (`remote get-url` is blind to environment remotes); push-only rules have no
+            // resolver, so any prefix that could re-match refuses instead.
+            guard (try? raw(["ls-remote", "--get-url", alias], cwd: cwd, env: env)) == origin,
+                  (try? pushRewriteMatches(url: origin, cwd: cwd)) == false else {
+                throw Failure(message: "Check the origin push destination and tracking in Git.")
+            }
+            return (alias, env)
         }
         throw Failure(message: "Couldn’t push \(branch). Try again.")
     }
@@ -231,7 +245,7 @@ public enum BranchGit {
         if conflict(cwd: cwd) != nil { throw Failure(message: "Checkout or upstream changed after committing. Review before pushing.") }
         let current = try confirmPush(cwd: cwd, branch: branch)
         guard current.sameDestination(as: expected), current.configured == expected.configured,
-              current.upstreamTip == expected.upstreamTip else {
+              current.upstreamTip == expected.upstreamTip, current.rewrites == expected.rewrites else {
             throw Failure(message: "Checkout or upstream changed after committing. Review before pushing.")
         }
         guard !commit.isEmpty, current.head.hasPrefix(commit) else {
@@ -276,9 +290,11 @@ public enum BranchGit {
             secrets += text.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
         }
         for arguments in [["remote", "get-url", "--all", "origin"], ["remote", "get-url", "--push", "--all", "origin"]] {
-            if let bytes = try? raw(arguments, cwd: cwd), let text = String(data: bytes, encoding: .utf8) {
-                secrets += text.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+            // Unreadable URLs can't be redacted exactly (a hook may echo them), so say nothing.
+            guard let bytes = try? raw(arguments, cwd: cwd), let text = String(data: bytes, encoding: .utf8) else {
+                return Failure(message: "Couldn’t push \(branch). Check the connection, then push in a terminal for details.")
             }
+            secrets += text.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
         }
         // git also names the host apart from the URL ("Failed to connect to <host> port <n>").
         for secret in secrets {
@@ -333,6 +349,7 @@ public enum BranchGit {
         fileprivate let checkout: Checkout
         fileprivate let upstreamTip: String?
         fileprivate let configured: Bool
+        fileprivate let rewrites: Data
         public var branch: String { checkout.branch }
         public var head: String { checkout.head }
 
@@ -361,10 +378,9 @@ public enum BranchGit {
         guard (try? raw(["remote", "get-url", "--push", "--all", "origin"], cwd: cwd)) == state.origin else {
             throw Failure(message: "Check the origin push destination and tracking in Git.")
         }
-        // URL rewriting would silently move the transport off the verified destination.
-        guard !hasURLRewriting(config: config) else {
-            throw Failure(message: "Check the origin push destination and tracking in Git.")
-        }
+        // URL rewriting reaches even aliased transport, so its exact rules are bound: stable
+        // rules are honored like git honors them, and any change refuses downstream.
+        let rewrites = rewriteFingerprint(config: config)
         let pushRemote = config.values("branch.\(branch).pushremote")
         let pushDefault = config.values("remote.pushdefault")
         guard pushRemote.isEmpty || pushRemote == [Data("origin".utf8)],
@@ -384,7 +400,7 @@ public enum BranchGit {
             guard listed.isEmpty, !symref else {
                 throw Failure(message: "Fetch origin and repair tracking in Git.")
             }
-            return PushConfirmation(checkout: state, upstreamTip: nil, configured: false)
+            return PushConfirmation(checkout: state, upstreamTip: nil, configured: false, rewrites: rewrites)
         }
         guard remote == [Data("origin".utf8)], merge == [Data("refs/heads/\(branch)".utf8)] else {
             throw Failure(message: "Only a same-name origin upstream can push here. Use Git for other tracking configurations.")
@@ -392,23 +408,53 @@ public enum BranchGit {
         guard let tip = try? tip("refs/remotes/origin/\(branch)", cwd: cwd) else {
             throw Failure(message: "Fetch origin or repair the missing upstream.")
         }
-        return PushConfirmation(checkout: state, upstreamTip: tip, configured: true)
+        return PushConfirmation(checkout: state, upstreamTip: tip, configured: true, rewrites: rewrites)
     }
 
-    /// Whether effective config rewrites any URL (redirects even aliased transport).
-    private static func hasURLRewriting(cwd: String) throws -> Bool {
-        try hasURLRewriting(config: Configuration(cwd))
+    /// Canonical bytes of the effective URL-rewriting rules (sorted raw entries). Compared
+    /// for equality, never interpreted: any byte difference refuses, so git's matching semantics
+    /// need no mirroring. Matched byte-wise so no encoding hides a rule.
+    private static func rewriteFingerprint(cwd: String) throws -> Data {
+        rewriteFingerprint(config: try Configuration(cwd))
     }
 
-    private static func hasURLRewriting(config: Configuration) -> Bool {
+    private static func rewriteFingerprint(config: Configuration) -> Data {
+        var entries: [Data] = []
         for entry in config.entries {
             let pair = entry.split(separator: 10, maxSplits: 1, omittingEmptySubsequences: false)
-            if let rawKey = pair.first, let key = String(data: rawKey, encoding: .utf8)?.lowercased(),
-               key.hasPrefix("url."), key.hasSuffix(".insteadof") || key.hasSuffix(".pushinsteadof") {
-                return true
-            }
+            if let rawKey = pair.first, isRewriteKey(rawKey) { entries.append(entry) }
+        }
+        entries.sort { $0.lexicographicallyPrecedes($1) }
+        return Data(entries.joined(separator: [0]))
+    }
+
+    private static func isRewriteKey(_ rawKey: Data) -> Bool {
+        let lower = asciiLower(rawKey)
+        let prefix = Data("url.".utf8)
+        guard lower.count > prefix.count, lower.prefix(prefix.count) == prefix else { return false }
+        let instead = Data(".insteadof".utf8), pushInstead = Data(".pushinsteadof".utf8)
+        return lower.suffix(instead.count) == instead || lower.suffix(pushInstead.count) == pushInstead
+    }
+
+    /// Whether any push-only rewrite prefix could re-match the validated URL. Conservative:
+    /// empty prefixes refuse too, since git exposes no push-side resolver to ask.
+    private static func pushRewriteMatches(url: Data, cwd: String) throws -> Bool {
+        let config = try Configuration(cwd)
+        let lowerURL = asciiLower(url)
+        for entry in config.entries {
+            let pair = entry.split(separator: 10, maxSplits: 1, omittingEmptySubsequences: false)
+            guard pair.count == 2 else { continue }
+            let key = asciiLower(Data(pair[0]))
+            guard isRewriteKey(Data(pair[0])),
+                  key.suffix(Data(".pushinsteadof".utf8).count) == Data(".pushinsteadof".utf8) else { continue }
+            let prefix = asciiLower(Data(pair[1]))
+            if prefix.isEmpty || lowerURL.prefix(prefix.count) == prefix { return true }
         }
         return false
+    }
+
+    private static func asciiLower(_ bytes: Data) -> Data {
+        Data(bytes.map { $0 >= 65 && $0 <= 90 ? $0 + 32 : $0 })
     }
 
     /// origin's copy of `branch` was once this branch's tip and HEAD has moved off it (an amend or

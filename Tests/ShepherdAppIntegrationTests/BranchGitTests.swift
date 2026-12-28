@@ -476,13 +476,95 @@ struct BranchGitTests {
         }
     }
 
-    @Test func pushRefusesURLRewriting() throws {
+    @Test func pushSkipsAdvancingOverASymrefPlantedAtBindingTime() throws {
         let repo = try Clone()
         defer { repo.remove() }
         let cwd = repo.clone.path, branch = try repo.branch()
-        try git(["config", "url.https://example.invalid/.insteadOf", "https://example.com/"], in: repo.clone)
-        #expect(throws: BranchGit.Failure.self) { try BranchGit.confirmPush(cwd: cwd, branch: branch) }
-        #expect(throws: BranchGit.Failure.self) { try BranchGit.push(cwd: cwd, branch: branch) }
+        try repo.commit("new", "ours", in: repo.clone)
+        try BranchGit.push(cwd: cwd, branch: branch)
+        try repo.commit("more", "ours", in: repo.clone)
+        let validated = try repo.head()
+        let mainBefore = try git(["rev-parse", "main"], in: repo.clone)
+        let expected = try BranchGit.confirmPush(cwd: cwd, branch: branch)
+        try BranchGit.push(cwd: cwd, branch: branch, expected: expected) { phase in
+            if phase == .beforeTrackingWrite {
+                try? git(["symbolic-ref", "refs/remotes/origin/\(branch)", "refs/heads/main"], in: repo.clone)
+            }
+        }
+        #expect(try git(["rev-parse", branch], in: repo.origin).trimmingCharacters(in: .whitespacesAndNewlines) == validated)
+        #expect(try git(["symbolic-ref", "refs/remotes/origin/\(branch)"], in: repo.clone).trimmingCharacters(in: .whitespacesAndNewlines) == "refs/heads/main")
+        #expect(try git(["rev-parse", "main"], in: repo.clone) == mainBefore, "nothing is written through the symref")
+    }
+
+    @Test func pushPreservesARefUpdateAtBindingTime() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try repo.commit("new", "ours", in: repo.clone)
+        try BranchGit.push(cwd: cwd, branch: branch)
+        try repo.commit("more", "ours", in: repo.clone)
+        let validated = try repo.head()
+        let main = try git(["rev-parse", "main"], in: repo.clone).trimmingCharacters(in: .whitespacesAndNewlines)
+        let expected = try BranchGit.confirmPush(cwd: cwd, branch: branch)
+        try BranchGit.push(cwd: cwd, branch: branch, expected: expected) { phase in
+            if phase == .beforeTrackingWrite {
+                try? git(["update-ref", "refs/remotes/origin/\(branch)", main], in: repo.clone)
+            }
+        }
+        #expect(try git(["rev-parse", branch], in: repo.origin).trimmingCharacters(in: .whitespacesAndNewlines) == validated)
+        #expect(try git(["rev-parse", "refs/remotes/origin/\(branch)"], in: repo.clone).trimmingCharacters(in: .whitespacesAndNewlines) == main)
+    }
+
+    @Test func firstPublishSkipsBindingOverASymrefPlantedAtBindingTime() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try repo.commit("new", "ours", in: repo.clone)
+        let expected = try BranchGit.confirmPush(cwd: cwd, branch: branch)
+        do {
+            try BranchGit.push(cwd: cwd, branch: branch, expected: expected) { phase in
+                if phase == .beforeTrackingWrite {
+                    try? git(["symbolic-ref", "refs/remotes/origin/\(branch)", "refs/heads/main"], in: repo.clone)
+                }
+            }
+            Issue.record("expected the honest tracking error")
+        } catch let failure as BranchGit.Failure {
+            #expect(failure.message.contains("couldn’t set its upstream"))
+        }
+        #expect(try git(["rev-parse", branch], in: repo.origin) == git(["rev-parse", "HEAD"], in: repo.clone))
+        #expect(try git(["symbolic-ref", "refs/remotes/origin/\(branch)"], in: repo.clone).trimmingCharacters(in: .whitespacesAndNewlines) == "refs/heads/main")
+        #expect(throws: (any Error).self) { try git(["config", "--get", "branch.\(branch).remote"], in: repo.clone) }
+    }
+
+    @Test func pushHonorsStableURLRewriting() throws {
+        let repo = try Clone(), other = try Clone()
+        defer { repo.remove(); other.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try repo.commit("new", "ours", in: repo.clone)
+        try BranchGit.push(cwd: cwd, branch: branch)
+        let published = try git(["rev-parse", branch], in: repo.origin)
+        try repo.commit("more", "ours", in: repo.clone)
+        try git(["config", "url.\(other.origin.path).insteadOf", repo.origin.path], in: repo.clone)
+        try BranchGit.push(cwd: cwd, branch: branch)
+        let head = try repo.head()
+        #expect(try git(["rev-parse", branch], in: other.origin).trimmingCharacters(in: .whitespacesAndNewlines) == head)
+        #expect(try git(["rev-parse", branch], in: repo.origin) == published)
+    }
+
+    @Test func pushRefusesRewritingWithoutAFixpoint() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try repo.commit("new", "ours", in: repo.clone)
+        // The base extends the prefix, so the rules rewrite their own output: no stable target.
+        try git(["config", "url.\(repo.origin.path)/sub.insteadOf", repo.origin.path], in: repo.clone)
+        do {
+            try BranchGit.push(cwd: cwd, branch: branch)
+            Issue.record("expected the push to fail closed")
+        } catch let failure as BranchGit.Failure {
+            #expect(failure.message.contains("Check the origin push destination"))
+        }
+        #expect(try git(["branch", "--list", branch], in: repo.origin).isEmpty)
     }
 
     @Test func pushFailureHidesOriginMarkers() throws {
