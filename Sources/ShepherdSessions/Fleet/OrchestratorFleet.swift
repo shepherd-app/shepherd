@@ -87,6 +87,16 @@ extension FleetDispatch {
             name: mac.name, repoKey: key, commit: sha))
     }
 
+    /// Whether the live PR lookup still verifies the pinned review identity: same PR, same head,
+    /// still open on both sides. Lookups are validated against the work's branch, so a matching number
+    /// and head also verifies the branch still points at the pinned change. Checks alone may move (a new
+    /// run on the same head keeps guidance); a changed number, URL, head, a merge, or an explicit close
+    /// never does.
+    static func reviewIdentityHolds(current: OrchestratorPullRequest, pinned: OrchestratorPullRequest) -> Bool {
+        current.number == pinned.number && current.url == pinned.url && current.head == pinned.head
+            && !pinned.merged && !current.merged && pinned.availability != .closed && current.availability != .closed
+    }
+
     func acceptsWorker(_ record: FleetDispatchRecord) -> Bool {
         guard let parent = record.parentAgentID, let number = record.orchestratorWork, let target = record.targetHostID,
               let model = record.model, target != hostID, (try? checkOrchestrator(parent)) != nil else { return false }
@@ -110,7 +120,7 @@ extension FleetDispatch {
             guard let producer = lead[source], producer.state == .inReview,
                   let pinned = producer.placement?.remote == nil ? item.reviewingPullRequest : (item.reviewingPullRequest ?? item.remoteReview),
                   let current = producer.placement?.remote == nil ? producer.pullRequest : item.remoteReview,
-                  current == pinned, !pinned.merged, pinned.number > 0, !pinned.url.isEmpty,
+                  Self.reviewIdentityHolds(current: current, pinned: pinned), pinned.number > 0, !pinned.url.isEmpty,
                   pinned.head == record.commitSHA,
                   item.reviewingHead == record.commitSHA, producer.repository?.key == record.repoKey else { return false }
         }
