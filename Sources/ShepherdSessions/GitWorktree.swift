@@ -187,41 +187,14 @@ public enum GitWorktree {
         }
         let destination = destination(repo: repo, branch: branch)
         let arguments = try addArguments(destination: destination, branch: branch, from: start, checkout: checkout)
-        let presenceBefore = branchPresence(repo: repoPath, branch: branch)
+        // Retries stay for failures before anything was created. A branch left behind is never
+        // deleted: no post-hoc evidence can prove it is ours — a hook can rename ours away and
+        // replant the name at the same tip for another worktree — so the retry meets it and the
+        // add refuses loudly instead.
         try retryingUnreadableSibling {
             try run(["-C", repoPath] + parallelCheckout(repo: repoPath) + arguments)
-        } cleanup: {
-            removeOwnBranch(repo: repoPath, branch: branch, expected: start, presenceBefore: presenceBefore)
         }
         return destination
-    }
-
-    /// Tri-state branch presence: present and absent are both read from git's output, never
-    /// inferred — a failed read is unknown, and unknown never authorizes a delete.
-    enum BranchPresence: Equatable { case absent, present, unknown }
-
-    static func branchPresence(repo: String, branch: String) -> BranchPresence {
-        guard let out = try? run(["-C", (repo as NSString).expandingTildeInPath, "for-each-ref",
-                                      "--format=%(refname)", "refs/heads/\(branch)"]) else {
-            return .unknown
-        }
-        let names = out.split(separator: "\n").map(String.init)
-        if names.isEmpty { return .absent }
-        return names == ["refs/heads/\(branch)"] ? .present : .unknown
-    }
-
-    /// Removes `branch` only as this call's own failed creation: it was verified absent before,
-    /// its reflog holds exactly one entry with something to say (our creation — bare plumbing
-    /// writes none, and any later touch appends another), and the delete itself carries the
-    /// expected tip, so a concurrent advance between any read and the delete survives. Anything
-    /// else, including any failed read, leaves the ref intact and the retry to fail loudly.
-    static func removeOwnBranch(repo: String, branch: String, expected: String, presenceBefore: BranchPresence) {
-        guard presenceBefore == .absent else { return }
-        let repoPath = (repo as NSString).expandingTildeInPath
-        guard let subjects = try? run(["-C", repoPath, "log", "-g", "--format=%gs", "refs/heads/\(branch)"]),
-              subjects.split(separator: "\n").count == 1,
-              !subjects.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        _ = try? run(["-C", repoPath, "update-ref", "-d", "refs/heads/\(branch)", expected])
     }
 
     /// The commit `from` names now: a full id is used as-is, a local branch is pinned to `refs/heads/` so a tag
@@ -426,8 +399,9 @@ public enum GitWorktree {
     /// The live state of the owned checkout at `worktree`. The anchor is the checkout itself, never a branch name,
     /// and every branch read is fully qualified, so a tag with the same name is never evidence. A rename (the live
     /// branch differs and the recorded one is gone) stays on its own line; a switch (the recorded branch is still
-    /// alive elsewhere) or a detached head does not, and unrelated history never counts as ahead. Local only, no
-    /// fetch. Nil when anything is unverifiable (not our checkout, unknown start, broken branch).
+    /// alive elsewhere) or a detached head does not, and unrelated history never counts as ahead. A rename needs
+    /// positive evidence — the live line's oldest reflog entry names our start — or the checkout is unverifiable. Local only, no
+    /// fetch. Nil when anything is unverifiable (not our checkout, unknown start, broken branch, unproven line).
     static func verifyCheckout(repo: String, worktree: String, startCommit: String, recordedBranch: String) -> CheckoutProof? {
         guard isCommitOID(startCommit),
               (try? containsCheckout(repo: repo, checkout: worktree)) == true,
@@ -443,6 +417,13 @@ public enum GitWorktree {
         guard exists(live) else { return nil }
         if live != recordedBranch, exists(recordedBranch) {
             return CheckoutProof(branch: nil, tip: tip, ahead: false, mismatched: true)
+        }
+        // The recorded branch is gone: only a reflog proving this line started at our start
+        // counts as a rename. A switch elsewhere plus deleting the original leaves a line
+        // born somewhere else — that holds instead of releasing followers.
+        if live != recordedBranch {
+            guard let log = try? run(["-C", worktree, "log", "-g", "--format=%H", "refs/heads/\(live)"]),
+                  log.split(separator: "\n").last.map(String.init) == startCommit else { return nil }
         }
         let ahead = tip != startCommit
             && (try? run(["-C", worktree, "merge-base", "--is-ancestor", startCommit, tip])) != nil

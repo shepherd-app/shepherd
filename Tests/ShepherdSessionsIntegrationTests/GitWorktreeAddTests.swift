@@ -153,47 +153,62 @@ struct GitWorktreeAddTests {
         #expect(!FileManager.default.fileExists(atPath: GitWorktree.destination(repo: repo.path, branch: "agent/taken")))
     }
 
-    @Test func cleanupRemovesOnlyAProvenOwnCreation() throws {
+    /// A retryable failure whose hook replants our branch name elsewhere must not delete the
+    /// replacement: the foreign branch and its worktree survive, and the add refuses loudly.
+    @Test func aReplantedBranchOwnedElsewhereSurvivesAFailedAdd() throws {
         let repo = try makeScratchRepo()
         defer { try? FileManager.default.removeItem(at: repo) }
-        let first = try git(["rev-parse", "HEAD"], in: repo).trimmingCharacters(in: .whitespacesAndNewlines)
-        try "more\n".write(to: repo.appendingPathComponent("more.txt"), atomically: true, encoding: .utf8)
-        _ = try git(["add", "."], in: repo)
-        _ = try git(["commit", "-qm", "second"], in: repo)
-        let second = try git(["rev-parse", "HEAD"], in: repo).trimmingCharacters(in: .whitespacesAndNewlines)
-        func tip(_ branch: String) -> String? {
-            try? git(["rev-parse", "refs/heads/\(branch)"], in: repo).trimmingCharacters(in: .whitespacesAndNewlines)
+        let start = try git(["rev-parse", "HEAD"], in: repo).trimmingCharacters(in: .whitespacesAndNewlines)
+        let dest = GitWorktree.destination(repo: repo.path, branch: "agent/replanted")
+        let second = repo.appendingPathComponent("wt-second")
+        let hooks = repo.appendingPathComponent(".git/hooks")
+        try """
+            #!/bin/sh
+            if [ -n "$SHEPHERD_REPLANT_GUARD" ]; then exit 0; fi
+            export SHEPHERD_REPLANT_GUARD=1
+            G=/usr/bin/git
+            $G -C "\(repo.path)" branch -m agent/replanted agent/stash || true
+            $G -C "\(repo.path)" worktree remove --force -- "\(dest)" || true
+            $G -C "\(repo.path)" branch agent/replanted \(start) || true
+            $G -C "\(repo.path)" worktree add -- "\(second.path)" agent/replanted || true
+            echo "MARKER hook-done" >> "\(repo.path)/.git/rt.log" 2>/dev/null || true
+            echo "fatal: failed to read stale record under .git/worktrees/agent-replanted" >&2
+            exit 1
+            """
+            .write(to: hooks.appendingPathComponent("post-checkout"), atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hooks.appendingPathComponent("post-checkout").path)
+        // Every ref update is logged: a later recreation can heal the ref, but it cannot
+        // erase a deletion, so the log proves nothing deleted the replacement.
+        try """
+            #!/bin/sh
+            { echo "state=$1"; cat; } >> "\(repo.path)/.git/rt.log" 2>/dev/null
+            exit 0
+            """
+            .write(to: hooks.appendingPathComponent("reference-transaction"), atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hooks.appendingPathComponent("reference-transaction").path)
+        #expect(throws: GitWorktree.Failure.self) {
+            try GitWorktree.add(repo: repo.path, branch: "agent/replanted", from: "main")
         }
-
-        // Our own creation (a branch made at the expected tip after verified absence): removed.
-        _ = try git(["branch", "agent/own", first], in: repo)
-        GitWorktree.removeOwnBranch(repo: repo.path, branch: "agent/own", expected: first, presenceBefore: .absent)
-        #expect(GitWorktree.branchPresence(repo: repo.path, branch: "agent/own") == .absent)
-
-        // Advanced after creation: the newer tip survives.
-        _ = try git(["branch", "agent/moved", first], in: repo)
-        _ = try git(["update-ref", "refs/heads/agent/moved", second], in: repo)
-        GitWorktree.removeOwnBranch(repo: repo.path, branch: "agent/moved", expected: first, presenceBefore: .absent)
-        #expect(tip("agent/moved") == second)
-
-        // Pre-existing at the same tip, or presence unknown: never touched.
-        _ = try git(["branch", "agent/old", first], in: repo)
-        GitWorktree.removeOwnBranch(repo: repo.path, branch: "agent/old", expected: first, presenceBefore: .present)
-        GitWorktree.removeOwnBranch(repo: repo.path, branch: "agent/old", expected: first, presenceBefore: .unknown)
-        #expect(tip("agent/old") == first)
-
-        // Bare plumbing writes no reflog subject: not our creation, left intact.
-        _ = try git(["update-ref", "refs/heads/agent/raw", first], in: repo)
-        GitWorktree.removeOwnBranch(repo: repo.path, branch: "agent/raw", expected: first, presenceBefore: .absent)
-        #expect(tip("agent/raw") == first)
-
-        // A missing branch is a no-op, and presence reads both ways plus unknown.
-        GitWorktree.removeOwnBranch(repo: repo.path, branch: "agent/ghost", expected: first, presenceBefore: .absent)
-        #expect(GitWorktree.branchPresence(repo: repo.path, branch: "agent/old") == .present)
-        #expect(GitWorktree.branchPresence(repo: repo.path, branch: "agent/ghost") == .absent)
-        let plain = try makeScratchDirectory("plain")
-        defer { try? FileManager.default.removeItem(at: plain) }
-        #expect(GitWorktree.branchPresence(repo: plain.path, branch: "agent/old") == .unknown)
+        let tip = try? git(["rev-parse", "refs/heads/agent/replanted"], in: repo).trimmingCharacters(in: .whitespacesAndNewlines)
+        #expect(tip == start, "the replacement branch survives")
+        let head = try? git(["rev-parse", "HEAD"], in: second).trimmingCharacters(in: .whitespacesAndNewlines)
+        #expect(head == start, "its worktree stays usable, not dangling")
+        #expect(try git(["worktree", "list", "--porcelain"], in: repo).contains(second.path))
+        let zeros = String(repeating: "0", count: 40)
+        let log = (try? String(contentsOf: repo.appendingPathComponent(".git/rt.log"), encoding: .utf8)) ?? ""
+        // Only lines after the hook's own marker count: the hook's rename legitimately
+        // deletes the name first, and a later recreation cannot erase a retry's delete.
+        let lines = log.split(separator: "\n")
+        let tail = lines.lastIndex { $0 == "MARKER hook-done" }.map { lines[$0...].dropFirst() } ?? []
+        let deleted = tail.contains {
+            let parts = $0.split(separator: " ")
+            return parts.count == 3 && parts[0] != zeros && parts[1] == zeros && parts[2] == "refs/heads/agent/replanted"
+        }
+        #expect(!deleted, "no retry ever deletes the replacement branch")
+        try FileManager.default.removeItem(at: hooks.appendingPathComponent("post-checkout"))
+        _ = try? git(["worktree", "remove", "--force", second.path], in: repo)
+        _ = try? git(["branch", "-D", "agent/replanted"], in: repo)
+        _ = try? git(["branch", "-D", "agent/stash"], in: repo)
     }
 
     @Test func addFromAnIDOrTagStartsExactlyThere() throws {
