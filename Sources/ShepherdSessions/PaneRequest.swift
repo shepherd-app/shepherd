@@ -12,6 +12,7 @@ public struct RemoteCreateAgentRequest: Sendable {
     public var thinkingPicked = false
     public var serviceTier: ServiceTier?
     public var initialPrompt: String?
+    var openingReview: ReviewDispatch?
     /// Go to pi with the opening prompt (`RemoteProtocol.createAgentImagesCapability`).
     public var initialImages: [NativeImage]
     public var worktreeBase: String?

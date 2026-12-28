@@ -66,7 +66,11 @@ test('a call reaches the host in the shape it decodes', async t => {
   const result = await tools.get('orchestrator_dispatch').execute('c1', { work });
   assert.deepEqual(result.content, [{ type: 'text', text: 'ok' }]);
   await tools.get('orchestrator_status').execute('c2', {});
-  assert.deepEqual(calls.map(({ agentID, request }) => [agentID, request]), [['lead', { dispatch: { work } }], ['lead', { status: {} }]]);
+  const page = { work: 51, report: 1, offset: 8192 };
+  await tools.get('orchestrator_status').execute('c3', page);
+  assert.deepEqual(calls.map(({ agentID, request }) => [agentID, request]), [
+    ['lead', { dispatch: { work } }], ['lead', { status: {} }], ['lead', { status: page }],
+  ]);
 });
 
 test('review decisions carry the observed head and evidence', async t => {
