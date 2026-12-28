@@ -264,10 +264,9 @@ struct CodexHarness: AgentHarness {
             models.append(id)
             named.append((id, row["displayName"] as? String))
             if row["isDefault"] as? Bool == true { preferred = id }
-            if let efforts = row["supportedReasoningEfforts"] as? [[String: Any]] {
-                levels[id] = efforts.compactMap { $0["reasoningEffort"] as? String }.filter { ThinkingLevel(rawValue: $0) != nil }
-                if levels[id]?.isEmpty == true { plain.append(id) }
-            }
+            let efforts = row["supportedReasoningEfforts"] as? [[String: Any]]
+            if efforts?.isEmpty == true { plain.append(id) }
+            levels[id] = (efforts ?? []).compactMap { $0["reasoningEffort"] as? String }.filter { ThinkingLevel(rawValue: $0) != nil }
             if let offered = row["serviceTiers"] as? [[String: Any]], offered.contains(where: { $0["id"] as? String == "priority" }) {
                 tiers[id] = [ServiceTier.standard.rawValue, ServiceTier.fast.rawValue]
             }

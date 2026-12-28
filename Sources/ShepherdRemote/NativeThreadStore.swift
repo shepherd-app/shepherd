@@ -1405,7 +1405,7 @@ public final class NativeThreadStore {
         let tier = speed.flatMap(ServiceTier.init(rawValue:)) ?? .standard
         if shownModel != model { model = shownModel }
         if shownThinking != thinking { thinking = shownThinking }
-        let levels = NativeThinkingLevel.levels(value?.thinkingLevels)
+        let levels = value?.thinkingLevels == [] ? [] : NativeThinkingLevel.levels(value?.thinkingLevels)
         if levels != thinkingLevels { thinkingLevels = levels }
         if tier != serviceTier { serviceTier = tier }
         let tiers = (value?.serviceTiers ?? []).compactMap(ServiceTier.init(rawValue:))

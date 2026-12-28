@@ -451,6 +451,14 @@ final class HarnessOffer: @unchecked Sendable {
         let store = runtimeStore(for: harness.id)
         let runtime = store?.active(harness.id.rawValue)
         if store != nil, runtime == nil { return (ModelListing(models: [], defaultModel: nil), false) }
+        // Keep cached Claude names during refresh, but only current rows can offer effort.
+        func stale(_ listing: ModelListing) -> ModelListing {
+            guard harness.id == .claude else { return listing }
+            var result = listing
+            result.withoutThinking = []
+            result.thinkingLevels = Dictionary(listing.models.map { ($0, [String]()) }, uniquingKeysWith: { first, _ in first })
+            return result
+        }
         let kept = lock.withLock { cache[harness.id] }
         if let kept, kept.runtime == runtime {
             if clock() < kept.until { return (kept.listing, kept.failed) }
@@ -458,7 +466,7 @@ final class HarnessOffer: @unchecked Sendable {
             // no models to show this is the same as a cold read.
             if inBackground, kept.listing.museEmptyReason == nil {
                 refresh(harness, clock: clock)
-                return (kept.listing, kept.failed)
+                return (stale(kept.listing), kept.failed)
             }
         }
         recall(harness.id)
@@ -467,7 +475,7 @@ final class HarnessOffer: @unchecked Sendable {
             let old = kept.flatMap { $0.failed || $0.listing.models.isEmpty ? nil : $0.listing } ?? lock.withLock { earlier[harness.id] }
             if let old {
                 refresh(harness, clock: clock)
-                return (old, false)
+                return (stale(old), false)
             }
         }
         let turn = lock.withLock { () -> NSLock in
@@ -494,8 +502,9 @@ final class HarnessOffer: @unchecked Sendable {
             let (last, before) = lock.withLock {
                 (cache[harness.id], unread && versions[harness.id, default: 0] == 0 ? earlier[harness.id] : nil)
             }
-            listing = last.flatMap { $0.runtime == runtime && $0.listing.museEmptyReason == nil ? $0.listing : nil } ?? before
+            let previous = last.flatMap { $0.runtime == runtime && $0.listing.museEmptyReason == nil ? $0.listing : nil } ?? before
                 ?? ModelListing(models: [], defaultModel: nil)
+            listing = stale(previous)
             // Short, but kept: a thread's start asks too, and must not wait out the same failure again.
             lifetime = 10
             // Muse can return saved models even without a usable account. Keep them
@@ -521,7 +530,9 @@ final class HarnessOffer: @unchecked Sendable {
                 retried[harness.id] = count + 1
                 wait = retryDelays[count]
             }
-            guard let last, last.0 != listing || last.1 != failed else { return false }
+            guard let last else { return false }
+            let displayed = refreshing.contains(harness.id) ? stale(last.0) : last.0
+            guard displayed != listing || last.1 != failed else { return false }
             generation += 1
             return true
         }
