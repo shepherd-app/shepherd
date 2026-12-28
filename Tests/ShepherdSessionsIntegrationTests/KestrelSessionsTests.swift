@@ -64,7 +64,7 @@ struct KestrelSessionsTests {
         let copied = try #require(try await server.nativeThread(agentID: thread.agent.id, request: .transcriptSnapshot()).snapshotValue)
         #expect(copied.messages.map { "\($0.role): \($0.blocks.first?.text ?? "")" } == ["user: hello", "assistant: ok"])
         let text = KestrelSessionFile.transcriptText(sessionID: thread.agent.effectivePiSessionID, cwd: kestrel.project.path,
-                                                     home: kestrel.engine.home)
+                                                     home: kestrel.engine.home, origins: nil)
         #expect(text == "user: hello\n\nassistant: ok")
 
         let found = await PaletteContentSearch.search(query: "hello", agents: [(thread.agent.id, thread.agent.effectivePiSessionID, kestrel.project.path)],

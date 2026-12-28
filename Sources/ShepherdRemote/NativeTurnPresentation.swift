@@ -63,6 +63,8 @@ public struct NativeTurnPresentation: Equatable, Sendable {
         /// A message the user steered in, where pi read it (after the tool work before it).
         /// `sentAt` is when it was sent (ms); `images` how many it carried, `imageRefs` the images when the thread names every one.
         case steer(id: String, text: String, sentAt: Double?, images: Int, imageRefs: [NativeImageRef] = [])
+        /// What dispatched threads sent back, read mid-turn: their cards, never the person's bubble. `id` is the delivery's.
+        case workReports(id: String, reports: [NativeWorkReport], sentAt: Double?)
         /// A compaction where it happened, and what the agent kept.
         case compaction(NativeCompactionRow)
         /// A question pi asked, where it asked, and the user's answer (QuestionAnswered).
@@ -71,7 +73,7 @@ public struct NativeTurnPresentation: Equatable, Sendable {
         public var id: String {
             switch self {
             case .thinking(let id, _, _, _, _, _), .prose(let id, _, _), .subagents(let id, _), .note(let id, _), .images(let id, _), .goalRecord(let id, _), .hook(let id, _), .error(let id, _, _, _),
-                 .steer(let id, _, _, _, _), .activity(let id, _), .retrying(let id, _): id
+                 .steer(let id, _, _, _, _), .activity(let id, _), .retrying(let id, _), .workReports(let id, _, _): id
             case .compaction(let row): "compaction:" + row.id
             case .question(let row): "question:" + row.id
             }
@@ -149,7 +151,7 @@ public struct NativeTurnPresentation: Equatable, Sendable {
             case .activity: worked = true; hidden.insert(item.id)
             case .thinking, .prose, .note, .images, .goalRecord, .hook: hidden.insert(item.id)
             case .error(_, _, _, let folded): if folded { hidden.insert(item.id) }
-            case .subagents, .steer, .question, .compaction, .retrying: break
+            case .subagents, .steer, .workReports, .question, .compaction, .retrying: break
             }
         }
         return worked ? NativeWorkFold(hidden: hidden) : nil
@@ -259,6 +261,7 @@ public func nativeTurnPresentation(
         /// Consecutive failed requests: pi's automatic retries of one.
         case error([NativeThreadMessage])
         case steer(String, Double?, Int, [NativeImageRef])
+        case workReports(NativeUserBubble)
         case compaction(NativeCompactionRow)
         case question(NativeQuestionRecordRow)
     }
@@ -282,6 +285,10 @@ public func nativeTurnPresentation(
             continue
         }
         if message.role == "user" {
+            if message.workReportBatch != nil, let delivery = nativeUserBubbles(message).first, !delivery.workReports.isEmpty {
+                raw.append(.workReports(delivery))
+                continue
+            }
             let text = message.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n")
             let images = message.blocks.count { $0.kind == .unsupportedImage }
             let refs = message.blocks.compactMap(\.image)
@@ -491,6 +498,9 @@ public func nativeTurnPresentation(
         case .steer(let text, let sentAt, let images, let refs):
             flushStretch()
             items.append(.steer(id: nextID("steer"), text: text, sentAt: sentAt, images: images, imageRefs: refs))
+        case .workReports(let delivery):
+            flushStretch()
+            items.append(.workReports(id: delivery.id, reports: delivery.workReports, sentAt: delivery.sentAt))
         case .compaction(let row):
             flushStretch()
             items.append(.compaction(row))

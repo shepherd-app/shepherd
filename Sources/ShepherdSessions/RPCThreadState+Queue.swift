@@ -487,6 +487,11 @@ extension RPCThreadState {
                 completion(.failure(code: "unsupported", message: "Loop runs cannot be edited in the queue."))
                 return
             }
+            // Whatever client asks: a changed report would read as the person's own words.
+            guard item.presented.isEditable else {
+                completion(.failure(code: "read_only", message: "A thread's report can't be edited. Delete it, or send your own message."))
+                return
+            }
             if let failure = goalCommandFailure(text, context: item.context) { completion(failure); return }
             var candidate = items
             guard NativeQueueRules.edit(id, text: text, in: &candidate) else { completion(missing); return }
@@ -497,7 +502,6 @@ extension RPCThreadState {
                     candidate[index].fleetResultID = nil
                     candidate[index].review = nil
                 }
-                candidate[index].workReportBatch = nil // An edit is the person’s, even an identical paste.
             }
             if stage(candidate) { return }
             items = candidate
@@ -1666,7 +1670,8 @@ extension RPCThreadState {
         if !boundaryFirst, let index = items.firstIndex(where: { $0.entry.state == .steering && ($0.piText ?? $0.promptText) == text }) {
             let item = items.remove(at: index)
             unboundSteers.removeAll { $0 == item.entry.id }
-            if item.workReportBatch == nil { origin = .steered }
+            // Workers' reports too: read mid-run, they stay inside the reply. The batch says whose words they are.
+            origin = .steered
             operationID = item.entry.id
             if item.promptText == text { reviewInput = item.review }
             else if let review = item.review { onReviewWithdrawn?(review) }
@@ -1715,7 +1720,8 @@ extension RPCThreadState {
             // wake-ups stay recognizable (and hidden) instead of turning into raw user bubbles.
             let batch = value.workReportBatch
             if let batch, let piSessionID {
-                originStore?.recordReport(batch, sessionID: piSessionID, entryID: id, operationID: operationID)
+                originStore?.recordReport(batch, sessionID: piSessionID, entryID: id, operationID: operationID,
+                                          steered: value.origin == .steered)
             }
             keepOriginChange(.origin(id: id) {
                 $0.operationID = operationID
