@@ -37,6 +37,38 @@ struct FleetDispatchWireTests {
         #expect(try JSONDecoder().decode(FleetDispatchRecord.self, from: JSONEncoder().encode(record)) == record)
     }
 
+    @Test func onlyRevisionedSettledWorkersHaveACloseControl() throws {
+        var record = FleetDispatchRecord(parentAgentID: AgentID(), parentHostID: Self.mac, parentHostName: "lead",
+            targetHostID: UUID(), state: .done, title: "Read", task: "Run", repoKey: "repo", commitSHA: "pin",
+            branch: "fleet/read", resultText: "Ready", createdAt: 0)
+        record.orchestratorWork = 3
+        record.remoteAgentID = AgentID()
+        record.workerStarted = true
+        record.workerRevision = 5
+        #expect(FleetWorkerClose(record) == nil)
+        record.workerResultRevision = 4
+        #expect(FleetWorkerClose(record) == nil, "missing branch facts must refuse close key")
+        record.resultBranchFacts = .init(branch: "fleet/other")
+        #expect(FleetWorkerClose(record) == nil, "mismatched branch facts must refuse close key")
+        record.resultBranchFacts = .init(branch: "fleet/read")
+        let key = try #require(FleetWorkerClose(record))
+        for command in [FleetDispatchControl.closeWorker(key), .authorizeWorkerClose(key)] {
+            #expect(try JSONDecoder().decode(FleetDispatchControl.self, from: JSONEncoder().encode(command)) == command)
+        }
+        #expect(RemoteProtocol.fleetMemberCapabilities.contains(RemoteProtocol.fleetWorkerCloseCapability))
+        var bad = record
+        bad.failure = "turn_failed"
+        #expect(FleetWorkerClose(bad) == nil)
+        bad = record
+        bad.orchestratorWork = 0
+        #expect(FleetWorkerClose(bad) == nil)
+        bad = record
+        bad.repoKey = ""
+        #expect(FleetWorkerClose(bad) == nil)
+        record.state = .delivering
+        #expect(FleetWorkerClose(record) == nil)
+    }
+
     static let mac = UUID(uuidString: "9b2f6c1e-4a7d-4e0b-8c3a-2d5f7a9b1c0e")!
     static let step = FleetLoopStep(automationID: AutomationID(rawValue: "loop-1"), cycleID: UUID(uuidString: "1f0c9a52-6b3e-4d1a-9e8f-2c7b5a4d3e10")!,
                                     step: .solutions, suggestionID: "s1", agentID: AgentID(rawValue: "step-agent"))

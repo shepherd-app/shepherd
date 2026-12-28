@@ -2538,6 +2538,13 @@ public final class SessionServer: @unchecked Sendable {
             },
             stopThread: { [weak self] agentID in self?.rpcThread(forAgent: agentID)?.stop { _ in } },
             terminateThread: { [weak self] agentID in self?.terminateFleetThread(agentID) },
+            authorizeRetirement: { [weak self] key in
+                guard let self else { throw FleetDispatch.unsafeRetirement }
+                return try await self.authorizeWorkerRetirement(key)
+            },
+            workerRetirementSafe: { [weak self] agentID in
+                self?.workerRetirementThreadSafe(agentID) ?? false
+            },
             closeThread: { [weak self] agent, dispatch in
                 guard let self else { throw FleetDispatchRefusal(code: "unreachable", message: "The receiving host is shutting down.") }
                 let (sessions, sweep) = try await self.deleteAgent(agent, closingDispatch: dispatch)
@@ -8738,7 +8745,7 @@ public final class SessionServer: @unchecked Sendable {
         pending.dispatched = true
         peerDeliveries[id] = pending
         thread.lastInputFromPerson = false
-        thread.send(id: UUID(), text: pending.text, delivery: .followUp, images: [], alone: true, fleetResultID: pending.fleetResultID,
+        thread.send(id: pending.reportOperation ?? UUID(), text: pending.text, delivery: .followUp, images: [], alone: true, fleetResultID: pending.fleetResultID,
                     fromPerson: false) { [weak self] result in
             // Refusal stays fenced until exit; successful dispatch or queueing is now tracked.
             if case .accepted = result { self?.peerDeliveries.removeValue(forKey: id) }
@@ -8749,6 +8756,11 @@ public final class SessionServer: @unchecked Sendable {
     /// connection, or directly to a live non-Pi RPC thread for `.task` delivery.
     /// Returns false when the agent has no live connection/servable thread, or dispatch fails.
     public func pushMessage(toAgent agentID: AgentID, text: String, delivery: AgentMessageDelivery = .task, fleetResultID: UUID? = nil) async -> Bool {
+        await pushMessage(toAgent: agentID, text: text, delivery: delivery, fleetResultID: fleetResultID, reportOperation: nil)
+    }
+
+    func pushMessage(toAgent agentID: AgentID, text: String, delivery: AgentMessageDelivery = .task,
+                     fleetResultID: UUID? = nil, reportOperation: UUID?) async -> Bool {
         await withCheckedContinuation { continuation in
             queue.async { [self] in
                 guard !movingThreads.contains(agentID), peerDeliveries.count < 4096,
@@ -8774,7 +8786,7 @@ public final class SessionServer: @unchecked Sendable {
                     }?.key ?? store.state.agents.first(where: { $0.id == agentID }).flatMap { agent in
                         store.state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: agent.paneID ?? PaneID())?.sessionID
                     }
-                    peerDeliveries[id] = PendingPeerDelivery(agentID: agentID, client: client, sessionID: runtime, text: text, delivery: delivery, fleetResultID: fleetResultID)
+                    peerDeliveries[id] = PendingPeerDelivery(agentID: agentID, client: client, sessionID: runtime, text: text, delivery: delivery, fleetResultID: fleetResultID, reportOperation: reportOperation)
                     enqueuePayload(payload, to: client)
                     continuation.resume(returning: clients[client.fd] === client)
                     return
@@ -8789,7 +8801,7 @@ public final class SessionServer: @unchecked Sendable {
                     return
                 }
                 thread.lastInputFromPerson = false
-                thread.send(id: UUID(), text: text, delivery: .followUp, images: [], alone: true,
+                thread.send(id: reportOperation ?? UUID(), text: text, delivery: .followUp, images: [], alone: true,
                             fleetResultID: fleetResultID, fromPerson: false) { result in
                     if case .accepted = result { continuation.resume(returning: true) }
                     else { continuation.resume(returning: false) }
@@ -11016,7 +11028,8 @@ public final class SessionServer: @unchecked Sendable {
                 // Keep the normal checks if the person has since restarted the thread.
                 let discardsQueue = self.fleet?.dispatch.inbound[closingDispatch]?.record.state == .cancelled
                     && thread.map { !$0.session.isAlive || self.startRecords[$0.session.id]?.stop == .requested } == true
-                guard agent.dispatchedFrom?.dispatchID == closingDispatch, agent.movedTo == nil,
+                guard self.fleet?.dispatch.closingThreads.contains(closingDispatch) == true,
+                      agent.dispatchedFrom?.dispatchID == closingDispatch, agent.movedTo == nil,
                       discardsQueue || (agent.status != .working && agent.status != .blocked
                           && thread?.piBusy != true && thread?.items.isEmpty != false) else {
                     throw FleetDispatchRefusal(code: "not_settled", message: "The thread is active, has queued work, or has moved. It was not closed.")
@@ -11024,6 +11037,16 @@ public final class SessionServer: @unchecked Sendable {
             }
             guard let tab = self.store.state.tabs.first(where: { $0.id == agent.tabID }) else {
                 throw SessionServerError.noSuchTab(agent.tabID)
+            }
+
+            var fencedWorkerRetirement = false
+            if let closingDispatch, let engine = self.fleet?.dispatch,
+               engine.retiring[closingDispatch] != nil || engine.inbound[closingDispatch]?.record.orchestratorWork != nil {
+                guard self.workerRetirementThreadSafe(agentID, agent: agent, tab: tab) else {
+                    throw FleetDispatch.unsafeRetirement
+                }
+                try engine.fenceRetirement(closingDispatch, agent: agent)
+                fencedWorkerRetirement = true
             }
 
             // The agent's own layout plus its inspector tab (if any) die
@@ -11041,17 +11064,24 @@ public final class SessionServer: @unchecked Sendable {
             self.fleet?.dispatch.cancelDispatches(ownedBy: agentID)
             self.fleet?.dispatch.agentRemoved(agentID)
             self.fleetCommandAgents.set(agentID, false)
-            try self.mutateState {
-                $0.agents.removeAll { $0.id == agentID }
-                $0.tabs.removeAll { doomedTabIDs.contains($0.id) }
-                // The automation outlives its run; it just stops running.
-                for i in $0.automations.indices where $0.automations[i].agentID == agentID {
-                    $0.automations[i].agentID = nil
+            do {
+                try self.mutateState {
+                    $0.agents.removeAll { $0.id == agentID }
+                    $0.tabs.removeAll { doomedTabIDs.contains($0.id) }
+                    // The automation outlives its run; it just stops running.
+                    for i in $0.automations.indices where $0.automations[i].agentID == agentID {
+                        $0.automations[i].agentID = nil
+                    }
+                    // The design stays; opening it starts a fresh agent.
+                    for i in $0.designs.indices where $0.designs[i].agentID == agentID {
+                        $0.designs[i].agentID = nil
+                    }
                 }
-                // The design stays; opening it starts a fresh agent.
-                for i in $0.designs.indices where $0.designs[i].agentID == agentID {
-                    $0.designs[i].agentID = nil
+            } catch {
+                if fencedWorkerRetirement, let closingDispatch {
+                    self.fleet?.dispatch.clearRetirementFence(closingDispatch)
                 }
+                throw error
             }
 
             // Nothing will come for it now: a message waiting for its pi goes with it.
@@ -11073,6 +11103,34 @@ public final class SessionServer: @unchecked Sendable {
             }
             return (layoutSessions, self.sweepThreadProcesses(agentID, tracked: tracked, forget: true))
         }
+    }
+
+    func isMovingThread(_ id: AgentID) -> Bool { movingThreads.contains(id) }
+
+    /// Server queue: receiver-side thread, queue, recovery, and layout safety for retiring a worker.
+    /// Shared by `mayRetire` (before sealing the owner) and `deleteAgent` (at the deletion fence).
+    func workerRetirementThreadSafe(_ agentID: AgentID, agent resolvedAgent: Agent? = nil, tab resolvedTab: Tab? = nil) -> Bool {
+        guard let agent = resolvedAgent ?? store.state.agents.first(where: { $0.id == agentID }),
+              let tab = resolvedTab ?? store.state.tabs.first(where: { $0.id == agent.tabID }) else { return false }
+        let thread = rpcThread(forAgent: agentID)
+        let queued = fleetQueuedMessages(agentID)
+        let checkpoint: AgentRecoveryStore.Checkpoint?
+        do { checkpoint = try agentRecovery.peekCheckpoint(for: agentID) }
+        catch { return false }
+        let hasRecoveryWork = checkpoint.map {
+            $0.active || $0.paused || !$0.items.isEmpty || !$0.pending.isEmpty
+                || $0.heldAfterExit == true || $0.question == true
+        } ?? false
+        let hasKeptStart = tab.layout.leaves.compactMap(\.sessionID).contains { keptStarts[$0] != nil }
+        return !movingThreads.contains(agentID)
+            && queued.count == 0 && !queued.waits && !queued.starting
+            && !hasRecoveryWork && !hasKeptStart
+            && tab.layout.leaves.allSatisfy({ $0.id == agent.paneID })
+            && waitingForPi[agentID, default: []].isEmpty && askedWithoutPi[agentID] == nil
+            && !peerDeliveries.values.contains(where: { $0.agentID == agentID })
+            && !agentRequests.values.contains(where: { $0.targetAgentID == agentID })
+            && thread?.canRetireWorker != false
+            && HostChildren.runtime(for: agentID.rawValue)?.canEndWithParent != false
     }
 
     /// Server queue: what waits in a thread's queue (`FleetDispatchHost.queuedMessages`). One whose pi isn't serving it holds what
@@ -12371,6 +12429,7 @@ public final class SessionServer: @unchecked Sendable {
         let text: String
         let delivery: AgentMessageDelivery
         let fleetResultID: UUID?
+        var reportOperation: UUID?
         var received = false
         var dispatched = false
     }
@@ -12751,6 +12810,7 @@ public final class SessionServer: @unchecked Sendable {
             // Stop on a thread cancels the work it sent to other Macs, and nothing wakes it back up.
             thread.onStopRequested = { [weak serverWeak] explicit in
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { return }
+                if explicit { server.fleet?.dispatch.retainWorker(agentID, explicitStop: true) }
                 HostChildren.runtime(for: agentID.rawValue)?.parentStopped(explicit: explicit)
                 if let children = server.clients.values.first(where: { $0.childrenAgentID == agentID }) {
                     server.reply(.stopManagedBash(sweepChildren: explicit ? true : nil), to: children)
@@ -13078,6 +13138,9 @@ public final class SessionServer: @unchecked Sendable {
             }
             thread.onUserMessageConsumed = { [weak serverWeak, weak thread] operation, entry in
                 guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid) else { return }
+                if let operation, server.rpcThread(forAgent: agentID) === thread {
+                    server.workerReportConsumed(owner: agentID, operation: operation)
+                }
                 server.designMergeMessageConsumed(operation: operation)
                 server.projectChildUserStarted(agentID: agentID, thread: thread, operation: operation)
                 if let operation { server.projectPromptStarted(agentID: agentID, deliveryID: operation) }

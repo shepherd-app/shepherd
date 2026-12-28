@@ -96,6 +96,11 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         let brief = draft.brief.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty, !brief.isEmpty else { throw OrchestratorRefusal("Give the work a title and a brief.") }
         for id in draft.after where self[id] == nil { throw OrchestratorRefusal("There is no W\(id) to wait for.") }
+        for dependency in draft.after + [draft.reviews].compactMap({ $0 }) {
+            if self[dependency]?.placement?.remote?.retirementRevision != nil {
+                throw OrchestratorRefusal("W\(dependency) has already committed to closing its remote worker.")
+            }
+        }
         if let target = draft.reviews {
             guard let index = work.firstIndex(where: { $0.id == target }) else { throw OrchestratorRefusal("There is no W\(target) to review.") }
             guard work[index].state.isOpen else { throw OrchestratorRefusal("W\(target) is already settled, so there is nothing to review. A review can only follow work that finished a turn.") }
@@ -250,6 +255,9 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         guard let index = index(id) else { throw OrchestratorRefusal("There is no W\(id).") }
         guard work[index].state != .merged else { throw OrchestratorRefusal("W\(id) is already merged.") }
         if case .fleet(var remote) = work[index].placement {
+            guard remote.retirementRevision == nil else {
+                throw OrchestratorRefusal("W\(id) has already committed to closing its remote worker.")
+            }
             if work[index].followsRemote || work[index].awaitsRemoteStop { remote.stopRequested = true }
             else if state == .stopped { remote.stopRequested = false }
             remote.uncertain = nil

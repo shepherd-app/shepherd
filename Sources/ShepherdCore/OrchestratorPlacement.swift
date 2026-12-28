@@ -25,6 +25,20 @@ public struct OrchestratorRemote: Codable, Hashable, Sendable {
     public var agentID: AgentID?
     public var branch: String?
     public var result: String?
+    /// An offered wake is not proof of consumption. Old enqueue-only receipts
+    /// intentionally decode without this proof and cannot authorize retirement.
+    public struct Report: Codable, Hashable, Sendable {
+        public let operation: UUID
+        public let owner: AgentID
+        let work: Int
+        let dispatch: UUID
+        let agent: AgentID
+        let revision: UInt64
+        public fileprivate(set) var consumed = false
+    }
+    public var report: Report?
+    /// The durable point of no return, saved by the owner after receiver preflight.
+    public var retirementRevision: UInt64?
     /// True until Fleet durably settles the cancellation. False is a receipt, not the
     /// same as nil: older stopped rows predate this field and still need reconciliation.
     public var stopRequested: Bool?
@@ -73,6 +87,62 @@ extension OrchestratorLead {
               var remote = work[i].placement?.remote, remote.dispatchID == dispatch else { return }
         remote.stopRequested = false
         work[i].placement = .fleet(remote)
+    }
+
+    public mutating func offerReports(_ sent: [OrchestratorUpdate], owner: AgentID, operation: UUID) {
+        guard !stopped else { return }
+        for update in sent where update.kind == .finished && updates.contains(update) {
+            guard let index = work.firstIndex(where: { $0.id == update.work }),
+                  var remote = work[index].placement?.remote, remote.result == update.text,
+                  remote.stopRequested == nil, remote.uncertain != true,
+                  let revision = remote.revision, let agent = remote.agentID,
+                  remote.retirementRevision == nil,
+                  !(remote.report?.consumed == true && remote.report?.revision == revision) else { continue }
+            remote.report = .init(operation: operation, owner: owner, work: update.work,
+                                  dispatch: remote.dispatchID, agent: agent, revision: revision)
+            work[index].placement = .fleet(remote)
+        }
+    }
+
+    public mutating func consumedReport(owner: AgentID, operation: UUID) {
+        guard !stopped else { return }
+        for i in work.indices {
+            guard var remote = work[i].placement?.remote, let offer = remote.report,
+                  offer.owner == owner, offer.operation == operation, offer.work == work[i].id,
+                  offer.dispatch == remote.dispatchID, offer.agent == remote.agentID,
+                  offer.revision == remote.revision, remote.stopRequested == nil, remote.uncertain != true else { continue }
+            remote.report?.consumed = true
+            work[i].placement = .fleet(remote)
+        }
+    }
+
+    public func canRetire(_ record: FleetDispatchRecord) -> Bool {
+        guard !stopped, let number = record.orchestratorWork, number > 0, let item = self[number],
+              item.state == .done || item.state == .merged, item.detail != Self.stoppedByPerson,
+              item.pullRequest?.merged != false, item.threadID == nil, let remote = item.placement?.remote,
+              remote.stopRequested == nil, remote.uncertain != true,
+              remote.dispatchID == record.id, remote.hostID == record.targetHostID,
+              remote.agentID != nil, remote.agentID == record.remoteAgentID,
+              let branch = record.branch, !branch.isEmpty, remote.branch == branch,
+              !record.repoKey.isEmpty, remote.repoKey == record.repoKey,
+              let commit = record.commitSHA, !commit.isEmpty, remote.commit == commit,
+              record.kind == .agentDispatch, record.state == .done, record.workerStarted == true,
+              record.movedOn == nil, record.closeReport == nil,
+              record.failure == nil, record.failureDetail == nil,
+              record.cancelPending != true, record.checkingDelivery != true,
+              record.resultBranchFacts?.branch == branch,
+              let revision = remote.revision, let resultRevision = record.workerResultRevision,
+              resultRevision > 0, resultRevision <= revision,
+              let report = remote.report, report.consumed,
+              report.revision == revision, report.owner == record.parentAgentID, report.work == number,
+              report.dispatch == record.id, report.agent == record.remoteAgentID,
+              remote.retirementRevision == nil || remote.retirementRevision == revision,
+              revision == record.workerRevision, let text = record.resultText,
+              remote.result == String(text.suffix(OrchestratorUpdate.textLimit)),
+              !updates.contains(where: { $0.work == number }) else { return false }
+        return !work.contains {
+            $0.state.isOpen && ($0.after.contains(number) || $0.reviews == number)
+        }
     }
 
     public mutating func claimRemote(_ id: Int, remote: OrchestratorRemote, model: String, thinking: ThinkingLevel, at now: Date) -> Bool {
@@ -125,6 +195,7 @@ extension OrchestratorLead {
         switch record.state {
         case .delivering, .done:
             guard let text = record.resultText else { return false }
+            remote.report = nil
             remote.result = String(text.suffix(OrchestratorUpdate.textLimit))
             work[i].set(work[i].kind == .change ? .inReview : .done, OrchestratorWork.firstLine(text), at: now)
             tell(id, .finished, text, at: now)
