@@ -208,6 +208,7 @@ struct AgentStartupTests {
     @Test @MainActor func adapterLaunchKeepsInheritedDefaultSeparateFromExplicitOff() async throws {
         let host = try isolatedHost()
         defer { host.stop() }
+        try RefusedStartTests.install(.claude, in: host.dir)
         let server = host.server
         server.harnesses = [.claude: Catalog(id: .claude, thinkingLevels: ["fixture/fixture": ["off", "high"]])]
         server.setHarnesses(["claude": true])
@@ -226,6 +227,7 @@ struct AgentStartupTests {
     @Test @MainActor func unknownAdapterLevelsStayDistinctFromPlainAndExplicitOff() async throws {
         let host = try isolatedHost()
         defer { host.stop() }
+        try RefusedStartTests.install(.claude, in: host.dir)
         let server = host.server
         // A present-empty per-model list is unknown, not an Off-only model.
         server.harnesses = [.claude: Catalog(id: .claude, thinkingLevels: ["fixture/fixture": []])]
