@@ -381,6 +381,11 @@ extension RPCThreadState {
         switch action {
         case .subagent(let id):
             guard let item = items.first(where: { $0.entry.id == id && $0.entry.state == .queued && !$0.entry.held }) else { completion(missing); return }
+            // A helper receives the prompt as a person's assignment, without report provenance.
+            guard item.presented.canRunInSubagent else {
+                completion(.failure(code: "read_only", message: "A thread's report can't run in a subagent."))
+                return
+            }
             guard item.designPayloads.isEmpty else {
                 completion(.failure(code: "unsupported", message: "Messages with design references must stay in this thread."))
                 return
