@@ -16,9 +16,14 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     /// rows, scoped to this lead. Missing on older states, which hide nothing.
     public var clearedThreads: Set<AgentID> = []
     private var nextNumber = 1
-    /// The same harness call may be replayed across host handoff. Keep the receipt while any
-    /// work from the batch remains on the board.
-    private var dispatchCalls: [String: [Int]]?
+    /// The host archives committed batches before replacing this inline tail. The
+    /// witness lets it distinguish a new lead from missing or rolled-back storage.
+    package var dispatchReceipts: [String: Range<Int>]?
+    package var dispatchWitness: String?
+
+    package static func receiptKey(_ id: String) -> String {
+        FleetHash(of: Data(id.precomposedStringWithCanonicalMapping.utf8)).hex
+    }
 
     public static let settledLimit = 60
     /// Reviews of one piece of work before it ships with its gaps written down, or goes to the person.
@@ -26,7 +31,8 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
 
     public init() {}
 
-    private enum CodingKeys: String, CodingKey { case stopped, work, fallbackModels, updates, clearedThreads, nextNumber, dispatchCalls }
+    private enum CodingKeys: String, CodingKey { case stopped, work, fallbackModels, updates, clearedThreads, nextNumber, dispatchReceipts, dispatchWitness }
+    private enum LegacyKeys: String, CodingKey { case dispatchCalls }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -51,8 +57,41 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         fallbackModels = try c.decodeIfPresent([String].self, forKey: .fallbackModels) ?? []
         updates = try c.decodeIfPresent([OrchestratorUpdate].self, forKey: .updates) ?? []
         clearedThreads = try c.decodeIfPresent(Set<AgentID>.self, forKey: .clearedThreads) ?? []
-        dispatchCalls = try c.decodeIfPresent([String: [Int]].self, forKey: .dispatchCalls)
-        nextNumber = max(try c.decodeIfPresent(Int.self, forKey: .nextNumber) ?? 1, (work.map(\.id).max() ?? 0) + 1)
+        dispatchWitness = try c.decodeIfPresent(String.self, forKey: .dispatchWitness)
+        if let dispatchWitness, FleetHash(hex: dispatchWitness) == nil {
+            throw DecodingError.dataCorruptedError(forKey: .dispatchWitness, in: c, debugDescription: "Invalid receipt witness")
+        }
+        dispatchReceipts = try c.decodeIfPresent([String: Range<Int>].self, forKey: .dispatchReceipts)
+        let legacy = try decoder.container(keyedBy: LegacyKeys.self)
+        if let calls = try legacy.decodeIfPresent([String: [Int]].self, forKey: .dispatchCalls) {
+            if dispatchReceipts == nil { dispatchReceipts = [:] }
+            for (id, numbers) in calls {
+                let first = numbers.first ?? 1
+                guard first > 0, first <= Int.max - numbers.count,
+                      numbers.elementsEqual(first..<(first + numbers.count)) else {
+                    throw DecodingError.dataCorruptedError(forKey: .dispatchCalls, in: legacy, debugDescription: "Invalid dispatch batch")
+                }
+                dispatchReceipts?[Self.receiptKey(id)] = first..<(first + numbers.count)
+            }
+        }
+        let saved = try c.decodeIfPresent(Int.self, forKey: .nextNumber)
+        let highest = work.map(\.id).max() ?? 0
+        guard highest < Int.max - 1, saved != Int.max, dispatchWitness == nil || saved != nil else {
+            throw DecodingError.dataCorruptedError(forKey: .nextNumber, in: c, debugDescription: "Invalid work number")
+        }
+        nextNumber = max(saved ?? 1, highest + 1)
+        for (key, range) in dispatchReceipts ?? [:] {
+            guard FleetHash(hex: key) != nil, Self.validBatch(range), saved == nil || range.upperBound <= nextNumber else {
+                throw DecodingError.dataCorruptedError(forKey: .dispatchReceipts, in: c, debugDescription: "Invalid dispatch receipt")
+            }
+            nextNumber = max(nextNumber, range.upperBound)
+        }
+    }
+
+    /// A single call, never a lifetime limit. Check bounds before subtraction or expansion.
+    package static func validBatch(_ range: Range<Int>) -> Bool {
+        range.lowerBound > 0 && range.upperBound > range.lowerBound && range.upperBound < Int.max
+            && range.upperBound - range.lowerBound <= 65_536
     }
 
     public subscript(_ id: Int) -> OrchestratorWork? { work.first { $0.id == id } }
@@ -66,9 +105,23 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     /// Adds everything one call asks for, or nothing. `after` names a piece by its title in this call, or earlier work as "W3". A bare
     /// number is refused: a model counts it from the start of its own list, where W1 is something long finished.
     public mutating func dispatch(_ asked: [(work: OrchestratorWork.Draft, after: [String])], callID: String? = nil, at now: Date) throws(OrchestratorRefusal) -> [Int] {
+        if let callID, dispatchWitness != nil, dispatchReceipts?[Self.receiptKey(callID)] == nil {
+            throw OrchestratorRefusal("Check the host's dispatch history before starting this work.")
+        }
+        return try dispatchAfterLookup(asked, callID: callID, at: now)
+    }
+
+    /// Only the host can distinguish an archived replay from a fresh call on a cache miss.
+    package mutating func dispatchAfterLookup(_ asked: [(work: OrchestratorWork.Draft, after: [String])], callID: String?, archived: Range<Int>? = nil, at now: Date) throws(OrchestratorRefusal) -> [Int] {
         if let callID {
             guard !callID.isEmpty, callID.utf8.count <= 1024 else { throw OrchestratorRefusal("Invalid dispatch receipt.") }
-            if let prior = dispatchCalls?[callID] { return prior }
+            if let prior = archived ?? dispatchReceipts?[Self.receiptKey(callID)] {
+                guard Self.validBatch(prior), prior.upperBound <= nextNumber else { throw OrchestratorRefusal("Invalid dispatch receipt.") }
+                return Array(prior)
+            }
+            guard asked.count < Int.max - nextNumber, Self.validBatch(nextNumber..<(nextNumber + asked.count)) else {
+                throw OrchestratorRefusal("Invalid dispatch batch.")
+            }
         }
         var next = self, made: [(title: String, id: Int)] = []
         for (work, after) in asked {
@@ -99,13 +152,12 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
                 next.work[i].requestedHost = "local"
             }
         }
-        self = next
-        let numbers = made.map(\.id)
         if let callID {
-            if dispatchCalls == nil { dispatchCalls = [:] }
-            dispatchCalls?[callID] = numbers
+            if next.dispatchReceipts == nil { next.dispatchReceipts = [:] }
+            next.dispatchReceipts?[Self.receiptKey(callID)] = nextNumber..<next.nextNumber
         }
-        return numbers
+        self = next
+        return made.map(\.id)
     }
 
     /// Adds work to start as soon as what it waits for allows. Checks everything a start could trip on later.
@@ -135,6 +187,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
             work[index].reviewRounds += 1
             work[index].updatedAt = now
         }
+        guard nextNumber < Int.max - 1 else { throw OrchestratorRefusal("Invalid work number.") }
         let id = nextNumber
         nextNumber += 1
         var item = OrchestratorWork(id: id, title: String(title.prefix(200)), kind: draft.reviews == nil ? draft.kind : .review, spaceID: draft.spaceID, at: now)
@@ -178,12 +231,12 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
 
     /// Asked again as its thread is about to be made: false when it must not start after all. The thread is recorded before it
     /// exists, so nothing it does can come first; the brief stays until it does.
-    public mutating func claim(_ id: Int, thread: AgentID, branch: String?, at now: Date) -> Bool {
+    public mutating func claim(_ id: Int, thread: AgentID, branch: String?, detail: String = "", at now: Date) -> Bool {
         guard !stopped, let index = index(id), work[index].state == .waiting, work[index].placement?.remote == nil, blocker(of: work[index]) == nil else { return false }
         work[index].placement = .local
         work[index].threadID = thread
         work[index].branch = branch
-        work[index].set(.working, "", at: now)
+        work[index].set(.working, detail, at: now)
         return true
     }
 
@@ -404,8 +457,6 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         guard settled.count > Self.settledLimit else { return }
         let old = Set(settled.prefix(settled.count - Self.settledLimit).map(\.id))
         work.removeAll { old.contains($0.id) }
-        let kept = Set(work.map(\.id))
-        dispatchCalls = dispatchCalls?.filter { !kept.isDisjoint(with: $0.value) }
     }
 }
 

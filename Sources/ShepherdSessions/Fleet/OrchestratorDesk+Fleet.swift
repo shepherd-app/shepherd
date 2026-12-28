@@ -3,20 +3,23 @@ import ShepherdCore
 import ShepherdProtocol
 
 extension OrchestratorDesk {
-    /// False means local and is possible only before claiming a dispatch.
+    enum FleetStart {
+        case local(detail: String = "")
+        case submitted
+    }
     func startOnFleet(_ item: OrchestratorWork, parent: Agent, lead: OrchestratorLead, space: Space?,
-                      model: String?, defaults: ThreadHosting.Defaults) async throws -> Bool {
+                      model: String?, defaults: ThreadHosting.Defaults) async throws -> FleetStart {
         if item.after.contains(where: { lead[$0]?.placement?.remote != nil && lead[$0]?.state == .inReview }) {
             throw OrchestratorRefusal("The prerequisite branch is on another Mac. Bring it here before starting dependent work.")
         }
-        guard let requested = item.requestedHost, requested != "local", item.placement != .local else { return false }
+        guard let requested = item.requestedHost, requested != "local", item.placement != .local else { return .local() }
         guard item.speed == nil else {
             throw OrchestratorRefusal("Service tiers require a local worker. Choose local or omit the speed.")
         }
         let auto = FleetPlacement.isAuto(requested)
         guard let space, !space.hidden, !space.holdsThreads, let key = space.repoKey, let model,
               item.after.isEmpty, item.reviews == nil, auto || UUID(uuidString: requested) != nil else {
-            if auto { return false }
+            if auto { return .local() }
             throw OrchestratorRefusal("Remote work needs a project with a known repository and model.")
         }
         let pin = await Task.detached { () -> FleetDispatchGit.Pin? in
@@ -28,18 +31,22 @@ extension OrchestratorDesk {
             return pin
         }.value
         guard let pin else {
-            if auto { return false }
+            if auto { return .local() }
             throw OrchestratorRefusal("Cannot verify this project's repository and starting commit.")
         }
         let thinking = item.thinking ?? defaults.thinking
         let task = OrchestratorText.brief(item, in: lead)
-        let flight = try await server.queue.runThrowing { [server] () -> OrchestratorFlight? in
+        let plan = try await server.queue.runThrowing { [server] () -> OrchestratorFlight.Plan in
             guard let engine = server.fleet?.dispatch else { throw OrchestratorRefusal("Fleet unavailable.") }
-            if auto, (try? engine.checkOrchestrator(parent.id)) == nil { return nil }
+            if auto, (try? engine.checkOrchestrator(parent.id)) == nil { return .local(detail: "") }
             return try engine.planWorker(item, parent: parent, project: space, pin: pin, model: model,
                                          thinking: thinking, task: task, named: UUID(uuidString: requested))
         }
-        guard let flight else { return false }
+        let flight: OrchestratorFlight
+        switch plan {
+        case .local(let detail): return .local(detail: detail)
+        case .remote(let planned): flight = planned
+        }
         let claimed = try? await change(parent.id) { lead, now in
             lead.claimRemote(item.id, remote: flight.remote, model: model, thinking: thinking, at: now)
         }
@@ -48,7 +55,7 @@ extension OrchestratorDesk {
             if claimed == true { engine.submitWorker(flight) }
             else { engine.orchestratorReservations[flight.record.id] = nil }
         }
-        return true
+        return .submitted
     }
 
     func cancelWorker(_ dispatch: UUID, parent: AgentID) async {

@@ -97,10 +97,30 @@ final class OrchestratorDesk {
     /// says is never undone by an earlier one that was slower to save.
     @discardableResult
     func change<T: Sendable>(_ id: AgentID, _ body: @escaping @Sendable (inout OrchestratorLead, Date) throws -> T) async throws -> T {
+        try await change(id, dispatchCall: nil) { lead, now, _ in try body(&lead, now) }
+    }
+
+    private func change<T: Sendable>(_ id: AgentID, dispatchCall: String?, _ body: @escaping @Sendable (inout OrchestratorLead, Date, Range<Int>?) throws -> T) async throws -> T {
         let before = saving, now = Date()
         let save = Task { @MainActor [server] in
             await before?.value
-            return try await Self.save(id, on: server) { try body(&$0, now) }
+            let lookup: DispatchHistory.LeadLookup?
+            if let dispatchCall, let lead = server.state.agents.first(where: { $0.id == id })?.orchestrator,
+               lead.dispatchWitness != nil || (lead.dispatchReceipts?.count ?? 0) >= DispatchHistory.LeadLookup.inlineLimit {
+                let directory = server.supportDirectory
+                lookup = try await Task.detached {
+                    try DispatchHistory.LeadLookup(lead, owner: id, call: dispatchCall, directory: directory)
+                }.value
+            } else {
+                lookup = nil
+            }
+            return try await Self.save(id, on: server) { lead in
+                if dispatchCall != nil, lookup == nil, lead.dispatchWitness != nil {
+                    throw OrchestratorRefusal("Dispatch history changed. Retry this call.")
+                }
+                let prior = try lookup?.apply(to: &lead)
+                return try body(&lead, now, prior)
+            }
         }
         saving = Task { _ = await save.result }
         return try await save.value
@@ -173,18 +193,32 @@ final class OrchestratorDesk {
                                     thinking: thinking, speed: draft.speed, reviews: draft.reviews, host: host), draft.after ?? []))
             }
             guard !ready.isEmpty else { throw OrchestratorRefusal("Name at least one piece of work.") }
-            // Dry-run even dependency and review accounting before the first confirmation.
-            let pinned = ready.contains { $0.work.speed == .fast }
+            let asked = ready
+            var knownReplay = false
+            if let callID {
+                let key = OrchestratorLead.receiptKey(callID)
+                if current.dispatchReceipts?[key] != nil {
+                    knownReplay = true
+                } else if current.dispatchWitness != nil || (current.dispatchReceipts?.count ?? 0) >= DispatchHistory.LeadLookup.inlineLimit {
+                    let directory = server.supportDirectory
+                    let lookup = try await Task.detached {
+                        try DispatchHistory.LeadLookup(current, owner: id, call: callID, directory: directory)
+                    }.value
+                    knownReplay = lookup.prior != nil
+                }
+            }
+            // Dry-run dependency and review accounting before the first confirmation. A
+            // replay has already passed this check and must not ask for approval again.
+            let pinned = !knownReplay && ready.contains { $0.work.speed == .fast }
             var preview = current
-            if pinned { _ = try preview.dispatch(ready, callID: callID, at: Date()) }
-            for index in ready.indices where ready[index].work.speed == .fast {
+            if pinned { _ = try preview.dispatchAfterLookup(ready, callID: callID, at: Date()) }
+            for index in ready.indices where !knownReplay && ready[index].work.speed == .fast {
                 guard let model = ready[index].work.model else { throw OrchestratorRefusal("Fast requires a pinned model.") }
                 ready[index].work.model = try await server.spawnModel(model).get()
                 try await server.validateFastSpawn(model: ready[index].work.model)
             }
-            let asked = ready
             preview = current
-            let proposed = pinned ? try preview.dispatch(asked, callID: callID, at: Date()) : []
+            let proposed = pinned ? try preview.dispatchAfterLookup(asked, callID: callID, at: Date()) : []
             var expectedScopes: [Int: (spaceID: SpaceID, scope: Approval, needsApproval: Bool)] = [:]
             for (offset, number) in proposed.enumerated() {
                 guard let item = preview[number], item.speed == .fast else { continue }
@@ -204,13 +238,16 @@ final class OrchestratorDesk {
                 }
             }
             let checkedScopes = expectedScopes
-            let (made, approved) = try await change(id) { lead, now -> ([OrchestratorWork], [(OrchestratorWork, Approval)]) in
-                guard !lead.stopped else {
-                    throw OrchestratorRefusal("The person stopped this work. Wait for them to write to you.")
-                }
+            let (numbers, made, approved) = try await change(id, dispatchCall: callID) { lead, now, prior -> ([Int], [OrchestratorWork], [(OrchestratorWork, Approval)]) in
+                guard !lead.stopped else { throw OrchestratorRefusal("The person stopped this work. Wait for them to write to you.") }
                 var next = lead
-                let numbers = try next.dispatch(asked, callID: callID, at: now)
+                let inlineReplay = callID.map { next.dispatchReceipts?[OrchestratorLead.receiptKey($0)] != nil } ?? false
+                let numbers = try next.dispatchAfterLookup(asked, callID: callID, archived: prior, at: now)
                 let items = numbers.compactMap { next[$0] }
+                if prior != nil || inlineReplay {
+                    lead = next
+                    return (numbers, items, [])
+                }
                 guard items.count == asked.count else {
                     throw OrchestratorRefusal("Work changed during dispatch. Check status before dispatching again.")
                 }
@@ -225,10 +262,13 @@ final class OrchestratorDesk {
                     }
                 }
                 lead = next
-                return (items, carry)
+                return (numbers, items, carry)
             }
             for (item, scope) in approved {
                 approvals[id, default: [:]][item] = scope
+            }
+            if numbers.count != made.count {
+                return "Already dispatched " + numbers.map { "W\($0)" }.joined(separator: ", ") + ". Older settled work has left the board."
             }
             pump(id)
             return "Dispatched " + made.map { item in
@@ -387,8 +427,12 @@ final class OrchestratorDesk {
         let space = server.state.spaces.first { $0.id == item.spaceID }
         let defaults = hosting.defaults()
         let model = item.model ?? sender.model.map { sender.engine?.qualified($0) ?? $0 } ?? defaults.model
+        let localDetail: String
         do {
-            if try await startOnFleet(item, parent: sender, lead: current, space: space, model: model, defaults: defaults) { return }
+            switch try await startOnFleet(item, parent: sender, lead: current, space: space, model: model, defaults: defaults) {
+            case .submitted: return
+            case .local(let detail): localDetail = detail
+            }
         } catch let wait as OrchestratorFlight.Deferred {
             if item.detail != wait.reason {
                 await note(id) { lead, _ in
@@ -408,7 +452,7 @@ final class OrchestratorDesk {
         do {
             guard try await change(id, { lead, now in
                 guard lead[item.id] == item else { return false }
-                return lead.claim(item.id, thread: thread, branch: branch, at: now)
+                return lead.claim(item.id, thread: thread, branch: branch, detail: localDetail, at: now)
             }) else { return }
         } catch {
             // Still waiting, so the next tick tries again.
