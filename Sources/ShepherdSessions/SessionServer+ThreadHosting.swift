@@ -383,10 +383,11 @@ extension SessionServer {
             let outcome = await handleTerminalRequest(.open(agentID: agentID, axis: .vertical, cwd: target, relativeTo: nil, command: command),
                                                       hosting: hosting)
             if case .failed(_, let message) = outcome { throw RemoteCreateAgentError(message) }
-        case .restartPi(let newConversation, let model):
+        case .restartPi(let newConversation, let model, let retry):
             let (_, thread) = try threadPane(of: agentID)
             if let session = thread.sessionID {
                 guard await sessionInfo(sessionID: session)?.isAlive != true else { return }
+                try await authorizeRetry(retry, sessionID: session, agentID: agentID)
                 await retryStart(sessionID: session)
             }
             await retryUnboundStart(agentID)

@@ -1,5 +1,6 @@
 import Foundation
 import ShepherdCore
+import ShepherdProtocol
 
 extension RemoteHostClientError {
     /// The host may have done what was asked: its answer was lost, not a refusal.
@@ -77,4 +78,25 @@ public enum UnansweredCreation {
             do { try await pause(interval) } catch { return seen }
         }
     }
+}
+
+/// One draft's creation id across taps: the host treats the chosen id as the creation's
+/// idempotency key, so retrying the same draft after a lost reply lands on the thread the
+/// first attempt made instead of duplicating it. A changed draft (or host) mints a new id;
+/// `taps` tells a second tap's `invalid` (an older host's taken) from a first tap's (malformed).
+public struct CreationAttemptIDs: Sendable {
+    private var last: (host: UUID, creation: NewThreadCreation, images: [NativeImage], id: AgentID, taps: Int)?
+    public init() {}
+
+    public mutating func id(for creation: NewThreadCreation, images: [NativeImage], host: UUID) -> (AgentID, taps: Int) {
+        if let last, last.host == host, last.creation == creation, last.images == images {
+            self.last = (host, creation, images, last.id, last.taps + 1)
+            return (last.id, last.taps + 1)
+        }
+        let id = AgentID()
+        last = (host, creation, images, id, 1)
+        return (id, 1)
+    }
+
+    public mutating func opened() { last = nil }
 }

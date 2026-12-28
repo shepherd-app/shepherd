@@ -80,4 +80,22 @@ struct UnansweredCreationTests {
         pane.sessionID = SessionID()
         #expect(UnansweredCreation.Sight(agent, in: state()) == .running)
     }
+
+    @Test func oneDraftKeepsOneCreationIdAcrossTaps() {
+        var ids = CreationAttemptIDs()
+        let host = UUID()
+        var creation = NewThreadCreation(spaceID: SpaceID(), cwd: nil, model: nil, thinking: .low,
+                                         initialPrompt: "go", worktreeBranch: nil, worktreeBase: nil, worktreeFetchFirst: nil)
+        let first = ids.id(for: creation, images: [], host: host)
+        let second = ids.id(for: creation, images: [], host: host)
+        #expect(first.0 == second.0 && first.1 == 1 && second.1 == 2)
+        creation.initialPrompt = "go edited"
+        let changed = ids.id(for: creation, images: [], host: host)
+        #expect(changed.0 != first.0 && changed.1 == 1)
+        let elsewhere = ids.id(for: creation, images: [], host: UUID())
+        #expect(elsewhere.0 != changed.0 && elsewhere.1 == 1)
+        ids.opened()
+        let fresh = ids.id(for: creation, images: [], host: host)
+        #expect(fresh.0 != changed.0 && fresh.1 == 1)
+    }
 }

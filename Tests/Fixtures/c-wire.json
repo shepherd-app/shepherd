@@ -1006,6 +1006,7 @@
         "{\"action\":{\"openTerminal\":{\"command\":\"pnpm dev\",\"cwd\":\"/host/repo/apps/web\"}},\"agentID\":\"agent\",\"id\":1,\"type\":\"agentAction\"}\n",
         "{\"action\":{\"restartPi\":{\"newConversation\":true}},\"agentID\":\"agent\",\"id\":1,\"type\":\"agentAction\"}\n",
         "{\"action\":{\"restartPi\":{\"model\":\"anthropic/claude-x\",\"newConversation\":false}},\"agentID\":\"agent\",\"id\":1,\"type\":\"agentAction\"}\n",
+        "{\"action\":{\"restartPi\":{\"newConversation\":false,\"retry\":{\"imageCounts\":[0],\"operationID\":\"00000000-0000-0000-0000-00000000000A\",\"operations\":[\"00000000-0000-0000-0000-00000000000A\"],\"revision\":\"00000000-0000-0000-0000-00000000000A\",\"sessionID\":\"session\"}}},\"agentID\":\"agent\",\"id\":1,\"type\":\"agentAction\"}\n",
         "{\"action\":{\"markSeen\":{\"upTo\":1760000000123}},\"agentID\":\"agent\",\"id\":1,\"type\":\"agentAction\"}\n",
         "{\"action\":{\"mutePushes\":{\"_0\":true}},\"agentID\":\"agent\",\"id\":1,\"type\":\"agentAction\"}\n",
         "{\"action\":{\"mutePushes\":{\"_0\":false}},\"agentID\":\"agent\",\"id\":1,\"type\":\"agentAction\"}\n",

@@ -356,6 +356,21 @@ public struct NewThreadCreation: Equatable, Sendable {
     public var serviceTier: ServiceTier? = nil
     /// The person picked `thinking`; otherwise it is a default the host fits to the model.
     public var thinkingPicked = false
+
+    public init(spaceID: SpaceID, cwd: String?, model: String?, thinking: ThinkingLevel, initialPrompt: String?,
+                worktreeBranch: String?, worktreeBase: String?, worktreeFetchFirst: Bool?,
+                serviceTier: ServiceTier? = nil, thinkingPicked: Bool = false) {
+        self.spaceID = spaceID
+        self.cwd = cwd
+        self.model = model
+        self.thinking = thinking
+        self.initialPrompt = initialPrompt
+        self.worktreeBranch = worktreeBranch
+        self.worktreeBase = worktreeBase
+        self.worktreeFetchFirst = worktreeFetchFirst
+        self.serviceTier = serviceTier
+        self.thinkingPicked = thinkingPicked
+    }
 }
 
 /// What a New thread form watches on its target for model changes: the cached listing and its catalog revision.
