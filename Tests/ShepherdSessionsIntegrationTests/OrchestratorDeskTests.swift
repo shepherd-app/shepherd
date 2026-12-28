@@ -354,6 +354,102 @@ struct OrchestratorDeskTests {
         try await eventuallyOnMain("the unchanged head to keep releasing", timeout: .seconds(30)) { s.thread(3) != nil }
     }
 
+    /// A switch to unrelated history is not a rename: the recorded branch is still alive elsewhere, so nothing
+    /// there releases what follows it.
+    @Test func aSwitchToUnrelatedHistoryHoldsItsDependent() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "First", brief: "tools:0 hold-settle"), .init(title: "Second", brief: "stall", after: ["First"]))
+        try await s.commitFile("first.txt", "first\n", in: 1)
+        let checkout = URL(fileURLWithPath: try #require(s.thread(1)?.worktreePath))
+        let branch = try #require(s.record[1]?.branch)
+        _ = try git(["checkout", "--orphan", "side"], in: checkout)
+        _ = try git(["commit", "-qm", "side"], in: checkout)
+        try await s.release(1)
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        try await eventuallyOnMain("the switch to say so", timeout: .seconds(30)) {
+            s.record[1]?.detail == OrchestratorWork.offBranchDetail
+        }
+        #expect(s.record[1]?.branch == branch, "a switch does not reconcile the record")
+        #expect(s.record[2]?.state == .waiting)
+        #expect(s.thread(2) == nil)
+    }
+
+    /// A detached checkout is not on a branch of its own: it holds what follows it until it reattaches.
+    @Test func aDetachedCheckoutHoldsItsDependent() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "First", brief: "tools:0 hold-settle"), .init(title: "Second", brief: "stall", after: ["First"]))
+        try await s.commitFile("first.txt", "first\n", in: 1)
+        let checkout = URL(fileURLWithPath: try #require(s.thread(1)?.worktreePath))
+        _ = try git(["checkout", "--detach", "HEAD"], in: checkout)
+        try await s.release(1)
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        try await eventuallyOnMain("the detach to say so", timeout: .seconds(30)) {
+            s.record[1]?.detail == OrchestratorWork.offBranchDetail
+        }
+        #expect(s.record[2]?.state == .waiting)
+        #expect(s.thread(2) == nil)
+    }
+
+    /// A tag with a branch's name never shadows branch evidence: the follower still builds on the branch's commits.
+    @Test func aSameNamedTagShadowsNeitherEvidenceNorCheckout() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "First", brief: "tools:0 hold-settle"))
+        try await s.commitFile("first.txt", "first\n", in: 1)
+        let branch = try #require(s.record[1]?.branch)
+        let tip = try git(["rev-parse", "refs/heads/\(branch)"], in: s.repo).trimmingCharacters(in: .whitespacesAndNewlines)
+        let main = try git(["rev-parse", "main"], in: s.repo).trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = try git(["tag", branch, main], in: s.repo)
+        try await s.release(1)
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        try await s.dispatch(.init(title: "Second", brief: "stall", after: ["W1"]))
+        try await eventuallyOnMain("the second to start", timeout: .seconds(30)) { s.thread(2) != nil }
+        let second = try #require(s.record[2]?.branch)
+        try await eventuallyOnMain("the second's branch", timeout: .seconds(30)) {
+            (try? git(["show-ref", "--verify", "--quiet", "refs/heads/\(second)"], in: s.repo)) != nil
+        }
+        _ = try git(["merge-base", "--is-ancestor", tip, "refs/heads/\(second)"], in: s.repo)
+    }
+
+    /// A stale base is refused before anything is created: no hook runs, no branch appears, and nothing is cleaned.
+    @Test func aStaleBaseIsRefusedBeforeAnythingIsCreated() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        let hooks = s.repo.appendingPathComponent(".git/hooks")
+        try "#!/bin/sh\necho ran >> \"\(s.repo.path)/hook.log\"\n"
+            .write(to: hooks.appendingPathComponent("post-checkout"), atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hooks.appendingPathComponent("post-checkout").path)
+        func hookRuns() throws -> Int {
+            let log = s.repo.appendingPathComponent("hook.log")
+            guard FileManager.default.fileExists(atPath: log.path) else { return 0 }
+            return try String(contentsOf: log, encoding: .utf8).split(separator: "\n").count
+        }
+        try await s.dispatch(.init(title: "First", brief: "tools:0 hold-settle"))
+        try await s.commitFile("first.txt", "first\n", in: 1)
+        let checkout = URL(fileURLWithPath: try #require(s.thread(1)?.worktreePath))
+        try await s.release(1)
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        #expect(try hookRuns() == 1, "creating a checkout runs its hooks")
+        let main = try git(["rev-parse", "main"], in: s.repo).trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = try git(["reset", "--hard", main], in: checkout)
+        try await s.dispatch(.init(title: "Second", brief: "stall", after: ["W1"]))
+        try await eventuallyOnMain("the reset to hold the dependent", timeout: .seconds(30)) {
+            s.record[1]?.detail.contains("no longer has the verified commit") == true
+        }
+        #expect(try hookRuns() == 1, "refusing a base runs no hook and creates nothing to clean")
+        let secondBranches = try git(["branch", "--list", "orchestrator/w2-*"], in: s.repo)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        #expect(secondBranches.isEmpty, "no branch was made for the refused start")
+        #expect(s.record[2]?.state == .waiting)
+        #expect(s.thread(2) == nil)
+    }
+
     @Test func aSettledThreadIsClosedWithItsCheckout() async throws {
         let s = try await Setup()
         defer { s.stop() }

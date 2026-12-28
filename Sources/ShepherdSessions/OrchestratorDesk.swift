@@ -496,10 +496,12 @@ final class OrchestratorDesk {
 
     /// What the host could prove about a parent's branch. Nil means there is nothing to prove (no branch).
     private enum ParentProof: Sendable {
-        /// Its owned checkout is ahead of its recorded start, at `tip`, on `liveBranch` (nil when detached).
+        /// Its owned checkout is ahead of its recorded start, at `tip`, on `liveBranch`.
         case verified(tip: String, liveBranch: String?)
         /// Its owned checkout has no commit beyond its start.
         case empty
+        /// Its checkout is detached or switched away from its recorded branch: holds without releasing.
+        case mismatched
         /// Nothing could be proved (no recorded start, no checkout, git failed): never evidence.
         case unprovable
     }
@@ -508,14 +510,15 @@ final class OrchestratorDesk {
     /// the main actor against the owned checkout itself, never a possibly renamed or moved branch name — and a
     /// missing start is unprovable, never silently replaced with another base.
     private func verifyCommit(_ agent: AgentID, lead id: AgentID) async -> ParentProof? {
-        guard let item = lead(id)?.work(of: agent), item.branch != nil else { return nil }
+        guard let item = lead(id)?.work(of: agent), let recorded = item.branch else { return nil }
         guard let repo = server.state.spaces.first(where: { $0.id == item.spaceID })?.path,
               let thread = server.state.agents.first(where: { $0.id == agent }),
               let checkout = thread.worktreePath, let start = thread.worktreeBaseCommit else { return .unprovable }
         let proof = await Task.detached(priority: .userInitiated) {
-            GitWorktree.verifyCheckout(repo: repo, worktree: checkout, startCommit: start)
+            GitWorktree.verifyCheckout(repo: repo, worktree: checkout, startCommit: start, recordedBranch: recorded)
         }.value
         guard let proof else { return .unprovable }
+        if proof.mismatched { return .mismatched }
         return proof.ahead ? .verified(tip: proof.tip, liveBranch: proof.branch) : .empty
     }
 
@@ -529,7 +532,7 @@ final class OrchestratorDesk {
             if let liveBranch { lead.reconcileBranch(agent, to: liveBranch, at: now) }
             lead.commitVerified(agent, commit: tip)
             return true
-        case .empty, .unprovable:
+        case .empty, .mismatched, .unprovable:
             return false
         }
     }
@@ -556,6 +559,7 @@ final class OrchestratorDesk {
                 guard !Self.record(proof, for: agent, in: &lead, at: now) else { return }
                 switch proof {
                 case .empty: Self.setDetail(OrchestratorWork.noCommitsDetail, for: agent, in: &lead)
+                case .mismatched: Self.setDetail(OrchestratorWork.offBranchDetail, for: agent, in: &lead)
                 case .unprovable: Self.setDetail(OrchestratorWork.unprovableDetail, for: agent, in: &lead)
                 case .verified, .none: break
                 }
@@ -837,9 +841,11 @@ final class OrchestratorDesk {
                     pump(id)
                 case .empty where lead(id)?[item.id]?.detail != OrchestratorWork.noCommitsDetail:
                     await note(id) { lead, _ in Self.setDetail(OrchestratorWork.noCommitsDetail, for: thread, in: &lead) }
+                case .mismatched where lead(id)?[item.id]?.detail != OrchestratorWork.offBranchDetail:
+                    await note(id) { lead, _ in Self.setDetail(OrchestratorWork.offBranchDetail, for: thread, in: &lead) }
                 case .unprovable where lead(id)?[item.id]?.detail != OrchestratorWork.unprovableDetail:
                     await note(id) { lead, _ in Self.setDetail(OrchestratorWork.unprovableDetail, for: thread, in: &lead) }
-                case .verified, .empty, .unprovable, .none:
+                case .verified, .empty, .mismatched, .unprovable, .none:
                     break
                 }
             }

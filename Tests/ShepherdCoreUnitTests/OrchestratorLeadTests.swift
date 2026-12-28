@@ -174,6 +174,18 @@ import Testing
         #expect(lead[1]?.branch == "fix/renamed")
     }
 
+    @Test func freshEvidenceClearsVerificationDetailsAndKeepsAnythingElse() throws {
+        var (lead, thread) = try inReview()
+        for detail in [OrchestratorWork.noCommitsDetail, OrchestratorWork.offBranchDetail, OrchestratorWork.unprovableDetail] {
+            lead.work[0].detail = detail
+            lead.commitVerified(thread, commit: Self.tip)
+            #expect(lead[1]?.detail == "")
+        }
+        lead.work[0].detail = "Asked you a question in its thread"
+        lead.commitVerified(thread, commit: Self.tip)
+        #expect(lead[1]?.detail == "Asked you a question in its thread")
+    }
+
     @Test func anExplicitBaseNeedsNoRequiredCommit() throws {
         var lead = OrchestratorLead()
         var asked = draft("From the branch")

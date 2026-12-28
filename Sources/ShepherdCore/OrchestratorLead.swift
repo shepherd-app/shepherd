@@ -552,11 +552,12 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
 
     /// Row details the host sets when verification comes back negative. Cleared as soon as fresher evidence verifies.
     public static let noCommitsDetail = "Its branch has no commits yet."
+    public static let offBranchDetail = "Its worktree is not on its branch — have it switch back."
     public static let unprovableDetail = "No verified commit on its branch — have it push and open a pull request, or dispatch new work from its branch."
 
     /// Drops a verification detail superseded by fresh evidence. Anything else on the row stays.
     static func clearVerificationDetail(_ work: inout OrchestratorWork) {
-        if work.detail == noCommitsDetail || work.detail == unprovableDetail { work.detail = "" }
+        if work.detail == noCommitsDetail || work.detail == offBranchDetail || work.detail == unprovableDetail { work.detail = "" }
     }
 
     /// The trimmed `ref` when it is safe to start a worktree from: shaped like a branch name, never flag-like
