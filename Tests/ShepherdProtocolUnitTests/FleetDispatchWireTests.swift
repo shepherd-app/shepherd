@@ -14,6 +14,17 @@ struct FleetDispatchWireTests {
         var create = FleetDispatchCreate(dispatchID: UUID(), task: "Check", title: "Ship", repoKey: "repo",
                                          from: .init(hostID: Self.mac, hostName: "Mac", agentTitle: "Lead"))
         create.orchestratorWork = 7
+        var remote = OrchestratorRemote(dispatchID: UUID(), hostID: UUID(), name: "Mac", repoKey: "repo", commit: String(repeating: "a", count: 40))
+        remote.agentID = AgentID()
+        remote.branch = "fleet/source"
+        remote.head = String(repeating: "b", count: 40)
+        remote.revision = 4
+        remote.result = "done"
+        create.workerDependency = try #require(FleetWorkerDependency(work: 1, remote: remote))
+        var record = FleetDispatchRecord(parentHostID: Self.mac, parentHostName: "Mac", title: "t", task: "t", repoKey: "repo", createdAt: 0)
+        record.workerDependency = create.workerDependency
+        #expect(try JSONDecoder().decode(FleetDispatchRecord.self, from: JSONEncoder().encode(record)) == record)
+        #expect(RemoteProtocol.fleetMemberCapabilities.contains(RemoteProtocol.fleetWorkerAffinityCapability))
         #expect(try JSONDecoder().decode(FleetDispatchCreate.self, from: JSONEncoder().encode(create)) == create)
         #expect(RemoteProtocol.fleetMemberCapabilities.contains(RemoteProtocol.fleetDispatchOrchestratorCapability))
     }

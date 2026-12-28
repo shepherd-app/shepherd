@@ -28,12 +28,15 @@ extension FleetDispatch {
     }
 
     func matchesWorkerIdentity(_ theirs: FleetDispatchRecord, _ ours: FleetDispatchRecord) -> Bool {
-        guard ours.id == theirs.id, ours.kind == theirs.kind, ours.orchestratorWork == theirs.orchestratorWork,
+        guard ours.workerDependency == theirs.workerDependency, ours.id == theirs.id, ours.kind == theirs.kind, ours.orchestratorWork == theirs.orchestratorWork,
               ours.targetHostID == theirs.targetHostID, ours.targetHostID != nil,
               ours.parentHostID == hostID, theirs.parentHostID == hostID,
               ours.parentAgentID == theirs.parentAgentID, ours.parentAgentID != nil,
               ours.repoKey == theirs.repoKey, ours.commitSHA == theirs.commitSHA,
-              ours.model == theirs.model, ours.thinking == theirs.thinking, theirs.movedOn == nil,
+              ours.branch == nil || ours.branch == theirs.branch,
+              theirs.resultBranchFacts == nil || theirs.resultBranchFacts?.branch == theirs.branch,
+              let ourModel = ours.model, !ourModel.isEmpty, ourModel == theirs.model,
+              let ourThinking = ours.thinking, !ourThinking.isEmpty, ourThinking == theirs.thinking, theirs.movedOn == nil,
               ours.remoteAgentID == nil || ours.remoteAgentID == theirs.remoteAgentID else { return false }
         return true
     }
@@ -60,6 +63,11 @@ extension FleetDispatch {
 
     /// This is the last barrier before createThread, after the asynchronous Git work.
     func readyToLaunch(_ id: UUID, space: Space) -> Bool {
+        if let record = inbound[id]?.record, let dependency = record.workerDependency,
+           !acceptsDependency(dependency, sender: record.parentHostID, owner: record.parentAgentID, key: record.repoKey) {
+            failInbound(id, FleetDispatchCode.invalid, "Worker dependency unavailable")
+            return false
+        }
         guard let entry = inbound[id], entry.record.state == .preparing, !entry.cancelledBySender,
               !stopped, entry.record.orchestratorWork == nil || host.state().spaces.contains(where: {
                   $0.id == space.id && $0.path == space.path && !$0.hidden && !$0.holdsThreads && $0.repoKey == entry.record.repoKey

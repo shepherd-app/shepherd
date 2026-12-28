@@ -153,7 +153,7 @@ extension OrchestratorLead {
         return work.indices.filter {
             let item = work[$0]
             return [.inReview, .failed].contains(item.state) && !item.reminded && !covered.contains(item.id)
-                && item.pullRequest?.availability != .closed && (item.reviews == nil || isCurrentReviewer(item))
+                && item.pullRequest?.availability != .closed && (item.reviews == nil || isCurrentReviewer(item)) && !item.needsOutcomeValidation
         }
     }
 
