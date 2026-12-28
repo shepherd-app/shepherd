@@ -31,6 +31,13 @@ final class HostChildren: @unchecked Sendable {
         var launcher: ChildLauncher
         /// Tests shorten it, as they do a thread's stall bound.
         var stallBound: TimeInterval = HostChildren.stallBound
+        /// How long a helper's process has to open its session (`get_state`) before the host stops it. It bounds the start,
+        /// never a turn: no model request exists yet.
+        var startBound: TimeInterval = 20
+        /// How long a helper has to acknowledge its prompt. Past it the host looks at what the helper did, not at the clock.
+        var promptBound: TimeInterval = 10
+        /// How long a start waits for the launch inventory. Past it the model reads as unverified and the start is refused.
+        var resolveBound: TimeInterval = 40
         /// What a helper's silence is measured on, in milliseconds: time awake, so a sleeping Mac is not a silent model.
         var awakeClock: () -> Double = HostChildren.awake
         /// `SHEPHERD_OWNED_THREAD` of the parent, for its helpers' process ownership.
@@ -46,7 +53,7 @@ final class HostChildren: @unchecked Sendable {
     struct Host {
         /// The parent's model, qualified by harness (`kestrel:provider/id`), and thinking level.
         var parentModel: () -> (model: String?, thinking: String?)
-        /// The models pi has, for a `provider/id` a helper on pi would run.
+        /// Possibly stale picker rows, for diagnostics only after live Pi discovery refuses a model.
         var piModels: () -> [String]
         /// The parent's conversation as wire messages, for a fork.
         var parentMessages: () -> [[String: Any]]
@@ -67,6 +74,20 @@ final class HostChildren: @unchecked Sendable {
         }
         /// Kestrel's model listing for relayed pictures.
         var kestrelModels: () -> ModelListing = { ModelListing(models: [], defaultModel: nil) }
+        /// Whether `engine`, enabled, installed and signed in as it is now, offers a model someone named, and the levels it
+        /// reports for it (`SessionServer.resolveLaunch`). Only helper harnesses are asked (`helperEngines`), each by name.
+        /// Unanswered reads as unverified, which refuses the start: there is no harness to fall back to.
+        var resolveLaunch: @Sendable (_ model: String, _ engine: AgentEngine) async
+            -> Result<LaunchInventory.Resolution, LaunchInventory.Problem> = { _, _ in .failure(.checking) }
+    }
+
+    /// One question to the launch inventory, shared by the starts that ask it at once (a workflow's helpers on one model).
+    final class LaunchAnswer: @unchecked Sendable {
+        let gate = ChildGate()
+        /// Protected by the runtime lock. Only the last departing waiter retires the task.
+        var waiters: Set<UUID> = []
+        var task: Task<Void, Never>?
+        var result: Result<LaunchInventory.Resolution, LaunchInventory.Problem>?
     }
 
     static let keptRuns = 64
@@ -107,6 +128,11 @@ final class HostChildren: @unchecked Sendable {
         var failure: Error?
     }
     var queueStarts: [String: QueueStart] = [:]
+    /// The lookups a new start may join, and how many starts wait on any lookup (`askInventory`).
+    var resolving: [String: LaunchAnswer] = [:]
+    var lookupWaiters = 0
+    /// A command the helper never answered in time, and one it left unanswered by exiting (`Failure.code`).
+    static let unanswered = "unanswered", exitedUnanswered = "exited_unanswered"
 
     enum Delivery { case accepted, rejected, unknown }
     var sending = false
@@ -295,6 +321,7 @@ extension HostChildren {
         var engine: AgentEngine
         var cwd: String
         var thinking: String
+        var requestedThinking: String?
         var speed: ServiceTier?
         var task: String
         var context: String
@@ -338,8 +365,11 @@ extension HostChildren {
         var settled = false
         var exited = true
         var cancelled = false
+        /// The host stopped it itself (silence, a limit, or a start that never opened), so it reads failed, not stopped.
         var stalled = false
         var preparing = false
+        /// Only while launch waits for the initial prompt (handoff is blocked). Never a steer.
+        var launchPromptID: String?
         var stderr = ""
         /// On `Configuration.awakeClock`, not wall time.
         var lastOutputAt = HostChildren.awake()
