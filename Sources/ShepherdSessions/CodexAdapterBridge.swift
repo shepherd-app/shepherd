@@ -176,8 +176,7 @@ final class CodexBridge: ToolHookAdapter {
     private var said: [String] = []
 
     // Projection state, written by `CodexAdapterEvents`.
-    /// The turn's open calls: each is saved, as it started, when it ends.
-    var calls: [(id: String, name: String, arguments: CodexFrame, startedAt: Double)] = []
+    var calls: [(id: String, name: String)] = []
     var tails: [String: String] = [:]
     var itemCalls: [String: [String]] = [:]
     /// Codex's own id for a running command's process, by call.

@@ -214,8 +214,8 @@ struct ThreadEventTests {
         try item("item/completed", ["type": "commandExecution", "id": "b", "command": "ls -la", "status": "completed",
                                                 "exitCode": 0, "aggregatedOutput": "total 8\nb-marker"])
         let bFrames = pendingFrames()
-        #expect(bFrames.map { $0["type"] as? String } == ["message_end", "tool_execution_end", "message_end"])
-        try await feed(Array(bFrames.prefix(2)))
+        #expect(bFrames.map { $0["type"] as? String } == ["tool_execution_end", "message_end"])
+        try await feed(Array(bFrames.prefix(1)))
         var snapshot = try await t.snapshot()
         let liveTools = snapshot.provisional.filter { $0.toolName != nil }
         #expect(liveTools.map(\.toolCallID) == ["b", "a"])
@@ -232,7 +232,7 @@ struct ThreadEventTests {
         try await feed(pendingFrames())
         snapshot = try await t.snapshot()
         let live = snapshot.provisional
-        #expect(live.map(\.role) == ["user", "assistant", "assistant", "toolResult", "assistant", "toolResult"])
+        #expect(live.map(\.role) == ["user", "assistant", "assistant", "assistant", "toolResult", "toolResult"])
         let tools = live.filter { $0.toolName != nil }
         #expect(tools.map(\.toolCallID) == ["b", "a"])
         #expect(tools.map(\.status) == ["complete", "complete"])
@@ -367,8 +367,8 @@ struct ThreadEventTests {
         // The second command ends first: saved above the still-running first one, live and settled alike.
         try item("item/completed", shell("b", "ls -la", output: "total 8\nb-marker"))
         let bFrames = pendingFrames()
-        #expect(bFrames.map { $0["type"] as? String } == ["message_end", "tool_execution_end", "message_end"])
-        try await feed(Array(bFrames.prefix(2)))
+        #expect(bFrames.map { $0["type"] as? String } == ["tool_execution_end", "message_end"])
+        try await feed(Array(bFrames.prefix(1)))
         snapshot = try await t.snapshot()
         let liveTools = snapshot.provisional.filter { $0.toolName != nil }
         #expect(liveTools.map(\.toolCallID) == ["b", "a"])
@@ -383,7 +383,7 @@ struct ThreadEventTests {
         try await feed(pendingFrames())
         snapshot = try await t.snapshot()
         let live = snapshot.provisional
-        #expect(live.map(\.role) == ["user", "assistant", "assistant", "toolResult", "assistant", "toolResult"])
+        #expect(live.map(\.role) == ["user", "assistant", "assistant", "assistant", "toolResult", "toolResult"])
         let tools = live.filter { $0.toolName != nil }
         #expect(tools.map(\.toolCallID) == ["b", "a"])
         #expect(tools.map(\.status) == ["complete", "complete"])
@@ -420,7 +420,7 @@ struct ThreadEventTests {
         try await feed(pendingFrames())
         snapshot = try await t.snapshot()
         let both = snapshot.provisional
-        #expect(both.map(\.role) == ["user", "assistant", "assistant", "toolResult", "assistant", "toolResult",
+        #expect(both.map(\.role) == ["user", "assistant", "assistant", "assistant", "toolResult", "toolResult",
                                      "user", "assistant"])
         #expect(both.compactMap { $0.role == "user" ? $0.blocks.compactMap(\.text).joined() : nil } == ["go", "and tests"])
         replayed = try reopened()

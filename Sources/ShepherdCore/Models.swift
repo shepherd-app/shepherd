@@ -172,9 +172,9 @@ public struct AgentEngine: RawRepresentable, Codable, Hashable, Sendable {
     public static let antigravity = AgentEngine(rawValue: "antigravity")
 
     /// Live running calls read last, converging with history rows that land at completion (`RPCThreadState.savesCallsAtTheirEnd`):
-    /// Antigravity, Codex, and Muse save a call when it ends, so what is said meanwhile is saved above it; Claude's
-    /// and Kestrel's results land at completion while their replies hold their places. Pi saves results in start
-    /// order, and keeps start order.
+    /// Antigravity and Kestrel place a call where it ends; Codex, Muse, and Claude save the call up front and its
+    /// result at completion, so what is said meanwhile sits between them. Pi saves results in start order, and keeps
+    /// start order.
     public var savesCallsAtTheirEnd: Bool {
         self == .antigravity || self == .codex || self == .muse || self == .claude || self == .kestrel
     }

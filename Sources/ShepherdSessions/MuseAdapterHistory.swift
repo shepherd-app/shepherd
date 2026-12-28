@@ -58,6 +58,9 @@ final class MuseHistory {
         return true
     }
 
+    /// Whether the transcript holds this call with no result: a replayed first sighting must not save it again.
+    func hasOpenCall(_ id: String) -> Bool { transcript.openCalls().contains { $0.id == id } }
+
     func append(_ message: MuseFrame) throws {
         try transcript.append(message)
         if message["role"] as? String == "user", handoff != nil, let nativeID {

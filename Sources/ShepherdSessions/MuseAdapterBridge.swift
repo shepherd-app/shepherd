@@ -55,8 +55,6 @@ final class MuseBridge: ToolHookAdapter {
     var turn: String?
     var started = false
     var items: [String: MuseFrame] = [:]
-    /// A started call's arguments and start, by call: saved when it ends.
-    var callStarts: [String: (args: MuseFrame, at: Double)] = [:]
     var dialogs: [String: MuseFrame] = [:]
     /// The approvals and questions Muse Code is done with, none of which is asked again.
     var settledDialogs = Set<String>()

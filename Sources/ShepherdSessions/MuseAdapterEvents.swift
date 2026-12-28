@@ -138,9 +138,9 @@ extension MuseBridge {
         stats["cost"] = (cumulative["cost"] as? MuseFrame)?["usd"]
     }
 
-    func assistant(_ blocks: [MuseFrame], stop: String = "stop", at time: Double? = nil) -> MuseFrame {
+    func assistant(_ blocks: [MuseFrame], stop: String = "stop") -> MuseFrame {
         ["role": "assistant", "content": blocks, "provider": "meta", "model": model, "api": "muse:msp",
-         "stopReason": stop, "timestamp": time ?? Date().timeIntervalSince1970 * 1000]
+         "stopReason": stop, "timestamp": Date().timeIntervalSince1970 * 1000]
     }
 
     func finish(_ message: MuseFrame) throws {
@@ -174,18 +174,16 @@ extension MuseBridge {
             var args = MuseCall.arguments(raw, Self.decodedArguments(item))
             if raw == "read_skill", args["name"] == nil,
                let name = (item["visibleOutput"] as? String).flatMap(MuseToolOutput.skillName) { args["name"] = name }
-            if first, !complete {
-                callStarts[id] = (args, Date().timeIntervalSince1970 * 1000)
-                // Its message is saved when it ends below: what is said meanwhile is saved above it, and the
-                // thread shows running calls last meanwhile. A resume replays the call's end, so nothing is
-                // written for one still open when the adapter goes.
+            if first {
+                // A resume replays a call saved before the adapter went: its end must not save its start again.
+                // The start is still announced, and the live row takes it in place.
+                if !history.hasOpenCall(id) {
+                    let block: MuseFrame = ["type": "toolCall", "name": tool, "id": id, "arguments": args]
+                    try finish(assistant([block], stop: "toolUse"))
+                }
                 try host(["type": "tool_execution_start", "toolName": tool, "toolCallId": id, "args": args])
             }
             guard complete else { return }
-            // Saved now, as it started (or as seen, for a call that ended in its first sighting).
-            let start = callStarts.removeValue(forKey: id)
-            let block: MuseFrame = ["type": "toolCall", "name": tool, "id": id, "arguments": start?.args ?? args]
-            try finish(assistant([block], stop: "toolUse", at: start?.at))
             // Muse Code gives a call it lost with its process back as failed: a restart stopped it, as a Stop would.
             let lost = item["reason"] as? String == "crash_inferred"
             let failed = item["status"] as? String != "completed"
