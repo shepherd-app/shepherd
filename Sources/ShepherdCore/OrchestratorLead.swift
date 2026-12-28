@@ -29,6 +29,22 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         stopped = try c.decodeIfPresent(Bool.self, forKey: .stopped) ?? false
         work = try c.decodeIfPresent([OrchestratorWork].self, forKey: .work) ?? []
+        // Old head counters survive trimmed reviewers but never include branch-only reviews.
+        // Match retained rows against their own head, then compare with the cumulative counter.
+        var linked: [Int: [String?: Int]] = [:]
+        for reviewer in work {
+            if let target = reviewer.reviews {
+                linked[target, default: [:]][reviewer.reviewingHead, default: 0] += 1
+            }
+        }
+        for i in work.indices {
+            var charges = linked[work[i].id] ?? [:]
+            for (head, rounds) in work[i].roundsByHead ?? [:] {
+                charges[head] = max(charges[head] ?? 0, min(Self.reviewLimit, rounds))
+            }
+            work[i].reviewRounds = max(work[i].reviewRounds, charges.values.reduce(0, +))
+            work[i].roundsByHead = nil
+        }
         fallbackModels = try c.decodeIfPresent([String].self, forKey: .fallbackModels) ?? []
         updates = try c.decodeIfPresent([OrchestratorUpdate].self, forKey: .updates) ?? []
         clearedThreads = try c.decodeIfPresent(Set<AgentID>.self, forKey: .clearedThreads) ?? []
@@ -82,20 +98,16 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
             if let pull = work[index].pullRequest, pull.head == nil || pull.availability == .closed {
                 throw OrchestratorRefusal("W\(target) needs an open pull request with a known head.")
             }
-            guard !work.contains(where: { $0.reviews == target && $0.state.isOpen && isCurrentReviewer($0) }) else {
+            guard pendingReviewer(for: target) == nil else {
                 throw OrchestratorRefusal("W\(target) is already being reviewed. Wait for that result.")
             }
             guard work[index].reviewRounds < Self.reviewLimit else {
-                throw OrchestratorRefusal("W\(target) has had \(Self.reviewLimit) reviews. Merge it with its known gaps written in the pull request, or finish it as needs_you and say what the person must decide.")
+                throw OrchestratorRefusal("W\(target) has had \(Self.reviewLimit) reviews. No more reviews. Use needs_you and ask the person to decide how to handle the known gaps.")
             }
+            retireWaitingReviews(of: target, at: now)
             work[index].reviewMark = nil
             work[index].reminded = false
             work[index].reviewRounds += 1
-            if let head = work[index].pullRequest?.head {
-                let rounds = work[index].reviewRounds
-                if work[index].roundsByHead == nil { work[index].roundsByHead = [:] }
-                work[index].roundsByHead?[head] = rounds
-            }
             work[index].updatedAt = now
         }
         let id = nextNumber
@@ -225,8 +237,6 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         guard work[index].state != .merged else { return false }
         if before?.head != seen.head || before?.url != seen.url {
             invalidateReview(of: work[index].id)
-            let rounds = work[index].roundsByHead
-            work[index].reviewRounds = seen.head.flatMap { rounds?[$0] } ?? 0
         } else if seen.checks != before?.checks || seen.availability != before?.availability {
             work[index].reminded = false
             if let mark = work[index].reviewMark, mark.action == .readyToMerge, !seen.allowsReadiness(mark.proof) {
@@ -246,6 +256,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         guard let index = index(id) else { throw OrchestratorRefusal("There is no W\(id).") }
         guard work[index].state != .merged else { throw OrchestratorRefusal("W\(id) is already merged.") }
         guard [.done, .needsYou, .stopped].contains(state) else { throw OrchestratorRefusal("Invalid outcome.") }
+        retireWaitingReviews(of: id, at: now)
         work[index].set(state, OrchestratorWork.firstLine(note), at: now)
         updates.removeAll { $0.work == id }
         trim()
@@ -311,11 +322,17 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
 
     static let stoppedByPerson = "Stopped by you"
 
+    /// Stop All parked it before it started: Resume puts it back in line. Work a stop interrupted keeps its thread and is
+    /// returned instead, for the lead to take up again.
+    func requeuesOnResume(_ item: OrchestratorWork) -> Bool {
+        item.state == .stopped && item.detail == Self.stoppedByPerson && item.threadID == nil && item.brief != nil
+    }
+
     /// The person lets it go on. Work that never started is back in line; work a stop interrupted is returned, for the lead to take
     /// up again: only it can tell each thread what still holds.
     public mutating func resume(at now: Date) -> [OrchestratorWork] {
         stopped = false
-        for index in work.indices where work[index].state == .stopped && work[index].detail == Self.stoppedByPerson && work[index].threadID == nil && work[index].brief != nil {
+        for index in work.indices where requeuesOnResume(work[index]) {
             work[index].wait(at: now)
         }
         return work.filter { $0.state == .stopped && $0.detail == Self.stoppedByPerson && $0.threadID != nil }
@@ -463,6 +480,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     public var speed: ServiceTier?
     public var after: [Int] = []
     public var reviews: Int?
+    /// Cumulative admissions for this W, independent of revision or outcome.
     public var reviewRounds = 0
     public internal(set) var reviewMark: OrchestratorReviewMark?
     public internal(set) var reviewingHead: String?
