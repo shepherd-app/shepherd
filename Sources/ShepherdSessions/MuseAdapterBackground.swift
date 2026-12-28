@@ -109,6 +109,10 @@ extension MuseBridge {
             guard let item = items.removeValue(forKey: id), let call = item["callId"] as? String,
                   let tool = Self.toolName(item) else { continue }
             completedItems.insert(id)
+            if let start = callStarts.removeValue(forKey: call) {
+                try finish(assistant([["type": "toolCall", "name": tool, "id": call, "arguments": start.args]],
+                                     stop: "toolUse", at: start.at))
+            }
             try finish(["role": "toolResult", "toolName": tool, "toolCallId": call, "isError": true, "stopReason": "aborted",
                         "content": [["type": "text", "text": watched.removeValue(forKey: id) ?? "Stopped."]],
                         "timestamp": Date().timeIntervalSince1970 * 1000, MuseShellOutput.read: true])
