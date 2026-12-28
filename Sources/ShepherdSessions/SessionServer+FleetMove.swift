@@ -126,22 +126,16 @@ extension SessionServer {
                 } catch { throw RemoteCreateAgentError("This Mac couldn't keep the conversation: \(error)") }
             }
         }
-        let installed = engine == .kestrel ? true : await Task.detached { () -> Bool in
-            var source = moved.transcript
-            if source == nil {
-                // A thread that never ran has no conversation: pi's own header for it is the start of one.
-                PiSessionFile.seedIfMissing(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
-                source = PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
-            }
-            guard let source else { return false }
-            return PiSessionFile.install(source, sessionID: sessionID, cwd: cwd, sessionsRoot: root, note: note)
-        }.value
-        guard installed else { throw RemoteCreateAgentError("This Mac couldn't keep the conversation.") }
         // The conversation that arrived, by the id it is kept under (the thread's own when it names no other), is what pi resumes: its
-        // model is the conversation's, so a thread that named none is given none. A seeded header alone is no conversation.
+        // model is the conversation's, so a thread that named none is given none. A seeded header alone is no conversation, and a
+        // thread that never ran arrives with none: installing seeds pi's own header for it. Malformed bytes are refused before
+        // anything is written.
         var resumes = false
-        if engine == .pi, moved.transcript != nil {
-            resumes = await Task.detached { PiSessionFile.hasRuntimeState(sessionID: sessionID, cwd: cwd, sessionsRoot: root) }.value
+        if engine == .pi {
+            guard let history = await Task.detached(operation: {
+                PiSessionFile.installMove(moved.transcript, sessionID: sessionID, cwd: cwd, sessionsRoot: root, note: note)
+            }).value else { throw RemoteCreateAgentError("This Mac couldn't keep the conversation.") }
+            resumes = history
         }
         // Resuming skips the host's check of the model (`admittedLaunch`), so a model the thread does name is checked here, before
         // any thread is made: one this Mac can't start is refused and stays live where it was.
@@ -162,6 +156,7 @@ extension SessionServer {
                                     thinking: thinking, initialPrompt: nil, serviceTier: request.serviceTier)
         // The harness it ran on is a saved choice, a bare model's pi included: no other harness that lists the model takes it.
         config.launchEngine = engine
+        config.resumesMovedPi = resumes
         config.leavesThinkingUnset = request.thinking == nil
         config.reservedAgentID = agentID
         config.initialName = request.name
