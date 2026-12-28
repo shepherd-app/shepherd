@@ -22,6 +22,8 @@ public struct AgentStartupReceipt: Sendable {
     public let openingID: UUID?
     public let updates: AsyncStream<Status>
     public let isRetry: Bool
+    /// Retry may transfer the opening, never widen the authority it was admitted under.
+    var fence: LaunchFence?
 }
 
 /// Passed through both spawn paths, before the session starts reading the child's pipes.

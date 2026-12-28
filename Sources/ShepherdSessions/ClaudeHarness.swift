@@ -9,14 +9,38 @@ import Synchronization
 public struct ClaudeHarness: AgentHarness {
     static let argument = "--claude-rpc"
     private static let proxy = "--claude-tools"
-    private struct Listed: Sendable {
+    struct Lookup: Sendable, Equatable {
+        var account = 0
+        var sequence = 0
+    }
+
+    struct Listed: Sendable {
         var kept: (key: String, at: Date, models: [ClaudeAccount.Model])?
         /// Counts invalidations, so a catalog downloaded for an earlier sign-in isn't kept.
-        var generation = 0
+        var generation = Lookup()
         /// The generation whose catalog is being waited for.
-        var downloading: Int?
+        var downloading: Lookup?
+
+        mutating func begin(key: String, account: Int, now: Date) -> Lookup? {
+            guard account == generation.account else { return nil }
+            if let kept, kept.key == key, now.timeIntervalSince(kept.at) < 600 { return generation }
+            generation.sequence += 1
+            return generation
+        }
+
+        mutating func publish(_ models: [ClaudeAccount.Model], key: String, lookup: Lookup) -> Bool {
+            guard generation == lookup, !Task.isCancelled else { return false }
+            kept = (key, Date(), models)
+            return true
+        }
+
+        mutating func invalidate() {
+            kept = nil
+            generation.account += 1
+        }
     }
     private static let listed = Mutex(Listed())
+    static var accountGeneration: Int { listed.withLock { $0.generation.account } }
     private let support: URL
     private let runtimes: HarnessRuntimeStore
     private var home: URL { support.appendingPathComponent("ClaudeCode", isDirectory: true) }
@@ -37,6 +61,8 @@ public struct ClaudeHarness: AgentHarness {
 
     func launchModels() throws -> ModelListing {
         guard let executable else { throw LaunchInventory.Problem.notInstalled }
+        // This GCD read can outlive its last waiter. Never publish its rows into
+        // the picker or the command cache, even if the CLI returns successfully.
         let account = ClaudeAccount(executable: executable, root: home)
         guard try account.signedIn() else { throw LaunchInventory.Problem.noModels }
         return Self.listing(try account.reportedModels())
@@ -46,10 +72,11 @@ public struct ClaudeHarness: AgentHarness {
 
     /// Never waits for Claude Code to download the account's catalog: `revised` is given it, and later ones.
     public func models(revised: @escaping @Sendable (ModelListing) -> Void) throws -> ModelListing {
+        let account = Self.accountGeneration
         guard let executable, try ClaudeAccount(executable: executable, root: home).signedIn() else {
             return ModelListing(models: [], defaultModel: nil)
         }
-        return Self.listing(try available(executable, revised: revised))
+        return Self.listing(try available(executable, accountGeneration: account, revised: revised))
     }
 
     /// The adapter has no restart recovery.
@@ -90,20 +117,25 @@ public struct ClaudeHarness: AgentHarness {
 
     /// Like T3 Code, ask Claude Code which models this account offers (Fable, plan-specific
     /// models, and later ones) instead of keeping a list here. Cached per runtime for ten minutes.
-    private func available(_ executable: URL, revised: @escaping @Sendable (ModelListing) -> Void) throws -> [ClaudeAccount.Model] {
+    private func available(_ executable: URL, accountGeneration: Int, revised: @escaping @Sendable (ModelListing) -> Void) throws -> [ClaudeAccount.Model] {
         let key = executable.path
-        let (hit, generation) = Self.listed.withLock { ($0.kept, $0.generation) }
-        if let hit, hit.key == key, hit.at.timeIntervalSinceNow > -600 { return hit.models }
+        let now = Date()
+        let (hit, lookup) = Self.listed.withLock { state in
+            (state.kept, state.begin(key: key, account: accountGeneration, now: now))
+        }
+        guard let generation = lookup, !Task.isCancelled else { throw LaunchInventory.Problem.checking }
+        if let hit, hit.key == key, now.timeIntervalSince(hit.at) < 600 { return hit.models }
         let account = ClaudeAccount(executable: executable, root: home)
         if try account.hasKey() {
             let models = try account.reportedModels()
-            Self.keep(models, key: key, generation: generation)
+            guard Self.keep(models, key: key, generation: generation) else { throw LaunchInventory.Problem.checking }
             Self.saveEffortModels(models, root: home)
             return models
         }
         let (models, downloading) = try account.availableModels()
         guard !models.isEmpty else { throw AgentStartFailure(message: "Claude Code listed no models.") }
-        if !downloading { Self.keep(models, key: key, generation: generation) }
+        guard downloading ? Self.listed.withLock({ $0.generation == generation })
+                          : Self.keep(models, key: key, generation: generation) else { throw LaunchInventory.Problem.checking }
         // The account's own list, however old, before the shipped one.
         let shown = if downloading, let hit, hit.key == key { hit.models } else { models }
         // Before the download, whose own list must not be written over.
@@ -119,16 +151,12 @@ public struct ClaudeHarness: AgentHarness {
     }
 
     @discardableResult
-    private static func keep(_ models: [ClaudeAccount.Model], key: String, generation: Int) -> Bool {
-        listed.withLock {
-            guard $0.generation == generation else { return false }
-            $0.kept = (key, Date(), models)
-            return true
-        }
+    private static func keep(_ models: [ClaudeAccount.Model], key: String, generation: Lookup) -> Bool {
+        listed.withLock { $0.publish(models, key: key, lookup: generation) }
     }
 
     /// Waits for the account's catalog off the caller's thread, once at a time.
-    private static func download(_ account: ClaudeAccount, key: String, generation: Int, revised: @escaping @Sendable (ModelListing) -> Void) {
+    private static func download(_ account: ClaudeAccount, key: String, generation: Lookup, revised: @escaping @Sendable (ModelListing) -> Void) {
         let starts = listed.withLock {
             guard $0.generation == generation, $0.downloading != generation else { return false }
             $0.downloading = generation
@@ -149,10 +177,7 @@ public struct ClaudeHarness: AgentHarness {
 
     /// Sign-in, sign-out and key changes can change which models the account offers.
     static func invalidateModels() {
-        listed.withLock {
-            $0.kept = nil
-            $0.generation += 1
-        }
+        listed.withLock { $0.invalidate() }
     }
 
     public func check(model: String) throws {

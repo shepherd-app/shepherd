@@ -132,4 +132,148 @@ struct LaunchReadinessTests {
         #expect(inventory.choices.isEmpty)
         #expect(inventory.problems == [.pi: .disabled, .muse: .notInstalled, .kestrel: .incompatible])
     }
+
+    @Test func codexAccountReadRequiresSupportedAccountOrBooleanWaiver() throws {
+        func ready(_ json: String) throws -> Bool {
+            let result = try JSONSerialization.jsonObject(with: Data(json.utf8))
+            return try CodexHarness.accountReady(#require(result as? [String: Any]))
+        }
+        #expect(try ready(#"{"account":{"type":"chatgpt","email":"user@example.invalid","planType":"plus"},"requiresOpenaiAuth":true}"#))
+        #expect(try ready(#"{"account":{"type":"apiKey"},"requiresOpenaiAuth":true}"#))
+        #expect(try ready(#"{"account":null,"requiresOpenaiAuth":false}"#))
+        #expect(try !ready(#"{"account":null,"requiresOpenaiAuth":true}"#))
+        for json in [
+            #"{"account":{"type":"future"},"requiresOpenaiAuth":true}"#,
+            #"{"account":{"type":42}}"#, #"{"account":{}}"#, #"{"requiresOpenaiAuth":true}"#,
+            #"{"account":null,"requiresOpenaiAuth":0}"#, #"{"account":null,"requiresOpenaiAuth":1}"#,
+            #"{"requiresOpenaiAuth":"false"}"#
+        ] {
+            #expect(throws: CodexHarness.Problem.self) { try ready(json) }
+        }
+    }
+
+    @Test func piKeyRequiresBothAuthStampAndCatalog() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let setup = PiSetup(engine: .missing(app: dir), home: dir.appendingPathComponent("pi"), userHome: dir.path)
+        let offer = HarnessOffer(pi: setup)
+        let base = LaunchProbes.Key(engine: .pi, revision: offer.revision(of: .pi), runtime: nil,
+                                    auth: FileStamp(offer.piAuthFile), catalog: offer.piCatalog.launchIdentity)
+        #expect(base.current(on: offer))
+        let decoy = dir.appendingPathComponent("decoy")
+        try Data("x".utf8).write(to: decoy)
+        var wrongAuth = base
+        wrongAuth.auth = FileStamp(decoy)
+        #expect(!wrongAuth.current(on: offer))
+        var wrongCatalog = base
+        wrongCatalog.catalog = PiModelCatalog.LaunchIdentity(generation: -1, version: nil, inputs: [], settings: nil)
+        #expect(!wrongCatalog.current(on: offer))
+        var missingCatalog = base
+        missingCatalog.catalog = nil
+        #expect(!missingCatalog.current(on: offer))
+    }
+
+    @Test(arguments: ["create", "update", "firstBoot", "replace", "invalidate", "invalidateWhilePreparing", "changeAccountWhilePreparing", "metadataError", "lateMetadataError"])
+    func preparedFlightFencesActualProbe(scenario: String) async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let setup = PiSetup(engine: .missing(app: home), home: home, userHome: home.path)
+        let settings = setup.files.settings
+        if scenario == "update" { try Data("{}".utf8).write(to: settings) }
+        let fail = OSAllocatedUnfairLock(initialState: scenario == "metadataError")
+        let duringRPC = OSAllocatedUnfairLock(initialState: Optional<@Sendable () -> Void>.none)
+        let duringPreparation = OSAllocatedUnfairLock(initialState: Optional<@Sendable () -> Void>.none)
+        let catalog = PiModelCatalog(home: setup.files, timeout: 1, environment: [:], metadata: { url in
+            if url.lastPathComponent == "models.json", fail.withLock({ $0 }) {
+                throw POSIXError(.EIO)
+            }
+            return try PiModelCatalog.FileIdentity.read(url)
+        }, rpc: {
+            #expect(scenario != "metadataError" && scenario != "invalidateWhilePreparing" && scenario != "changeAccountWhilePreparing")
+            #expect(FileManager.default.fileExists(atPath: settings.path))
+            switch scenario {
+            case "replace":
+                do { try Data("{}".utf8).write(to: settings, options: .atomic) }
+                catch { Issue.record(error) }
+            case "invalidate": duringRPC.withLock { $0?() }
+            case "lateMetadataError": fail.withLock { $0 = true }
+            default: break
+            }
+            return Self.piReply
+        }, ready: {
+            do {
+                try Data(#"{"fixture":true}"#.utf8).write(to: settings, options: .atomic)
+                if scenario == "changeAccountWhilePreparing" {
+                    try Data(#"{"token":"another-account"}"#.utf8).write(to: home.appendingPathComponent("auth.json"))
+                }
+                if scenario == "firstBoot" {
+                    for name in ["auth.json", "models-store.json"] {
+                        try Data("{}".utf8).write(to: home.appendingPathComponent(name))
+                    }
+                }
+                duringPreparation.withLock { $0?() }
+                return true
+            } catch { return false }
+        })
+        if scenario == "invalidateWhilePreparing" {
+            duringPreparation.withLock { $0 = { [weak catalog] in catalog?.invalidate() } }
+        }
+        if scenario == "invalidate" {
+            duringRPC.withLock { $0 = { [weak catalog] in catalog?.invalidate() } }
+        }
+        var source = HarnessOffer(pi: setup).launchSource(.pi, compatible: true, read: { try catalog.launchListing() })
+        source.piForLaunch = catalog
+        let result = await LaunchSource.inventory([source])
+        if scenario == "create" || scenario == "update" || scenario == "firstBoot" {
+            #expect(try result.resolve("pi:local/x").choice.engine == .pi)
+        } else {
+            #expect(result.choices.isEmpty && result.problems[.pi] == .checking)
+        }
+    }
+
+    private static let piReply = #"{"type":"response","id":"shepherd-models","command":"get_available_models","success":true,"data":{"models":[{"provider":"local","id":"x","reasoning":true}]}}"#
+
+    private static func waitFor(_ semaphore: DispatchSemaphore) {
+        DispatchQueue.global().sync { semaphore.wait() }
+    }
+
+    /// A waiter canceled during slow discovery is released at once, while its
+    /// coalesced peer still gets the flight's answer from the single probe.
+    @Test(.timeLimit(.minutes(1))) func canceledWaiterReleasesPromptlyAndPeerSurvives() async throws {
+        let nowhere = URL(fileURLWithPath: "/nonexistent/launch-cancel")
+        let offer = HarnessOffer(pi: PiSetup(engine: .missing(app: nowhere), home: nowhere))
+        _ = offer.set(["kestrel": true])
+        let gate = DispatchSemaphore(value: 0)
+        let entered = DispatchSemaphore(value: 0)
+        let joined = DispatchSemaphore(value: 0)
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        let leadership = OSAllocatedUnfairLock(initialState: [Bool]())
+        offer.launchProbes.didJoinForTests = { leads in
+            leadership.withLock { $0.append(leads) }
+            joined.signal()
+        }
+        let source = offer.launchSource(.kestrel, compatible: true, read: {
+            reads.withLock { $0 += 1 }
+            entered.signal()
+            gate.wait()
+            return ModelListing(models: ["fx/fx"], defaultModel: "fx/fx")
+        })
+        let a = Task { try await LaunchSource.snapshot([source]) }
+        Self.waitFor(joined)
+        Self.waitFor(entered)
+        let b = Task { try await LaunchSource.snapshot([source]) }
+        Self.waitFor(joined)
+        #expect(leadership.withLock { $0 } == [true, false])
+        a.cancel()
+        await #expect(throws: CancellationError.self) { try await a.value }
+        // The gate never opened: A was released promptly, and B peered (no second probe).
+        #expect(reads.withLock { $0 } == 1)
+        gate.signal()
+        gate.signal()
+        let answer = try await b.value
+        #expect(answer.inventory.choices.map(\.model) == ["fx/fx"])
+        #expect(answer.keys[.kestrel] != nil)
+        #expect(reads.withLock { $0 } == 1)
+    }
 }

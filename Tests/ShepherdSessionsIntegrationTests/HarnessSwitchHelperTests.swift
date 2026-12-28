@@ -13,10 +13,21 @@ struct StubbedHarness: AgentHarness {
     var environment: [String: String] = [:]
     /// Run as each engine's line is made.
     var starting: @Sendable () -> Void = {}
+    /// How often launch discovery asked this harness for its models.
+    var probes = Locked(0)
+    /// Run on the probe thread on every models read.
+    var onRead: (@Sendable () -> Void)?
+    /// The seed history the last spawn was given, if any.
+    var seedSeen = Locked<URL?>(nil)
     func runs(_ config: NewAgentConfig) -> Bool { true }
-    func models() -> ModelListing { ModelListing(models: ["fixture/fixture"], defaultModel: "fixture/fixture") }
+    func models() -> ModelListing {
+        probes.withValue { $0 += 1 }
+        onRead?()
+        return ModelListing(models: ["fixture/fixture"], defaultModel: "fixture/fixture")
+    }
     func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
         starting()
+        seedSeen.withValue { $0 = launch.seedHistory }
         return SessionCommand(argv: StubPi.command, env: environment.merging(["SHEPHERD_AGENT_ID": agent.id.rawValue]) { $1 })
     }
 }
