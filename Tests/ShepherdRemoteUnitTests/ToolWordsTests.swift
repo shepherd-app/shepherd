@@ -60,6 +60,15 @@ struct ToolWordsTests {
         #expect(nativeActivityBurst([call("app_save", ["name": "web", "command": "pnpm dev"], output: "ok")]).label == "Saved web")
     }
 
+    @Test func mcpSetupDescribesTheProposalEvenWhenDismissed() {
+        let draft = ["name": "calendar", "destination": "global", "command": "calendar-server"]
+        let dismissed = call("mcp_setup", draft, output: "The user dismissed MCP setup; nothing was saved.")
+        #expect(nativeActivityBurst([dismissed]).label == "Proposed an MCP server “calendar”")
+        #expect(nativeActivityBurst([call("mcp_setup", draft, status: "running")]).label == "Proposing an MCP server “calendar”")
+        #expect(nativeActivityBurst([call("mcp_setup", draft, error: true)]).label == "Couldn’t propose the MCP server “calendar”")
+        #expect(nativeActivityBurst([dismissed, call("mcp_setup", output: "ok")]).label == "Proposed 2 MCP servers")
+    }
+
     @Test func aComputerUseCallNamesWhatItActedOn() {
         let click = call("click", ["element_token": "s0000001:137"],
                          output: "Sent, effect not verified: Performed AXPress on [137] AXPopUpButton \"More options\".")
