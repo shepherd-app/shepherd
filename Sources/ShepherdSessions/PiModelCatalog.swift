@@ -45,7 +45,9 @@ public final class PiModelCatalog: @unchecked Sendable {
     /// Shepherd's pi home, whose launcher answers and whose models.json answers when pi can't.
     public let files: PiHome
     /// Readies the home before pi is asked; false when no pi may start there.
+    private let rpc: (@Sendable () -> String?)?
     private let ready: @Sendable () -> Bool
+    private let metadata: @Sendable (URL) throws -> FileIdentity?
     private let timeout: TimeInterval
     private let environment: [String: String]
     private let lock = NSLock()
@@ -62,7 +64,11 @@ public final class PiModelCatalog: @unchecked Sendable {
     }
 
     init(home: PiHome, timeout: TimeInterval, environment: [String: String] = ProcessInfo.processInfo.environment,
+         metadata: @escaping @Sendable (URL) throws -> FileIdentity? = FileIdentity.read,
+         rpc: (@Sendable () -> String?)? = nil,
          ready: @escaping @Sendable () -> Bool) {
+        self.rpc = rpc
+        self.metadata = metadata
         files = home
         self.timeout = timeout
         self.environment = environment
@@ -141,12 +147,7 @@ public final class PiModelCatalog: @unchecked Sendable {
             lock.withLock { unread = true }
             return []
         }
-        let line = PiLaunch.listModels(home: files)
-        // Both commands are synchronous in the pinned engine and flush before EOF shuts pi down.
-        // The state identifies pi's automatic default when settings don't pin one. No prompt runs.
-        let input = Data("{\"id\":\"shepherd-models\",\"type\":\"get_available_models\"}\n{\"id\":\"shepherd-model-state\",\"type\":\"get_state\"}\n".utf8)
-        guard let result = try? BoundedCommand.run(line.argv, environment: environment, input: input, timeout: timeout, outputLimit: 8 << 20),
-              result.status == 0 else {
+        guard let output = ask() else {
             failure = (inputs, version, .now + .seconds(1))
             lock.withLock { unread = true }
             return []
@@ -154,7 +155,6 @@ public final class PiModelCatalog: @unchecked Sendable {
         failure = nil
         lock.withLock { unread = false }
 
-        let output = String(decoding: result.output, as: UTF8.self)
         let entries = Self.parseEntries(output)
         let defaultModel = Self.parseDefaultModel(output)
         if inputs == changeKey {
@@ -163,6 +163,100 @@ public final class PiModelCatalog: @unchecked Sendable {
             }
         }
         return entries
+    }
+
+    private func ask() -> String? {
+        if let rpc { return rpc() }
+        let line = PiLaunch.listModels(home: files)
+        // Both commands are synchronous in the pinned engine and flush before EOF shuts pi down.
+        // The state identifies pi's automatic default when settings don't pin one. No prompt runs.
+        let input = Data("{\"id\":\"shepherd-models\",\"type\":\"get_available_models\"}\n{\"id\":\"shepherd-model-state\",\"type\":\"get_state\"}\n".utf8)
+        guard let result = try? BoundedCommand.run(line.argv, environment: environment, input: input, timeout: timeout, outputLimit: 8 << 20),
+              result.status == 0 else { return nil }
+        return String(decoding: result.output, as: UTF8.self)
+    }
+
+    /// No file contents enter the flight key. Replacements and in-place writes
+    /// must both invalidate it, even when the writer restores the mtime.
+    struct FileIdentity: Hashable, Sendable {
+        let device: dev_t
+        let inode: ino_t
+        let seconds: Int
+        let nanoseconds: Int
+        let modified: Int
+        let modifiedNanoseconds: Int
+
+        static func read(_ url: URL) throws -> Self? {
+            var info = stat()
+            guard stat(url.path, &info) == 0 else {
+                let error = errno
+                if error == ENOENT { return nil }
+                throw LaunchInventory.Problem.checking
+            }
+            return Self(device: info.st_dev, inode: info.st_ino,
+                        seconds: info.st_ctimespec.tv_sec, nanoseconds: info.st_ctimespec.tv_nsec,
+                        modified: info.st_mtimespec.tv_sec, modifiedNanoseconds: info.st_mtimespec.tv_nsec)
+        }
+    }
+
+    struct LaunchIdentity: Hashable, Sendable {
+        let generation: Int
+        let version: String?
+        let inputs: [FileIdentity?]
+        var settings: FileIdentity?
+
+        /// The account authority: generation, engine and catalog inputs, but not
+        /// Shepherd-managed settings, which a launch itself rewrites
+        /// (`configureCodemode`) after the snapshot. Coalescing still compares the
+        /// whole identity: different settings can list different models.
+        func sameAuthority(as live: Self?) -> Bool {
+            guard let live else { return false }
+            return generation == live.generation && version == live.version && inputs == live.inputs
+        }
+    }
+
+    private static let inputs = ["auth.json", "models.json", "models-store.json"]
+
+    var launchIdentity: LaunchIdentity? {
+        let before = lock.withLock { generation }
+        do {
+            let inputs = try Self.inputs.map { try metadata(home.appendingPathComponent($0)) }
+            let settings = try metadata(files.settings)
+            let version = files.engine.version
+            guard before == lock.withLock({ generation }) else { return nil }
+            return LaunchIdentity(generation: before, version: version, inputs: inputs, settings: settings)
+        } catch {
+            return nil
+        }
+    }
+
+    /// Preparation may install settings. Serialize it separately from the long
+    /// RPC so concurrent callers can still join the same prepared flight.
+    private let preparing = NSLock()
+
+    func prepareLaunch() -> LaunchIdentity? {
+        guard var before = launchIdentity else { return nil }
+        return preparing.withLock {
+            guard available, ready(), let prepared = launchIdentity else { return nil }
+            // Only settings may change during preparation. Never adopt a new
+            // account, catalog generation or engine on behalf of this caller.
+            before.settings = prepared.settings
+            return before == prepared ? prepared : nil
+        }
+    }
+
+    /// Only a successful get_available_models for the current home. Neither configured rows
+    /// nor a debug table establish provider readiness. Never use the automatic default.
+    func launchListing(expected: LaunchIdentity) throws -> ModelListing {
+        loading.lock()
+        defer { loading.unlock() }
+        // A different account can appear while waiting for loading and disappear
+        // before assembly. Both sides of the RPC must match the prepared flight.
+        guard available, expected == launchIdentity, let output = ask(),
+              expected == launchIdentity, let current = Self.availableEntries(output) else {
+            throw LaunchInventory.Problem.checking
+        }
+        return ModelListing(entries: current, defaultModel: nil)
     }
 
     /// The kept answer for these files. Called under `lock`.
@@ -262,12 +356,16 @@ public final class PiModelCatalog: @unchecked Sendable {
         return nil
     }
 
-    /// Decode the matching RPC response, or an older aligned table from an alternate engine.
     static func parseEntries(_ output: String) -> [Entry] {
+        availableEntries(output, allowTable: true) ?? []
+    }
+
+    /// nil distinguishes an unreadable response from a successful empty catalog.
+    static func availableEntries(_ output: String, allowTable: Bool = false) -> [Entry]? {
         for line in output.split(separator: "\n") {
             guard let reply = try? JSONDecoder().decode(Response.self, from: Data(line.utf8)),
                   reply.type == "response", reply.id == "shepherd-models", reply.command == "get_available_models" else { continue }
-            guard reply.success, let models = reply.data?.models else { return [] }
+            guard reply.success, let models = reply.data?.models else { return nil }
             var seen = Set<String>()
             return models.compactMap { model in
                 let id = "\(model.provider)/\(model.id)"
@@ -285,6 +383,7 @@ public final class PiModelCatalog: @unchecked Sendable {
                              }, name: model.name)
             }
         }
+        guard allowTable else { return nil }
         // Keep accepting the older table format from alternate/debug engines.
         var entries: [Entry] = []
         var seen = Set<String>()

@@ -739,7 +739,8 @@ final class NewThreadState {
         let text = ComposerSkillToken.message(submittedPrompt.trimmingCharacters(in: .whitespacesAndNewlines))
         let chosenModel = model.trimmingCharacters(in: .whitespaces)
         if pickedMac(vm) == nil { LastNewThreadModel.record(chosenModel, host: place.host) }
-        let level = thinkingLevel(vm)
+        let preference = thinkingLevel(vm)
+        let level: ThinkingLevel? = if let listing { listing.launchThinking(preference, model: chosenModel) } else { preference }
         let tier = place.host == nil || vm.remoteHosts.allConnections.first(where: { $0.id == place.host })?.supportsCreateAgentServiceTier == true
             ? serviceTier : nil
         let useWorktree = worktree && offersWorktree(vm) && !asOrchestrator
@@ -790,7 +791,7 @@ final class NewThreadState {
                     let start = await fleetStart(vm, spaceID: spaceID, worktree: useWorktree, base: submittedBase, branch: submittedBranch)
                     // Its design pieces go by name: the Mac that runs it sends them from its own copy of each design, as it is then.
                     let user = FleetUserThread(spaceID: spaceID, task: text, host: named, model: chosenModel.isEmpty ? nil : chosenModel,
-                                               thinking: level.rawValue, start: start,
+                                               thinking: level?.rawValue, start: start,
                                                designReferences: submittedReferences.map(\.reference.unpinned.string))
                     if let record = try await vm.fleet.sendThread(user) {
                         if prompt == submittedPrompt { prompt = "" }
@@ -836,6 +837,7 @@ final class NewThreadState {
                                                 model: chosenModel.isEmpty ? nil : chosenModel, thinking: level,
                                                 initialPrompt: withPieces ? nil : text)
                     config.reservedAgentID = threadID
+                    config.requestedThinking = preference
                     if withPieces {
                         config.openingReferencesPending = true
                         config.initialName = NewAgentConfig.provisionalName(for: text.isEmpty ? Self.pieceName(submittedReferences) : text)

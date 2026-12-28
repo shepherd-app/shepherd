@@ -192,6 +192,17 @@ struct NewThreadRulesTests {
 
     // MARK: Start
 
+    @Test func unknownEffortDoesNotSendTheDraftDefault() throws {
+        var draft = Self.draft()
+        let id = "claude:anthropic/claude-opus"
+        draft.defaults.edit(model: id)
+        let listing = ModelListing(models: [id], defaultModel: id, thinkingLevels: [id: []])
+        let creation = try #require(NewThreadRules.creation(draft, listing: listing))
+        #expect(creation.thinking == nil)
+        #expect(NativeModelChoices.thinkingLines(listing, hostTakesAllLevels: true)[id] == nil)
+        #expect(ThinkingLevel.offered(model: id, listing: listing, hostTakesAllLevels: true).isEmpty)
+    }
+
     @Test func aReadyDraftBuildsTheRequestTheMacSends() throws {
         let creation = try #require(NewThreadRules.creation(Self.draft()))
         #expect(creation == NewThreadCreation(spaceID: Self.shepherd.id, cwd: "/Users/dev/code/shepherd", model: "anthropic/claude-opus",

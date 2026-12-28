@@ -182,6 +182,29 @@ struct DesignSystemPageTests {
     }
 
 
+    @MainActor @Test func explicitPiDesignRowKeepsItsHarnessAtLaunch() {
+        let draft = NewDesignState()
+        #expect(draft.launchModel == nil)
+        draft.setModel("anthropic/opus")
+        #expect(draft.model == "anthropic/opus" && draft.launchModel == "pi:anthropic/opus")
+        draft.setModel("claude:anthropic/opus")
+        #expect(draft.launchModel == "claude:anthropic/opus")
+        draft.setModel("")
+        #expect(draft.launchModel == nil)
+    }
+
+    @Test func designEffortDoesNotInventAHiddenDefaultOrClampAnExplicitRequest() throws {
+        #expect(try NewDesignState.designThinking(.medium, edited: false, levels: []) == nil)
+        #expect(try NewDesignState.designThinking(.medium, edited: false, levels: [.high]) == .high)
+        #expect(try NewDesignState.designThinking(.high, edited: true, levels: [.high]) == .high)
+        #expect(throws: LaunchInventory.Problem.unknownThinking) {
+            try NewDesignState.designThinking(.off, edited: true, levels: [])
+        }
+        #expect(throws: LaunchInventory.Problem.unsupportedThinking) {
+            try NewDesignState.designThinking(.low, edited: true, levels: [.high])
+        }
+    }
+
     /// A new design starts in the system changed last among those built here, else Shepherd Design:
     /// no project picks it.
     @Test func aNewDesignStartsInTheLatestSystemBuiltHereElseTheBuiltIn() {

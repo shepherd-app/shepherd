@@ -192,7 +192,23 @@ struct MuseHarness: AgentHarness {
         let first = FirstListing()
         @Sendable func ask() {
             do {
-                try converse(binary: binary, home: home, environment: environment, forLaunch: forLaunch, refreshWait: revised == nil ? nil : refreshWait,
+                // MSP can return a previous account's saved list immediately. Keep the
+                // selected credential backend, but never reuse its model cache on launch.
+                var env = environment
+                var directory = home
+                if forLaunch {
+                    directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                            attributes: [.posixPermissions: 0o700])
+                    env["MUSE_HOME"] = directory.path
+                    env["HOME"] = directory.path
+                    for kind in ["CACHE", "DATA", "STATE"] {
+                        env["XDG_\(kind)_HOME"] = directory.appendingPathComponent(kind.lowercased()).path
+                    }
+                }
+                defer { if forLaunch { try? FileManager.default.removeItem(at: directory) } }
+                try converse(binary: binary, home: directory, environment: env, forLaunch: forLaunch,
+                             refreshWait: forLaunch || revised != nil ? refreshWait : nil,
                              answered: { first.give(.success($0)) }, revised: revised)
                 first.give(.failure(Problem(description: "Muse Code didn't return its models.")))
             } catch { first.give(.failure(error)) }
@@ -214,6 +230,9 @@ struct MuseHarness: AgentHarness {
         var pending = Data(), expected = 1, saved: ModelListing?, askAgain: ContinuousClock.Instant?, empty = false
         let deliver = answered
         var unconfirmed = false
+        var accountState: String?
+        var refreshed: ModelListing?
+        var confirmed = false
         func discovered(_ rows: [[String: Any]]) -> ModelListing {
             var listing = Self.listing(rows)
             if unconfirmed { listing.failedHarnesses = [AgentEngine.muse.rawValue] }
@@ -255,10 +274,17 @@ struct MuseHarness: AgentHarness {
                     }
                     // Discovery may display a saved list. It must not become
                     // evidence that the selected account can launch a model.
+                    accountState = state
                     unconfirmed = !forLaunch && (try? accountReady(state, usingKey: usingKey)) != true
                     reply.append(request(3, "model/list"))
                 case 3:
                     guard let rows = result?["models"] as? [[String: Any]] else { return nil }
+                    if forLaunch, let refreshWait {
+                        // Only the subsequent read can authorize a launch. Do not
+                        // complete FirstListing with the provisional answer.
+                        askAgain = .now + refreshWait
+                        continue
+                    }
                     let found = discovered(rows)
                     guard !found.models.isEmpty else {
                         empty = true
@@ -268,6 +294,13 @@ struct MuseHarness: AgentHarness {
                     guard let refreshWait else { return nil }
                     saved = found
                     askAgain = .now + refreshWait
+                case 4 where forLaunch:
+                    guard let rows = result?["models"] as? [[String: Any]] else { return nil }
+                    refreshed = Self.listing(rows)
+                    reply.append(request(5, "account/read"))
+                case 5 where forLaunch:
+                    confirmed = result?["state"] as? String == accountState
+                    return nil
                 default:
                     if let rows = result?["models"] as? [[String: Any]] {
                         let found = discovered(rows)
@@ -289,8 +322,18 @@ struct MuseHarness: AgentHarness {
                                             + MuseConfiguration.contributorArguments(false), directory: home, directoryFD: nil,
                                          environment: environment, input: Data((hello + "\n").utf8), timeout: timeout,
                                          outputLimit: 2 << 20, exchange: exchange, streamInput: timer)
+        let diagnostics = String(decoding: ran.errors, as: UTF8.self)
+        if forLaunch, let refreshed {
+            guard confirmed, !diagnostics.contains("model-catalog fetch failed") else {
+                throw Problem(description: "Muse Code couldn’t verify the refreshed catalog.")
+            }
+            if !refreshed.models.isEmpty && !diagnostics.contains("model-catalog fetch rejected the credential") {
+                return answered(refreshed)
+            }
+            empty = true
+        }
         guard empty else { return }
-        guard String(decoding: ran.errors, as: UTF8.self).contains("model-catalog fetch rejected the credential") else {
+        guard diagnostics.contains("model-catalog fetch rejected the credential") else {
             throw Problem(description: "Muse Code has no models to list yet.")
         }
         answered(ModelListing(models: [], defaultModel: nil, museEmptyReason: .rejected))
@@ -342,7 +385,7 @@ struct MuseHarness: AgentHarness {
     }
 
     static func listing(_ rows: [[String: Any]]) -> ModelListing {
-        var models = [String](), levels = [String: [String]](), contexts = [String: String](), preferred: String?
+        var models = [String](), plain = [String](), levels = [String: [String]](), contexts = [String: String](), preferred: String?
         var named: [(id: String, name: String?)] = []
         for row in rows {
             guard let model = row["modelId"] as? String, validID(model) else { continue }
@@ -351,13 +394,13 @@ struct MuseHarness: AgentHarness {
             models.append(id)
             named.append((id, row["displayLabel"] as? String))
             if row["isDefault"] as? Bool == true { preferred = id }
-            if let variants = row["variants"] as? [String] {
-                levels[id] = variants.map { $0 == "none" ? "off" : $0 }.filter { ThinkingLevel(rawValue: $0) != nil }
-            }
+            let variants = row["variants"] as? [String]
+            if variants?.isEmpty == true { plain.append(id) }
+            levels[id] = (variants ?? []).map { $0 == "none" ? "off" : $0 }.filter { ThinkingLevel(rawValue: $0) != nil }
             if let limit = row["contextLimit"] as? Int, limit >= 1000 { contexts[id] = "\(limit / 1000)K" }
         }
         return ModelListing(models: models, defaultModel: preferred ?? models.first,
-                            withoutThinking: models.filter { levels[$0]?.isEmpty == true },
+                            withoutThinking: plain,
                             thinkingLevels: levels.isEmpty ? nil : levels, contexts: contexts.isEmpty ? nil : contexts,
                             names: ModelListing.names(named))
     }

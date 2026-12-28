@@ -36,7 +36,7 @@ struct ClaudeAdapterTests {
                            .init(id: "claude-fable-5-2", effortLevels: ["low", "medium", "high", "xhigh", "max"], name: "Fable 5.2", fast: true),
                            .init(id: "opus[1m]", effortLevels: ["high"], name: "Opus 5.6 (1M)"),
                            .init(id: "claude-opus-5", effortLevels: []),
-                           .init(id: "sonnet", effortLevels: [])])
+                           .init(id: "sonnet", effortLevels: [], effortKnown: false)])
         // The Fast switch is offered only where Claude Code says fast mode works.
         #expect(ClaudeHarness.tiers(models) == ["anthropic/claude-fable-5-2": ["standard", "fast"]])
     }
@@ -81,8 +81,15 @@ struct ClaudeAdapterTests {
             func read() -> String? { "placeholder" }
             func write(_ value: String?) throws {}
         }
-        let listed = try coldAccount(downloads: false, keys: Key()).availableModels()
+        let account = try coldAccount(downloads: false, keys: Key())
+        let listed = try account.availableModels()
         #expect(listed.models == ClaudeAccount.shipped && !listed.downloading)
+        // Suggestions aren't authority. No subscription download or invented effort for a key.
+        let offered = ClaudeHarness.listing(try account.reportedModels())
+        #expect(offered.models == ["anthropic/claude-opus-5-6"])
+        #expect(offered.withoutThinking == [] && offered.thinkingLevels == ["anthropic/claude-opus-5-6": []])
+        #expect(offered.offeredThinkingLevels(nil).isEmpty)
+        #expect(offered.launchThinking(.medium, model: nil) == nil)
     }
 
     @Test func attachedSkillReachesClaudeAndRendersAsAnAttachment() async throws {

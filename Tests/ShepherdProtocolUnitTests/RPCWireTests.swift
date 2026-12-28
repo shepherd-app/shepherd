@@ -201,6 +201,7 @@ struct RPCWireTests {
         (#"{"id":"1","type":"response","command":"get_available_thinking_levels","success":true,"data":{"levels":["off","minimal","low","medium","high"]}}"#,
          ["off", "minimal", "low", "medium", "high"]),
         (#"{"id":"1","type":"response","command":"get_available_thinking_levels","success":true,"data":{"levels":["off"]}}"#, ["off"]),
+        (#"{"id":"1","type":"response","command":"get_available_thinking_levels","success":true,"data":{"levels":[]}}"#, []),
         (#"{"id":"1","type":"response","command":"get_available_thinking_levels","success":false,"error":"Unknown command: get_available_thinking_levels"}"#, nil),
     ] as [(String, [String]?)])
     func availableThinkingLevelsDecodeFromPisReply(json: String, levels: [String]?) throws {

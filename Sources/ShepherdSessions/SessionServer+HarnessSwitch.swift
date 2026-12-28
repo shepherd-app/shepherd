@@ -706,9 +706,9 @@ extension SessionServer {
         }.value
     }
 
-    /// `level` as it is, unless `listing` names the levels `model` takes and it isn't one of them.
-    static func handOffLevel(_ level: ThinkingLevel, model: String, listing: ModelListing) -> ThinkingLevel {
-        level.clamped(to: listing.thinkingLevels?[model]?.compactMap(ThinkingLevel.init(rawValue:)) ?? [])
+    /// Carry a preference, not an explicit request. Unknown effort must stay omitted here too.
+    static func handOffLevel(_ level: ThinkingLevel, model: String, listing: ModelListing) -> ThinkingLevel? {
+        listing.launchThinking(level, model: model)
     }
 
     /// Gives the target harness the conversation the thread had: pi's session as a seed for another harness, another's

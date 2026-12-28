@@ -74,6 +74,14 @@ struct ModelPickerTests {
         #expect(ModelCatalog.empty.list(query: "", recent: recent, current: nil).options.map(\.title) == ["model-x", "gpt-5"])
     }
 
+    @Test func unknownEffortIsNeitherStandardNorNoThinking() throws {
+        let id = "claude:anthropic/alias"
+        let catalog = ModelCatalog([PiModelCatalog.Entry(id: id)], levels: [id: []])
+        let row = try #require(catalog.list(query: "", recent: [], current: nil).options.first)
+        #expect(row.subtitle == nil)
+        #expect(catalog.model(id)?.levels == [])
+    }
+
     /// Each row's second line lists the levels its model takes (the user's decision over the
     /// board's notes): pi's standard five for a reasoning model, Extra high and Max where
     /// models.json configures them, "No thinking" without reasoning, and nothing else.

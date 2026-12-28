@@ -145,8 +145,10 @@ extension SessionServer {
             let spaceID = state.spaces.first { !$0.hidden && $0.path == expanded }?.id
                 ?? state.spaces.first { !$0.hidden && expanded.hasPrefix($0.path + "/") }?.id
                 ?? sender.spaceID
+            // Thinking stays explicit-or-nil: the start inherits defaults itself, and only
+            // an explicit level is validated as requested (`requestedThinking`).
             var request = RemoteCreateAgentRequest(spaceID: spaceID, cwd: expanded, model: model ?? defaults.model,
-                                                   thinking: thinking ?? defaults.thinking, initialPrompt: prompt)
+                                                   thinking: thinking, initialPrompt: prompt)
             // It nests under the thread that started it, one deeper; nothing else ties them together.
             request.startedBy = StartedBy(agentID: sender.id, agentTitle: sender.name, at: Self.nowMilliseconds(), depth: sender.threadDepth + 1,
                                           asksFirst: startsAskingThreads(sender, in: state))

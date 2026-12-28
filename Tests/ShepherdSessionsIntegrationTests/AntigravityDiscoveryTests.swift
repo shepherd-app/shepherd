@@ -86,7 +86,14 @@ struct AntigravityDiscoveryTests {
             })
         }
 
-        server.harnessOffer.antigravity = discovery(root)
+        // The launch probes the harness's discovery: keep it coherent with the offer's.
+        func useAgy() {
+            let fresh = discovery(root)
+            server.harnessOffer.antigravity = fresh
+            server.harnesses[.antigravity] = AntigravityHarness(home: host.dir.appendingPathComponent("antigravity"), discovery: fresh,
+                                                                catalog: AntigravityModelCache())
+        }
+        useAgy()
         _ = server.harnessOffer.set(["antigravity": false])
         let off = await #expect(throws: AgentStartFailure.self) { try await start() }
         #expect(off?.message.hasPrefix("Antigravity is off in Settings") == true)
@@ -94,21 +101,29 @@ struct AntigravityDiscoveryTests {
 
         // Nothing has looked for agy yet, as when an automation fires with the host just up.
         _ = server.harnessOffer.set(["antigravity": true])
-        server.harnessOffer.antigravity = discovery(root)
+        useAgy()
         await #expect(throws: Reached.self) { try await start() }
         #expect(started.current == [.antigravity])
 
         try stub.script(version: "1.4.8")
-        server.harnessOffer.antigravity = discovery(root)
+        useAgy()
         let old = await #expect(throws: AgentStartFailure.self) { try await start() }
         #expect(old?.message.contains("1.4.8 is too old") == true)
         #expect(started.current.count == 1 && server.state.agents.isEmpty)
     }
 
     /// A run missed while the host was down fires as it comes up, before anything has looked for agy.
+    /// The fallback below resolves on Pi: a stub engine with a home no other test shares.
+    private func isolatedHost() throws -> ScratchServer {
+        try StubPi.installAsEngine()
+        let dir = try makeScratchDirectory("agy-launch")
+        let setup = PiSetup(engine: PiSetup.app.engine, home: dir.appendingPathComponent("pi"), userHome: dir.path)
+        return try ScratchServer(dir: dir, pi: setup)
+    }
+
     @Test @MainActor func aRunPinnedToAntigravityWaitsForTheFirstLookForAgy() async throws {
         struct Reached: Error {}
-        let host = try ScratchServer.fresh()
+        let host = try isolatedHost()
         defer { host.stop() }
         let root = try makeScratchDirectory("agy")
         let server = host.server, stub = try StubAgy(installedIn: root)

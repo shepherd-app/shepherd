@@ -151,6 +151,7 @@ final class RPCThreadState {
     private var transcriptRequests = 0
     var beforeTranscriptRead: (() -> Void)?
     private(set) var transcriptBuildCount = 0
+    var startup: Startup?
     /// Installed by SessionServer: called once, on the session queue, when the thread first
     /// serves (pi has answered `get_state` and `get_messages`).
     var onServable: (() -> Void)?
@@ -178,7 +179,16 @@ final class RPCThreadState {
     /// How often in a row the queue's own delivery was refused its recovery save.
     var drainSaveRefusals = 0
     /// Requests get a snapshot rather than `native_starting`.
-    var isServable: Bool { piSessionID != nil && !historyPending && !originsPending }
+    var isServable: Bool { !awaitingStartupBinding && piSessionID != nil && !historyPending && !originsPending }
+    var awaitingStartupBinding = false
+
+    /// Binding is the commit point for a new launch. Before it, neither a
+    /// failed save nor cancellation may leave an already-sent opening.
+    func startupBound() {
+        guard awaitingStartupBinding, session.isAlive, startup != nil else { return }
+        awaitingStartupBinding = false
+        announceIfServable()
+    }
     private(set) var generation = UUID().uuidString
     private(set) var revision: UInt64 = 0
     /// Called on the session queue each time `revision` moves.
@@ -426,6 +436,7 @@ final class RPCThreadState {
                 askedQuestion = question
                 onQuestionChanged?(question)
             }
+            startup?.dialogsChanged(dialogs)
             updateBootstrapDeadline()
         }
     }
@@ -601,7 +612,9 @@ final class RPCThreadState {
     var pushQuestion: String?
     /// The user stopped this run: pi ends a run stopped mid-tool-call with an error reply,
     /// which is not a turn that failed.
-    var stopRequested = false
+    var stopRequested = false {
+        didSet { if stopRequested { startup?.finish(.cancelled) } }
+    }
     /// What a Stop ended, which projects as `aborted` rather than as a failure: tool calls that
     /// failed as it aborted them, and the error replies pi ended those runs with (by pi's
     /// timestamp).
@@ -901,6 +914,7 @@ final class RPCThreadState {
     /// Startup that is still making progress (another history page landed) is bounded afresh from now.
     private func bootstrapProgressed() {
         guard bootstrapTimeout != nil, !isServable else { return }
+        startup?.progressed()
         let failed = bootstrapFailure != nil
         bootstrapWaitingForHuman = nil
         updateBootstrapDeadline()
@@ -1721,7 +1735,9 @@ final class RPCThreadState {
             refreshState { [weak self] read in
                 // What the engine says it now runs with; when it can't be read back, what it accepted.
                 let read = (try? read.get())?.success == true
-                if case .setModel(_, _, _, let model) = request { self?.onSettingChanged?(read ? self?.model : model, nil) }
+                if case .setModel(_, _, _, let model) = request {
+                    self?.onSettingChanged?(read ? self?.model ?? model : model, read ? self?.thinking : nil)
+                }
                 if case .setThinking(_, _, _, let level) = request { self?.onSettingChanged?(nil, read ? self?.thinking : level) }
                 settle(result)
             }
@@ -2261,18 +2277,20 @@ final class RPCThreadState {
 
     func refreshState(timeout: TimeInterval = 10, acceptLateResponse: Bool = false,
                       done: ((Result<RPCResponse, RPCError>) -> Void)? = nil) {
-        // The levels follow the model, so they are asked with the state. pi answers stdin in
-        // order, so they land just before it and ride its commit: no revision of their own.
+        // pi answers in order. An adapter consulting its own catalog can reply after get_state.
+        var stateArrived = false
         let generation = generation
         let receiveLevels: (Result<RPCResponse, RPCError>) -> Void = { [weak self] result in
             guard let self, (!acceptLateResponse || self.generation == generation),
                   case .success(let response) = result, let levels = response.thinkingLevels,
                   levels != self.thinkingLevels else { return }
             self.thinkingLevels = levels
+            if stateArrived { self.commit() }
         }
         session.request(.getAvailableThinkingLevels, timeout: timeout,
                         onLateResponse: acceptLateResponse ? { receiveLevels(.success($0)) } : nil, completion: receiveLevels)
         let receive: (Result<RPCResponse, RPCError>) -> Void = { [weak self] result in
+            stateArrived = true
             var waitsForOrigins = false
             defer {
                 if !waitsForOrigins { done?(result); self?.refreshSkillsIfIdle() }
@@ -2328,6 +2346,9 @@ final class RPCThreadState {
             self.checkpointRecovery = data["checkpointRecovery"].flatMap { value in
                 (try? JSONEncoder().encode(value)).flatMap { try? JSONDecoder().decode(NativeCheckpointRecovery.self, from: $0) }
             }
+            // Muse can still be waiting for model/list after a switch. Drop the
+            // preceding model's menu until the new model's response arrives.
+            if let levels = data["thinkingLevels"]?.arrayValue { self.thinkingLevels = levels.compactMap(\.stringValue) }
             self.thinking = data["thinkingLevel"]?.stringValue
             self.autoCompaction = data["autoCompactionEnabled"]?.boolValue
             self.updateContext()
@@ -2347,9 +2368,24 @@ final class RPCThreadState {
                         onLateResponse: acceptLateResponse ? { receive(.success($0)) } : nil, completion: receive)
     }
 
+    /// A late bootstrap reply must not flush unread prompts while the timed-out
+    /// process is being reaped. Retry takes them only after the process exits.
+    func expireStartup() {
+        announcedServable = true
+        session.kill()
+    }
+
     private func announceIfServable() {
         guard isServable, !announcedServable else { return }
         announcedServable = true
+        if let startup {
+            guard session.isAlive, piSessionID?.isEmpty == false, !historyUnread else {
+                startup.finish(.failed("Could not verify the harness session and history."))
+                session.kill()
+                return
+            }
+            startup.ready()
+        }
         bootstrapFailure = nil
         bootstrapTimeout = nil
         let held = openingPrompts
@@ -2370,6 +2406,7 @@ final class RPCThreadState {
     /// A Goal loop's step stopped before its thread serves: there is no turn to abort, and its opening prompt (`id`) must
     /// not go. What a person sent meanwhile stays.
     func withdrawOpeningPrompt(id: UUID) {
+        if startup?.openingID == id { startup?.finish(.cancelled) }
         openingPrompts.removeAll { $0.entry.id == id }
         commit()
     }
@@ -2461,6 +2498,7 @@ final class RPCThreadState {
     private func deliverOpeningPrompt(_ item: QueueItem, attempt: Int = 0, then next: @escaping () -> Void = {}) {
         let sessionID = session.id, id = item.entry.id, generation = generation
         guard NativeImage.fitOneSend(item.images) else {
+            startup?.refused(id, reason: "Opening images exceed the size limit.")
             ShepherdLog.warning("rpc session \(sessionID) refused its opening prompt: its images are over the limits")
             stagingOpenings.removeAll { $0.entry.id == id }
             if !item.designPayloads.isEmpty { onDesignPayloadsWithdrawn?(item.designPayloads) }
@@ -2477,6 +2515,9 @@ final class RPCThreadState {
             }
             self?.stagingOpenings.removeAll { $0.entry.id == id }
             if case .failure(let code, let message) = result {
+                if code != "outcome_unknown" {
+                    self?.startup?.refused(id, reason: message.isEmpty ? code : message)
+                }
                 ShepherdLog.warning("rpc session \(sessionID) refused its opening prompt: \(code) \(message)")
                 let words = item.entry.text.isEmpty ? "" : "\n\nYour message: \(item.entry.text)"
                 self?.recordHostNotice(message + words)
@@ -2500,6 +2541,7 @@ final class RPCThreadState {
             commit()
             return
         }
+        startup?.refused(id, reason: "The opening message could not be saved.")
         queueStagedOpenings(notice: stopRequested ? nil : "A message could not be saved for recovery, so the queue is waiting. Resume the queue to send it.")
         commit()
         idleAfterQueue()
@@ -3192,6 +3234,7 @@ final class RPCThreadState {
     /// pi switched sessions (new_session / switch): nothing from the previous
     /// session may be acted on with the old generation.
     private func resetForNewSession() {
+        startup?.finish(.cancelled)
         backgroundWork = nil
         backgroundTasks = []
         cancelRecovery()
@@ -4800,6 +4843,7 @@ extension RPCThreadState {
     /// answered, a turn being captured. Each settles in moments. A question left open, a queue, a steer the engine has not
     /// read, a running tool or helper is no blocker: those are carried. Must run under the session's queue hierarchy.
     var handoffBlocker: String? {
+        if startup != nil { return "starting" }
         // An engine that never became ready is handed over as it is, and asked again by the next build.
         guard bootstrapFailure == nil else { return nil }
         if !isServable || !openingPrompts.isEmpty || !stagingOpenings.isEmpty { return "starting" }

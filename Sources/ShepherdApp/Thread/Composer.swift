@@ -254,6 +254,7 @@ struct Composer: View, Equatable {
     /// A level. An ordinary thread sets its own. A Project's conversation saves it as the Project's FIRST, then sets the live thread's; an
     /// owner that cannot save one (an older remote host) leaves the live thread's own setting, as before.
     private func pickThinking(_ level: String) {
+        guard shownThinkingLevels.contains(where: { $0.id == level }) else { return }
         guard let save = projectSend?.model?.chooseThinking else { Task.immediate { await store.setThinking(level) }; return }
         Task.immediate {
             if await !store.setThinking(level, savingFirst: { await save($0) }) {
@@ -269,7 +270,10 @@ struct Composer: View, Equatable {
     /// The levels offered: pi's for its model while it serves, else those the catalog lists for the Project's model (the standard four
     /// for a model the catalog does not know; none for one without reasoning).
     private var shownThinkingLevels: [NativeThinkingLevel] {
-        guard projectSettingsOnly else { return store.thinkingLevels }
+        if !projectSettingsOnly {
+            let configured = modelID.flatMap { catalog?.model($0)?.levels }
+            return NativeThinkingLevel.live(store.thinkingLevels, engine: harness, catalog: configured)
+        }
         guard let model = modelID.flatMap({ catalog?.model($0) }) else { return NativeThinkingLevel.fallback }
         return model.levels.isEmpty ? [] : NativeThinkingLevel.levels(model.levels)
     }
@@ -1213,8 +1217,8 @@ struct Composer: View, Equatable {
     /// The thinking chip shows while pi reports a level it can set and the model takes one.
     private var thinkingAvailable: Bool {
         if projectSettingsOnly { return projectSend?.model?.chooseThinking != nil && NativeThinkingLevel.reasons(shownThinkingLevels) }
-        return store.thinking != nil && store.supportedActions.contains("setThinking") && reasoningAvailable
-            && NativeThinkingLevel.reasons(store.thinkingLevels)
+        return reasoningAvailable && NativeThinkingLevel.offered(thinking: store.thinking, supportedActions: store.supportedActions,
+            model: modelID, listing: nil, levels: shownThinkingLevels, reported: store.snapshot?.thinkingLevels != nil)
     }
 
     /// Unknown models (a catalog that did not load) keep the chip.

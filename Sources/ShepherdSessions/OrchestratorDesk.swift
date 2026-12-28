@@ -250,8 +250,10 @@ final class OrchestratorDesk {
             guard let create = server.onRemoteCreateAgent else { throw OrchestratorRefusal("This Mac can't start threads right now.") }
             let defaults = hosting.defaults()
             let model = item.model ?? sender.model.map { (sender.engine ?? .pi).qualified($0) } ?? defaults.model
+            // Thinking stays explicit-or-nil: the start inherits defaults itself, and only
+            // an explicit level is validated as requested (`requestedThinking`).
             var request = RemoteCreateAgentRequest(spaceID: space.id, cwd: space.path, model: model,
-                                                   thinking: item.thinking ?? defaults.thinking,
+                                                   thinking: item.thinking,
                                                    initialPrompt: OrchestratorText.brief(item, in: current))
             request.name = item.title
             request.agentID = thread

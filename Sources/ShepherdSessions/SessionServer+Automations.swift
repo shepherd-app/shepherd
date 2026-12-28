@@ -81,6 +81,16 @@ extension SessionServer {
     public func startNewAgent(_ config: NewAgentConfig, launch: AgentLaunchSettings, defaultServiceTier: ServiceTier,
                               mcp: @escaping AgentSpawn.MCP = { _, _, _, _, _ in nil },
                               prepare: (@MainActor (AgentID) async throws -> Void)? = nil) async throws -> AgentID {
+        try await startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: defaultServiceTier,
+                                           mcp: mcp, prepare: prepare).agentID
+    }
+
+    /// Returns at pane binding, not first read or first turn. Admission and provisioning
+    /// errors throw; the receipt buffers even events that raced the bind.
+    @MainActor
+    public func startNewAgentWithReceipt(_ config: NewAgentConfig, launch: AgentLaunchSettings, defaultServiceTier: ServiceTier,
+                                         mcp: @escaping AgentSpawn.MCP = { _, _, _, _, _ in nil },
+                                         prepare: (@MainActor (AgentID) async throws -> Void)? = nil) async throws -> AgentStartupReceipt {
         guard state.spaces.contains(where: { $0.id == config.spaceID }) else {
             throw AgentStartFailure(message: "space no longer exists")
         }
@@ -88,69 +98,81 @@ extension SessionServer {
             throw AgentStartFailure(message: "\(config.workingDirectory) is missing")
         }
         let id = config.reservedAgentID ?? AgentID()
-        creatingAgents.insert(id)
+        guard creatingAgents.insert(id).inserted else { throw AgentStartFailure(message: "Thread is already starting.") }
         defer { creatingAgents.remove(id) }
-        // A bare model or an unqualified Pi transcript belongs to Pi. Only an unpinned new thread
-        // may take another installed harness by default. Refuse a missing engine before adding its tab.
-        var config = config
-        let asked = config.model.map { AgentEngine.parse($0).engine } ?? .pi
-        // Until the first look for codex or agy ends its switch reads as off, and an automation can fire before then.
-        if asked == .codex {
-            let discovery = harnessOffer.codex
-            let found = await Task.detached { discovery.refresh() }.value
-            if let reason = found.reason { throw AgentStartFailure(message: reason) }
+        let admission = try await launchAdmission(config, id: id)
+        return try await startAdmitted(id: id, admission: admission, launch: launch,
+                                       defaultServiceTier: defaultServiceTier, mcp: mcp, prepare: prepare)
+    }
+
+    /// Starts an agent from a preflight admission (design creation): consumes the carried
+    /// authority directly through `LaunchFence` and `launchOnQueue`, rejecting stale
+    /// authority instead of re-probing. Host-only: the admission never crosses the wire.
+    @MainActor
+    func startAdmittedAgent(_ admission: Admission, id: AgentID, launch: AgentLaunchSettings, defaultServiceTier: ServiceTier,
+                            mcp: @escaping AgentSpawn.MCP = { _, _, _, _, _ in nil }) async throws -> AgentStartupReceipt {
+        guard state.spaces.contains(where: { $0.id == admission.config.spaceID }) else {
+            throw AgentStartFailure(message: "space no longer exists")
         }
-        if asked == .antigravity {
-            let discovery = harnessOffer.antigravity
-            let found = await Task.detached { discovery.refresh() }.value
-            if let reason = found.reason { throw AgentStartFailure(message: reason) }
+        guard Self.folderExists(admission.config.workingDirectory) else {
+            throw AgentStartFailure(message: "\(admission.config.workingDirectory) is missing")
         }
-        if harnessOffer.runtimeStore(for: asked) != nil {
-            let requested = config.model ?? (config.piSessionID == nil ? nil : "pi:")
-            config.model = try await spawnModel(requested, validateModel: false).get()
-        }
-        let picked = config.model.map(AgentEngine.parse)
-        // "kestrel:" alone names the harness and leaves the model to its defaults.
-        config.model = picked?.model.isEmpty == false ? picked?.model : nil
-        var (agent, tab, pane) = config.thread(id: id, in: state, defaultServiceTier: defaultServiceTier)
-        if let engine = picked?.engine, engine != .pi {
-            // A harness that can't run this kind of thread says so, rather than it starting on the wrong engine.
-            guard harnesses[engine]?.runs(config) != false else {
-                throw AgentStartFailure(message: "\(harnesses[engine]?.name ?? engine.rawValue) can't run this kind of thread yet. Pick a Pi model.")
-            }
-            agent.engine = engine
-        }
+        guard creatingAgents.insert(id).inserted else { throw AgentStartFailure(message: "Thread is already starting.") }
+        defer { creatingAgents.remove(id) }
+        try LaunchFence.checkAuthority(key: admission.key, resume: admission.resume, offer: harnessOffer)
+        return try await startAdmitted(id: id, admission: admission, launch: launch,
+                                       defaultServiceTier: defaultServiceTier, mcp: mcp, prepare: nil)
+    }
+
+    /// Commits one admission: the launch it verified, fenced from here to the process.
+    @MainActor
+    private func startAdmitted(id: AgentID, admission: Admission, launch: AgentLaunchSettings, defaultServiceTier: ServiceTier,
+                               mcp: @escaping AgentSpawn.MCP,
+                               prepare: (@MainActor (AgentID) async throws -> Void)?) async throws -> AgentStartupReceipt {
+        let (config, engine) = (admission.config, admission.engine)
+        try Task.checkCancellation()
+        var (agent, tab, _) = config.thread(id: id, in: state, defaultServiceTier: defaultServiceTier)
+        if engine != .pi { agent.engine = engine }
         try await addAgent(agent, withTab: tab)
         StartTimeline.mark("thread.added", id.rawValue)
-        if let prepare {
-            do {
-                try await prepare(id)
-            } catch {
-                try? await deleteAgent(id)
-                throw error
-            }
-            // Closed while its folder was made, or recorded since (its base).
-            guard let current = state.agents.first(where: { $0.id == id }) else {
-                throw AgentStartFailure(message: "the thread was closed while it started")
-            }
-            agent = current
-            StartTimeline.mark("thread.prepared", id.rawValue)
-        }
-        var spawn = AgentSpawn(agent: agent, cwd: AgentLaunch.resolvedCwd(pane.cwd), settings: launch)
-        spawn.isAutomation = config.isAutomation
-        spawn.mcp = mcp
-        guard let info = try await spawnAgent(spawn) else { throw AgentStartFailure(message: "session failed: pane unavailable") }
-        if let opening = OpeningPrompt(config.initialPrompt, images: config.initialImages, agentID: id) {
-            await sendOpeningPrompt(opening, sessionID: info.id)
-        }
+        var started: SessionID?
         do {
+            try Task.checkCancellation()
+            if let prepare {
+                try await prepare(id)
+                try Task.checkCancellation()
+                StartTimeline.mark("thread.prepared", id.rawValue)
+            }
+            let (prepared, pane) = try LaunchFence.prepared(agent, in: state)
+            guard Self.folderExists(pane.cwd) else { throw AgentStartFailure(message: "The prepared folder is missing.") }
+            var spawn = AgentSpawn(agent: prepared, cwd: AgentLaunch.resolvedCwd(pane.cwd), settings: launch)
+            spawn.fence = LaunchFence(agent: prepared, pane: pane, key: admission.key, resume: admission.resume)
+            spawn.isAutomation = config.isAutomation
+            spawn.mcp = mcp
+            let opening = OpeningPrompt(config.initialPrompt, images: config.initialImages, agentID: id)
+            let (updates, events) = AsyncStream<AgentStartupReceipt.Status>.makeStream(bufferingPolicy: .bufferingNewest(16))
+            spawn.startup = AgentStartup(opening: opening, events: events, waitsForBinding: true)
+            spawn.stillWanted = { [weak self] in
+                !Task.isCancelled && self?.state.agents.contains(where: { $0.id == id && $0.tabID == tab.id }) == true
+            }
+            guard let info = try await spawnAgent(spawn) else {
+                try Task.checkCancellation()
+                throw AgentStartFailure(message: "session failed: pane unavailable")
+            }
+            started = info.id
+            try Task.checkCancellation()
             try await updatePaneSession(tabID: tab.id, paneID: pane.id, sessionID: info.id)
+            StartTimeline.mark("thread.bound", id.rawValue)
+            return AgentStartupReceipt(agentID: id, sessionID: info.id, openingID: opening?.operationID, updates: updates, isRetry: false, fence: spawn.fence)
         } catch {
-            killSession(info.id)
-            throw AgentStartFailure(message: "session failed: \(error)")
+            // A throw means the caller still owns the unsent opening. Never
+            // leave a second, empty Retry target beside its next creation.
+            if let started { killSession(started) }
+            if state.agents.contains(where: { $0.id == id && $0.tabID == tab.id }) {
+                try await deleteAgent(id)
+            }
+            throw error
         }
-        StartTimeline.mark("thread.bound", id.rawValue)
-        return id
     }
 
     // MARK: Serving

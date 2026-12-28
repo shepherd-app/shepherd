@@ -285,8 +285,8 @@ struct ThreadComposer: View {
             if let takes, project == nil { hosts.noteTakesImages(takes, host: ref.host) }
         }
         // Whether the thread's model takes a thinking level: the host's catalog, once per connection.
-        .task(id: ModelsAsk(session: host?.modelCatalogID, thinking: store.thinking != nil && store.supportedActions.contains("setThinking"))) {
-            if store.thinking != nil && store.supportedActions.contains("setThinking") { await state.loadModels(host: host) }
+        .task(id: ModelsAsk(session: host?.modelCatalogID, thinking: store.supportedActions.contains("setThinking"))) {
+            if store.supportedActions.contains("setThinking") { await state.loadModels(host: host) }
         }
         .sheet(isPresented: Binding(get: { presentation.showingContext }, set: { presentation.showingContext = $0 }).whenActive(detailActive)) {
             ContextDetailsSheet(store: store, live: live) { id in presentation.find(id) }

@@ -155,21 +155,34 @@ struct CodexHarness: AgentHarness {
     }
 
     /// Blocking: it may verify codex and starts it. Signed out, it offers none, so the picker offers sign-in.
-    func models() throws -> ModelListing {
+    func models() throws -> ModelListing { try models(forLaunch: false) }
+
+    func models(forLaunch: Bool) throws -> ModelListing {
         guard case .ready(_, let binary) = discovery.refresh() else {
             throw Problem(description: discovery.unavailableReason ?? "Codex isn't available.")
         }
         try Self.makeHome(home)
         let environment = Self.processEnvironment(inherited: discovery.inherited(), loginPath: discovery.loginPath, home: home)
-        return try Self.catalog(binary: binary, home: home, environment: environment)
+        return try Self.catalog(binary: binary, home: home, environment: environment, forLaunch: forLaunch)
     }
 
     /// Signed out is an answer, not a failure (`catalog`), so whatever is thrown leaves Codex possibly signed in.
     func listingFailed(_ error: any Error) -> Bool { true }
     var retriesFailedListing: Bool { true }
 
+    /// A local backend can explicitly waive OpenAI auth. A missing reply cannot.
+    static func accountReady(_ result: [String: Any]) throws -> Bool {
+        if CodexAccounts.hasSupportedAccount(result) { return true }
+        // NSNumber also bridges JSON 0 and 1 to Bool.
+        if let required = result["requiresOpenaiAuth"] as? NSNumber, CFGetTypeID(required) == CFBooleanGetTypeID() {
+            if !required.boolValue { return true }
+            if result["account"] is NSNull { return false }
+        }
+        throw Problem(description: "Codex didn’t report its sign-in status.")
+    }
+
     /// Asks a short-lived `codex app-server` whether it is signed in, then for every page of its models.
-    static func catalog(binary: URL, home: URL, environment: [String: String], timeout: TimeInterval = 30) throws -> ModelListing {
+    static func catalog(binary: URL, home: URL, environment: [String: String], timeout: TimeInterval = 30, forLaunch: Bool = false) throws -> ModelListing {
         func line(_ frame: [String: Any]) throws -> Data {
             var data = try JSONSerialization.data(withJSONObject: frame, options: .withoutEscapingSlashes)
             data.append(10)
@@ -179,6 +192,7 @@ struct CodexHarness: AgentHarness {
             "clientInfo": ["name": "shepherd", "title": "Shepherd", "version": "1"],
             "capabilities": ["experimentalApi": false, "requestAttestation": false],
         ] as [String: Any]])
+        var cursors = Set<String>()
         var pending = Data(), asked = 1, rows: [[String: Any]] = [], listing: ModelListing?
         _ = try BoundedCommand.run([binary.path] + CodexConfiguration.serviceArguments,
             directory: home, directoryFD: nil, environment: environment, input: hello,
@@ -198,7 +212,10 @@ struct CodexHarness: AgentHarness {
                         reply.append(try line(["method": "initialized"]))
                         reply.append(try line(["id": asked, "method": "account/read", "params": ["refreshToken": false]]))
                     case 3:
-                        if !(result["account"] is [String: Any]), result["requiresOpenaiAuth"] as? Bool == true {
+                        // Picker discovery follows the adapter's sign-out test. New launches
+                        // need affirmative evidence that the account is ready or unnecessary.
+                        let signedOut = !(result["account"] is [String: Any]) && result["requiresOpenaiAuth"] as? Bool == true
+                        if forLaunch ? try !accountReady(result) : signedOut {
                             listing = ModelListing(models: [], defaultModel: nil)
                             return nil
                         }
@@ -206,10 +223,14 @@ struct CodexHarness: AgentHarness {
                     default:
                         guard let page = result["data"] as? [[String: Any]] else { return nil }
                         rows += page
-                        // A cursor that never ends is cut off; what arrived is offered.
-                        if let cursor = result["nextCursor"] as? String, asked < 24 {
+                        // The picker can offer partial results. Launch routing needs proof
+                        // that no later page could offer the same model as another harness.
+                        let next = result["nextCursor"]
+                        if let cursor = next as? String, asked < 24 {
+                            if forLaunch, cursor.isEmpty || !cursors.insert(cursor).inserted { return nil }
                             reply.append(try line(["id": asked, "method": "model/list", "params": ["cursor": cursor]]))
                         } else {
+                            if forLaunch, let next, !(next is NSNull) { return nil }
                             listing = Self.listing(rows)
                             return nil
                         }
@@ -234,10 +255,9 @@ struct CodexHarness: AgentHarness {
             models.append(id)
             named.append((id, row["displayName"] as? String))
             if row["isDefault"] as? Bool == true { preferred = id }
-            if let efforts = row["supportedReasoningEfforts"] as? [[String: Any]] {
-                levels[id] = efforts.compactMap { $0["reasoningEffort"] as? String }.filter { ThinkingLevel(rawValue: $0) != nil }
-                if levels[id]?.isEmpty == true { plain.append(id) }
-            }
+            let efforts = row["supportedReasoningEfforts"] as? [[String: Any]]
+            if efforts?.isEmpty == true { plain.append(id) }
+            levels[id] = (efforts ?? []).compactMap { $0["reasoningEffort"] as? String }.filter { ThinkingLevel(rawValue: $0) != nil }
             if let offered = row["serviceTiers"] as? [[String: Any]], offered.contains(where: { $0["id"] as? String == "priority" }) {
                 tiers[id] = [ServiceTier.standard.rawValue, ServiceTier.fast.rawValue]
             }

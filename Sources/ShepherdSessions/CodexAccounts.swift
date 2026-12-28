@@ -75,6 +75,13 @@ public struct CodexAccounts: Sendable {
         }
     }
 
+    static func hasSupportedAccount(_ result: [String: Any]) -> Bool {
+        switch account(result) {
+        case .chatgpt, .apiKey: true
+        case .signedOut, .other: false
+        }
+    }
+
     private static func planName(_ plan: String?) -> String? {
         let names = ["free": "Free", "go": "Go", "plus": "Plus", "pro": "Pro", "team": "Team", "business": "Business",
                      "enterprise": "Enterprise", "edu": "Edu"]
