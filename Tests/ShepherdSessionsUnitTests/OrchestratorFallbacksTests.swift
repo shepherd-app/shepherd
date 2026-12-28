@@ -58,7 +58,7 @@ struct OrchestratorFallbacksTests {
         let unknown = #expect(throws: OrchestratorRefusal.self) {
             try ProviderLimit.validatedFallbacks(["muse:meta/muse-spark-1.3", "muse:meta/unknown"], available: nonPiOnly)
         }
-        #expect(unknown?.description == "muse:meta/unknown is not an available model.")
+        #expect(unknown?.description == "muse:meta/unknown is not an available model. Muse offers: muse:meta/muse-spark-1.3.")
     }
 
     @Test func fallbacksSkipSameProviderAndUnavailableModelsAcrossHarnesses() {
@@ -102,5 +102,57 @@ struct OrchestratorFallbacksTests {
         // When no available fallback on another provider remains, returns empty.
         let onlyAnthropic: Set<String> = ["anthropic/claude-sonnet", "claude:anthropic/claude-opus-4-6"]
         #expect(ProviderLimit.fallbacks(from: approved, off: "anthropic/claude-sonnet", available: onlyAnthropic).isEmpty)
+    }
+
+    @Test func isLimitDetectsQuotaAndUsageExhaustionAcrossHarnesses() {
+        // The production Antigravity notice.
+        #expect(ProviderLimit.isLimit("Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 3h 12m."))
+        #expect(ProviderLimit.isLimit("Codex reached your usage limit. Try again at 5:42 PM."))
+        #expect(ProviderLimit.isLimit("Codex is being rate limited. Try again in 12 seconds."))
+        #expect(ProviderLimit.isLimit("Claude Code couldn't finish this turn. Check the account and its usage limits in Settings."))
+        #expect(ProviderLimit.isLimit(#"429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account's rate limit."}}"#))
+        #expect(ProviderLimit.isLimit("RESOURCE_EXHAUSTED: quota exceeded for quota metric"))
+        #expect(ProviderLimit.isLimit("Out of usage credits. Turn them on at claude.ai."))
+    }
+
+    @Test func isLimitIgnoresGenericHarnessFailures() {
+        // A failure that names no limit must not move providers: only explicit limit signals fail over.
+        #expect(!ProviderLimit.isLimit("Build failed in RemoteClient.swift."))
+        #expect(!ProviderLimit.isLimit("Claude Code stopped unexpectedly. Retry to resume the conversation."))
+        #expect(!ProviderLimit.isLimit("Antigravity couldn't finish the turn (error -32603)."))
+        #expect(!ProviderLimit.isLimit("Muse Code could not finish the turn. Send your message again, or check your account in Settings."))
+    }
+
+    @Test func printedQuotaTriggersFailoverWhileWorkerProseDoesNot() {
+        #expect(ProviderLimit.isQuotaExhaustion("Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 3h 12m."))
+        #expect(ProviderLimit.isQuotaExhaustion("You've hit your usage limit. Try again later."))
+        #expect(ProviderLimit.isQuotaExhaustion("I hit the usage limit, so I stopped here."))
+        #expect(ProviderLimit.isQuotaExhaustion("Rate limit exceeded. Resets in 40s."))
+        #expect(ProviderLimit.isQuotaExhaustion("Quota exceeded for quota metric 'GenerateRequests'"))
+        #expect(ProviderLimit.isQuotaExhaustion("Error: RESOURCE_EXHAUSTED"))
+        #expect(ProviderLimit.isQuotaExhaustion("Please upgrade your subscription to continue."))
+        // A worker's own prose in passing: no failover.
+        #expect(!ProviderLimit.isQuotaExhaustion("I updated 429 files across 12 folders."))
+        #expect(!ProviderLimit.isQuotaExhaustion("The S3 quota for this account is 100 buckets, and we're using 12."))
+        #expect(!ProviderLimit.isQuotaExhaustion("I was rate limited by GitHub, so I waited a minute and retried."))
+        #expect(!ProviderLimit.isQuotaExhaustion("Checked the usage limits dashboard; all green."))
+        #expect(!ProviderLimit.isQuotaExhaustion("Done. The pull request is ready."))
+    }
+
+    @Test func canonicalTrimsAndNormalizesHarnessPrefix() {
+        #expect(ProviderLimit.canonical("  antigravity:google/gemini-4-neon-high  ") == "antigravity:google/gemini-4-neon-high")
+        #expect(ProviderLimit.canonical("Muse:meta/muse-spark-1.3") == "muse:meta/muse-spark-1.3")
+        #expect(ProviderLimit.canonical("PI:anthropic/claude-sonnet") == "anthropic/claude-sonnet")
+        #expect(ProviderLimit.canonical("anthropic/claude-sonnet") == "anthropic/claude-sonnet")
+        #expect(ProviderLimit.canonical("muse:Meta/Mixed-Case") == "muse:Meta/Mixed-Case")
+    }
+
+    @Test func rejectedFallbacksNameWhatTheHarnessOffers() throws {
+        let offered: Set<String> = ["muse:meta/muse-spark-1.3", "antigravity:google/gemini-4-neon-high"]
+        #expect(try ProviderLimit.validatedFallbacks([" Muse:meta/muse-spark-1.3 "], available: offered) == ["muse:meta/muse-spark-1.3"])
+        let unknown = #expect(throws: OrchestratorRefusal.self) {
+            try ProviderLimit.validatedFallbacks(["antigravity:google/gemini-unknown"], available: offered)
+        }
+        #expect(unknown?.description == "antigravity:google/gemini-unknown is not an available model. Antigravity offers: antigravity:google/gemini-4-neon-high.")
     }
 }

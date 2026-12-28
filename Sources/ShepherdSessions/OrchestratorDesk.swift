@@ -338,10 +338,16 @@ final class OrchestratorDesk {
     private func turnEnded(_ agent: AgentID, _ failure: TurnFailure?, lead id: AgentID) async {
         if let failure {
             let reason = failure.message ?? "Its turn failed."
-            if ProviderLimit.isLimit(reason), await moveOffLimit(agent, lead: id, reason: reason) { return }
+            // A quota the harness printed as the turn's last words rather than as its failure (Antigravity's quota
+            // notice, which never reaches the failure for secrecy) limits the turn as surely as the failure does.
+            if ProviderLimit.isLimit(reason) || ProviderLimit.isQuotaExhaustion(server.lastAssistantText(agent) ?? ""),
+               await moveOffLimit(agent, lead: id, reason: reason) { return }
             await note(id) { lead, now in lead.turnFailed(agent, reason, at: now) }
         } else {
             let text = server.lastAssistantText(agent) ?? ""
+            // A limit printed as the turn's last words instead of failing it: the work moves providers rather than
+            // being reported as finished, so it resumes instead of stalling with its edits uncommitted.
+            if ProviderLimit.isQuotaExhaustion(text), await moveOffLimit(agent, lead: id, reason: text) { return }
             // Only the lookup callback distinguishes an authoritative absence from an offline cached result.
             await server.pullRequestLinks?.refresh(agent)
             await noting?.value
@@ -373,14 +379,18 @@ final class OrchestratorDesk {
         }
         for next in candidates {
             do {
+                // In place: the same live worker thread keeps its worktree, branch, conversation and pull request
+                // link; only its model changes, and one continuation turn resumes it. Nothing is dispatched.
                 try await server.setThreadModel(agent, to: next)
-                guard await deliver(OrchestratorText.moved(to: next), to: agent) else { return false }
+                // Recorded before the continuation goes out: the thread already runs on the next model, so a
+                // continuation that never arrives must not leave the work pointing at the limited one.
                 await note(id) { lead, date in
                     guard let index = lead.work.firstIndex(where: { $0.threadID == agent }) else { return }
                     lead.work[index].model = next
-                    lead.work[index].detail = "Moved to \(next): the other provider's limit was reached"
+                    lead.work[index].detail = "Moved to \(next): the previous provider's limit was reached"
                     lead.work[index].updatedAt = date
                 }
+                guard await deliver(OrchestratorText.moved(to: next), to: agent) else { return false }
                 return true
             } catch {
                 ShepherdLog.warning("orchestrator \(id): \(agent) could not move to \(next): \(error)")
@@ -586,7 +596,17 @@ final class OrchestratorDesk {
 /// A provider's limit, from the words of a failed turn.
 enum ProviderLimit {
     static func isLimit(_ message: String) -> Bool {
-        message.range(of: #"rate.?limit|usage.?limit|quota|too many requests|\b429\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+        message.range(of: #"rate.?limit|usage.?limit|quota|too many requests|\b429\b|resource.?exhausted|out of (usage )?credits"#,
+                      options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    /// A limit a harness printed as the turn's last words instead of failing it (Antigravity's "Individual quota
+    /// reached. Please upgrade your subscription to increase your limits. Resets in ..."). Deliberately stricter than
+    /// `isLimit`: a worker's own prose can mention quotas, rate limits and bare numbers in passing, so only the
+    /// harness's own exhaustion words count here.
+    static func isQuotaExhaustion(_ text: String) -> Bool {
+        text.range(of: #"quota.{0,24}(reached|exceeded|exhausted)|exceed\w{0,3}.{0,24}quota|usage.?limits?\b.{0,8}(reached|exceeded|exhausted)|hit (the |your |a )?usage.?limits?\b|hit (the |your |a )?rate.?limits?\b|rate.?limits?\b.{0,8}(reached|exceeded)|too many requests|resource.?exhausted|out of (usage )?credits|insufficient[_\s-]?quota|upgrade your subscription|increase your limits"#,
+                   options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     /// "anthropic" of "kestrel:anthropic/claude" or "meta" of "muse:meta/muse-spark-1.3".
@@ -595,10 +615,12 @@ enum ProviderLimit {
         return (bare.split(separator: "/").first.map(String.init) ?? bare).lowercased()
     }
 
-    /// Canonicalizes `"pi:provider/id"` to `"provider/id"` while preserving non-Pi harness prefixes.
+    /// Canonicalizes `"pi:provider/id"` to `"provider/id"` while preserving non-Pi harness prefixes. Trims whitespace
+    /// and lowercases the harness prefix so a lead's spelling still matches the exact offered id; the model id itself
+    /// keeps its case, which providers treat as significant.
     static func canonical(_ model: String) -> String {
-        let parsed = AgentEngine.parse(model)
-        return parsed.engine.qualified(parsed.model)
+        let parsed = AgentEngine.parse(model.trimmingCharacters(in: .whitespacesAndNewlines))
+        return AgentEngine(rawValue: parsed.engine.rawValue.lowercased()).qualified(parsed.model)
     }
 
     /// Validates approved fallback models against the offered multi-harness catalog.
@@ -607,11 +629,24 @@ enum ProviderLimit {
         for model in models {
             let candidate = canonical(model)
             guard available.contains(candidate) else {
-                throw OrchestratorRefusal("\(model) is not an available model.")
+                throw OrchestratorRefusal(unavailableMessage(model, candidate: candidate, available: available))
             }
             normalized.append(candidate)
         }
         return normalized
+    }
+
+    /// Why `model` didn't validate, with what its harness does offer so the lead can retry with the exact offered id.
+    private static func unavailableMessage(_ model: String, candidate: String, available: Set<String>) -> String {
+        var message = "\(model) is not an available model."
+        let engine = AgentEngine.parse(candidate).engine
+        let same = available.filter { AgentEngine.parse($0).engine == engine }.sorted()
+        if !same.isEmpty {
+            let shown = same.prefix(12).joined(separator: ", ")
+            let name = engine == .pi ? "Pi" : engine.rawValue.capitalized
+            message += " \(name) offers: \(shown)" + (same.count > 12 ? ", and \(same.count - 12) more." : ".")
+        }
+        return message
     }
 
     /// Eligible fallback models in preference order: available and on a different provider from `currentModel`.

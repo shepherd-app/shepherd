@@ -155,7 +155,7 @@ enum OrchestratorText {
     }
 
     static func moved(to model: String) -> String {
-        "[Shepherd] The provider you ran on reached its limit, so you now run on \(model). Your last turn failed there; go on with your task from where it stopped."
+        "[Shepherd] The provider you ran on reached its limit, so you now run on \(model). Your last turn hit that limit; go on with your task from where it stopped."
     }
 
     /// To a worker whose turn a restart cut short. What its last command did is unknown, so it looks before it repeats anything.
