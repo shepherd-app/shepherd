@@ -133,6 +133,31 @@ struct ProjectConversationModelCheck {
         precondition(events == ["save \(second) unchanged", "save high"], "The lead's client alone clamps and applies its pending choices")
         run.cancel()
         await run.value
+        let unset = NativeThreadSnapshot(piSessionID: "unset", generation: "unset", revision: 1, running: true,
+                                         model: "meta/spark", thinking: nil, thinkingLevels: ["low"],
+                                         supportedActions: ["setModel", "setThinking"], dialogsSupported: false,
+                                         dialogs: [], messages: [], provisional: [], clipped: false)
+        let muse = NativeThreadStore()
+        let session = Task {
+            await muse.run { request in
+                switch request {
+                case .snapshot: return .snapshot(value: unset)
+                case .setThinking(_, _, let operation, let level):
+                    events.append("unset " + level)
+                    return .accepted(operationID: operation)
+                default: preconditionFailure("Unexpected action")
+                }
+            }
+        }
+        let until = ContinuousClock.now + .seconds(5)
+        while !muse.ready && ContinuousClock.now < until { await Task.yield() }
+        project.lead = nil
+        precondition(muse.ready && muse.thinking == nil)
+        precondition(project.levels(muse, engine: .muse, listing: nil, allLevels: true).map(\.id) == ["low"])
+        await muse.setThinking("low")
+        precondition(events.last == "unset low")
+        session.cancel()
+        await session.value
         print("PASS: Project picker catalogs, saved and live settings, refusal, compatibility and lead ownership")
     }
 }

@@ -173,6 +173,9 @@ the agent's tier file holds at its start and before each prompt, as the extensio
 get_available_thinking_levels answers pi's reasoning set (off, minimal, low, medium, high),
 or $STUB_PI_THINKING_LEVELS: a comma list for every model, or a JSON object from model id to
 its list ("*" for the rest); "unsupported" answers as a pi without the command.
+$STUB_PI_THINKING_LEVELS_GATE holds the first levels reply while later RPCs keep running; once
+the gate file appears the reply is sent and `<gate>.replied` is written in the cwd.
+$STUB_PI_STATE_THINKING_LEVELS (a JSON list) embeds levels in get_state.
 A prompt carrying images also logs {"type": "stub-images", "count": N}.
 
 $STUB_PI_HISTORY_BYTES seeds that many bytes of prior history (see below).
@@ -355,6 +358,16 @@ def respond(cmd, command, success=True, data=None, error=None):
     if error is not None:
         r["error"] = error
     emit(r)
+
+
+def delayed_thinking_levels_reply(cmd, levels, gate):
+    wait_for_file(gate, timeout=60.0)
+    if os.environ.get("STUB_PI_LEVELS_FAILURE"):
+        respond(cmd, "get_available_thinking_levels", success=False, error="offline")
+    else:
+        respond(cmd, "get_available_thinking_levels", data={"levels": levels})
+    with open(gate + ".replied", "w") as marker:
+        marker.write("sent\n")
 
 
 STATE = {
@@ -1766,6 +1779,7 @@ fail_switched_history = False
 
 skill_refresh_reply_lost = False
 skill_commands_failed = False
+thinking_levels_gate_used = False
 history_gate_watching = False
 for raw in sys.stdin.buffer:
     line = raw.rstrip(b"\n").rstrip(b"\r")
@@ -1788,7 +1802,13 @@ for raw in sys.stdin.buffer:
         with QUEUE_LOCK:
             pending_count = len(steering) + len(follow_up)
         recovery = {} if os.environ.get("STUB_PI_RECOVERY_UNSUPPORTED") else {"checkpointRecovery": recovery_checkpoint(streaming)}
-        respond(cmd, t, data=dict(STATE, isStreaming=streaming, pendingMessageCount=pending_count, **recovery))
+        state = dict(STATE, isStreaming=streaming, pendingMessageCount=pending_count, **recovery)
+        embedded_levels = os.environ.get("STUB_PI_STATE_THINKING_LEVELS")
+        if embedded_levels is not None:
+            state["thinkingLevels"] = json.loads(embedded_levels)
+        if os.environ.get("STUB_PI_LEVELS_PENDING"):
+            state["thinkingLevelsPending"] = True
+        respond(cmd, t, data=state)
         if held_history_request is not None:
             respond(held_history_request, "get_messages", data={"messages": stale_history})
             held_history_request = None
@@ -1954,7 +1974,13 @@ for raw in sys.stdin.buffer:
                 levels = table.get(STATE["model"]["id"], table.get("*", []))
             else:
                 levels = [level for level in spec.split(",") if level]
-            respond(cmd, t, data={"levels": levels})
+            gate = os.environ.get("STUB_PI_THINKING_LEVELS_GATE")
+            gated_model = os.environ.get("STUB_PI_THINKING_LEVELS_GATE_MODEL")
+            if gate and not thinking_levels_gate_used and (not gated_model or STATE["model"]["id"] == gated_model):
+                thinking_levels_gate_used = True
+                threading.Thread(target=delayed_thinking_levels_reply, args=(cmd, levels, gate), daemon=True).start()
+            else:
+                respond(cmd, t, data={"levels": levels})
     elif t == "set_thinking_level":
         STATE["thinkingLevel"] = cmd.get("level")
         if os.path.exists("ignore-thinking-response-once"):

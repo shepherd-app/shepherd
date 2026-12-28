@@ -261,7 +261,9 @@ extension SessionServer {
             startupModel = defaults.model
         }
         var config = NewAgentConfig(spaceID: spaceID, workingDirectory: cwd ?? space.path,
-                                    model: startupModel, thinking: request.thinking ?? defaults.thinking,
+                                    model: startupModel,
+                                    thinking: request.thinking,
+                                    inheritedThinking: defaults.thinking,
                                     initialPrompt: request.initialPrompt, initialImages: request.initialImages,
                                     serviceTier: request.serviceTier)
         config.requestedThinking = request.thinkingPicked ? request.thinking : nil

@@ -708,6 +708,205 @@ struct MuseAdapterTests {
         #expect(fixture.host.last?["type"] as? String == "agent_settled")
     }
 
+    @Test func liveEffortFollowsMuseSelectionAndRejectsUnsupportedWrites() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        func levels() throws -> [String] {
+            try bridge.receiveHost(["type": "get_available_thinking_levels"])
+            #expect(fixture.server.last?["method"] as? String == "model/list")
+            let id = try #require(fixture.server.last?["id"] as? Int)
+            let models: [MuseFrame] = [
+                ["modelId": "spark", "variants": ["high", "ultra"]],
+                ["modelId": "other", "variants": ["none", "low"]],
+                ["modelId": "future", "variants": ["ultra"]],
+                ["modelId": "unknown"],
+            ]
+            try bridge.receiveServer(["id": id, "result": ["models": models]])
+            let data = try #require(fixture.host.last?["data"] as? MuseFrame)
+            return try #require(data["levels"] as? [String])
+        }
+        func refused(_ level: String) throws {
+            let count = fixture.server.count
+            try bridge.receiveHost(["type": "set_thinking_level", "level": level])
+            #expect(fixture.host.last?["success"] as? Bool == false && fixture.server.count == count)
+        }
+        #expect(try levels() == ["high"])
+        try refused("low")
+        try refused("off")
+        try refused("ultra")
+        try bridge.receiveHost(["type": "set_thinking_level", "level": "high"])
+        #expect(try fixture.params("session/setReasoningEffort")["reasoningEffort"] as? String == "high")
+        try bridge.changeContextModel("other")
+        #expect(try levels() == ["off", "low"])
+        try refused("high")
+        try bridge.receiveHost(["type": "set_thinking_level", "level": "off"])
+        #expect(try fixture.params("session/setReasoningEffort")["reasoningEffort"] as? String == "none")
+        for id in ["future", "unknown"] {
+            try bridge.changeContextModel(id)
+            #expect(try levels().isEmpty)
+            try refused("off")
+            try refused("high")
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func museSwitchFencesEffortUntilCapabilitiesAreKnown(succeeds: Bool) throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        func lastID() throws -> Int { try #require(fixture.server.last?["id"] as? Int) }
+        func list(_ id: Int) throws {
+            let rows: [MuseFrame] = [["modelId": "spark", "variants": ["high"]], ["modelId": "other", "variants": ["low"]]]
+            try bridge.receiveServer(["id": id, "result": ["models": rows]])
+        }
+        func refuse(_ level: String) throws {
+            let count = fixture.server.count
+            try bridge.receiveHost(["type": "set_thinking_level", "level": level])
+            #expect(fixture.server.count == count && fixture.host.last?["success"] as? Bool == false)
+        }
+        try bridge.receiveHost(["type": "get_available_thinking_levels"])
+        try list(lastID())
+        #expect(bridge.currentEfforts == ["high"])
+        try bridge.receiveHost(["type": "set_model", "provider": "meta", "modelId": "other"])
+        let change = try lastID()
+        try refuse("high")
+        try refuse("low")
+        if succeeds {
+            try bridge.receiveServer(["id": change, "result": ["status": "accepted"]])
+            try refuse("high")
+            try bridge.receiveHost(["type": "get_available_thinking_levels"])
+            let listing = try lastID()
+            try refuse("low")
+            try list(listing)
+            try refuse("high")
+        } else {
+            try bridge.receiveServer(["id": change, "error": ["code": -1]])
+            #expect(bridge.model == "spark")
+            try refuse("low")
+        }
+        let level = succeeds ? "low" : "high"
+        try bridge.receiveHost(["type": "set_thinking_level", "level": level])
+        #expect(try fixture.params("session/setReasoningEffort")["reasoningEffort"] as? String == level)
+    }
+
+    @Test func delayedModelListResolvesAfterGetStateWithoutAnotherRefresh() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try bridge.receiveHost(["type": "get_available_thinking_levels", "id": "levels-1"])
+        #expect(fixture.server.last?["method"] as? String == "model/list")
+        let listing = try #require(fixture.server.last?["id"] as? Int)
+        try bridge.receiveHost(["type": "get_state", "id": "state-1"])
+        let state = try #require(fixture.host.last?["data"] as? MuseFrame)
+        #expect(try #require(state["thinkingLevels"] as? [String]).isEmpty)
+        #expect(state["thinkingLevelsPending"] as? Bool == true)
+        let rows: [MuseFrame] = [["modelId": "spark", "variants": ["high"]]]
+        try bridge.receiveServer(["id": listing, "result": ["models": rows]])
+        let first = try #require(fixture.host.last?["data"] as? MuseFrame)
+        #expect(try #require(first["levels"] as? [String]) == ["high"])
+        try bridge.receiveHost(["type": "get_state", "id": "state-2"])
+        let resolved = try #require(fixture.host.last?["data"] as? MuseFrame)
+        #expect(try #require(resolved["thinkingLevels"] as? [String]) == ["high"])
+        let count = fixture.server.count
+        try bridge.receiveHost(["type": "get_available_thinking_levels", "id": "levels-2"])
+        #expect(fixture.server.count == count)
+        let cached = try #require(fixture.host.last?["data"] as? MuseFrame)
+        #expect(try #require(cached["levels"] as? [String]) == ["high"])
+    }
+
+    @Test(arguments: [["high"], ["low"], []])
+    func switchedMuseEffortRequiresEvidenceAndSurvivesRestart(levels: [String]) throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        func lookup(_ b: MuseBridge, fails: Bool = false) throws {
+            try b.receiveHost(["type": "get_available_thinking_levels"])
+            let id = try #require(fixture.server.last?["id"] as? Int)
+            if fails {
+                try b.receiveServer(["id": id, "error": ["code": -1, "message": "offline"]])
+                #expect(fixture.host.last?["success"] as? Bool == false)
+            } else {
+                let rows: [MuseFrame] = [["modelId": "second", "variants": levels]]
+                try b.receiveServer(["id": id, "result": ["models": rows]])
+                #expect(fixture.host.last?["success"] as? Bool == true)
+            }
+        }
+        func prompt(_ b: MuseBridge, expecting expected: String?) throws {
+            let count = fixture.server.count
+            try b.receiveHost(["type": "prompt", "message": "next"])
+            #expect(fixture.server.count > count)
+            #expect(try fixture.params("turn/start")["reasoningEffort"] as? String == expected)
+            let id = try #require(fixture.server.last?["id"] as? Int)
+            try b.receiveServer(["id": id, "result": ["status": "accepted", "turnId": "t", "disposition": "started"]])
+            try b.event("turn/started", ["turnId": "t"])
+            try b.event("turn/completed", ["turnId": "t", "terminal": "completed"])
+        }
+        try bridge.receiveHost(["type": "set_model", "provider": "meta", "modelId": "second"])
+        let change = try #require(fixture.server.last?["id"] as? Int)
+        try bridge.event("session/reasoningEffortChanged", ["reasoningEffort": "high"])
+        try prompt(bridge, expecting: nil)
+        try bridge.receiveServer(["id": change, "result": ["status": "accepted"]])
+        try bridge.event("session/reasoningEffortChanged", ["reasoningEffort": "high"])
+        try lookup(bridge, fails: true)
+        #expect(bridge.thinking == "high")
+        try prompt(bridge, expecting: nil)
+        try lookup(bridge)
+        try bridge.event("session/reasoningEffortChanged", ["reasoningEffort": "high"])
+        let expected: String? = levels.contains("high") ? "high" : nil
+        #expect(bridge.thinking == expected)
+        try prompt(bridge, expecting: expected)
+
+        // Even an old host reopening with High cannot apply it before confirmation.
+        let reopened = try fixture.open(["SHEPHERD_MUSE_MODEL": "second"])
+        try prompt(reopened, expecting: nil)
+        try lookup(reopened)
+        #expect(reopened.thinking == expected)
+        try prompt(reopened, expecting: expected)
+    }
+
+    @Test func newerMuseListWinsForTheSameSelection() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        func lookup(_ id: String) throws -> Int {
+            try bridge.receiveHost(["type": "get_available_thinking_levels", "id": id])
+            return try #require(fixture.server.last?["id"] as? Int)
+        }
+        let old = try lookup("older")
+        let new = try lookup("newer")
+        try bridge.receiveServer(["id": new, "result": ["models": [["modelId": "spark", "variants": ["low"]]]]])
+        try bridge.receiveServer(["id": old, "result": ["models": [["modelId": "spark", "variants": ["high"]]]]])
+        #expect(fixture.host.last?["success"] as? Bool == false)
+        try bridge.receiveHost(["type": "get_state"])
+        let state = try #require(fixture.host.last?["data"] as? MuseFrame)
+        #expect(state["thinkingLevels"] as? [String] == ["low"])
+        #expect(state["thinkingLevel"] == nil)
+        let count = fixture.server.count
+        try bridge.receiveHost(["type": "set_thinking_level", "level": "high"])
+        #expect(fixture.host.last?["success"] as? Bool == false && fixture.server.count == count)
+        try bridge.receiveHost(["type": "prompt", "message": "next"])
+        #expect(try fixture.params("turn/start")["reasoningEffort"] == nil)
+    }
+
+    @Test func supersedingSwitchDiscardsStaleLevels() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try bridge.receiveHost(["type": "get_available_thinking_levels", "id": "levels-1"])
+        let stale = try #require(fixture.server.last?["id"] as? Int)
+        try bridge.receiveHost(["type": "set_model", "provider": "meta", "modelId": "other"])
+        let change = try #require(fixture.server.last?["id"] as? Int)
+        try bridge.receiveServer(["id": change, "result": ["status": "accepted"]])
+        #expect(bridge.model == "other")
+        let rows: [MuseFrame] = [["modelId": "spark", "variants": ["high"]],
+                                 ["modelId": "other", "variants": ["low"]]]
+        try bridge.receiveServer(["id": stale, "result": ["models": rows]])
+        #expect(fixture.host.last?["success"] as? Bool == false)
+        #expect(bridge.currentEfforts.isEmpty)
+        let count = fixture.server.count
+        try bridge.receiveHost(["type": "get_available_thinking_levels", "id": "levels-2"])
+        #expect(fixture.server.count == count + 1)
+        let fresh = try #require(fixture.server.last?["id"] as? Int)
+        try bridge.receiveServer(["id": fresh, "result": ["models": rows]])
+        let data = try #require(fixture.host.last?["data"] as? MuseFrame)
+        #expect(try #require(data["levels"] as? [String]) == ["low"])
+    }
+
     @Test func cancelAndSwitchModel() throws {
         let fixture = Fixture()
         let bridge = try fixture.open()

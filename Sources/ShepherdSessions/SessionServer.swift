@@ -13543,9 +13543,17 @@ public final class SessionServer: @unchecked Sendable {
             }
             // A thread on a harness other than pi has no status or namer extension: its status is its engine's runs and
             // the questions it has open (`applyHarnessStatus`), and one started empty wears its first message until it is renamed (`AgentHarness`).
-            thread.onSettingChanged = { [weak serverWeak] model, thinking in
-                guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { return }
+            thread.onSettingChanged = { [weak serverWeak, weak thread] model, thinking in
+                guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid),
+                      server.rpcThread(forAgent: agentID) === thread else { return }
                 server.rememberHarnessSetting(agentID: agentID, model: model, thinking: thinking)
+            }
+            thread.onLevelsChanged = { [weak serverWeak, weak thread] model, levels in
+                guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid),
+                      server.rpcThread(forAgent: agentID) === thread, thread.model == model,
+                      let agent = server.store.state.agents.first(where: { $0.id == agentID }),
+                      agent.model == model, let level = agent.thinkingLevel, !levels.contains(level.rawValue) else { return }
+                server.rememberHarnessSetting(agentID: agentID, model: nil, thinking: .replace(nil))
             }
             thread.onRunState = { [weak serverWeak, weak thread] running in
                 guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid),
