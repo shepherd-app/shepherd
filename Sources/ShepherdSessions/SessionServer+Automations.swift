@@ -452,12 +452,17 @@ extension SessionServer {
                 }
                 // Invalidate admission before any suspension: starts admitted after this
                 // refuse at entry, while ones admitted before capture a stale fence.
-                stoppingAutomations.insert(automationID)
-                defer { stoppingAutomations.remove(automationID) }
+                stoppingAutomations[automationID, default: 0] += 1
+                defer {
+                    let remaining = stoppingAutomations[automationID, default: 0] - 1
+                    if remaining <= 0 { stoppingAutomations.removeValue(forKey: automationID) }
+                    else { stoppingAutomations[automationID] = remaining }
+                }
                 // A Goal loop's cycles' threads stop before its run does: the run's stop
                 // withdraws openings, which records startup-cancelled on the cycle; a Stop
                 // applied after that finds no running step and aborts no live thread.
                 await enqueueValue { self.stopLoopCycles(automationID) }
+                await deleteStopGate?()
                 // Stop the run too: a skill deleting an automation means
                 // "make it gone", not "orphan its agent".
                 do {
@@ -479,8 +484,12 @@ extension SessionServer {
                 }
                 // Invalidate admission before any suspension: starts admitted after this
                 // refuse at entry, while ones admitted before capture a stale fence.
-                stoppingAutomations.insert(automationID)
-                defer { stoppingAutomations.remove(automationID) }
+                stoppingAutomations[automationID, default: 0] += 1
+                defer {
+                    let remaining = stoppingAutomations[automationID, default: 0] - 1
+                    if remaining <= 0 { stoppingAutomations.removeValue(forKey: automationID) }
+                    else { stoppingAutomations[automationID] = remaining }
+                }
                 try await stopAutomation(automationID)
                 return .ok
             }

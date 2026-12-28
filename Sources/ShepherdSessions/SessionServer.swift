@@ -440,6 +440,9 @@ public final class SessionServer: @unchecked Sendable {
     /// Tests only: awaited by Delete after stopping the automation and before removing it,
     /// so a test can let a pending launch proceed mid-delete deterministically.
     public var deleteRemovalGate: (() async -> Void)?
+    /// Tests only: awaited by Delete after its cycles stop pass and before stopping the
+    /// automation, so a test can let a pending launch proceed at that exact gap.
+    public var deleteStopGate: (() async -> Void)?
     /// The user sent a thread a message (its composer, on this Mac or a remote client: not a
     /// peer's `agent_send`, an automation's prompt or a design comment). The agent gets the browser
     /// back if the user had taken it over. Delivered on the main actor.
@@ -12656,10 +12659,11 @@ public final class SessionServer: @unchecked Sendable {
     private var movingThreads: Set<AgentID> = []
     /// Server queue: bumped on Stop, Pause or Delete so in-flight automation starts fail closed.
     var automationStopGeneration: [AutomationID: UInt64] = [:]
-    /// Main actor: a Stop or Delete is in progress, before its generation bump lands. A loop
-    /// start admitted after the flag is set refuses at entry; one admitted before captures a
-    /// stale fence. Set synchronously at entry, cleared when the request finishes.
-    var stoppingAutomations: Set<AutomationID> = []
+    /// Main actor: overlapping Stops/Deletes in progress by automation, before their generation
+    /// bumps land. A loop start admitted while the count is positive refuses at entry; one
+    /// admitted before captures a stale fence. Raised synchronously at entry, lowered when the
+    /// request finishes, so an overlapping request cannot clear another's flag early.
+    var stoppingAutomations: [AutomationID: Int] = [:]
     /// Server queue: reviewed delivery evidence for pending existing-thread automation deliveries.
     var automationDeliveryScopes: [UUID: AutomationDeliveryScope] = [:]
     private struct PendingPeerDelivery {

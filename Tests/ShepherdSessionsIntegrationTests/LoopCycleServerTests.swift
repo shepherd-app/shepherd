@@ -1309,4 +1309,141 @@ struct LoopCycleServerTests {
         let again = try await h.server.enqueue { @Sendable in try h.server.loopStore.cycles(automation.id) }
         #expect(again.isEmpty, "the refused launch must not replay")
     }
+
+    /// A launch already admitted and holding its fence still refuses when it proceeds after
+    /// Delete's cycles stop pass but before its stop: the stop pass invalidated in its turn.
+    @Test func deleteBetweenStopPassAndStopScheduledStartRefusesCycle() async throws {
+        let t0 = ISO8601DateFormatter().date(from: "2026-10-30T08:00:00Z")!
+        try await deleteBetweenStopPassAndStopStart(
+            trigger: .schedule(AutomationSchedule(rrule: "FREQ=HOURLY;BYMINUTE=0")),
+            prepare: { h, _ in
+                await h.server.automationTriggers.setTestClock({ t0 })
+                await h.server.automationTriggers.tick()
+                await h.server.automationTriggers.setTestClock({ t0.addingTimeInterval(3700) })
+            })
+    }
+
+    /// Same as above for a GitHub claim.
+    @Test func deleteBetweenStopPassAndStopGitHubStartRefusesCycle() async throws {
+        let t0 = ISO8601DateFormatter().date(from: "2026-10-30T08:00:00Z")!
+        let at = t0.addingTimeInterval(115)
+        let item = GitHubItem(repo: "acme/app", number: 1, isPullRequest: false, title: "Issue 1", body: "please fix",
+                              url: "https://github.com/acme/app/issues/1", createdAt: t0,
+                              author: "stranger", association: "NONE", labels: ["shepherd"], headOID: nil, updatedAt: at,
+                              events: [.init(id: "L1-\(Int(at.timeIntervalSince1970))", at: at,
+                                             activity: .labeled(label: "shepherd", actor: "maintainer"))])
+        try await deleteBetweenStopPassAndStopStart(
+            trigger: .github([GitHubTrigger(events: [.issueLabeled], labels: ["shepherd"])]),
+            prepare: { h, _ in
+                await h.server.automationTriggers.setTestClock({ t0 })
+                await h.server.automationTriggers.setTestSource(AutomationTriggers.Source(activity: { _, _ in [] },
+                                                                                     originRepo: { _ in "acme/app" }))
+                await h.server.automationTriggers.tick()
+                await h.server.automationTriggers.setTestSource(AutomationTriggers.Source(activity: { _, _ in [item] },
+                                                                                     originRepo: { _ in "acme/app" }))
+                await h.server.automationTriggers.setTestClock({ t0.addingTimeInterval(120) })
+            })
+    }
+
+    private func deleteBetweenStopPassAndStopStart(trigger: AutomationTrigger,
+                                                  prepare: (ScratchServer, Automation) async throws -> Void) async throws {
+        try StubPi.installAsEngine()
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let (automation, _) = try await savedLoop(on: h, trigger: trigger)
+        let log = h.dir.appendingPathComponent("pi-stdin.jsonl")
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_LOG": log.path]
+        h.server.serveAutomations(h.server.headlessAutomationHosting(launch: { [launch] in launch }, defaults: { .stub }))
+        try await prepare(h, automation)
+
+        var reaches = 0
+        var releases: [CheckedContinuation<Void, Never>] = []
+        h.server.cycleStartGate = {
+            reaches += 1
+            await withCheckedContinuation { c in releases.append(c) }
+        }
+        let tick = Task { await h.server.automationTriggers.tick() }
+        try await eventuallyOnMain("the claimed start to reach the gate") { !releases.isEmpty }
+
+        var stopReaches = 0
+        var stopReleases: [CheckedContinuation<Void, Never>] = []
+        h.server.deleteStopGate = {
+            stopReaches += 1
+            await withCheckedContinuation { c in stopReleases.append(c) }
+        }
+        let delete = Task { await h.server.handleAutomationRequest(.delete(automationID: automation.id)) }
+        try await eventuallyOnMain("the delete to pause after its stop pass") { !stopReleases.isEmpty }
+        #expect(h.server.state.automations.contains(where: { $0.id == automation.id }),
+                "the delete is still mid-flight, before its stop")
+
+        // The pending launch proceeds between the stop pass and the stop: its fence predates
+        // the stop pass's invalidation.
+        releases.forEach { $0.resume() }
+        await tick.value
+        h.server.cycleStartGate = nil
+        #expect(reaches == 1, "one claim starts one cycle launch")
+        #expect(stopReaches == 1, "the delete paused once after its stop pass")
+
+        let midCycles = try await h.server.enqueue { @Sendable in try h.server.loopStore.cycles(automation.id) }
+        let midSteps = h.server.state.agents.filter { $0.automationOrigin?.automationID == automation.id }
+        let midLaunches = StubPi.launches().filter { $0.env["SHEPHERD_LOOP_STEP"]?.hasPrefix(automation.id.rawValue) == true }
+        #expect(midCycles.isEmpty, "no cycle may be created between the stop pass and the stop")
+        #expect(midSteps.isEmpty, "no step thread may start between the stop pass and the stop")
+        #expect(midLaunches.isEmpty, "no opening prompt may reach pi between the stop pass and the stop")
+
+        stopReleases.forEach { $0.resume() }
+        let result = await delete.value
+        h.server.deleteStopGate = nil
+        guard case .ok = result else { Issue.record("delete refused: \(result)"); return }
+        #expect(!h.server.state.automations.contains(where: { $0.id == automation.id }), "the delete completed")
+
+        let cycles = try await h.server.enqueue { @Sendable in try h.server.loopStore.cycles(automation.id) }
+        let launches = StubPi.launches().filter { $0.env["SHEPHERD_LOOP_STEP"]?.hasPrefix(automation.id.rawValue) == true }
+        #expect(cycles.isEmpty, "no cycle may be created after delete")
+        #expect(launches.isEmpty, "no opening prompt may reach pi after delete")
+        #expect(prompts(in: log).isEmpty, "no opening prompt may be written after delete")
+        // Nothing replays on a later tick.
+        await h.server.automationTriggers.tick()
+        let again = try await h.server.enqueue { @Sendable in try h.server.loopStore.cycles(automation.id) }
+        #expect(again.isEmpty, "the refused launch must not replay")
+    }
+
+    /// Overlapping Stop and Delete share the stopping flag by count: the Stop finishing first
+    /// must not clear the Delete's admission block, and the flag empties when both finish.
+    @Test func overlappingStopDeleteKeepsStoppingFlag() async throws {
+        try StubPi.installAsEngine()
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let (automation, _) = try await savedLoop(on: h)
+        h.server.serveAutomations(h.server.headlessAutomationHosting(launch: { AgentLaunchSettings() }, defaults: { .stub }))
+
+        var stopReaches = 0
+        var stopReleases: [CheckedContinuation<Void, Never>] = []
+        h.server.deleteStopGate = {
+            stopReaches += 1
+            await withCheckedContinuation { c in stopReleases.append(c) }
+        }
+        let delete = Task { await h.server.handleAutomationRequest(.delete(automationID: automation.id)) }
+        try await eventuallyOnMain("the delete to pause after its stop pass") { !stopReleases.isEmpty }
+        #expect(h.server.stoppingAutomations[automation.id] == 1, "the delete holds the flag")
+
+        let stop = await h.server.handleAutomationRequest(.stop(automationID: automation.id))
+        guard case .ok = stop else { Issue.record("stop refused: \(stop)"); return }
+        #expect(h.server.stoppingAutomations[automation.id] == 1,
+                "the finished stop must not clear the delete's flag")
+        do {
+            try await h.server.startTriggeredRun(automation, events: [])
+            Issue.record("a manual start was admitted mid-delete")
+        } catch let failure as AgentStartFailure {
+            #expect(failure.message == "the loop was stopped", "mid-delete starts refuse at entry")
+        }
+
+        stopReleases.forEach { $0.resume() }
+        let result = await delete.value
+        h.server.deleteStopGate = nil
+        guard case .ok = result else { Issue.record("delete refused: \(result)"); return }
+        #expect(h.server.stoppingAutomations.isEmpty, "the flag empties when both finish")
+        #expect(!h.server.state.automations.contains(where: { $0.id == automation.id }), "the delete completed")
+    }
 }

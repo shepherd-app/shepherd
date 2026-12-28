@@ -428,9 +428,6 @@ public actor AutomationTriggers {
         try checkStorage()
         guard file.allPaused != paused else { return }
         file.allPaused = paused
-        if paused {
-            for id in file.records.keys { claimEpoch[id, default: 0] += 1 }
-        }
         if !paused {
             let now = clock().timeIntervalSince1970
             for id in file.records.keys.map({ $0 }) {

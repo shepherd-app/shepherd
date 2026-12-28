@@ -81,7 +81,7 @@ extension SessionServer {
         guard let hosting = automationHosting else { throw AgentStartFailure(message: "loops aren't served") }
         // A Stop or Delete already in progress refuses the start here: with the flag set,
         // the stop's generation bump is still to come, so a fence captured now would be fresh.
-        guard !stoppingAutomations.contains(automation.id) else {
+        guard stoppingAutomations[automation.id, default: 0] <= 0 else {
             throw AgentStartFailure(message: "the loop was stopped")
         }
         // The launch's identity: a Stop or Delete past this point bumps the generation and
@@ -868,12 +868,15 @@ extension SessionServer {
     }
 
     /// Server queue: Stop cycle on every cycle still open, before a loop goes: nothing would end or limit its step threads after.
-    /// A damaged cycles file is skipped, so the loop can still be deleted.
+    /// A damaged cycles file is skipped, so the loop can still be deleted. Invalidates in the same turn:
+    /// a cycle created after this turn refuses (stale fence); one created before was just stopped above.
     func stopLoopCycles(_ automationID: AutomationID) {
-        guard let cycles = try? loopStore.cycles(automationID) else { return }
-        for cycle in cycles where !cycle.phase.isEnded {
-            _ = try? applyLoopEvent(automationID, cycleID: cycle.id, .stop)
+        if let cycles = try? loopStore.cycles(automationID) {
+            for cycle in cycles where !cycle.phase.isEnded {
+                _ = try? applyLoopEvent(automationID, cycleID: cycle.id, .stop)
+            }
         }
+        automationStopGeneration[automationID, default: 0] &+= 1
     }
 
     // MARK: Agent tools
