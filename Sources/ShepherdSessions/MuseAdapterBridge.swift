@@ -74,6 +74,7 @@ final class MuseBridge: ToolHookAdapter {
     // Only the current session's own model/list can authorize a live change.
     private var switchingModel = false
     private var selectionRevision = 0
+    private var effortRequest = 0
     private var modelEfforts: [String]?
 
     private func invalidateEfforts() {
@@ -433,12 +434,16 @@ final class MuseBridge: ToolHookAdapter {
         case "refresh_skills": try respond(frame, ["changed": true])
         case "get_available_thinking_levels":
             if switchingModel || modelEfforts != nil { return try respond(frame, ["levels": currentEfforts]) }
-            let revision = selectionRevision
+            effortRequest += 1
+            let revision = selectionRevision, lookup = effortRequest
             try request("model/list", [:]) { bridge, result, error in
-                guard revision == bridge.selectionRevision else { return try bridge.respond(frame, error: "Model changed.") }
+                guard revision == bridge.selectionRevision, lookup == bridge.effortRequest else {
+                    return try bridge.respond(frame, error: "Model lookup superseded.")
+                }
                 let rows = error == nil ? result["models"] as? [MuseFrame] : nil
                 if let rows, let levels = MuseHarness.listing(rows).thinkingLevels?["meta/" + bridge.model] {
                     bridge.modelEfforts = levels
+                    if let thinking = bridge.thinking, !levels.contains(thinking) { bridge.thinking = nil }
                 }
                 try bridge.respond(frame, ["levels": bridge.currentEfforts])
             }
@@ -722,7 +727,7 @@ final class MuseBridge: ToolHookAdapter {
             input.append(["type": "image", "mediaType": mime, "base64Data": data])
         }
         var fields: MuseFrame = ["commandId": id, "input": input]
-        if let thinking { fields["reasoningEffort"] = thinking == "off" ? "none" : thinking }
+        if let thinking, modelEfforts?.contains(thinking) != false { fields["reasoningEffort"] = thinking == "off" ? "none" : thinking }
         if steering { fields["expectedTurnId"] = turn }
         else {
             fields["workspaceRoots"] = [configuration.cwd]

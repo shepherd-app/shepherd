@@ -812,6 +812,29 @@ struct MuseAdapterTests {
         #expect(try #require(cached["levels"] as? [String]) == ["high"])
     }
 
+    @Test func newerMuseListWinsForTheSameSelection() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        func lookup(_ id: String) throws -> Int {
+            try bridge.receiveHost(["type": "get_available_thinking_levels", "id": id])
+            return try #require(fixture.server.last?["id"] as? Int)
+        }
+        let old = try lookup("older")
+        let new = try lookup("newer")
+        try bridge.receiveServer(["id": new, "result": ["models": [["modelId": "spark", "variants": ["low"]]]]])
+        try bridge.receiveServer(["id": old, "result": ["models": [["modelId": "spark", "variants": ["high"]]]]])
+        #expect(fixture.host.last?["success"] as? Bool == false)
+        try bridge.receiveHost(["type": "get_state"])
+        let state = try #require(fixture.host.last?["data"] as? MuseFrame)
+        #expect(state["thinkingLevels"] as? [String] == ["low"])
+        #expect(state["thinkingLevel"] == nil)
+        let count = fixture.server.count
+        try bridge.receiveHost(["type": "set_thinking_level", "level": "high"])
+        #expect(fixture.host.last?["success"] as? Bool == false && fixture.server.count == count)
+        try bridge.receiveHost(["type": "prompt", "message": "next"])
+        #expect(try fixture.params("turn/start")["reasoningEffort"] == nil)
+    }
+
     @Test func supersedingSwitchDiscardsStaleLevels() throws {
         let fixture = Fixture()
         let bridge = try fixture.open()

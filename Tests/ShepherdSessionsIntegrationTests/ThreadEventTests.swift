@@ -127,6 +127,33 @@ struct ThreadEventTests {
         #expect(afterLevels.1 > afterState.1, "a changed late response commits its published levels")
     }
 
+    @Test func delayedLevelsClearPersistedHighOnlyOnTheActiveModel() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let gate = "low-only"
+        let thread = try await PiAgent.launch(on: host, env: [
+            "STUB_PI_MODEL": #"{"provider":"meta","id":"first"}"#,
+            "STUB_PI_MODEL_APIS": #"{"meta/second":"muse-api"}"#,
+            "STUB_PI_THINKING_LEVELS": #"{"first":["high"],"second":["low"]}"#,
+            "STUB_PI_THINKING_LEVELS_GATE_MODEL": "second",
+            "STUB_PI_THINKING_LEVELS_GATE": gate,
+        ], engine: .muse)
+        let s = try await thread.ready()
+        let pick = try await thread.request(.setThinking(expectedSessionID: s.piSessionID, generation: s.generation,
+                                                        operationID: UUID(), level: "high"))
+        #expect(pick.failureCode == nil)
+        let change = try await thread.request(.setModel(expectedSessionID: s.piSessionID, generation: s.generation,
+                                                        operationID: UUID(), model: "meta/second"))
+        #expect(change.failureCode == nil)
+        let before = try #require(host.server.state.agents.first { $0.id == thread.agent.id })
+        #expect(before.model == "meta/second" && before.thinkingLevel == .high)
+        try Data().write(to: host.dir.appendingPathComponent(gate))
+        let updated = try await thread.snapshot("late effort reconciliation") { $0.thinkingLevels == ["low"] }
+        #expect(updated.thinking == nil)
+        let after = try #require(host.server.state.agents.first { $0.id == thread.agent.id })
+        #expect(after.model == "meta/second" && after.thinkingLevel == nil)
+    }
+
     @Test func modelSwitchRejectsStaleDelayedMuseLevels() async throws {
         let gate = "release-stale-muse-levels"
         let t = try Thread(bootstrap: false, env: [

@@ -1972,7 +1972,8 @@ for raw in sys.stdin.buffer:
             else:
                 levels = [level for level in spec.split(",") if level]
             gate = os.environ.get("STUB_PI_THINKING_LEVELS_GATE")
-            if gate and not thinking_levels_gate_used:
+            gated_model = os.environ.get("STUB_PI_THINKING_LEVELS_GATE_MODEL")
+            if gate and not thinking_levels_gate_used and (not gated_model or STATE["model"]["id"] == gated_model):
                 thinking_levels_gate_used = True
                 threading.Thread(target=delayed_thinking_levels_reply, args=(cmd, levels, gate), daemon=True).start()
             else:

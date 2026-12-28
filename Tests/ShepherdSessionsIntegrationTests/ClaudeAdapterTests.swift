@@ -312,7 +312,7 @@ struct ClaudeAdapterTests {
         let adapter: ClaudeAdapter
         let frames = Locked<[Data]>([])
 
-        init(_ root: URL, tools: String = "default", thread: String = ".") throws {
+        init(_ root: URL, tools: String = "default", thread: String = ".", thinking: String? = nil) throws {
             self.root = root
             let cli = root.appendingPathComponent("fixture-cli")
             // Records each turn's arguments and environment, then says what the model's window is.
@@ -337,7 +337,8 @@ struct ClaudeAdapterTests {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             adapter = try ClaudeAdapter(["--model", "sonnet", "--session", folder.appendingPathComponent("messages.jsonl").path,
                                          "--executable", cli.path, "--workspace", root.path, "--instructions", instructions.path,
-                                         "--tools", tools, "--mcp-config", root.appendingPathComponent("mcp.json").path],
+                                         "--tools", tools, "--mcp-config", root.appendingPathComponent("mcp.json").path]
+                                        + (thinking.map { ["--thinking", $0] } ?? []),
                                         account: account, relay: ClaudeToolRelay { [frames] data in frames.withValue { $0.append(data) } })
         }
 
@@ -357,6 +358,26 @@ struct ClaudeAdapterTests {
                 return parts.count == 2 ? (String(parts[0]), String(parts[1])) : nil
             }, uniquingKeysWith: { $1 })
             return (args, settings, env)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func explicitOffDisablesThinkingEvenWithSummaries(summaries: Bool) async throws {
+        let options = ["thinkingSummaries": summaries ? "on" : "off"]
+        let off = try OptionsFixture(scratch.make(), thinking: "off")
+        let disabled = try await off.turn(options).args
+        let index = try #require(disabled.firstIndex(of: "--thinking"))
+        #expect(disabled[index + 1] == "disabled")
+        #expect(disabled.filter { $0 == "--thinking" }.count == 1)
+        #expect(!disabled.contains("--thinking-display") && !disabled.contains("--effort"))
+
+        let omitted = try OptionsFixture(scratch.make())
+        let defaults = try await omitted.turn(options).args
+        #expect(!defaults.contains("--effort"))
+        if summaries {
+            #expect(defaults.joined(separator: " ").contains("--thinking adaptive --thinking-display summarized"))
+        } else {
+            #expect(!defaults.contains("--thinking") && !defaults.contains("--thinking-display"))
         }
     }
 

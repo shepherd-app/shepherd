@@ -641,7 +641,9 @@ final class ClaudeAdapter: @unchecked Sendable {
         if !tools.isEmpty { args += ["--add-dir", workspace] }
         if let effort, effort != "off" { args += ["--effort", effort] }
         // Only for a model that lists effort levels: another refuses adaptive thinking.
-        if !helper, chosen.thinkingSummaries, let account, ClaudeOptions.effortModels(root: account.root).contains(model) {
+        if effort == "off" {
+            args += ["--thinking", "disabled"]
+        } else if !helper, chosen.thinkingSummaries, let account, ClaudeOptions.effortModels(root: account.root).contains(model) {
             args += ["--thinking", "adaptive", "--thinking-display", "summarized"]
         }
         if let nativeID { args += ["--resume", nativeID] }
