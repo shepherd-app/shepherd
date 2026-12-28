@@ -177,14 +177,26 @@ extension SessionServer {
         monitor.sync(directories: CheckoutMonitor.directories(state), order: state.agents.map(\.id))
     }
 
-    /// Starts a thread's pi with the host's launch settings; a failure is logged.
+    /// Starts a thread's pi with the host's launch settings; a failure is logged. A carried admission (`key`, `resume`)
+    /// is fenced to this start: a launch the thread's state no longer matches keeps its place with the reason instead.
     @MainActor
-    func startThreadPi(_ agentID: AgentID, hosting: ThreadHosting, checksResume: Bool = true, model: String? = nil) async {
+    func startThreadPi(_ agentID: AgentID, hosting: ThreadHosting, checksResume: Bool = true, model: String? = nil,
+                       key: LaunchProbes.Key? = nil, resume: PiResume? = nil) async {
         guard let agent = state.agents.first(where: { $0.id == agentID }) else { return }
         var spawn = AgentSpawn(agent: agent, cwd: "", settings: hosting.launch())
         spawn.mcp = hosting.mcp
         spawn.checksResume = checksResume
         if let model { spawn.takeModelOverride = { model } }
+        if key != nil || resume != nil {
+            do {
+                let (prepared, pane) = try LaunchFence.prepared(agent, in: state)
+                spawn.fence = LaunchFence(agent: prepared, pane: pane, key: key, resume: resume)
+            } catch {
+                await keepRefusedStart(agentID, error: error)
+                return
+            }
+        }
+        spawn.seedProof = resume
         do {
             try await checkRetry(agent, model: model)
             _ = try await respawnAgent(spawn)

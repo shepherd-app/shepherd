@@ -342,8 +342,9 @@ struct PiMoveHistoryTests {
         try Data(contents.utf8).write(to: source)
         let installed = try #require(PiSessionFile.installMove(source, sessionID: Self.sessionID, cwd: cwd.path, sessionsRoot: root, note: "Moved to Mac mini"))
         let dest = try #require(PiSessionFile.file(sessionID: Self.sessionID, cwd: cwd.path, sessionsRoot: root))
+        #expect(installed.file == dest, "install reports where it kept the conversation")
         let reopen = PiSessionFile.hasMoveHistory(dest, sessionID: Self.sessionID)
-        return (installed, reopen, dest, { try? FileManager.default.removeItem(at: dir) })
+        return (installed.resumes, reopen, dest, { try? FileManager.default.removeItem(at: dir) })
     }
 
     private func hasHistoryDirectly(_ body: String) throws -> Bool {

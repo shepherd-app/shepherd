@@ -34,6 +34,10 @@ public struct NewAgentConfig: Sendable {
     public var leavesThinkingUnset = false
     /// Only the incoming conversation can prove resume, never the locally added move note.
     var resumesMovedPi = false
+    /// The install's stamp of the moved conversation, revalidated where it is consumed. Nil unless `resumesMovedPi`.
+    var movedResumeProof: PiResume?
+    /// The authority the move's model check ran under, revalidated at commitment. Nil unless a named model was checked.
+    var movedLaunchKey: LaunchProbes.Key?
     /// Set for a saved engine/picker identity, including a legacy bare Pi row.
     public var launchEngine: AgentEngine?
     /// A stated preference pins only an otherwise unqualified request.

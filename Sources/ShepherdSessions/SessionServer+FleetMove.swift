@@ -131,17 +131,29 @@ extension SessionServer {
         // thread that never ran arrives with none: installing seeds pi's own header for it. Malformed bytes are refused before
         // anything is written.
         var resumes = false
+        var proof: PiResume?
+        var launchKey: LaunchProbes.Key?
         if engine == .pi {
-            guard let history = await Task.detached(operation: {
+            guard let installed = await Task.detached(operation: {
                 PiSessionFile.installMove(moved.transcript, sessionID: sessionID, cwd: cwd, sessionsRoot: root, note: note)
             }).value else { throw RemoteCreateAgentError("This Mac couldn't keep the conversation.") }
-            resumes = history
+            resumes = installed.resumes
+            if resumes {
+                // The install proved history; stamp its file so consumption revalidates the same bytes. Never the note's
+                // content: a divider alone carries no proof, and a file already changed fails the move here, source intact.
+                guard PiSessionFile.isOwnFile(installed.file), let stamp = FileStamp(installed.file) else {
+                    throw RemoteCreateAgentError("This Mac couldn't keep the conversation.")
+                }
+                proof = PiResume(file: installed.file, stamp: stamp)
+            }
         }
-        // Resuming skips the host's check of the model (`admittedLaunch`), so a model the thread does name is checked here, before
-        // any thread is made: one this Mac can't start is refused and stays live where it was.
+        // Resuming skips the host's check of the model (`launchAdmission`), so a model the thread does name is checked here,
+        // before any thread is made: one this Mac can't start is refused and stays live where it was. The check's authority
+        // travels with the move, so a changed sign-in fails it at consumption instead of starting under another account.
         if resumes, !model.isEmpty {
             do {
-                _ = try await resolveLaunch(model, engine: .pi)
+                let (resolution, snapshot) = try await resolvedSnapshot(model, engine: .pi, thinking: nil, preference: nil, parent: nil, for: nil)
+                launchKey = snapshot.keys[resolution.choice.engine]
             } catch let problem as LaunchInventory.Problem {
                 throw AgentStartFailure(message: problem.localizedDescription, launchProblem: problem)
             }
@@ -157,6 +169,8 @@ extension SessionServer {
         // The harness it ran on is a saved choice, a bare model's pi included: no other harness that lists the model takes it.
         config.launchEngine = engine
         config.resumesMovedPi = resumes
+        config.movedResumeProof = proof
+        config.movedLaunchKey = launchKey
         config.leavesThinkingUnset = request.thinking == nil
         config.reservedAgentID = agentID
         config.initialName = request.name
@@ -171,10 +185,13 @@ extension SessionServer {
         config.pushMuted = moved.pushMuted
         config.lastActiveAt = moved.lastActiveAt
         if existing != nil {
-            let (admitted, harness) = try await admittedLaunch(config)
+            let admission = try await launchAdmission(config, id: agentID)
+            // The carried authority alone, before the tombstone is revived: a changed sign-in or transcript refuses here,
+            // with the thread still live where it was, instead of reviving a thread whose start would fail it.
+            try LaunchFence.checkAuthority(key: admission.key, resume: admission.resume, offer: harnessOffer)
             try await reviveMovedThread(agentID, request: request, moved: moved, space: space, cwd: cwd, branch: branch,
-                                        admitted: admitted, engine: harness)
-            await startThreadPi(agentID, hosting: hosting)
+                                        admitted: admission.config, engine: admission.engine)
+            await startThreadPi(agentID, hosting: hosting, key: admission.key, resume: admission.resume)
             return agentID
         }
         do {

@@ -459,17 +459,20 @@ extension SessionServer {
         }
         if engine == nil || engine == .pi {
             // A moved thread's resume was proven by its install (`resumesMovedPi`): the file on disk already carries this
-            // Mac's move note, which must never prove a resume itself. Moves seed opportunistically (`AgentSpawn.seedProof`),
-            // so no new proof is captured. Otherwise the session on disk must prove it: a thread whose session is named by its
-            // own id carries no separate session id (`Agent.effectivePiSessionID`), so the reserved agent id is probed like any
-            // supplied one.
+            // Mac's move note, which must never prove a resume itself. The install's proof and the model check's authority
+            // travel with it, revalidated where they are consumed. Otherwise the session on disk must prove it: a thread whose
+            // session is named by its own id carries no separate session id (`Agent.effectivePiSessionID`), so the reserved
+            // agent id is probed like any supplied one.
             let transcript: PiResume?
             let installedResume: Bool
+            let movedKey: LaunchProbes.Key?
             if config.movedFrom != nil {
-                transcript = nil
                 installedResume = config.resumesMovedPi
+                transcript = installedResume ? config.movedResumeProof : nil
+                movedKey = installedResume ? config.movedLaunchKey : nil
             } else {
                 installedResume = false
+                movedKey = nil
                 let session = config.piSessionID ?? id.rawValue
                 if session.isEmpty {
                     transcript = nil
@@ -485,7 +488,7 @@ extension SessionServer {
                     throw AgentStartFailure(message: "Install or enable Pi to resume this thread.", kind: .harnessMissing)
                 }
                 config.model = parsed?.model.isEmpty == false ? parsed?.model : nil
-                return Admission(config: config, engine: .pi, key: nil, resume: transcript)
+                return Admission(config: config, engine: .pi, key: movedKey, resume: transcript)
             }
         }
         // A reserved agent ID also keys brand-new sessions. Only a supplied

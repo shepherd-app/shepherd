@@ -333,8 +333,9 @@ public enum PiSessionFile {
         installMove(source, sessionID: sessionID, cwd: cwd, sessionsRoot: sessionsRoot, note: note, now: now) != nil
     }
 
-    /// Nil on failure, otherwise whether the incoming bytes (not an old local file) establish a resume.
-    static func installMove(_ source: URL?, sessionID: String, cwd: String, sessionsRoot: URL, note: String?, now: Date = Date()) -> Bool? {
+    /// Nil on failure, otherwise whether the incoming bytes (not an old local file) establish a resume, and where they
+    /// were kept (for the install's proof, stamped by the caller: the bytes were validated before the write).
+    static func installMove(_ source: URL?, sessionID: String, cwd: String, sessionsRoot: URL, note: String?, now: Date = Date()) -> (resumes: Bool, file: URL)? {
         let fm = FileManager.default
         var data: Data
         if let source {
@@ -374,8 +375,9 @@ public enum PiSessionFile {
             for stale in ((try? fm.contentsOfDirectory(atPath: directory.path)) ?? []) where stale.hasSuffix(suffix) && stale != name {
                 try? fm.removeItem(at: directory.appendingPathComponent(stale))
             }
-            try (headerData + body).write(to: directory.appendingPathComponent(name), options: .atomic)
-            return history.resumes
+            let installed = directory.appendingPathComponent(name)
+            try (headerData + body).write(to: installed, options: .atomic)
+            return (history.resumes, installed)
         } catch {
             ShepherdLog.info("couldn't install session \(sessionID) in \(directory.path): \(error)")
             return nil
