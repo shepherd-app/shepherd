@@ -88,6 +88,12 @@ public final class NativeThreadImages {
     /// The id a client's own sent image goes by before the host names it: the send's operation and the image's place in it.
     public static func localID(_ operation: UUID, _ index: Int) -> String { "local|\(operation.uuidString)|\(index)" }
 
+    /// An image on a held queue row. The host serves this identifier only to its owning local Mac,
+    /// and checks the opaque token against the current payload before returning each chunk.
+    public nonisolated static func localReviewID(operation: UUID, token: String, index: Int) -> String {
+        "queue-review|\(operation.uuidString)|\(token)|\(index)"
+    }
+
     public func hold(local id: String, _ data: Data) { local[id] = data }
     public func release(local ids: [String]) { for id in ids { local[id] = nil } }
 

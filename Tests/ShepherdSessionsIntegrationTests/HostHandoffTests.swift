@@ -579,22 +579,32 @@ struct HostHandoffTests {
     @Test func heldRemoteSendsCrossTheHandoverMarked() async throws {
         let host = try ScratchServer.fresh()
         let remoteOp = UUID(), changedOp = UUID(), localOp = UUID(), agent = AgentID()
-        let remoteItem = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: remoteOp, text: "remote", sentAt: 0), images: [])
-        let changedItem = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: changedOp, text: "remote changed in transit", sentAt: 0), images: [])
+        var remoteItem = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: remoteOp, text: "remote", sentAt: 0), images: [])
+        remoteItem.operationFingerprint = RPCThreadState.heldSendFingerprint(remoteItem)
+        var changedItem = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: changedOp, text: "remote changed in transit", sentAt: 0), images: [])
+        changedItem.operationFingerprint = RPCThreadState.heldSendFingerprint(changedItem)
+        let imageOp = UUID()
+        let originalImage = NativeImage(mimeType: "image/png", data: Data([1, 2, 3]), name: "remote.png")
+        var imageItem = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: imageOp, text: "remote image", images: [
+            NativeQueuedImage(mimeType: originalImage.mimeType, name: originalImage.name)
+        ], sentAt: 0), images: [originalImage])
+        imageItem.operationFingerprint = RPCThreadState.heldSendFingerprint(imageItem)
         let localItem = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: localOp, text: "local", sentAt: 0), images: [])
         let remoteFingerprint = RPCThreadState.heldSendFingerprint(remoteItem)
         await host.server.enqueueValue {
-            host.server.waitingForPi[agent] = [remoteItem, changedItem, localItem]
+            host.server.waitingForPi[agent] = [remoteItem, changedItem, imageItem, localItem]
             host.server.waitingForPiAuthorizations[SessionServer.WaitingForPiSendKey(agentID: agent, operationID: remoteOp)] =
                 RPCThreadState.HeldTransportAuthorization(fingerprint: remoteFingerprint, check: { true })
             host.server.waitingForPiAuthorizations[SessionServer.WaitingForPiSendKey(agentID: agent, operationID: changedOp)] =
                 RPCThreadState.HeldTransportAuthorization(fingerprint: RPCThreadState.heldSendFingerprint(changedItem), check: { true })
+            host.server.waitingForPiAuthorizations[SessionServer.WaitingForPiSendKey(agentID: agent, operationID: imageOp)] =
+                RPCThreadState.HeldTransportAuthorization(fingerprint: RPCThreadState.heldSendFingerprint(imageItem), check: { true })
         }
         let held = await host.server.enqueueValue { host.server.heldForHandoff }
-        #expect(held.remoteHeld == [remoteOp, changedOp])
-        #expect(held.remoteHeldByThread?.count == 2)
+        #expect(held.remoteHeld == [remoteOp, changedOp, imageOp])
+        #expect(held.remoteHeldByThread?.count == 3)
         #expect(Set(held.remoteHeldByThread?.map(\.agentID) ?? []) == [agent])
-        #expect(Set(held.remoteHeldByThread?.map(\.operationID) ?? []) == [remoteOp, changedOp])
+        #expect(Set(held.remoteHeldByThread?.map(\.operationID) ?? []) == [remoteOp, changedOp, imageOp])
         #expect(held.remoteHeldByThread?.first { $0.operationID == remoteOp }?.fingerprint == remoteFingerprint)
         var raw = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(held)) as? [String: Any])
         raw.removeValue(forKey: "remoteHeld")
@@ -605,22 +615,27 @@ struct HostHandoffTests {
 
         let adopted = try await HostHandoffTests.handOver(host, edit: {
             $0.held.waitingForEngine[agent]?[1].entry.text = "changed after its remote authorization"
+            $0.held.waitingForEngine[agent]?[2].images[0].data = Data([9, 8, 7])
         })
         defer { adopted.stop() }
         let adoptedState = await adopted.server.enqueueValue {
             let waiting = adopted.server.waitingForPi[agent] ?? []
             let exactKey = SessionServer.WaitingForPiSendKey(agentID: agent, operationID: remoteOp)
             let changedKey = SessionServer.WaitingForPiSendKey(agentID: agent, operationID: changedOp)
+            let imageKey = SessionServer.WaitingForPiSendKey(agentID: agent, operationID: imageOp)
             let exact = adopted.server.waitingForPiAuthorizations[exactKey]
             let changed = adopted.server.waitingForPiAuthorizations[changedKey]
-            return (waiting, exact?.fingerprint, exact?.check() ?? true, changed?.fingerprint)
+            let image = adopted.server.waitingForPiAuthorizations[imageKey]
+            return (waiting, exact?.fingerprint, exact?.check() ?? true, changed?.fingerprint, image?.fingerprint)
         }
-        #expect(adoptedState.0.map(\.entry.text) == ["remote", "changed after its remote authorization", "local"])
+        #expect(adoptedState.0.map(\.entry.text) == ["remote", "changed after its remote authorization", "remote image", "local"])
         #expect(adoptedState.1 == remoteFingerprint)
         #expect(!adoptedState.2, "an adopted remote grant is revoked")
         #expect(adoptedState.3 == nil, "a changed payload cannot inherit its old remote grant")
+        #expect(adoptedState.4 == nil, "changed image bytes cannot inherit the old payload grant")
         #expect(adoptedState.0[1].reviewFingerprint != nil, "the mismatched payload remains locally reviewable")
-        #expect(adoptedState.0[2].reviewFingerprint == nil, "known local provenance remains local")
+        #expect(adoptedState.0[2].reviewFingerprint != nil, "changed image bytes remain locally reviewable")
+        #expect(adoptedState.0[3].reviewFingerprint == nil, "known local provenance remains local")
     }
 
     @Test func waitingForPiAuthorityAndOperationIdentityAreThreadScoped() async throws {
@@ -779,6 +794,7 @@ struct HostHandoffTests {
                 #expect(snapshot.queue?.paused == true)
                 #expect(snapshot.queue?.notice?.contains("needs review on this Mac") == true)
                 #expect(retried.stdin("prompt").isEmpty, "startup Retry did not submit either held message")
+                let initialReviewToken = try #require(snapshot.queue?.items.first?.localReviewToken)
 
                 // Neither a model change nor automatic queue recovery submits an ambiguous item.
                 let modelOperation = UUID()
@@ -817,15 +833,18 @@ struct HostHandoffTests {
                     action: .edit(id: firstID, text: "changed remotely")))
                 #expect(remoteEdit.failureCode == nil)
                 snapshot = try await retried.snapshot("the changed legacy queue row") { $0.queue?.items.first?.text == "changed remotely" }
-                let stale = try await retried.queue(.sendNow(ids: [firstID]), from: snapshot)
+                let stale = try await retried.queue(.retryReviewed(id: firstID, token: initialReviewToken), from: snapshot)
                 #expect(stale.failureCode == "review_stale")
                 snapshot = try await retried.snapshot()
                 #expect(try await retried.queue(.edit(id: firstID, text: firstText), from: snapshot).failureCode == nil)
                 snapshot = try await retried.snapshot("the reviewed text to be restored") { $0.queue?.items.first?.text == firstText }
+                let exactReviewToken = try #require(snapshot.queue?.items.first?.localReviewToken)
                 let retryOperation = UUID()
-                let localRetry = try await retried.queue(.sendNow(ids: [firstID]), operationID: retryOperation, from: snapshot)
+                let localRetry = try await retried.queue(.retryReviewed(id: firstID, token: exactReviewToken),
+                                                         operationID: retryOperation, from: snapshot)
                 #expect(localRetry == .accepted(operationID: retryOperation))
-                #expect(try await retried.queue(.sendNow(ids: [firstID]), operationID: retryOperation, from: snapshot)
+                #expect(try await retried.queue(.retryReviewed(id: firstID, token: exactReviewToken),
+                                                 operationID: retryOperation, from: snapshot)
                         == .accepted(operationID: retryOperation))
                 let firstPrompt = try await retried.waitForStdin("prompt", count: 2)
                 #expect(firstPrompt["message"] as? String == firstText)
@@ -836,7 +855,8 @@ struct HostHandoffTests {
                     !$0.running && $0.queue?.items.map(\.text) == [secondText]
                 }
                 #expect(snapshot.queue?.paused == true)
-                let secondRetry = try await retried.queue(.sendNow(ids: [secondID]), from: snapshot)
+                let secondToken = try #require(snapshot.queue?.items.first { $0.id == secondID }?.localReviewToken)
+                let secondRetry = try await retried.queue(.retryReviewed(id: secondID, token: secondToken), from: snapshot)
                 #expect(secondRetry.failureCode == nil)
                 let secondPrompt: [String: Any]
                 do {

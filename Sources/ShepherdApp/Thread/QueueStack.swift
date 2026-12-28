@@ -189,9 +189,12 @@ final class QueueStackState {
     @ObservationIgnored private var hovers: [String: MessageHover] = [:]
     @ObservationIgnored private var deadlines: [String: ContinuousClock.Instant] = [:]
     @ObservationIgnored private var thumbnails: [UUID: [Image?]] = [:]
+    private(set) var reviewedAttachmentIDs: Set<String> = []
+    @ObservationIgnored private var retrying: Set<UUID> = []
 
     /// Something to show: a message, or an Undo row.
     var isVisible: Bool { !rows.isEmpty }
+    var hasSteerableQueued: Bool { visible.contains { $0.state == .queued && $0.localReviewToken == nil } }
 
     /// The queue as the store has it now. `images` are the ones this Mac sent with a message
     /// (`NativeThreadStore.queuedImages`), for the rows' thumbnails.
@@ -209,6 +212,11 @@ final class QueueStackState {
         if queue.isEmpty, undo.isEmpty, expanded { expanded = false }
         let live = Set(queue.map(\.id))
         if thumbnails.keys.contains(where: { !live.contains($0) }) { thumbnails = thumbnails.filter { live.contains($0.key) } }
+        let currentReviewImages = Set(queue.flatMap { message -> [String] in
+            guard let token = message.localReviewToken else { return [] }
+            return message.images.indices.map { NativeThreadImages.localReviewID(operation: message.id, token: token, index: $0) }
+        })
+        reviewedAttachmentIDs.formIntersection(currentReviewImages)
         derive()
     }
 
@@ -221,7 +229,8 @@ final class QueueStackState {
         if queued != queuedCount { queuedCount = queued }
     }
 
-    /// A message's chips: its images' names, with the thumbnails this Mac has (decoded once).
+    /// A message's chips: local images use this Mac's bytes; held review images get a thread-bound
+    /// identifier that the owner can open through the host's local-only image endpoint.
     private func attachments(_ message: NativeQueuedMessage) -> [SHQueueAttachment] {
         let elements = message.elements.enumerated().map { index, element in
             SHQueueAttachment(id: "\(message.id.uuidString)/element/\(index)", name: element.label, isElement: true)
@@ -233,9 +242,25 @@ final class QueueStackState {
             return value
         }()
         return elements + message.images.enumerated().map { index, image in
-            SHQueueAttachment(id: "\(message.id.uuidString)/\(index)", name: image.name ?? "Image",
-                              thumbnail: decoded.indices.contains(index) ? decoded[index] : nil)
+            let id = message.localReviewToken.map {
+                NativeThreadImages.localReviewID(operation: message.id, token: $0, index: index)
+            } ?? "\(message.id.uuidString)/\(index)"
+            return SHQueueAttachment(id: id, name: image.name ?? "Image",
+                                     thumbnail: decoded.indices.contains(index) ? decoded[index] : nil)
         }
+    }
+
+    func canRetryLocalReview(_ message: NativeQueuedMessage) -> Bool {
+        guard message.localReviewToken != nil else { return false }
+        return message.images.indices.allSatisfy {
+            reviewedAttachmentIDs.contains(NativeThreadImages.localReviewID(operation: message.id,
+                                                                              token: message.localReviewToken!, index: $0))
+        }
+    }
+
+    func reviewedLocalAttachment(_ id: String) {
+        reviewedAttachmentIDs.insert(id)
+        derive()
     }
 
     /// The row's pointer state; the row reads it, so a hover redraws only that row.
@@ -271,12 +296,20 @@ final class QueueStackState {
 
     func saveEdit(store: NativeThreadStore) {
         guard let id = editing else { return }
-        let original = queue.first { $0.id == id }?.text
+        let originalMessage = queue.first { $0.id == id }
+        let original = originalMessage?.text
         let text = NativeCaptureCard.queueEdited(draft, original: original ?? "")
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         editing = nil
         let changed = original != text
-        if changed { NativeQueueRules.edit(id, text: text, in: &queue) }
+        if changed {
+            if let originalMessage, let token = originalMessage.localReviewToken {
+                for index in originalMessage.images.indices {
+                    reviewedAttachmentIDs.remove(NativeThreadImages.localReviewID(operation: id, token: token, index: index))
+                }
+            }
+            NativeQueueRules.edit(id, text: text, in: &queue)
+        }
         derive()
         Task.immediate { changed ? await store.editQueued(id, text: text) : await store.holdQueued(id, false) }
     }
@@ -292,6 +325,7 @@ final class QueueStackState {
     /// first in the queue until it has), or, from a host that can't, steers them in. While pi is
     /// idle (a paused queue) the messages go now.
     func steer(_ ids: [UUID], running: Bool, store: NativeThreadStore) {
+        let ids = ids.filter { id in visible.first(where: { $0.id == id })?.localReviewToken == nil }
         guard !ids.isEmpty else { return }
         if running {
             if store.hostInterrupts { NativeQueueRules.interrupt(ids, in: &queue) } else { NativeQueueRules.steer(ids, in: &queue) }
@@ -306,7 +340,23 @@ final class QueueStackState {
 
     /// Steer all now (Send all now while pi is idle).
     func steerAll(running: Bool, store: NativeThreadStore) {
-        steer(visible.filter { $0.state == .queued }.map(\.id), running: running, store: store)
+        steer(visible.filter { $0.state == .queued && $0.localReviewToken == nil }.map(\.id), running: running, store: store)
+    }
+
+    /// Deliberate local Retry for the exact held row. It always uses sendNow, including while a
+    /// turn runs; generic Steer and Interrupt never receive reviewed rows.
+    func retryLocalReview(_ id: UUID, store: NativeThreadStore) {
+        guard !retrying.contains(id), let message = visible.first(where: { $0.id == id && $0.state == .queued }),
+              let token = message.localReviewToken, canRetryLocalReview(message) else { return }
+        retrying.insert(id)
+        removing.insert(id)
+        derive()
+        Task.immediate {
+            await store.retryReviewedQueuedNow(id, token: token)
+            retrying.remove(id)
+            removing.remove(id)
+            update(store.queue, images: store.queuedImages)
+        }
     }
 
     /// Back to the queue: a steering message returns as #1.
@@ -476,7 +526,9 @@ final class QueueStackState {
             edit(uuid, store: store)
             return .editor
         case .steer:
-            if queued { steer([uuid], running: running, store: store) }
+            if queued, visible.first(where: { $0.id == uuid })?.localReviewToken == nil {
+                steer([uuid], running: running, store: store)
+            }
             return running ? .row(id) : .composer
         case .leave:
             return .composer
@@ -490,6 +542,7 @@ final class QueueStackState {
 /// dock's card, under the subagents, while they show).
 struct QueueStackView: View {
     @Bindable var state: QueueStackState
+    @Environment(\.presentImages) private var presentImages
     let store: NativeThreadStore
     let running: Bool
     /// The thread has loaded since it came on screen: rows that arrive or leave move.
@@ -515,7 +568,8 @@ struct QueueStackView: View {
                      drop: state.dropSlot, framed: framed, afterGoalCheck: store.hasGoal, showsOptions: !readOnly,
                      onToggle: { withSHAnimation(.disclosure) { state.collapsed.toggle() } }) {
             ForEach(rows) { row in
-                QueueRowView(row: row, hover: state.hover(row.id), focused: focusedRow.wrappedValue == row.id, running: running,
+                let displayRow = rowWithOpenAttachments(row)
+                QueueRowView(row: displayRow, hover: state.hover(row.id), focused: focusedRow.wrappedValue == row.id, running: running,
                              lift: state.dragging == row.id ? state.translation : nil, shift: state.shift(row.id),
                              total: state.queuedCount, steerShortcut: keys.display(.alternateSend),
                              deleteShortcut: keys.display(.deleteQueued), draft: $state.draft, actions: actions, readOnly: readOnly)
@@ -541,7 +595,8 @@ struct QueueStackView: View {
                     .shTransition(.list, insertion: .bottom, removal: .top)
             }
         } options: {
-            QueueOptions(running: running, hasQueued: state.queuedCount > 0, mode: store.queueMode ?? .all,
+            QueueOptions(running: running, hasQueued: state.queuedCount > 0, hasSteerableQueued: state.hasSteerableQueued,
+                         mode: store.queueMode ?? .all,
                          steerAll: { state.steerAll(running: running, store: store) },
                          setMode: { mode in Task.immediate { await store.setQueueMode(mode) } },
                          clear: { state.clear(store: store) })
@@ -568,6 +623,36 @@ struct QueueStackView: View {
         if case .editing = row.kind { true } else { false }
     }
 
+    private func rowWithOpenAttachments(_ row: QueueRowModel) -> QueueRowModel {
+        guard !readOnly else { return row }
+        var copy = row
+        copy.attachments = row.attachments.map { attachment in
+            guard attachment.id.hasPrefix("queue-review|") else { return attachment }
+            var opened = attachment
+            opened.open = { openReviewAttachment(attachment.id) }
+            return opened
+        }
+        return copy
+    }
+
+    /// Fetches an exact held attachment through the local thread store, then opens its verified
+    /// bytes in the standard viewer. A refusal leaves the row queued and Retry disabled.
+    private func openReviewAttachment(_ imageID: String) {
+        let parts = imageID.split(separator: "|", omittingEmptySubsequences: false)
+        guard parts.count == 4, let operationID = UUID(uuidString: String(parts[1])), let index = Int(parts[3]), index >= 0,
+              let message = store.queue.first(where: { $0.id == operationID }),
+              let token = message.localReviewToken, token == String(parts[2]), message.images.indices.contains(index) else { return }
+        let metadata = message.images[index]
+        let ref = NativeImageRef(id: imageID, mimeType: metadata.mimeType)
+        Task {
+            guard case .image(let data) = await store.images.image(ref) else { return }
+            state.reviewedLocalAttachment(imageID)
+            let image = ViewerImage(id: imageID, name: metadata.name ?? "Image", data: data, mimeType: metadata.mimeType,
+                                    pixels: ViewerImage.acceptedSize(data))
+            presentImages(ImageViewerState(images: [image], origin: "Held message · Waiting to retry"))
+        }
+    }
+
     private func move(focus: QueueFocus) {
         switch focus {
         case .row(let id): focusedRow.wrappedValue = id
@@ -588,6 +673,7 @@ struct QueueRowActions {
     let focusComposer: () -> Void
 
     func steer(_ id: UUID) { state.steer([id], running: running, store: store) }
+    func retry(_ id: UUID) { state.retryLocalReview(id, store: store) }
     func subagent(_ id: UUID) { Task { await store.runQueuedInSubagent(id) } }
     func edit(_ id: UUID) { state.edit(id, store: store) }
     func delete(_ id: UUID) { state.delete(id, store: store) }
@@ -661,22 +747,26 @@ struct QueueRowView: View, Equatable {
 
     @ViewBuilder private func message(_ kind: SHQueueRow.Kind) -> some View {
         let id = readOnly ? nil : row.message?.id
+        let localReview = row.message?.localReviewToken != nil
+        let retryEnabled = row.message.map(actions.state.canRetryLocalReview) ?? false
         // A capture waits as "Capture 0:33" and its note: its block and images are the agent's.
         let text = NativeCaptureCard.queuePreview(row.message?.text ?? "")
         let steering = kind == .steering
         SHQueueRow(text, attachments: row.attachments, kind: kind, hovering: hover.hovering, focused: focused, lifted: lift != nil,
                    actions: SHQueueRowActions(
-                    steer: id.map { id in { actions.steer(id) } },
+                    steer: localReview ? nil : id.map { id in { actions.steer(id) } },
                     steerLabel: running ? "Steer now" : "Send now",
                     steerShortcut: steerShortcut,
                     steerHelp: running ? NativeSendChoice.steerNowHelp : "Send this now",
+                    retry: localReview ? id.map { id in { actions.retry(id) } } : nil,
+                    retryEnabled: retryEnabled,
                     // The next message to go wears Steer now at rest while pi works; idle, nothing changes.
                     steerLabelled: running && kind == .queued(number: 1),
                     edit: id.map { id in { actions.edit(id) } },
                     delete: id.map { id in { actions.delete(id) } },
                     deleteShortcut: deleteShortcut,
                     back: id.map { id in { actions.unsteer(id) } },
-                    subagent: actions.store.supportsQueueSubagent ? id.map { id in { actions.subagent(id) } } : nil),
+                    subagent: !localReview && actions.store.supportsQueueSubagent ? id.map { id in { actions.subagent(id) } } : nil),
                    drag: steering || readOnly ? nil : SHQueueDrag(changed: { actions.drag(row.id, $0) }, ended: { actions.endDrag(row.id, $0) }))
             // The lifted row follows the pointer exactly.
             .transaction(value: lift) { if lift != nil { $0.animation = nil } }
@@ -687,8 +777,15 @@ struct QueueRowView: View, Equatable {
                     if steering {
                         Button("Back to the queue") { actions.unsteer(id) }
                     } else {
-                        Button(running ? "Steer now" : "Send now") { actions.steer(id) }
-                        if actions.store.supportsQueueSubagent { Button("Run in subagent") { actions.subagent(id) } }
+                        if localReview {
+                            Button("Retry", action: { actions.retry(id) }).disabled(!retryEnabled)
+                        } else {
+                            Button(running ? "Steer now" : "Send now") { actions.steer(id) }
+                        }
+                        if !localReview && actions.store.supportsQueueSubagent { Button("Run in subagent") { actions.subagent(id) } }
+                        ForEach(row.attachments.filter { $0.open != nil }) { attachment in
+                            Button("Open \(attachment.name)") { attachment.open?() }
+                        }
                         Button("Edit") { actions.edit(id) }
                         Button("Delete") { actions.delete(id) }
                         Button("Move up") { actions.move(id, by: -1) }
@@ -710,6 +807,7 @@ struct QueueRowView: View, Equatable {
 private struct QueueOptions: View {
     let running: Bool
     let hasQueued: Bool
+    let hasSteerableQueued: Bool
     let mode: NativeQueueMode
     let steerAll: () -> Void
     let setMode: (NativeQueueMode) -> Void
@@ -719,7 +817,7 @@ private struct QueueOptions: View {
         Button(action: steerAll) {
             Label(running ? "Steer all now" : "Send all now", systemImage: running ? "arrow.turn.down.right" : "arrow.up")
         }
-        .disabled(!hasQueued)
+        .disabled(!hasSteerableQueued)
         .help(running ? NativeSendChoice.steerAllNowHelp : "Send these now, in order")
         .accessibilityHint(running ? NativeSendChoice.steerAllNowHelp : "Send these now, in order")
         Divider()

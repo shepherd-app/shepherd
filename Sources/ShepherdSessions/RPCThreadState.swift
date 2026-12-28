@@ -174,6 +174,16 @@ final class RPCThreadState {
         let check: () -> Bool
     }
     private var heldTransportAuthorizations: [UUID: HeldTransportAuthorization] = [:]
+    /// Capabilities for queued attachments are local to this exact thread instance.
+    let localReviewImageNamespace = UUID()
+
+    /// A stable, opaque capability for one payload in this thread instance. Recomputed for every
+    /// queue snapshot and every image chunk, so replacing text or image bytes invalidates old IDs.
+    func localReviewImageToken(for item: QueueItem) -> String {
+        var data = Data("\(localReviewImageNamespace.uuidString)|\(piSessionID)|\(item.entry.id.uuidString)|".utf8)
+        data.append(Self.heldSendFingerprint(item))
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
     /// The held messages pi never read (it stopped before the thread served).
     var unreadOpeningPrompts: [QueueItem] { openingPrompts }
     /// The surviving checks for the unread held sends from remote clients, for the server to keep
@@ -1583,7 +1593,7 @@ final class RPCThreadState {
                 completion(.failure(code: "stale_session", message: "Refresh the thread before acting."))
                 return
             }
-            serveImage(imageID, offset: offset, completion: completion)
+            serveImage(imageID, offset: offset, localReviewRetry: localReviewRetry, completion: completion)
         case .subagentTranscript(let expectedSessionID, let runID, let beforeEntryID):
             guard expectedSessionID == piSessionID else {
                 completion(.failure(code: "stale_session", message: "Refresh the thread before acting."))
@@ -2005,8 +2015,25 @@ final class RPCThreadState {
     /// file its own copy of the reply names (`ReplyImages`). Server queue in, server
     /// queue out: the decode, the hash and the header read run on a utility queue, and the answer is given only if the session
     /// is still the one asked about.
-    private func serveImage(_ imageID: String, offset: Int, completion: @escaping (NativeThreadResult) -> Void) {
+    private func serveImage(_ imageID: String, offset: Int, localReviewRetry: Bool,
+                            completion: @escaping (NativeThreadResult) -> Void) {
         let notHere = NativeThreadResult.failure(code: NativeImageCode.unknown, message: "That image is not in this thread.")
+        if imageID.hasPrefix("queue-review|") {
+            guard localReviewRetry, offset >= 0 else { completion(notHere); return }
+            let parts = imageID.split(separator: "|", omittingEmptySubsequences: false)
+            guard parts.count == 4, let operationID = UUID(uuidString: String(parts[1])),
+                  parts[2].count == 64, parts[2].allSatisfy(\.isHexDigit),
+                  let index = Int(parts[3]), index >= 0,
+                  let item = items.first(where: { $0.entry.id == operationID && $0.reviewFingerprint != nil }),
+                  String(parts[2]) == localReviewImageToken(for: item), item.images.indices.contains(index) else {
+                completion(notHere)
+                return
+            }
+            let image = item.images[index]
+            completion(ThreadImages.chunk(imageID, mimeType: image.mimeType, data: image.data, offset: offset).map { .imageChunk(value: $0) }
+                       ?? notHere)
+            return
+        }
         // An open question's picture, held here rather than in pi's history.
         if let data = questionPictureData.values.lazy.compactMap({ $0[imageID] }).first {
             completion(ThreadImages.chunk(imageID, mimeType: "image/png", data: data, offset: offset).map { .imageChunk(value: $0) }
@@ -2416,13 +2443,26 @@ final class RPCThreadState {
         commit()
     }
 
+    /// Drops every delivery capability for an item moved into local review.
+    func revokeHeldSendAuthorization(_ id: UUID) {
+        heldAuthorizations[id] = nil
+        heldTransportAuthorizations[id] = nil
+        stagingOpenings.removeAll { $0.entry.id == id }
+    }
+
     /// Holds `item` until the thread serves (once per id), or sends it now when it does.
     /// A transferred check is grant-level (it survived a restart already): keep it for the next one too.
     func hold(_ original: QueueItem, authorization: (() -> Bool)? = nil) {
         var item = original
-        if item.operationFingerprint == nil { item.operationFingerprint = Self.heldSendFingerprint(item) }
+        let fingerprint = Self.heldSendFingerprint(item)
+        if let cached = item.operationFingerprint, cached != fingerprint {
+            item.reviewFingerprint = item.reviewFingerprint ?? fingerprint
+        }
+        item.operationFingerprint = fingerprint
         registerHeldOperation(item.entry.id, fingerprint: item.operationFingerprint)
-        if let authorization {
+        if item.reviewFingerprint != nil {
+            revokeHeldSendAuthorization(item.entry.id)
+        } else if let authorization {
             heldAuthorizations[item.entry.id] = authorization
             heldTransportAuthorizations[item.entry.id] = HeldTransportAuthorization(
                 fingerprint: item.operationFingerprint ?? Self.heldSendFingerprint(item), check: authorization)
@@ -2521,17 +2561,26 @@ final class RPCThreadState {
     /// A held message that pi refused gives back the design references' copies it carried (`onDesignPayloadsWithdrawn`).
     /// Its sender was already told it was taken, so the thread says why it wasn't, with its words.
     private func deliverOpeningPrompt(_ item: QueueItem, attempt: Int = 0, then next: @escaping () -> Void = {}) {
+        let id = item.entry.id
         if item.reviewFingerprint != nil {
+            heldAuthorizations[id] = nil
+            heldTransportAuthorizations[id] = nil
+            stagingOpenings.removeAll { $0.entry.id == id }
             holdForLocalReview(item)
             next()
             return
         }
-        let sessionID = session.id, id = item.entry.id, generation = generation
-        if let transport = heldTransportAuthorizations[id],
-           transport.fingerprint != (item.operationFingerprint ?? Self.heldSendFingerprint(item)) {
+        let sessionID = session.id, generation = generation
+        let currentFingerprint = Self.heldSendFingerprint(item)
+        if item.operationFingerprint.map({ $0 != currentFingerprint }) == true
+            || heldTransportAuthorizations[id].map({ $0.fingerprint != currentFingerprint }) == true {
             heldAuthorizations[id] = nil
             heldTransportAuthorizations[id] = nil
-            holdForLocalReview(item)
+            var uncertain = item
+            uncertain.operationFingerprint = currentFingerprint
+            uncertain.reviewFingerprint = uncertain.reviewFingerprint ?? currentFingerprint
+            stagingOpenings.removeAll { $0.entry.id == id }
+            holdForLocalReview(uncertain)
             next()
             return
         }

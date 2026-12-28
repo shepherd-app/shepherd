@@ -1372,15 +1372,21 @@ public final class SessionServer: @unchecked Sendable {
                       transportAuthorization: @escaping () -> Bool, remoteHeld: Bool) -> NativeThreadResult {
         var item = source
         item.sendDelivery = item.sendDelivery ?? .followUp
-        let fingerprint = item.operationFingerprint ?? RPCThreadState.heldSendFingerprint(item)
+        let fingerprint = RPCThreadState.heldSendFingerprint(item)
+        let staleFingerprint = item.operationFingerprint.map { $0 != fingerprint } ?? false
         item.operationFingerprint = fingerprint
+        if staleFingerprint { item.reviewFingerprint = item.reviewFingerprint ?? fingerprint }
         let key = WaitingForPiSendKey(agentID: agentID, operationID: item.entry.id)
 
         if let index = waitingForPi[agentID]?.firstIndex(where: { $0.entry.id == item.entry.id }),
            var existing = waitingForPi[agentID]?[index] {
-            let prior = existing.operationFingerprint ?? RPCThreadState.heldSendFingerprint(existing)
+            let prior = RPCThreadState.heldSendFingerprint(existing)
             guard prior == fingerprint else {
                 return .failure(code: "operation_conflict", message: "Operation ID was reused with a different payload.")
+            }
+            if existing.operationFingerprint.map({ $0 != prior }) == true {
+                existing.reviewFingerprint = existing.reviewFingerprint ?? prior
+                waitingForPiAuthorizations[key] = nil
             }
             existing.operationFingerprint = prior
             waitingForPi[agentID]?[index] = existing
@@ -1391,16 +1397,20 @@ public final class SessionServer: @unchecked Sendable {
            let sessionID = tab.layout.leaf(withID: paneID)?.sessionID,
            let index = keptStarts[sessionID]?.openingPrompts.firstIndex(where: { $0.entry.id == item.entry.id }),
            let existing = keptStarts[sessionID]?.openingPrompts[index] {
-            let prior = existing.operationFingerprint ?? RPCThreadState.heldSendFingerprint(existing)
+            let prior = RPCThreadState.heldSendFingerprint(existing)
             guard prior == fingerprint else {
                 return .failure(code: "operation_conflict", message: "Operation ID was reused with a different payload.")
+            }
+            if existing.operationFingerprint.map({ $0 != prior }) == true {
+                keptStarts[sessionID]?.openingPrompts[index].reviewFingerprint = existing.reviewFingerprint ?? prior
+                waitingForPiAuthorizations[key] = nil
             }
             keptStarts[sessionID]?.openingPrompts[index].operationFingerprint = prior
             return .accepted(operationID: item.entry.id)
         }
 
         waitingForPi[agentID, default: []].append(item)
-        if remoteHeld {
+        if remoteHeld && !staleFingerprint && item.reviewFingerprint == nil {
             waitingForPiAuthorizations[key] = RPCThreadState.HeldTransportAuthorization(
                 fingerprint: fingerprint, check: transportAuthorization)
         }
@@ -1425,9 +1435,19 @@ public final class SessionServer: @unchecked Sendable {
             thread.holdForLocalReview(item)
             return
         }
-        let fingerprint = item.operationFingerprint ?? RPCThreadState.heldSendFingerprint(item)
-        if let authorization, authorization.fingerprint != fingerprint {
-            thread.holdForLocalReview(item)
+        let fingerprint = RPCThreadState.heldSendFingerprint(item)
+        let cachedFingerprintIsStale = item.operationFingerprint.map { $0 != fingerprint } ?? false
+        if cachedFingerprintIsStale || authorization.map({ $0.fingerprint != fingerprint }) == true {
+            var uncertain = item
+            uncertain.operationFingerprint = fingerprint
+            uncertain.reviewFingerprint = fingerprint
+            thread.holdForLocalReview(uncertain)
+            return
+        }
+        if item.operationFingerprint == nil {
+            var canonical = item
+            canonical.operationFingerprint = fingerprint
+            thread.hold(canonical, authorization: authorization?.check)
             return
         }
         thread.hold(item, authorization: authorization?.check)
@@ -15113,16 +15133,23 @@ extension SessionServer {
         func prepared(_ source: RPCThreadState.QueueItem, for agentID: AgentID) -> (RPCThreadState.QueueItem, Bool) {
             var item = source
             item.sendDelivery = item.sendDelivery ?? .followUp
-            item.operationFingerprint = item.operationFingerprint ?? RPCThreadState.heldSendFingerprint(item)
+            let currentFingerprint = RPCThreadState.heldSendFingerprint(item)
+            let hasStaleFingerprint = item.operationFingerprint.map { $0 != currentFingerprint } ?? false
+            item.operationFingerprint = currentFingerprint
             let keyMatches = held.remoteHeldByThread?.filter { $0.agentID == agentID && $0.operationID == item.entry.id } ?? []
-            if keyMatches.contains(where: { $0.fingerprint == item.operationFingerprint }) { return (item, true) }
+            if hasStaleFingerprint {
+                item.reviewFingerprint = item.reviewFingerprint ?? currentFingerprint
+                return (item, false)
+            }
+            if item.reviewFingerprint != nil { return (item, false) }
+            if keyMatches.contains(where: { $0.fingerprint == currentFingerprint }) { return (item, true) }
             if !keyMatches.isEmpty {
-                item.reviewFingerprint = item.reviewFingerprint ?? RPCThreadState.heldSendFingerprint(item)
+                item.reviewFingerprint = item.reviewFingerprint ?? currentFingerprint
             } else if held.remoteHeldByThread == nil, let remoteHeld = held.remoteHeld, remoteHeld.contains(item.entry.id) {
                 if operationCounts[item.entry.id, default: 0] == 1 { return (item, true) }
-                item.reviewFingerprint = item.reviewFingerprint ?? RPCThreadState.heldSendFingerprint(item)
+                item.reviewFingerprint = item.reviewFingerprint ?? currentFingerprint
             } else if held.remoteHeldByThread == nil && held.remoteHeld == nil {
-                item.reviewFingerprint = item.reviewFingerprint ?? RPCThreadState.heldSendFingerprint(item)
+                item.reviewFingerprint = item.reviewFingerprint ?? currentFingerprint
             }
             return (item, false)
         }

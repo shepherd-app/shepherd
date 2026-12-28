@@ -141,24 +141,30 @@ extension RPCThreadState {
         let needsReview = items.contains { $0.reviewFingerprint != nil }
         let notice: String? = needsReview ? Self.localReviewNotice
             : uncertain ? "Subagent startup outcome is unknown. Retry Run in subagent, or check the tray before deleting the message." : queueNotice
-        return NativeQueue(items: items.map(\.entry), mode: effectiveMode,
+        return NativeQueue(items: items.map { item in
+            var entry = item.entry
+            entry.localReviewToken = item.reviewFingerprint == nil ? nil : localReviewImageToken(for: item)
+            return entry
+        }, mode: effectiveMode,
                            paused: (paused || uncertain || needsReview) && !items.isEmpty, notice: items.isEmpty ? nil : notice)
     }
 
-    static let localReviewNotice = "A message from an older host needs review on this Mac. Check its text and attachments, then Send now to retry it."
+    static let localReviewNotice = "A message needs review on this Mac. Check its text and attachments, then Retry it here."
 
-    /// Keeps an unproven legacy send visible in the ordinary queue. It stays paused through
-    /// startup, model changes, new input and recovery until the local user chooses Send now.
+    /// Keeps an unproven send visible in the ordinary queue. It stays paused through startup,
+    /// model changes, new input and recovery until the local user explicitly retries it.
     @discardableResult
     func holdForLocalReview(_ source: QueueItem) -> Bool {
+        revokeHeldSendAuthorization(source.entry.id)
         func reviewed(_ source: QueueItem) -> QueueItem {
             var item = source
             item.entry.state = .queued
             item.entry.held = false
             item.holdUntil = nil
             item.sendDelivery = item.sendDelivery ?? .followUp
-            item.operationFingerprint = item.operationFingerprint ?? RPCThreadState.heldSendFingerprint(item)
-            item.reviewFingerprint = item.reviewFingerprint ?? RPCThreadState.heldSendFingerprint(item)
+            let fingerprint = RPCThreadState.heldSendFingerprint(item)
+            item.operationFingerprint = fingerprint
+            item.reviewFingerprint = item.reviewFingerprint ?? fingerprint
             return item
         }
         if let index = items.firstIndex(where: { $0.entry.id == source.entry.id }) {
@@ -439,6 +445,7 @@ extension RPCThreadState {
         }
         let reviewIDs: [UUID] = switch action {
         case .sendNow(let ids), .steer(let ids), .interrupt(let ids): ids
+        case .retryReviewed(let id, _): [id]
         case .subagent(let id): [id]
         case .delete(let id): [id]
         case .clear: items.filter { $0.reviewFingerprint != nil && $0.entry.state == .queued }.map(\.entry.id)
@@ -448,6 +455,7 @@ extension RPCThreadState {
         if !reviewed.isEmpty {
             let localReviewAction: Bool = switch action {
             case .sendNow: localReviewRetry
+            case .retryReviewed: localReviewRetry
             case .steer: localReviewRetry && reviewedRetrySteer
             case .delete, .clear: localReviewRetry
             default: false
@@ -459,14 +467,25 @@ extension RPCThreadState {
             }
             let checksExactReview: Bool
             if case .sendNow = action { checksExactReview = true }
+            else if case .retryReviewed = action { checksExactReview = true }
             else { checksExactReview = reviewedRetrySteer }
             if checksExactReview {
+                if case .retryReviewed(let id, let token) = action {
+                    guard reviewed.count == 1, let item = reviewed.first, item.entry.id == id,
+                          token == localReviewImageToken(for: item),
+                          let index = items.firstIndex(where: { $0.entry.id == id && $0.reviewFingerprint != nil }) else {
+                        completion(.failure(code: "review_stale", message: "This message changed after review. Reopen it on the owning Mac before retrying."))
+                        return
+                    }
+                    items[index].reviewFingerprint = RPCThreadState.heldSendFingerprint(items[index])
+                } else {
                 guard reviewed.allSatisfy({ item in
                     item.reviewFingerprint == RPCThreadState.heldSendFingerprint(item)
                         && (!reviewedRetrySteer || reviewedRetryFingerprints[item.entry.id] == item.reviewFingerprint)
                 }) else {
                     completion(.failure(code: "review_stale", message: "This message changed after review. Reopen it on the owning Mac before retrying."))
                     return
+                }
                 }
             }
         }
@@ -636,6 +655,20 @@ extension RPCThreadState {
                 return (item.entry.id, fingerprint)
             })
             sendQueuedNow(ids, operationID: operationID, localReviewRetry: localReviewRetry,
+                          reviewedRetryFingerprints: approved, completion: completion)
+        case .retryReviewed(let id, let token):
+            guard localReviewRetry else {
+                completion(.failure(code: "local_review_required", message: "Review this message on its owning Mac before retrying."))
+                return
+            }
+            guard let item = items.first(where: { $0.entry.id == id && $0.entry.state == .queued && $0.reviewFingerprint != nil }),
+                  token == localReviewImageToken(for: item) else {
+                completion(.failure(code: "review_stale", message: "This message changed after review. Reopen it on the owning Mac before retrying."))
+                return
+            }
+            let fingerprint = RPCThreadState.heldSendFingerprint(item)
+            let approved = [id: fingerprint]
+            sendQueuedNow([id], operationID: operationID, localReviewRetry: true,
                           reviewedRetryFingerprints: approved, completion: completion)
         case .interrupt(let ids):
             if items.contains(where: { ids.contains($0.entry.id) && $0.entry.state == .queued }) { interruptGoal() }

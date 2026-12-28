@@ -30,6 +30,12 @@ struct QueueSteerNowTests {
         }
     }
 
+    @Test func aReviewedRowOpensItsRemoteAttachmentThenRetriesLocallyDuringARun() async {
+        await #expect(processExitsWith: .success) {
+            await recordingErrors { try await Self.retryingReviewedAttachmentFromTheStack() }
+        }
+    }
+
     @MainActor
     private final class Log {
         var steered = 0
@@ -106,5 +112,40 @@ struct QueueSteerNowTests {
         }
         try await thread.settle()
         #expect(thread.host.sends.isEmpty, "Steer now sent nothing new: it moved a queued message")
+    }
+
+    /// The real Mac row fetches an attachment that this client did not send, opens it through the
+    /// local image viewer route, then uses the explicit Retry action while pi is running. It never
+    /// goes through the row's generic Steer/Interrupt action.
+    @MainActor
+    static func retryingReviewedAttachmentFromTheStack() async throws {
+        AccessibilityNode.enable()
+        let operation = UUID()
+        let token = String(repeating: "a", count: 64)
+        let image = NSBitmapImageRep(data: NSImage(size: NSSize(width: 8, height: 8), flipped: false) { rect in
+            NSColor.systemTeal.setFill(); rect.fill(); return true
+        }.tiffRepresentation!)!.representation(using: .png, properties: [:])!
+        let message = NativeQueuedMessage(id: operation, text: "review this remote attachment",
+            images: [NativeQueuedImage(mimeType: "image/png", name: "remote.png")],
+            sentAt: 0, localReviewToken: token)
+        let thread = QueueThread(queue: [message], interrupts: true, queuedImageBytes: [operation: [image]])
+        defer { thread.close() }
+        try await thread.waitUntilReady()
+        #expect(!thread.state.canRetryLocalReview(message), "an attachment must be opened before Retry is enabled")
+        let actions = ControlPress.actions(onLabelContaining: "Queued 1 of 1", under: thread.window.host)
+        #expect(actions.contains("Retry") && !actions.contains("Steer now"), "the reviewed row exposes local Retry only: \(actions)")
+
+        try ControlPress.perform("Open remote.png", onLabelContaining: "Queued 1 of 1", under: thread.window.host)
+        try await eventuallyOnMain("the remote attachment to load and be opened") {
+            thread.state.canRetryLocalReview(thread.host.queue[0])
+        }
+        try ControlPress.perform("Retry", onLabelContaining: "Queued 1 of 1", under: thread.window.host)
+        try await eventuallyOnMain("one token-bound local Retry request") {
+            thread.host.actions.contains { if case .retryReviewed(let id, let supplied) = $0 { id == operation && supplied == token } else { false } }
+        }
+        #expect(thread.host.actions.filter { if case .retryReviewed(let id, let supplied) = $0 { id == operation && supplied == token } else { false } }.count == 1)
+        #expect(!thread.host.actions.contains { if case .sendNow = $0 { true } else { false } })
+        #expect(!thread.host.actions.contains { if case .interrupt = $0 { true } else { false } })
+        #expect(!thread.host.actions.contains { if case .steer = $0 { true } else { false } })
     }
 }

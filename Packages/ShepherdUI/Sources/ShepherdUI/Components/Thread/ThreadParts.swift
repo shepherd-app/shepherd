@@ -354,19 +354,41 @@ public struct SHAttachmentChip: View {
         let compact = size == .compact
         HStack(spacing: compact ? SH.Space.xs : SH.Space.s) {
             if let thumbnail {
-                thumbnail
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .frame(width: SHQueueMetrics.chipThumbnail, height: SHQueueMetrics.chipThumbnail)
-                    .background(sh.bgSunken)
-                    .clipShape(RoundedRectangle(cornerRadius: SHQueueMetrics.chipThumbnailRadius))
-                    .accessibilityHidden(true)
+                if let open {
+                    Button(action: open) {
+                        thumbnail
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                            .frame(width: SHQueueMetrics.chipThumbnail, height: SHQueueMetrics.chipThumbnail)
+                            .background(sh.bgSunken)
+                            .clipShape(RoundedRectangle(cornerRadius: SHQueueMetrics.chipThumbnailRadius))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Open \(name)")
+                    .help("Open and inspect this held attachment")
+                } else {
+                    thumbnail
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: SHQueueMetrics.chipThumbnail, height: SHQueueMetrics.chipThumbnail)
+                        .background(sh.bgSunken)
+                        .clipShape(RoundedRectangle(cornerRadius: SHQueueMetrics.chipThumbnailRadius))
+                        .accessibilityHidden(true)
+                }
             } else {
-                Image(systemName: compact ? "photo" : "doc")
+                let glyph = Image(systemName: compact ? "photo" : "doc")
                     .font(.system(size: compact ? 11 : 10, weight: .medium))
                     .foregroundStyle(sh.textSecondary)
                     .frame(width: 12, height: 12)
                     .accessibilityHidden(true)
+                if let open {
+                    Button(action: open) { glyph }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Open \(name)")
+                        .help("Open and inspect this held attachment")
+                } else {
+                    glyph
+                }
             }
             HStack(spacing: 0) {
                 if let prefix { Text(prefix).foregroundStyle(sh.textTertiary) }

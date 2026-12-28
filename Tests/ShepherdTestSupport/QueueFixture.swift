@@ -13,12 +13,14 @@ public final class QueueFixture {
     public private(set) var sends: [(text: String, delivery: NativeThreadDelivery)] = []
     public private(set) var aborts = 0
     private var deleted: [UUID: NativeQueuedMessage] = [:]
+    private let queuedImageBytes: [UUID: [Data]]
 
-    public init(_ snapshot: NativeThreadSnapshot) {
+    public init(_ snapshot: NativeThreadSnapshot, queuedImageBytes: [UUID: [Data]] = [:]) {
         var snapshot = snapshot
         if snapshot.queue == nil { snapshot.queue = NativeQueue(mode: .all) }
         if !snapshot.supportedActions.contains("queue") { snapshot.supportedActions.append("queue") }
         self.snapshot = snapshot
+        self.queuedImageBytes = queuedImageBytes
     }
 
     /// Queued messages sent `minutes` ago, in order; `steering` of them first, as steering.
@@ -58,6 +60,18 @@ public final class QueueFixture {
         case .abort(_, _, let operation):
             aborts += 1
             return .accepted(operationID: operation)
+        case .image(_, let imageID, let offset):
+            let parts = imageID.split(separator: "|", omittingEmptySubsequences: false)
+            guard parts.count == 4, parts[0] == "queue-review", let operation = UUID(uuidString: String(parts[1])),
+                  let index = Int(parts[3]), index >= 0, offset >= 0,
+                  let row = queue.first(where: { $0.id == operation && $0.localReviewToken == String(parts[2]) }),
+                  row.images.indices.contains(index), let bytes = queuedImageBytes[operation], bytes.indices.contains(index),
+                  offset < bytes[index].count else {
+                return .failure(code: NativeImageCode.unknown, message: "That image is not in this thread.")
+            }
+            let data = bytes[index], end = min(data.count, offset + NativeImage.chunkBytes)
+            return .imageChunk(value: NativeImageChunk(imageID: imageID, mimeType: row.images[index].mimeType,
+                                                        totalBytes: data.count, offset: offset, data: data.subdata(in: offset..<end)))
         default:
             return .snapshot(value: snapshot)
         }
@@ -85,6 +99,7 @@ public final class QueueFixture {
         case .hold(let id, let held): NativeQueueRules.hold(id, held, in: &items)
         case .setMode(let chosen): mode = chosen ?? .all
         case .sendNow(let ids): items.removeAll { ids.contains($0.id) }
+        case .retryReviewed(let id, _): items.removeAll { $0.id == id }
         case .subagent(let id): items.removeAll { $0.id == id }
         }
         change(items, mode: mode)
