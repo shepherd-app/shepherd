@@ -24,6 +24,8 @@ public struct ThreadActivityLine<OutputSheet: View>: View, Equatable {
     /// False while the thread is kept mounted behind the one on screen: it presents nothing.
     let presents: Bool
     private let didPrepareInputs: ((Int) -> Void)?
+    /// Renders images returned by computer-use calls inside the expanded activity details.
+    private let imageDetails: ((NativeActivityCall) -> AnyView)?
     private let outputSheet: (ThreadToolOutput, @escaping () -> Void) -> OutputSheet
     @State private var expanded: Bool
     @State private var expandedCalls: Set<String>
@@ -35,11 +37,13 @@ public struct ThreadActivityLine<OutputSheet: View>: View, Equatable {
     /// diagnostic: how many calls an opened line prepared.
     public init(burst: NativeActivityBurst, review: ((String) -> Void)? = nil, expanded: Bool = false, expandedCalls: Set<String> = [],
                 presents: Bool = true, didPrepareInputs: ((Int) -> Void)? = nil,
+                imageDetails: ((NativeActivityCall) -> AnyView)? = nil,
                 @ViewBuilder sheet: @escaping (ThreadToolOutput, @escaping () -> Void) -> OutputSheet) {
         self.burst = burst
         self.review = review
         self.presents = presents
         self.didPrepareInputs = didPrepareInputs
+        self.imageDetails = imageDetails
         outputSheet = sheet
         _expanded = State(initialValue: expanded)
         _expandedCalls = State(initialValue: expandedCalls)
@@ -47,6 +51,7 @@ public struct ThreadActivityLine<OutputSheet: View>: View, Equatable {
 
     nonisolated public static func == (lhs: ThreadActivityLine, rhs: ThreadActivityLine) -> Bool {
         lhs.burst == rhs.burst && (lhs.review == nil) == (rhs.review == nil) && lhs.presents == rhs.presents
+            && (lhs.imageDetails == nil) == (rhs.imageDetails == nil)
     }
 
     public var body: some View {
@@ -60,7 +65,7 @@ public struct ThreadActivityLine<OutputSheet: View>: View, Equatable {
             if expanded {
                 // The mounted disclosure state, not the initializer's seed, owns preparation.
                 ActivityCallDetails(calls: burst.calls, steps: burst.steps, review: review, expandedCalls: $expandedCalls,
-                                    seedScripts: $seedScripts, sheet: $sheet, didPrepareInputs: didPrepareInputs)
+                                    seedScripts: $seedScripts, sheet: $sheet, didPrepareInputs: didPrepareInputs, imageDetails: imageDetails)
                     .padding(.vertical, SH.Space.xxs)
                     .shTransition(.disclosure)
             }
@@ -113,19 +118,22 @@ private struct ActivityCallDetails: View {
     let review: ((String) -> Void)?
     private let inputRows: [String: SHActivityCallRow]
     private let inputTexts: [String: String]
+    private let imageDetails: ((NativeActivityCall) -> AnyView)?
     @Binding var expandedCalls: Set<String>
     @Binding var seedScripts: Bool
     @Binding var sheet: ThreadToolOutput?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(calls: [NativeActivityCall], steps: [NativeActivityStep], review: ((String) -> Void)?, expandedCalls: Binding<Set<String>>,
-         seedScripts: Binding<Bool>, sheet: Binding<ThreadToolOutput?>, didPrepareInputs: ((Int) -> Void)?) {
+         seedScripts: Binding<Bool>, sheet: Binding<ThreadToolOutput?>, didPrepareInputs: ((Int) -> Void)?,
+         imageDetails: ((NativeActivityCall) -> AnyView)?) {
         self.calls = calls
         self.steps = steps
         self.review = review
         _expandedCalls = expandedCalls
         _seedScripts = seedScripts
         _sheet = sheet
+        self.imageDetails = imageDetails
         #if DEBUG
         didPrepareInputs?(calls.count)
         #endif
@@ -150,22 +158,29 @@ private struct ActivityCallDetails: View {
     }
 
     var body: some View {
-        SHActivityCalls(steps: steps.flatMap { step -> [SHActivityStep] in
-            switch step {
-            case .thought(let thought):
-                // Built when the line opens; a thought is short.
-                return [.thought(SHActivityThought(id: thought.id, blocks: ProseBlocks.styled(thought.blocks)))]
-            case .call(let call):
-                if var input = inputRows["\(call.id):input"] {
-                    // Synchronous default for first paint/ImageRenderer; onAppear commits it for
-                    // subsequent user toggles, without mutating observable state during rendering.
-                    input.isExpanded = expandedCalls.contains(input.id) || (seedScripts && input.label == "script")
-                    return [.call(input), .call(row(call))]
+        VStack(alignment: .leading, spacing: SH.Space.xxs) {
+            SHActivityCalls(steps: steps.flatMap { step -> [SHActivityStep] in
+                switch step {
+                case .thought(let thought):
+                    // Built when the line opens; a thought is short.
+                    return [.thought(SHActivityThought(id: thought.id, blocks: ProseBlocks.styled(thought.blocks)))]
+                case .call(let call):
+                    if var input = inputRows["\(call.id):input"] {
+                        // Synchronous default for first paint/ImageRenderer; onAppear commits it for
+                        // subsequent user toggles, without mutating observable state during rendering.
+                        input.isExpanded = expandedCalls.contains(input.id) || (seedScripts && input.label == "script")
+                        return [.call(input), .call(row(call))]
+                    }
+                    return [.call(row(call))]
                 }
-                return [.call(row(call))]
+            }, onSelect: select, onShowAll: showOutput) { row in
+                if let call = calls.first(where: { $0.id == row.id }) { menu(call) }
             }
-        }, onSelect: select, onShowAll: showOutput) { row in
-            if let call = calls.first(where: { $0.id == row.id }) { menu(call) }
+            if let imageDetails {
+                ForEach(calls.filter { !$0.observationImages.isEmpty }) { call in
+                    imageDetails(call)
+                }
+            }
         }
         .onAppear(perform: seedInputDisclosure)
     }
