@@ -457,15 +457,30 @@ extension SessionServer {
         if let engine, let prefix = parsed?.engine, engine != prefix {
             throw AgentStartFailure(message: LaunchInventory.Problem.conflictingHarness.localizedDescription)
         }
-        // A moved thread whose session is named by its own id carries no separate session id (`Agent.effectivePiSessionID`):
-        // `id` is the reserved agent id, so it is probed here like any supplied one.
-        let session = config.piSessionID ?? id.rawValue
-        if !session.isEmpty, engine == nil || engine == .pi {
-            let cwd = (config.workingDirectory as NSString).expandingTildeInPath
-            let transcript = await Task.detached { [pi] in
-                PiResume.capture(session: session, cwd: cwd, root: pi.sessionsRoot)
-            }.value
-            if let transcript {
+        if engine == nil || engine == .pi {
+            // A moved thread's resume was proven by its install (`resumesMovedPi`): the file on disk already carries this
+            // Mac's move note, which must never prove a resume itself. Moves seed opportunistically (`AgentSpawn.seedProof`),
+            // so no new proof is captured. Otherwise the session on disk must prove it: a thread whose session is named by its
+            // own id carries no separate session id (`Agent.effectivePiSessionID`), so the reserved agent id is probed like any
+            // supplied one.
+            let transcript: PiResume?
+            let installedResume: Bool
+            if config.movedFrom != nil {
+                transcript = nil
+                installedResume = config.resumesMovedPi
+            } else {
+                installedResume = false
+                let session = config.piSessionID ?? id.rawValue
+                if session.isEmpty {
+                    transcript = nil
+                } else {
+                    let cwd = (config.workingDirectory as NSString).expandingTildeInPath
+                    transcript = await Task.detached { [pi] in
+                        PiResume.capture(session: session, cwd: cwd, root: pi.sessionsRoot)
+                    }.value
+                }
+            }
+            if transcript != nil || installedResume {
                 if harnessOffer.runtimeStore(for: .pi) != nil, !harnessOffer.isOn(.pi) {
                     throw AgentStartFailure(message: "Install or enable Pi to resume this thread.", kind: .harnessMissing)
                 }
@@ -474,8 +489,9 @@ extension SessionServer {
             }
         }
         // A reserved agent ID also keys brand-new sessions. Only a supplied
-        // conversation ID requires history, even with a usable model.
-        if config.piSessionID != nil, engine == nil || engine == .pi {
+        // conversation ID requires history, even with a usable model. A moved thread's
+        // install already proved what arrived: a divider alone starts fresh, never refused.
+        if config.piSessionID != nil, config.movedFrom == nil, engine == nil || engine == .pi {
             throw AgentStartFailure(message: "The original Pi conversation is missing or has no usable history.")
         }
         // An explicit non-Pi engine with a supplied conversation whose transcript is
