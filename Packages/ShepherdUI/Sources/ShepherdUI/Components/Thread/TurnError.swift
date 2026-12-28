@@ -331,7 +331,7 @@ public struct SHTurnError: View {
             Spacer(minLength: 0)
             detailsButton(size: size)
         }
-        .shAnimation(.content, value: (retry != nil, restore != nil))
+        .shAnimation(.content, value: [retry != nil, restore != nil])
     }
 
     // MARK: Details

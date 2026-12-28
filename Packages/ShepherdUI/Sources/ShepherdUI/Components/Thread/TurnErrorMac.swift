@@ -164,7 +164,7 @@ extension SHTurnError {
             Spacer(minLength: 0)
             detailsButton(size: SHTurnErrorMacMetrics.actionSize)
         }
-        .shAnimation(.content, value: (retry != nil, restore != nil))
+        .shAnimation(.content, value: [retry != nil, restore != nil])
     }
 
     // MARK: Details
