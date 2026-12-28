@@ -41,6 +41,8 @@ public struct ThreadPreview: Equatable, Sendable {
         for message in (snapshot.messages + snapshot.provisional).reversed() {
             guard lines.count < limit else { break }
             switch message.role {
+            case "user" where !message.workReports.isEmpty:
+                lines.append(Line(id: message.entryID, kind: .activity, text: Self.clipped(nativeWorkReportsTitle(message.workReports))))
             case "user", "assistant":
                 let text = message.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n")
                 let collapsed = Self.clipped(text)

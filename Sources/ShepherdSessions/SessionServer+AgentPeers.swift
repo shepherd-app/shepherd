@@ -111,6 +111,10 @@ extension SessionServer {
             Task { @MainActor in
                 // Claim before deleting so a cancelled or expired request cannot act later.
                 guard await self.claimAgentDeletion(requestID) else { return }
+                if self.state.agents.contains(where: { $0.orchestrator?.work(of: target.id)?.reviewStorageFailed == true }) {
+                    respond(.failed(code: "delete_failed", message: OrchestratorReports.unavailable.description))
+                    return
+                }
                 hosting.deleteAgent(target.id) { error in
                     respond(error.map { .failed(code: "delete_failed", message: String(describing: $0)) } ?? .ok)
                 }

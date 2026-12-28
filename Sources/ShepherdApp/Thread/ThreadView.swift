@@ -324,6 +324,7 @@ struct ThreadView: View {
                         }
                         .environment(\.compactionExpansion, store.compactions)
                         .environment(\.turnErrorExpansion, store.errors)
+                        .environment(\.workReportExpansion, store.workReports)
                         // A local agent's images and file links resolve in its folder; a remote agent's files are not here
                         // (its host sends the images: `SHProsePictures`).
                         .environment(\.shProseFileRoot, workingDirectory.map {
@@ -845,7 +846,8 @@ struct ThreadView: View {
         } else if let presentation = row.presentation {
             AgentTurn(presentation: presentation, live: row.live, subagents: TurnSubagents(store.placements[row.id]),
                       subagentActions: subagentActions, startedAt: row.startedAt,
-                      retry: retryAction(row, running: running), review: review, recordedTurn: row.recordedTurn,
+                      retry: retryAction(row, running: running), restore: restoreAction(row, running: running),
+                      review: review, recordedTurn: row.recordedTurn,
                       turnActions: turnActions, thinking: thinking, wait: wait, arriving: arriving,
                       settled: settled, footer: card == nil, cards: projectCardState(row),
                       threadFold: workFolds.fold(row.id))
@@ -857,7 +859,7 @@ struct ThreadView: View {
     /// A user turn a dispatch wrote: the result a dispatched thread sent back, or the task a dispatched thread started with. Nil for any other.
     private func fleetMessage(_ row: NativeThreadRow, _ fleet: FleetThreadSurface) -> FleetMessageRow? {
         let bubbles = row.turn.bubbles
-        guard bubbles.count == 1, let bubble = bubbles.first else { return nil }
+        guard bubbles.count == 1, let bubble = bubbles.first, bubble.workReports.isEmpty else { return nil }
         let time = bubble.sentAt.map { nativeClockText($0, meridiem: false) }
         if let result = FleetResultMessage.parse(bubble.text, dispatchID: row.turn.messages.first?.fleetResultID) {
             return FleetMessageRow(kind: .result(result, fleet.card(for: result)), time: time, actions: fleet.actions)
@@ -1138,7 +1140,18 @@ struct ThreadView: View {
     /// Request checkpoint recovery from the latest settled turn. Never resend its user input.
     private func retryAction(_ row: NativeThreadRow, running: Bool) -> (() -> Void)? {
         guard store.canRetry(row, running: running) else { return nil }
-        return { [store, wakeups = projectSend?.runtimeOperations ?? []] in Task { await store.retry(row, wakeups: wakeups) } }
+        return { [store, input, wakeups = projectSend?.runtimeOperations ?? []] in
+            Task { await store.retry(row, wakeups: wakeups, composer: ThreadSubmissions.composer(input)) }
+        }
+    }
+
+    /// Put the failed prompt back in the composer when nothing can continue it. Never sends, and never a Continue that
+    /// arrived after the button did.
+    private func restoreAction(_ row: NativeThreadRow, running: Bool) -> (() -> Void)? {
+        guard store.canRestorePrompt(row, running: running, wakeups: projectSend?.runtimeOperations ?? []) else { return nil }
+        return { [store, input, wakeups = projectSend?.runtimeOperations ?? []] in
+            Task { await store.retry(row, wakeups: wakeups, composer: ThreadSubmissions.composer(input), restoreOnly: true) }
+        }
     }
 
     private func handle(_ command: ThreadCommandCenter.Command, proxy: ScrollViewProxy) {

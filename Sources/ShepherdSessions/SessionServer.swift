@@ -1203,6 +1203,9 @@ public final class SessionServer: @unchecked Sendable {
     private var listenFD: Int32 = -1
     private var ownershipFD: Int32 = -1
     private var isStarted = false
+    let reportFiles = DispatchQueue(label: "shepherd.review-reports", qos: .utility)
+    /// Server queue: a worker cannot be retired while its final replies are being saved.
+    var pendingReports: [AgentID: Int] = [:]
     /// Main actor: what runs every Orchestrator's dispatched work (`serveOrchestrators`); nil until served.
     @MainActor var orchestratorDesk: OrchestratorDesk?
     /// Server queue: Settings ▸ Experiments ▸ Orchestrators; nil before `configureOrchestrators`.
@@ -3279,7 +3282,11 @@ public final class SessionServer: @unchecked Sendable {
         // So does a question its harness still holds (`Agent.keptQuestion`).
         func asks(_ agent: Agent) -> Bool { agent.keptQuestion != nil && agent.engine == .muse && agent.movedTo == nil }
         let staleGoals = store.state.agents.contains { restored($0.goalState) != $0.goalState || waits($0) || asks($0) }
-        let staleReviews = store.state.agents.contains { $0.orchestrator?.work.contains { $0.reviewMark?.action == .readyToMerge } == true }
+        let staleReviews = store.state.agents.contains { agent in
+            agent.orchestrator?.work.contains {
+                $0.reviewMark?.action == .readyToMerge || $0.reviewSending != nil || $0.reviewWrite != nil || $0.reviewOperations != nil
+            } == true
+        }
         if staleReviews || staleGoals || !stale.isEmpty || deadInspectors || deadReviews || splitTerminals || staleRuns || !shellTabs.isEmpty
             || !runAgents.isEmpty || staleDesigns || !store.state.projects.isEmpty || !store.state.projectExecutions.isEmpty
             || store.state.agents.contains(where: { $0.coordinatorFor != nil }) {
@@ -3293,6 +3300,7 @@ public final class SessionServer: @unchecked Sendable {
                     }
                     for i in state.agents.indices {
                         if staleReviews, var lead = state.agents[i].orchestrator {
+                            lead.recoverInterruptedReviews(at: Date(), existingThreads: Set(state.agents.map(\.id)))
                             for item in lead.work where item.reviewMark?.action == .readyToMerge {
                                 if let thread = item.threadID { lead.lookupUnavailable(thread) }
                             }
@@ -4084,17 +4092,17 @@ public final class SessionServer: @unchecked Sendable {
         let sessionID = thread?.piSessionID ?? agent.effectivePiSessionID
         let stale = NativeOutcome.result(.failure(code: "stale_session", message: "The transcript changed. Nothing was copied."))
         guard expectedSessionID == nil || expectedSessionID == sessionID else { completion(stale); return }
-        let root = pi.sessionsRoot
+        let root = pi.sessionsRoot, origins = originStore
         let harness = agent.engine.flatMap { harnesses[$0] }
         DispatchQueue.global(qos: .userInitiated).async {
             // The recorded folder, gone or not: the conversation is kept under its name.
             let cwd = (leaf.cwd as NSString).expandingTildeInPath
             let result = if let harness {
                 KestrelSessionFile.transcriptSnapshot(transcript: harness.transcript(sessionID: sessionID, cwd: cwd),
-                                                      sessionID: sessionID, beforeEntryID: beforeEntryID)
+                                                      sessionID: sessionID, beforeEntryID: beforeEntryID, origins: origins)
             } else {
                 PiSessionFile.transcriptSnapshot(file: PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root),
-                                                 sessionID: sessionID, beforeEntryID: beforeEntryID)
+                                                 sessionID: sessionID, beforeEntryID: beforeEntryID, origins: origins)
             }
             self.queue.async {
                 guard authorized(), !self.movingThreads.contains(agent.id),
@@ -9124,8 +9132,9 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     func pushMessage(toAgent agentID: AgentID, text: String, delivery: AgentMessageDelivery = .task,
-                     fleetResultID: UUID? = nil, workReportBatch: NativeWorkReportBatch? = nil, wake: OrchestratorWake?,
-                     authorizedBy authorizationLead: AgentID? = nil, authorization: (@Sendable () -> Bool)? = nil) async -> Bool {
+                     fleetResultID: UUID? = nil, workReportBatch: NativeWorkReportBatch? = nil, wake: OrchestratorWake?, review: UUID? = nil,
+                     authorizedBy authorizationLead: AgentID? = nil,
+                     authorization: (@Sendable () -> Bool)? = nil) async -> Bool {
         if let wake, let report = wake.report, !text.utf8.elementsEqual(report.text.utf8) { return false }
         let batch = wake == nil ? workReportBatch : wake?.report?.batch
         return await withCheckedContinuation { continuation in
@@ -9154,7 +9163,8 @@ public final class SessionServer: @unchecked Sendable {
                     continuation.resume(returning: false)
                     return
                 }
-                if let client = clients.values.first(where: { $0.agentID == agentID }) {
+                // Reviews need RPC acceptance with the reserved operation, not a socket write.
+                if review == nil, let client = clients.values.first(where: { $0.agentID == agentID }) {
                     nextPeerDeliveryID += 1
                     let id = nextPeerDeliveryID
                     guard peerDeliveries.values.reduce(0, { $0 + $1.text.utf8.count }) + text.utf8.count <= 2 * NDJSON.maxPayloadBytes else {
@@ -9186,23 +9196,28 @@ public final class SessionServer: @unchecked Sendable {
                     if wake == nil { continuation.resume(returning: clients[client.fd] === client) }
                     return
                 }
-                // Non-Pi harnesses (Kestrel, Muse, Claude, Codex, Antigravity) have no persistent extension socket;
-                // deliver tasks directly to their live RPC thread.
+                // Reviews and harnesses without a persistent extension socket go directly to RPC.
                 guard delivery == .task,
-                      let agent = store.state.agents.first(where: { $0.id == agentID }), (agent.engine ?? .pi) != .pi,
+                      let agent = store.state.agents.first(where: { $0.id == agentID }), review != nil || (agent.engine ?? .pi) != .pi,
                       let thread = rpcThread(forAgent: agentID), thread.isServable, thread.session.isAlive,
                       text.utf8.count <= NDJSON.maxPayloadBytes else {
                     continuation.resume(returning: false)
                     return
                 }
                 thread.lastInputFromPerson = false
-                let operation = wake?.operation ?? UUID()
-                let authorizationID = authorization == nil && wake == nil ? nil : UUID()
+                // A durable wake keeps its own recovery identity; the review token names the captured reply.
+                let operation = wake?.operation ?? review ?? UUID()
+                let authorizationID = authorization == nil && wake == nil && review == nil ? nil : UUID()
+                let wakeAuth = wakeAuthorization(wake, for: agentID)
                 thread.send(id: operation, text: text, delivery: .followUp, images: [], alone: true,
                             fleetResultID: fleetResultID, workReportBatch: batch, fromPerson: false, authorizationID: authorizationID,
+                            review: review.map { ReviewDispatch(thread: agentID, token: $0) },
                             authorization: { [weak self] in
                                 guard authorization?() != false, let self else { return false }
-                                return self.wakeAuthorization(wake, for: agentID)()
+                                if let review, !self.store.state.agents.contains(where: {
+                                    $0.orchestrator?.work(of: agentID)?.expectsReview(review) == true
+                                }) { return false }
+                                return wakeAuth()
                             }) { result in
                     if case .accepted(let accepted) = result, accepted == operation { continuation.resume(returning: true) }
                     else { continuation.resume(returning: false) }
@@ -11450,6 +11465,12 @@ public final class SessionServer: @unchecked Sendable {
         try await enqueue {
             guard let agent = self.store.state.agents.first(where: { $0.id == agentID }) else {
                 throw SessionServerError.noSuchAgent(agentID)
+            }
+            // Peer claims and checkout validation can both predate a failed write.
+            // Revalidate on the state-owning queue in the same turn as removal.
+            guard self.pendingReports[agentID] == nil else { throw OrchestratorRefusal("Saving review reports. Retry closing shortly.") }
+            guard !self.store.state.agents.contains(where: { $0.orchestrator?.work(of: agentID)?.reviewProtected == true }) else {
+                throw OrchestratorReports.unavailable
             }
             if let retirement {
                 let thread = self.rpcThread(forAgent: agentID)
@@ -13749,6 +13770,16 @@ public final class SessionServer: @unchecked Sendable {
                       server.rpcThread(forAgent: agentID) === thread else { return }
                 server.projectPromptRetired(agentID: agentID, deliveryID: deliveryID, thread: thread)
             }
+            thread.collectingReview = { [weak serverWeak] dispatch in
+                guard let server = serverWeak, server.agentID(forSession: sid) == dispatch.thread else { return false }
+                return server.store.state.agents.contains { $0.orchestrator?.work(of: dispatch.thread)?.expectsReview(dispatch.token) == true }
+            }
+            thread.onReviewWithdrawn = { [weak serverWeak] dispatch in serverWeak?.withdrawReview(dispatch) }
+            thread.onFinalReply = { [weak serverWeak, weak thread] dispatch, reply, final in
+                guard let server = serverWeak, let thread, server.agentID(forSession: sid) == dispatch.thread,
+                      server.rpcThread(forAgent: dispatch.thread) === thread else { return }
+                server.keepReviewReply(reply, dispatch: dispatch, final: final)
+            }
             thread.onActualTurnSettled = { [weak serverWeak, weak thread] in
                 guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid) else { return }
                 server.designMergeTurnSettled(agentID: agentID, thread: thread)
@@ -13810,7 +13841,7 @@ public final class SessionServer: @unchecked Sendable {
                 thread.awaitingStartupBinding = startup.waitsForBinding
                 thread.startup = RPCThreadState.Startup(startup, thread: thread)
                 if let opening = startup.opening {
-                    thread.sendOpeningPrompt(opening.text, images: opening.images, id: opening.operationID)
+                    thread.sendOpeningPrompt(opening.text, images: opening.images, id: opening.operationID, review: startup.review)
                 }
             }
             session.start()
@@ -14279,7 +14310,16 @@ public final class SessionServer: @unchecked Sendable {
             // Its helpers can't wake a pi that is gone. A host stopping leaves its loop steps to be marked interrupted.
             if isStarted { endHelperHold(agent) }
             // A planned engine replacement is not a worker failure or an uncertain coordinator delivery.
-            if !handingOff.contains(agent) { projectRuntimeExited(agentID: agent) }
+            if !handingOff.contains(agent) {
+                projectRuntimeExited(agentID: agent)
+                if let thread = sessions[sessionID]?.thread, rpcThread(forAgent: agent) === thread {
+                    thread.bindReview(nil)
+                    for item in thread.items + thread.unreadOpeningPrompts {
+                        if let review = item.review { withdrawReview(review) }
+                    }
+                    for dispatch in thread.dispatches { if let review = dispatch.review { withdrawReview(review) } }
+                }
+            }
             executionExited(agentID: agent)
             designMergeAgentExited(agentID: agent)
             changes.agentEnded(agent)
@@ -15321,6 +15361,9 @@ extension SessionServer {
     var handoffBlocker: String? {
         guard isStarted, ownershipFD >= 0 else { return "starting" }
         if pendingAdoption != nil { return "taking over" }
+        if !pendingReports.isEmpty || store.state.agents.contains(where: { $0.orchestrator?.work.contains { $0.reviewSending != nil } == true }) {
+            return "saving review reports"
+        }
         // Held in memory only: the next build would finish the deletion while Undo is still offered.
         if !pendingDesignDeletions.isEmpty || designFoldersMoving > 0 { return "keeping a deleted design for Undo" }
         if store.recoveryError != nil { return "repairing its workspace" }

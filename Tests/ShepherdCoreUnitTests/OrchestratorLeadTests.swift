@@ -364,6 +364,35 @@ import Testing
         #expect(lead.clearedThreads == [heardThread, pendingThread])
     }
 
+    @Test func acceptedReplySurvivesClearAndEligibilityReturnsWhenSafe() throws {
+        var (lead, targetThread) = try inReview()
+        let reviewer = try lead.add(draft("Read", reviews: 1), at: now), reader = AgentID()
+        _ = lead.claim(reviewer, thread: reader, branch: "review", at: now)
+        _ = lead.started(reviewer, thread: reader, model: nil)
+        lead.turnEnded(reader, text: "Findings", pullRequest: nil, at: now)
+        try lead.settle(1, .done, note: "", at: now)
+        lead.updates.removeAll()
+        #expect(lead.clearablePastWork.map(\.id) == [1, reviewer])
+        // A reserved follow-up protects the reviewer and pins its target through capture.
+        let reserved = UUID()
+        try lead.reserveReviewSend(reader, token: reserved)
+        #expect(lead.clearablePastWork.isEmpty)
+        #expect(lead.clearPastWork() == 0)
+        #expect(lead[reviewer]?.reviewSending == reserved && lead[1] != nil)
+        lead.resolveReviewSend(reader, token: reserved, accepted: false, at: now)
+        #expect(lead.clearablePastWork.map(\.id) == [1, reviewer])
+        let followUp = UUID()
+        try lead.reserveReviewSend(reader, token: followUp)
+        lead.resolveReviewSend(reader, token: followUp, accepted: true, at: now)
+        #expect(lead[reviewer]?.state == .working && lead.clearablePastWork.isEmpty)
+        lead.turnEnded(reader, text: "Reply", pullRequest: nil, at: now)
+        lead.updates.removeAll { $0.work == reviewer }
+        #expect(lead.clearablePastWork.map(\.id) == [1, reviewer])
+        #expect(lead.clearPastWork() == 2)
+        #expect(lead.work.isEmpty)
+        #expect(lead.clearedThreads == [targetThread, reader])
+    }
+
     @Test func stopAllClearReloadResumePreservesParkedWorkAndEdges() throws {
         var lead = OrchestratorLead()
         let old = try lead.add(draft("Old", kind: .research), at: now), oldThread = AgentID()
