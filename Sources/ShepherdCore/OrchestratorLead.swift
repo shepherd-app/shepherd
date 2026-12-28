@@ -228,10 +228,11 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     }
 
     /// What GitHub says of its pull request. Merged is only ever learned here, never taken from an agent's word.
-    /// True when this is news of a merge.
+    /// True when this is news of a merge. Only a change has a pull request: what a review or research
+    /// checkout's branch leads to is never attached here, whatever the lookup found.
     @discardableResult
     public mutating func pullRequestSeen(_ thread: AgentID, _ seen: OrchestratorPullRequest, at now: Date) -> Bool {
-        guard let index = work.firstIndex(where: { $0.threadID == thread }) else { return false }
+        guard let index = work.firstIndex(where: { $0.threadID == thread }), work[index].kind == .change else { return false }
         let before = work[index].pullRequest
         guard before != seen || (seen.merged && work[index].state != .merged) else { return false }
         guard work[index].state != .merged else { return false }
