@@ -55,6 +55,7 @@ struct FixtureHostData {
     /// What New thread's picker offers where another harness is on (`ModelListing.newThreadModels`); nil is pi alone.
     var newThreadModels: [String]? = nil
     var enabledHarnesses: [String]? = nil
+    var harnessProblems: [String: String]? = nil
     /// The harnesses whose models the host couldn't read (`ModelListing.failedHarnesses`).
     var failedHarnesses: [String]? = nil
     var museEmptyReason: ModelListing.MuseEmptyReason? = nil
@@ -254,7 +255,7 @@ enum FixtureData {
 /// Every screen, by track. A track edits only its own file's list.
 @MainActor enum FixtureCatalog {
     static var all: [FixtureScreen] {
-        home + thread + context + newThread + subagents + review + changes + commit + search + settings + hooks + apps + automations + automationFlow + loops + windows + terminal + clientState + duo + chrome + fleetScreens + checkoutNotice + goal + longFailure
+        home + thread + context + newThread + subagents + review + changes + baseSync + commit + search + settings + hooks + apps + automations + automationFlow + loops + windows + terminal + clientState + duo + chrome + fleetScreens + checkoutNotice + goal + longFailure
             + designs + designPad + designPadMarkup + designPages + browser + files + ProjectFixtures.screens + hostConfig + spaceConfiguration + spaceLifecycle + freshness + forge + tailFrames + tail + tailFollowUps + newTurn + historyRead + composerField + subThreads + supervision + startProblems + composerImages + spaceMCPSignIn + resize + threadLinks + threadFlows + paneContent + capture + sidebarReal + launchLeftovers + threadImages + questionPictures + dictation + sideChat + usage
     }
 

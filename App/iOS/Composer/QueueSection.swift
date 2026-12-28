@@ -228,7 +228,7 @@ private struct QueuedRowActions: ViewModifier {
                     if row.canMoveToTop {
                         Button("Move to top", systemImage: "arrow.up.to.line") { actions.moveToTop(id) }
                     }
-                    if let subagent = actions.subagent {
+                    if row.canRunInSubagent, let subagent = actions.subagent {
                         Button("Run in subagent", systemImage: SHGlyph.gitBranch.symbolName) { subagent(id) }
                     }
                     Divider()
@@ -238,7 +238,7 @@ private struct QueuedRowActions: ViewModifier {
                 .accessibilityAction(named: "Edit") { actions.edit(id) }
                 .accessibilityAction(named: "Delete") { actions.delete(id) }
                 .accessibilityActions {
-                    if let subagent = actions.subagent { Button("Run in subagent") { subagent(id) } }
+                    if row.canRunInSubagent, let subagent = actions.subagent { Button("Run in subagent") { subagent(id) } }
                 }
         } else {
             content

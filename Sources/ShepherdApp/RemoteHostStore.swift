@@ -170,6 +170,10 @@ final class RemoteHostStore {
         /// The read of its models under way (`readModels`), and whether they may have changed since it began.
         @ObservationIgnored fileprivate var modelsRead: Task<Void, Never>?
         @ObservationIgnored fileprivate var modelsStale = false
+        /// Rotates on connect and harness account changes; cleared on disconnect.
+        fileprivate(set) var modelCatalogID: UUID?
+        /// The `modelCatalogID` last verified by a live `listModels` answer on this connection.
+        fileprivate(set) var verifiedModelsRevision: UUID?
         @ObservationIgnored fileprivate var reconnectDelay: Duration = .seconds(1)
         /// A reconnect waits out its backoff.
         @ObservationIgnored fileprivate(set) var retryPending = false
@@ -732,6 +736,8 @@ final class RemoteHostStore {
                         connection.startKeepAlive(client: client, every: keepAliveInterval, timeout: keepAliveTimeout)
                     }
                     connection.reconnectDelay = .seconds(1)
+                    connection.modelCatalogID = UUID()
+                    connection.verifiedModelsRevision = nil
                     self.readModels(connection)
                     self.onHostConnected?(connection.id)
                     self.onProjectExecutorConnected?(.remote(hostID: connection.config.id, bindingID: connection.config.bindingID))
@@ -765,6 +771,8 @@ final class RemoteHostStore {
         client.onSettingsChanged = { [weak self, weak connection] page in
             guard let connection, connection.client.map(ObjectIdentifier.init) == clientID else { return }
             if page == .harnessAccounts {
+                connection.modelCatalogID = UUID()
+                connection.verifiedModelsRevision = nil
                 self?.readModels(connection)
                 self?.onHarnessAccountsChanged?(connection.id)
             }
@@ -887,6 +895,8 @@ final class RemoteHostStore {
                   connection.client.map(ObjectIdentifier.init) == clientID else { return }
             connection.phase = .failed(RemoteHostFailure(disconnect: reason))
             connection.client = nil
+            connection.modelCatalogID = nil
+            connection.verifiedModelsRevision = nil
             connection.designs.connect(nil, available: false)
             connection.stopChildRefresh()
             if connection.isLocalHost {
@@ -1066,10 +1076,27 @@ final class RemoteHostStore {
     /// The host's pi model ids and default (remote model picker). A harness it couldn't read keeps what it listed before.
     func listModels(hostID: UUID, retryFailed: Bool = false) async throws -> ModelListing {
         let client = try client(hostID)
+        let revision = allConnections.first(where: { $0.id == hostID })?.modelCatalogID
         let listing = try await client.listModels(retryFailed: retryFailed)
         // A connection replaced since may be to another Mac.
         guard let connection = allConnections.first(where: { $0.id == hostID }), connection.client === client else { return listing }
+        if let revision, connection.modelCatalogID == revision { connection.verifiedModelsRevision = revision }
         return knownListings.learn(listing, of: listingKey(connection))
+    }
+
+    /// The current connection's catalog revision for `hostID` (nil: This Mac's host).
+    func modelCatalogID(hostID: UUID?) -> UUID? {
+        let connection = hostID.flatMap { id in allConnections.first { $0.id == id } } ?? localHost
+        guard let connection, connection.phase == .connected else { return nil }
+        return connection.modelCatalogID
+    }
+
+    /// The catalog revision last verified by a live `listModels` reply on the current connection.
+    func verifiedModelsRevision(hostID: UUID?) -> UUID? {
+        let connection = hostID.flatMap { id in allConnections.first { $0.id == id } } ?? localHost
+        guard let connection, connection.phase == .connected,
+              let revision = connection.modelCatalogID, connection.verifiedModelsRevision == revision else { return nil }
+        return revision
     }
 
     /// The models a host last listed, in this launch or an earlier one, so a picker opens on them while `listModels` asks
@@ -1160,7 +1187,8 @@ final class RemoteHostStore {
         worktreeFetchFirst: Bool? = nil,
         initialImages: [NativeImage] = [],
         serviceTier: ServiceTier? = nil,
-        agentID: AgentID? = nil
+        agentID: AgentID? = nil,
+        thinkingPicked: Bool = false
     ) async throws -> AgentID {
         return try await client(hostID).createAgent(
             spaceID: spaceID,
@@ -1173,7 +1201,8 @@ final class RemoteHostStore {
             worktreeFetchFirst: worktreeFetchFirst,
             initialImages: initialImages,
             serviceTier: serviceTier,
-            agentID: agentID
+            agentID: agentID,
+            thinkingPicked: thinkingPicked
         )
     }
 

@@ -39,7 +39,7 @@ extension ShepherdTools {
             ShepherdTool(
                 name: "fleet_dispatch",
                 description: "Send separate work to another Mac: it runs as a new thread on a fresh branch at this thread's commit. "
-                    + "Give the task and the context it needs. host: omit or \"auto\", or a name from fleet_hosts. "
+                    + "Explicit speed is unsupported. Give the task and the context it needs. host: omit or \"auto\", or a name from fleet_hosts. "
                     + "Returns a dispatch id; the host may refuse. The result comes back as a message. " + fleetGuideline,
                 parameters: Schema.object([
                     ("task", Schema.string("The work and the context it needs")),
@@ -49,6 +49,7 @@ extension ShepherdTools {
                     ("thinking", Schema.string("Pin the reasoning level; omit for the default")),
                 ], required: ["task"])
             ) { arguments, host in
+                if arguments["speed"] != nil { throw ToolFailure("Fleet cannot guarantee an explicit speed. Do not retry with another speed or model.") }
                 let task = try text(arguments, "task")
                 let macName = try optionalString(arguments, "host")?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let named = macName.flatMap { !$0.isEmpty && $0.lowercased() != "auto" ? $0 : nil }

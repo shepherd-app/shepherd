@@ -67,7 +67,7 @@ struct LocalHostRoutingTests {
         }
 
         try host.server.startLocalListener(path: host.dir.appendingPathComponent("h.sock").path)
-        let app = try await connectApp(to: host, settings: configure, pins: pins(host.server.state), beforeConnect: beforeConnect)
+        let app = try await connectApp(to: host, settings: { $0.defaultModel = "stub/model-a"; configure($0) }, pins: pins(host.server.state), beforeConnect: beforeConnect)
         let vm = app.vm
         try await eventuallyOnMain("the host's workspace as the app's", timeout: .seconds(30)) {
             vm.state.agents == host.server.state.agents && vm.state.spaces == host.server.state.spaces

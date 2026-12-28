@@ -36,10 +36,19 @@ struct ReviewActions {
     var loadWholeFile: (String) -> Void = { _ in }
     var loadBranches: () -> Void = {}
     var copyPatch: (_ asCommand: Bool) -> Void = { _ in }
+    /// Choose base… and Fetch when the base isn't here; nil for another Mac's thread, whose settings and git stay there.
+    var baseRepair: BaseRepair? = nil
     /// Drop the unsent comments.
     var discard: () -> Void = {}
     /// The pane over the whole layout (ChangesWide), and back.
     var toggleMaximized: (() -> Void)? = nil
+}
+
+/// What finds a missing base again (BaseSyncMacMissing): another branch recorded as the base, or a fetch.
+struct BaseRepair {
+    var branches: @MainActor () async throws -> BranchPickerList
+    var choose: (String) -> Void
+    var fetch: () -> Void
 }
 
 /// Where a review sits: the side pane's Changes tab, or a layout pane of its own (an older host's
@@ -201,10 +210,8 @@ struct ReviewPaneContent: View {
                     EmptyView()
                 }
             }
-            if !compact {
-                ChangesToolbar(model: model, session: session)
-                ChangesCompare(model: model, session: session, baseAnchor: $baseAnchor)
-            }
+            ChangesToolbar(model: model, session: session, compact: compact)
+            ChangesCompare(model: model, session: session, baseAnchor: $baseAnchor)
             if let problem = session.overview?.turnHistoryProblem {
                 SHBanner(.failed, title: "Turn history", message: problem, stacked: true) {
                     Button("Refresh", action: model.actions.refresh).buttonStyle(.sh(.ghost, size: .s))
@@ -223,7 +230,7 @@ struct ReviewPaneContent: View {
             }
             ChangesSendBar(session: session, actions: model.actions)
         }
-        .overlay(alignment: .topLeading) { ChangesMenus(model: model, session: session, baseAnchor: baseAnchor, compact: compact) }
+        .overlay(alignment: .topLeading) { ChangesMenus(model: model, session: session, baseAnchor: baseAnchor) }
         // Loading, the diff, "No changes", and an error cross-fade, as does one scope's diff for
         // another; a reload of the same scope changes in place.
         .shAnimation(.content, value: ReviewBody.Content(session))
@@ -310,12 +317,14 @@ private struct CommitSheetPresenter: ViewModifier {
 // MARK: Toolbar
 
 /// The toolbar (ChangesToolbar): the scope button and the scope's diff stat; then "2/5 viewed",
-/// Commit…, and Refresh, Collapse all, the split toggle and More as circles.
+/// Commit…, and Refresh, Collapse all, the split toggle and More as circles. Beside a thread (`compact`, BaseSyncMacDirty) it is
+/// the scope, the stat, Commit…, Refresh and More; the pane's ⋯ menu holds the rest.
 private struct ChangesToolbar: View, Equatable {
     @Bindable var model: ReviewPaneModel
     let session: ReviewSession
+    var compact = false
 
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.model === rhs.model && lhs.session === rhs.session }
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.model === rhs.model && lhs.session === rhs.session && lhs.compact == rhs.compact }
 
     var body: some View {
         let _ = SHRenderProbe.tick("review.toolbar")
@@ -323,7 +332,7 @@ private struct ChangesToolbar: View, Equatable {
         HStack(spacing: SH.Space.l - SH.Space.xxs) {
             SHScopeButton(title: ChangesText.scopeButton(session), glyph: session.engine == nil ? (session.isPRMode ? .pullRequest : .uncommitted) : session.scope.glyph,
                           isOpen: model.menu == .scope || model.menu == .commits) { model.toggleMenu(.scope) }
-            if !(session.isLoading && session.files.isEmpty) {
+            if !(session.isLoading && session.files.isEmpty), !(compact && session.files.isEmpty) {
                 SHDiffStat(added: session.list?.added ?? session.addedCount, removed: session.list?.removed ?? session.removedCount, font: .sh(.caption))
                     .shContentTransition(.crossFade)
             }
@@ -331,7 +340,7 @@ private struct ChangesToolbar: View, Equatable {
             // A narrow pane drops the viewed count, then Commit…'s label.
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: SH.Space.l - SH.Space.xxs) {
-                    if files > 0 { viewedPill(files) }
+                    if files > 0, !compact { viewedPill(files) }
                     commitButton(label: true)
                 }
                 commitButton(label: true)
@@ -343,30 +352,32 @@ private struct ChangesToolbar: View, Equatable {
                     .disabled(session.isLoading)
                     .help("Refresh")
                     .accessibilityLabel("Refresh")
-                // These two toolbar glyphs sit under the pane's content animation, so each is keyed on its
-                // state (a new image, fading) rather than a renamed symbol, which would load the drawing pool.
-                Button { model.toggleAllFolded() } label: {
-                    ZStack {
-                        Image(systemName: model.allFolded ? "arrow.up.and.line.horizontal.and.arrow.down" : "arrow.down.and.line.horizontal.and.arrow.up")
-                            .id(model.allFolded)
-                            .shTransition(.content)
+                if !compact {
+                    // These two toolbar glyphs sit under the pane's content animation, so each is keyed on its
+                    // state (a new image, fading) rather than a renamed symbol, which would load the drawing pool.
+                    Button { model.toggleAllFolded() } label: {
+                        ZStack {
+                            Image(systemName: model.allFolded ? "arrow.up.and.line.horizontal.and.arrow.down" : "arrow.down.and.line.horizontal.and.arrow.up")
+                                .id(model.allFolded)
+                                .shTransition(.content)
+                        }
                     }
-                }
-                .buttonStyle(.shIcon(size: SHChangesMetrics.toolbarIcon))
-                .disabled(files == 0)
-                .help(model.allFolded ? "Expand all files" : "Collapse all files")
-                .accessibilityLabel(model.allFolded ? "Expand all files" : "Collapse all files")
-                // The toggle shows the layout it switches to.
-                Button { model.toggleLayout() } label: {
-                    ZStack {
-                        Image(systemName: model.layout == .split ? "rectangle" : "rectangle.split.2x1")
-                            .id(model.layout == .split)
-                            .shTransition(.content)
+                    .buttonStyle(.shIcon(size: SHChangesMetrics.toolbarIcon))
+                    .disabled(files == 0)
+                    .help(model.allFolded ? "Expand all files" : "Collapse all files")
+                    .accessibilityLabel(model.allFolded ? "Expand all files" : "Collapse all files")
+                    // The toggle shows the layout it switches to.
+                    Button { model.toggleLayout() } label: {
+                        ZStack {
+                            Image(systemName: model.layout == .split ? "rectangle" : "rectangle.split.2x1")
+                                .id(model.layout == .split)
+                                .shTransition(.content)
+                        }
                     }
+                    .buttonStyle(.shIcon(size: SHChangesMetrics.toolbarIcon))
+                    .help(model.layout == .split ? "Switch to unified diff (⌥U)" : "Switch to split diff (⌥U)")
+                    .accessibilityLabel(model.layout == .split ? "Switch to unified diff" : "Switch to split diff")
                 }
-                .buttonStyle(.shIcon(size: SHChangesMetrics.toolbarIcon))
-                .help(model.layout == .split ? "Switch to unified diff (⌥U)" : "Switch to split diff (⌥U)")
-                .accessibilityLabel(model.layout == .split ? "Switch to unified diff" : "Switch to split diff")
                 Button { model.toggleMenu(.options) } label: { Image(systemName: "ellipsis") }
                     .buttonStyle(.shIcon(isOn: model.menu == .options, size: SHChangesMetrics.toolbarIcon))
                     .help("Diff options")
@@ -411,12 +422,19 @@ private struct ChangesCompare: View {
     var body: some View {
         if let lead = ChangesText.compareLead(session) {
             let picks = session.engine != nil && session.scope.kind == .branch
-            SHCompareRow(lead, note: session.list?.comparison.mergeBase.map { "merge base \($0)" } ?? session.pullRequestNote, pickerOpen: model.menu == .base,
-                         pickBase: picks ? { toggleBase() } : nil)
+            SHCompareRow(lead, note: ChangesText.compareNote(session), pickerOpen: model.menu == .base, action: action, pickBase: picks ? { toggleBase() } : nil)
                 // The picker hangs from the base button, which follows the head's width.
                 .background(alignment: .leading) { BaseAnchorReader(lead: lead, anchor: $baseAnchor) }
                 .shTransition(.content)
         }
+    }
+
+    /// "Compare with…" from Uncommitted; the way back from a comparison the reader picked.
+    private var action: SHCompareRow.Action? {
+        if session.engine != nil, session.scope == .uncommitted, session.overview?.repository != nil {
+            return SHCompareRow.Action("Compare with…", picks: true, isOpen: model.menu == .base) { toggleBase() }
+        }
+        return session.comparisonReset.map { reset in SHCompareRow.Action(reset.title) { model.actions.setScope(reset.scope) } }
     }
 
     private func toggleBase() {
@@ -459,8 +477,10 @@ enum ChangesText {
             if session.isPRMode { return .compare(head: directory + (session.pullRequestHead ?? "HEAD"), base: session.reference ?? "the PR's base") }
             return .compare(head: directory + "Working tree", base: session.reference ?? "HEAD")
         }
+        if let missing = session.missingBase { return .compare(head: session.overview?.branch ?? "HEAD", base: missing) }
         guard let list = session.list else { return nil }
         let comparison = list.comparison
+        if list.scope == .uncommitted, let branch = session.overview?.branch { return .branch(directory + branch) }
         if let turn = comparison.turn, list.scope.kind == .lastTurn {
             let title = list.scope == .lastTurn ? "The agent’s last turn" : "The agent’s turn"
             return .turn(title: title, detail: turnDetail(turn))
@@ -468,11 +488,23 @@ enum ChangesText {
         return .compare(head: directory + comparison.head, base: comparison.base)
     }
 
+    /// What trails the compare row: how the comparison was made.
+    static func compareNote(_ session: ReviewSession) -> String? {
+        if session.missingBase != nil { return "missing" }
+        if session.engine != nil, session.list?.scope == .uncommitted, session.overview?.branch != nil { return "working tree" }
+        if session.comparisonReset?.onBase == true, let note = changesUncommittedNote(session.overview) { return note }
+        return session.list?.comparison.mergeBase.map { "merge base \($0)" } ?? session.pullRequestNote
+    }
+
     /// "3:07–3:11 PM · after “Wrap errors with context”"; "since 3:07 PM" while it runs.
     static func turnDetail(_ turn: ChangesTurn) -> String {
         let times = turn.endedAt.map { changesTimeRange(start: turn.startedAt, end: $0) } ?? "since \(nativeClockText(turn.startedAt))"
         guard let prompt = turn.prompt?.split(separator: "\n").first.map(String.init), !prompt.isEmpty else { return times }
         return "\(times) · after “\(prompt)”"
+    }
+
+    static func emptyTitle(_ session: ReviewSession) -> String {
+        session.engine != nil && session.scope == .uncommitted ? "No uncommitted changes" : "No changes"
     }
 
     /// What "No changes" says for the scope on screen.
@@ -483,7 +515,7 @@ enum ChangesText {
         }
         switch session.scope {
         case .lastTurn, .turn: return "The agent’s turn changed no files."
-        case .uncommitted: return "The working tree matches HEAD."
+        case .uncommitted: return "\(session.overview?.branch ?? "The working tree") matches its last commit."
         case .unstaged: return "Nothing is unstaged."
         case .staged: return "Nothing is staged."
         case .commits: return "These commits change no files."
@@ -568,12 +600,13 @@ private struct ReviewBody: View, Equatable {
 
     /// What the body shows.
     enum Content: Equatable {
-        case error, loading, empty
+        case error, loading, empty, missingBase
         /// The diff of one scope, so switching scopes swaps the whole list.
         case diff(scope: String)
 
         @MainActor init(_ session: ReviewSession) {
-            if session.loadError != nil { self = .error }
+            if session.missingBase != nil, session.files.isEmpty { self = .missingBase }
+            else if session.loadError != nil { self = .error }
             else if session.isLoading && session.files.isEmpty { self = .loading }
             else if session.files.isEmpty { self = .empty }
             else { self = .diff(scope: session.engine == nil ? (session.filesArePR ? "pr" : "local") : session.list?.title ?? "") }
@@ -587,18 +620,49 @@ private struct ReviewBody: View, Equatable {
             case .error:
                 ChangesErrorView(message: session.loadError ?? "", notice: session.loadErrorIsNotice ? ChangesText.scopeButton(session) : nil)
                     .shTransition(.content)
+            case .missingBase:
+                ChangesMissingBase(name: session.missingBase ?? "", repair: model.actions.baseRepair)
+                    .shTransition(.content)
             case .loading:
                 SHBusyLabel("Loading the diff…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .shTransition(.content)
             case .empty:
-                SHEmptyState(Text("No changes"), message: ChangesText.emptyMessage(session), showsMark: false)
+                SHEmptyState(Text(ChangesText.emptyTitle(session)), message: ChangesText.emptyMessage(session), showsMark: false)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .shTransition(.content)
             case .diff(let scope):
                 ReviewDiffList(model: model, session: session, compact: compact, commentFocused: commentFocused)
                     .id(scope)
                     .shTransition(.content)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// The base isn't here (BaseSyncMacMissing): fetch it, or record another. Another Mac's thread says where to do that.
+private struct ChangesMissingBase: View {
+    let name: String
+    let repair: BaseRepair?
+    @State private var choosing = false
+
+    var body: some View {
+        SHEmptyState(Text("Can’t find \(name)"),
+                     message: "This space’s base branch was deleted or hasn’t been fetched."
+                        + (repair == nil ? " Fetch it or choose another base on the Mac this thread runs on." : ""), showsMark: false) {
+            if let repair {
+                HStack(spacing: SH.Space.l) {
+                    Button("Choose base…") { choosing = true }
+                        .buttonStyle(.shCardSheet(.dim))
+                        .popover(isPresented: $choosing, arrowEdge: .bottom) {
+                            BranchPickerMenu(prompt: "Search for a base branch", choosingBase: true, selected: name, load: repair.branches, choose: { base in
+                                choosing = false
+                                if let base { repair.choose(base) }
+                            }, close: { choosing = false })
+                        }
+                    Button("Fetch") { repair.fetch() }.buttonStyle(.shCardSheet(.pill))
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

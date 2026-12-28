@@ -39,6 +39,8 @@ final class AppHarness {
         scratch = try ScratchServer(dir: directory, orchestrators: orchestrators, retireProjects: retireProjects, modelCatalog: modelCatalog, pi: setup, triggerSource: triggerSource,
                                     forgeRunner: forgeRunner)
         settings = AppSettings(store: defaults)
+        // The last thread's model outlives a test: each starts as if none was started here.
+        LastNewThreadModel.setOpening("", host: nil)
         // Before `connectLocalHost`, which would follow the bundle's notice, one for every suite in this process.
         settings.followOtherProcesses(notice: notice)
         if orchestrators { settings.orchestratorsEnabled = true }

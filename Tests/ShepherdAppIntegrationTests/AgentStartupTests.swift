@@ -169,8 +169,9 @@ struct AgentStartupTests {
 
         try await eventuallyOnMain("the thread to show pi starting") { store.starting }
         #expect(store.loadError == nil && !store.ready)
-        #expect(vm.sidebarLists.working.isEmpty)
-        #expect(vm.sidebarLists.recents.map(\.id) == [.local(id)], "an empty thread is not working")
+        // Under Working, and never said to work: its harness is only starting.
+        let row = try #require(vm.sidebarLists.working.first { $0.id == .local(id) })
+        #expect(row.accessory == .text("starting") && row.leading == .dot(.queued))
         #expect(store.pollInterval == .milliseconds(200))
         #expect(try await creating.value == id)
         // Known to be empty from the start: the new agent's thread draws before pi answers.
@@ -235,8 +236,8 @@ struct AgentStartupTests {
         #expect(store.previewing && !store.ready)
         #expect(vm.sidebarLists.recents.isEmpty)
         let startingRow = try #require(vm.sidebarLists.working.first)
-        #expect(startingRow.id == .local(id) && startingRow.leading == .dot(.running))
-        #expect(startingRow.accessibilityLabel.hasSuffix(", running"))
+        #expect(startingRow.id == .local(id) && startingRow.leading == .dot(.queued) && startingRow.accessory == .text("starting"))
+        #expect(startingRow.accessibilityLabel.hasSuffix(", starting"), "under Working, but not called running yet")
         let shown = try #require(promptRows().first, "the prompt shows while pi starts")
         #expect(promptRows().count == 1 && store.rows.count == 1)
 

@@ -100,6 +100,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         item.brief = brief
         item.model = draft.model
         item.thinking = draft.thinking
+        item.speed = draft.speed
         item.after = Array(Set(draft.after)).sorted()
         item.reviews = draft.reviews
         item.reviewingHead = draft.reviews.flatMap { self[$0]?.pullRequest?.head }
@@ -410,19 +411,21 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         public var spaceID: SpaceID
         public var model: String?
         public var thinking: ThinkingLevel?
+        public var speed: ServiceTier?
         /// Work this builds on.
         public var after: [Int]
         /// Work this reviews.
         public var reviews: Int?
 
         public init(title: String, brief: String, kind: Kind = .change, spaceID: SpaceID, model: String? = nil,
-                    thinking: ThinkingLevel? = nil, after: [Int] = [], reviews: Int? = nil) {
+                    thinking: ThinkingLevel? = nil, speed: ServiceTier? = nil, after: [Int] = [], reviews: Int? = nil) {
             self.title = title
             self.brief = brief
             self.kind = kind
             self.spaceID = spaceID
             self.model = model
             self.thinking = thinking
+            self.speed = speed
             self.after = after
             self.reviews = reviews
         }
@@ -441,6 +444,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     public var branch: String?
     public var model: String?
     public var thinking: ThinkingLevel?
+    public var speed: ServiceTier?
     public var after: [Int] = []
     public var reviews: Int?
     public var reviewRounds = 0
@@ -489,7 +493,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, kind, spaceID, state, detail, threadID, branch, model, thinking, after, reviews, reviewRounds
+        case id, title, kind, spaceID, state, detail, threadID, branch, model, thinking, speed, after, reviews, reviewRounds
         case reviewMark, reviewingHead, obsoleteReview, roundsByHead, reminderID
         case pullRequest, brief, reminded, createdAt, updatedAt
     }
@@ -507,6 +511,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         branch = try c.decodeIfPresent(String.self, forKey: .branch)
         model = try c.decodeIfPresent(String.self, forKey: .model)
         thinking = try? c.decodeIfPresent(ThinkingLevel.self, forKey: .thinking)
+        speed = try? c.decodeIfPresent(ServiceTier.self, forKey: .speed)
         after = try c.decodeIfPresent([Int].self, forKey: .after) ?? []
         reviews = try c.decodeIfPresent(Int.self, forKey: .reviews)
         reviewMark = try? c.decodeIfPresent(OrchestratorReviewMark.self, forKey: .reviewMark)

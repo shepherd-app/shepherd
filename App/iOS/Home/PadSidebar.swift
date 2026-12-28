@@ -131,7 +131,7 @@ struct SidebarItem: View, Equatable {
             switch item {
             case .header(let section, let count, let collapsed):
                 SHSidebarSectionHeader(section.title, count: count, isExpanded: !collapsed,
-                                       attention: section == .needsYou, pulse: section == .working,
+                                       attention: section == .needsYou, pulse: section == .working && count > 0,
                                        toggle: { sidebar.toggle(section) },
                                        markAllSeen: section == .done ? { sidebar.markSeen(done) } : nil,
                                        chip: section == .projects && projects.serving

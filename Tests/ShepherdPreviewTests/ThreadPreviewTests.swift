@@ -472,6 +472,44 @@ struct ThreadPreviewTests {
         }
     }
 
+    /// A new thread's harness starting, and three starts that couldn't (HarnessReadyMac): the message stays, and the card has why,
+    /// what fixes it and Retry.
+    func threadFirstStart() async throws {
+        func cause(_ reason: NativeStartCause.Reason) -> NativeStartCause { .init(reason: reason, harness: "kestrel", model: "openai/gpt-6") }
+        let problems: [(String, NativeStartProblem?)] = [
+            ("starting", nil),
+            ("timeout", NativeStartProblem(kind: .stopped, cause: cause(.timedOut), holdsMessage: true)),
+            ("signin", NativeStartProblem(kind: .notSignedIn, cause: cause(.signedOut), holdsMessage: true)),
+            ("exited", NativeStartProblem(kind: .stopped, exitCode: 1, lines: ["Error: config.toml is not readable"], cause: cause(.exited), holdsMessage: true)),
+        ]
+        for (name, problem) in problems {
+            var snapshot = problem.map(Self.cannotStart) ?? Self.cannotStart(NativeStartProblem(kind: .stopped))
+            snapshot.messages = [NativeThreadMessage(entryID: "first", role: "user", blocks: [NativeThreadBlock(kind: .text, text: "Plan the checkout, then fix the two failing tests.")])]
+            snapshot.model = "openai/gpt-6"
+            snapshot.thinking = "medium"
+            // As a host serves it: a start that failed is read-only history, one under way can ask.
+            snapshot.preview = problem == nil ? nil : true
+            snapshot.dialogsSupported = true
+            if problem == nil {
+                snapshot.startProblem = nil
+                snapshot.initializing = true
+                snapshot.supportedActions = ["answer", "abort"]
+                // Unread yet, so its host serves it as a waiting row, never as history.
+                snapshot.provisional = [.pendingSend(operationID: UUID(), text: "Plan the checkout, then fix the two failing tests.", images: 0, timestamp: 0)]
+                snapshot.messages = []
+            }
+            let fixture = ThreadFixture(snapshot)
+            defer { fixture.store.stop() }
+            try await Preview.render("thread-first-start-\(name)", size: CGSize(width: 1180, height: 640), ready: {
+                (problem == nil ? fixture.store.stopsStart : fixture.store.startProblem != nil) && !fixture.store.rows.isEmpty
+            }) {
+                fixture.thread(title: "Plan the checkout")
+                    .environment(\.threadHarness, .kestrel)
+                    .environment(\.threadStartActions, ThreadStartActions(host: "Studio", installs: false, perform: { _ in }, useModel: { _ in }))
+            }
+        }
+    }
+
     /// A remote viewer's banner: no actions, and it says to retry on the host.
     func threadCannotStartRemote() async throws {
         let fixture = ThreadFixture(Self.cannotStart(NativeStartProblem(kind: .exited, exitCode: 1, lines: [

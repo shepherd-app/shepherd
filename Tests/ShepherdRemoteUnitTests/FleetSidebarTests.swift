@@ -107,6 +107,53 @@ struct FleetSidebarTests {
 
     // MARK: Groups
 
+    /// Starting sits under Working, says so and isn't counted as running; a start that failed asks for the person.
+    @Test func aStartingThreadIsUnderWorkingUncountedAndAFailedStartNeedsYou() throws {
+        var starting = Self.agent("starting", .working, active: 3)
+        starting.startPhase = .starting
+        var stuck = Self.agent("stuck", .idle, active: 2)
+        stuck.startPhase = .cantStart
+        let agents = [starting, stuck, Self.agent("runs", .working, active: 1)]
+        let model = FleetModel(hosts: Self.hosts(agents), digests: [:])
+        #expect(model.runningCount == 1 && Self.refs(model.running) == ["runs"] && Self.refs(model.starting) == ["starting"])
+        #expect(model.starting.first?.detail.hasPrefix("starting") == true)
+        #expect(model.needsYou.map(\.ref) == [F.ref("stuck")] && model.needsYou.first?.reason == "can't start")
+        let groups = Self.groups(Self.observed(agents), Self.hosts(agents))
+        #expect(Set(Self.refs(groups.working)) == ["starting", "runs"])
+        #expect(groups.needsYou.map(\.ref) == [F.ref("stuck")])
+
+        // On a Mac that went away nothing is starting.
+        let away = FleetModel(hosts: Self.hosts(agents, phase: .disconnected), digests: [:])
+        #expect(away.starting.isEmpty && away.recents.allSatisfy { !$0.starting })
+
+        // A space with only a starting thread is not named among running spaces in hostSummary.
+        let spaceA = Space(id: SpaceID(rawValue: "s-a"), name: "alpha", path: "/a")
+        let spaceB = Space(id: SpaceID(rawValue: "s-b"), name: "beta", path: "/b")
+        var runA = Agent(id: AgentID(rawValue: "ra"), name: "ra", spaceID: spaceA.id, tabID: TabID(rawValue: "ta"), status: .working, nameIsFinal: true)
+        runA.lastActiveAt = 2
+        var startB = Agent(id: AgentID(rawValue: "sb"), name: "sb", spaceID: spaceB.id, tabID: TabID(rawValue: "tb"), status: .working, nameIsFinal: true)
+        startB.startPhase = .starting
+        startB.lastActiveAt = 1
+        let summaryHost = FleetHost(id: F.studio, name: "Studio", address: "studio.local", port: 7433, phase: .connected,
+                                    state: ShepherdState(spaces: [spaceA, spaceB], agents: [runA, startB]))
+        let summaryModel = FleetModel(hosts: [summaryHost], digests: [:])
+        #expect(summaryModel.hosts.first?.summary == "1 thread running · alpha")
+    }
+
+    /// A watcher's run that is still starting says "starting", never "running" (its run group rolls up quiet, not running).
+    @Test func aStartingAutomationSaysStartingNotRunning() throws {
+        var starting = F.agent("run", .working, space: F.hidden)
+        starting.startPhase = .starting
+        let automation = Automation(id: AutomationID(rawValue: "a1"), name: "Nightly", prompt: "watch CI", cwd: "/src/Shepherd",
+                                    agentID: starting.id)
+        let model = FleetModel(hosts: [F.host(F.studio, "Studio", agents: [starting], automations: [automation])], digests: [:])
+        #expect(try #require(model.automations.first).stateWord == "starting")
+        var running = starting
+        running.startPhase = nil
+        let live = FleetModel(hosts: [F.host(F.studio, "Studio", agents: [running], automations: [automation])], digests: [:])
+        #expect(try #require(live.automations.first).stateWord == "running")
+    }
+
     @Test func theBadgeCountsAPinnedThreadThatAsks() {
         let agents = [Self.agent("ask", .blocked), Self.agent("pinned", .blocked), Self.agent("calm", .idle)]
         let state = Self.observed(agents, pins: [F.ref("pinned"), F.ref("calm")])

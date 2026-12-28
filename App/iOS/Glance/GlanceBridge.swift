@@ -355,7 +355,7 @@ final class GlanceBridge {
         var items = model.needsYou.map(item)
         var ids = Set(items.map(\.id))
         func today(_ date: Date?) -> Bool { date.map(calendar.isDateInToday) ?? false }
-        for row in model.recents where !row.offline && row.design == nil && !ids.contains(id(row.ref)) {
+        for row in model.recents where !row.offline && !row.starting && row.design == nil && !ids.contains(id(row.ref)) {
             let item = item(row)
             if item.state == .failed && seen(row.ref) { continue }
             if item.state == .running || today(item.since) {
@@ -392,11 +392,12 @@ final class GlanceBridge {
     }
 
     static func item(_ row: FleetThreadRow) -> SHGlance.Item {
-        let state: SHGlance.State = switch row.status {
+        // A followed thread whose harness is starting stays up, and says so where a running one names its command.
+        let state: SHGlance.State = if row.starting { .running } else { switch row.status {
         case .working: .running
         case .blocked: .needsYou
         case .idle, .done: row.failed ? .failed : .done
-        }
+        } }
         let since: Date? = switch row.clock {
         case .elapsed(let at): Date(milliseconds: at)
         case .ago(let at): Date(milliseconds: at)
@@ -408,7 +409,7 @@ final class GlanceBridge {
         return SHGlance.Item(
             host: row.ref.host.uuidString, agent: row.ref.agent.rawValue, title: row.title, state: state, hostName: row.hostName,
             since: since, session: row.session.map { SHGlance.Session(piSessionID: $0.piSessionID, generation: $0.generation) },
-            command: state == .running ? row.activity : nil, result: state == .running ? nil : row.result, subagents: subagents,
+            command: row.starting ? "Starting" : state == .running ? row.activity : nil, result: state == .running ? nil : row.result, subagents: subagents,
             changes: row.changes.map { SHGlance.Changes(files: $0.files, added: $0.added, removed: $0.removed) },
             queued: row.queued, goal: row.goal)
     }

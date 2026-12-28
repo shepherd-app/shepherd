@@ -247,6 +247,88 @@ struct BoundedCommandTests {
         #expect(result.status == 3 && result.output == Data("done".utf8))
     }
 
+    @Test func aSettlingExchangeLetsTheLeaderFinishButNeverPastItsBound() throws {
+        let dir = try makeScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let saved = dir.appendingPathComponent("saved").path
+        func run(_ script: String, settle: TimeInterval) throws -> BoundedCommand.Result {
+            try BoundedCommand.run(["/bin/sh", "-c", script, "fixture", saved], directoryFD: nil, environment: [:],
+                                   input: Data("go\n".utf8), timeout: 30, outputLimit: 1024,
+                                   exchange: { _ in nil }, settle: settle)
+        }
+        let late = #"read -r line; echo granted; sleep 0.4; echo more; touch "$1"; exit 7"#
+        // Unchanged without the option: the exchange ending stops the command at once.
+        _ = try run(late, settle: 0)
+        #expect(!FileManager.default.fileExists(atPath: saved))
+        #expect(try run(late, settle: 20).status == 7)
+        #expect(FileManager.default.fileExists(atPath: saved))
+        let start = ContinuousClock.now
+        #expect(try run(#"read -r line; echo granted; while :; do sleep 1; done"#, settle: 0.3).status == 0)
+        #expect(ContinuousClock.now - start < .seconds(10))
+    }
+
+    @Test func aSettlingExchangeKeepsItsFullWindowPastTheCommandDeadline() throws {
+        // The deadline bounds the wait for the answer; what the leader says while settling
+        // afterwards is still evidence, even past the deadline.
+        let result = try BoundedCommand.run(["/bin/sh", "-c", #"read -r line; echo reply; sleep 2; echo trailing"#],
+                                            directoryFD: nil, environment: [:], input: Data("go\n".utf8),
+                                            timeout: 1, outputLimit: 1024, exchange: { _ in nil }, settle: 10,
+                                            strictExchange: true)
+        #expect(result.status == 0)
+        #expect(String(data: result.output, encoding: .utf8)?.contains("trailing") == true)
+    }
+
+    @Test func aSettlingExpiryDrainCapsContinuousStderr() throws {
+        // A leader still logging past its bound must not hold the return past it.
+        let start = ContinuousClock.now
+        let result = try BoundedCommand.run(["/bin/sh", "-c", #"read -r line; echo reply; exec yes spam >&2"#],
+                                            directoryFD: nil, environment: [:], input: Data("go\n".utf8),
+                                            timeout: 30, outputLimit: 1024, exchange: { _ in nil }, settle: 0.5,
+                                            strictExchange: true)
+        #expect(result.status == 0)
+        #expect(result.output == Data("reply\n".utf8))
+        #expect(result.errors.count <= 64 << 10)
+        #expect(ContinuousClock.now - start < .seconds(10))
+    }
+
+    @Test func anExpiryDrainWithoutStrictExchangeDiscardsSettleOutput() throws {
+        // Without strictExchange the loop discards stdout during settle; the expiry
+        // drain must do the same instead of enforcing the limit on it.
+        let result = try BoundedCommand.run(["/bin/sh", "-c", #"read -r line; echo reply; exec yes more-stdout"#],
+                                            directoryFD: nil, environment: [:], input: Data("go\n".utf8),
+                                            timeout: 30, outputLimit: 16, exchange: { _ in nil }, settle: 0.5)
+        #expect(result.status == 0)
+        #expect(result.output == Data("reply\n".utf8))
+    }
+
+    @Test func aCancellableSettleYieldsToCancellationWhileADefaultOneDoesNot() async throws {
+        // Reads drain trailing output with nothing left to save: cancelling must
+        // release them at once instead of waiting out the window.
+        func run(cancellable: Bool) async -> (Duration, Error?) {
+            let start = ContinuousClock.now
+            let task = Task {
+                try BoundedCommand.run(["/bin/sh", "-c", #"read -r line; echo reply; sleep 30"#],
+                                       directoryFD: nil, environment: [:], input: Data("go\n".utf8),
+                                       timeout: 60, outputLimit: 1024, exchange: { _ in nil }, settle: 10,
+                                       strictExchange: true, settleCancellable: cancellable)
+            }
+            try? await Task.sleep(for: .milliseconds(300))
+            task.cancel()
+            do {
+                _ = try await task.value
+                return (ContinuousClock.now - start, nil)
+            } catch {
+                return (ContinuousClock.now - start, error)
+            }
+        }
+        let (fast, fastError) = await run(cancellable: true)
+        #expect(fastError is CancellationError)
+        #expect(fast < .seconds(8))
+        let (slow, slowError) = await run(cancellable: false)
+        #expect(slowError == nil)
+        #expect(slow >= .seconds(9))
+    }
+
     /// Its own process: descriptors and their limit belong to the whole process.
     @Test func everyWayARunEndsClosesItsDescriptorsAndNoSpareOneIsNeeded() async {
         let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
