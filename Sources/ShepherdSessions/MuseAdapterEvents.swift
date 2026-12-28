@@ -175,8 +175,13 @@ extension MuseBridge {
             if raw == "read_skill", args["name"] == nil,
                let name = (item["visibleOutput"] as? String).flatMap(MuseToolOutput.skillName) { args["name"] = name }
             if first {
-                let block: MuseFrame = ["type": "toolCall", "name": tool, "id": id, "arguments": args]
-                try finish(assistant([block], stop: "toolUse"))
+                // A resume replays a call saved before the adapter went: its end must not save its start again,
+                // and each preexisting open suppresses one sighting. The start is still announced, and the live
+                // row takes it in place.
+                if !history.takePreexistingOpen(id) {
+                    let block: MuseFrame = ["type": "toolCall", "name": tool, "id": id, "arguments": args]
+                    try finish(assistant([block], stop: "toolUse"))
+                }
                 try host(["type": "tool_execution_start", "toolName": tool, "toolCallId": id, "args": args])
             }
             guard complete else { return }

@@ -193,10 +193,16 @@ struct HistoryProjectorTests {
         ]
         _ = projector.append(Array(turn[..<1]))
         #expect(projector.openCallCount == 3 && projector.estimator.openCallCount == 3)
-        _ = projector.append(Array(turn[1...]))
+        let rows = projector.append(Array(turn[1...]))
         #expect(projector.openCallCount == 1 && projector.estimator.openCallCount == 1, "only the call still running")
-        _ = projector.append([Self.result("c", "bash", chars: 40, at: 13)])
+        #expect(rows.map(\.entryID) == ["t:b", "t:a"], "results land in completion order")
+        #expect(rows.map(\.toolCallID) == ["b", "a"])
+        #expect(rows.map(\.argumentsText) == [#"{"path":"b.swift"}"#, #"{"path":"a.swift"}"#], "each result keeps its own call")
+        #expect(rows.map(\.startedAt) == [10, 10])
+        let last = projector.append([Self.result("c", "bash", chars: 40, at: 13)])
         #expect(projector.openCallCount == 0 && projector.estimator.openCallCount == 0)
+        #expect(last.map(\.entryID) == ["t:c"] && last.map(\.startedAt) == [10])
+        #expect(last.map(\.argumentsText) == [#"{"command":"ls"}"#], "the still-running call was c")
 
         var whole = RPCThreadState.HistoryProjector()
         _ = whole.append(try Self.fixture())
