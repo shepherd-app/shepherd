@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Share this machine: two heavy builds and one run per simulator device, across every worktree and agent.
+"""Share this machine: up to three heavy builds and one run per simulator device, across every worktree and agent.
 
     scripts/machine_queue.py run <build|simulator[:devices]> -- <command>   wait for the lane, then run the command at low priority
     scripts/machine_queue.py status                                         who holds each lane, the load, the booted simulators
     scripts/machine_queue.py take <what> [device...]                        shell code that takes simulator lanes (below)
     scripts/machine_queue.py hold <fd> <lane> [what] [device fd...]         lock descriptors the calling shell opened
 
-Lanes are flock(2) locks in /tmp, so the kernel releases one however its holder dies. The build lane has two slots on a
-Mac with 12 cores or more, else one. Before heavy work starts, the holder also waits (up to two minutes) while macOS is
-short of memory.
+Lanes are flock(2) locks in /tmp, so the kernel releases one however its holder dies. The build lane has three slots
+with at least 16 cores and 48 GiB, otherwise two with at least 12 cores, else one. Before heavy work starts, the holder
+also waits (up to two minutes) while macOS is short of memory.
 
 The simulator has one lane per device (iphone, ipad, duo), so runs on different devices go at once on a Mac with 32 GB
 or more. A run that names several devices, or none, takes all of theirs, always in that order, so none can deadlock.
@@ -38,15 +38,23 @@ import time
 
 import shared_packages
 
+
+def build_slots(cores: int, memory_bytes: int) -> int:
+    if cores >= 16 and memory_bytes >= 48 << 30:
+        return 3
+    return 2 if cores >= 12 else 1
+
+
 # The build and suite names are the ones check.py has always used, so checkouts on older branches share them.
 LANES = {"build": "shepherd-swift-build", "suite": "shepherd-swift-suite", "simulator": "shepherd-simulator"}
 CORES = os.cpu_count() or 4
-SLOTS = {"build": 2 if CORES >= 12 else 1}
+MEMORY_BYTES = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+SLOTS = {"build": build_slots(CORES, MEMORY_BYTES)}
 HELD = "SHEPHERD_QUEUE_HELD"  # lanes an ancestor process already holds
 DEVICES = ("iphone", "ipad", "duo")  # the order every run takes them in
 DEVICE_FD = {"iphone": 6, "ipad": 7, "duo": 8}  # `take`'s descriptors; 9 is the shared lock
 # Below this, three booted simulators beside two builds swap, so every run takes every device.
-SIDE_BY_SIDE = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") >= 32 << 30
+SIDE_BY_SIDE = MEMORY_BYTES >= 32 << 30
 VERIFY_DEVICE = "Shepherd Verify "  # simulator_device.py's reusable devices
 MEMORY_WAIT = 120
 POLL = 0.5
@@ -93,8 +101,10 @@ def covered(name: str, devices: tuple[str, ...]) -> bool:
 
 
 def jobs() -> int:
-    """Compiler jobs for one build: half the cores, or three eighths when two can run. The person at the machine keeps the rest."""
-    return max(2, CORES * 3 // 8 if SLOTS["build"] > 1 else CORES // 2)
+    """Keep half the cores for a single build or split the existing two-build budget across all slots."""
+    slots = SLOTS["build"]
+    budget = CORES // 2 if slots == 1 else 2 * (CORES * 3 // 8)
+    return max(2, budget // slots)
 
 
 def capped(command: list[str]) -> list[str]:

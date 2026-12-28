@@ -76,6 +76,7 @@
   The cwd file `prompt-error` refuses ordinary prompts with its text until removed.
   "provider-error" a turn whose reply fails ("529 overloaded"), once the file `fail-turn`
            appears in the cwd
+  "recovered-quota-prose" a successful report whose first sentence quotes a quota notice before continuing
   "empty-reply" a turn whose reply has no text and no tool call, failed as pi fails it (the
            empty-completion error) and auto-retried up to 3 times 300 ms apart, each attempt as
            empty as the last; `abort_retry` during the wait cancels the retry and the turn fails
@@ -173,6 +174,9 @@ the agent's tier file holds at its start and before each prompt, as the extensio
 get_available_thinking_levels answers pi's reasoning set (off, minimal, low, medium, high),
 or $STUB_PI_THINKING_LEVELS: a comma list for every model, or a JSON object from model id to
 its list ("*" for the rest); "unsupported" answers as a pi without the command.
+$STUB_PI_THINKING_LEVELS_GATE holds the first levels reply while later RPCs keep running; once
+the gate file appears the reply is sent and `<gate>.replied` is written in the cwd.
+$STUB_PI_STATE_THINKING_LEVELS (a JSON list) embeds levels in get_state.
 A prompt carrying images also logs {"type": "stub-images", "count": N}.
 
 $STUB_PI_HISTORY_BYTES seeds that many bytes of prior history (see below).
@@ -355,6 +359,16 @@ def respond(cmd, command, success=True, data=None, error=None):
     if error is not None:
         r["error"] = error
     emit(r)
+
+
+def delayed_thinking_levels_reply(cmd, levels, gate):
+    wait_for_file(gate, timeout=60.0)
+    if os.environ.get("STUB_PI_LEVELS_FAILURE"):
+        respond(cmd, "get_available_thinking_levels", success=False, error="offline")
+    else:
+        respond(cmd, "get_available_thinking_levels", data={"levels": levels})
+    with open(gate + ".replied", "w") as marker:
+        marker.write("sent\n")
 
 
 STATE = {
@@ -1175,6 +1189,10 @@ def agent_run(first):
                     if RUN["abort"].is_set():
                         continue
                 answer = f"Reply to {text}"
+                if text.startswith("quota-text"):
+                    answer = "Individual quota reached.\nPlease upgrade your subscription to increase your limits.\nResets in 1 hour."
+                if text.startswith("recovered-quota-prose"):
+                    answer = "Individual quota reached. I retried and the PR is up."
                 if (long := re.search(r"long:(\d+)", text)):
                     # A long answer: that many paragraphs, then a code block.
                     answer += "".join(f"\n\nParagraph {i} of a long answer, written to wrap onto a second line or two inside the thread's column." for i in range(int(long.group(1))))
@@ -1766,6 +1784,7 @@ fail_switched_history = False
 
 skill_refresh_reply_lost = False
 skill_commands_failed = False
+thinking_levels_gate_used = False
 history_gate_watching = False
 for raw in sys.stdin.buffer:
     line = raw.rstrip(b"\n").rstrip(b"\r")
@@ -1788,7 +1807,13 @@ for raw in sys.stdin.buffer:
         with QUEUE_LOCK:
             pending_count = len(steering) + len(follow_up)
         recovery = {} if os.environ.get("STUB_PI_RECOVERY_UNSUPPORTED") else {"checkpointRecovery": recovery_checkpoint(streaming)}
-        respond(cmd, t, data=dict(STATE, isStreaming=streaming, pendingMessageCount=pending_count, **recovery))
+        state = dict(STATE, isStreaming=streaming, pendingMessageCount=pending_count, **recovery)
+        embedded_levels = os.environ.get("STUB_PI_STATE_THINKING_LEVELS")
+        if embedded_levels is not None:
+            state["thinkingLevels"] = json.loads(embedded_levels)
+        if os.environ.get("STUB_PI_LEVELS_PENDING"):
+            state["thinkingLevelsPending"] = True
+        respond(cmd, t, data=state)
         if held_history_request is not None:
             respond(held_history_request, "get_messages", data={"messages": stale_history})
             held_history_request = None
@@ -1954,7 +1979,13 @@ for raw in sys.stdin.buffer:
                 levels = table.get(STATE["model"]["id"], table.get("*", []))
             else:
                 levels = [level for level in spec.split(",") if level]
-            respond(cmd, t, data={"levels": levels})
+            gate = os.environ.get("STUB_PI_THINKING_LEVELS_GATE")
+            gated_model = os.environ.get("STUB_PI_THINKING_LEVELS_GATE_MODEL")
+            if gate and not thinking_levels_gate_used and (not gated_model or STATE["model"]["id"] == gated_model):
+                thinking_levels_gate_used = True
+                threading.Thread(target=delayed_thinking_levels_reply, args=(cmd, levels, gate), daemon=True).start()
+            else:
+                respond(cmd, t, data={"levels": levels})
     elif t == "set_thinking_level":
         STATE["thinkingLevel"] = cmd.get("level")
         if os.path.exists("ignore-thinking-response-once"):
@@ -2157,7 +2188,7 @@ for raw in sys.stdin.buffer:
             respond(cmd, t)
             ui("notify", message="Continue requires message-free checkpoint recovery support.", notifyType="warning")
             continue
-        if re.search(r"tools:\d+", message):
+        if re.search(r"tools:\d+", message) or message.startswith(("quota-text", "recovered-quota-prose")):
             RUN["active"] = True
             respond(cmd, t)
             RUN["thread"] = threading.Thread(target=agent_run, args=((message, cmd.get("images") or [], now_ms()),), daemon=True)
@@ -2257,7 +2288,7 @@ for raw in sys.stdin.buffer:
             if "escaped-abort-hold" in message:
                 RUN.update(active=True, thread=turn_thread)
             turn_thread.start()
-        elif message == "provider-error":
+        elif message.startswith("provider-error"):
             turn_aborted = False
             turn_thread = threading.Thread(target=failed_turn, args=(message,), daemon=True)
             turn_thread.start()

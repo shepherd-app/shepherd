@@ -53,6 +53,8 @@ extension HostChildren {
         lock.withLock {
             if workflows.values.contains(where: { $0.state == "running" }) { return "running a workflow" }
             if sending || !queueStarts.isEmpty { return "delivering a helper's result" }
+            // A start still asking which harness has its model: its wait is bounded (`askInventory`).
+            if lookupWaiters > 0 { return "checking a helper's model" }
             let busy = runs.values.contains { run in
                 run.preparing || run.stopping?.isOpen == false || run.starting?.isOpen == false || run.controlBusy
                     || !run.relays.isEmpty || run.waiting.values.contains { $0.result == nil }
@@ -195,19 +197,21 @@ extension HostChildren {
     private static func record(_ run: Run) -> Data {
         var out: [String: Any] = [
             "id": run.id, "dir": run.dir.path, "owner": run.owner, "role": run.role, "model": run.model, "engine": run.engine.rawValue,
-            "cwd": run.cwd, "thinking": run.thinking, "task": run.task, "context": run.context, "delivery": run.delivery,
+            "cwd": run.cwd, "task": run.task, "context": run.context, "delivery": run.delivery,
             "skills": run.skills, "extensions": run.extensions, "tools": run.tools, "state": run.state, "startedAt": run.startedAt,
             "sessionFile": run.sessionFile, "output": run.output, "turns": run.turns, "toolCalls": run.toolCalls, "tokens": run.tokens,
             "added": run.added, "removed": run.removed,
             "files": run.files.map { ["path": $0.path, "added": $0.added, "removed": $0.removed] as [String: Any] },
             "needsReply": run.needsReply, "questionNotified": run.questionNotified, "paused": run.paused, "settled": run.settled,
-            "cancelled": run.cancelled, "stalled": run.stalled, "stderr": run.stderr, "lastOutputAwake": run.lastOutputAt,
+            "cancelled": run.cancelled, "stalled": run.stalled, "lastOutputAwake": run.lastOutputAt,
             "launchTools": run.launchCounts.toolCalls, "launchTurns": run.launchCounts.turns, "launchTokens": run.launchTokens, "controlsPending": run.controlsPending,
             "relayTools": run.relayTools,
             "runningTools": run.runningTools.map { ["id": $0.id, "name": $0.name, "args": $0.args, "activity": $0.activity] as [String: Any] },
         ]
         func put(_ key: String, _ value: Any?) { if let value { out[key] = value } }
+        put("thinking", run.thinking)
         put("speed", run.speed?.rawValue)
+        put("requestedThinking", run.requestedThinking)
         put("name", run.name); put("profileSource", run.profileSource); put("systemPromptMode", run.systemPromptMode)
         put("inheritProjectContext", run.inheritProjectContext); put("workflowID", run.workflowID); put("endedAt", run.endedAt)
         put("error", run.error); put("queueRequestID", run.queueRequestID); put("toolCallID", run.toolCallID); put("stepIndex", run.stepIndex)
@@ -219,6 +223,8 @@ extension HostChildren {
         put("sessionID", run.sessionID)
         put("pendingAnswer", run.pendingAnswer.map { ["question": $0.question, "message": $0.message] })
         put("resumePrompt", run.resumePrompt.map { ["command": $0.command, "question": $0.question] })
+        put("uncertainty", run.uncertainty?.rawValue)
+        out["promptMayHaveBeenConsumed"] = run.promptMayHaveBeenConsumed
         return data(out) ?? Data()
     }
 
@@ -229,10 +235,11 @@ extension HostChildren {
         func int(_ key: String) -> Int { v[key] as? Int ?? 0 }
         func flag(_ key: String) -> Bool { v[key] as? Bool ?? false }
         let run = Run(id: id, dir: URL(fileURLWithPath: dir, isDirectory: true), owner: text("owner"), role: text("role"), name: v["name"] as? String,
-                      model: text("model"), engine: AgentEngine(rawValue: text("engine")), cwd: text("cwd"), thinking: text("thinking"),
+                      model: text("model"), engine: AgentEngine(rawValue: text("engine")), cwd: text("cwd"), thinking: v["thinking"] as? String,
                       task: text("task"), context: text("context"), delivery: text("delivery"), tools: v["tools"] as? [String] ?? [],
                       sessionFile: text("sessionFile"))
         run.speed = (v["speed"] as? String).flatMap(ServiceTier.init(rawValue:))
+        run.requestedThinking = v["requestedThinking"] as? String
         run.profileSource = v["profileSource"] as? String
         run.systemPromptMode = v["systemPromptMode"] as? String
         run.inheritProjectContext = v["inheritProjectContext"] as? Bool
@@ -262,12 +269,13 @@ extension HostChildren {
         run.questionNotified = flag("questionNotified")
         run.pendingAnswer = (v["pendingAnswer"] as? [String: String]).map { ($0["question"] ?? "", $0["message"] ?? "") }
         run.resumePrompt = (v["resumePrompt"] as? [String: String]).map { ($0["command"] ?? "", $0["question"] ?? "") }
+        run.uncertainty = (v["uncertainty"] as? String).flatMap(Run.Uncertainty.init(rawValue:))
+        run.promptMayHaveBeenConsumed = flag("promptMayHaveBeenConsumed")
         run.attempt = v["attempt"] as? String
         run.exitCode = (v["exitCode"] as? Int).map { Int32($0) }
         run.lastStop = v["lastStop"] as? String
         run.omittedInFlight = v["omittedInFlight"] as? Int
         run.paused = flag("paused") && run.engine == .pi; run.settled = flag("settled"); run.cancelled = flag("cancelled"); run.stalled = flag("stalled")
-        run.stderr = text("stderr")
         // An older build's "lastOutputAt" was wall time, which this clock can't read: its silence starts over.
         run.lastOutputAt = v["lastOutputAwake"] as? Double ?? configuration.awakeClock()
         run.launchCounts = (int("launchTools"), int("launchTurns"))

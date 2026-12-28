@@ -147,7 +147,8 @@ extension SessionServer {
         let folder = try designLaunchFolder(for: design)
         let requested = options.model ?? defaults.model
         var config = NewAgentConfig(spaceID: try await designsSpaceID(), workingDirectory: folder, model: requested,
-                                    thinking: options.thinking ?? defaults.thinking, initialPrompt: brief)
+                                    thinking: options.thinking, inheritedThinking: defaults.thinking, initialPrompt: brief)
+        config.requestedThinking = options.thinking
         config.initialImages = options.images
         config.initialName = design.name
         config.designID = design.id

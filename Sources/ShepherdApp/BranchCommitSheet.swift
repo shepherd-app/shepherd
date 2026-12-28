@@ -245,10 +245,20 @@ struct BranchCommitSheet: View {
             let end = await vm.personWriteBegan(id)
             do {
                 defer { end?() }
-                let commit = try await Task.detached { try BranchGit.commit(cwd: cwd, paths: paths, message: message, amend: amend) }.value
+                // Capture the push destination before hooks run; a change during the commit refuses the push.
+                let (commit, pushConfirmation) = try await Task.detached {
+                    let confirmation = push ? branch.flatMap { try? BranchGit.confirmPush(cwd: cwd, branch: $0) } : nil
+                    let commit = try BranchGit.commit(cwd: cwd, paths: paths, message: message, amend: amend)
+                    return (commit, confirmation)
+                }.value
                 vm.branchSheet = nil
                 if push, let branch {
-                    vm.branchGit(id, "Committed \(commit), but couldn’t push \(branch)") { try BranchGit.push(cwd: cwd, branch: branch) }
+                    if let pushConfirmation {
+                        vm.branchGit(id, "Committed \(commit), but couldn’t push \(branch)") { try BranchGit.pushCommitted(cwd: cwd, commit: commit, branch: branch, amend: amend, expected: pushConfirmation) }
+                    } else {
+                        // The commit stands; without a pre-commit destination nothing pushes.
+                        vm.branchGit(id, "Committed \(commit), but couldn’t push \(branch)") { throw BranchGit.Failure(message: "Refresh the card before pushing.") }
+                    }
                 } else {
                     vm.readCheckoutOnHost(id)
                 }

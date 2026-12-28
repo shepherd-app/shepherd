@@ -66,6 +66,21 @@ struct HostChildAttemptTests {
         runtime.receive(run, ["type": "tool_execution_end", "toolCallId": id, "toolName": "shepherd_parent_message", "result": ["details": details]])
     }
 
+    @Test(arguments: [true, false])
+    func handoffRetainsExplicitEffortWithoutPromotingDefaults(_ explicit: Bool) throws {
+        let original = try runtime(), adopted = try runtime()
+        defer { original.shutdown(); adopted.shutdown() }
+        let run = fixture(original)
+        run.thinking = "high"
+        run.requestedThinking = explicit ? "high" : nil
+        run.state = "complete"; run.exited = true
+        let saved = try #require(original.handoff())
+        adopted.adopt(try JSONDecoder().decode(HostChildren.Handoff.self, from: JSONEncoder().encode(saved)))
+        let restored = try adopted.get(run.id)
+        #expect(restored.thinking == "high")
+        #expect(restored.requestedThinking == run.requestedThinking)
+    }
+
     @Test func progressAndFailedExitPreserveAnUnconsumedQuestion() throws {
         let runtime = try runtime()
         defer { runtime.shutdown() }
@@ -97,16 +112,39 @@ struct HostChildAttemptTests {
         let run = fixture(runtime)
         message(runtime, run, id: "ask", asking: true)
         run.pendingAnswer = ("first/ask", "A")
-        run.waiting["steer"] = (ChildGate(), nil)
+        run.waiting["steer"] = HostChildren.CommandWaiter(ChildGate())
         runtime.receive(run, ["type": "response", "id": "steer", "success": true])
         #expect(run.needsReply)
         runtime.receive(run, ["type": "message_end", "message": ["role": "user", "content": [["type": "text", "text": "A"]]]])
         #expect(!run.needsReply && run.questionID == nil)
         message(runtime, run, id: "next", asking: true)
         run.resumePrompt = ("prompt", "first/next")
-        run.waiting["prompt"] = (ChildGate(), nil)
+        run.waiting["prompt"] = HostChildren.CommandWaiter(ChildGate())
         runtime.receive(run, ["type": "response", "id": "prompt", "success": true])
         #expect(!run.needsReply && run.questionID == nil)
+    }
+
+    @Test(arguments: ["agent_start", "turn_start", "message_start"])
+    func resumedAnswerConsumedBeforeExitIsNotOfferedAgain(_ frame: String) throws {
+        let runtime = try runtime()
+        defer { runtime.shutdown() }
+        let run = fixture(runtime)
+        message(runtime, run, id: "ask", asking: true)
+        let question = try #require(run.questionID)
+        let gate = ChildGate()
+        run.resumePrompt = ("prompt", question)
+        run.launchPromptID = "prompt"
+        run.waiting["prompt"] = HostChildren.CommandWaiter(gate)
+        runtime.receive(run, ["type": frame], expected: ChildGate())
+        runtime.receive(run, ["type": frame, "operationID": "older"], expected: run.closed)
+        #expect(run.needsReply && !gate.isOpen)
+        runtime.receive(run, ["type": frame, "operationID": "prompt", "message": ["role": "user", "content": "A"]], expected: run.closed)
+        runtime.finish(run, code: 1, signal: nil)
+        #expect(gate.isOpen && !run.needsReply && run.questionID == nil)
+        #expect(runtime.pending[run.id]?.question == false)
+        #expect(throws: HostChildren.Failure.self) {
+            _ = try runtime.answer(run, "A", question: question, mode: nil, cancellation: nil)
+        }
     }
 
     @Test func overlappingToolsRetainRunningActivityAndStaleCallbacksCannotCloseTheAttempt() throws {
