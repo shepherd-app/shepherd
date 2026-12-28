@@ -66,6 +66,9 @@ struct ToolSchemaBytesTests {
     /// write never waits for a reader no matter how large the payload grows past the pipe buffer.
     private func written(_ write: (FileHandle) throws -> Void) throws -> String {
         let pipe = Pipe()
+        // The background reader uses the raw descriptor: hold the pipe (and its ends) alive past
+        // the join on every path, since the compiler may otherwise release it after its last use.
+        defer { withExtendedLifetime(pipe) {} }
         Self.closeOnExec(pipe)
         let drained = PipeDrain(), reading = DispatchGroup()
         reading.enter()
@@ -102,8 +105,26 @@ struct ToolSchemaBytesTests {
             + #","name":"terminal_read"},{"description":"Opens","inputSchema":"# + schema + #","name":"app_open"}]}}"# + "\n")
     }
 
+    /// A frame larger than the pipe buffer must stream through the drain, not deadlock
+    /// waiting for a reader that only starts after the write.
+    @Test func aFrameLargerThanThePipeBuffer() throws {
+        let big = String(repeating: "0123456789abcdef", count: 8192)  // 128 KB
+        #expect(try written { try AdapterLines.write(["data": big], to: $0) } == #"{"data":""# + big + #""}"# + "\n")
+    }
+
+    /// A write that throws still closes the write end and joins the reader: the test sees the
+    /// write's own error instead of hanging.
+    @Test func aFailedWriteStillReleasesTheReader() {
+        struct Boom: Error {}
+        var seen: Error?
+        do { _ = try written { _ in throw Boom() } } catch { seen = error }
+        #expect(seen is Boom)
+    }
+
     @Test func aHelpersCommand() throws {
         let pipe = Pipe()
+        // As in `written`: the reader's descriptor must stay the pipe's until it is joined.
+        defer { withExtendedLifetime(pipe) {} }
         Self.closeOnExec(pipe)
         func copy(_ handle: FileHandle) -> Int32 { fcntl(handle.fileDescriptor, F_DUPFD_CLOEXEC, 0) }
         // Never started, so nothing is read, watched or signalled: only its input is used.
