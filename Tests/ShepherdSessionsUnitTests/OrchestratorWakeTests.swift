@@ -106,6 +106,8 @@ import ShepherdCore
         #expect(!attempt.matches(stopped))
         _ = stopped.resume(at: now)
         #expect(!attempt.matches(stopped))
+    }
+
     @Test func abandonedReportsAreBudgetedAndOnlyOwnedFilesAreSwept() throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
