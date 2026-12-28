@@ -19,8 +19,8 @@ private struct CodexHost {
 
     var server: SessionServer { host.server }
 
-    static func launch(userHome: URL? = nil) async throws -> CodexHost {
-        let host = try ScratchServer.fresh()
+    static func launch(userHome: URL? = nil, pi: PiSetup = .app) async throws -> CodexHost {
+        let host = try ScratchServer(pi: pi)
         let codex = try StubCodex.install(in: try makeScratchDirectory("codex-e2e"), userHome: userHome)
         let project = host.dir.appendingPathComponent("project", isDirectory: true)
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
@@ -276,8 +276,10 @@ struct CodexEndToEndTests {
     @Test func aCodexThreadThatCantStartIsRecordedAsCodexs() async throws {
         let h = try await CodexHost.launch()
         defer { h.stop() }
-        try Data().write(to: h.codex.folder.appendingPathComponent("signed-out"))
-        _ = try? await h.server.startNewAgent(h.config(), launch: AgentLaunchSettings(), defaultServiceTier: .standard)
+        // Lose credentials after admission, before the actual adapter starts.
+        let signedOut = h.codex.folder.appendingPathComponent("signed-out")
+        _ = try await h.server.startNewAgent(h.config(), launch: AgentLaunchSettings(), defaultServiceTier: .standard,
+                                              prepare: { _ in try Data().write(to: signedOut) })
         try await eventually("the failure to be recorded") { h.server.state.agents.first?.lastFailure != nil }
         #expect(h.server.state.agents.first?.lastFailure == "Codex exited while starting (code 69).")
         try await h.finish()
@@ -566,14 +568,19 @@ struct CodexEndToEndTests {
 
     /// The host runs Shepherd's tools, so "your own folder" is the thread's, never the folder the host was launched in.
     @Test func aThreadStartedWithoutAFolderWorksInTheCallersFolder() async throws {
-        let h = try await CodexHost.launch()
+        // The peer runs the stub Pi model. Give its account probe its own home,
+        // not the one the concurrent handoff test reconfigures.
+        try StubPi.installAsEngine()
+        let dir = try makeScratchDirectory("codex-peer")
+        let setup = PiSetup(engine: PiSetup.app.engine, home: dir.appendingPathComponent("pi"), userHome: dir.path)
+        let h = try await CodexHost.launch(pi: setup)
         defer { h.stop() }
         await h.server.serveStubThreads()
         let thread = try await h.start(h.config())
         _ = try await thread.pi.send(#"call agent_spawn {"prompt":"Look around"}"#, from: try await thread.ready())
         let s = try await thread.settled("the spawn") { $0.messages.last?.blocks.last?.text == "Called agent_spawn" }
         let said = s.messages.flatMap(\.blocks).map(\.text).first { $0.hasPrefix("spawned agent ") }
-        #expect(said?.hasSuffix(" in \(h.project.path)") == true, "\(said ?? "nothing")")
+        #expect(said?.hasSuffix(" in \(h.project.path)") == true, "\(s.messages.flatMap(\.blocks).map(\.text))")
         try await h.finish()
     }
 

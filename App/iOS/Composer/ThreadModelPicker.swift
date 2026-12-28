@@ -18,6 +18,8 @@ struct ThreadModelPicker: View {
     let live: Bool
     let close: () -> Void
     let openSettings: (AgentEngine) -> Void
+    /// The thread couldn't start: a pick starts it on that model, rather than change a running agent's.
+    var startsOn: ((String) -> Void)? = nil
     @State private var picker = MobileHarnessPicker()
     @State private var models: HarnessModelPicker?
     @State private var listing: ModelListing?
@@ -55,16 +57,18 @@ struct ThreadModelPicker: View {
 
     private var current: String? {
         if let conversation { return conversation.modelID(store, engine: engine) }
-        return ProjectConversationModel.liveModel(store, engine: engine)
+        return ProjectConversationModel.liveModel(store, engine: engine) ?? store.startProblem?.cause?.listedModel
     }
 
     private var canChangeModel: Bool {
         guard live else { return false }
+        if startsOn != nil { return true }
         if project?.conversation != nil { return conversation != nil }
         return store.supportedActions.contains("setModel")
     }
 
     private var levels: [NativeThinkingLevel] {
+        if startsOn != nil { return [] }
         if let conversation { return conversation.levels(store, engine: engine, listing: listing, allLevels: allLevels) }
         let offered = NativeThinkingLevel.offered(thinking: store.thinking, supportedActions: store.supportedActions, model: current,
                                                   listing: listing ?? state.models, levels: store.thinkingLevels)
@@ -96,6 +100,7 @@ struct ThreadModelPicker: View {
     private func choose(_ id: String) {
         guard canChangeModel, let listing, listing.models.contains(id) else { return }
         close()
+        if let startsOn { startsOn(id); return }
         Task {
             await ProjectConversationModel.pickModel(id, conversation: conversation, store: store, engine: engine,
                                                      listing: listing, allLevels: allLevels)
