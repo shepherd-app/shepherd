@@ -312,6 +312,7 @@ struct AgentRecoveryTests {
             _ = try await pi.snapshot("the interrupted continuation to reach the transcript") {
                 !$0.running && $0.messages.contains { $0.operationID == operation }
             }
+            #expect(pi.stdin("prompt").count == 1)
         }
         h.server.originStore.flush()
         let directory = try crashCopy(of: h)
@@ -344,10 +345,14 @@ struct AgentRecoveryTests {
             restarted.server.serveOrchestrators(hosting)
         }
         await restarted.server.orchestratorDesk?.continueInterrupted(after: 0)
-        let delivered = try await restored.snapshot("the continuation receipt after restart") {
-            !$0.running && $0.messages.contains { $0.operationID == operation }
+        if afterSend {
+            #expect(restored.stdin("prompt").isEmpty, "A saved receipt must suppress a duplicate after restart.")
+        } else {
+            let delivered = try await restored.snapshot("the continuation receipt after restart") {
+                !$0.running && $0.messages.contains { $0.operationID == operation }
+            }
+            #expect(delivered.messages.filter { $0.operationID == operation }.count == 1)
         }
-        #expect(delivered.messages.filter { $0.operationID == operation }.count == 1)
         await restarted.server.orchestratorDesk?.continueInterrupted(after: 0)
         #expect(restored.stdin("prompt").count == (afterSend ? 0 : 1))
     }
