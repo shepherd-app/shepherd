@@ -109,6 +109,80 @@ struct FileStamp: Hashable, Sendable {
     }
 }
 
+/// A native fork keeps model context and the visible transcript in separate files.
+/// Kestrel validates its own record format. Require a committed record after the
+/// header and readable history beside it before relying on that copy.
+struct KestrelResume: Sendable {
+    let file: URL
+    let sessionStamp: FileStamp
+    let transcriptStamp: FileStamp
+
+    var current: Bool {
+        let transcript = KestrelSessionFile.transcript(beside: file)
+        return PiSessionFile.isOwnFile(file) && FileStamp(file) == sessionStamp
+            && PiSessionFile.isOwnFile(transcript) && FileStamp(transcript) == transcriptStamp
+    }
+
+    static func capture(session: String, cwd: String, home: URL) throws -> Self? {
+        guard SkillsStore.isName(session) else { return nil }
+        let file = KestrelSessionFile.sessionURL(sessionID: session, cwd: cwd, home: home)
+        let transcript = KestrelSessionFile.transcript(beside: file)
+        // A partial native copy must not fall through to a same-ID Pi seed.
+        guard FileManager.default.fileExists(atPath: file.path) || FileManager.default.fileExists(atPath: transcript.path) else { return nil }
+        let failure = AgentStartFailure(message: "The original Kestrel conversation is incomplete or no longer available.")
+        guard PiHome.isInside(PiHome.canonical(file.path), PiHome.canonical(home.path)),
+              let sessionStamp = FileStamp(file),
+              let transcriptStamp = FileStamp(transcript) else { throw failure }
+        let proof = Self(file: file, sessionStamp: sessionStamp, transcriptStamp: transcriptStamp)
+        guard proof.current, hasRecord(in: file, session: true), hasRecord(in: transcript, session: false),
+              proof.current else { throw failure }
+        return proof
+    }
+
+    private static func hasRecord(in url: URL, session: Bool) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        return hasRecord(in: handle, session: session)
+    }
+
+    // SessionStore.newest probes 64 KiB including the header LF. Allow a full
+    // Shepherd RPC history record (including large images) plus its committing LF.
+    static let headerBytes = 64 * 1024
+
+    static func hasRecord(in handle: FileHandle, session: Bool, recordLimit: Int = RPCSession.maxRecordBytes) -> Bool {
+        var headerLeft = session ? headerBytes : 0
+        var remaining = recordLimit
+        var message = Data()
+        while true {
+            // Even when the header ends at the first byte, read at most one
+            // record plus its terminator. Never search accumulated bytes again.
+            let count = min(16 * 1024, remaining + 1, headerLeft > 0 ? headerLeft : Int.max)
+            guard var chunk = try? handle.read(upToCount: count), !chunk.isEmpty else { return false }
+            if headerLeft > 0 {
+                guard let lf = chunk.firstIndex(of: 10) else {
+                    headerLeft -= chunk.count
+                    if headerLeft == 0 { return false }
+                    continue
+                }
+                if headerLeft == headerBytes && lf == chunk.startIndex { return false }
+                headerLeft = 0
+                chunk = chunk[chunk.index(after: lf)...]
+            }
+            let end = chunk.firstIndex(of: 10) ?? chunk.endIndex
+            let bytes = chunk[..<end]
+            guard bytes.count <= remaining else { return false }
+            remaining -= bytes.count
+            // Only the transcript needs decoding. Kestrel reads its own session.
+            if !session { message.append(bytes) }
+            if end == chunk.endIndex { continue }
+            guard remaining < recordLimit else { return false }
+            if session { return true }
+            guard let decoded = try? JSONDecoder().decode(RPCMessage.self, from: message) else { return false }
+            return !decoded.role.isEmpty && !decoded.content.isEmpty
+        }
+    }
+}
+
 /// Only admission needs this stronger proof. The ordinary Pi freshness probe
 /// intentionally counts partial writes, to avoid clobbering a running session.
 struct PiResume: Sendable {
@@ -441,6 +515,7 @@ extension SessionServer {
         let engine: AgentEngine
         let key: LaunchProbes.Key?
         let resume: PiResume?
+        var kestrelResume: KestrelResume? = nil
     }
 
     func launchAdmission(_ input: NewAgentConfig, id: AgentID) async throws -> Admission {
@@ -497,21 +572,25 @@ extension SessionServer {
         if config.piSessionID != nil, config.movedFrom == nil, engine == nil || engine == .pi {
             throw AgentStartFailure(message: "The original Pi conversation is missing or has no usable history.")
         }
-        // An explicit non-Pi engine with a supplied conversation whose transcript is
-        // missing or unusable here is contradictory: launching fresh would silently
-        // drop the requester's conversation. (A usable transcript instead seeds the
-        // new harness: forks, side chats and hand-offs keep working.) The proof is
-        // carried to seed consumption, which refuses a stale one the same way.
+        // A Kestrel fork already has its own history. Other supplied conversations
+        // need a usable Pi seed. Both routes still require live launch authority.
         var seedProof: PiResume?
+        var native: KestrelResume?
         if let supplied = config.piSessionID, !supplied.isEmpty, let engine, engine != .pi {
             let cwd = (config.workingDirectory as NSString).expandingTildeInPath
-            let transcript = await Task.detached { [pi] in
-                PiResume.capture(session: supplied, cwd: cwd, root: pi.sessionsRoot)
-            }.value
-            guard let transcript else {
-                throw AgentStartFailure(message: "The original Pi conversation is missing or has no usable history, so it can’t start on \(harnessName(engine)).")
+            if engine == .kestrel, let home = kestrelEngine?.home {
+                native = try await Task.detached {
+                    try KestrelResume.capture(session: supplied, cwd: cwd, home: home)
+                }.value
             }
-            seedProof = transcript
+            if native == nil {
+                seedProof = await Task.detached { [pi] in
+                    PiResume.capture(session: supplied, cwd: cwd, root: pi.sessionsRoot)
+                }.value
+                guard seedProof != nil else {
+                    throw AgentStartFailure(message: "The original Pi conversation is missing or has no usable history, so it can’t start on \(harnessName(engine)).")
+                }
+            }
         }
         let required = engine ?? config.launchPreference
         let bare = parsed?.model ?? ""
@@ -543,7 +622,7 @@ extension SessionServer {
             config.model = legacy && choice.engine == .pi ? bare : choice.model
             config.thinking = resolution.thinking ?? config.thinking.clamped(to: choice.levels ?? [])
             guard let key = snapshot.keys[choice.engine] else { throw LaunchInventory.Problem.checking }
-            return Admission(config: config, engine: choice.engine, key: key, resume: seedProof)
+            return Admission(config: config, engine: choice.engine, key: key, resume: seedProof, kestrelResume: native)
         } catch let problem as LaunchInventory.Problem {
             guard let engine = required else { throw AgentStartFailure(message: problem.localizedDescription, launchProblem: problem) }
             let name = harnessName(engine)
