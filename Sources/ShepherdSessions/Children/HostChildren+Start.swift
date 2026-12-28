@@ -439,9 +439,9 @@ extension HostChildren {
         try FileManager.default.createDirectory(at: dir.appendingPathComponent("control/steer-requests"), withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         let parent = host.parentModel()
-        let thinking = (params["thinking"] as? String) ?? model.thinking ?? profile.thinking ?? configuration.defaults.thinking ?? parent.thinking ?? "off"
+        let thinking = (params["thinking"] as? String) ?? model.thinking ?? profile.thinking ?? configuration.defaults.thinking ?? parent.thinking
         let run = Run(id: id, dir: dir, owner: configuration.owner, role: roleName, name: label, model: model.engine.qualified(model.model),
-                      engine: model.engine, cwd: cwd, thinking: thinking, task: task,
+                      engine: model.engine, cwd: cwd, thinking: model.engine == .claude ? thinking : (thinking ?? "off"), task: task,
                       context: params["context"] as? String ?? profile.context ?? configuration.defaults.context,
                       delivery: params["delivery"] as? String ?? "continue",
                       tools: requestedTools.filter { ChildProfiles.parentAllows($0, configuration.parentTools) },

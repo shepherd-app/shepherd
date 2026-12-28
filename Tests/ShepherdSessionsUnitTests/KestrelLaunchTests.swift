@@ -454,11 +454,11 @@ struct KestrelLaunchTests {
                                       instructionsDirectory: home, userHome: home.path, socketPath: "/s").argv
         }
         #expect(KestrelHarness(engine).relaunches(from: chatGPT, to: model))
-        let moved = SessionServer.handOffLevel(.high, model: model, listing: listing)
+        let moved = try #require(SessionServer.handOffLevel(.high, model: model, listing: listing))
         #expect(moved == .off)
         let fresh = try launch(.off)
         #expect(try launch(moved) == fresh)
-        #expect(SessionServer.handOffLevel(.high, model: chatGPT, listing: listing) == .high)
+        #expect(SessionServer.handOffLevel(.high, model: chatGPT, listing: listing) == .some(.high))
     }
 
     @Test func kestrelStartsAgainOnlyForAnotherProvider() {

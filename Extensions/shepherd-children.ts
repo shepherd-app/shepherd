@@ -357,7 +357,7 @@ function claudeChildLaunch(run, parentEnv) {
   const args = ["--claude-rpc", "--executable", binary, "--session", run.sessionFile, "--model", run.model.slice(CLAUDE_PREFIX.length),
     "--instructions", instructions, "--workspace", run.cwd, "--tools", native, "--helper", selected.join(",")];
   if (run.seed) args.push("--seed-history", run.seed);
-  if (run.thinking && run.thinking !== "off") args.push("--thinking", claudeThinking(run.thinking));
+  if (run.thinking) args.push("--thinking", claudeThinking(run.thinking));
   return { command, args, env };
 }
 
@@ -2447,8 +2447,8 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       makeRoom();
       const id = `native-${randomUUID()}`, dir = path.join(root, id);
       fs.mkdirSync(path.join(dir, "control", "steer-requests"), { recursive: true, mode: 0o700 });
-      const thinking = params.thinking ?? resolved.thinkingLevel ?? profile.thinking ?? defaults.thinking ?? ctx.thinkingLevel ?? "off";
-      // Claude has no minimal effort: verification targets what the launch actually passes (--thinking), like run.thinking.
+      const thinking = params.thinking ?? resolved.thinkingLevel ?? profile.thinking ?? defaults.thinking ?? ctx.thinkingLevel ?? (engine === "claude" ? undefined : "off");
+      // Explicit Claude effort (including Off) remains distinct from omission in the helper record.
       const wantThinking = engine === "claude" ? claudeThinking(requestedThinking(params)) : requestedThinking(params);
       const run = { id, dir, owner, projectScope, role, name: label, model, engine, cwd, requestedThinking: cli ? undefined : wantThinking, speed, thinking: engine === "claude" ? claudeThinking(thinking) : thinking, task: params.task,
         context: params.context ?? profile.context ?? defaults.context, delivery: params.delivery ?? "continue",

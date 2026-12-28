@@ -197,7 +197,7 @@ extension HostChildren {
     private static func record(_ run: Run) -> Data {
         var out: [String: Any] = [
             "id": run.id, "dir": run.dir.path, "owner": run.owner, "role": run.role, "model": run.model, "engine": run.engine.rawValue,
-            "cwd": run.cwd, "thinking": run.thinking, "task": run.task, "context": run.context, "delivery": run.delivery,
+            "cwd": run.cwd, "task": run.task, "context": run.context, "delivery": run.delivery,
             "skills": run.skills, "extensions": run.extensions, "tools": run.tools, "state": run.state, "startedAt": run.startedAt,
             "sessionFile": run.sessionFile, "output": run.output, "turns": run.turns, "toolCalls": run.toolCalls, "tokens": run.tokens,
             "added": run.added, "removed": run.removed,
@@ -209,6 +209,7 @@ extension HostChildren {
             "runningTools": run.runningTools.map { ["id": $0.id, "name": $0.name, "args": $0.args, "activity": $0.activity] as [String: Any] },
         ]
         func put(_ key: String, _ value: Any?) { if let value { out[key] = value } }
+        put("thinking", run.thinking)
         put("speed", run.speed?.rawValue)
         put("requestedThinking", run.requestedThinking)
         put("name", run.name); put("profileSource", run.profileSource); put("systemPromptMode", run.systemPromptMode)
@@ -234,7 +235,7 @@ extension HostChildren {
         func int(_ key: String) -> Int { v[key] as? Int ?? 0 }
         func flag(_ key: String) -> Bool { v[key] as? Bool ?? false }
         let run = Run(id: id, dir: URL(fileURLWithPath: dir, isDirectory: true), owner: text("owner"), role: text("role"), name: v["name"] as? String,
-                      model: text("model"), engine: AgentEngine(rawValue: text("engine")), cwd: text("cwd"), thinking: text("thinking"),
+                      model: text("model"), engine: AgentEngine(rawValue: text("engine")), cwd: text("cwd"), thinking: v["thinking"] as? String,
                       task: text("task"), context: text("context"), delivery: text("delivery"), tools: v["tools"] as? [String] ?? [],
                       sessionFile: text("sessionFile"))
         run.speed = (v["speed"] as? String).flatMap(ServiceTier.init(rawValue:))

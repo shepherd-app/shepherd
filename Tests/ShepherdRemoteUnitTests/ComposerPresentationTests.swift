@@ -156,6 +156,28 @@ struct ComposerPresentationTests {
 
     // MARK: Model and thinking
 
+    @Test func liveEffortDoesNotExpandTheSelectedModelsCatalog() {
+        let broad = NativeThinkingLevel.levels(["off", "low", "high", "ultra"])
+        for engine in [AgentEngine.claude, .muse, .codex] {
+            #expect(NativeThinkingLevel.live(broad, engine: engine, catalog: ["high", "ultra"]).map(\.id) == ["high"])
+            #expect(NativeThinkingLevel.live(broad, engine: engine, catalog: []).isEmpty)
+        }
+        #expect(NativeThinkingLevel.live(broad, engine: .pi, catalog: []) == broad)
+    }
+
+    @Test func unsetEffortOffersOnlyLiveSupportedChoices() {
+        for engine in [AgentEngine.claude, .muse] {
+            let levels = NativeThinkingLevel.live(NativeThinkingLevel.levels(["low", "high"]), engine: engine, catalog: ["low"])
+            #expect(levels.map(\.id) == ["low"])
+            #expect(NativeThinkingLevel.offered(thinking: nil, supportedActions: ["setThinking"], model: nil,
+                                                listing: nil, levels: levels, reported: true))
+            #expect(!NativeThinkingLevel.offered(thinking: nil, supportedActions: ["setThinking"], model: nil,
+                                                 listing: nil, levels: [], reported: true))
+            #expect(!NativeThinkingLevel.offered(thinking: nil, supportedActions: [], model: nil,
+                                                 listing: nil, levels: levels, reported: true))
+        }
+    }
+
     @Test func draftHarnessComesFromTheSelectionEvenWhenModelsMatch() {
         let shared = "anthropic/claude-opus-5-6"
         #expect(NativeModelChoices.selectedHarness(shared) == .pi)
@@ -265,10 +287,12 @@ struct ComposerPresentationTests {
         ("qa/max", true, ["off", "minimal", "low", "medium", "high", "xhigh", "max"]),
         ("qa/max", false, ["off", "low", "medium", "high"]),
         ("qa/plain", true, []),
+        ("qa/empty", true, []),
+        ("typed/other", true, ["off", "minimal", "low", "medium", "high"]),
     ])
     func aNewAgentIsOfferedTheLevelsItsModelTakes(_ model: String?, _ hostTakesAll: Bool, _ expected: [String]) {
-        let listing = ModelListing(models: ["qa/plain", "qa/deep", "qa/max"], defaultModel: nil, withoutThinking: ["qa/plain"],
-                                   thinkingLevels: ["qa/max": ["off", "minimal", "low", "medium", "high", "xhigh", "max"]])
+        let listing = ModelListing(models: ["qa/plain", "qa/deep", "qa/max", "qa/empty"], defaultModel: nil, withoutThinking: ["qa/plain"],
+                                   thinkingLevels: ["qa/max": ["off", "minimal", "low", "medium", "high", "xhigh", "max"], "qa/empty": []])
         #expect(ThinkingLevel.offered(model: model, listing: listing, hostTakesAllLevels: hostTakesAll).map(\.rawValue) == expected)
         #expect(ThinkingLevel.offered(model: model, listing: nil, hostTakesAllLevels: true).count == 5, "the standard set while it loads")
     }

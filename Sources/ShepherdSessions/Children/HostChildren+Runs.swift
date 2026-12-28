@@ -27,11 +27,12 @@ extension HostChildren {
 
     func summary(_ run: Run) -> [String: Any] {
         var value: [String: Any] = ["id": run.id, "role": run.role, "state": run.state, "task": run.task, "startedAt": run.startedAt,
-                                    "model": run.model, "cwd": run.cwd, "delivery": run.delivery, "settled": run.settled, "thinking": run.thinking,
+                                    "model": run.model, "cwd": run.cwd, "delivery": run.delivery, "settled": run.settled,
                                     "context": run.context, "tools": run.tools, "sessionFile": run.sessionFile, "output": run.output,
                                     "needsReply": run.needsReply, "turns": run.turns, "toolCalls": run.toolCalls, "tokens": run.tokens,
                                     "files": fileChanges(run), "added": run.added, "removed": run.removed]
         func put(_ key: String, _ item: Any?) { if let item { value[key] = item } }
+        put("thinking", run.thinking)
         put("speed", run.speed?.rawValue)
         put("name", run.name); put("endedAt", run.endedAt); put("currentTool", run.currentTool); put("latestTool", run.latestTool)
         put("workflowId", run.workflowID); put("error", run.error); put("stopReason", run.lastStop); put("omittedInFlight", run.omittedInFlight)
@@ -62,11 +63,12 @@ extension HostChildren {
         let workflow = run.workflowID.flatMap { workflows[$0] }
         var value: [String: Any] = ["runID": run.id, "label": "\(run.name ?? run.role): \(Self.clip(run.task, 100))", "state": run.state,
                                     "startedAt": run.startedAt, "needsAttention": run.needsReply, "asyncDir": run.dir.path,
-                                    "role": run.role, "model": run.model, "thinking": run.thinking,
+                                    "role": run.role, "model": run.model,
                                     "context": workflow?.async == true ? "async" : "background",
                                     "turns": run.turns, "toolCalls": run.toolCalls, "tokens": run.tokens, "paused": run.paused,
                                     "task": Self.clip(run.task, 600), "sessionFile": run.sessionFile, "cwd": run.cwd]
         func put(_ key: String, _ item: Any?) { if let item { value[key] = item } }
+        put("thinking", run.thinking)
         put("attempt", run.attempt); put("name", run.name); put("endedAt", run.endedAt); put("currentTool", run.currentTool)
         put("attentionText", run.needsReply ? Self.clip(run.questionText ?? run.output, 160) : nil)
         if let workflow, let index = run.stepIndex { value["step"] = ["index": index, "total": max(workflow.claims.count, index)] }
@@ -204,7 +206,7 @@ extension HostChildren {
                 let engine = AgentEngine(rawValue: data["engine"] as? String ?? "pi")
                 let run = Run(id: id, dir: dir, owner: configuration.owner, role: role, name: data["name"] as? String,
                               model: data["model"] as? String ?? "", engine: engine, cwd: data["cwd"] as? String ?? configuration.cwd,
-                              thinking: data["thinking"] as? String ?? "off", task: data["task"] as? String ?? "",
+                              thinking: data["thinking"] as? String ?? (engine == .claude ? nil : "off"), task: data["task"] as? String ?? "",
                               context: data["context"] as? String ?? "fresh", delivery: data["delivery"] as? String ?? "continue",
                               tools: data["tools"] as? [String] ?? [], sessionFile: ChildLauncher.sessionFile(dir: dir, engine: engine).path)
                 run.speed = (data["speed"] as? String).flatMap(ServiceTier.init(rawValue:))
