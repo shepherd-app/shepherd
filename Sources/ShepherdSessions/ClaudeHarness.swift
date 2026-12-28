@@ -96,7 +96,7 @@ public struct ClaudeHarness: AgentHarness {
         let ids = models.map { "anthropic/" + $0.id }
         return ModelListing(models: ids, defaultModel: ids.first,
                             withoutThinking: models.filter { $0.effortKnown && $0.effortLevels.isEmpty }.map { "anthropic/" + $0.id },
-                            thinkingLevels: Dictionary(models.filter { !$0.effortLevels.isEmpty }.map { ("anthropic/" + $0.id, ["off"] + $0.effortLevels) },
+                            thinkingLevels: Dictionary(models.map { ("anthropic/" + $0.id, $0.effortLevels) },
                                                        uniquingKeysWith: { first, _ in first }),
                             serviceTiers: tiers(models), withoutImages: [], names: ModelListing.names(models.map { ("anthropic/" + $0.id, $0.name) }))
     }
@@ -221,6 +221,7 @@ public struct ClaudeHarness: AgentHarness {
     public func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
         guard let executable else { throw AgentStartFailure(message: "Install Claude Code in Settings ▸ Claude Code, then retry.") }
         let account = ClaudeAccount(executable: executable, root: home)
+        let generation = Self.accountGeneration
         // Before the environment is built, which reads them.
         try writeOptions(launch.options)
         guard account.isSignedIn() else {
@@ -228,11 +229,13 @@ public struct ClaudeHarness: AgentHarness {
         }
         // Do not put a key into SessionCommand: that also feeds the host's tool environment.
         let environment = try account.isolatedEnvironment().merging(ClaudeCommandShell.hostLocations) { $1 }
-        return try command(for: agent, cwd: cwd, launch: launch, executable: executable, environment: environment)
+        return try command(for: agent, cwd: cwd, launch: launch, executable: executable, environment: environment,
+                           accountGeneration: generation, refresh: account.reportedModels)
     }
 
     func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch, executable: URL,
-                 environment: [String: String]) throws -> SessionCommand {
+                 environment: [String: String], now: Date = Date(),
+                 accountGeneration: Int = Self.accountGeneration, refresh: () throws -> [ClaudeAccount.Model] = { [] }) throws -> SessionCommand {
         let model = launch.model ?? "anthropic/default"
         try check(model: model)
         let session = agent.effectivePiSessionID
@@ -267,7 +270,25 @@ public struct ClaudeHarness: AgentHarness {
                     "--workspace", cwd, "--tools", tools]
         // The person's and the project's AGENTS.md, which the adapter reads for each turn.
         if !coordinator { args += ["--agents-directory", launch.instructionsDirectory.path, "--user-home", launch.userHome] }
-        if let level = launch.thinking, level != .off {
+        // Claude relaunches on model changes. Give this adapter only its own CLI row,
+        // never shipped suggestions or the set of levels understood by the parser.
+        // spawnHarnessAgent builds this command on a detached task. Refresh outside
+        // the lock and discard the result if an account change invalidated it.
+        let (hit, generation) = Self.listed.withLock { ($0.kept, $0.generation) }
+        let matches: (ClaudeAccount.Model) -> Bool = { "anthropic/" + $0.id == model }
+        var row: ClaudeAccount.Model?
+        if let hit, hit.key == executable.path, now.timeIntervalSince(hit.at) < 600 {
+            row = hit.models.first(where: matches)
+        }
+        // A command is not a catalog publisher either. A later refresh may have
+        // won while the command was being prepared; never reinstall stale rows.
+        if row == nil { row = try? refresh().first(where: matches) }
+        guard generation.account == accountGeneration, Self.accountGeneration == accountGeneration,
+              !Task.isCancelled else { throw LaunchInventory.Problem.checking }
+        if let row {
+            args += ["--effort-levels", row.effortLevels.joined(separator: ",")]
+        }
+        if let level = launch.thinking {
             args += ["--thinking", level == .minimal ? "low" : level.rawValue]
         }
         if let seed = launch.seedHistory { args += ["--seed-history", seed.path] }

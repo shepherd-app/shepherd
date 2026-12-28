@@ -253,7 +253,8 @@ struct LaunchSource: Sendable {
                 if plain.contains(id) {
                     levels = [.off]
                 } else if let names = listing.thinkingLevels?[id] {
-                    levels = names.compactMap(ThinkingLevel.init(rawValue:))
+                    let recognized = names.compactMap(ThinkingLevel.init(rawValue:))
+                    levels = recognized.isEmpty ? nil : recognized
                 } else {
                     // In particular, agy only reports the current model's levels.
                     levels = nil
