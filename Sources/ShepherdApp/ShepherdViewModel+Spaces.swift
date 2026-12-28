@@ -29,6 +29,16 @@ extension ShepherdViewModel {
         guard let index = state.spaces.firstIndex(where: { $0.id == id }), state.spaces[index].worktreeBase != base else { return }
         state.spaces[index].worktreeBase = base
         persistSpace(id, "set worktree base", failureTitle: "Couldn’t save the project’s default base", host: .setWorktreeBase(base: base))
+        // Changes and the branch card compare against it: what is open reads again once the host has it.
+        let committed = persistenceTail
+        Task { @MainActor [weak self] in
+            await committed?.value
+            guard let self else { return }
+            for agent in self.state.agents where agent.spaceID == id {
+                self.branchCardStores[agent.id]?.requestRefresh()
+                self.reloadChanges(of: agent.id)
+            }
+        }
     }
 
     /// Delete a space and everything in it (agents, layouts, sessions). Spaces nested under it by path are independent

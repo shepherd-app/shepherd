@@ -292,6 +292,13 @@ extension ShepherdViewModel {
             loadWholeFile: { [weak self] fileID in self?.loadWholeFile(session, fileID: fileID) },
             loadBranches: { [weak self] in self?.loadChangesBranches(session) },
             copyPatch: { [weak self] command in self?.copyChangesPatch(session, asCommand: command) },
+            baseRepair: remote ? nil : BaseRepair(
+                branches: { [weak self] in
+                    guard let self, let cwd = self.checkoutDirectory(of: session.agentID) else { throw BranchGit.Failure(message: "This thread has no checkout.") }
+                    return try await self.branchPickerList(cwd: cwd, agent: session.agentID)
+                },
+                choose: { [weak self] base in self?.chooseBase(base, for: session.agentID) },
+                fetch: { [weak self] in self?.fetchOrigin(session.agentID) }),
             discard: { [weak self] in self?.discardReviewComments(session) },
             toggleMaximized: owner.map { owner in { [weak self] in self?.toggleSidePaneMaximized(owner) } }
         )
@@ -524,12 +531,28 @@ extension ShepherdViewModel {
             guard !Task.isCancelled, isCurrent(session) else { return }
             guard let overview = try? await engine.overview(), !Task.isCancelled, isCurrent(session) else { return }
             session.overview = overview
-            if !session.scopeChosen, session.sentAt == nil, overview.repository != nil, overview.defaultScope != session.scope,
+            session.basePreference = reviewBasePreference(session)
+            let opens = changesDefaultScope(overview, preference: session.basePreference)
+            if !session.scopeChosen, session.sentAt == nil, overview.repository != nil, opens != session.scope,
                session.scope.kind != .lastTurn {
-                session.scope = overview.defaultScope
+                session.scope = opens
                 loadChanges(session, keepingOverview: true)
             }
         }
+    }
+
+    /// The base the reviewed thread's Changes compares against, as its worktree or space names it, here or on its host.
+    func reviewBasePreference(_ session: ReviewSession) -> String? {
+        if let ref = remoteReviews.first(where: { $0.value === session })?.key {
+            guard let state = remoteHosts.allConnections.first(where: { $0.id == ref.hostID })?.state else { return nil }
+            return state.agents.first { $0.id == ref.agentID }?.changesBase(in: state)
+        }
+        return agent(id: session.agentID)?.changesBase(in: state)
+    }
+
+    /// The thread's open Changes reads again: its branch, base or upstream moved.
+    func reloadChanges(of id: AgentID) {
+        for session in reviewSessions.values where session.agentID == id && session.engine != nil { loadChanges(session) }
     }
 
     /// Picks what the pane compares, and loads it.
