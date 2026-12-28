@@ -7,45 +7,6 @@ import ShepherdRemote
 // The parts the phone's and the iPad's review share: the summary card, a comment card, the
 // section heads, a file's diff with its comments, and the states before a diff arrives.
 
-/// The review's summary (MobileChanges board): "3 files" over the diff stat, the worktree branch
-/// and the viewed progress under it, then where the branch stands against its base.
-struct ReviewSummaryCard: View {
-    let totals: ReviewTotals
-    let branch: String?
-    /// How far behind its base the branch is and its pull request, under the rest (GitPhoneD-changes).
-    var status: (ref: AgentRef, store: BranchStatusStore, host: MobileHost?)?
-    @Environment(\.dynamicTypeSize) private var typeSize
-
-    var body: some View {
-        let sh = Color.sh
-        // At accessibility sizes the branch gets two lines.
-        let large = typeSize.isAccessibilitySize
-        VStack(alignment: .leading, spacing: MobileLayout.blockSpacing) {
-            VStack(alignment: .leading, spacing: SH.Space.xs) {
-                HStack(alignment: .firstTextBaseline, spacing: SH.Space.m) {
-                    Text(totals.filesText)
-                        .font(.shSans(MobileLayout.touchTitleFont, .bold))
-                        .foregroundStyle(sh.textPrimary)
-                        .accessibilityAddTraits(.isHeader)
-                    SHDiffStat(added: totals.added, removed: totals.removed, font: .shSans(MobileLayout.touchBodyFont))
-                }
-                (branch.map { Text($0).font(.shMono(MobileLayout.touchDetailFont - 1)) + Text(" \u{00B7} ") } ?? Text(""))
-                    .foregroundStyle(sh.textSecondary)
-                    + Text(totals.viewedText).font(.shSans(MobileLayout.touchDetailFont)).foregroundStyle(sh.textSecondary)
-            }
-            .font(.shSans(MobileLayout.touchDetailFont))
-            .lineLimit(large ? 3 : 2)
-            .padding(.horizontal, SH.Space.xs)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .combine)
-            if let status, status.store.status?.pull != nil || (status.store.status?.behind ?? 0) > 0 || status.store.status?.conflict != nil {
-                BranchStatusRows(ref: status.ref, store: status.store, host: status.host)
-                    .shCard(radius: MobileLayout.touchCardRadius, lift: true)
-            }
-        }
-    }
-}
-
 /// The reviewer as a comment's author: the phone has no account name, so "You".
 enum ReviewAuthor {
     static let name = "You"
@@ -150,7 +111,13 @@ struct ReviewLoadState: View {
     let retry: () -> Void
 
     var body: some View {
-        if let error = store.loadError, !store.loaded {
+        if let base = store.missingBase, store.loaded {
+            // Fetching and choosing a base are the Mac's own: this device may only compare with another branch.
+            SHEmptyState(Text("Can’t find \(base)"),
+                         message: "This space’s base branch isn’t in the repository. Fetch it or choose another base on that Mac, or compare with another branch here.") {
+                Button("Try again", action: retry).buttonStyle(.sh(.secondary))
+            }
+        } else if let error = store.loadError, !store.loaded {
             SHEmptyState(Text("Couldn't load the changes"), message: error) {
                 Button("Try again", action: retry).buttonStyle(.sh(.secondary))
             }
@@ -163,7 +130,7 @@ struct ReviewLoadState: View {
                 .frame(maxWidth: .infinity, minHeight: SH.Height.touch * 2)
                 .accessibilityLabel("Loading the changes")
         } else if store.entries.isEmpty {
-            SHEmptyState(Text("No changes"), message: reviewEmptyText(store))
+            SHEmptyState(Text(store.scope?.kind == .uncommitted ? "No uncommitted changes" : "No changes"), message: reviewEmptyText(store))
         }
     }
 }
