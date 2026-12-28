@@ -31,6 +31,34 @@ public struct LoopRecord: Equatable, Sendable {
     }
 }
 
+/// Retain each uncertain attempt, including older attempts at the same step.
+public struct LoopDeliveryReview: Equatable, Sendable, Identifiable {
+    public let id: String
+    public let title: String
+    public let message: String
+    public let agent: AgentID?
+
+    /// The run log and cycle window can age out independently. Match only a
+    /// known thread, never merge two missing threads into the same attempt.
+    public static func history(_ cycles: [LoopCycle], runs: [AutomationRunRow] = []) -> [Self] {
+        let steps: [Self] = cycles.reversed().flatMap { cycle in
+            cycle.steps.indices.reversed().compactMap { index -> Self? in
+                let record = cycle.steps[index]
+                guard record.requiresDeliveryReview else { return nil }
+                let warning = AutomationStartupIssue.warning(original: record.agentID)
+                return Self(id: "\(cycle.id):\(index)", title: "Cycle \(cycle.number) · \(LoopWords.title(record.step))",
+                            message: [record.failure, warning].compactMap { $0 }.joined(separator: " "), agent: record.agentID)
+            }
+        }
+        let covered = Set(steps.compactMap(\.agent))
+        return steps + runs.compactMap { run in
+            guard run.uncertainDelivery, run.agent.map({ !covered.contains($0.agent) }) ?? true,
+                  let message = run.failure else { return nil }
+            return Self(id: run.id.uuidString, title: run.trigger ?? run.started, message: message, agent: run.agent?.agent)
+        }
+    }
+}
+
 /// What the pick shows of a cycle waiting on its Pick (LoopPick, LoopPickPhone, LoopsPad): every option the host waits on.
 public struct LoopPickModel: Equatable, Sendable {
     /// One solved suggestion's options, in letter order. Letters start again at A for each suggestion.

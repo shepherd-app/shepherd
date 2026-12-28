@@ -517,6 +517,7 @@ extension SessionServer {
             guard let key = snapshot.keys[choice.engine] else { throw LaunchInventory.Problem.checking }
             return Admission(config: config, engine: choice.engine, key: key, resume: seedProof)
         } catch let problem as LaunchInventory.Problem {
+            if config.isAutomation { throw AgentStartFailure.admission(problem, config: config) }
             guard let engine = required else { throw AgentStartFailure(message: problem.localizedDescription) }
             let name = harnessName(engine)
             switch problem {

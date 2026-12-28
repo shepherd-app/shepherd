@@ -248,6 +248,32 @@ struct AgentStartupTests {
         #expect(prompts.filter { !$0.hasPrefix(#"/shepherd-goal {"action":"configure","#) } == ["tools:0 first"])
     }
 
+    @Test @MainActor func concurrentRetryStartupClaimsOnce() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await host.server.addSpace(space)
+        let log = host.dir.appendingPathComponent("concurrent-retry.log")
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_EXIT": "1", "STUB_PI_LOG": log.path]
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: host.dir.path,
+                                    model: "pi:anthropic/claude-opus-4-5", thinking: .low, initialPrompt: "tools:0 once")
+        let receipt = try await host.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
+        guard case .failed = await statuses(receipt.updates).last else { Issue.record("missed exit"); return }
+        launch.childEnvironment["STUB_PI_STARTUP_EXIT"] = nil
+        let server = host.server
+        async let first = server.retryStartup(receipt, launch: launch)
+        async let second = server.retryStartup(receipt, launch: launch)
+        let (firstResult, secondResult) = try await (first, second)
+        let results = [firstResult, secondResult].compactMap { $0 }
+        #expect(results.count == 1, "only one concurrent retry may claim the stopped attempt")
+        let winner = try #require(results.first)
+        #expect(await statuses(winner.updates) == [.pending, .working])
+        let pi = PiAgent(host: host, agent: try #require(host.server.state.agents.first), sessionID: winner.sessionID, log: log)
+        let prompts = pi.stdin("prompt").compactMap { $0["message"] as? String }
+        #expect(prompts.filter { !$0.hasPrefix(#"/shepherd-goal {"action":"configure","#) } == ["tools:0 once"])
+    }
+
     /// The kept start's problem, once the attempt is over.
     @MainActor private func problem(_ host: ScratchServer, _ id: AgentID) async throws -> NativeStartProblem {
         try await eventuallyOnMain("can’t start") { host.server.state.agents.first { $0.id == id }?.startPhase == .cantStart }

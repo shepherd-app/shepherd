@@ -57,6 +57,8 @@ public struct HostHandoff: Codable, @unchecked Sendable {
         var text: String
         var delivery: AgentMessageDelivery
         var fleetResultID: UUID?
+        var automationDelivery: UUID?
+        var scope: AutomationDeliveryScope?
         var workReportBatch: NativeWorkReportBatch?
         var received: Bool
         var dispatched: Bool
@@ -98,6 +100,7 @@ public struct HostHandoff: Codable, @unchecked Sendable {
         var continueOnSwitchedAccount: Set<AgentID> = []
         /// Optional so a host built before MCP refresh handoff can still be adopted.
         var mcpRefreshes: [MCPRefresh]?
+        var automationDeliveryScopes: [UUID: AutomationDeliveryScope]? = nil
     }
 
     var version = HostHandoff.version
