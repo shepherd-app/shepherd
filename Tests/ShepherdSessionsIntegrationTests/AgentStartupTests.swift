@@ -1537,24 +1537,33 @@ struct AgentStartupTests {
         let staged = try await host.server.nativeThread(agentID: id, request: .setModel(expectedSessionID: "",
             generation: "", operationID: UUID(), model: "kestrel:fixture/fixture"))
         guard case .accepted = staged else { Issue.record("pick not staged: \(staged)"); return }
-        // Hold the replacement before it binds: its gate file appears only after the racing pick.
-        let gate = host.dir.appendingPathComponent("release-retry")
-        launch.childEnvironment["STUB_PI_STARTUP_EXIT"] = nil
-        launch.childEnvironment["STUB_PI_STARTUP_GATE"] = gate.lastPathComponent
-        let settings = launch
-        let retry = Task { try await host.server.perform(.restartPi(newConversation: false, retry: held), on: id, hosting: hosting { settings }) }
-        try await eventually("Retry to validate, before its replacement binds") { @Sendable [server = host.server] in
-            try await server.enqueue { @Sendable [server] in server.isRetrying(held.sessionID) }
-        }
+        // Retry takes the hold without spawning yet: the pick races nothing, and pre-bind
+        // is entered deterministically. The spawn below then follows perform's own steps.
+        let admitted = try await host.server.authorizeAndBeginRetry(held, sessionID: held.sessionID, agentID: id)
+        #expect(admitted)
         let raced = try await host.server.nativeThread(agentID: id, request: .setModel(expectedSessionID: "",
             generation: "", operationID: UUID(), model: "pi:stub/model-b"))
-        try Data().write(to: gate)
-        try await retry.value
         guard case .failure(let code, _) = raced, code == "busy" else {
             Issue.record("pre-bind pick not refused retryably: \(raced)"); return
         }
         #expect(host.server.state.agents.first { $0.id == id }?.engine == .kestrel)
         #expect(host.server.state.agents.first { $0.id == id }?.model == "fixture/fixture")
+        let (identity, choice) = try await host.server.enqueue { @Sendable [server = host.server] in
+            (server.heldIdentity(held.sessionID), server.stagedModelPicks[id]?.model)
+        }
+        #expect(identity == held && choice == "fixture/fixture", "the refused pick disturbs nothing")
+        // Hold the replacement before it serves: its gate file appears only after the pick.
+        let gate = host.dir.appendingPathComponent("release-retry")
+        launch.childEnvironment["STUB_PI_STARTUP_EXIT"] = nil
+        launch.childEnvironment["STUB_PI_STARTUP_GATE"] = gate.lastPathComponent
+        let settings = launch
+        let threads = hosting { settings }
+        let started = Task {
+            await host.server.retryUnboundStart(id)
+            await host.server.startThreadPi(id, hosting: threads)
+        }
+        try Data().write(to: gate)
+        await started.value
         try await eventuallyOnMain("started") { host.server.state.agents.first?.startPhase == nil }
         let agent = try #require(host.server.state.agents.first)
         let session = try #require(host.server.state.tabs.first?.layout.leaves.first?.sessionID)
@@ -1689,5 +1698,67 @@ struct AgentStartupTests {
             pi.stdin("prompt").contains { $0["message"] as? String == "tools:0 again" }
         }
         #expect(pi.stdin("prompt").filter { $0["message"] as? String == "tools:0 again" }.count == 1)
+    }
+
+    /// Two reviewed Retries racing pre-bind start one engine: the second coalesces onto the
+    /// first, answering success without spawning, and neither disturbs the staged choice or
+    /// the hold. The held message sends exactly once. A legitimate later Retry after the
+    /// replacement fails still starts a fresh engine.
+    @Test @MainActor func twoReviewedRetriesDuringPreBindStartOneEngine() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let log = host.dir.appendingPathComponent("input.log")
+        let spawns = Locked(0)
+        host.server.harnesses = [.kestrel: StubbedHarness(id: .kestrel, environment: [
+            "STUB_PI_LOG": log.path,
+            "STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#],
+            starting: { spawns.withValue { $0 += 1 } })]
+        host.server.setHarnesses(["kestrel": true])
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await host.server.addSpace(space)
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_EXIT": "1", "STUB_PI_LOG": log.path]
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: host.dir.path,
+                                    model: "pi:stub/model-a", thinking: .low, initialPrompt: "tools:0 first")
+        let receipt = try await host.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
+        let id = receipt.agentID
+        let failed = try await problem(host, id)
+        let held = try #require(failed.heldOpening)
+        let staged = try await host.server.nativeThread(agentID: id, request: .setModel(expectedSessionID: "",
+            generation: "", operationID: UUID(), model: "kestrel:fixture/fixture"))
+        guard case .accepted = staged else { Issue.record("pick not staged: \(staged)"); return }
+        // Hold the replacement before it serves: it stays alive (so a late second Retry
+        // still finds a live session) while both Retries serialize in either order: one is
+        // admitted, the other coalesces, and neither disturbs the reviewed choice or hold.
+        let gate = host.dir.appendingPathComponent("release-duplicate-retry")
+        launch.childEnvironment["STUB_PI_STARTUP_EXIT"] = nil
+        launch.childEnvironment["STUB_PI_STARTUP_GATE"] = gate.lastPathComponent
+        let settings = launch
+        let threads = hosting { settings }
+        let first = Task { try await host.server.perform(.restartPi(newConversation: false, retry: held), on: id, hosting: threads) }
+        let second = Task { try await host.server.perform(.restartPi(newConversation: false, retry: held), on: id, hosting: threads) }
+        try await first.value
+        try await second.value
+        try Data().write(to: gate)
+        #expect(spawns.current == 1, "one actual spawn for two reviewed retries")
+        try await eventuallyOnMain("started") { host.server.state.agents.first?.startPhase == nil }
+        let agent = try #require(host.server.state.agents.first)
+        #expect(agent.engine == .kestrel && agent.model == "fixture/fixture", "the reviewed choice runs unclobbered")
+        let consumed = try await host.server.enqueue { @Sendable [server = host.server] in server.stagedModelPicks[id] == nil }
+        #expect(consumed, "the bind consumes the stage it ran")
+        let session = try #require(host.server.state.tabs.first?.layout.leaves.first?.sessionID)
+        let pi = PiAgent(host: host, agent: agent, sessionID: session, log: log)
+        try await eventuallyOnMain("the held message") {
+            pi.stdin("prompt").contains { $0["message"] as? String == "tools:0 first" }
+        }
+        #expect(pi.stdin("prompt").filter { $0["message"] as? String == "tools:0 first" }.count == 1)
+        // The replacement fails after serving: a legitimate later Retry still starts fresh.
+        host.server.killSession(session)
+        try await eventually("replacement to die") { @Sendable [server = host.server] in
+            await server.sessionInfo(sessionID: session)?.isAlive != true
+        }
+        try await host.server.perform(.restartPi(newConversation: false), on: id, hosting: threads)
+        try await eventually("fresh engine to start", timeout: .seconds(30)) { @Sendable [spawns] in spawns.current == 2 }
+        _ = try await pi.snapshot("serving again") { @Sendable in $0.startProblem == nil && !$0.piSessionID.isEmpty }
     }
 }

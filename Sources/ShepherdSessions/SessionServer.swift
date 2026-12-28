@@ -12776,20 +12776,25 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     /// Server queue: `authorizeRetry`'s verdict and the start it allows, in one turn, so no model
-    /// pick stages between them: the engine Retry starts is the one it reviewed. Throws as
-    /// `authorizeRetry` does; the caller starts the thread on success.
-    func authorizeAndBeginRetry(_ retry: HeldOpening?, sessionID: SessionID, agentID: AgentID, model: String? = nil) async throws {
-        let verdict = await enqueueValue { () -> RetryVerdict in
+    /// pick stages between them: the engine Retry starts is the one it reviewed. Admission is
+    /// single-flight: a second Retry while one owns the hold coalesces onto it, answering
+    /// success without starting another engine. A legitimate later Retry arrives after
+    /// failure, on a fresh kept start that isn't retrying. Returns whether the caller owns
+    /// the start. Throws as `authorizeRetry` does.
+    func authorizeAndBeginRetry(_ retry: HeldOpening?, sessionID: SessionID, agentID: AgentID, model: String? = nil) async throws -> Bool {
+        let (verdict, admitted) = await enqueueValue { () -> (RetryVerdict, Bool) in
             let verdict = self.retryVerdict(retry, sessionID: sessionID, agentID: agentID, model: model)
-            guard verdict == .proceed, let kept = self.keptStarts[sessionID], !kept.retrying else { return verdict }
+            guard verdict == .proceed, let kept = self.keptStarts[sessionID] else { return (verdict, true) }
+            guard !kept.retrying else { return (verdict, false) }
             self.keptStarts[sessionID]?.retrying = true
             self.startProblemCleared(kept, sessionID: sessionID)
             if kept.problem?.kind != .stopped, let agent = self.agentID(forSession: sessionID) {
                 self.announceStartPhase(.starting, agentID: agent)
             }
-            return verdict
+            return (verdict, true)
         }
         try Self.checkRetryVerdict(verdict)
+        return admitted
     }
 
     /// Server queue: what a restart may do with the held set.

@@ -391,7 +391,8 @@ extension SessionServer {
             let (_, thread) = try threadPane(of: agentID)
             if let session = thread.sessionID {
                 guard await sessionInfo(sessionID: session)?.isAlive != true else { return }
-                try await authorizeAndBeginRetry(retry, sessionID: session, agentID: agentID, model: model)
+                // Single-flight: another Retry owns the hold's start; this one is already answered.
+                guard try await authorizeAndBeginRetry(retry, sessionID: session, agentID: agentID, model: model) else { return }
             }
             await retryUnboundStart(agentID)
             await startThreadPi(agentID, hosting: hosting, checksResume: !newConversation, model: model)
