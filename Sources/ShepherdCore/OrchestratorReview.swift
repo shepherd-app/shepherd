@@ -99,7 +99,9 @@ extension OrchestratorLead {
     }
 
     public mutating func lookupUnavailable(_ thread: AgentID) {
-        guard let index = work.firstIndex(where: { $0.threadID == thread }), work[index].state == .inReview else { return }
+        // The completion lookup runs before turnEnded enters review.
+        guard let index = work.firstIndex(where: { $0.threadID == thread }),
+              [.working, .needsYou, .inReview].contains(work[index].state) else { return }
         // Losing freshness revokes proof, not an accepted or in-flight delivery.
         if let checks = work[index].pullRequest?.checks {
             work[index].checksBeforeGap = checks

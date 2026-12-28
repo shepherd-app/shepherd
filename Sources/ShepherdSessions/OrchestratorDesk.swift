@@ -531,7 +531,7 @@ final class OrchestratorDesk {
         } else {
             let text = server.lastAssistantText(agent) ?? ""
             // Only the lookup callback distinguishes an authoritative absence from an offline cached result.
-            await server.pullRequestLinks?.refresh(agent)
+            await server.pullRequestLinks?.automaticRefresh(agent)
             await noting?.value
             await note(id) { lead, now in lead.turnEnded(agent, text: text, pullRequest: nil, at: now) }
             await markReportSeen(agent, lead: id, completedStamp: completedStamp)
@@ -597,28 +597,59 @@ final class OrchestratorDesk {
         let previous = noting
         noting = Task {
             await previous?.value
-            guard let item = lead(id)?.work(of: agent),
+            guard let item = lead(id)?.work(of: agent), item.kind == .change,
                   item.pullRequest?.checks != nil || item.reviewMark?.action == .readyToMerge else { return }
             await note(id) { lead, _ in lead.lookupUnavailable(agent) }
         }
     }
 
-    /// GitHub's word on a worker's pull request, from `PullRequestLinks`.
+    /// GitHub's word on a worker's pull request, from `PullRequestLinks`. Only a change listens.
+    /// Ownership needs a name: only a head matching the owned branch attaches or replaces, and
+    /// only a merge of the exact recorded pull request settles wherever the checkout is. A headless
+    /// answer never establishes work identity. The thread's link itself is kept regardless.
     func pullRequestSeen(_ agent: AgentID, _ link: ThreadPullRequest?) {
         guard let id = leadID(of: agent) else { return }
+        let site = Self.callbackSite(of: agent, on: server)
         let previous = noting
         noting = Task {
             await previous?.value
-            guard let item = lead(id)?.work(of: agent), item.state != .merged else { return }
-            guard let seen = link?.orchestratorPull else {
+            guard let item = lead(id)?.work(of: agent), item.kind == .change, item.state != .merged else { return }
+            guard let link else {
+                // Absence counts only where it was heard: the noting wait may have outlasted the
+                // checkout the lookup asked in, so the callback-time site must still hold.
+                guard let site, site.branch != nil, let fresh = Self.callbackSite(of: agent, on: server), fresh == site else { return }
                 if item.pullRequest != nil { await note(id) { lead, _ in lead.pullRequestAbsent(agent) } }
                 return
+            }
+            let seen = link.orchestratorPull
+            let recordedMerge = seen.merged && !link.headRefName.isEmpty
+                && item.pullRequest.map({ $0.number == seen.number && $0.url == seen.url }) == true
+            if !recordedMerge {
+                // Only a head matching the owned branch attaches or replaces: an empty head —
+                // however it arrived — never establishes work identity.
+                guard let site, let fresh = Self.callbackSite(of: agent, on: server), fresh == site,
+                      let branch = fresh.branch, branch == link.headRefName else { return }
             }
             guard seen != item.pullRequest || seen.merged else { return }
             guard (try? await change(id, { lead, now in lead.pullRequestSeen(agent, seen, at: now) })) == true else { return }
             await close(agent, of: id)
             pump(id)
         }
+    }
+
+    /// Where a pull-request callback may act: the checkout and live feature branch the worker sits on.
+    /// Captured when the lookup answers and verified again after the noting wait: a move or switch
+    /// between them rejects the late mutation. A MainActor state read, never a queue hop.
+    private static func callbackSite(of agent: AgentID, on server: SessionServer) -> (cwd: String, branch: String?)? {
+        let state = server.state
+        guard let agent = state.agents.first(where: { $0.id == agent }) else { return nil }
+        let branch: String?
+        if PullRequestLinks.isFeatureBranchCheckout(agent, spaces: state.spaces) {
+            branch = agent.checkout?.branch ?? agent.worktreeBranch
+        } else {
+            branch = nil
+        }
+        return (PullRequestLinks.cwd(of: agent, in: state), branch)
     }
 
     /// Why closing this checkout would lose work, or nil. Commits another branch here also has are kept by it, so a thread that only
@@ -744,9 +775,18 @@ final class OrchestratorDesk {
         let hadNews = !current.updates.isEmpty || telling.contains(id)
         if !current.stopped, hadNews { tell(id) }
         Task {
-            // The turn may have merged some: that is news now, not at the next poll, and nothing to be reminded of.
-            for thread in current.work.filter({ $0.pullRequest?.merged == false }).compactMap(\.threadID) {
-                await server.pullRequestLinks?.refresh(thread)
+            // The turn may have opened or merged some — the lead opens pull requests for workers without
+            // `gh` auth — so watched workers with none recorded are asked too, now and not at the next
+            // poll. The same eligibility the poll watches by, asked at once: a slow gh must not hold
+            // each worker's lookup behind the last, delaying the cleanup and reconciliation below.
+            let watched = PullRequestLinks.watchedWorkers(in: server.state, links: server.pullRequestLinks?.links ?? [:])
+            let threads = current.work.filter {
+                $0.pullRequest?.merged == false || ($0.pullRequest == nil && $0.threadID.map(watched.contains) == true)
+            }.compactMap(\.threadID)
+            await withTaskGroup(of: Void.self) { group in
+                for thread in threads {
+                    group.addTask { await self.server.pullRequestLinks?.automaticRefresh(thread) }
+                }
             }
             await noting?.value
             guard let current = lead(id), !current.stopped, current.updates.isEmpty else { return }
