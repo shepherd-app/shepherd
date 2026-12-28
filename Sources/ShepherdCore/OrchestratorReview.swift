@@ -74,14 +74,14 @@ extension OrchestratorLead {
         work[index].reminded = false
     }
 
-    mutating func invalidateReview(of id: Int) {
+    mutating func invalidateReview(of id: Int, preserveDelivery: Bool = false) {
         for index in work.indices {
             if work[index].id == id {
                 if work[index].reviews == nil, work[index].reviewArchive != nil {
                     work[index].obsoleteReviewThrough = nextNumber - 1
                 }
                 work[index].reviewMark = nil
-                work[index].reminded = false
+                if !preserveDelivery { work[index].reminded = false }
             }
             if work[index].reviews == id {
                 work[index].obsoleteReview = true
@@ -100,10 +100,13 @@ extension OrchestratorLead {
 
     public mutating func lookupUnavailable(_ thread: AgentID) {
         guard let index = work.firstIndex(where: { $0.threadID == thread }), work[index].state == .inReview else { return }
-        work[index].pullRequest?.checks = nil
+        // Losing freshness revokes proof, not an accepted or in-flight delivery.
+        if let checks = work[index].pullRequest?.checks {
+            work[index].checksBeforeGap = checks
+            work[index].pullRequest?.checks = nil
+        }
         if work[index].reviewMark?.action == .readyToMerge {
             work[index].reviewMark = nil
-            work[index].reminded = false
         }
     }
 
@@ -111,6 +114,7 @@ extension OrchestratorLead {
         guard let index = work.firstIndex(where: { $0.threadID == thread }), work[index].pullRequest != nil,
               work[index].state != .merged else { return }
         invalidateReview(of: work[index].id)
+        work[index].checksBeforeGap = nil
         work[index].pullRequest = nil
     }
 

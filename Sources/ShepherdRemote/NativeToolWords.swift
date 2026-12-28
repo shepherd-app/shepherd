@@ -132,6 +132,8 @@ public enum NativeToolWords {
         "notify": w({ _ in "Notifying you" }, { s in "Notified you" + (s.map { ": “\($0)”" } ?? "") }, { _ in "Couldn’t notify you" }, { "Notified you \($0) times" }),
         "ask_user": w({ _ in "Waiting for your answer" }, { _ in "Asked you" }, { _ in "Couldn’t ask you" }, { "Asked you \($0) questions" }),
         "suggest_instruction": w({ _ in "Suggesting an instruction" }, { _ in "Suggested an instruction" }, { _ in "Couldn’t suggest the instruction" }, { "Suggested \($0) instructions" }),
+        "mcp_setup": w({ "Proposing an MCP server" + q($0) }, { "Proposed an MCP server" + q($0) },
+                       { "Couldn’t propose the MCP server" + q($0) }, { "Proposed \($0) MCP servers" }),
         "review_diff": w({ _ in "Readying a review" }, { _ in "Readied the review in Changes" }, { _ in "Couldn’t ready the review" }, times("Readied reviews")),
         "goal_finish": w({ _ in "Finishing the goal" }, { _ in "Finished the goal" }, { _ in "Couldn’t finish the goal" }, times("Finished goals")),
         "goal_rest": w({ _ in "Resting" }, { _ in "Rested" }, { _ in "Couldn’t rest" }, times("Rested")),
@@ -191,7 +193,7 @@ public enum NativeToolWords {
         case "subagent_spawn": return string("task_name") ?? string("role")
         case "design_export": return string("format")
         case "checkpoint_create", "checkpoint_restore": return string("name")
-        case "design_create": return string("name")
+        case "design_create", "mcp_setup": return string("name")
         case "system_write", "system_create": return string("namespace")
         case "project_register", "project_add_child": return string("name")
         case "terminal_open": return string("command")
