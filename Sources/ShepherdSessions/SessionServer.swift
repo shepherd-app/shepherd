@@ -9015,7 +9015,7 @@ public final class SessionServer: @unchecked Sendable {
         let authorization = pending.authorization
         let targetAgentID = pending.agentID
         let operation = wake?.operation ?? UUID()
-        let authorizationID = authorization == nil && wake == nil ? nil : UUID()
+        let authorizationID = authorization == nil ? nil : UUID()
         thread.send(id: operation, text: pending.text, delivery: .followUp, images: [], alone: true, fleetResultID: pending.fleetResultID,
                     workReportBatch: pending.workReportBatch, fromPerson: false, authorizationID: authorizationID,
                     authorization: { [weak self] in
@@ -9124,7 +9124,7 @@ public final class SessionServer: @unchecked Sendable {
                 }
                 thread.lastInputFromPerson = false
                 let operation = wake?.operation ?? UUID()
-                let authorizationID = authorization == nil && wake == nil ? nil : UUID()
+                let authorizationID = authorization == nil ? nil : UUID()
                 thread.send(id: operation, text: text, delivery: .followUp, images: [], alone: true,
                             fleetResultID: fleetResultID, workReportBatch: batch, fromPerson: false, authorizationID: authorizationID,
                             authorization: { [weak self] in

@@ -190,7 +190,9 @@ struct OrchestratorRecoveryStopFenceTests {
         defer { receiver.closeConnection() }
         try receiver.send(.helloAgent(agentID: setup.worker.agent.id))
 
-        #expect(await server.pushMessage(toAgent: setup.worker.agent.id, text: "register peer receiver"))
+        try await eventually("the extension peer to register") {
+            await server.pushMessage(toAgent: setup.worker.agent.id, text: "register peer receiver")
+        }
         guard case .message(let registrationID, "register peer receiver", .task) = try receiver.readReply() else {
             Issue.record("The extension did not register")
             return
@@ -234,7 +236,9 @@ struct OrchestratorRecoveryStopFenceTests {
         defer { receiver.closeConnection() }
         try receiver.send(.helloAgent(agentID: setup.worker.agent.id))
 
-        #expect(await server.pushMessage(toAgent: setup.worker.agent.id, text: "register peer receiver"))
+        try await eventually("the extension peer to register") {
+            await server.pushMessage(toAgent: setup.worker.agent.id, text: "register peer receiver")
+        }
         guard case .message(let registrationID, "register peer receiver", .task) = try receiver.readReply() else {
             Issue.record("The extension did not register")
             return
