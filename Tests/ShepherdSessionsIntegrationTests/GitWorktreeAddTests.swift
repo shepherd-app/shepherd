@@ -104,6 +104,55 @@ struct GitWorktreeAddTests {
         }
     }
 
+    @Test func aBranchAdvancedDuringAFailedAddSurvivesCleanup() throws {
+        let repo = try makeScratchRepo()
+        defer { try? FileManager.default.removeItem(at: repo) }
+        try "second\n".write(to: repo.appendingPathComponent("second.txt"), atomically: true, encoding: .utf8)
+        _ = try git(["add", "."], in: repo)
+        _ = try git(["commit", "-qm", "second"], in: repo)
+        let start = try git(["rev-parse", "HEAD"], in: repo).trimmingCharacters(in: .whitespacesAndNewlines)
+        try "third\n".write(to: repo.appendingPathComponent("third.txt"), atomically: true, encoding: .utf8)
+        _ = try git(["add", "."], in: repo)
+        _ = try git(["commit", "-qm", "third"], in: repo)
+        let newer = try git(["rev-parse", "HEAD"], in: repo).trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = try git(["reset", "--hard", start], in: repo)
+        // A concurrent writer inside the add itself: the hook moves the new branch past the
+        // resolved start, then fails retryably — cleanup must leave the newer commit alone.
+        let hooks = repo.appendingPathComponent(".git/hooks")
+        try """
+            #!/bin/sh
+            /usr/bin/git -C "\(repo.path)" update-ref "refs/heads/agent/raced" "\(newer)"
+            echo ran >> "\(repo.path)/hook.log"
+            echo "fatal: failed to read stale record under .git/worktrees/agent-raced" >&2
+            exit 1
+            """
+            .write(to: hooks.appendingPathComponent("post-checkout"), atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hooks.appendingPathComponent("post-checkout").path)
+        let failure = #expect(throws: GitWorktree.Failure.self) {
+            try GitWorktree.add(repo: repo.path, branch: "agent/raced", from: "main")
+        }
+        #expect(failure?.message.contains("already exists") == true, "the retry meets the kept branch and stops")
+        let runs = try String(contentsOf: repo.appendingPathComponent("hook.log"), encoding: .utf8).split(separator: "\n").count
+        #expect(runs == 1, "the first attempt failed retryably, so cleanup ran exactly once")
+        #expect(try git(["rev-parse", "refs/heads/agent/raced"], in: repo).trimmingCharacters(in: .whitespacesAndNewlines) == newer,
+                "the newer commit survives cleanup")
+        try FileManager.default.removeItem(at: hooks.appendingPathComponent("post-checkout"))
+        _ = try? git(["worktree", "remove", "--force", GitWorktree.destination(repo: repo.path, branch: "agent/raced")], in: repo)
+        _ = try? git(["branch", "-D", "agent/raced"], in: repo)
+    }
+
+    @Test func aPreExistingBranchAtTheSameTipIsNeverTouched() throws {
+        let repo = try makeScratchRepo()
+        defer { try? FileManager.default.removeItem(at: repo) }
+        let tip = try git(["rev-parse", "HEAD"], in: repo).trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = try git(["branch", "agent/taken", tip], in: repo)
+        #expect(throws: GitWorktree.Failure.self) {
+            try GitWorktree.add(repo: repo.path, branch: "agent/taken", from: "main")
+        }
+        #expect(try git(["rev-parse", "refs/heads/agent/taken"], in: repo).trimmingCharacters(in: .whitespacesAndNewlines) == tip)
+        #expect(!FileManager.default.fileExists(atPath: GitWorktree.destination(repo: repo.path, branch: "agent/taken")))
+    }
+
     @Test func addFromAnIDOrTagStartsExactlyThere() throws {
         let repo = try makeScratchRepo()
         defer { try? FileManager.default.removeItem(at: repo) }

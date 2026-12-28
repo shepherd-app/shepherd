@@ -187,13 +187,15 @@ public enum GitWorktree {
         }
         let destination = destination(repo: repo, branch: branch)
         let arguments = try addArguments(destination: destination, branch: branch, from: start, checkout: checkout)
+        // Ownership for cleanup: only a branch absent before this call can be ours. The tip
+        // check travels with the delete itself (`update-ref -d` with the expected value), so a
+        // concurrent advance between any read and the delete survives — never read-then-delete.
+        let owned = (try? run(["-C", repoPath, "show-ref", "--verify", "--quiet", "refs/heads/\(branch)"])) == nil
         try retryingUnreadableSibling {
             try run(["-C", repoPath] + parallelCheckout(repo: repoPath) + arguments)
         } cleanup: {
-            // git made the branch before it failed; `-b` refuses one that was there already, so this one is ours —
-            // and it is removed only while it still names the resolved start, never after anything changed it.
-            if branchTip(repo: repoPath, branch: branch) == start {
-                _ = try? run(["-C", repoPath, "branch", "-D", "--", branch])
+            if owned {
+                _ = try? run(["-C", repoPath, "update-ref", "-d", "refs/heads/\(branch)", start])
             }
         }
         return destination
