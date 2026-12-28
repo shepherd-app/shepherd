@@ -287,10 +287,12 @@ struct ComposerPresentationTests {
         ("qa/max", true, ["off", "minimal", "low", "medium", "high", "xhigh", "max"]),
         ("qa/max", false, ["off", "low", "medium", "high"]),
         ("qa/plain", true, []),
+        ("qa/empty", true, []),
+        ("typed/other", true, ["off", "minimal", "low", "medium", "high"]),
     ])
     func aNewAgentIsOfferedTheLevelsItsModelTakes(_ model: String?, _ hostTakesAll: Bool, _ expected: [String]) {
-        let listing = ModelListing(models: ["qa/plain", "qa/deep", "qa/max"], defaultModel: nil, withoutThinking: ["qa/plain"],
-                                   thinkingLevels: ["qa/max": ["off", "minimal", "low", "medium", "high", "xhigh", "max"]])
+        let listing = ModelListing(models: ["qa/plain", "qa/deep", "qa/max", "qa/empty"], defaultModel: nil, withoutThinking: ["qa/plain"],
+                                   thinkingLevels: ["qa/max": ["off", "minimal", "low", "medium", "high", "xhigh", "max"], "qa/empty": []])
         #expect(ThinkingLevel.offered(model: model, listing: listing, hostTakesAllLevels: hostTakesAll).map(\.rawValue) == expected)
         #expect(ThinkingLevel.offered(model: model, listing: nil, hostTakesAllLevels: true).count == 5, "the standard set while it loads")
     }
