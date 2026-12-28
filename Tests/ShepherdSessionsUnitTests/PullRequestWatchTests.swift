@@ -26,7 +26,7 @@ struct PullRequestWatchTests {
     /// for them. `itemBranch` is the work's recorded branch (stale after a move or a switch); the
     /// thread's `checkout` is what the host knows of where it actually sits.
     func state(work: [(kind: OrchestratorWork.Kind, state: OrchestratorWork.State, itemBranch: String?, checkout: Checkout)],
-               stopped: Bool = false)
+               stopped: Bool = false, recorded: [Int: OrchestratorPullRequest] = [:])
         throws -> (ShepherdState, OrchestratorLead, [AgentID])
     {
         var lead = OrchestratorLead()
@@ -62,6 +62,7 @@ struct PullRequestWatchTests {
                 _ = lead.claim(id, thread: thread, branch: asked.itemBranch, at: now)
                 try lead.settle(id, asked.state == .done ? .done : .stopped, note: "", at: now)
             }
+            if let pull = recorded[id] { _ = lead.pullRequestSeen(thread, pull, at: now) }
             agents.append(Agent(id: thread, name: "W\(id)", spaceID: space, tabID: tab,
                                 worktreeBranch: asked.checkout.branch, worktreeBase: asked.checkout.base,
                                 worktreePath: asked.checkout.path,
@@ -167,6 +168,46 @@ struct PullRequestWatchTests {
         let closed = ThreadPullRequest(ref: .init(kind: .pullRequest, repo: "acme/shop", number: 7), state: .closed,
                                        headRefName: "orchestrator/w1-x")
         #expect(watched(state, links: [threads[0]: closed], stale: [threads[0]]).isEmpty)
+    }
+
+    @Test func anUnrelatedClosureDoesNotSilenceTheOwnedOpenPullRequest() throws {
+        let (state, _, threads) = try state(work: [
+            (.change, .inReview, "orchestrator/w1-x", Checkout()),
+        ], recorded: [1: .init(number: 9, url: "https://github.com/acme/shop/pull/9", merged: false,
+                                            head: "abc", availability: .open)])
+        let closed = ThreadPullRequest(ref: .init(kind: .pullRequest, repo: "acme/shop", number: 7), state: .closed,
+                                       headRefName: "other")
+        #expect(watched(state, links: [threads[0]: closed]) == Set(threads))
+    }
+
+    @Test func aClosureOfTheOwnedPullRequestItselfStillRests() throws {
+        let (state, _, threads) = try state(work: [
+            (.change, .inReview, "orchestrator/w1-x", Checkout()),
+        ], recorded: [1: .init(number: 9, url: "https://github.com/acme/shop/pull/9", merged: false,
+                                            head: "abc", availability: .closed)])
+        let closed = ThreadPullRequest(ref: .init(kind: .pullRequest, repo: "acme/shop", number: 9), state: .closed,
+                                       headRefName: "orchestrator/w1-x")
+        #expect(watched(state, links: [threads[0]: closed]).isEmpty)
+    }
+
+    @Test func aClosureOfTheOwnedOpenPullRequestItselfStillRests() throws {
+        let (state, _, threads) = try state(work: [
+            (.change, .inReview, "orchestrator/w1-x", Checkout()),
+        ], recorded: [1: .init(number: 9, url: "https://github.com/acme/shop/pull/9", merged: false,
+                                            head: "abc", availability: .open)])
+        let closed = ThreadPullRequest(ref: .init(kind: .pullRequest, repo: "acme/shop", number: 9), state: .closed,
+                                       headRefName: "orchestrator/w1-x")
+        #expect(watched(state, links: [threads[0]: closed]).isEmpty)
+    }
+
+    @Test func aClosedOwnedPullRequestWithAnUnrelatedClosureRests() throws {
+        let (state, _, threads) = try state(work: [
+            (.change, .inReview, "orchestrator/w1-x", Checkout()),
+        ], recorded: [1: .init(number: 9, url: "https://github.com/acme/shop/pull/9", merged: false,
+                                            head: "abc", availability: .closed)])
+        let closed = ThreadPullRequest(ref: .init(kind: .pullRequest, repo: "acme/shop", number: 7), state: .closed,
+                                       headRefName: "other")
+        #expect(watched(state, links: [threads[0]: closed]).isEmpty)
     }
 
     @Test func aStoppedLeadIsNotWatched() throws {

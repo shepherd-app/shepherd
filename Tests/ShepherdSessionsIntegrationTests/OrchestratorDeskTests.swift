@@ -870,6 +870,80 @@ struct OrchestratorDeskTests {
         #expect(calls.withValue { $0 } == 4)
     }
 
+    /// A restart wipes in-memory links, not persisted readiness: an offline completion still
+    /// invalidates recorded checks the lookup couldn't confirm.
+    @Test func offlineCompletionAfterRestartInvalidatesPersistedChecks() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "A", brief: "Say hello"))
+        try await s.runs(1)
+        let worker = try #require(s.thread(1))
+        let path = try #require(worker.worktreePath)
+        let branch = worker.worktreeBranch ?? ""
+        var answer: ThreadPullRequest? = {
+            var link = ThreadPullRequest(ref: .init(kind: .pullRequest, repo: "acme/shop", number: 10),
+                                         state: .open, headRefName: branch, headRefOid: "abc")
+            link.checks = .passed
+            return link
+        }()
+        let hosting = PullRequestLinkHosting(closeOnMerge: { false }, lookup: { cwd in
+            guard cwd == path else { return nil }
+            guard let answer else { throw URLError(.notConnectedToInternet) }
+            return answer
+        }, removeWorktreeAgent: { _ in nil })
+        let links = s.h.server.servePullRequestLinks(hosting)
+        await links.poll()
+        try await eventuallyOnMain("PR linked") { s.record[1]?.pullRequest?.checks == .passed }
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        // A restart: in-memory links, failures and poll marks go; the record stays.
+        links.forget(worker.id)
+        answer = nil
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        #expect(s.record[1]?.state == .inReview)
+        #expect(s.record[1]?.pullRequest?.head == "abc")
+        #expect(s.record[1]?.pullRequest?.checks == nil, "completion invalidates what it couldn't confirm")
+    }
+
+    /// In needsYou alike: an offline lookup without an in-memory link still invalidates
+    /// persisted checks — the work's recorded pull request, not the lost cache, decides.
+    @Test func offlineLookupInNeedsYouInvalidatesPersistedChecks() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "A", brief: "Say hello"))
+        try await s.runs(1)
+        let worker = try #require(s.thread(1))
+        let path = try #require(worker.worktreePath)
+        let branch = worker.worktreeBranch ?? ""
+        var online = true
+        let hosting = PullRequestLinkHosting(closeOnMerge: { false }, lookup: { cwd in
+            guard cwd == path else { return nil }
+            if !online { throw URLError(.notConnectedToInternet) }
+            var link = ThreadPullRequest(ref: .init(kind: .pullRequest, repo: "acme/shop", number: 10),
+                                         state: .open, headRefName: branch, headRefOid: "abc")
+            link.checks = .passed
+            return link
+        }, removeWorktreeAgent: { _ in nil })
+        let links = s.h.server.servePullRequestLinks(hosting)
+        await links.poll()
+        try await eventuallyOnMain("PR linked") { s.record[1]?.pullRequest?.checks == .passed }
+        try await s.h.server.commitStateOffQueue { state in
+            let index = try #require(state.agents.firstIndex { $0.id == s.lead })
+            var lead = try #require(state.agents[index].orchestrator)
+            lead.needsPerson(worker.id, "Which one?", tellLead: true, at: Date(timeIntervalSince1970: 1_700_000_000))
+            state.agents[index].orchestrator = lead
+        }
+        // A restart: in-memory links go; the record stays.
+        links.forget(worker.id)
+        online = false
+        await links.refresh(worker.id)
+        try await eventuallyOnMain("stale checks cleared") { s.record[1]?.pullRequest?.checks == nil }
+        #expect(s.record[1]?.state == .needsYou)
+        #expect(s.record[1]?.pullRequest?.head == "abc")
+        #expect(s.record[1]?.pullRequest?.number == 10)
+    }
+
     @Test func anOrdinaryThreadCannotDispatch() async throws {
         let s = try await Setup()
         defer { s.stop() }
@@ -1222,6 +1296,47 @@ struct OrchestratorDeskTests {
         try await eventuallyOnMain("PR linked") { s.record[1]?.pullRequest?.availability == .closed }
         #expect(s.record[1]?.state == .inReview)
         #expect(s.record.reviewStage(for: 1, agents: s.h.server.state.agents) == .closed)
+    }
+
+    /// An unrelated closure must not silence the poll: the owned open pull request keeps
+    /// asking, and its eventual merge still settles.
+    @Test func anUnrelatedClosureDoesNotSuppressTheOwnedPullRequest() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Refunds", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        let worker = try #require(s.thread(1))
+        let path = try #require(worker.worktreePath)
+        let branch = worker.worktreeBranch ?? ""
+        // 0: the owned pull request opens; 1: an unrelated closure; 2: the owned merge.
+        let phase = Locked(0)
+        let calls = Locked(0)
+        let hosting = PullRequestLinkHosting(closeOnMerge: { false }, lookup: { cwd in
+            guard cwd == path else { return nil }
+            calls.withValue { $0 += 1 }
+            switch phase.current {
+            case 0:
+                return ThreadPullRequest(ref: ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 100),
+                                         state: .open, headRefName: branch, headRefOid: "abc")
+            case 1:
+                return ThreadPullRequest(ref: ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 101),
+                                         state: .closed, headRefName: "other", headRefOid: "def")
+            default:
+                return ThreadPullRequest(ref: ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 100),
+                                         state: .merged, headRefName: branch, headRefOid: "abc")
+            }
+        }, removeWorktreeAgent: { _ in nil })
+        let links = s.h.server.servePullRequestLinks(hosting)
+        await links.poll()
+        try await eventuallyOnMain("PR linked") { s.record[1]?.pullRequest?.number == 100 }
+        phase.withValue { $0 = 1 }
+        await links.poll()
+        try await eventuallyOnMain("unrelated closure cached") { links.links[worker.id]?.ref.number == 101 }
+        phase.withValue { $0 = 2 }
+        await links.poll()
+        try await s.settled(1, .merged)
+        #expect(calls.withValue { $0 } == 3)
     }
 
     /// Polls, rests and turn ends share one failure budget: under rate limiting the worker is
@@ -1891,6 +2006,100 @@ struct OrchestratorDeskTests {
         #expect(links.links[worker.id] == nil)
         #expect(s.record[1]?.pullRequest == nil)
         #expect(links.links[other]?.ref.number == 50, "the stale nil discards, keeping the link")
+    }
+
+    /// A newer concurrent cached answer is validated against the asked branch before adoption,
+    /// including nil: the guest's explicit refresh records its nil while the worker's poll
+    /// lookup waits, and the worker's completion must discard it — B never erases A.
+    @Test func aConcurrentNilForAnotherBranchNeverErasesThisOnesLink() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Refunds", brief: "Say hello"))
+        try await s.runs(1)
+        let worker = try #require(s.thread(1))
+        let path = try #require(worker.worktreePath)
+        let feature = worker.worktreeBranch ?? ""
+        // 0: the worker's pull request; 1: the guest's concurrent nil.
+        let phase = Locked(0)
+        let calls = Locked(0)
+        let gate = Gate()
+        let entered = Locked(false)
+        let hosting = PullRequestLinkHosting(closeOnMerge: { false }, lookup: { cwd in
+            guard cwd == path else { return nil }
+            calls.withValue { $0 += 1 }
+            if phase.current == 0 {
+                var link = ThreadPullRequest(ref: ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 100),
+                                             state: .open, headRefName: feature, headRefOid: "abc")
+                link.checks = .passed
+                return link
+            }
+            // The poll's lookup arrives first and waits; the refresh answers meanwhile.
+            if !entered.withValue({ $0 }) {
+                entered.withValue { $0 = true }
+                await gate.wait()
+            }
+            return nil
+        }, removeWorktreeAgent: { _ in nil })
+        let links = s.h.server.servePullRequestLinks(hosting)
+        await links.poll()
+        try await eventuallyOnMain("PR linked") { s.record[1]?.pullRequest?.checks == .passed }
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        // An ordinary thread in the worker's checkout, on record on another branch.
+        let space = try #require(s.h.server.state.spaces.first)
+        let other = AgentID()
+        let pane = LeafPane(cwd: path, agentID: other)
+        let tab = Tab(spaceID: space.id, order: 1, layout: .leaf(pane))
+        try await s.h.server.addAgent(Agent(id: other, name: "Guest", spaceID: space.id, tabID: tab.id, paneID: pane.id), withTab: tab)
+        try await s.h.server.commitStateOffQueue { state in
+            let index = try #require(state.agents.firstIndex { $0.id == other })
+            state.agents[index].worktreeBranch = "feature/other"
+            state.agents[index].worktreePath = path
+            state.agents[index].checkout = AgentCheckout(branch: "feature/other", changedFiles: 0)
+        }
+        // A second turn's statuses reach the checkout monitor after the guest joined, so it
+        // corrects the guest back to live; once that correction lands, re-planting holds —
+        // no status follows to correct it again.
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        try await eventuallyOnMain("monitor corrected the guest") {
+            s.h.server.state.agents.first { $0.id == other }?.checkout?.branch == feature
+        }
+        try await s.h.server.commitStateOffQueue { state in
+            let index = try #require(state.agents.firstIndex { $0.id == other })
+            state.agents[index].worktreeBranch = "feature/other"
+            state.agents[index].checkout = AgentCheckout(branch: "feature/other", changedFiles: 0)
+        }
+        try await s.h.server.commitStateOffQueue { state in
+            let index = try #require(state.agents.firstIndex { $0.id == s.lead })
+            var lead = try #require(state.agents[index].orchestrator)
+            try lead.markReview(1, head: "abc", action: .verifying, evidence: "Build", proof: nil, at: Date(timeIntervalSince1970: 1_700_000_000))
+            state.agents[index].orchestrator = lead
+        }
+        await links.poll()
+        #expect(links.links[other]?.ref.number == 100, "what names its head still shares")
+
+        phase.withValue { $0 = 1 }
+        calls.withValue { $0 = 0 }
+        async let polling: () = links.poll()
+        try await eventuallyOnMain("poll lookup waiting") { entered.withValue { $0 } }
+        await links.refresh(other)
+        gate.open()
+        await polling
+        #expect(calls.withValue { $0 } == 2, "the poll and the refresh ask; the poll's second read reuses")
+        // Chained behind any absence, flipping checks visibly without disturbing the mark: when
+        // it lands, the concurrent answer has been heard too.
+        s.desk.pullRequestSeen(worker.id, {
+            var link = ThreadPullRequest(ref: ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 100),
+                                         state: .open, headRefName: feature, headRefOid: "abc")
+            link.checks = .failed
+            return link
+        }())
+        try await eventuallyOnMain("waiter flipped checks") { s.record[1]?.pullRequest?.checks == .failed }
+        #expect(links.links[worker.id]?.ref.number == 100, "the concurrent nil never erases the link")
+        #expect(s.record[1]?.pullRequest?.number == 100)
+        #expect(s.record[1]?.reviewMark?.action == .verifying, "the concurrent nil clears nothing")
+        #expect(links.links[other] == nil, "the guest keeps its own answer")
     }
 
     /// A nil answer heard after the checkout left its branch must not clear the work: the desk

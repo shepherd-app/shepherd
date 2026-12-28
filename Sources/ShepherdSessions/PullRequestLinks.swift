@@ -333,8 +333,12 @@ public final class PullRequestLinks {
             do {
                 let answer = try await hosting.lookup(cwd)
                 lookups.remove(id)
-                // A lookup that started later has the newer answer, whichever returns first.
+                // A lookup that started later has the newer answer, whichever returns first —
+                // but only for its own branch. A concurrent nil or headless answer about another
+                // branch is discarded, never adopted: B must not erase A.
                 if let newer = passAnswers?[cwd], newer.asked > order {
+                    if let asked = newer.branch, let branch = askedBranch, asked != branch,
+                       newer.link == nil || newer.link?.headRefName.isEmpty == true { return nil }
                     found = newer.link
                 } else {
                     passAnswers?[cwd] = (order, answer, askedBranch)
@@ -354,11 +358,15 @@ public final class PullRequestLinks {
                 // A failure may hide a replacement pull request: a cached closure is rechecked until
                 // GitHub answers, instead of resting stale.
                 if links[id]?.state == .closed { staleClosures.insert(id) }
-                // A failure matters when the work is in review — or when it leaves a cached link
-                // stale on an active worker, whose completion may otherwise rest on unconfirmed
-                // checks. Either way the desk decides (recorded checks or a readiness mark).
-                let workerStates = state.agents.compactMap { $0.orchestrator?.work(of: id)?.state }
-                if workerStates.contains(.inReview) || (links[id] != nil && workerStates.contains(.working)) {
+                // A failure matters when the work is in review — or when it leaves an active
+                // worker anything to invalidate: a cached link, or persisted readiness (a recorded
+                // pull request or review mark) that survives a restart without an in-memory link.
+                // Either way the desk decides (recorded checks or a readiness mark).
+                let works = state.agents.compactMap { $0.orchestrator?.work(of: id) }
+                let workerStates = works.map(\.state)
+                let recorded = works.contains { $0.pullRequest != nil || $0.reviewMark != nil }
+                if workerStates.contains(.inReview)
+                    || ((links[id] != nil || recorded) && workerStates.contains(where: { $0 == .working || $0 == .needsYou })) {
                     server?.orchestratorDesk?.pullRequestLookupFailed(id)
                     if links[id] == nil, lookupFailures[id, default: 0] <= Self.lookupRetries {
                         polled.remove(id)
@@ -469,7 +477,9 @@ public final class PullRequestLinks {
     /// `OrchestratorWork.branch` never qualifies one, since a move to the main checkout or a switch to
     /// base leaves it stale while the thread's record tells the truth. A closed pull request in review
     /// stays closed until the lead acts, so it is not asked about again — unless a failed lookup left
-    /// it stale, which is rechecked until GitHub answers (an explicit refresh still may either way).
+    /// it stale, which is rechecked until GitHub answers, or the closure is unrelated to the open
+    /// pull request the work still owns, whose merge must still be discovered (an explicit refresh
+    /// still may either way).
     nonisolated static func watchedWorkers(in state: ShepherdState, links: [AgentID: ThreadPullRequest],
                                             stale: Set<AgentID> = []) -> Set<AgentID> {
         let agents = Dictionary(state.agents.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -479,12 +489,21 @@ public final class PullRequestLinks {
             for item in lead.orchestrator?.work ?? [] {
                 guard let thread = item.threadID, item.kind == .change,
                       [.working, .inReview].contains(item.state),
-                      item.state == .working || links[thread]?.state != .closed || stale.contains(thread),
+                      item.state == .working || links[thread]?.state != .closed || stale.contains(thread)
+                      || Self.unrelatedClosureHidesOpenWork(item: item, link: links[thread]),
                       let agent = agents[thread], Self.isFeatureBranchCheckout(agent, spaces: state.spaces) else { continue }
                 watched.insert(thread)
             }
         }
         return watched
+    }
+
+    /// Whether a cached closure must not silence the poll: the work still owns an open pull
+    /// request of another identity, whose merge must still be discovered. A closure of the
+    /// owned pull request itself rests, as before.
+    nonisolated static func unrelatedClosureHidesOpenWork(item: OrchestratorWork, link: ThreadPullRequest?) -> Bool {
+        guard let link, link.state == .closed, let owned = item.pullRequest, owned.availability != .closed else { return false }
+        return owned.number != link.ref.number || owned.url != link.ref.url
     }
 
     /// Whether the thread is an Orchestrator worker whose lead is stopped: its watch rests until the
