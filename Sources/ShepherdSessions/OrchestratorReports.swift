@@ -134,10 +134,10 @@ struct OrchestratorReports: Sendable {
         let fd = try openDirectory(create: false)
         defer { close(fd) }
         let names = try files().filter { work.reviews == nil || $0.hasSuffix("-\(work.id).report") }
-        guard let file = names.first(where: { Self.number(of: $0) == number }) else {
+        guard let name = names.first(where: { Self.number(of: $0) == number }) else {
             throw OrchestratorRefusal("No such retained report.")
         }
-        let input = openat(fd, file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        let input = openat(fd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard input >= 0 else { throw Self.unavailable }
         let file = FileHandle(fileDescriptor: input, closeOnDealloc: true)
         defer { try? file.close() }
@@ -233,7 +233,6 @@ extension OrchestratorReports {
             }
         }
     }
-}
 
     private static func readCounter(_ fd: Int32) throws -> Int {
         let input = openat(fd, counterName, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)

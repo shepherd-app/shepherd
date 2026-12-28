@@ -106,10 +106,16 @@ struct OrchestratorDeskTests {
         }
 
         func stop(keepFiles: Bool = false) {
+            stopServer(keepFiles: keepFiles)
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        /// Stop connections and the server but keep the repo: a restarted server under test
+        /// must still be able to create threads. The caller owns `root` afterwards.
+        func stopServer(keepFiles: Bool = false) {
             reporters.values.forEach { $0.closeConnection() }
             mail.closeConnection()
             h.stop(keepFiles: keepFiles)
-            try? FileManager.default.removeItem(at: root)
         }
 
         var record: OrchestratorLead { h.server.state.agents.first { $0.id == lead }?.orchestrator ?? OrchestratorLead() }
@@ -1103,24 +1109,30 @@ struct OrchestratorDeskTests {
         try await s.dispatch(.init(title: "Fix", brief: "Say hello"))
         try await s.finishes(1)
         try await s.settled(1, .inReview)
+        _ = try await s.news("W1")
+        try await eventuallyOnMain("acknowledged") { s.record.updates.isEmpty }
         // Persist a claim whose creation never ran: no thread, no started(), in one commit.
-        let phantom = AgentID(), token = UUID()
+        // The host replays the mutation before committing: fixed inputs, or it never settles.
+        let phantom = AgentID(), token = UUID(), now = Date()
         let space = try #require(s.record[1]?.spaceID)
         try await s.h.server.commitStateOffQueue { state in
             let i = try #require(state.agents.firstIndex { $0.id == s.lead })
             var lead = try #require(state.agents[i].orchestrator)
-            let id = try lead.add(.init(title: "Read", brief: "Read it", spaceID: space, reviews: 1), at: Date())
-            guard lead.claim(id, thread: phantom, branch: "r", reviewToken: token, at: Date()) else {
+            let id = try lead.add(.init(title: "Read", brief: "Read it", spaceID: space, reviews: 1), at: now)
+            guard lead.claim(id, thread: phantom, branch: "r", reviewToken: token, at: now) else {
                 throw OrchestratorRefusal("Claim lost")
             }
             state.agents[i].orchestrator = lead
         }
         #expect(s.record[2]?.state == .working && s.record[2]?.brief != nil)
+        // Restart without deleting the repo: the requeued review must start after reload.
         let folder = s.h.dir
-        s.stop(keepFiles: true)
+        s.stopServer(keepFiles: true)
         stopped = true
+        defer { try? FileManager.default.removeItem(at: s.root) }
         let restarted = try ScratchServer(dir: folder)
         defer { restarted.stop() }
+        restarted.server.serveThreads(s.hosting)
         restarted.server.serveOrchestrators(s.hosting)
         func reloaded() -> OrchestratorLead? {
             restarted.server.state.agents.first { $0.id == s.lead }?.orchestrator

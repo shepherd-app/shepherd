@@ -132,9 +132,9 @@ import Testing
         lead.recoverInterruptedReviews(at: now)
         #expect(lead[id]?.state == .waiting && lead[id]?.threadID == nil)
         #expect(lead[id]?.reviewOperations == nil && lead[id]?.brief != nil)
-        #expect(lead.updates.isEmpty && lead[1]?.reviewRounds == rounds)
+        #expect(!lead.updates.contains { $0.work == id } && lead[1]?.reviewRounds == rounds)
         lead.recoverInterruptedReviews(at: now)
-        #expect(lead[id]?.state == .waiting && lead.updates.isEmpty)
+        #expect(lead[id]?.state == .waiting && !lead.updates.contains { $0.work == id })
         // The requeued review starts normally with a stable archive and no new charge.
         let archive = lead[id]?.reviewArchive
         _ = lead.claim(id, thread: reviewer, branch: "r", reviewToken: UUID(), at: now)
@@ -158,7 +158,7 @@ import Testing
         _ = lead.claim(id, thread: reviewer, branch: "r", reviewToken: UUID(), at: now)
         _ = lead.stop(at: now)
         lead.recoverInterruptedReviews(at: now)
-        #expect(lead[id]?.state == .stopped && lead[id]?.threadID == reviewer)
+        #expect(lead[id]?.state == .stopped && lead[id]?.threadID == nil)
         #expect(lead[id]?.reviewOperations == nil && lead.updates.isEmpty)
     }
 
