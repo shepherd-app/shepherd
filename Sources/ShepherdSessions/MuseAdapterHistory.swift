@@ -58,8 +58,17 @@ final class MuseHistory {
         return true
     }
 
-    /// Whether the transcript holds this call with no result: a replayed first sighting must not save it again.
-    func hasOpenCall(_ id: String) -> Bool { transcript.openCalls().contains { $0.id == id } }
+    /// The calls the transcript held with no result when first consulted: a resume replays their ends, which must
+    /// not save their starts again. Taken once — rescanning the whole transcript on every start would turn long tool
+    /// sessions quadratic — and each id is consumed by the sighting it suppresses, so a reused id saves normally.
+    /// Nothing replaces the transcript's lines mid-run, so the snapshot stays valid for the process.
+    private var replayedOpens: Set<String>?
+
+    /// Whether this first sighting replays a call the transcript already held open, consuming the id it matches.
+    func takePreexistingOpen(_ id: String) -> Bool {
+        if replayedOpens == nil { replayedOpens = Set(transcript.openCalls().map(\.id)) }
+        return replayedOpens?.remove(id) != nil
+    }
 
     func append(_ message: MuseFrame) throws {
         try transcript.append(message)

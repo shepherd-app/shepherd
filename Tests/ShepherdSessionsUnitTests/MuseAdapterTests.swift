@@ -1035,4 +1035,53 @@ struct MuseAdapterTests {
         #expect(calls.map { $0["id"] as? String } == ["a"], "the replayed end saves no second start")
         #expect(lines.last?["toolCallId"] as? String == "a")
     }
+
+    /// Fresh starts consult one snapshot of the transcript's opens, not a scan per start: an open line added
+    /// after the snapshot does not suppress a later first sighting.
+    @Test func startedCallsConsultOneSnapshotNotTheWholeTranscript() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        let first: MuseFrame = ["kind": "toolCall", "itemId": "first", "tool": "shell", "callId": "a",
+                                "args": #"{"command":"sleep 60"}"#]
+        try bridge.event("item/started", ["item": first])
+        // An open line added after the first sighting took its snapshot...
+        try bridge.history.append(["role": "assistant", "content": [["type": "toolCall", "id": "b", "name": "shell",
+                                                                    "arguments": ["planted": true]]],
+                                   "stopReason": "toolUse", "timestamp": Date().timeIntervalSince1970 * 1000])
+        // ...does not suppress a later first sighting of the same id: the start still saves.
+        let second: MuseFrame = ["kind": "toolCall", "itemId": "second", "tool": "shell", "callId": "b",
+                                 "args": #"{"command":"sleep 61"}"#]
+        try bridge.event("item/started", ["item": second])
+        let lines = try Data(contentsOf: bridge.history.file).split(separator: 10).compactMap {
+            try? JSONSerialization.jsonObject(with: $0) as? MuseFrame
+        }
+        let starts = lines.compactMap { ($0["content"] as? [MuseFrame])?.first }
+            .filter { $0["type"] as? String == "toolCall" && $0["id"] as? String == "b" }
+        #expect(starts.count == 2, "the snapshot, not a fresh scan, decides")
+    }
+
+    /// A replayed end consumes its preexisting open: a later call reusing the id saves its own start.
+    @Test func aConsumedReplayLetsAReusedIDSaveAgain() throws {
+        let fixture = Fixture()
+        let first = try fixture.open()
+        var item: MuseFrame = ["kind": "toolCall", "itemId": "tool", "tool": "shell", "callId": "a",
+                               "args": #"{"command":"sleep 60"}"#]
+        try first.event("item/started", ["item": item])
+        // The process dies here: no completion, no cleanup — `first` is abandoned undriven.
+        let file = first.history.file
+        let second = try fixture.open()
+        item["status"] = "completed"
+        item["visibleOutput"] = "done"
+        try second.event("item/completed", ["item": item])
+        let reuse: MuseFrame = ["kind": "toolCall", "itemId": "tool-again", "tool": "shell", "callId": "a",
+                                "args": #"{"command":"sleep 61"}"#]
+        try second.event("item/started", ["item": reuse])
+        let lines = try Data(contentsOf: file).split(separator: 10).compactMap {
+            try? JSONSerialization.jsonObject(with: $0) as? MuseFrame
+        }
+        let starts = lines.compactMap { ($0["content"] as? [MuseFrame])?.first }
+            .filter { $0["type"] as? String == "toolCall" && $0["id"] as? String == "a" }
+        #expect(starts.count == 2, "the replay saves none, the reuse saves its own")
+        #expect(lines.filter { $0["role"] as? String == "toolResult" }.count == 1)
+    }
 }
