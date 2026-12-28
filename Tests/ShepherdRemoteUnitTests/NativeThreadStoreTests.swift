@@ -2693,6 +2693,148 @@ struct NativeThreadStoreTests {
         #expect(host.actions.isEmpty, "a skipped restore never sends")
     }
 
+    private func picturedUser(_ text: String, id: String, pictures: [String], steered: Bool = false) -> NativeThreadMessage {
+        var message = F.user(text, id: id)
+        for ref in pictures {
+            message.blocks.append(NativeThreadBlock(kind: .unsupportedImage, text: "", imageID: ref, mimeType: "image/png"))
+        }
+        if steered { message.origin = .steered }
+        return message
+    }
+
+    /// Exactly one send's images come back whole: four pictures totalling exactly 5 MiB, across opener and steers.
+    @Test func restoreKeepsExactlyOneSendOfImages() async throws {
+        let mib = 1024 * 1024
+        let sizes = ["b1": mib, "b2": mib, "b3": mib, "b4": 2 * mib]
+        let opener = picturedUser("go", id: "u", pictures: ["b1", "b2"])
+        let steer1 = picturedUser("then this", id: "s1", pictures: ["b3"], steered: true)
+        let steer2 = picturedUser("and that", id: "s2", pictures: ["b4"], steered: true)
+        var snapshot = F.snapshot(actions: ["send", "abort", "retry", "checkpointRecovery"],
+                                  messages: [opener, F.assistant("", status: "error", id: "a"), steer1, steer2])
+        snapshot.checkpointRecovery = NativeCheckpointRecovery(refusal: "recovery_context_changed")
+        let (store, host, task) = await started(snapshot)
+        defer { task.cancel() }
+        for (ref, size) in sizes { store.images.hold(local: ref, Data(count: size)) }
+        let row = try #require(store.rows.last)
+        #expect(store.canRestorePrompt(row, running: false))
+        let composer = RestoredComposer()
+        await store.retry(row, composer: composer.composer(), restoreOnly: true)
+        #expect(host.actions.isEmpty, "restoration never sends")
+        #expect(store.draft == "go\nthen this\nand that")
+        #expect(composer.images.map(\.data.count) == [mib, mib, mib, 2 * mib])
+        #expect(store.notice?.hasSuffix("Your message is back in the composer to send again.") == true)
+    }
+
+    /// A fifth picture stays in the thread, named with what to do; the first four still come back.
+    @Test func restoreNamesImagesPastTheCountLimit() async throws {
+        let opener = picturedUser("go", id: "u", pictures: ["c1", "c2"])
+        let steer = picturedUser("then this", id: "s", pictures: ["c3", "c4", "c5"], steered: true)
+        var snapshot = F.snapshot(actions: ["send", "abort", "retry", "checkpointRecovery"],
+                                  messages: [opener, F.assistant("", status: "error", id: "a"), steer])
+        snapshot.checkpointRecovery = NativeCheckpointRecovery(refusal: "recovery_context_changed")
+        let (store, host, task) = await started(snapshot)
+        defer { task.cancel() }
+        for ref in ["c1", "c2", "c3", "c4", "c5"] { store.images.hold(local: ref, Data([1])) }
+        let row = try #require(store.rows.last)
+        let composer = RestoredComposer()
+        await store.retry(row, composer: composer.composer(), restoreOnly: true)
+        #expect(host.actions.isEmpty, "restoration never sends")
+        #expect(store.draft == "go\nthen this")
+        #expect(composer.images.count == 4)
+        #expect(store.notice?.hasSuffix("1 more image didn't fit, so it stayed in the thread. Send it separately.") == true)
+    }
+
+    /// Pictures past 5 MiB together stay in the thread, named with what to do; the fitting prefix still comes back.
+    @Test func restoreNamesImagesPastTheByteLimit() async throws {
+        let mib = 1024 * 1024
+        let opener = picturedUser("go", id: "u", pictures: ["d1"])
+        let steer = picturedUser("then this", id: "s", pictures: ["d2", "d3"], steered: true)
+        var snapshot = F.snapshot(actions: ["send", "abort", "retry", "checkpointRecovery"],
+                                  messages: [opener, F.assistant("", status: "error", id: "a"), steer])
+        snapshot.checkpointRecovery = NativeCheckpointRecovery(refusal: "recovery_context_changed")
+        let (store, host, task) = await started(snapshot)
+        defer { task.cancel() }
+        for ref in ["d1", "d2", "d3"] { store.images.hold(local: ref, Data(count: 2 * mib)) }
+        let row = try #require(store.rows.last)
+        let composer = RestoredComposer()
+        await store.retry(row, composer: composer.composer(), restoreOnly: true)
+        #expect(host.actions.isEmpty, "restoration never sends")
+        #expect(composer.images.map(\.data.count) == [2 * mib, 2 * mib])
+        #expect(store.notice?.hasSuffix("1 more image didn't fit, so it stayed in the thread. Send it separately.") == true)
+    }
+
+    /// An unreadable picture and an excess one are each named: attach one again, send the other separately.
+    @Test func restoreNamesMissingAndExcessImagesTogether() async throws {
+        let opener = picturedUser("go", id: "u", pictures: ["e1", "e2"])
+        let steer = picturedUser("then this", id: "s", pictures: ["e3", "e4", "e5", "e6"], steered: true)
+        var snapshot = F.snapshot(actions: ["send", "abort", "retry", "checkpointRecovery"],
+                                  messages: [opener, F.assistant("", status: "error", id: "a"), steer])
+        snapshot.checkpointRecovery = NativeCheckpointRecovery(refusal: "recovery_context_changed")
+        let (store, host, task) = await started(snapshot)
+        defer { task.cancel() }
+        for ref in ["e1", "e2", "e3", "e4", "e5"] { store.images.hold(local: ref, Data([1])) }
+        let row = try #require(store.rows.last)
+        let composer = RestoredComposer()
+        await store.retry(row, composer: composer.composer(), restoreOnly: true)
+        #expect(store.draft == "go\nthen this")
+        #expect(composer.images.count == 4)
+        #expect(store.notice?.contains("Attach its image again.") == true)
+        #expect(store.notice?.hasSuffix("1 more image didn't fit, so it stayed in the thread. Send it separately.") == true)
+    }
+
+    /// No words, one picture: the image comes back with an image-worded notice, and the draft stays empty.
+    @Test func restoreImageOnlyPromptNamesWhatCameBack() async throws {
+        var reportText = "[Shepherd: news of your dispatched work.]"
+        reportText += "\n\nW14 reported:\n"
+        let offset = reportText.utf8.count
+        reportText += "done"
+        let report = NativeWorkReport(work: 14, title: "Fix folding", status: .finished, body: "done",
+                                      threadID: nil, pullRequestNumber: nil, clippedSummary: nil)
+        var delivery = F.user(reportText, id: "d")
+        delivery.workReportBatch = NativeWorkReportBatch(prompt: reportText, reports: [(offset: offset, report: report)])
+        let steer = picturedUser("", id: "s", pictures: ["f1"], steered: true)
+        var snapshot = F.snapshot(actions: ["send", "abort", "retry", "checkpointRecovery"],
+                                  messages: [delivery, F.assistant("", status: "error", id: "a"), steer])
+        snapshot.checkpointRecovery = NativeCheckpointRecovery(refusal: "recovery_context_changed")
+        let (store, host, task) = await started(snapshot)
+        defer { task.cancel() }
+        store.images.hold(local: "f1", Data([1]))
+        let row = try #require(store.rows.last)
+        #expect(store.canRestorePrompt(row, running: false))
+        let composer = RestoredComposer()
+        await store.retry(row, composer: composer.composer(), restoreOnly: true)
+        #expect(host.actions.isEmpty, "restoration never sends")
+        #expect(store.draft.isEmpty)
+        #expect(composer.images.map(\.data) == [Data([1])])
+        #expect(store.notice?.hasSuffix("1 image is back in the composer to send again.") == true)
+    }
+
+    /// No words and no readable picture: nothing comes back, and the notice says what to do instead of succeeding quietly.
+    @Test func restoreImageOnlyFailureSaysSoInstead() async throws {
+        var reportText = "[Shepherd: news of your dispatched work.]"
+        reportText += "\n\nW14 reported:\n"
+        let offset = reportText.utf8.count
+        reportText += "done"
+        let report = NativeWorkReport(work: 14, title: "Fix folding", status: .finished, body: "done",
+                                      threadID: nil, pullRequestNumber: nil, clippedSummary: nil)
+        var delivery = F.user(reportText, id: "d")
+        delivery.workReportBatch = NativeWorkReportBatch(prompt: reportText, reports: [(offset: offset, report: report)])
+        let steer = picturedUser("", id: "s", pictures: ["g1"], steered: true)
+        var snapshot = F.snapshot(actions: ["send", "abort", "retry", "checkpointRecovery"],
+                                  messages: [delivery, F.assistant("", status: "error", id: "a"), steer])
+        snapshot.checkpointRecovery = NativeCheckpointRecovery(refusal: "recovery_context_changed")
+        let (store, host, task) = await started(snapshot)
+        defer { task.cancel() }
+        let row = try #require(store.rows.last)
+        #expect(store.canRestorePrompt(row, running: false))
+        let composer = RestoredComposer()
+        await store.retry(row, composer: composer.composer(), restoreOnly: true)
+        #expect(!host.actions.contains { if case .send = $0 { true } else { false } }, "a failed restore never sends")
+        #expect(store.draft.isEmpty)
+        #expect(composer.images.isEmpty)
+        #expect(store.notice?.hasSuffix("The failed prompt's image didn't come back. Attach it again before sending.") == true)
+    }
+
     @Test func uncertainRecoveryKeepsItsOperationAndLateReplyCannotChangeTheNewRun() async throws {
         let checkpoint = NativeRecoveryCheckpoint(token: "sealed", failedEntryID: "failure")
         var initial = F.snapshot(actions: ["send", "abort", "retry"],

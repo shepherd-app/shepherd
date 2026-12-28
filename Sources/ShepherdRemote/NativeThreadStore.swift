@@ -2974,8 +2974,9 @@ public final class NativeThreadStore {
         return (text, pictures)
     }
 
-    /// What the person sent for the failed reply back in an empty composer, so a refused Continue costs no retyping. A
-    /// composer that filled since says so instead of silently keeping the prompt.
+    /// What the person sent for the failed reply back in an empty composer, so a refused Continue costs no retyping. At most one
+    /// send's images go back (`NativeImage.maxPerSend`, `maxBytesPerSend`); what doesn't fit or can't be read is named with what
+    /// to do, and nothing coming back says so. A composer that filled since says so instead of silently keeping the prompt.
     private func restorePrompt(of row: NativeThreadRow, wakeups: Set<UUID>, composer: PromptComposer?) async {
         func empty() -> Bool { !hasDraft && composer?.isEmpty() != false }
         guard let session = snapshot?.piSessionID, let found = restorablePrompt(of: row, wakeups: wakeups) else { return }
@@ -2995,12 +2996,37 @@ public final class NativeThreadStore {
                 return
             }
         }
-        guard !text.isEmpty || !restored.isEmpty else { return }
+        // One send's worth, in order; the rest is named below, never silently dropped. Opener and steers were separate sends,
+        // so together they can hold more than the composer takes.
+        var kept: [NativeImage] = []
+        var keptBytes = 0
+        for image in restored {
+            guard kept.count < NativeImage.maxPerSend, keptBytes + image.data.count <= NativeImage.maxBytesPerSend else { break }
+            kept.append(image)
+            keptBytes += image.data.count
+        }
+        let attached = composer == nil ? [] : kept
+        let excess = composer == nil ? 0 : restored.count - kept.count
+        let missing = pictures.count - restored.count + (kept.count - attached.count)
+        guard !text.isEmpty || !attached.isEmpty else {
+            let count = missing + excess
+            let failed = count == 1
+                ? "The failed prompt's image didn't come back. Attach it again before sending."
+                : "The failed prompt's \(count) images didn't come back. Attach them again before sending."
+            notice = (notice.map { $0 + " " } ?? "") + failed
+            return
+        }
         draft = text
-        if !restored.isEmpty { composer?.attach(restored) }
-        let missing = pictures.count - restored.count
+        if !attached.isEmpty { composer?.attach(attached) }
+        let back = text.isEmpty
+            ? (attached.count == 1 ? "1 image is back in the composer to send again."
+                : "\(attached.count) images are back in the composer to send again.")
+            : "Your message is back in the composer to send again."
         let lost = missing == 0 ? "" : missing == 1 ? " Attach its image again." : " Attach its \(missing) images again."
-        notice = (notice.map { $0 + " " } ?? "") + "Your message is back in the composer to send again." + lost
+        let over = excess == 0 ? "" : excess == 1
+            ? " 1 more image didn't fit, so it stayed in the thread. Send it separately."
+            : " \(excess) more images didn't fit, so they stayed in the thread. Send them separately."
+        notice = (notice.map { $0 + " " } ?? "") + back + lost + over
     }
 
     /// A message as the person sent it: a command as typed, not what it was expanded to.
