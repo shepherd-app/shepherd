@@ -248,12 +248,12 @@ struct LoopFleetTests {
         let (a, b, _) = try await D.pair(busyA: 90, busyB: 10)
         defer { a.stop(); b.stop() }
         let t0 = ISO8601DateFormatter().date(from: "2026-10-30T08:00:00Z")!
-        await a.server.automationTriggers.setTestClock({ t0 })
         let automation = Automation(name: "Checkout latency", prompt: "Make checkout fast.", cwd: a.folder.path,
                                     trigger: .schedule(AutomationSchedule(rrule: "FREQ=HOURLY;BYMINUTE=0")),
                                     loop: LoopSpec(goal: "p95 of checkout under 300 ms", placement: .auto))
         try await a.server.addAutomation(automation)
         serve(a)
+        await a.server.automationTriggers.setTestClock({ t0 })
         await a.server.automationTriggers.tick()
         await a.server.automationTriggers.setTestClock({ t0.addingTimeInterval(3_700) })
 
