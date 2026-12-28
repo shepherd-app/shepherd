@@ -451,7 +451,6 @@ extension SessionServer {
         guard let info = try await createAgentSession(agent: agent.id, ticket: spawn.consultationTicket,
             params: CreateSessionParams(cwd: cwd, command: started.argv, cols: spawn.cols, rows: spawn.rows,
                                         env: started.env.isEmpty ? nil : started.env, runtime: .rpc), startup: spawn.startup, fence: spawn.fence) else { return nil }
-                                        env: started.env.isEmpty ? nil : started.env, runtime: .rpc)) else { return nil }
         if !unusable.isEmpty {
             await enqueueValue { [unusable] in
                 for line in unusable { self.rpcSession(info.id)?.1.recordHostNotice(line, level: .info) }

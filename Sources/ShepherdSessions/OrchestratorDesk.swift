@@ -281,7 +281,6 @@ final class OrchestratorDesk {
             for (item, scope) in approved {
                 approvals[id, default: [:]][item] = scope
             }
-            }
             pump(id)
             return "Dispatched " + made.map { item in
                 "W\(item.id) \(item.title)" + (item.after.isEmpty ? "" : " (after " + item.after.map { "W\($0)" }.joined(separator: ", ") + ")")

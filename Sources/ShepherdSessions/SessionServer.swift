@@ -12823,6 +12823,8 @@ public final class SessionServer: @unchecked Sendable {
         dispatchPrecondition(condition: .onQueue(queue))
         try fence?.check(in: store.state, offer: harnessOffer)
         return try makeSessionOnQueue(params: params, resuming: resuming, startup: startup)
+    }
+
     /// Preparation can suspend. Check the exact waiting ticket in the same queue turn
     /// as process creation, with no fallback to another ticket for the same owner.
     func createAgentSession(agent: AgentID, ticket: UUID?, params: CreateSessionParams,
