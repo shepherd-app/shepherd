@@ -15421,7 +15421,8 @@ extension SessionServer {
                 .sorted { $0.agentID.rawValue < $1.agentID.rawValue },
             stagedPicks: stagedModelPicks.filter {
                 keptStarts[$0.value.heldSession].map(\.revision) == $0.value.heldRevision
-            })
+            },
+            completedSwitches: harnessSwitchResults.map { HostHandoff.SwitchResult(id: $0.id, result: $0.result) })
     }
 
     /// Server queue, once the agents and their connections are back.
@@ -15461,6 +15462,10 @@ extension SessionServer {
         for (agentID, staged) in held.stagedPicks ?? [:]
             where keptStarts[staged.heldSession].map(\.revision) == staged.heldRevision {
             stagedModelPicks[agentID] = staged
+        }
+        // A replay after the update answers as it did: a superseded operation stages nothing.
+        for carried in held.completedSwitches ?? [] where !harnessSwitchResults.contains(where: { $0.id == carried.id }) {
+            harnessSwitchResults.append((id: carried.id, result: carried.result))
         }
         for move in held.moves {
             guard let thread = rpcThread(forAgent: move.agentID) else { continue }

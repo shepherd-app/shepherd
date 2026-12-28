@@ -1761,4 +1761,123 @@ struct AgentStartupTests {
         try await eventually("fresh engine to start", timeout: .seconds(30)) { @Sendable [spawns] in spawns.current == 2 }
         _ = try await pi.snapshot("serving again") { @Sendable in $0.startProblem == nil && !$0.piSessionID.isEmpty }
     }
+
+    /// A Retry names the model choice its card reviewed: after another client stages its
+    /// own, the stale choice is refused, the stage stands, and a Retry without a choice
+    /// follows the current one and sends once.
+    @Test @MainActor func retryWithASupersededReviewedModelIsRefused() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let log = host.dir.appendingPathComponent("input.log")
+        host.server.harnesses = [.kestrel: StubbedHarness(id: .kestrel, environment: [
+            "STUB_PI_LOG": log.path,
+            "STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#])]
+        host.server.setHarnesses(["kestrel": true])
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await host.server.addSpace(space)
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_EXIT": "1", "STUB_PI_LOG": log.path]
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: host.dir.path,
+                                    model: "pi:stub/model-a", thinking: .low, initialPrompt: "tools:0 first")
+        let receipt = try await host.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
+        let id = receipt.agentID
+        let failed = try await problem(host, id)
+        let held = try #require(failed.heldOpening)
+        // Another client stages its choice first, with its card's own fences.
+        let staged = try await host.server.nativeThread(agentID: id, request: .setModel(
+            expectedSessionID: held.sessionID.rawValue, generation: HeldOpening.cardGeneration,
+            operationID: UUID(), model: "kestrel:fixture/fixture"))
+        guard case .accepted = staged else { Issue.record("pick not staged: \(staged)"); return }
+        launch.childEnvironment["STUB_PI_STARTUP_EXIT"] = nil
+        let settings = launch
+        // This client's card still reviews its own model: naming it is stale now.
+        do {
+            try await host.server.perform(.restartPi(newConversation: false, model: "stub/model-a", retry: held),
+                                          on: id, hosting: hosting { settings })
+            Issue.record("superseded-choice retry went")
+        } catch let error as RemoteCreateAgentError {
+            #expect(error.message.contains("model changed"))
+        }
+        #expect(host.server.state.agents.first { $0.id == id }?.engine == .kestrel)
+        #expect(host.server.state.agents.first { $0.id == id }?.model == "fixture/fixture")
+        #expect(try await problem(host, id).heldOpening == held)
+        // Without naming a choice, Retry follows the current one and sends once.
+        try await host.server.perform(.restartPi(newConversation: false, retry: held), on: id, hosting: hosting { settings })
+        try await eventuallyOnMain("started") { host.server.state.agents.first?.startPhase == nil }
+        let agent = try #require(host.server.state.agents.first)
+        let session = try #require(host.server.state.tabs.first?.layout.leaves.first?.sessionID)
+        let pi = PiAgent(host: host, agent: agent, sessionID: session, log: log)
+        try await eventuallyOnMain("the held message") {
+            pi.stdin("prompt").contains { $0["message"] as? String == "tools:0 first" }
+        }
+        #expect(pi.stdin("prompt").filter { $0["message"] as? String == "tools:0 first" }.count == 1)
+    }
+
+    /// A bare Retry names no reviewed set: on a multi-message hold it is refused as
+    /// unreviewed, leaving the hold for a reviewed Retry to send.
+    @Test @MainActor func bareRetryOnAMultiMessageHoldIsRefusedAsUnreviewed() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await host.server.addSpace(space)
+        let gate = host.dir.appendingPathComponent("boot")
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_GATE": gate.lastPathComponent]
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: host.dir.path,
+                                    model: "pi:stub/model-a", thinking: .low, initialPrompt: "tools:0 first")
+        let receipt = try await host.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
+        let id = receipt.agentID
+        guard case .accepted = try await host.server.nativeThread(agentID: id, request: .send(
+            expectedSessionID: "", generation: "", operationID: UUID(),
+            text: "tools:0 second", delivery: .followUp)) else {
+            Issue.record("second send not held"); return
+        }
+        let stop = UUID()
+        let stopped = try await host.server.nativeThread(agentID: id, request: .abort(
+            expectedSessionID: "", generation: "", operationID: stop))
+        guard case .accepted = stopped else { Issue.record("stop refused: \(stopped)"); return }
+        let failed = try await problem(host, id)
+        let held = try #require(failed.heldOpening)
+        #expect(held.operations?.count == 2)
+        let settings = launch
+        do {
+            try await host.server.perform(.restartPi(newConversation: false), on: id, hosting: hosting { settings })
+            Issue.record("bare retry on two held messages went")
+        } catch let error as RemoteCreateAgentError {
+            #expect(error.message.contains("reviewed first"))
+        }
+        #expect(try await problem(host, id).heldOpening == held)
+        try Data().write(to: gate)
+        try await host.server.perform(.restartPi(newConversation: false, retry: held), on: id, hosting: hosting { settings })
+        try await eventuallyOnMain("started") { host.server.state.agents.first?.startPhase == nil }
+    }
+
+    /// An older client's same-harness pick (a model without the reviewed identity) still
+    /// Retries a reviewable hold: it proceeds and sends once on the named model.
+    @Test @MainActor func modelOnlyRetryWithoutIdentityStillSendsOnce() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let log = host.dir.appendingPathComponent("input.log")
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await host.server.addSpace(space)
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_EXIT": "1", "STUB_PI_LOG": log.path,
+            "STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#]
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: host.dir.path,
+                                    model: "pi:stub/model-a", thinking: .low, initialPrompt: "tools:0 first")
+        let receipt = try await host.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
+        let id = receipt.agentID
+        _ = try await problem(host, id)
+        launch.childEnvironment["STUB_PI_STARTUP_EXIT"] = nil
+        let settings = launch
+        try await host.server.perform(.restartPi(newConversation: false, model: "stub/model-b"), on: id, hosting: hosting { settings })
+        try await eventuallyOnMain("started") { host.server.state.agents.first?.startPhase == nil }
+        let agent = try #require(host.server.state.agents.first)
+        let session = try #require(host.server.state.tabs.first?.layout.leaves.first?.sessionID)
+        let pi = PiAgent(host: host, agent: agent, sessionID: session, log: log)
+        try await eventuallyOnMain("the held message") {
+            pi.stdin("prompt").contains { $0["message"] as? String == "tools:0 first" }
+        }
+        #expect(pi.stdin("prompt").filter { $0["message"] as? String == "tools:0 first" }.count == 1)
+    }
 }

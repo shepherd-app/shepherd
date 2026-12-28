@@ -43,14 +43,16 @@ public enum NativeStartRestart {
     /// The thread reads as restarting at once (`NativeStartRestartState`) while the problem stays, and `send` asks the host.
     /// A host that refuses or can't be reached leaves its reason beside the problem, which is fetched again now.
     /// Sends only what the banner drawn from this same store, `offered` and `connected` offers (`NativeStartBanner.actions`).
-    /// A Retry carries the held opening its card reviewed, when it holds one; without it the host
-    /// sends held content only for what a bare restart can establish.
+    /// A Retry carries what its card reviewed: the held opening, when it holds one, and the model
+    /// choice. Without the identity the host sends held content only for what a bare restart can
+    /// establish; a choice another client superseded is refused as stale.
     @MainActor
     public static func perform(_ action: NativeStartAction, store: NativeThreadStore, offered: Bool, connected: Bool,
                                send: (RemoteAgentAction) async throws -> Void) async {
         guard action.restarts else { return }
         await restart(action, store: store, offered: offered, connected: connected) {
-            try await send(.restartPi(newConversation: action == .startNewConversation, retry: store.startProblem?.heldOpening))
+            try await send(.restartPi(newConversation: action == .startNewConversation, model: store.model,
+                                       retry: store.startProblem?.heldOpening))
         }
     }
 

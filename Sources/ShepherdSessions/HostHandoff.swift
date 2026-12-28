@@ -88,6 +88,12 @@ public struct HostHandoff: Codable, @unchecked Sendable {
         var assignment: MCPRefreshAssignmentFence?
     }
 
+    /// A hand-off's answer by its operation.
+    struct SwitchResult: Codable {
+        var id: UUID
+        var result: NativeThreadResult
+    }
+
     /// What the server itself holds for its agents, beside their threads.
     struct Held: Codable {
         var deliveries: [Delivery] = []
@@ -104,6 +110,9 @@ public struct HostHandoff: Codable, @unchecked Sendable {
         /// A stopped card's staged model picks, by agent. Nil from a build that hands
         /// none over: the agent record still carries the choice, without its operation.
         var stagedPicks: [AgentID: StagedModelPick]?
+        /// A hand-off's answer by its operation, so a replay after the update answers the
+        /// same instead of moving or staging again. Nil from a build that hands none over.
+        var completedSwitches: [SwitchResult]?
     }
 
     var version = HostHandoff.version

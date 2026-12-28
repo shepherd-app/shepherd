@@ -303,15 +303,18 @@ extension ShepherdViewModel {
             }
             return
         }
-        threadStores.store(for: agentID).restarting()
+        // The Retry carries what its card reviewed: capture before restarting clears it. An
+        // explicit model pick wins over the mirrored record.
+        let store = threadStores.store(for: agentID)
+        let retry = store.startProblem?.heldOpening
+        let reviewed = model ?? state.agents.first(where: { $0.id == agentID })?.model
+        store.restarting()
         guard let ref = localRef(agentID) else { return }
         // Its row stops reading "can't start" at once, as the banner goes; a failed start says so again.
         agentStopped(agentID, problem: nil, stopped: false)
-        // The Retry carries the held opening its card reviewed, when it holds one.
-        let retry = threadStores.store(for: agentID).startProblem?.heldOpening
         // The background host runs the agent's pi and starts it again.
         Task {
-            do { try await remoteHosts.agentAction(ref, action: .restartPi(newConversation: newConversation, model: model, retry: retry)) }
+            do { try await remoteHosts.agentAction(ref, action: .restartPi(newConversation: newConversation, model: reviewed, retry: retry)) }
             catch { fail("Couldn’t start the agent", error) }
         }
     }

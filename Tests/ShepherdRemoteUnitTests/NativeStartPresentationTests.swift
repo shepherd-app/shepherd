@@ -302,6 +302,24 @@ struct NativeStartRestartTests {
         #expect(sent == [.restartPi(newConversation: false, retry: held)])
     }
 
+    @Test func retryCarriesTheReviewedModelChoice() async {
+        let held = HeldOpening(sessionID: SessionID(rawValue: "session"), operationID: UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!,
+                               revision: UUID(uuidString: "00000000-0000-0000-0000-00000000000B")!, operations: [UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!], imageCounts: [0])
+        // A client that watched the thread keeps what it drew: the stopped card's model is
+        // the live one it reviewed.
+        let host = FakeHost(F.snapshot(generation: "g", actions: [], messages: [], model: "stub/model-a"))
+        let store = manualStore()
+        let task = await start(store, host)
+        defer { task.cancel() }
+        var stopped = F.snapshot(generation: "start-problem", actions: [], messages: [])
+        stopped.startProblem = NativeStartProblem(kind: .exited, holdsMessage: true, heldOpening: held)
+        host.snapshot = stopped
+        await store.refresh()
+        var sent: [RemoteAgentAction] = []
+        await NativeStartRestart.perform(.retry, store: store, offered: true, connected: true) { sent.append($0) }
+        #expect(sent == [.restartPi(newConversation: false, model: "stub/model-a", retry: held)])
+    }
+
     @Test func useSendsAnotherHarnessPickAsSetModelForTheHostToStage() async {
         let held = HeldOpening(sessionID: SessionID(rawValue: "session"), operationID: UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!,
                                revision: UUID(uuidString: "00000000-0000-0000-0000-00000000000B")!, operations: [UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!], imageCounts: [0])
