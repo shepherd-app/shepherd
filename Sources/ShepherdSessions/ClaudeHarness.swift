@@ -39,7 +39,7 @@ public struct ClaudeHarness: AgentHarness {
             generation.account += 1
         }
     }
-    private static let listed = Mutex(Listed())
+    static let listed = Mutex(Listed())
     static var accountGeneration: Int { listed.withLock { $0.generation.account } }
     private let support: URL
     private let runtimes: HarnessRuntimeStore
@@ -273,7 +273,7 @@ public struct ClaudeHarness: AgentHarness {
         // Claude relaunches on model changes. Give this adapter only its own CLI row,
         // never shipped suggestions or the set of levels understood by the parser.
         // spawnHarnessAgent builds this command on a detached task. Refresh outside
-        // the lock and discard the result if an account change invalidated it.
+        // the lock and discard the result if the catalog moved under it.
         let (hit, generation) = Self.listed.withLock { ($0.kept, $0.generation) }
         let matches: (ClaudeAccount.Model) -> Bool = { "anthropic/" + $0.id == model }
         var row: ClaudeAccount.Model?
@@ -283,7 +283,10 @@ public struct ClaudeHarness: AgentHarness {
         // A command is not a catalog publisher either. A later refresh may have
         // won while the command was being prepared; never reinstall stale rows.
         if row == nil { row = try? refresh().first(where: matches) }
-        guard generation.account == accountGeneration, Self.accountGeneration == accountGeneration,
+        // The refresh can outlive the catalog it read: refuse when the account
+        // changed or a newer listing won the sequence since this lookup began.
+        let current = Self.listed.withLock({ $0.generation })
+        guard current == generation, generation.account == accountGeneration,
               !Task.isCancelled else { throw LaunchInventory.Problem.checking }
         if let row {
             args += ["--effort-levels", row.effortLevels.joined(separator: ",")]

@@ -31,6 +31,39 @@ struct ClaudeHarnessTests {
         #expect(!cancelled)
     }
 
+    @Test func aNewerListingWinsOverAnExpiredCommandLookup() throws {
+        let root = try makeScratchDirectory("claude-sequence")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let executable = root.appendingPathComponent("fixture")
+        let harness = ClaudeHarness(support: root)
+        let agent = Agent(name: "Test", spaceID: SpaceID(), tabID: TabID())
+        let launch = AgentHarnessLaunch(model: "anthropic/opus", thinking: nil, userHome: root.path,
+                                        socketPath: "fixture", instructionsDirectory: root)
+        func publish(_ models: [ClaudeAccount.Model], now: Date) throws {
+            let account = ClaudeHarness.accountGeneration
+            let lookup = try #require(ClaudeHarness.listed.withLock { $0.begin(key: executable.path, account: account, now: now) })
+            #expect(ClaudeHarness.listed.withLock { $0.publish(models, key: executable.path, lookup: lookup) })
+        }
+        // Seed the cache, then read it expired: the command must refresh.
+        try publish([.init(id: "opus", effortLevels: ["low"])], now: .now)
+        let expired = Date().addingTimeInterval(601)
+        // A newer listing wins while the refresh runs: the stale levels never reach the adapter.
+        #expect(throws: LaunchInventory.Problem.checking) {
+            try harness.command(for: agent, cwd: root.path, launch: launch, executable: executable,
+                                environment: [:], now: expired) {
+                try publish([.init(id: "opus", effortLevels: ["high"])], now: expired)
+                return [.init(id: "opus", effortLevels: ["max"])]
+            }
+        }
+        // An unchanged lookup still uses its refresh.
+        let command = try harness.command(for: agent, cwd: root.path, launch: launch, executable: executable,
+                                          environment: [:], now: expired) {
+            [.init(id: "opus", effortLevels: ["max"])]
+        }
+        let index = try #require(command.argv.firstIndex(of: "--effort-levels"))
+        #expect(command.argv[index + 1] == "max")
+    }
+
     @Test func coldAndExpiredClaudeCommandsRefreshOnlyReportedEfforts() throws {
         let root = try makeScratchDirectory("claude-commands")
         defer { try? FileManager.default.removeItem(at: root) }
