@@ -503,6 +503,108 @@ test("a Pi parent checks the host route and explicit effort before starting a he
   } finally { server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("Pi reconciles refused launches, uncertain errors and resumed answers from scratch RPC events", { timeout: 45000 }, async () => {
+  const dir = tempDir("launch-reconcile");
+  const server = net.createServer(socket => {
+    socket.on("error", () => {});
+    socket.on("data", children.jsonLines(frame => {
+      if (frame.type === "resolveChildModel") socket.write(JSON.stringify({ id: frame.id, type: "childModel", model: "kestrel:fixture/fixture" }) + "\n");
+    }, error => socket.destroy(error)));
+  });
+  try {
+    const env = fixtureParentEnv(dir, scratchHome(dir));
+    await new Promise(resolve => server.listen(env.SHEPHERD_SOCKET, resolve));
+    const script = path.join(dir, "fake-kestrel.mjs");
+    put(script, `
+      import { createInterface } from "node:readline";
+      import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+      const root = ${JSON.stringify(dir)};
+      const arg = key => process.argv[process.argv.indexOf(key) + 1];
+      writeFileSync(arg("--session-dir") + "/session.harness-transcript", "fixture");
+      const send = frame => console.log(JSON.stringify(frame));
+      send({ type: "extension_ui_request", method: "notify", message: JSON.stringify({ shepherdChildTools: arg("--tools").split(",") }) });
+      for await (const line of createInterface({ input: process.stdin })) {
+        const { id, type, message } = JSON.parse(line);
+        const marker = arg("--session-dir") + "/first-prompt";
+        if (type === "prompt" && message === "opening-refusal") {
+          appendFileSync(root + "/opening-refusal", "1");
+          send({ type: "response", id, success: false, error: "opening prompt refused" });
+          continue;
+        }
+        if (type === "prompt" && message === "accepted-steer") {
+          send({ type: "agent_start" }); send({ type: "response", id, success: true }); continue;
+        }
+        if (type === "prompt" && message === "error-no-tools") {
+          send({ type: "response", id, success: true });
+          send({ type: "message_end", message: { role: "assistant", content: [], stopReason: "error", errorMessage: "fixture provider failure" } });
+          send({ type: "agent_settled" }); continue;
+        }
+        if (type === "prompt" && message === "mute") continue;
+        if (type === "prompt" && (["resume-consumed", "resume-rejected"].includes(message) || existsSync(marker))) {
+          if (!existsSync(marker)) {
+            appendFileSync(marker, message);
+            send({ type: "response", id, success: true });
+            send({ type: "tool_execution_end", toolName: "shepherd_parent_message", toolCallId: "ask-1",
+              result: { details: { shepherdParentMessage: "Choose one", needsReply: true } } });
+            send({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "I need an answer." }], stopReason: "stop" } });
+            send({ type: "agent_settled" }); continue;
+          }
+          const task = readFileSync(marker, "utf8");
+          send({ type: "response", id, success: false, error: "resume prompt refused" });
+          if (task === "resume-consumed") {
+            send({ type: "agent_start", operationID: id });
+            send({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "resumed" }], stopReason: "stop" } });
+            send({ type: "agent_settled" });
+          }
+          continue;
+        }
+        if (type === "prompt") { send({ type: "response", id, success: true }); continue; }
+        send({ type: "response", id, success: true, data: { model: { provider: "fixture", id: "fixture" }, models: [{ provider: "fixture", id: "fixture" }], levels: ["high"] } });
+      }`);
+    const setup = { command: [process.execPath, script], endpointProviders: ["fixture"] };
+    await withEnv({ ...env, SHEPHERD_CHILD_MODEL_ROUTE: "1", SHEPHERD_KESTREL_CHILD: JSON.stringify(setup) }, async () => {
+      const h = await harness(dir, { models: [], timers: { setInterval, clearInterval, promptBound: 600 } });
+      try {
+        const failures = [];
+        const refusedLaunch = h.call("start", { task: "opening-refusal", model: "fixture/fixture" }, AbortSignal.timeout(5000));
+        let opening;
+        await until(async () => {
+          opening = (await h.call("result", {})).find(run => run.task === "opening-refusal");
+          return opening && fs.existsSync(path.join(dir, "opening-refusal"));
+        });
+        await h.call("message", { id: opening.id, message: "accepted-steer", mode: "steer" }, AbortSignal.timeout(5000));
+        try { await assert.rejects(refusedLaunch, /opening prompt refused/); }
+        catch (error) { failures.push(`F1: ${error.message}`); }
+
+        const errored = await h.call("start", { task: "error-no-tools", model: "fixture/fixture" });
+        const errorResult = await h.call("result", { id: errored.id });
+        if (/failed before doing any work|starting it again|retry/i.test(errorResult.error ?? "")) failures.push("F2: an error exit with no tools claims no work or recommends retrying");
+
+        try { await assert.rejects(h.call("start", { task: "mute", model: "fixture/fixture" }, AbortSignal.timeout(5000)), /whether it began the task is unknown/); }
+        catch (error) { failures.push(`F2 timeout: ${error.message}`); }
+        const uncertainSummary = (await h.call("result", {})).find(run => run.task === "mute");
+        const uncertain = await h.call("result", { id: uncertainSummary.id });
+        if (uncertain?.uncertainty !== "launch" || /failed before doing any work|starting it again|retry/i.test(uncertain?.error ?? "")) failures.push(`F2: the timeout lacks structured uncertainty or contains contradictory advice: ${JSON.stringify(uncertain)}`);
+
+        const consumedQuestion = await h.call("start", { task: "resume-consumed", model: "fixture/fixture" });
+        await until(async () => (await h.call("result", { id: consumedQuestion.id })).needsReply === true);
+        const question = await h.call("result", { id: consumedQuestion.id });
+        try {
+          const resumed = await h.call("message", { id: question.id, message: "the answer", questionID: question.questionID }, AbortSignal.timeout(5000));
+          if (resumed.needsReply) failures.push("F3: matching agent_start left the consumed question open");
+          await until(async () => (await h.call("result", { id: question.id })).state === "complete");
+        } catch (error) { failures.push(`F3: ${error.message}`); }
+
+        const rejectedQuestion = await h.call("start", { task: "resume-rejected", model: "fixture/fixture" });
+        await until(async () => (await h.call("result", { id: rejectedQuestion.id })).needsReply === true);
+        const rejectedRecord = await h.call("result", { id: rejectedQuestion.id });
+        await assert.rejects(h.call("message", { id: rejectedRecord.id, message: "the answer", questionID: rejectedRecord.questionID }, AbortSignal.timeout(5000)), /resume prompt refused/);
+        assert.deepEqual(failures, []);
+      } finally { await h.shutdown(); }
+    });
+  } finally { server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("a host-verified route still needs its harness installed before a helper starts", async () => {
   const dir = tempDir("route-gates");
   const server = net.createServer(socket => {

@@ -222,6 +222,8 @@ extension HostChildren {
         put("sessionID", run.sessionID)
         put("pendingAnswer", run.pendingAnswer.map { ["question": $0.question, "message": $0.message] })
         put("resumePrompt", run.resumePrompt.map { ["command": $0.command, "question": $0.question] })
+        put("uncertainty", run.uncertainty?.rawValue)
+        out["promptMayHaveBeenConsumed"] = run.promptMayHaveBeenConsumed
         return data(out) ?? Data()
     }
 
@@ -266,6 +268,8 @@ extension HostChildren {
         run.questionNotified = flag("questionNotified")
         run.pendingAnswer = (v["pendingAnswer"] as? [String: String]).map { ($0["question"] ?? "", $0["message"] ?? "") }
         run.resumePrompt = (v["resumePrompt"] as? [String: String]).map { ($0["command"] ?? "", $0["question"] ?? "") }
+        run.uncertainty = (v["uncertainty"] as? String).flatMap(Run.Uncertainty.init(rawValue:))
+        run.promptMayHaveBeenConsumed = flag("promptMayHaveBeenConsumed")
         run.attempt = v["attempt"] as? String
         run.exitCode = (v["exitCode"] as? Int).map { Int32($0) }
         run.lastStop = v["lastStop"] as? String

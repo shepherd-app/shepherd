@@ -320,6 +320,8 @@ final class ChildWaiters: @unchecked Sendable {
 extension HostChildren {
     /// One helper: its record, and its process while it runs.
     final class Run {
+        enum Uncertainty: String { case launch, resumeAnswer }
+
         let id: String
         let dir: URL
         var owner: String
@@ -366,6 +368,10 @@ extension HostChildren {
         /// A queued steer is not proof that the harness consumed this answer.
         var pendingAnswer: (question: String, message: String)?
         var resumePrompt: (command: String, question: String)?
+        /// A negative answer acknowledgement waits for correlated turn evidence; no evidence preserves the refusal.
+        var resumeRejection: (command: String, question: String, failure: Failure)?
+        var uncertainty: Uncertainty?
+        var promptMayHaveBeenConsumed = false
         var attempt: String?
         var exitCode: Int32?
         var lastStop: String?
@@ -382,6 +388,11 @@ extension HostChildren {
         /// That prompt's negative acknowledgement, held without waking its waiter: a later acceptance or turn
         /// settles instead, and the wait's end delivers this. Single flight, as `launchPromptID`. Never a steer.
         var launchRejection: Failure?
+        /// After a rejected launch is followed by an accepted steer, an untagged turn may belong to that steer.
+        var launchUntaggedEvidenceBlocked = false
+        /// Turn evidence before a pending steer's response is held until that response classifies it.
+        var launchUntaggedEvidencePending = false
+        var steerPromptIDs: Set<String> = []
         /// On `Configuration.awakeClock`, not wall time.
         var lastOutputAt = HostChildren.awake()
         var launchCounts = (toolCalls: 0, turns: 0)

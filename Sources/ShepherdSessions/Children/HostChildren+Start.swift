@@ -586,6 +586,8 @@ extension HostChildren {
             guard current(run), runs[run.id] === run, !run.cancelled else { throw Failure("Parent session ended or dispatch cancelled") }
             try checkScope(run.projectScope)
             run.waiting = [:]; run.paused = false
+            run.resumeRejection = nil; run.uncertainty = nil; run.promptMayHaveBeenConsumed = false
+            run.launchUntaggedEvidenceBlocked = false; run.launchUntaggedEvidencePending = false; run.steerPromptIDs.removeAll()
             run.output = ""; run.error = nil; run.lastStop = nil; run.availableTools = nil
             if !run.needsReply { dropNotice(run.id) }
             run.attempt = UUID().uuidString.lowercased()

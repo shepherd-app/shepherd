@@ -1321,7 +1321,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     workflowId: run.workflowId, delivery: run.delivery ?? "continue", settled: run.settled, speed: run.speed, thinking: run.thinking, context: run.context, tools: run.tools, sessionFile: run.sessionFile, output: run.output, error: run.error, needsReply: run.needsReply, stopReason: run.lastStop, omittedInFlight: run.omittedInFlight,
     turns: run.turns, toolCalls: run.toolCalls, tokens: run.tokens, contextPercent: run.contextPercent, files: fileChanges(run), added: run.added, removed: run.removed, lastActivity: run.lastActivity, questionOptions: run.questionOptions, questionText: run.questionText, questionShort: run.questionShort,
     projectScope: run.projectScope, attempt: run.attempt, questionID: run.questionID, exitCode: run.exitCode, toolCallID: run.toolCallID, stepIndex: run.stepIndex,
-    relaying: run.relays?.size || undefined });
+    relaying: run.relays?.size || undefined, uncertainty: run.uncertainty, promptMayHaveBeenConsumed: run.promptMayHaveBeenConsumed });
   // What start, resume and cancel hand back: the record with the task the parent just wrote cut short and at most a
   // little of the output. Returning both whole put about 10 KB into the parent's context on every call.
   const brief = (run) => ({ ...summary(run), task: clip(run.task, 200), output: run.output ? clip(run.output, 1000) : run.output,
@@ -1565,13 +1565,15 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     return new Promise((resolve, reject) => {
       // Only the first prompt owns this turn. A steer can't take credit for a turn already in flight.
       const first = type === "prompt" && !fields.streamingBehavior && !resumingQuestion;
+      const steer = type === "prompt" && !!fields.streamingBehavior && !resumingQuestion;
       if (first) { run.launchPromptID = id; }
-      if (resumingQuestion) run.resumePrompt = { command: id, question: resumingQuestion };
+      if (resumingQuestion) { run.resumePrompt = { command: id, question: resumingQuestion }; run.resumeRejection = undefined; }
       const unanswered = reason => {
         // Stop wins for a fresh launch. An interrupted answer still needs a possible-consumption warning
         // so its parent does not blindly send the same answer again.
         if (run.cancelled || !current(run)) {
           if (run.cancelled && current(run) && run.resumePrompt?.command === id) {
+            run.uncertainty = "resumeAnswer";
             run.error = clip(`The answer may have been consumed: the helper exited or stopped before acknowledging the answer to its pending question. Inspect ${run.sessionFile} before sending it again.`, 2048);
             clearQuestion(run); save(run);
           }
@@ -1579,10 +1581,10 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
         }
         if (first) {
           reason = clip(`The helper's start is uncertain: whether it began the task is unknown. It may have read or changed files. Inspect ${run.sessionFile} and the working folder before deciding what to do next.`, 2048);
-          run.error = reason; run.stalled = true;
+          run.error = reason; run.uncertainty = "launch"; run.stalled = true;
         } else if (run.resumePrompt?.command === id) {
           reason = clip(`The answer may have been consumed: the helper exited or stopped before acknowledging the answer to its pending question. Inspect ${run.sessionFile} before sending it again.`, 2048);
-          run.error = reason; run.stalled = true; clearQuestion(run); save(run);
+          run.error = reason; run.uncertainty = "resumeAnswer"; run.stalled = true; clearQuestion(run); save(run);
         }
         reject(Error(reason));
       };
@@ -1595,10 +1597,16 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
           pending.reject(Error(rejection));
           return;
         }
+        if (!run.cancelled && current(run) && run.resumeRejection?.command === id) {
+          const rejection = run.resumeRejection.error;
+          run.resumeRejection = undefined; run.resumePrompt = undefined;
+          pending.reject(new Error(rejection));
+          return;
+        }
         pending.unanswered(`Child ${type} acknowledgement timed out`);
       }, timeout);
       timer.unref();
-      run.pending.set(id, { resolve, reject, unanswered, timer });
+      run.pending.set(id, { resolve, reject, unanswered, timer, steer });
       run.proc.stdin.write(JSON.stringify({ id, type, ...fields }) + "\n", (error) => {
         if (error) { clearTimeout(timer); run.pending.delete(id); reject(error); }
       });
@@ -1648,6 +1656,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
   }
   function clearQuestion(run) {
     run.needsReply = false; run.questionID = undefined; run.questionText = undefined; run.questionShort = undefined; run.questionOptions = undefined;
+    run.resumeRejection = undefined;
     if (pendingNotices.get(run.id)?.question) forgetNotice(run.id);
   }
   function releaseWriter(run) {
@@ -1663,11 +1672,11 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
   // process died, the parent stopped it) still hands that answer over. One whose first model request failed failed on
   // its model or provider, which a second start with the same model repeats.
   function noticeBody(run) {
-    const diagnosis = String(run.error ?? "").toLowerCase();
-    const uncertain = diagnosis.includes("whether it began the task is unknown") || diagnosis.includes("answer may have been consumed");
+    const uncertain = run.uncertainty != null;
     if (uncertain) return run.error;
     const body = run.error && run.output && run.output !== run.error ? `${run.error}\nIts last message before that:\n${run.output}` : run.error || run.output || "No text result";
-    const idle = !uncertain && run.state === "failed" && run.lastStop === "error" && run.toolCalls === run.launchCounts?.toolCalls && (run.turns ?? 0) - (run.launchCounts?.turns ?? 0) <= 1;
+    const idle = !uncertain && !run.promptMayHaveBeenConsumed && run.state === "failed" && run.lastStop === "error"
+      && run.toolCalls === run.launchCounts?.toolCalls && (run.turns ?? 0) === (run.launchCounts?.turns ?? 0);
     return idle ? `${body}\nIt failed before doing any work, so the cause is its model or provider (sign-in, version, model id), not the task. Starting it again with the same model fails the same way: tell the user, or use another model they named.` : body;
   }
   function finish(run, code, signal) {
@@ -1679,22 +1688,33 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     const launchPending = run.launchPromptID ? run.pending.get(run.launchPromptID) : undefined;
     const interruptedResume = run.resumePrompt;
     const resumePending = interruptedResume ? run.pending.get(interruptedResume.command) : undefined;
-    if (run.cancelled && !run.stalled && interruptedResume && resumePending) {
+    const resumeRejected = interruptedResume && run.resumeRejection?.command === interruptedResume.command;
+    const resumeUnanswered = !!interruptedResume && !!resumePending && !resumeRejected;
+    if (run.cancelled && !run.stalled && resumeUnanswered) {
+      run.uncertainty = "resumeAnswer";
       run.error = clip(`The answer may have been consumed: the helper exited or stopped before acknowledging the answer to its pending question. Inspect ${run.sessionFile} before sending it again.`, 2048);
     }
+    if (!run.cancelled && launchPending && !run.launchRejection) {
+      run.uncertainty = "launch";
+      run.error = clip(`The helper's start is uncertain: whether it began the task is unknown. ${run.engine ?? "The helper"} exited before acknowledging and may have read or changed files. Inspect ${run.sessionFile} and the working folder before deciding what to do next.`, 2048);
+    } else if (!run.cancelled && resumeUnanswered) {
+      run.uncertainty = "resumeAnswer";
+      run.error = clip(`The answer may have been consumed: the helper exited before acknowledging the answer to its pending question. Inspect ${run.sessionFile} before sending it again.`, 2048);
+    }
     if (run.cancelled && !run.stalled && !run.failedStop) run.state = "stopped";
-    else if (run.stalled || !run.settled || run.error || (code !== 0 && code !== null) || signal || launchPending || resumePending || run.launchRejection) {
+    else if (run.stalled || !run.settled || run.error || (code !== 0 && code !== null) || signal || launchPending || resumeUnanswered || run.launchRejection) {
       run.state = "failed";
       if (!run.error) {
         if (run.launchRejection) run.error = run.launchRejection;
         else if (launchPending) run.error = clip(`The helper's start is uncertain: whether it began the task is unknown. ${run.engine ?? "The helper"} exited before acknowledging and may have read or changed files. Inspect ${run.sessionFile} and the working folder before deciding what to do next.`, 2048);
-        else if (interruptedResume && resumePending) run.error = clip(`The answer may have been consumed: the helper exited before acknowledging the answer to its pending question. Inspect ${run.sessionFile} before sending it again.`, 2048);
+        else if (resumeUnanswered) run.error = clip(`The answer may have been consumed: the helper exited before acknowledging the answer to its pending question. Inspect ${run.sessionFile} before sending it again.`, 2048);
         else run.error = `Child exited before clean settlement (${signal ?? code})`;
       }
     } else run.state = "complete";
     for (const [id, pending] of run.pending) {
       clearTimeout(pending.timer);
-      pending.reject(Error(id === run.launchPromptID && run.launchRejection && !run.cancelled ? run.launchRejection : run.error || "Child exited"));
+      const resumeRejection = !run.cancelled && run.resumeRejection?.command === id ? run.resumeRejection.error : undefined;
+      pending.reject(Error(id === run.launchPromptID && run.launchRejection && !run.cancelled ? run.launchRejection : resumeRejection || run.error || "Child exited"));
     }
     run.pending.clear();
     run.endedAt = Date.now(); run.currentTool = undefined; run.paused = false;
@@ -1702,7 +1722,8 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     releaseWriter(run);
     run.proc = undefined;
     run.toolArgs.clear();
-    run.launchPromptID = undefined; run.launchRejection = undefined; run.resumePrompt = undefined;
+    run.launchPromptID = undefined; run.launchRejection = undefined; run.resumePrompt = undefined; run.resumeRejection = undefined;
+    run.launchUntaggedEvidenceBlocked = false; run.launchUntaggedEvidencePending = false;
     const closedQuestion = run.state === "failed" && run.needsReply;
     if (run.state !== "complete") clearQuestion(run);
     // A failure superseding a question must reach its parent even in report mode.
@@ -1725,16 +1746,26 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     if (run.exited) return;
     const launch = run.launchPromptID;
     if (!run.cancelled && launch && run.pending.has(launch) && TURN_FRAMES.has(event.type)
-      && (event.operationID == null || event.operationID === launch)) {
-      // Any turn activity on this fresh process proves it consumed the initial prompt. Settle the
-      // waiter before another frame (even a negative response in this chunk) can race it.
-      run.launchRejection = undefined;
-      takeCommand(run, launch)?.resolve(undefined);
+      && (event.operationID === launch || event.operationID == null)) {
+      const pendingSteer = [...run.pending.values()].some(pending => pending.steer);
+      if (event.operationID == null && run.launchRejection && pendingSteer) {
+        run.launchUntaggedEvidencePending = true;
+      } else if (event.operationID === launch || !run.launchUntaggedEvidenceBlocked) {
+        // Turn evidence is attributed to the opening prompt unless an accepted steer could own
+        // an untagged event. Evidence before that steer's response waits for its classification.
+        run.launchRejection = undefined;
+        run.launchUntaggedEvidenceBlocked = false;
+        run.launchUntaggedEvidencePending = false;
+        run.promptMayHaveBeenConsumed = true;
+        takeCommand(run, launch)?.resolve(undefined);
+      }
     }
     const resume = run.resumePrompt;
     if (!run.cancelled && resume && run.pending.has(resume.command) && TURN_FRAMES.has(event.type)
       && (event.operationID == null || event.operationID === resume.command)) {
       run.resumePrompt = undefined;
+      run.resumeRejection = undefined;
+      run.promptMayHaveBeenConsumed = true;
       takeCommand(run, resume.command)?.resolve(undefined);
     }
     const cli = cliRuns.get(run.id);
@@ -1749,16 +1780,39 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       } catch (error) { void stop(run, String(error.message)); }
     }
     if (event.type === "response") {
+      const inFlight = run.pending.get(event.id);
+      if (event.id === run.resumePrompt?.command && event.success !== true && inFlight) {
+        run.resumeRejection = { command: event.id, question: run.resumePrompt.question, error: clip(event.error ?? "failed") };
+        return;
+      }
       if (event.id === run.launchPromptID && event.success !== true && run.pending.has(event.id)) {
         // A negative launch acknowledgment does not prove the task was rejected before it was read.
         // Hold it until turn evidence arrives or the bounded launch wait expires.
         run.launchRejection = clip(event.error ?? "failed");
         return;
       }
-      if (event.id === run.launchPromptID) run.launchRejection = undefined;
+      if (event.id === run.launchPromptID) {
+        run.launchRejection = undefined;
+        run.promptMayHaveBeenConsumed = true;
+      }
+      if (inFlight?.steer && run.launchRejection) {
+        if (event.success === true) {
+          run.launchUntaggedEvidenceBlocked = true;
+          run.launchUntaggedEvidencePending = false;
+        } else if (run.launchUntaggedEvidencePending && run.launchPromptID && run.pending.has(run.launchPromptID)) {
+          const launchID = run.launchPromptID;
+          run.launchRejection = undefined;
+          run.launchUntaggedEvidencePending = false;
+          run.promptMayHaveBeenConsumed = true;
+          takeCommand(run, launchID)?.resolve(undefined);
+        }
+      }
       const pending = takeCommand(run, event.id);
       if (pending) {
-        if (run.resumePrompt?.command === event.id) run.resumePrompt = undefined;
+        if (run.resumePrompt?.command === event.id) {
+          run.resumePrompt = undefined; run.resumeRejection = undefined;
+          if (event.success === true) run.promptMayHaveBeenConsumed = true;
+        }
         event.success ? pending.resolve(event.data) : pending.reject(new Error(clip(event.error)));
       }
     } else if (event.type === "tool_execution_start") {
@@ -1853,7 +1907,9 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     if (!current(run) || runs.get(run.id) !== run || run.cancelled) throw Error("Parent session ended or dispatch cancelled");
     run.preparing = false;
     run.pending = new Map(); run.exited = false; run.cancelled = false; run.settled = false;
-    run.launchPromptID = undefined; run.launchRejection = undefined; run.resumePrompt = undefined;
+    run.launchPromptID = undefined; run.launchRejection = undefined; run.resumePrompt = undefined; run.resumeRejection = undefined;
+    run.launchUntaggedEvidenceBlocked = false; run.launchUntaggedEvidencePending = false;
+    run.uncertainty = undefined; run.promptMayHaveBeenConsumed = false;
     run.paused = false;
     run.stopping = undefined; run.output = ""; run.error = undefined; run.lastStop = undefined; run.availableTools = undefined;
     run.attempt = randomUUID();
@@ -2194,6 +2250,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
           try { const lease = JSON.parse(fs.readFileSync(path.join(dir, "writer", "owner.json"), "utf8")); if (alive(lease.pid)) interrupted = false; } catch {}
         }
         runs.set(data.id, { ...data, dir, sessionFile: childSessionFile(dir, data.engine), output: clip(status.output), error: status.error,
+          uncertainty: status.uncertainty, promptMayHaveBeenConsumed: status.promptMayHaveBeenConsumed === true,
           needsReply: status.needsReply === true, lastStop: status.stopReason,
           turns: status.turns, toolCalls: status.toolCalls, tokens: status.tokens, contextPercent: status.contextPercent, added: status.added, removed: status.removed,
           files: new Map((Array.isArray(status.files) ? status.files : []).map((f) => typeof f === "string" ? [f, { added: 0, removed: 0 }] : [f.path, { added: f.added ?? 0, removed: f.removed ?? 0 }])), lastActivity: status.lastActivity?.kind === "running" ? { ...status.lastActivity, kind: "tool" } : status.lastActivity, questionOptions: status.questionOptions, questionText: status.questionText, questionShort: shortReason(status.questionShort), attempt: status.attempt, questionID: status.questionID, exitCode: status.exitCode,

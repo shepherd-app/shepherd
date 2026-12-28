@@ -34,6 +34,7 @@ struct HostChildLaunchTests {
         while IFS= read -r line; do
           id=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
           type=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*"type":"\([^"]*\)".*/\1/p')
+          message=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*"message":"\([^"]*\)".*/\1/p')
           case "$type" in
             get_state)
               if [ -n "$SHEPHERD_CODEX_CHILD_DIR" ]; then
@@ -52,6 +53,33 @@ struct HostChildLaunchTests {
               if [ -n "$SHEPHERD_CODEX_CHILD_DIR" ]; then echo prompt >> "$SHEPHERD_CODEX_CHILD_DIR/prompts"; fi
               case "$HELPER_FIXTURE" in
                 mute|defiant) continue;;
+                opening-refusal-steer)
+                  if [ "$message" = opening-refusal ]; then
+                    printf '{"type":"response","id":"%s","success":false,"error":"opening prompt refused"}\n' "$id"
+                    continue
+                  fi
+                  if [ "$message" = accepted-steer ]; then
+                    printf '%s\n' '{"type":"agent_start"}'
+                    printf '{"type":"response","id":"%s","success":true}\n' "$id"
+                    continue
+                  fi;;
+                error-no-tools)
+                  printf '{"type":"response","id":"%s","success":true}\n' "$id"
+                  printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"fixture provider failure"}}'
+                  printf '%s\n' '{"type":"agent_settled"}'
+                  continue;;
+                resume-negative-then-start|resume-negative-no-evidence)
+                  if [ -f "$run_dir/resume-fixture" ]; then
+                    printf '{"type":"response","id":"%s","success":false,"error":"resume prompt refused"}\n' "$id"
+                    if [ "$HELPER_FIXTURE" = resume-negative-then-start ]; then
+                      printf '{"type":"agent_start","operationID":"%s"}\n' "$id"
+                      printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"resumed"}],"stopReason":"stop"}}'
+                      printf '%s\n' '{"type":"agent_settled"}'
+                      exit 0
+                    fi
+                    exec /bin/sleep 600
+                  fi
+                  : > "$run_dir/resume-fixture";;
                 agent_start|turn_start) printf '{"type":"%s"}\n' "$HELPER_FIXTURE"; continue;;
                 weak-negative)
                   printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"fixture weak"}],"stopReason":"stop"}}'
@@ -79,7 +107,8 @@ struct HostChildLaunchTests {
               if [ "$HELPER_FIXTURE" != noack ]; then printf '{"type":"response","id":"%s","success":true}\n' "$id"; fi
               printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"fixture done"}],"stopReason":"stop"}}'
               printf '%s\n' '{"type":"agent_settled"}'
-              if [ "$HELPER_FIXTURE" = die-on-resume ] || [ "$HELPER_FIXTURE" = mute-resume ]; then exit 0; fi
+              if [ "$HELPER_FIXTURE" = die-on-resume ] || [ "$HELPER_FIXTURE" = mute-resume ] \
+                || [ "$HELPER_FIXTURE" = resume-negative-then-start ] || [ "$HELPER_FIXTURE" = resume-negative-no-evidence ]; then exit 0; fi
               ;;
             *) printf '{"type":"response","id":"%s","success":true}\n' "$id";;
           esac
@@ -176,6 +205,21 @@ struct HostChildLaunchTests {
                 do {
                     let receipt = try runtime.start(["task": "fixture task"].merging(call) { $1 }, cancellation: cancellation)
                     continuation.resume(returning: .success(receipt["id"] as? String ?? ""))
+                } catch let failure as HostChildren.Failure {
+                    continuation.resume(returning: .failure(failure))
+                } catch {
+                    continuation.resume(returning: .failure(HostChildren.Failure(String(describing: error))))
+                }
+            }
+        }
+    }
+
+    private func steer(_ runtime: HostChildren, _ run: HostChildren.Run, _ message: String) async -> Result<Void, HostChildren.Failure> {
+        await withCheckedContinuation { continuation in
+            Thread.detachNewThread {
+                do {
+                    _ = try runtime.send(run, message)
+                    continuation.resume(returning: .success(()))
                 } catch let failure as HostChildren.Failure {
                     continuation.resume(returning: .failure(failure))
                 } catch {
@@ -761,7 +805,19 @@ struct HostChildLaunchTests {
         #expect(said.localizedCaseInsensitiveContains("whether it began the task is unknown") && said.contains(run.sessionFile))
         #expect(!said.contains("before") || said.contains("before deciding"), "no claim that nothing ran")
         #expect(!said.lowercased().contains("retry") && !said.lowercased().contains("again"))
-        #expect(run.state == "failed" && run.error == said && !run.live)
+        #expect(run.state == "failed" && run.error == said && !run.live && run.uncertainty == .launch)
+    }
+
+    @Test func anErrorExitAfterPromptAcceptanceDoesNotClaimNoWork() async throws {
+        let runtime = try runtime(mode: "error-no-tools")
+        defer { runtime.shutdown() }
+        let id = try await start(runtime).get()
+        let run = try only(runtime)
+        try await settled(runtime, run)
+        let notice = runtime.noticeBody(run)
+        #expect(run.id == id && run.state == "failed" && run.lastStop == "error")
+        #expect(!notice.localizedCaseInsensitiveContains("failed before doing any work"))
+        #expect(!notice.localizedCaseInsensitiveContains("starting it again") && !notice.localizedCaseInsensitiveContains("retry"))
     }
 
     // MARK: - A launch rejection held for turn evidence
@@ -798,6 +854,27 @@ struct HostChildLaunchTests {
         let id = try await started.get()
         #expect(id == run.id && runtime.lock.withLock { run.launchRejection == nil })
         runtime.cancel(run)
+        try await settled(runtime, run)
+        #expect(run.state == "stopped")
+    }
+
+    @Test func acceptedSteerCannotClaimAnUntaggedTurnForARefusedLaunch() async throws {
+        let runtime = try runtime(mode: "opening-refusal-steer", promptBound: 1)
+        defer { runtime.shutdown() }
+        async let started = start(runtime, ["task": "opening-refusal"])
+        try await eventually("the initial refusal is held") {
+            runtime.lock.withLock { runtime.runs.values.first?.launchRejection != nil }
+        }
+        let run = try only(runtime)
+        #expect(try await steer(runtime, run, "accepted-steer").get() == ())
+        runtime.receive(run, ["type": "agent_start"])
+        #expect(runtime.lock.withLock {
+            guard let id = run.launchPromptID, let waiter = run.waiting[id] else { return false }
+            return waiter.result == nil && !waiter.gate.isOpen && run.launchRejection?.description == "opening prompt refused"
+        }, "an untagged turn after an accepted steer must not resolve the launch")
+        runtime.cancel(run)
+        let result = await started
+        if case .success = result { Issue.record("the untagged steer turn claimed the launch") }
         try await settled(runtime, run)
         #expect(run.state == "stopped")
     }
@@ -936,6 +1013,72 @@ struct HostChildLaunchTests {
         #expect(said.contains("answer may have been consumed") && said.contains("before sending it again"))
         #expect(run.error == said && !run.needsReply && run.questionID == nil)
         #expect(delivered.withLock { $0.count == 1 && $0[0].contains(said) })
+    }
+
+    @Test func aResumeRejectionFollowedByItsTurnEvidenceMeansTheAnswerWasConsumed() async throws {
+        let delivered = OSAllocatedUnfairLock(initialState: [String]())
+        let runtime = try runtime(mode: "resume-negative-then-start", promptBound: 0.5, delivered: delivered)
+        defer { runtime.shutdown() }
+        let id = try await start(runtime).get()
+        let run = try only(runtime)
+        #expect(id == run.id)
+        try await settled(runtime, run)
+        try Data().write(to: run.dir.appendingPathComponent("session.harness-session"))
+        runtime.lock.withLock {
+            run.needsReply = true; run.questionID = "fixture-question"; run.questionText = "Choose one"
+            run.questionNotified = true; run.state = "complete"; run.settled = true
+        }
+        delivered.withLock { $0.removeAll() }
+        runtime.parentWorking = false
+        let result: Result<Void, HostChildren.Failure> = await withCheckedContinuation { continuation in
+            Thread.detachNewThread {
+                do {
+                    _ = try runtime.resume(run, "the answer", cancellation: nil, question: "fixture-question", expected: run.closed)
+                    continuation.resume(returning: Result<Void, HostChildren.Failure>.success(()))
+                } catch let failure as HostChildren.Failure {
+                    continuation.resume(returning: .failure(failure))
+                } catch {
+                    continuation.resume(returning: .failure(HostChildren.Failure(String(describing: error))))
+                }
+            }
+        }
+        if case .failure(let failure) = result { Issue.record("matching turn evidence did not reconcile the refusal: \(failure)") }
+        try await settled(runtime, run)
+        try await eventually("one final notice", timeout: .seconds(2)) { delivered.withLock { $0.count == 1 } }
+        #expect(!run.needsReply && run.questionID == nil && run.error == nil)
+        #expect(delivered.withLock { $0.count == 1 && !$0[0].localizedCaseInsensitiveContains("answer it again") })
+    }
+
+    @Test func aResumeRejectionWithoutTurnEvidenceRemainsARejection() async throws {
+        let runtime = try runtime(mode: "resume-negative-no-evidence", promptBound: 0.25)
+        defer { runtime.shutdown() }
+        _ = try await start(runtime).get()
+        let run = try only(runtime)
+        try await settled(runtime, run)
+        try Data().write(to: run.dir.appendingPathComponent("session.harness-session"))
+        runtime.lock.withLock {
+            run.needsReply = true; run.questionID = "fixture-question"; run.questionText = "Choose one"
+            run.questionNotified = true; run.state = "complete"; run.settled = true
+        }
+        let result: Result<Void, HostChildren.Failure> = await withCheckedContinuation { continuation in
+            Thread.detachNewThread {
+                do {
+                    _ = try runtime.resume(run, "the answer", cancellation: nil, question: "fixture-question", expected: run.closed)
+                    continuation.resume(returning: Result<Void, HostChildren.Failure>.success(()))
+                } catch let failure as HostChildren.Failure {
+                    continuation.resume(returning: .failure(failure))
+                } catch {
+                    continuation.resume(returning: .failure(HostChildren.Failure(String(describing: error))))
+                }
+            }
+        }
+        guard case .failure(let failure) = result else {
+            Issue.record("the true rejection was accepted")
+            return
+        }
+        try await settled(runtime, run)
+        #expect(failure.description == "resume prompt refused")
+        #expect(run.needsReply && run.questionID == "fixture-question")
     }
 
     @Test func cancellingAnInFlightResumeAnswerStillWarnsItMayHaveBeenConsumed() async throws {
