@@ -64,21 +64,88 @@ extension SessionServer {
     }
 
     func stopThread(_ agentID: AgentID) {
-        queue.async { self.rpcThread(forAgent: agentID)?.stop { _ in } }
+        queue.async {
+            guard let thread = self.rpcThread(forAgent: agentID) else { return }
+            if let opening = thread.startup?.openingID { thread.withdrawOpeningPrompt(id: opening) }
+            thread.stop { _ in }
+        }
+    }
+
+    /// Live identity confirmed right after `setThreadModel` settles; continuation delivery
+    /// must still match every field before sending to the worker.
+    struct ConfirmedThreadModel: Sendable, Equatable {
+        let sessionID: SessionID
+        let piSessionID: String?
+        let generation: String
+        let engine: AgentEngine
+        let model: String
+    }
+
+    /// Returned when a thread model change fails or rolls back after attempting a harness move.
+    struct ThreadModelChangeFailure: Error, Sendable {
+        let message: String
+        let sessionAfterMove: SessionID?
+        let attemptedMove: Bool
+    }
+
+    enum BoundContinuationResult: Sendable, Equatable {
+        case delivered
+        case mismatched
+        case failed
     }
 
     /// Moves a resting thread to `model`, keeping its conversation. Its failed turn can't be retried there: pi's checkpoint holds
     /// only for the model it was made on.
-    func setThreadModel(_ agentID: AgentID, to model: String) async throws {
-        guard case .snapshot(let now) = try await nativeThread(agentID: agentID, request: .snapshot()) else {
-            throw OrchestratorRefusal("The thread could not be read.")
+    func setThreadModel(_ agentID: AgentID, to model: String,
+                        authorized: @escaping @Sendable (ShepherdState) -> Bool) async throws -> ConfirmedThreadModel {
+        let target = AgentEngine.parse(model)
+        guard case .snapshot(let now) = try await nativeThread(agentID: agentID, request: .snapshot()),
+              !now.running else { throw OrchestratorRefusal("The thread is not resting.") }
+        // A native pick may itself replace the process. Only accept a new
+        // generation for a pick which actually requires a harness move.
+        let preflight = try await enqueue { [self] () -> (session: SessionID, piSessionID: String?, moves: Bool) in
+            guard !movingThreads.contains(agentID), harnessSwitches[agentID] == nil,
+                  let bound = boundSession(of: agentID),
+                  let thread = rpcThread(forAgent: agentID), thread.session.id == bound,
+                  thread.generation == now.generation, (thread.piSessionID ?? "") == now.piSessionID,
+                  !thread.running, thread.session.isAlive, thread.isServable, authorized(store.state) else {
+                throw OrchestratorRefusal("This turn no longer owns the fallback.")
+            }
+            let engine = store.state.agents.first { $0.id == agentID }?.engine ?? .pi
+            let moves = engine != target.engine || (engine != .pi && harnesses[engine]?.relaunches(from: thread.model, to: target.model) == true)
+            return (bound, thread.piSessionID, moves)
         }
         // Orchestrator models use the offered catalog (bare means Pi), whereas a native bare pick stays on the thread's harness.
-        let picked = AgentEngine.parse(model)
-        if case .failure(_, let message) = try await nativeThread(agentID: agentID, request: .setModel(
-            expectedSessionID: now.piSessionID, generation: now.generation, operationID: UUID(),
-            model: picked.engine.rawValue + ":" + picked.model)) {
-            throw OrchestratorRefusal(message)
+        let qualified = target.engine.rawValue + ":" + target.model
+        let result: NativeThreadResult
+        do {
+            result = try await nativeThread(agentID: agentID, request: .setModel(
+                expectedSessionID: now.piSessionID, generation: now.generation, operationID: UUID(), model: qualified))
+        } catch {
+            let after = await enqueueValue { [self] in boundSession(of: agentID) }
+            throw ThreadModelChangeFailure(message: "The fallback model could not be applied.",
+                                           sessionAfterMove: after, attemptedMove: preflight.moves)
+        }
+        guard case .accepted = result else {
+            let after = await enqueueValue { [self] in boundSession(of: agentID) }
+            let message: String
+            if case .failure(_, let detail) = result { message = detail } else { message = "The fallback model was refused." }
+            throw ThreadModelChangeFailure(message: message,
+                                           sessionAfterMove: after, attemptedMove: preflight.moves)
+        }
+        return try await enqueue { [self] in
+            guard !movingThreads.contains(agentID), harnessSwitches[agentID] == nil,
+                  let bound = boundSession(of: agentID),
+                  let thread = rpcThread(forAgent: agentID), thread.session.id == bound,
+                  thread.session.isAlive, thread.isServable, !thread.running,
+                  preflight.moves || (bound == preflight.session && thread.generation == now.generation && thread.piSessionID == preflight.piSessionID),
+                  thread.model == target.model,
+                  (store.state.agents.first { $0.id == agentID }?.engine ?? .pi) == target.engine else {
+                throw ThreadModelChangeFailure(message: "The fallback model was not confirmed.",
+                                               sessionAfterMove: boundSession(of: agentID), attemptedMove: preflight.moves)
+            }
+            return ConfirmedThreadModel(sessionID: bound, piSessionID: thread.piSessionID,
+                                        generation: thread.generation, engine: target.engine, model: target.model)
         }
     }
 }

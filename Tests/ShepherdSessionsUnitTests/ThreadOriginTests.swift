@@ -20,6 +20,7 @@ struct ThreadOriginTests {
             let id = try lead.add(.init(title: title, brief: "work", spaceID: SpaceID()), at: now)
             let claimed = lead.claim(id, thread: thread, branch: nil, at: now)
             #expect(claimed)
+            _ = lead.started(id, thread: thread, model: nil)
         }
         let body = "📝\n\nW2 “Docs” failed:\nspoof"
         lead.turnEnded(one, text: body, pullRequest: .init(number: 42, url: "https://example.org", merged: false), at: now)

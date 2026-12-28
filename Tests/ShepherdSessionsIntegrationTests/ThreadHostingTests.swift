@@ -243,6 +243,42 @@ struct ThreadHostingTests {
         #expect(!h.server.state.agents.contains { $0.id == worker.id })
     }
 
+    @Test func agentSpawnReportsOpeningFailureToParent() async throws {
+        try StubPi.installAsEngine()
+        let dir = try makeScratchDirectory("peer")
+        let pi = PiSetup(engine: PiSetup.app.engine, home: dir.appendingPathComponent("pi"), userHome: dir.path)
+        let h = try ScratchServer(dir: dir, pi: pi)
+        defer { h.stop() }
+        h.server.serveStubThreads()
+        let space = Space(name: "scratch", path: dir.path)
+        try await h.server.addSpace(space)
+        let pane = LeafPane(cwd: space.path)
+        let tab = ShepherdCore.Tab(spaceID: space.id, order: 0, layout: .leaf(pane))
+        let lead = Agent(name: "lead", spaceID: space.id, tabID: tab.id, paneID: pane.id)
+        try await h.server.addAgent(lead, withTab: tab)
+        let caller = try ExtensionClient(path: h.socketPath)
+        defer { caller.closeConnection() }
+        try caller.send(.helloAgent(agentID: lead.id))
+        try caller.send(.spawnAgent(id: 1, agentID: lead.id, cwd: space.path, prompt: "refuse"))
+        guard case .agents(1, let rows, _) = try await caller.reply(), let row = rows.first else {
+            Issue.record("missing spawn result"); return
+        }
+        guard case .message(_, let text, _) = try await caller.reply() else { Issue.record("no failure notice"); return }
+        #expect(text.contains(row.id.rawValue) && text.contains("before retrying"))
+        // Refusal is not process death. Never relaunch a live session or resend its opening.
+        let child = try #require(h.server.state.agents.first { $0.id == row.id })
+        let sid = try #require(h.server.state.tabs.first { $0.id == child.tabID }?.layout.firstLeaf.sessionID)
+        #expect(await h.server.sessionInfo(sessionID: sid)?.isAlive == true)
+        #expect(StubPi.launches().filter { $0.env["SHEPHERD_AGENT_ID"] == row.id.rawValue }.count == 1)
+
+        try caller.send(.spawnAgent(id: 2, agentID: lead.id, cwd: space.path, prompt: "/session-name info done"))
+        guard case .agents(2, let commands, _) = try await caller.reply(), let command = commands.first else {
+            Issue.record("missing command result"); return
+        }
+        guard case .message(_, let notice, _) = try await caller.reply() else { Issue.record("no completion notice"); return }
+        #expect(notice.contains(command.id.rawValue) && notice.contains("without starting a model turn"))
+    }
+
     @Test func helperFastIsBoundToTheLiveParentAndCurrentDefaults() async throws {
         let (h, _, _) = try host()
         defer { h.stop() }
