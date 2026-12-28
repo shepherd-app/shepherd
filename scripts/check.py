@@ -63,6 +63,7 @@ import queue
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -182,24 +183,41 @@ def shared_cache_dir():
     return Path("/tmp") / f"shepherd-build-cache-{os.getuid()}-{identity}"
 
 
+def safe_dir(path):
+    """Whether path is a real directory the user owns and only the user can write.
+
+    The shared cache name is predictable, so anything planted under it (a symlink, a file, a
+    foreign-owned or group-writable directory) fails here and the build falls back to SwiftPM's
+    defaults. lstat, so a symlink never passes as the directory it points to."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and (info.st_mode & 0o022) == 0
+
+
 def cache_arguments():
-    """--cache-path under the shared dir, made first; [] when there is no shared dir.
+    """--cache-path under the shared dir, made and verified first; [] when unsafe or missing.
 
     SwiftPM designed --cache-path as its shared cache location (SQLite with WAL: concurrent
     builds in the two build slots share it safely, as they already share the per-user default).
-    The directory is made with exist_ok and never pruned, so the two slots can't race on it;
-    on any trouble the build falls back to SwiftPM's defaults. No -module-cache-path: SwiftPM's
-    own module-cache flags override -Xswiftc's (probed: a silent no-op), so only the partial,
-    version-sensitive residue would move."""
+    Both levels are made with exist_ok, set owner-only (so a loose umask can't leave them
+    writable) and verified owned, private and real just before use; a planted symlink or foreign
+    dir fails closed to SwiftPM's defaults, which is also where a swap past the check lands the
+    next build. No -module-cache-path: SwiftPM's own module-cache flags override -Xswiftc's
+    (probed: a silent no-op), so only the partial, version-sensitive residue would move."""
     shared = shared_cache_dir()
     if shared is None:
         return []
-    path = shared / "swiftpm-cache"
-    try:
-        path.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        return []
-    return ["--cache-path", str(path)]
+    for path in (shared, shared / "swiftpm-cache"):
+        try:
+            path.mkdir(exist_ok=True)
+            os.chmod(path, 0o700)
+        except OSError:
+            return []
+        if not safe_dir(path):
+            return []
+    return ["--cache-path", str(shared / "swiftpm-cache")]
 
 
 def build(target, verbose):

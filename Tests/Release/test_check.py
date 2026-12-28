@@ -221,6 +221,54 @@ class CacheSharingTests(unittest.TestCase):
     def test_without_a_shared_dir_the_build_uses_swiftpms_defaults(self):
         self.assertNotIn("--cache-path", self.build_command(None))
 
+    def test_a_planted_shared_path_falls_back_to_swiftpms_defaults(self):
+        real_uid = os.getuid()
+        for case in ("symlink at shared", "symlink at leaf", "file at shared", "foreign owner"):
+            with self.subTest(case):
+                folder = tempfile.TemporaryDirectory()
+                self.addCleanup(folder.cleanup)
+                root = Path(folder.name)
+                shared = root / "shared"
+                if case == "symlink at shared":
+                    (root / "target").mkdir()
+                    shared.symlink_to(root / "target")
+                elif case == "symlink at leaf":
+                    (shared / "swiftpm-cache").parent.mkdir(parents=True)
+                    (shared / "swiftpm-cache").symlink_to(root)
+                    os.chmod(shared, 0o700)
+                elif case == "file at shared":
+                    shared.write_text("planted")
+                else:
+                    shared.mkdir()
+                extra = [patch.object(check.os, "getuid", lambda: real_uid + 999999)] if case == "foreign owner" else []
+                with contextlib.ExitStack() as patches:
+                    for patcher in extra:
+                        patches.enter_context(patcher)
+                    command = self.build_command(shared)
+                self.assertNotIn("--cache-path", command, case)
+                self.assertFalse((root / "target" / "swiftpm-cache").exists(), "nothing is made through the link")
+
+    def test_a_loose_own_dir_is_repaired_and_used(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        shared = Path(folder.name) / "shared"
+        shared.mkdir()
+        os.chmod(shared, 0o777)
+        command = self.build_command(shared)
+        self.assertIn("--cache-path", command)
+        self.assertEqual(oct((shared / "swiftpm-cache").stat().st_mode & 0o777), "0o700")
+
+    def test_safe_dir_rejects_anything_but_an_owned_private_directory(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        (root / "dir").mkdir(mode=0o700)
+        (root / "file").write_text("x")
+        (root / "link").symlink_to(root / "dir")
+        self.assertTrue(check.safe_dir(root / "dir"))
+        for path in (root / "missing", root / "file", root / "link"):
+            self.assertFalse(check.safe_dir(path), path)
+
 
 class WidthTests(unittest.TestCase):
     def width(self, target, **environment):
