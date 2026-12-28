@@ -204,8 +204,9 @@ private struct SidebarItemView: View, Equatable {
             case .pastWork(let fold, let count, let lead):
                 SidebarPastWork(fold, count: count) { vm.toggleRunGroup(fold.key) }
                     .contextMenu {
-                        if vm.orchestrator(lead) != nil {
+                        if let orchestrator = vm.orchestrator(lead) {
                             Button("Clear Past Work") { vm.clearOrchestratorPastWork(lead) }
+                                .disabled(orchestrator.clearablePastWork.isEmpty)
                         }
                     }
             case .row(let row):
