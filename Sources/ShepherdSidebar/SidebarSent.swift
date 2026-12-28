@@ -20,8 +20,9 @@ public struct SidebarSentInfo: Equatable {
     /// The line in place of `line` when the thread isn't under the thread that sent it and is back: "mini, sent by Speed up checkout CI".
     public var alone: String? = nil
     public var tone: FleetSentStage.Mark? = nil
-    /// `line` says more than the thread's own state, which is all a row's label has: work "in review" is on a thread that is done.
+    /// `line` says more than the thread's own state, which is all a row's label has: work "awaiting review" is on a thread that is done.
     var spoken = false
+    var ownLine = false
     var settled = false
     /// The lead explicitly cleared this thread's history and nothing fresh arrived since: `arrange` hides it from
     /// visible rows unless it has a visible descendant; navigation, history and search keep it.
@@ -57,13 +58,39 @@ extension SHSidebarRow.Subtitle.Tone {
     }
 }
 
+private extension OrchestratorReviewStage {
+    var title: String {
+        switch self {
+        case .awaitingReview: "Awaiting review"
+        case .reviewing: "Reviewing"
+        case .changesRequested: "Changes requested"
+        case .verifying: "Verifying"
+        case .readyToMerge: "Ready to merge"
+        case .merged: "Merged"
+        case .noPullRequest: "No PR"
+        case .closed: "PR closed"
+        case .failed: "Failed"
+        case .checksFailed: "Checks failed"
+        }
+    }
+
+    var tone: SHSidebarRow.Subtitle.Tone {
+        switch self {
+        case .reviewing, .verifying: .running
+        case .failed, .checksFailed: .failed
+        default: .quiet
+        }
+    }
+}
+
 extension SidebarDerivation {
     /// The tree facts of a thread another Mac or thread started; nil for any other. `host` is the connected host it runs on, nil for This Mac.
     public static func sentInfo(of agent: Agent, host: UUID? = nil, _ source: SidebarSource) -> SidebarSentInfo? {
         if let started = agent.startedBy {
             var info = SidebarSentInfo(sender: startedByRow(started.agentID, near: host, source), at: started.at)
             // A move keeps startedBy, but the ledger stays with the resolved sender.
-            if let lead = senderLead(info.sender, child: agent.id, host: host, source) {
+            if let sender = senderLead(info.sender, child: agent.id, host: host, source) {
+                let lead = sender.lead
                 if let work = lead.work(of: agent.id) {
                     // Use the lead's own settlement rules, including pending updates and the person's Stop.
                     info.settled = !work.state.isOpen && lead.finishedThreads.contains(agent.id)
@@ -72,13 +99,17 @@ extension SidebarDerivation {
                         && agent.goalWaitingOn == nil && agent.lastFailure == nil && agent.harnessStopped != true
                         && (host != nil || (!source.failedTurns.contains(agent.id) && !source.cannotStart.contains(agent.id)
                             && !source.openingTurns.contains(agent.id)))
+                    // An Orchestrator's work says how far it is, not only whether its thread runs.
+                    let stage = lead.reviewStage(for: work.id, agents: sender.agents)
+                    let badge = host == nil ? source.pullRequests[agent.id]?.badge.text : nil
                     // Dispatched, and its turn hasn't begun: without a word it reads as idle.
                     let starting = work.state == .working && agent.status == .idle
-                    if let words = starting ? ("Starting", .quiet) : outcome(work) {
+                    if let words = starting ? ("Starting", .quiet) : outcome(work, stage: stage, badge: badge) {
                         info.line = words.text
                         info.workTone = words.tone
                         info.spoken = true
-                        info.untimed = starting || work.state == .stopped
+                        info.ownLine = stage != nil
+                        info.untimed = starting || stage != nil || work.state == .stopped
                         info.reason = [.needsYou, .failed].contains(work.state) ? work.detail : ""
                     }
                 } else if lead.clearedThreads.contains(agent.id) {
@@ -115,44 +146,57 @@ extension SidebarDerivation {
     }
 
     /// What an Orchestrator's work has come to, in the few words a row has room for; nil while its thread's own state says it all.
-    static func outcome(_ work: OrchestratorWork) -> (text: String, tone: SHSidebarRow.Subtitle.Tone)? {
-        let pull = work.pullRequest.map { " · #\($0.number)" }
+    static func outcome(_ work: OrchestratorWork, stage: OrchestratorReviewStage?, badge: String? = nil)
+        -> (text: String, tone: SHSidebarRow.Subtitle.Tone)? {
+        if let stage {
+            // A local badge already supplies the number in the row, help and VoiceOver.
+            let number = work.pullRequest.map { "#\($0.number)" }
+            let suffix = stage == .failed || number == badge ? "" : number.map { " · " + $0 } ?? ""
+            return (stage.title + suffix, stage.tone)
+        }
         switch work.state {
-        case .inReview: return (pull.map { "In review" + $0 } ?? "No PR", .quiet)
-        case .merged: return ("Merged" + (pull ?? ""), .quiet)
         case .needsYou: return ("Needs you", .attention)
-        case .failed: return ("Failed", .failed)
         case .stopped: return ("Stopped", .quiet)
         case .done: return ("Done", .quiet)
-        case .waiting, .working: return nil
+        case .waiting, .working, .inReview, .merged, .failed: return nil
         }
     }
 
-    static func mark(_ row: inout SidebarListRow, _ lead: OrchestratorLead) {
+    static func mark(_ row: inout SidebarListRow, _ lead: OrchestratorLead, agents: [Agent]) {
         row.orchestrator = true
-        let parts = summary(lead)
+        let parts = summary(lead, agents: agents)
         guard row.subtitle == nil, let first = parts.first else { return }
         // A narrow row fits one: what matters most. The rest is in its help and for VoiceOver.
-        row.subtitle = .init(first)
+        row.subtitle = .init(first, ownLine: lead.work.contains { $0.state == .inReview || $0.state == .merged })
         let all = parts.joined(separator: ", ")
         row.accessibilityLabel += ", " + all
         row.help += " · " + all
     }
 
-    /// The Orchestrator's own line, most pressing first: what is yours, running, ready and waiting. With nothing open, what was merged,
-    /// since merged threads are closed.
-    static func summary(_ lead: OrchestratorLead) -> [String] {
+    /// The most pressing result survives a collapsed lead, even while unrelated work runs.
+    static func summary(_ lead: OrchestratorLead, agents: [Agent]) -> [String] {
         func part(_ state: OrchestratorWork.State, _ word: String) -> String? {
             let count = lead.work.count { $0.state == state }
             return count > 0 ? "\(count) \(word)" : nil
         }
-        if lead.stopped { return ["Stopped"] + [part(.needsYou, "needs you")].compactMap { $0 } }
-        let open = [part(.needsYou, "needs you"), part(.failed, "failed"), part(.working, "working"), part(.inReview, "in review"), part(.waiting, "waiting")]
-        return open.compactMap { $0 } + [part(.merged, "merged")].compactMap { $0 }
+        let personal = [part(.needsYou, "needs you")].compactMap { $0 }
+        if lead.stopped { return ["Stopped"] + personal }
+        let stages = lead.work.compactMap { lead.reviewStage(for: $0.id, agents: agents) }
+        let counts = Dictionary(grouping: stages, by: { $0 }).mapValues(\.count)
+        let order: [OrchestratorReviewStage] = [.failed, .checksFailed, .changesRequested, .closed, .noPullRequest,
+                                               .awaitingReview, .readyToMerge, .reviewing, .verifying]
+        var parts = personal
+        for stage in order {
+            guard let count = counts[stage] else { continue }
+            let word = stage == .noPullRequest ? "no PR" : stage == .closed ? "PR closed" : stage.title.lowercased()
+            parts.append("\(count) \(word)")
+        }
+        parts += [part(.working, "working"), part(.waiting, "waiting"), part(.merged, "merged")].compactMap { $0 }
+        return parts
     }
 
     private static func senderLead(_ sender: SidebarRowID?, child: AgentID, host: UUID?,
-                                   _ source: SidebarSource) -> OrchestratorLead? {
+                                   _ source: SidebarSource) -> (lead: OrchestratorLead, agents: [Agent])? {
         let threads: [Agent]
         let id: AgentID
         let owner: UUID?
@@ -174,7 +218,9 @@ extension SidebarDerivation {
             guard !conflicts(source.local.agents, on: nil),
                   !source.hosts.contains(where: { conflicts($0.state.agents, on: $0.id) }) else { return nil }
         }
-        return lead
+        // The sender's snapshot decides "Reviewing"; an offline host's is last known, not live.
+        if let owner, source.hosts.first(where: { $0.id == owner })?.offline == true { return (lead, []) }
+        return (lead, threads)
     }
 
     /// The row of the thread that started one with `agent_spawn`: on the same host, else wherever it is now (either may have moved to another
@@ -293,7 +339,7 @@ public enum SidebarSent {
         func lined(_ row: SidebarListRow, nested: Bool) -> SidebarListRow {
             guard let info = infos[row.id], let line = nested ? info.line : info.alone ?? info.line, !line.isEmpty, row.subtitle == nil else { return row }
             var row = row
-            row.subtitle = .init(line, tone: info.workTone ?? .init(info.tone))
+            row.subtitle = .init(line, tone: info.workTone ?? .init(info.tone), ownLine: info.ownLine)
             if row.section == .needsYou || info.spoken {
                 let words = info.reason.isEmpty ? line : line + ": " + info.reason
                 row.accessibilityLabel += ", " + words
