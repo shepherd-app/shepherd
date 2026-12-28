@@ -425,6 +425,8 @@ public final class NativeThreadStore {
     public let compactions = NativeCompactionExpansion()
     /// Which errors in the thread show their Details, and which folded ones were opened.
     public let errors = NativeTurnErrorExpansion()
+    /// Which reports from dispatched threads are open.
+    public let workReports = NativeWorkReportExpansion()
     public private(set) var supportedActions: Set<String> = [] { didSet { bothVersions() } }
     /// What the thread says about what its snapshot shortened or could not read; nil when nothing
     /// (`NativeClipNotice`).
@@ -2902,7 +2904,7 @@ public final class NativeThreadStore {
 
     /// Continue from the exact displayed checkpoint. Never fall back to sending a message. When the model, thinking or tools changed
     /// since the failure, nothing can continue: the person's words come back to the composer to send again (never a Project's own
-    /// wake-up, named by `wakeups`).
+    /// wake-up, named by `wakeups`, or what dispatched threads reported).
     public func retry(_ row: NativeThreadRow, wakeups: Set<UUID> = []) async {
         guard row.offersRetry, let entryID = row.retryEntryID else { return }
         guard rows.last == row else {
@@ -2933,7 +2935,7 @@ public final class NativeThreadStore {
         guard draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let prompt = row.promptText, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let index = rows.firstIndex(of: row), index > 0, rows[index - 1].turn.isUser,
-              !rows[index - 1].turn.messages.contains(where: { ProjectWakeups.contains($0, operations: wakeups) }) else { return }
+              !rows[index - 1].turn.messages.contains(where: { ProjectWakeups.contains($0, operations: wakeups) || !$0.workReports.isEmpty }) else { return }
         draft = prompt
         notice = (notice.map { $0 + " " } ?? "") + "Your message is back in the composer to send again."
     }

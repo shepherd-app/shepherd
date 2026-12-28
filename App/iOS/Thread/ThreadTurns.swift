@@ -25,6 +25,9 @@ struct UserTurnView: View, Equatable {
         var command: NativeSentCommand?
         /// A screen capture's message (MobileCapture): a video card, its poster and duration, the note under them.
         var capture: NativeCaptureCard?
+        /// What dispatched threads sent back: their cards stand here, and no bubble.
+        var workReports: [NativeWorkReport] = []
+        var sentAt: Double?
     }
 
     let bubbles: [Bubble]
@@ -43,7 +46,7 @@ struct UserTurnView: View, Equatable {
                    references: bubble.references.map(DesignReferencePresentation.crumbs),
                    versions: bubble.references.map { DesignReferencePresentation.version($0.revision) },
                    images: bubble.images, imageRefs: bubble.imageRefs, caption: bubble.sentAt.map { nativeClockText($0) }, pending: bubble.pending,
-                   command: bubble.command, capture: bubble.capture)
+                   command: bubble.command, capture: bubble.capture, workReports: bubble.workReports, sentAt: bubble.sentAt)
         }
         fromQueue = turn.fromQueue
         note = turn.sendingNote
@@ -68,7 +71,9 @@ struct UserTurnView: View, Equatable {
                                 SHDesignReferenceChip(crumbs: crumbs, version: bubble.versions[index]).fixedSize(horizontal: true, vertical: false)
                             }
                         }
-                        if let capture = bubble.capture {
+                        if !bubble.workReports.isEmpty {
+                            WorkReportCard<SHCodeBlock>(reports: bubble.workReports, at: bubble.sentAt).equatable()
+                        } else if let capture = bubble.capture {
                             // The images it carries are the agent's (its contact sheet and frames): never drawn here.
                             SHUserBubble(capture.note, attachments: [],
                                          timestamp: bubble.caption, note: position == bubbles.count - 1 ? note : nil) {
@@ -92,7 +97,9 @@ struct UserTurnView: View, Equatable {
                             }
                         }
                     }
-                    .opacity(bubble.pending ? 0.7 : 1)
+                    // A card stands clear of its neighbour; bubbles in a row sit close.
+                    .padding(.top, position > 0 && !(bubble.workReports.isEmpty && bubbles[position - 1].workReports.isEmpty) ? SH.Space.m : 0)
+                    .opacity(bubble.pending && bubble.workReports.isEmpty ? 0.7 : 1)
                     .shAnimation(.hover, value: bubble.pending)
                 }
             }
@@ -242,6 +249,8 @@ struct AgentTurnView<Proposals: View>: View, Equatable {
                 if !refs.isEmpty { SentImages(refs: refs, names: refs.indices.map { "Image \($0 + 1)" }, origin: "Sent by you") }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
+        case .workReports(_, let reports, let sentAt):
+            WorkReportCard<SHCodeBlock>(reports: reports, at: sentAt).equatable()
         case .compaction(let row):
             // Where it happened; Show summary opens what the agent kept in place.
             CompactionItem(row: row)
