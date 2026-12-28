@@ -452,6 +452,8 @@ public final class SessionServer: @unchecked Sendable {
     /// actor; the completion may be called from any thread. `nil` handler
     /// (headless server, tests) rejects the request.
     public var onRemoteCreateAgent: ((RemoteCreateAgentRequest, @escaping (Result<AgentID, RemoteCreateAgentError>) -> Void) -> Void)?
+    /// What this host starts threads with (`serveThreads`), for the threads Fleet starts here (`startFleetThread`). Main actor.
+    var fleetThreadHosting: ThreadHosting?
     /// A remote client's New design (`RemoteDesignRequest.create`): the app makes the design as
     /// its own New design does (the system installed, the agent started with the brief, nothing
     /// selected here) and answers the design and its agent (nil when the agent didn't start).
@@ -2242,18 +2244,24 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
-    /// Changes when `fleetModels` may have. Read with every sample, so no harness is asked for its models here.
+    /// Changes when `fleetLaunchOffer` may have. Read with every sample, so no harness is asked for its models here.
     private var fleetModelsKey: String {
         ([pi.catalog.changeKey, String(harnessOffer.invalidations)] + enabledHarnesses.map(\.rawValue)).joined(separator: "\u{5}")
     }
 
-    /// The models the other Macs may give a thread here: what this Mac's own New thread and `listModels` offer, another
-    /// harness's led by its id (`kestrel:anthropic/…`), so a thread on any harness that is on here can be sent or moved here.
-    /// Blocking, as `offeredModels` is.
-    func fleetModels() -> [String] {
-        let listing = offeredModels(refreshing: true)
-        var seen = Set<String>()
-        return (listing.models + (listing.newThreadModels ?? [])).filter { seen.insert($0).inserted }
+    /// What the other Macs may give a thread here: only what a look at each harness now confirms a new thread can start on
+    /// (`launchInventory`), never the picker's remembered rows, switched-off models or defaults. A harness that couldn't be read is
+    /// named as unverified, not offered and not refused.
+    func fleetLaunchOffer() async -> FleetReadiness.Offer {
+        // A managed harness that is on and whose first look hasn't ended is unknown, and the report never starts that look: it is
+        // made at once without it, and again when the look ends (`fleetModelsKey`).
+        let looking = Set([AgentEngine.codex, .antigravity].filter { engine in
+            guard harnesses[engine] != nil, harnessOffer.enabled(engine) else { return false }
+            return engine == .codex ? harnessOffer.codex.snapshot == nil : harnessOffer.antigravity.snapshot == nil
+        })
+        var offer = FleetReadiness.Offer(await launchInventory(skipping: looking))
+        offer.unverified = (offer.unverified + looking.map(\.rawValue)).sorted()
+        return offer
     }
 
     /// Tests: a token a test's client can present to this host's listener, which takes only a device's or a Mac's own, treated as a
@@ -2288,7 +2296,7 @@ public final class SessionServer: @unchecked Sendable {
                 let providers = FleetCheckProviders(pi: pi, support: supportDirectory)
                 let pressure = fleetPressureMaker?(queue, facts)
                     ?? FleetPressure(queue: queue, clock: clock, localFacts: facts, check: .system(providers: { await providers.answers() }),
-                                     models: { [weak self] in self?.fleetModels() ?? [] })
+                                     offer: { [weak self] in await self?.fleetLaunchOffer() })
                 // iCloud is where a Mac that Bonjour can't reach is found; a build without the entitlement gets a store that says
                 // unavailable, so everything else works as it does without it.
                 let advertises = fleetOptions.advertises && !loopbackNetworkingForTests
@@ -2541,13 +2549,18 @@ public final class SessionServer: @unchecked Sendable {
             },
             defaultModel: { [home = pi.home] in PiConfig.defaultModel(in: home) },
             createThread: { [weak self] request in
-                await withCheckedContinuation { continuation in
-                    self?.queue.async {
-                        guard let self, let handler = self.onRemoteCreateAgent else {
-                            return continuation.resume(returning: .failure(RemoteCreateAgentError("This Mac can't start threads right now.")))
-                        }
-                        self.hopToMain { handler(request) { continuation.resume(returning: $0) } }
-                    } ?? continuation.resume(returning: .failure(RemoteCreateAgentError("host is shutting down")))
+                await self?.startFleetThread(request) ?? .failure(FleetStartFailure(message: "host is shutting down"))
+            },
+            admit: { [weak self] model, thinking in
+                // Unknown is not ready: a host that can't be asked admits nothing.
+                guard let self else { return .checking }
+                do {
+                    _ = try await self.resolveLaunch(model, thinking: try FleetDispatch.thinkingLevel(thinking))
+                    return nil
+                } catch let problem as LaunchInventory.Problem {
+                    return problem
+                } catch {
+                    return .checking
                 }
             },
             sendDesignReferences: { [weak self] agentID, text, references in
@@ -2599,7 +2612,8 @@ public final class SessionServer: @unchecked Sendable {
                 }
                 return FleetThreadFacts(status: agent.status, waitingOn: agent.waitingOn, lastThreadEventAt: thread?.lastTurnEventAt,
                                         completedAt: agent.completedAt, worktree: agent.worktreePath, failure: thread?.turnFailure,
-                                        stopProblem: sessionID.flatMap { self.keptStarts[$0]?.problem } ?? self.unboundStarts[agentID], served: thread?.isServable == true,
+                                        stopProblem: sessionID.flatMap { self.keptStarts[$0]?.problem } ?? self.unboundStarts[agentID],
+                                        alive: thread?.session.isAlive == true, sessionID: sessionID, served: thread?.isServable == true,
                                         waitingOnHelpers: self.isWaitingOnHelpers(agentID))
             },
             threadResult: { [weak self] agentID in

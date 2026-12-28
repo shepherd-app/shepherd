@@ -46,4 +46,21 @@ struct FleetDispatchWireTests {
         #expect(older.problems(needsXcode: false) == ["a Shepherd that runs loop steps"])
         #expect(FleetPlacement.place(host: "Mac mini", macs: [older]) == .refuse(code: FleetDispatchCode.hostNotReady, detail: "a Shepherd that runs loop steps"))
     }
+
+    /// What a Mac can start rides its readiness report: the harnesses it couldn't verify are named apart from the models it lists, an
+    /// empty list (it checked: nothing starts) stays empty, and a report from an older build says neither.
+    @Test func whatAMacCanStartRoundTripsAndAnOlderReportSaysNothingOfIt() throws {
+        let report = FleetReadinessReport(model: "Mac mini", models: ["anthropic/claude-x", "kestrel:openai/gpt-y"], unverifiedHarnesses: ["codex"])
+        #expect(try JSONDecoder().decode(FleetReadinessReport.self, from: JSONEncoder().encode(report)) == report)
+        let none = FleetReadinessReport(models: [])
+        #expect(try JSONDecoder().decode(FleetReadinessReport.self, from: JSONEncoder().encode(none)).models == [])
+        var older = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(report)) as? [String: Any])
+        older["unverifiedHarnesses"] = nil
+        older["models"] = nil
+        let decoded = try JSONDecoder().decode(FleetReadinessReport.self, from: JSONSerialization.data(withJSONObject: older))
+        #expect(decoded.models == nil && decoded.unverifiedHarnesses == nil)
+        // An older Mac reads the new report as the one it knows: the same models, the field it doesn't know left out.
+        struct Older: Decodable { var model: String; var models: [String]? }
+        #expect(try JSONDecoder().decode(Older.self, from: JSONEncoder().encode(report)).models == report.models)
+    }
 }
