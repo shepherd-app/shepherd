@@ -253,7 +253,12 @@ struct BranchCommitSheet: View {
                 }.value
                 vm.branchSheet = nil
                 if push, let branch {
-                    vm.branchGit(id, "Committed \(commit), but couldn’t push \(branch)") { try BranchGit.pushCommitted(cwd: cwd, commit: commit, branch: branch, expected: pushConfirmation) }
+                    if let pushConfirmation {
+                        vm.branchGit(id, "Committed \(commit), but couldn’t push \(branch)") { try BranchGit.pushCommitted(cwd: cwd, commit: commit, branch: branch, amend: amend, expected: pushConfirmation) }
+                    } else {
+                        // The commit stands; without a pre-commit destination nothing pushes.
+                        vm.branchGit(id, "Committed \(commit), but couldn’t push \(branch)") { throw BranchGit.Failure(message: "Refresh the card before pushing.") }
+                    }
                 } else {
                     vm.readCheckoutOnHost(id)
                 }

@@ -234,8 +234,7 @@ extension ShepherdViewModel {
         // An explicit preference that is missing reads no base at all, never origin's default.
         let preference = thread?.changesBase(in: state)
         let (read, conflict, pushConfirmation) = await Task.detached {
-            (BranchCardGitReader.status(cwd: directory, base: preference, changesBase: preference), BranchGit.conflict(cwd: directory),
-             try? BranchGit.confirmPush(cwd: directory, branch: card.branch))
+            BranchCardGitReader.stableRead(cwd: directory, branch: card.branch, base: preference, changesBase: preference)
         }.value
         var status = BranchCardStatus(git: read, conflict: conflict, fetched: read.fetchedAt.map { ForgePresentation.ago($0) },
                                       pushConfirmation: pushConfirmation)
@@ -269,10 +268,13 @@ extension ShepherdViewModel {
         case .fetch: fetchOrigin(id)
         case .push:
             guard let card = branchCard(id), let cwd = card.directory else { return }
+            // A missing confirmation never authorizes an unbound push: read again first.
+            guard let expected = branchCardStores[id]?.status?.pushConfirmation else {
+                actionError = ActionError(title: "Couldn’t push \(card.branch)", message: "Refresh the card before pushing.")
+                return
+            }
             let store = branchCardStores[id]
             store?.pushing = max(1, store?.status?.git.ahead ?? 1)
-            // Push to the destination the card showed: a changed origin refuses even when it looks safe.
-            let expected = store?.status?.pushConfirmation
             branchGit(id, "Couldn’t push \(card.branch)", finished: { store?.pushing = nil }) { try BranchGit.push(cwd: cwd, branch: card.branch, expected: expected) }
         case .switchBranch(let name):
             guard let cwd = checkoutDirectory(of: id) else { return }

@@ -137,7 +137,7 @@ struct BranchGitTests {
         try git(["remote", "set-url", "--push", "origin", replacement.origin.path], in: repo.clone)
         #expect(throws: BranchGit.Failure.self) { try BranchGit.confirmPush(cwd: cwd, branch: repo.branch()) }
         #expect(throws: BranchGit.Failure.self) {
-            try BranchGit.pushCommitted(cwd: cwd, commit: commit, branch: before.branch, expected: before)
+            try BranchGit.pushCommitted(cwd: cwd, commit: commit, branch: before.branch, amend: false, expected: before)
         }
         #expect(try git(["branch", "--list", before.branch], in: replacement.origin).isEmpty)
         #expect(try repo.head() == commit)
@@ -146,7 +146,7 @@ struct BranchGitTests {
         try git(["remote", "set-url", "--push", "origin", replacement.origin.path], in: repo.clone)
         _ = try BranchGit.confirmPush(cwd: cwd, branch: repo.branch())
         #expect(throws: BranchGit.Failure.self) {
-            try BranchGit.pushCommitted(cwd: cwd, commit: commit, branch: before.branch, expected: before)
+            try BranchGit.pushCommitted(cwd: cwd, commit: commit, branch: before.branch, amend: false, expected: before)
         }
         #expect(try git(["branch", "--list", before.branch], in: replacement.origin).isEmpty)
     }
@@ -184,6 +184,176 @@ struct BranchGitTests {
         let reread = try BranchGit.confirmPush(cwd: cwd, branch: branch)
         try BranchGit.push(cwd: cwd, branch: branch, expected: reread)
         #expect(try git(["rev-parse", branch], in: other.origin) == git(["rev-parse", "HEAD"], in: repo.clone))
+    }
+
+    @Test func commitAndPushSendsExactlyTheProducedCommit() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        let before = try BranchGit.confirmPush(cwd: cwd, branch: branch)
+        try "change\n".write(to: repo.clone.appendingPathComponent("ledger.go"), atomically: true, encoding: .utf8)
+        let commit = try BranchGit.commit(cwd: cwd, paths: ["ledger.go"], message: "Emit refunds", amend: false)
+        try BranchGit.pushCommitted(cwd: cwd, commit: commit, branch: branch, amend: false, expected: before)
+        #expect(try git(["rev-parse", branch], in: repo.origin) == git(["rev-parse", "HEAD"], in: repo.clone))
+        #expect(try git(["rev-list", "--count", "@{upstream}..HEAD"], in: repo.clone).trimmingCharacters(in: .whitespacesAndNewlines) == "0")
+    }
+
+    @Test func amendAndPushReplacesOnlyTheConfirmedTip() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try repo.commit("new", "ours", in: repo.clone)
+        let before = try BranchGit.confirmPush(cwd: cwd, branch: branch)
+        let commit = try BranchGit.commit(cwd: cwd, paths: [], message: "Better message", amend: true)
+        try BranchGit.pushCommitted(cwd: cwd, commit: commit, branch: branch, amend: true, expected: before)
+        #expect(try git(["rev-parse", branch], in: repo.origin) == git(["rev-parse", "HEAD"], in: repo.clone))
+        #expect(try git(["log", "-1", "--format=%s", branch], in: repo.origin).trimmingCharacters(in: .whitespacesAndNewlines) == "Better message")
+    }
+
+    @Test func commitAndPushRefusesAnInterveningCommit() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        let before = try BranchGit.confirmPush(cwd: cwd, branch: branch)
+        try repo.commit("theirs", "agent\n", in: repo.clone)
+        try "ours\n".write(to: repo.clone.appendingPathComponent("ours.txt"), atomically: true, encoding: .utf8)
+        let commit = try BranchGit.commit(cwd: cwd, paths: ["ours.txt"], message: "Ours", amend: false)
+        #expect(throws: BranchGit.Failure.self) {
+            try BranchGit.pushCommitted(cwd: cwd, commit: commit, branch: branch, amend: false, expected: before)
+        }
+        #expect(try git(["branch", "--list", branch], in: repo.origin).isEmpty)
+    }
+
+    @Test func cardReadRetriesASwapDuringRead() throws {
+        let repo = try Clone(), other = try Clone()
+        defer { repo.remove(); other.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try repo.commit("new", "ours", in: repo.clone)
+        try BranchGit.push(cwd: cwd, branch: branch)
+        try repo.commit("more", "ours", in: repo.clone)
+        var swapped = false
+        let read = BranchCardGitReader.stableRead(cwd: cwd, branch: branch, base: "main", changesBase: nil) { _ in
+            if !swapped {
+                swapped = true
+                try? git(["remote", "set-url", "origin", other.origin.path], in: repo.clone)
+            }
+        }
+        let bound = try #require(read.pushConfirmation)
+        let fresh = try BranchGit.confirmPush(cwd: cwd, branch: branch)
+        #expect(bound == fresh)
+        try BranchGit.push(cwd: cwd, branch: branch, expected: bound)
+        #expect(try git(["rev-parse", branch], in: other.origin) == git(["rev-parse", "HEAD"], in: repo.clone))
+    }
+
+    @Test func cardReadBindsNothingWhenCheckoutKeepsMoving() throws {
+        let repo = try Clone(), other = try Clone()
+        defer { repo.remove(); other.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        var useOther = false
+        let read = BranchCardGitReader.stableRead(cwd: cwd, branch: branch, base: "main", changesBase: nil) { _ in
+            useOther.toggle()
+            try? git(["remote", "set-url", "origin", (useOther ? other.origin : repo.origin).path], in: repo.clone)
+        }
+        #expect(read.pushConfirmation == nil)
+        #expect(read.git.sync?.branch == branch)
+    }
+
+    @Test func pushRefusesAnOriginSwapAfterValidation() throws {
+        let repo = try Clone(), other = try Clone()
+        defer { repo.remove(); other.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try repo.commit("new", "ours", in: repo.clone)
+        try BranchGit.push(cwd: cwd, branch: branch)
+        try repo.commit("more", "ours", in: repo.clone)
+        let expected = try BranchGit.confirmPush(cwd: cwd, branch: branch)
+        #expect(throws: BranchGit.Failure.self) {
+            try BranchGit.push(cwd: cwd, branch: branch, expected: expected) { phase in
+                if phase == .afterValidation {
+                    try? git(["remote", "set-url", "origin", other.origin.path], in: repo.clone)
+                }
+            }
+        }
+        #expect(try git(["branch", "--list", branch], in: other.origin).isEmpty)
+    }
+
+    @Test func pushRefusesABranchRefSwapAfterValidation() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try repo.commit("new", "ours", in: repo.clone)
+        try BranchGit.push(cwd: cwd, branch: branch)
+        try repo.commit("more", "ours", in: repo.clone)
+        let published = try git(["rev-parse", branch], in: repo.origin)
+        let main = try git(["rev-parse", "main"], in: repo.clone).trimmingCharacters(in: .whitespacesAndNewlines)
+        let expected = try BranchGit.confirmPush(cwd: cwd, branch: branch)
+        #expect(throws: BranchGit.Failure.self) {
+            try BranchGit.push(cwd: cwd, branch: branch, expected: expected) { phase in
+                if phase == .afterValidation {
+                    try? git(["update-ref", "refs/heads/\(branch)", main], in: repo.clone)
+                }
+            }
+        }
+        #expect(try git(["rev-parse", branch], in: repo.origin) == published)
+    }
+
+    @Test func pushSendsTheValidatedCommitDespiteAPostGateRefSwap() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try repo.commit("new", "ours", in: repo.clone)
+        try BranchGit.push(cwd: cwd, branch: branch)
+        try repo.commit("more", "ours", in: repo.clone)
+        let validated = try repo.head()
+        let main = try git(["rev-parse", "main"], in: repo.clone).trimmingCharacters(in: .whitespacesAndNewlines)
+        let expected = try BranchGit.confirmPush(cwd: cwd, branch: branch)
+        try BranchGit.push(cwd: cwd, branch: branch, expected: expected) { phase in
+            if phase == .beforeTransport {
+                try? git(["update-ref", "refs/heads/\(branch)", main], in: repo.clone)
+            }
+        }
+        #expect(try git(["rev-parse", branch], in: repo.origin).trimmingCharacters(in: .whitespacesAndNewlines) == validated)
+        #expect(try repo.head() == main, "the swap really landed after the gate")
+    }
+
+    @Test func pushRefusesURLRewriting() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try git(["config", "url.https://example.invalid/.insteadOf", "https://example.com/"], in: repo.clone)
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.confirmPush(cwd: cwd, branch: branch) }
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.push(cwd: cwd, branch: branch) }
+    }
+
+    @Test func pushFailureHidesOriginMarkers() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try repo.commit("new", "ours", in: repo.clone)
+        try BranchGit.push(cwd: cwd, branch: branch)
+        try repo.commit("more", "ours", in: repo.clone)
+        let marked = "http://sender:MARKER1@127.0.0.1:1/repo?token=MARKER2"
+        try git(["remote", "set-url", "origin", marked], in: repo.clone)
+        try git(["remote", "set-url", "--push", "origin", marked], in: repo.clone)
+        do {
+            try BranchGit.push(cwd: cwd, branch: branch)
+            Issue.record("expected the push to fail")
+        } catch let failure as BranchGit.Failure {
+            #expect(!failure.message.contains("MARKER1") && !failure.message.contains("MARKER2"))
+            #expect(!failure.message.contains("127.0.0.1"))
+        }
+    }
+
+    @Test func firstPublishCheckHidesOriginMarkers() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try git(["remote", "set-url", "origin", repo.clone.path + "-MARKER3-missing"], in: repo.clone)
+        do {
+            try BranchGit.push(cwd: cwd, branch: branch)
+            Issue.record("expected the push to fail")
+        } catch let failure as BranchGit.Failure {
+            #expect(!failure.message.contains("MARKER3"))
+        }
     }
 
     @Test func trackingAnotherBranchOrMissingTipDoesNotPush() throws {
