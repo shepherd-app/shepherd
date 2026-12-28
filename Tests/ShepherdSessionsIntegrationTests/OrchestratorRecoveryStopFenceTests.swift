@@ -26,16 +26,21 @@ struct OrchestratorRecoveryStopFenceTests {
                 let index = try #require(state.agents.firstIndex { $0.id == worker.agent.id })
                 state.agents[index].piSessionID = ready.piSessionID
             }
+            let owner = try await PiAgent.launch(on: host, engine: .kestrel)
+            try await owner.bindPane()
+            let ownerReady = try await owner.ready()
             let space = try #require(host.server.state.spaces.first { $0.id == worker.agent.spaceID })
-            let owner = Fixture.agent(in: space, name: "Lead")
             var orchestrator = OrchestratorLead()
             let work = try orchestrator.add(.init(title: "Recover worker", brief: "Continue the interrupted work.", spaceID: space.id), at: Date())
             let claimed = orchestrator.claim(work, thread: worker.agent.id, branch: "recovery", at: Date())
             let started = orchestrator.started(work, thread: worker.agent.id, model: nil)
             #expect(claimed && started)
-            var ownerAgent = owner.agent
-            ownerAgent.orchestrator = orchestrator
-            try await host.server.addAgent(ownerAgent, withTab: owner.tab)
+            let leadRecord = orchestrator
+            try await host.server.commitStateOffQueue { state in
+                let index = try #require(state.agents.firstIndex { $0.id == owner.agent.id })
+                state.agents[index].piSessionID = ownerReady.piSessionID
+                state.agents[index].orchestrator = leadRecord
+            }
             let hosting = ThreadHosting(defaults: {
                 ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
                                        worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
@@ -44,7 +49,7 @@ struct OrchestratorRecoveryStopFenceTests {
                 host.server.serveThreads(hosting)
                 host.server.serveOrchestrators(hosting)
             }
-            return Setup(host: host, worker: worker, lead: ownerAgent.id, work: work)
+            return Setup(host: host, worker: worker, lead: owner.agent.id, work: work)
         } catch {
             host.stop()
             throw error
