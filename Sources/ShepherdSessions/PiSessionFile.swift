@@ -1,3 +1,4 @@
+import Compression
 import CryptoKit
 import Foundation
 import ImageIO
@@ -625,10 +626,53 @@ public enum PiSessionFile {
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
               NativeImage.fitsPixelBound(width: width, height: height),
+              // ImageIO forgives a bad checksum or zlib header, so PNGs face a strict stream check too: headers and
+              // checksums alone still don't prove the pixels. Bounded by the byte count and pixel dimensions above.
+              mimeType != "image/png" || Self.pngStreamIsIntact(data, width: width, height: height),
               // Headers alone don't prove an image: the compressed pixels must decode. Bounded above by the byte
               // count and the pixel dimensions, off the main actor with the rest of install validation.
               CGImageSourceCreateImageAtIndex(source, 0, nil) != nil else { return nil }
         return (mimeType, width, height)
+    }
+
+    /// A PNG's compressed stream, strictly: every chunk's checksum verifies, and the IDAT payload inflates under a
+    /// strict decoder into the bounded pixel buffer. Catches corrupt pixels a lenient decoder would still draw.
+    private static func pngStreamIsIntact(_ data: Data, width: Int, height: Int) -> Bool {
+        guard data.count > 8, data[0..<8].elementsEqual([137, 80, 78, 71, 13, 10, 26, 10] as [UInt8]) else { return false }
+        var payload = Data()
+        var at = 8
+        while at + 12 <= data.count {
+            let length = Int(data[at]) << 24 | Int(data[at + 1]) << 16 | Int(data[at + 2]) << 8 | Int(data[at + 3])
+            guard length >= 0, at + 12 + length <= data.count else { return false }
+            guard Self.crc32(data[(at + 4)..<(at + 8 + length)]) == Self.uint32(data, at: at + 8 + length) else { return false }
+            if data[(at + 4)..<(at + 8)].elementsEqual("IDAT".utf8) { payload.append(data[(at + 8)..<(at + 8 + length)]) }
+            if data[(at + 4)..<(at + 8)].elementsEqual("IEND".utf8) { break }
+            at += 12 + length
+        }
+        guard !payload.isEmpty else { return false }
+        // A scanline per row plus filter bytes, at most four bytes a pixel: the strict decode can't outgrow the pixels.
+        let bound = height + width * height * 4 + 64
+        var decoded = Data(count: bound)
+        let inflated = decoded.withUnsafeMutableBytes { dst in
+            payload.withUnsafeBytes { src in
+                compression_decode_buffer(dst.baseAddress!, bound, src.baseAddress!, payload.count, nil, COMPRESSION_ZLIB)
+            }
+        }
+        return inflated > 0
+    }
+
+    /// IEEE CRC-32, as PNG chunks carry it.
+    private static func crc32(_ bytes: Data) -> UInt32 {
+        var crc: UInt32 = 0xFFFF_FFFF
+        for byte in bytes {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 { crc = (crc & 1) == 1 ? (crc >> 1) ^ 0xEDB8_8320 : crc >> 1 }
+        }
+        return crc ^ 0xFFFF_FFFF
+    }
+
+    private static func uint32(_ data: Data, at offset: Int) -> UInt32 {
+        UInt32(data[offset]) << 24 | UInt32(data[offset + 1]) << 16 | UInt32(data[offset + 2]) << 8 | UInt32(data[offset + 3])
     }
 
     /// Use Pi's active context, including compaction and edits. Plain text export omits

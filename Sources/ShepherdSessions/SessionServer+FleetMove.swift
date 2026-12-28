@@ -124,6 +124,13 @@ extension SessionServer {
                 do {
                     try await Task.detached { try KestrelSessionFile.install(packed, engine: kestrel, sessionID: sessionID, cwd: cwd, note: note) }.value
                 } catch { throw RemoteCreateAgentError("This Mac couldn't keep the conversation: \(error)") }
+            } else {
+                // No transcript installs nothing: clear a previous attempt's files for this id, so the native check
+                // reads what arrived (nothing) instead of stale bytes. Best-effort, like the install's own pre-clean.
+                let target = KestrelSessionFile.sessionURL(sessionID: sessionID, cwd: cwd, home: kestrel.home)
+                for url in [target, KestrelSessionFile.transcript(beside: target)] {
+                    try? FileManager.default.removeItem(at: url)
+                }
             }
         }
         // The conversation that arrived, by the id it is kept under (the thread's own when it names no other), is what pi resumes: its
@@ -184,16 +191,25 @@ extension SessionServer {
         config.nameIsFinal = moved.nameIsFinal
         config.pushMuted = moved.pushMuted
         config.lastActiveAt = moved.lastActiveAt
-        if existing != nil {
+        if let tombstone = existing {
             let admission = try await launchAdmission(config, id: agentID)
             // The carried authority alone, before the tombstone is revived: a changed sign-in or transcript refuses here,
             // with the thread still live where it was, instead of reviving a thread whose start would fail it.
             try LaunchFence.checkAuthority(key: admission.key, resume: admission.resume,
                                            kestrelResume: admission.kestrelResume, offer: harnessOffer)
+            let reviveCwd = state.tabs.first { $0.id == tombstone.tabID }?.layout.leaf(withID: tombstone.paneID ?? PaneID())?.cwd
             try await reviveMovedThread(agentID, request: request, moved: moved, space: space, cwd: cwd, branch: branch,
                                         admitted: admission.config, engine: admission.engine)
-            await startThreadPi(agentID, hosting: hosting, key: admission.key, resume: admission.resume,
-                                kestrelResume: admission.kestrelResume)
+            do {
+                try await startThreadPi(agentID, hosting: hosting, key: admission.key, resume: admission.resume,
+                                        kestrelResume: admission.kestrelResume, strict: true)
+            } catch {
+                // Marked failures keep the thread here saying why, like a new move; an unmarked one (a fence the start
+                // tripped after the revive) rolls the revive back and refuses, so exactly one Mac owns a live copy.
+                if state.agents.first(where: { $0.id == agentID })?.lastFailure != nil { return agentID }
+                await rollbackRevive(agentID, to: tombstone, cwd: reviveCwd)
+                throw error
+            }
             return agentID
         }
         do {
@@ -241,6 +257,32 @@ extension SessionServer {
                     if let paneID { state.tabs[tabIndex].layout = state.tabs[tabIndex].layout.updatingLeaf(paneID) { $0.cwd = cwd; $0.sessionID = nil } }
                 }
             }
+        }
+    }
+
+    /// Undoes a revive whose start was refused without marking the thread: the ownership fields go back to the tombstone,
+    /// so the refused move's sender takes the thread back instead of two Macs owning a live copy. Admitted metadata
+    /// (model, space) stays as revived; the next move re-stages it.
+    @MainActor
+    func rollbackRevive(_ agentID: AgentID, to tombstone: Agent, cwd: String?) async {
+        do {
+            try await enqueue { [weak self] in
+                guard let self, self.store.state.agents.contains(where: { $0.id == agentID }) else { return }
+                try self.mutateState { state in
+                    guard let index = state.agents.firstIndex(where: { $0.id == agentID }) else { return }
+                    state.agents[index].movedTo = tombstone.movedTo
+                    state.agents[index].movedFrom = nil
+                    state.agents[index].status = tombstone.status
+                    state.agents[index].lastFailure = tombstone.lastFailure
+                    let tabID = state.agents[index].tabID
+                    if let cwd, let paneID = state.agents[index].paneID,
+                       let tabIndex = state.tabs.firstIndex(where: { $0.id == tabID }) {
+                        state.tabs[tabIndex].layout = state.tabs[tabIndex].layout.updatingLeaf(paneID) { $0.cwd = cwd }
+                    }
+                }
+            }
+        } catch {
+            ShepherdLog.warning("rollback of revived \(agentID) failed: \(error)")
         }
     }
 }

@@ -833,6 +833,63 @@ struct FleetMoveTests {
         #expect(try #require(Self.copy(of: agent.id, on: b)).movedTo == nil)
     }
 
+    /// A revived thread whose pi exits before it serves is kept like any thread whose pi died: the move is done, the
+    /// thread is live with its stop problem recorded and its failure marked (the mark lands after the stop), and the
+    /// Mac that sent it holds only its tombstone. Exactly one live copy; a silent stop refuses nothing.
+    @Test func aRevivedThreadWhosePiExitsIsKeptWithItsStopProblem() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let (agent, _) = try await Self.thread(on: a)
+        let out = try await Self.move(agent.id, from: a, to: "Mac mini")
+        try await Self.finish(out.id, from: a)
+        // Control: a clean return lands, the tombstone revived.
+        let home = try await Self.move(agent.id, from: b, to: "MacBook Pro")
+        try await Self.finish(home.id, from: b)
+        #expect(Self.copy(of: agent.id, on: a)?.movedTo == nil, "control: the clean return landed")
+        let away = try await Self.move(agent.id, from: a, to: "Mac mini")
+        try await Self.finish(away.id, from: a)
+        let held = try #require(Self.copy(of: agent.id, on: b))
+        // Poison: the worktree carries a startup config that makes the revived pi exit at once.
+        let heldWorktree = try #require(held.worktreePath)
+        try Data(#"{"exit":1,"stderr":"Error: poisoned startup"}"#.utf8)
+            .write(to: URL(fileURLWithPath: heldWorktree).appendingPathComponent("stub-pi-startup.json"))
+        let back = try await Self.move(agent.id, from: b, to: "MacBook Pro")
+        try await Self.finish(back.id, from: b)
+        let ended = try #require(Self.moves(b).first { $0.id == back.id })
+        #expect(ended.state == .done, "the move went; a silent stop refuses nothing")
+        try await FleetDispatchTests.wait("the revived pi's failure marked") {
+            Self.copy(of: agent.id, on: a)?.lastFailure != nil
+        }
+        let kept = try #require(Self.copy(of: agent.id, on: a))
+        let servable = await a.server.enqueueValue { @Sendable in a.server.rpcThread(forAgent: agent.id)?.isServable }
+        let stopProblem = await a.server.enqueueValue { @Sendable in a.server.fleet?.dispatch.host.threadFacts(agent.id)?.stopProblem != nil }
+        #expect(kept.movedTo == nil && servable != true && stopProblem, "live here, its pi dead, its stop recorded")
+        #expect(Self.copy(of: agent.id, on: b)?.movedTo != nil, "the sender holds only its tombstone")
+    }
+
+    /// Rolling a revive back restores the tombstone's ownership on real state: the thread is a tombstone again, its
+    /// pane back where it was, while admitted metadata stays as revived for the next move to re-stage.
+    @Test func aRolledBackReviveRestoresTheTombstone() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let (agent, _) = try await Self.thread(on: a)
+        let out = try await Self.move(agent.id, from: a, to: "Mac mini")
+        try await Self.finish(out.id, from: a)
+        let tombstone = try #require(Self.copy(of: agent.id, on: a))
+        #expect(tombstone.movedTo != nil)
+        let home = try await Self.move(agent.id, from: b, to: "MacBook Pro")
+        try await Self.finish(home.id, from: b)
+        let revived = try #require(Self.copy(of: agent.id, on: a))
+        #expect(revived.movedTo == nil, "control: the return revived the tombstone")
+        await a.server.rollbackRevive(agent.id, to: tombstone, cwd: "/original/place")
+        let rolled = try #require(Self.copy(of: agent.id, on: a))
+        #expect(rolled.movedTo != nil && rolled.movedFrom == nil, "ownership is the tombstone's again")
+        #expect(rolled.status == tombstone.status && rolled.lastFailure == tombstone.lastFailure)
+        #expect(rolled.model == revived.model, "admitted metadata stays as revived")
+        let rolledCwd = a.server.state.tabs.first { $0.id == rolled.tabID }?.layout.leaf(withID: rolled.paneID ?? PaneID())?.cwd
+        #expect(rolledCwd == "/original/place", "its pane goes back where it was")
+    }
+
     // MARK: A model the other Mac can't start
 
     /// What the moved thread and both Macs hold once a move ended without the thread going: the thread whole where it was, with no

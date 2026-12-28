@@ -576,14 +576,22 @@ extension SessionServer {
         // need a usable Pi seed. Both routes still require live launch authority.
         var seedProof: PiResume?
         var native: KestrelResume?
-        if let supplied = config.piSessionID, !supplied.isEmpty, let engine, engine != .pi {
+        // A moved Kestrel thread whose session is named by its own id carries no separate session id: the reserved
+        // agent id addresses its installed conversation for the native check, like a supplied one.
+        var supplied = config.piSessionID
+        if (supplied == nil || supplied?.isEmpty == true), config.movedFrom != nil, engine == .kestrel {
+            supplied = config.reservedAgentID?.rawValue
+        }
+        if let supplied, !supplied.isEmpty, let engine, engine != .pi {
             let cwd = (config.workingDirectory as NSString).expandingTildeInPath
             if engine == .kestrel, let home = kestrelEngine?.home {
                 native = try await Task.detached {
                     try KestrelResume.capture(session: supplied, cwd: cwd, home: home)
                 }.value
             }
-            if native == nil {
+            // Moves never seed from a local file here: a moved thread without installed files starts fresh, like a
+            // divider-only Pi move, instead of reading whatever a previous id left behind.
+            if native == nil, config.movedFrom == nil {
                 seedProof = await Task.detached { [pi] in
                     PiResume.capture(session: supplied, cwd: cwd, root: pi.sessionsRoot)
                 }.value

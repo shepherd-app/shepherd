@@ -626,7 +626,7 @@ final class OrchestratorDesk {
         let runs = if let session { await server.sessionInfo(sessionID: session)?.isAlive == true } else { false }
         guard stillWanted() else { return .unavailable }
         if runs, wake != nil { return .unavailable } // retry undelivered news on the next idle event or tick
-        if !runs { await server.startThreadPi(id, hosting: hosting) }
+        if !runs { try? await server.startThreadPi(id, hosting: hosting) }
         // Its extensions connect a moment after it starts. Under the tools' own 30 seconds.
         let deadline = ContinuousClock.now + .seconds(25)
         for _ in 0..<50 {

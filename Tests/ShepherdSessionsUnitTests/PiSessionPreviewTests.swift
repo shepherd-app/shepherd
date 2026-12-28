@@ -570,17 +570,59 @@ struct PiMoveHistoryTests {
     }
 
     @Test func corruptPixelsWithValidHeadersCannotProveResume() throws {
-        // IHDR intact (properties read), IDAT corrupted (pixels don't decode): headers must not suffice.
+        // Valid metadata and a recomputed-valid checksum, but the compressed bytes lie: only decoding the pixels rejects it.
         let png = try #require(Data(base64Encoded: Self.validPNG))
         #expect(png.count == 68)
-        var corrupt = png
-        corrupt[40] ^= 0xFF
-        corrupt[41] ^= 0xFF
+        let corrupt = try #require(Self.pngFlippingFirstIDATByte(png))
         let body = #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":[{"type":"image","mimeType":"image/png","data":"\#(corrupt.base64EncodedString())"}]}}"#
         let outcome = try runMove(body)
         defer { outcome.remove() }
         #expect(!outcome.installResumes, "corrupt pixels on install")
         #expect(!outcome.reopenResumes, "corrupt pixels on reopen")
+    }
+
+    @Test func corruptChecksumCannotProveResume() throws {
+        // Same flipped byte, but the stale checksum convicts it before the pixels are even decoded.
+        let png = try #require(Data(base64Encoded: Self.validPNG))
+        let corrupt = try #require(Self.pngFlippingFirstIDATByte(png, recomputeChecksum: false))
+        let body = #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":[{"type":"image","mimeType":"image/png","data":"\#(corrupt.base64EncodedString())"}]}}"#
+        let outcome = try runMove(body)
+        defer { outcome.remove() }
+        #expect(!outcome.installResumes, "stale checksum on install")
+        #expect(!outcome.reopenResumes, "stale checksum on reopen")
+    }
+
+    /// `png` with the first IDAT data byte (offset 41) flipped and the chunk checksum recomputed: headers and CRC pass,
+    /// the zlib header doesn't decode.
+    private static func pngFlippingFirstIDATByte(_ png: Data, recomputeChecksum: Bool = true) -> Data? {
+        guard png.count > 8, png[0..<8].elementsEqual([137, 80, 78, 71, 13, 10, 26, 10] as [UInt8]) else { return nil }
+        var out = png
+        var at = 8
+        while at + 8 <= out.count {
+            let length = Int(out[at]) << 24 | Int(out[at + 1]) << 16 | Int(out[at + 2]) << 8 | Int(out[at + 3])
+            guard length >= 0, at + 12 + length <= out.count else { return nil }
+            if out[(at + 4)..<(at + 8)].elementsEqual("IDAT".utf8) {
+                guard length >= 1, at + 8 == 41 else { return nil }
+                out[at + 8] ^= 0xFF
+                if recomputeChecksum {
+                    let checksum = Self.crc32(out[(at + 4)..<(at + 8 + length)])
+                    for i in 0..<4 { out[at + 8 + length + i] = UInt8((checksum >> (24 - 8 * i)) & 0xFF) }
+                }
+                return out
+            }
+            at += 12 + length
+        }
+        return nil
+    }
+
+    /// IEEE CRC-32, as PNG chunks carry it.
+    private static func crc32(_ bytes: Data) -> UInt32 {
+        var crc: UInt32 = 0xFFFF_FFFF
+        for byte in bytes {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 { crc = (crc & 1) == 1 ? (crc >> 1) ^ 0xEDB8_8320 : crc >> 1 }
+        }
+        return crc ^ 0xFFFF_FFFF
     }
 
     @Test func oversizedImagePayloadCannotProveResume() throws {
