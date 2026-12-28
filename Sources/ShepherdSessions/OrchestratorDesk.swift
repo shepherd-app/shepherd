@@ -748,11 +748,6 @@ final class OrchestratorDesk {
             interrupted[worker] = attempt
         }
         let checkpoint = saved?.sessionID == attempt.conversation ? saved : nil
-        if let operation = attempt.item.continuation?.operation,
-           checkpoint?.items.contains(where: { $0.entry.id == operation }) == true {
-            cancelContinuation(worker)
-            return
-        }
         if let wake = OrchestratorWake.continuation(attempt),
            await server.enqueueValue({ [server] in
                guard wake.receiptCurrent(on: server, for: worker), let thread = server.rpcThread(forAgent: worker) else { return false }
@@ -761,10 +756,14 @@ final class OrchestratorDesk {
             cancelContinuation(worker)
             return
         }
-        // A durable queue already owns the next input. An unresolved write-ahead send or a
-        // paused/failed recovery is uncertain, so leave it for the person to inspect.
-        if checkpoint?.items.isEmpty == false || checkpoint?.paused == true || (checkpoint?.attempts ?? 0) >= AgentRecoveryStore.attemptLimit
-            || checkpoint?.pending.isEmpty == false || checkpoint?.operationID != nil {
+        let queuedContinuation = attempt.item.continuation.map { continuation in
+            checkpoint?.items.contains { $0.entry.id == continuation.operation } == true
+        } ?? false
+        // A paused queue with no consumed receipt is uncertain, even if it contains this operation ID.
+        // Keep the queue intact and ask the person before any continuation can be sent.
+        if checkpoint?.paused == true || (checkpoint?.attempts ?? 0) >= AgentRecoveryStore.attemptLimit
+            || checkpoint?.pending.isEmpty == false || checkpoint?.operationID != nil
+            || (checkpoint?.items.isEmpty == false && !queuedContinuation) {
             let original = attempt
             await note(attempt.leadID) { lead, now in
                 guard original.matches(lead) else { return }
@@ -774,6 +773,9 @@ final class OrchestratorDesk {
             cancelContinuation(worker)
             return
         }
+        // An unpaused queue already owns this operation. It is not transcript delivery evidence,
+        // but it still must not be replayed as a second continuation.
+        if queuedContinuation { cancelContinuation(worker); return }
         if attempt.item.continuation == nil {
             let original = attempt, operation = UUID()
             guard let reserved = try? await change(attempt.leadID, { lead, _ in

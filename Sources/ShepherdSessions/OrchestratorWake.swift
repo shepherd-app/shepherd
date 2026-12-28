@@ -201,7 +201,13 @@ struct OrchestratorWake: Sendable {
                 || thread.live.contains { $0.kind == .user && matches($0.value) }
                 || thread.history.contains(where: matches)
         }
-        // A continuation has no worker envelope; only it may use an origin ID alone.
+        if interrupted != nil {
+            // Queue presence can be paused and unsent. The caller inspects its checkpoint separately;
+            // only the operation map, durable origin, or transcript proves this continuation landed.
+            return thread.operationsByEntry.values.contains(operation)
+                || thread.origins.values.contains { $0.operationID == operation }
+                || thread.history.contains { $0.operationID == operation }
+        }
         return thread.items.contains { $0.entry.id == operation } || thread.operationsByEntry.values.contains(operation)
             || thread.origins.values.contains { $0.operationID == operation }
             || thread.history.contains { $0.operationID == operation }
