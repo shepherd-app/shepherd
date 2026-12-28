@@ -1077,7 +1077,8 @@ struct Composer: View, Equatable {
                     return .handled
                 }
                 // ↑ in an empty composer edits the last queued message.
-                guard store.draft.isEmpty, menu == nil, projectUpNext == nil, queueStack.editLast(store: store) else { return .ignored }
+                guard store.draft.isEmpty, menu == nil, projectUpNext == nil,
+                      queueStack.editLast(store: store, allowsLocalReview: allowsLocalFiles) else { return .ignored }
                 return .handled
             }
             .onComposerKey(.downArrow) {

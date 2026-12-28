@@ -42,6 +42,12 @@ struct QueueSteerNowTests {
         }
     }
 
+    @Test func aRemoteReviewedRowHasNoInspectionOrMutationControls() async {
+        await #expect(processExitsWith: .success) {
+            await recordingErrors { try await Self.remoteReviewedRowHasNoInspectionOrMutationControls() }
+        }
+    }
+
     @MainActor
     private final class Log {
         var steered = 0
@@ -139,7 +145,8 @@ struct QueueSteerNowTests {
         try await thread.waitUntilReady()
         #expect(!thread.state.canRetryLocalReview(message), "an attachment must be opened before Retry is enabled")
         let actions = ControlPress.actions(onLabelContaining: "Queued 1 of 1", under: thread.window.host)
-        #expect(actions.contains("Retry") && !actions.contains("Steer now"), "the reviewed row exposes local Retry only: \(actions)")
+        #expect(Set(actions) == ["Retry", "Edit", "Delete", "Move up", "Move down", "Open remote.png"],
+                "the owning Mac keeps inspection, edit, delete, reorder, and explicit Retry: \(actions)")
 
         try ControlPress.perform("Open remote.png", onLabelContaining: "Queued 1 of 1", under: thread.window.host)
         try await eventuallyOnMain("the remote attachment to load and be opened") {
@@ -181,7 +188,35 @@ struct QueueSteerNowTests {
         defer { remote.close() }
         try await remote.waitUntilReady()
         let remoteActions = ControlPress.actions(onLabelContaining: "Queued 1 of 1", under: remote.window.host)
-        #expect(!remoteActions.contains("Retry") && !remoteActions.contains("Send now") && !remoteActions.contains("Steer now"),
-                "a remote host view exposes no reviewed send action")
+        #expect(remoteActions.isEmpty, "a remote host view exposes no reviewed row actions: \(remoteActions)")
+    }
+
+    @MainActor
+    static func remoteReviewedRowHasNoInspectionOrMutationControls() async throws {
+        AccessibilityNode.enable()
+        let reviewedID = UUID()
+        let token = String(repeating: "c", count: 64)
+        let reviewed = NativeQueuedMessage(id: reviewedID, text: "held remote attachment",
+            images: [NativeQueuedImage(mimeType: "image/png", name: "remote.png")],
+            sentAt: 0, localReviewToken: token)
+        let normal = NativeQueuedMessage(id: UUID(), text: "ordinary queued message", sentAt: 0)
+        let thread = QueueThread(queue: [reviewed, normal], allowsLocalFiles: false)
+        defer { thread.close() }
+        try await thread.waitUntilReady()
+
+        let reviewedActions = ControlPress.actions(onLabelContaining: "Queued 1 of 2", under: thread.window.host)
+        #expect(reviewedActions.isEmpty, "a remote held row has no accessibility open, edit, delete, move, or retry: \(reviewedActions)")
+        let normalActions = ControlPress.actions(onLabelContaining: "Queued 2 of 2", under: thread.window.host)
+        #expect(Set(normalActions) == ["Steer now", "Edit", "Delete", "Move up", "Move down"],
+                "ordinary queue controls remain available: \(normalActions)")
+
+        thread.state.delete(reviewedID, store: thread.store)
+        thread.state.edit(reviewedID, store: thread.store)
+        #expect(!thread.state.move(reviewedID, by: 1, store: thread.store))
+        thread.state.clear(store: thread.store)
+        #expect(thread.state.rows.map(\.id) == [reviewedID.uuidString, normal.id.uuidString],
+                "the remote held row and ordinary rows remain visible; Clear cannot remove the held row optimistically")
+        #expect(thread.host.actions.isEmpty, "remote held-row interactions are not sent to the host")
+
     }
 }
