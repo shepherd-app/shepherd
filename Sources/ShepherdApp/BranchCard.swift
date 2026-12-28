@@ -60,6 +60,8 @@ struct BranchCardStatus: Equatable, Sendable {
     var conflict: BranchGit.Conflict?
     /// "2m ago", when it last fetched, made as the card reads so it moves on with each read.
     var fetched: String?
+    /// The push destination this read showed, for Push to bind to; nil when pushing was unsafe then.
+    var pushConfirmation: BranchGit.PushConfirmation?
 }
 
 enum BranchCardAction: Equatable {
@@ -231,10 +233,11 @@ extension ShepherdViewModel {
         // The thread's base preference, worktree override else space: the only base the card reads or offers.
         // An explicit preference that is missing reads no base at all, never origin's default.
         let preference = thread?.changesBase(in: state)
-        let (read, conflict) = await Task.detached {
-            (BranchCardGitReader.status(cwd: directory, base: preference, changesBase: preference), BranchGit.conflict(cwd: directory))
+        let (read, conflict, pushConfirmation) = await Task.detached {
+            BranchCardGitReader.stableRead(cwd: directory, branch: card.branch, base: preference, changesBase: preference)
         }.value
-        var status = BranchCardStatus(git: read, conflict: conflict, fetched: read.fetchedAt.map { ForgePresentation.ago($0) })
+        var status = BranchCardStatus(git: read, conflict: conflict, fetched: read.fetchedAt.map { ForgePresentation.ago($0) },
+                                      pushConfirmation: pushConfirmation)
         if let preference, read.base == nil, let branch = read.sync?.branch, branch != BranchCardGitReader.baseName(preference) {
             status.missingBase = preference
         }
@@ -265,9 +268,14 @@ extension ShepherdViewModel {
         case .fetch: fetchOrigin(id)
         case .push:
             guard let card = branchCard(id), let cwd = card.directory else { return }
+            // A missing confirmation never authorizes an unbound push: read again first.
+            guard let expected = branchCardStores[id]?.status?.pushConfirmation else {
+                actionError = ActionError(title: "Couldn’t push \(card.branch)", message: "Refresh the card before pushing.")
+                return
+            }
             let store = branchCardStores[id]
             store?.pushing = max(1, store?.status?.git.ahead ?? 1)
-            branchGit(id, "Couldn’t push \(card.branch)", finished: { store?.pushing = nil }) { try BranchGit.push(cwd: cwd, branch: card.branch) }
+            branchGit(id, "Couldn’t push \(card.branch)", finished: { store?.pushing = nil }) { try BranchGit.push(cwd: cwd, branch: card.branch, expected: expected) }
         case .switchBranch(let name):
             guard let cwd = checkoutDirectory(of: id) else { return }
             branchGit(id, "Couldn’t switch to \(name)", rewritesTree: true, record: { local in (local, nil) }) { try BranchGit.switchBranch(cwd: cwd, to: name) }

@@ -113,16 +113,493 @@ public enum BranchGit {
 
     // MARK: Changing
 
-    /// `git push -u origin refs/heads/<b>:refs/heads/<b>`: never forced, so a diverged remote refuses.
-    /// A rejection after the branch was rewritten here (amended after it was pushed) says so.
+    /// Pushes the actual current commit through an ephemeral remote bound to the validated
+    /// URL: never forced, so a diverged remote refuses, and a first publish creates atomically,
+    /// so a branch that appears after the check refuses instead of being adopted. The transport
+    /// resolves HEAD itself and aborts anything but the validated commit, then chains the user's
+    /// own pre-push with origin's identity. Pushes only to a same-name origin upstream, or on an
+    /// explicit first publish after verifying origin has no such branch. A final gate re-verifies
+    /// checkout, tracking and destination immediately before the transport runs. A rejection
+    /// after the branch was rewritten here (amended after it was pushed) says so.
     public static func push(cwd: String, branch: String) throws {
+        try push(cwd: cwd, branch: branch, expected: nil)
+    }
+
+    public static func push(cwd: String, branch: String, expected: PushConfirmation?) throws {
+        try push(cwd: cwd, branch: branch, expected: expected, onPhase: nil)
+    }
+
+    /// Test seams around the transport: after validation (before the final gate), after the
+    /// final gate (before the push runs), after the push lands (before tracking is checked), and
+    /// between that check and the tracking write. Production passes nil.
+    enum PushPhase: Equatable { case afterValidation, beforeTransport, beforeTrackingWrite, beforeTrackingCAS }
+
+    static func push(cwd: String, branch: String, expected: PushConfirmation?, onPhase: ((PushPhase) -> Void)?) throws {
         try checkName(branch, cwd: cwd)
-        do {
-            try git(["push", "--no-progress", "--set-upstream", "--", "origin", "refs/heads/\(branch):refs/heads/\(branch)"], cwd: cwd, timeout: 120)
-        } catch {
-            guard rewrittenAfterPush(cwd: cwd, branch: branch) else { throw error }
-            throw Failure(message: "\(branch) was amended after it was pushed; push with --force-with-lease in a terminal if you mean to replace it.")
+        if conflict(cwd: cwd) != nil { throw Failure(message: "Checkout changed or integration in progress. Refresh first.") }
+        let validated = try confirmPush(cwd: cwd, branch: branch)
+        if let expected {
+            guard validated == expected else {
+                throw Failure(message: "Checkout or origin changed. Refresh first.")
+            }
         }
+        // The transport binds the validated destination through an ephemeral remote that lives
+        // only in the child's environment: later origin swaps can't redirect it, and nothing is
+        // written to config or shown in arguments.
+        let (alias, destination) = try pushDestination(cwd: cwd, branch: branch, validated: validated)
+        if !validated.configured {
+            // No tracking configuration is not proof the remote branch is new. Never adopt
+            // an existing branch, even when a push would be a fast-forward.
+            let remote: String
+            do {
+                remote = try git(["ls-remote", "--heads", alias, "refs/heads/\(branch)"], cwd: cwd, timeout: 30, env: destination)
+            } catch {
+                throw Failure(message: "Couldn’t verify origin has no \(branch). Check the connection and try again.")
+            }
+            guard remote.isEmpty else {
+                throw Failure(message: "This branch exists on origin. Fetch and configure tracking first.")
+            }
+        }
+        onPhase?(.afterValidation)
+        let final = try confirmPush(cwd: cwd, branch: branch)
+        guard final == validated else {
+            throw Failure(message: "Checkout or origin changed. Refresh first.")
+        }
+        onPhase?(.beforeTransport)
+        // Last look before sending: the rules must be exactly those validated. Only a proven
+        // match proceeds: git has no way to freeze file config for one transport while running
+        // the user's hooks, so a rewrite landing between this read and git's config read inside
+        // the push below is the irreducible residual (sub-execution window, needs local
+        // config-write access).
+        guard let rewriting = try? rewriteFingerprint(cwd: cwd), rewriting == validated.rewrites else {
+            throw Failure(message: "Checkout or origin changed. Refresh first.")
+        }
+        // The refspec resolves HEAD inside the transport, so only the actual current commit can
+        // go; the shim aborts anything else and chains the user's own pre-push with origin's
+        // identity. Hook output is untrusted: when a pre-push hook could run, failures stay
+        // generic instead of quoting it.
+        let hooksPossible = hooksMayRun(cwd: cwd, names: ["pre-push"])
+        let hook = try installPushHook(cwd: cwd, expected: validated.head, aliasEnv: destination)
+        defer { try? FileManager.default.removeItem(atPath: hook.dir) }
+        do {
+            // A first publish only ever creates: the empty lease makes the server refuse rather
+            // than adopt a branch that appeared after the check. It can never force-update.
+            var arguments = ["push", "--no-progress", "--no-follow-tags", "--recurse-submodules=no"]
+            if !validated.configured { arguments.append("--force-with-lease=refs/heads/\(branch):") }
+            arguments += ["--", alias, "HEAD:refs/heads/\(branch)"]
+            try git(arguments, cwd: cwd, timeout: 120, env: hook.env)
+        } catch {
+            // A moved HEAD explains any failure (and force guidance would be wrong for it), so it
+            // reports first.
+            if (try? git(["rev-parse", "--verify", "HEAD"], cwd: cwd)) != validated.head {
+                throw Failure(message: "The branch moved during the push. Review and try again.")
+            }
+            if rewrittenAfterPush(cwd: cwd, branch: branch) {
+                throw Failure(message: "\(branch) was amended after it was pushed; push with --force-with-lease in a terminal if you mean to replace it.")
+            }
+            if !validated.configured,
+               let raced = try? git(["ls-remote", "--heads", alias, "refs/heads/\(branch)"], cwd: cwd, timeout: 30, env: destination),
+               !raced.isEmpty {
+                throw Failure(message: "This branch exists on origin. Fetch and configure tracking first.")
+            }
+            // A hook installed mid-transport could have contributed output, so re-check now.
+            if hooksPossible || hooksMayRun(cwd: cwd, names: ["pre-push"]) {
+                throw Failure(message: "Check the connection, then push in a terminal for details.")
+            }
+            throw redactedPushFailure(error, branch: branch, cwd: cwd, validated: validated)
+        }
+        // Only bind local tracking state while origin still is the validated destination: after a
+        // swap the replacement must never be marked as holding the commit. `--no-deref` on every
+        // write means a symref planted after the check refuses instead of redirecting the write
+        // into another ref. (The aliased transport records no tracking refs itself, so every
+        // record here is ours to re-verify.)
+        onPhase?(.beforeTrackingWrite)
+        let ref = "refs/remotes/origin/\(branch)"
+        let originURL = { (try? raw(["remote", "get-url", "--all", "origin"], cwd: cwd)) == validated.checkout.origin }
+        let noSymref = { (try? raw(["symbolic-ref", "--quiet", ref], cwd: cwd)) == nil }
+        // Remove only what this push recorded, and only if it is still exactly that: never a
+        // concurrent update, never through a symref.
+        let removeRecorded = { _ = try? git(["update-ref", "--no-deref", "-d", ref, validated.head], cwd: cwd) }
+        if validated.configured {
+            // Advance the tracking ref like before, without overwriting a concurrent update. If
+            // origin moved under us, take back our own record and stay silent: the push landed,
+            // and the missing ref forces the next operation to fetch and rebind honestly.
+            if originURL(), noSymref(), let tip = validated.upstreamTip {
+                onPhase?(.beforeTrackingCAS)
+                if (try? git(["update-ref", "--no-deref", ref, validated.head, tip], cwd: cwd)) == nil,
+                   (try? git(["rev-parse", "--verify", ref], cwd: cwd)) != validated.head {
+                    return
+                }
+                // A swap landing inside the write must not leave our commit marked on it.
+                if !originURL() { removeRecorded() }
+            } else if !originURL() {
+                removeRecorded()
+            }
+            return
+        }
+        // First publish: the ref must still be absent (a concurrent fetch may have recorded
+        // exactly our commit, which is equivalent); then record exactly what landed and bind
+        // tracking to it. Local only; the branch name is validated already. Any failure removes
+        // our record and says the upstream needs binding: never a half-bound state.
+        guard originURL(), noSymref() else {
+            removeRecorded()
+            throw Failure(message: "Pushed \(branch), but couldn’t set its upstream. Fetch and configure tracking in Git.")
+        }
+        onPhase?(.beforeTrackingCAS)
+        let recorded = (try? git(["update-ref", "--no-deref", ref, validated.head, String(repeating: "0", count: 40)], cwd: cwd)) != nil
+            || (try? git(["rev-parse", "--verify", ref], cwd: cwd)) == validated.head
+        guard recorded, noSymref(), originURL(),
+              (try? git(["branch", "--show-current"], cwd: cwd))?.utf8.elementsEqual(branch.utf8) == true,
+              (try? git(["branch", "--set-upstream-to=\(ref)", branch], cwd: cwd)) != nil else {
+            removeRecorded()
+            throw Failure(message: "Pushed \(branch), but couldn’t set its upstream. Fetch and configure tracking in Git.")
+        }
+    }
+
+    /// An unpredictable remote alias bound to the validated fetch/push URL through process-only
+    /// environment. Environment values add to (not replace) file values for multi-valued keys,
+    /// so only a fresh name with no file config resolves to exactly the validated URL; pushing
+    /// under origin's name would also reach a swapped file URL and let git's own tracking
+    /// update follow symrefs. Fails closed on collisions, unusable URL bytes, or anything
+    /// unexpected.
+    private static func pushDestination(cwd: String, branch: String, validated: PushConfirmation) throws -> (alias: String, env: [String: String]) {
+        guard let origin = validated.checkout.origin else {
+            throw Failure(message: "Check the origin push destination and tracking in Git.")
+        }
+        var bytes = origin
+        if bytes.last == 0x0A { bytes.removeLast() }
+        guard !bytes.isEmpty, !bytes.contains(0x0A), !bytes.contains(0x00),
+              let url = String(data: bytes, encoding: .utf8), !url.isEmpty else {
+            throw Failure(message: "Check the origin push destination and tracking in Git.")
+        }
+        for _ in 0..<3 {
+            let alias = String(format: "shepherd-push-%016llx%016llx", UInt64.random(in: .min ... .max), UInt64.random(in: .min ... .max))
+            let remotes = (try? git(["remote"], cwd: cwd))?.split(separator: "\n").map(String.init) ?? []
+            if remotes.contains(alias) { continue }
+            let env = ["GIT_CONFIG_COUNT": "2",
+                       "GIT_CONFIG_KEY_0": "remote.\(alias).url", "GIT_CONFIG_VALUE_0": url,
+                       "GIT_CONFIG_KEY_1": "remote.\(alias).pushurl", "GIT_CONFIG_VALUE_1": url]
+            // The alias must resolve back to the validated URL: rules that rewrite their own
+            // output would otherwise send somewhere unconfirmed. Fetch resolution is observable
+            // (`remote get-url` is blind to environment remotes); push-only rules have no
+            // resolver, so any prefix that could re-match refuses instead.
+            guard (try? raw(["ls-remote", "--get-url", alias], cwd: cwd, env: env)) == origin,
+                  (try? pushRewriteMatches(url: origin, cwd: cwd)) == false else {
+                throw Failure(message: "Check the origin push destination and tracking in Git.")
+            }
+            return (alias, env)
+        }
+        throw Failure(message: "Couldn’t push \(branch). Try again.")
+    }
+
+    /// Commit and push sends exactly the commit produced on the approved checkout: the destination
+    /// must be unchanged since `expected` (taken before committing), and the produced commit must
+    /// descend exactly from the confirmed prior HEAD (or replace it, when amending).
+    public static func pushCommitted(cwd: String, commit: String, branch: String, amend: Bool, expected: PushConfirmation) throws {
+        try checkName(branch, cwd: cwd)
+        if conflict(cwd: cwd) != nil { throw Failure(message: "Checkout or upstream changed after committing. Review before pushing.") }
+        let current = try confirmPush(cwd: cwd, branch: branch)
+        guard current.sameDestination(as: expected), current.configured == expected.configured,
+              current.upstreamTip == expected.upstreamTip, current.rewrites == expected.rewrites else {
+            throw Failure(message: "Checkout or upstream changed after committing. Review before pushing.")
+        }
+        // Bind the full produced object: a short prefix match can't distinguish it from a
+        // hook-swapped sibling, and HEAD no longer containing it means it was replaced.
+        guard !commit.isEmpty else {
+            throw Failure(message: "Checkout or upstream changed after committing. Review before pushing.")
+        }
+        let producedFull = try? git(["rev-parse", "--verify", "\(commit)^{commit}"], cwd: cwd)
+        guard producedFull == current.head else {
+            if producedFull != nil,
+               (try? git(["merge-base", "--is-ancestor", commit, "HEAD"], cwd: cwd)) == nil {
+                throw Failure(message: "The new commit was replaced before pushing. Review in Git before pushing.")
+            }
+            throw Failure(message: "Checkout or upstream changed after committing. Review before pushing.")
+        }
+        // The produced commit is exactly one transition from the confirmed tip: a child of it, or
+        // its replacement sharing its parent. Anything else (an intervening commit, a moved HEAD)
+        // refuses. Failures here stay generic: git's diagnostics can name URLs.
+        let produced: String
+        do {
+            produced = try git(["rev-parse", "--verify", "\(current.head)^{commit}"], cwd: cwd)
+            guard (try? git(["rev-parse", "--verify", "\(produced)^2"], cwd: cwd)) == nil else {
+                throw Failure(message: "Checkout or upstream changed after committing. Review before pushing.")
+            }
+            let parent = try? git(["rev-parse", "--verify", "\(produced)^"], cwd: cwd)
+            if amend {
+                guard parent == (try? git(["rev-parse", "--verify", "\(expected.head)^"], cwd: cwd)) else {
+                    throw Failure(message: "Checkout or upstream changed after committing. Review before pushing.")
+                }
+            } else {
+                guard parent == expected.head else {
+                    throw Failure(message: "Checkout or upstream changed after committing. Review before pushing.")
+                }
+            }
+        } catch let failure as Failure where failure.message.hasPrefix("Checkout or upstream changed") {
+            throw failure
+        } catch {
+            throw Failure(message: "Checkout or upstream changed after committing. Review before pushing.")
+        }
+        try push(cwd: cwd, branch: branch, expected: current)
+    }
+
+    /// git's push diagnostics with origin URLs removed (exact validated and current values, plus
+    /// any userinfo git echoes). Falls back to a generic message when redaction can't be exact.
+    /// Internal for unit tests.
+    static func redactedPushFailure(_ error: Error, branch: String, cwd: String, validated: PushConfirmation) -> Failure {
+        var secrets: [String] = []
+        var exact = true
+        var validatedURLs: [Data] = []
+        if let origin = validated.checkout.origin { validatedURLs.append(origin) }
+        for bytes in validatedURLs {
+            guard let text = String(data: bytes, encoding: .utf8) else { exact = false; break }
+            secrets += text.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+        }
+        // Effective URLs plus the raw configured values: a pre-rewrite query can carry
+        // secrets the effective URL doesn't, and either rendering may appear in diagnostics.
+        for arguments in [["remote", "get-url", "--all", "origin"], ["remote", "get-url", "--push", "--all", "origin"],
+                          ["config", "--get-all", "remote.origin.url"], ["config", "--get-all", "remote.origin.pushurl"]] {
+            // Unreadable URLs can't be redacted exactly (a hook may echo them), so say nothing.
+            // A missing raw value is fine (pushurl often unset); an unreadable one is not.
+            let bytes = try? raw(arguments, cwd: cwd)
+            if bytes == nil, arguments[0] == "config" { continue }
+            guard let bytes, let text = String(data: bytes, encoding: .utf8) else {
+                return Failure(message: "Couldn’t push \(branch). Check the connection, then push in a terminal for details.")
+            }
+            secrets += text.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+        }
+        // git also names the host apart from the URL ("Failed to connect to <host> port <n>").
+        for secret in secrets {
+            if secret.isEmpty { continue }
+            if let host = urlHost(secret) { secrets.append(host) }
+        }
+        guard exact else {
+            return Failure(message: "Couldn’t push \(branch). Check the connection, then push in a terminal for details.")
+        }
+        var text = (error as? Failure)?.message ?? "git push failed."
+        for secret in secrets {
+            text = text.replacingOccurrences(of: secret, with: "origin")
+            if let pattern = urlRedactionPattern(secret) {
+                text = text.replacingOccurrences(of: pattern, with: "origin", options: .regularExpression)
+            }
+        }
+        text = text.replacingOccurrences(of: #"://[^/\s@]+@"#, with: "://…@", options: .regularExpression)
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Failure(message: trimmed.isEmpty ? "Couldn’t push \(branch)." : text)
+    }
+
+    /// The bare host of an origin URL, for echoes that name it apart from the URL. Skips tiny
+    /// hosts that would shred ordinary words.
+    private static func urlHost(_ url: String) -> String? {
+        guard let schemeEnd = url.range(of: "://") else { return nil }
+        var rest = String(url[schemeEnd.upperBound...])
+        if let at = rest.firstIndex(of: "@"), rest[..<at].firstIndex(of: "/") == nil {
+            rest = String(rest[rest.index(after: at)...])
+        }
+        if let slash = rest.firstIndex(of: "/") { rest = String(rest[..<slash]) }
+        if let colon = rest.firstIndex(of: ":") { rest = String(rest[..<colon]) }
+        guard rest.count >= 4 else { return nil }
+        return rest
+    }
+
+    /// git echoes URLs with userinfo stripped and a slash possibly added, so match that shape too.
+    private static func urlRedactionPattern(_ url: String) -> String? {
+        guard let schemeEnd = url.range(of: "://") else { return nil }
+        let scheme = NSRegularExpression.escapedPattern(for: String(url[..<schemeEnd.lowerBound]))
+        var rest = String(url[schemeEnd.upperBound...])
+        if rest.isEmpty { return nil }
+        if let at = rest.firstIndex(of: "@"), rest[..<at].firstIndex(of: "/") == nil {
+            rest = String(rest[rest.index(after: at)...])
+        }
+        while rest.hasSuffix("/") { rest.removeLast() }
+        guard !rest.isEmpty else { return nil }
+        return "\(scheme)://([^/\\s@]+@)?\(NSRegularExpression.escapedPattern(for: rest))/?"
+    }
+
+    /// What git itself would run for a hook: `rev-parse --git-path hooks` resolves the
+    /// effective hooks directory exactly (default, absolute or cwd-relative core.hooksPath, and
+    /// worktrees, which run the common dir's hooks). Unknown on anything unreadable, so callers
+    /// fail closed.
+    private enum UserHook: Equatable { case none, one(String), unknown }
+
+    private static func userHook(cwd: String, name: String) -> UserHook {
+        guard let dir = try? git(["rev-parse", "--path-format=absolute", "--git-path", "hooks"], cwd: cwd),
+              dir.hasPrefix("/") else { return .unknown }
+        let path = URL(fileURLWithPath: dir).appendingPathComponent(name).path
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue,
+              FileManager.default.isExecutableFile(atPath: path) else { return .none }
+        return .one(path)
+    }
+
+    /// Whether any of the named hooks could run here. Callers use this to keep hook output,
+    /// which can carry arbitrary secrets no pattern can enumerate, out of failure messages.
+    private static func hooksMayRun(cwd: String, names: [String]) -> Bool {
+        names.contains { userHook(cwd: cwd, name: $0) != .none }
+    }
+
+    /// The pre-push shim installed for one transport: it aborts unless the single update carries
+    /// the expected commit (nothing already sent stays silent, as before), then runs the user's
+    /// own pre-push with origin's identity, forwarding its input. Fixed text; everything it
+    /// checks arrives via environment, so no value is ever parsed as code.
+    private static let pushHookShim = """
+        #!/bin/sh
+        url=$2
+        input=$(cat)
+        if [ -z "$input" ]; then
+          if [ -z "$SHEPHERD_USER_HOOK" ]; then exit 0; fi
+          printf '' | "$SHEPHERD_USER_HOOK" origin "$url"
+          exit $?
+        fi
+        if [ "$(printf '%s\\n' "$input" | wc -l | tr -d ' ')" -ne 1 ]; then exit 1; fi
+        set -- $input
+        if [ "$2" != "$SHEPHERD_EXPECTED_OID" ]; then exit 1; fi
+        if [ -z "$SHEPHERD_USER_HOOK" ]; then exit 0; fi
+        printf '%s\\n' "$input" | "$SHEPHERD_USER_HOOK" origin "$url"
+        """
+
+    /// Install the push shim in a fresh temporary hooks directory for one transport, chaining
+    /// the user's pre-push when there is one. Returns the directory and the transport env
+    /// additions; the caller removes the directory afterwards. Refuses when the user's hook
+    /// can't be pinned down or the shim can't be installed.
+    private static func installPushHook(cwd: String, expected: String, aliasEnv: [String: String]) throws -> (dir: String, env: [String: String]) {
+        let user: String
+        switch userHook(cwd: cwd, name: "pre-push") {
+        case .none: user = ""
+        case .one(let path): user = path
+        case .unknown:
+            throw Failure(message: "Check the connection, then push in a terminal for details.")
+        }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("shepherd-push-\(UUID().uuidString)")
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            let shim = dir.appendingPathComponent("pre-push")
+            try pushHookShim.write(to: shim, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shim.path)
+        } catch {
+            try? FileManager.default.removeItem(at: dir)
+            throw Failure(message: "Check the connection, then push in a terminal for details.")
+        }
+        var env = aliasEnv
+        env["GIT_CONFIG_COUNT"] = "3"
+        env["GIT_CONFIG_KEY_2"] = "core.hooksPath"
+        env["GIT_CONFIG_VALUE_2"] = dir.path
+        env["SHEPHERD_EXPECTED_OID"] = expected
+        env["SHEPHERD_USER_HOOK"] = user
+        return (dir.path, env)
+    }
+
+    /// Opaque, local-only push confirmation. No URLs, paths or config values leave the process.
+    public struct PushConfirmation: Equatable, Sendable {
+        fileprivate let checkout: Checkout
+        fileprivate let upstreamTip: String?
+        fileprivate let configured: Bool
+        fileprivate let rewrites: Data
+        public var branch: String { checkout.branch }
+        public var head: String { checkout.head }
+
+        /// Same checkout, branch and destination, ignoring HEAD (a commit advanced it).
+        fileprivate func sameDestination(as other: Self) -> Bool {
+            checkout.branch.utf8.elementsEqual(other.checkout.branch.utf8) && checkout.directory == other.checkout.directory
+                && checkout.origin == other.checkout.origin && checkout.remote == other.checkout.remote
+                && checkout.merge == other.checkout.merge
+        }
+    }
+
+    /// Verify the checkout is on `branch`, origin is safe to push to, and tracking is either a
+    /// same-name origin upstream or absent for a first publish. Fails closed on any unsafe destination.
+    public static func confirmPush(cwd: String, branch: String) throws -> PushConfirmation {
+        try checkName(branch, cwd: cwd)
+        if conflict(cwd: cwd) != nil { throw Failure(message: "Checkout changed or integration in progress. Refresh first.") }
+        guard hasSafeOrigin(cwd: cwd) else {
+            throw Failure(message: "Check the origin push destination and tracking in Git.")
+        }
+        let state = try checkout(cwd, checkMergeOptions: false)
+        guard state.branch.utf8.elementsEqual(branch.utf8), state.origin != nil else {
+            throw Failure(message: "Checkout changed or integration in progress. Refresh first.")
+        }
+        // Push must go where fetch comes from, with nothing redirecting this branch elsewhere.
+        let config = try Configuration(cwd)
+        guard (try? raw(["remote", "get-url", "--push", "--all", "origin"], cwd: cwd)) == state.origin else {
+            throw Failure(message: "Check the origin push destination and tracking in Git.")
+        }
+        // URL rewriting reaches even aliased transport, so its exact rules are bound: stable
+        // rules are honored like git honors them, and any change refuses downstream.
+        let rewrites = rewriteFingerprint(config: config)
+        let pushRemote = config.values("branch.\(branch).pushremote")
+        let pushDefault = config.values("remote.pushdefault")
+        guard pushRemote.isEmpty || pushRemote == [Data("origin".utf8)],
+              pushDefault.isEmpty || pushDefault == [Data("origin".utf8)] else {
+            throw Failure(message: "Check the origin push destination and tracking in Git.")
+        }
+        let remoteKey = "branch.\(branch).remote", mergeKey = "branch.\(branch).merge"
+        let remote = config.values(remoteKey), merge = config.values(mergeKey)
+        guard remote.count <= 1, merge.count <= 1 else {
+            throw Failure(message: "Check the origin push destination and tracking in Git.")
+        }
+        if remote.isEmpty, merge.isEmpty {
+            // Unconfigured, but a local tracking ref means origin had (or has) this branch.
+            let ref = "refs/remotes/origin/\(branch)"
+            let listed = (try? raw(["for-each-ref", "--format=%(refname)", ref], cwd: cwd)) ?? Data()
+            let symref = (try? raw(["symbolic-ref", "--quiet", ref], cwd: cwd)) != nil
+            guard listed.isEmpty, !symref else {
+                throw Failure(message: "Fetch origin and repair tracking in Git.")
+            }
+            return PushConfirmation(checkout: state, upstreamTip: nil, configured: false, rewrites: rewrites)
+        }
+        guard remote == [Data("origin".utf8)], merge == [Data("refs/heads/\(branch)".utf8)] else {
+            throw Failure(message: "Only a same-name origin upstream can push here. Use Git for other tracking configurations.")
+        }
+        guard let tip = try? tip("refs/remotes/origin/\(branch)", cwd: cwd) else {
+            throw Failure(message: "Fetch origin or repair the missing upstream.")
+        }
+        return PushConfirmation(checkout: state, upstreamTip: tip, configured: true, rewrites: rewrites)
+    }
+
+    /// Canonical bytes of the effective URL-rewriting rules (sorted raw entries). Compared
+    /// for equality, never interpreted: any byte difference refuses, so git's matching semantics
+    /// need no mirroring. Matched byte-wise so no encoding hides a rule.
+    private static func rewriteFingerprint(cwd: String) throws -> Data {
+        rewriteFingerprint(config: try Configuration(cwd))
+    }
+
+    private static func rewriteFingerprint(config: Configuration) -> Data {
+        var entries: [Data] = []
+        for entry in config.entries {
+            let pair = entry.split(separator: 10, maxSplits: 1, omittingEmptySubsequences: false)
+            if let rawKey = pair.first, isRewriteKey(rawKey) { entries.append(entry) }
+        }
+        entries.sort { $0.lexicographicallyPrecedes($1) }
+        return Data(entries.joined(separator: [0]))
+    }
+
+    private static func isRewriteKey(_ rawKey: Data) -> Bool {
+        let lower = asciiLower(rawKey)
+        let prefix = Data("url.".utf8)
+        guard lower.count > prefix.count, lower.prefix(prefix.count) == prefix else { return false }
+        let instead = Data(".insteadof".utf8), pushInstead = Data(".pushinsteadof".utf8)
+        return lower.suffix(instead.count) == instead || lower.suffix(pushInstead.count) == pushInstead
+    }
+
+    /// Whether any push-only rewrite prefix could re-match the validated URL. Conservative:
+    /// empty prefixes refuse too, since git exposes no push-side resolver to ask.
+    private static func pushRewriteMatches(url: Data, cwd: String) throws -> Bool {
+        let config = try Configuration(cwd)
+        let lowerURL = asciiLower(url)
+        for entry in config.entries {
+            let pair = entry.split(separator: 10, maxSplits: 1, omittingEmptySubsequences: false)
+            guard pair.count == 2 else { continue }
+            let key = asciiLower(Data(pair[0]))
+            guard isRewriteKey(Data(pair[0])),
+                  key.suffix(Data(".pushinsteadof".utf8).count) == Data(".pushinsteadof".utf8) else { continue }
+            let prefix = asciiLower(Data(pair[1]))
+            if prefix.isEmpty || lowerURL.prefix(prefix.count) == prefix { return true }
+        }
+        return false
+    }
+
+    private static func asciiLower(_ bytes: Data) -> Data {
+        Data(bytes.map { $0 >= 65 && $0 <= 90 ? $0 + 32 : $0 })
     }
 
     /// origin's copy of `branch` was once this branch's tip and HEAD has moved off it (an amend or
@@ -136,7 +613,10 @@ public enum BranchGit {
 
     /// `git commit --only -- <paths>`: the ticked files as they are now, whatever else is staged
     /// stays staged. `amend` replaces the last commit instead (`amendBlocked` must be nil; with no
-    /// paths only the message changes). Returns the new commit's short id.
+    /// paths only the message changes). Returns the produced commit's short id, read from the
+    /// summary git prints for the object it created: post-commit hooks run before that print but
+    /// their output goes to stderr, so the stdout summary names the produced commit even when a
+    /// hook then replaces HEAD. Missing or ambiguous evidence fails closed.
     @discardableResult
     public static func commit(cwd: String, paths: [String], message: String, amend: Bool) throws -> String {
         if conflict(cwd: cwd) != nil { throw Failure(message: "A rebase or merge is in progress here. Finish or abort it first.") }
@@ -148,13 +628,41 @@ public enum BranchGit {
         let untracked = paths.isEmpty ? [] : try git(["--literal-pathspecs", "ls-files", "-z", "--others", "--"] + paths, cwd: cwd)
             .split(separator: "\0").map(String.init)
         if !untracked.isEmpty { try git(["--literal-pathspecs", "add", "-N", "--"] + untracked, cwd: cwd) }
+        // Hook output is untrusted: when a commit hook could run, failures stay generic instead
+        // of quoting it. The checks above already cover the common git failures specifically.
+        let hooksPossible = hooksMayRun(cwd: cwd, names: ["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "post-rewrite"])
+        let output: String
         do {
-            try git(["--literal-pathspecs", "commit", "-q", "-m", message] + (amend ? ["--amend"] : []) + ["--only", "--"] + paths, cwd: cwd, timeout: writeTimeout)
+            output = try git(["--literal-pathspecs", "commit", "-m", message] + (amend ? ["--amend"] : []) + ["--only", "--"] + paths, cwd: cwd, timeout: writeTimeout)
         } catch {
             if !untracked.isEmpty { _ = try? git(["--literal-pathspecs", "reset", "-q", "--"] + untracked, cwd: cwd) }
+            if hooksPossible {
+                throw Failure(message: "Couldn’t commit. Run git commit in a terminal for details.")
+            }
             throw error
         }
-        return try git(["rev-parse", "--short", "HEAD"], cwd: cwd)
+        // Bind the produced object, not post-hook HEAD: a hook may have replaced it already.
+        // The short id must resolve unambiguously to a commit; anything else fails closed.
+        guard let short = Self.commitSummaryShortId(output),
+              (try? git(["rev-parse", "--verify", "\(short)^{commit}"], cwd: cwd)) != nil else {
+            throw Failure(message: "Couldn’t verify the new commit. Check it in Git before pushing.")
+        }
+        return short
+    }
+
+    /// The short id from git-commit's summary line (`[branch abc1234] subject`; also covers
+    /// `[branch (root-commit) abc1234]` and detached HEAD). The first summary-shaped line wins:
+    /// git prints exactly one, hook output can't reach stdout, and anything else-shaped is not
+    /// evidence.
+    private static func commitSummaryShortId(_ output: String) -> String? {
+        for line in output.split(separator: "\n") {
+            guard line.hasPrefix("["), let end = line.firstIndex(of: "]") else { continue }
+            let fields = line[line.index(after: line.startIndex)..<end].split(separator: " ")
+            guard fields.count >= 2, let short = fields.last.map(String.init),
+                  short.count >= 4, short.count <= 40, short.allSatisfy(\.isHexDigit) else { continue }
+            return short
+        }
+        return nil
     }
 
     /// Whether this checkout holds a copy of origin's `base`, fetched now or before.
@@ -206,7 +714,9 @@ public enum BranchGit {
             if src.hasPrefix("refs/heads/") {
                 return String(src.dropFirst("refs/heads/".count)) == dstTail
             }
-            return true
+            // Anything else (pull requests and the like) must map pattern to pattern: a pinned
+            // mapping onto a branch tail would silently substitute foreign content for it.
+            return src.filter { $0 == "*" }.count == 1 && dstTail.filter { $0 == "*" }.count == 1
         }
 
         func origin(_ cwd: String) throws -> Data? {
@@ -242,15 +752,17 @@ public enum BranchGit {
         }
     }
 
-    private static func checkout(_ cwd: String) throws -> Checkout {
+    private static func checkout(_ cwd: String, checkMergeOptions: Bool = true) throws -> Checkout {
         let output = try raw(["symbolic-ref", "--no-recurse", "HEAD"], cwd: cwd)
         guard output.last == 10, let ref = String(data: output.dropLast(), encoding: .utf8),
               ref.hasPrefix("refs/heads/") else { throw changed }
         let branch = String(ref.dropFirst("refs/heads/".count))
         try checkName(branch, cwd: cwd)
         let config = try Configuration(cwd)
-        guard config.values("branch.\(branch).mergeoptions").isEmpty else {
-            throw Failure(message: "Branch merge options can change Update’s behavior. Review them in Git first.")
+        if checkMergeOptions {
+            guard config.values("branch.\(branch).mergeoptions").isEmpty else {
+                throw Failure(message: "Branch merge options can change Update’s behavior. Review them in Git first.")
+            }
         }
         let origin = try config.origin(cwd)
         let head = try tip(ref, cwd: cwd)
@@ -564,15 +1076,16 @@ public enum BranchGit {
     }
 
     @discardableResult
-    public static func git(_ arguments: [String], cwd: String, timeout: TimeInterval = 60) throws -> String {
-        String(decoding: try raw(arguments, cwd: cwd, timeout: timeout), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    public static func git(_ arguments: [String], cwd: String, timeout: TimeInterval = 60, env: [String: String]? = nil) throws -> String {
+        String(decoding: try raw(arguments, cwd: cwd, timeout: timeout, env: env), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private static func raw(_ arguments: [String], cwd: String, timeout: TimeInterval = 60) throws -> Data {
+    private static func raw(_ arguments: [String], cwd: String, timeout: TimeInterval = 60, env: [String: String]? = nil) throws -> Data {
         var environment = ProcessInfo.processInfo.environment
         environment["GIT_TERMINAL_PROMPT"] = "0"
         // A rebase or merge never stops for an editor: merges keep git's message.
         environment["GIT_EDITOR"] = "true"
+        if let env { for (key, value) in env { environment[key] = value } }
         // Hooks, filters and signing tools are on the person's PATH, which an app opened from Finder lacks.
         if let path = LoginShell.path { environment["PATH"] = path }
         let result: BoundedCommand.Result
@@ -628,6 +1141,28 @@ public enum BranchCardGitReader {
 
     public static func status(cwd: String, base: String?, changesBase: String?) -> BranchCardGit {
         read(cwd: cwd, base: base, executable: "/usr/bin/git", purpose: .status(changesBase))
+    }
+
+    /// Test seam inside a card read: after the status read, before its push confirmation.
+    /// Production passes nil.
+    public enum ReadPhase: Sendable { case didReadStatus }
+
+    /// The card's read with its push binding: status, conflict and the confirmation Push binds to.
+    /// The confirmation brackets the status read, so both describe the same checkout, HEAD and
+    /// destination; a change mid-read retries, and persistent instability binds nothing (Push then
+    /// refuses until the card reads again). Blocking; call off the main thread.
+    public static func stableRead(cwd: String, branch: String, base: String?, changesBase: String?,
+                                  attempts: Int = 3, onPhase: ((ReadPhase) -> Void)? = nil)
+        -> (git: BranchCardGit, conflict: BranchGit.Conflict?, pushConfirmation: BranchGit.PushConfirmation?) {
+        for _ in 0..<max(1, attempts) {
+            let before = try? BranchGit.confirmPush(cwd: cwd, branch: branch)
+            let read = status(cwd: cwd, base: base, changesBase: changesBase)
+            let conflict = BranchGit.conflict(cwd: cwd)
+            onPhase?(.didReadStatus)
+            let after = try? BranchGit.confirmPush(cwd: cwd, branch: branch)
+            if before == after { return (read, conflict, after) }
+        }
+        return (status(cwd: cwd, base: base, changesBase: changesBase), BranchGit.conflict(cwd: cwd), nil)
     }
 
     private static func read(cwd: String, base: String?, executable: String, purpose: ReadPurpose) -> BranchCardGit {
