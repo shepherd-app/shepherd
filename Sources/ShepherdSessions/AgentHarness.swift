@@ -274,6 +274,7 @@ final class HarnessOffer: @unchecked Sendable {
     private let lock = NSLock()
     private var switched: [String: Bool] = [:]
     let launchProbes = LaunchProbes()
+    let piCatalog: PiModelCatalog
     private var switchRevision = 0
     private var generation = 0
     /// What the last listing sent to a picker called its models (`ModelListing.names`).
@@ -333,6 +334,9 @@ final class HarnessOffer: @unchecked Sendable {
         get { lock.withLock { discovery } }
         set { lock.withLock { discovery = newValue } }
     }
+    let piAuthFile: URL
+    /// Codex's sign-in file in Shepherd's own `CODEX_HOME`: stamped, never read.
+    let codexAuthFile: URL
     let runtimes: HarnessRuntimeStore?
     private let downloadedRuntime: HarnessRuntimeStore
 
@@ -341,6 +345,9 @@ final class HarnessOffer: @unchecked Sendable {
          after: @escaping @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void = {
              DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + $0, execute: $1)
          }) {
+        piAuthFile = pi.files.directory.appendingPathComponent("auth.json")
+        codexAuthFile = CodexSessionFile.home(beside: pi.files.directory).appendingPathComponent("auth.json")
+        piCatalog = pi.catalog
         self.saved = HarnessListingStore(directory: saved)
         self.retryDelays = retryDelays
         self.after = after

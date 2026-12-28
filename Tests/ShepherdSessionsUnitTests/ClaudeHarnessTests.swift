@@ -6,6 +6,31 @@ import Testing
 @testable import ShepherdSessions
 
 struct ClaudeHarnessTests {
+    @Test func staleClaudeLookupsCannotPublishOverNewerAccountsOrCapabilities() async throws {
+        var cache = ClaudeHarness.Listed()
+        let first = cache.begin(key: "runtime", account: 0, now: .now)
+        let second = cache.begin(key: "runtime", account: 0, now: .now)
+        let stale = try #require(first)
+        let current = try #require(second)
+        let rows = [ClaudeAccount.Model(id: "new", effortLevels: ["low"])]
+        let published = cache.publish(rows, key: "runtime", lookup: current)
+        let late = cache.publish([], key: "runtime", lookup: stale)
+        #expect(published && !late)
+        #expect(cache.kept?.models == rows)
+        cache.invalidate()
+        let wrongAccount = cache.begin(key: "runtime", account: 0, now: .now)
+        let invalidated = cache.publish(rows, key: "runtime", lookup: current)
+        #expect(wrongAccount == nil && !invalidated)
+        #expect(cache.kept == nil)
+        let cancelled = await Task {
+            var local = ClaudeHarness.Listed()
+            let lookup = local.generation
+            withUnsafeCurrentTask { $0?.cancel() }
+            return local.publish(rows, key: "runtime", lookup: lookup)
+        }.value
+        #expect(!cancelled)
+    }
+
     @Test func modelNamesAreScopedToTheirHarness() {
         let id = "anthropic/claude-opus-5-6"
         var listing = ModelListing(models: [id], defaultModel: id, names: [id: "Other name"])

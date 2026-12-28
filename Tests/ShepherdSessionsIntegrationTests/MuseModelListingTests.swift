@@ -42,13 +42,18 @@ struct MuseModelListingTests {
               case "$line" in
                 *'"method":"initialize"'*) reply 1 '{"experimentalApi":true}' ;;
                 *'"method":"account/read"'*)
-                  if [ -f "$here/unreadable" ]; then
+                  if [ "$asked" -gt 1 ]; then
+                    account="$here/account"
+                    if [ -f "$here/changed" ]; then account="$here/changed"; fi
+                    reply 5 "{\"state\":\"$(cat "$account")\"}"
+                  elif [ -f "$here/unreadable" ]; then
                     echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"private fixture"}}'
                   else reply 2 "{\"state\":\"$(cat "$here/account")\"}"; fi ;;
                 *'"method":"model/list"'*)
                   asked=$((asked + 1))
                   echo ask >> "$here/asks"
                   cat "$here/stderr" >&2 2>/dev/null
+                  if [ "$asked" -gt 1 ] && [ -f "$here/saved-only" ]; then exit 0; fi
                   if [ $asked -gt 1 ] && [ -f "$here/newer" ]; then reply $((asked + 2)) "$(listed "$here/newer")"
                   else reply $((asked + 2)) "$(listed "$here/models")"; fi ;;
               esac
@@ -100,7 +105,7 @@ struct MuseModelListingTests {
         try muse.lists("saved")
         var environment = MuseHarness.environment(home: muse.home, inherited: ["HOME": muse.dir.path])
         func ready() throws -> ModelListing {
-            try MuseHarness.catalog(binary: muse.binary, home: muse.home, environment: environment, forLaunch: true)
+            try MuseHarness.catalog(binary: muse.binary, home: muse.home, environment: environment, refreshWait: .milliseconds(20), forLaunch: true)
         }
         #expect(throws: MuseHarness.Problem.self) { try ready() }
         #expect(muse.count("asks") == 0)
@@ -131,12 +136,37 @@ struct MuseModelListingTests {
         #expect(try muse.catalog().models == ["meta/fixture-large"])
     }
 
+    @Test func museLaunchRequiresRefreshedRowsAndTheSameAccount() throws {
+        let muse = try StubMuse()
+        try muse.says(account: "accountLogin")
+        try muse.lists("old")
+        try muse.lists("new", file: "newer")
+        let env = MuseHarness.environment(home: muse.home, inherited: ["HOME": muse.dir.path])
+        func launch() throws -> ModelListing {
+            try MuseHarness.catalog(binary: muse.binary, home: muse.home, environment: env,
+                                    refreshWait: .milliseconds(20), forLaunch: true)
+        }
+        #expect(try muse.catalog().models == ["meta/old"])
+        #expect(try launch().models == ["meta/new"])
+        try muse.lists("loggedOut", file: "changed")
+        #expect(throws: MuseHarness.Problem.self) { try launch() }
+        try muse.lists("accountLogin", file: "changed")
+        try muse.lists("", file: "newer")
+        #expect(throws: MuseHarness.Problem.self) { try launch() }
+        try muse.lists("old", file: "newer")
+        try muse.logs("startup model-catalog fetch failed")
+        #expect(throws: MuseHarness.Problem.self) { try launch() }
+        try muse.logs("")
+        try muse.lists("", file: "saved-only")
+        #expect(throws: MuseHarness.Problem.self) { try launch() }
+    }
+
     @Test func launchRequiresTheSelectedMuseAccountButDiscoveryCanStillList() throws {
         let muse = try StubMuse()
         try muse.lists("fixture-large")
         let environment = MuseHarness.environment(home: muse.home, inherited: ["HOME": muse.dir.path])
         func launch() throws -> ModelListing {
-            try MuseHarness.catalog(binary: muse.binary, home: muse.home, environment: environment, forLaunch: true)
+            try MuseHarness.catalog(binary: muse.binary, home: muse.home, environment: environment, refreshWait: .milliseconds(20), forLaunch: true)
         }
         for account in ["unknown", "envKey"] {
             try muse.says(account: account)

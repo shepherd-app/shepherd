@@ -40,7 +40,7 @@ public enum AgentLaunch {
     /// seeding its header (`PiSessionFile.prepareForLaunch`). Off the caller's actor: at launch every
     /// restored agent does this at once, and a project directory holds hundreds of session files.
     public static func prepare(for agent: Agent, cwd: String, pi: PiSetup, codemode: Bool,
-                               requiredHistoryEntryID: String? = nil) async -> (fresh: Bool, problem: PiHomeProblem?) {
+                               requiredHistoryEntryID: String? = nil, requiredResume: URL? = nil) async -> (fresh: Bool, problem: PiHomeProblem?) {
         let sessionID = agent.effectivePiSessionID
         return await Task.detached(priority: .userInitiated) {
             if let problem = pi.prepare() { return (true, problem) }
@@ -54,6 +54,14 @@ public enum AgentLaunch {
                       let preview = PiSessionPreview.snapshot(file: file, sessionID: sessionID),
                       preview.messages.contains(where: { $0.entryID == requiredHistoryEntryID }) else {
                     return (false, PiHomeProblem("The proven Project worker history is unavailable. Restore its original conversation before requesting a follow-up."))
+                }
+                return (false, nil)
+            }
+            if let requiredResume {
+                // A resume exemption is never permission to seed a replacement.
+                guard PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: pi.sessionsRoot) == requiredResume,
+                      PiSessionFile.adopt(sessionID: sessionID, cwd: cwd, sessionsRoot: pi.sessionsRoot) == .alreadyHere else {
+                    return (false, PiHomeProblem("The original Pi conversation is no longer available."))
                 }
                 return (false, nil)
             }

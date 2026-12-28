@@ -692,10 +692,12 @@ final class FleetSecurityKeychainSource: FleetUnitSource {
     private let keychain: any FleetSecurityKeychain
     private let exclusions: URL
     private let entries: [FleetSecurityKeychainEntry]
+    private let offer: HarnessOffer?
     private let onWrite: (@Sendable (FleetSecurityKeychainEntry) -> Void)?
 
     init(keychain: any FleetSecurityKeychain, exclusions: URL, entries: [FleetSecurityKeychainEntry],
-         onWrite: (@Sendable (FleetSecurityKeychainEntry) -> Void)? = nil) {
+         offer: HarnessOffer? = nil, onWrite: (@Sendable (FleetSecurityKeychainEntry) -> Void)? = nil) {
+        self.offer = offer
         self.keychain = keychain
         self.exclusions = exclusions
         self.entries = entries
@@ -730,17 +732,23 @@ final class FleetSecurityKeychainSource: FleetUnitSource {
             guard let raw = Self.decodePayload(value), !raw.isEmpty, raw.utf8.count <= Self.maxValueBytes else {
                 throw FleetUnitRefused(description: "\(unit) isn't a valid Keychain sign-in")
             }
+            offer?.invalidate(entry.engine)
+            defer { onWrite?(entry) }
             try keychain.write(raw, service: entry.service, account: entry.account)
-            onWrite?(entry)
         } else {
-            var removed = false
+            // Fence existing launches before mutation. Even on a later failure,
+            // onWrite also invalidates probes begun during the deletion.
+            var deleting = false
+            defer { if deleting { onWrite?(entry) } }
             for account in [entry.account] + entry.fallbackAccounts {
                 if try keychain.read(service: entry.service, account: account) != nil {
+                    if !deleting {
+                        offer?.invalidate(entry.engine)
+                        deleting = true
+                    }
                     try keychain.write(nil, service: entry.service, account: account)
-                    removed = true
                 }
             }
-            if removed { onWrite?(entry) }
         }
     }
 

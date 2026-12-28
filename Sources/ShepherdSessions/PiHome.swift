@@ -286,6 +286,7 @@ public struct PiHome: Equatable, Sendable {
         try Self.write(Data(Self.markerText.utf8), to: marker, mode: 0o644)
         try Self.write(Data(restoreEnvScript.utf8), to: restoreEnv, mode: 0o644)
         try Self.write(Data(launcherScript.utf8), to: launcher, mode: 0o755)
+        createEmptyFirstBootFiles()
         refreshKeychainCertificates()
         return try PiSettingsFile(url: settings).updateTakingTheLockOnlyToWrite { settings in
             var notes: [String] = []
@@ -419,6 +420,19 @@ public struct PiHome: Equatable, Sendable {
             out.append(c)
         }
         return out
+    }
+
+    /// pi creates these with `{}` on its first boot, under any probe running then; create
+    /// them first so a cold home's launch identity is stable. Only when absent, only empty,
+    /// never touching a present file — and never failing the install when the home is read-only.
+    private func createEmptyFirstBootFiles() {
+        for name in ["auth.json", "models-store.json"] {
+            let path = directory.appendingPathComponent(name).path
+            let fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+            guard fd >= 0 else { continue }
+            _ = "{}".withCString { Darwin.write(fd, $0, 2) }
+            close(fd)
+        }
     }
 
     /// Writes `data` to `url` by temp file and rename, unless it already holds exactly that with

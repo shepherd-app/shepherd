@@ -2,16 +2,41 @@ import Foundation
 import ShepherdCore
 import ShepherdProtocol
 
+/// A design launch the host verified before creating the design: the pinned route plus the
+/// admission that verified it and the agent ID it was verified for. `startAgent` consumes
+/// the admission directly instead of re-probing, so a changed account can never authorize
+/// a launch the preflight verified under another. Host-only: the admission never crosses
+/// the wire. Unprepared (reopen, import) resolves once, at start, through the same path.
+public struct PreparedDesignLaunch: Sendable {
+    public var options: RemoteDesignCreate.Options
+    var admission: SessionServer.Admission?
+    var reservedID: AgentID?
+
+    public init(options: RemoteDesignCreate.Options = .init()) {
+        self.options = options
+    }
+
+    init(options: RemoteDesignCreate.Options, admission: SessionServer.Admission, reservedID: AgentID) {
+        self.options = options
+        self.admission = admission
+        self.reservedID = reservedID
+    }
+}
+
 /// How a design's agent starts for another device's design request (`serveDesigns`): the app's
 /// view model starts it as its own Open does, the host with no app as a client's new thread.
 public struct DesignHosting {
-    /// Starts `design`'s agent with `brief` as its first message, on New design's choices, with
-    /// nothing selected.
-    public var startAgent: @MainActor (Design, String?, RemoteDesignCreate.Options) async throws -> AgentID
+    /// Starts `design`'s agent with `brief` as its first message, consuming `prepared`'s
+    /// admission when preflight verified one.
+    public var startAgent: @MainActor (Design, String?, PreparedDesignLaunch) async throws -> AgentID
+    /// Verify the route and explicit effort before creating the design, not inside its retryable start.
+    fileprivate var prepare: @MainActor (Design, String?, RemoteDesignCreate.Options) async throws -> PreparedDesignLaunch = { _, _, options in
+        PreparedDesignLaunch(options: options)
+    }
     /// A design was made or imported here, before its agent starts.
     public var changed: @MainActor () async -> Void
 
-    public init(startAgent: @escaping @MainActor (Design, String?, RemoteDesignCreate.Options) async throws -> AgentID,
+    public init(startAgent: @escaping @MainActor (Design, String?, PreparedDesignLaunch) async throws -> AgentID,
                 changed: @escaping @MainActor () async -> Void = {}) {
         self.startAgent = startAgent
         self.changed = changed
@@ -39,11 +64,13 @@ extension SessionServer {
     @MainActor
     public func serveDesigns(_ hosting: DesignHosting) {
         onRemoteCreateDesign = { [weak self] request, completion in
-            Task { @MainActor in
+            let task = Task { @MainActor in
                 guard let self else { return completion(.failure(RemoteCreateAgentError("host is shutting down"))) }
                 do { completion(.success(try await self.createRequestedDesign(request, hosting: hosting))) }
+                catch let problem as LaunchInventory.Problem { completion(.failure(RemoteCreateAgentError(problem.localizedDescription))) }
                 catch { completion(.failure(RemoteCreateAgentError(String(describing: error)))) }
             }
+            self?.designServeTaskForTests = task
         }
         onRemoteEnsureDesignAgent = { [weak self] id, completion in
             Task { @MainActor in
@@ -82,42 +109,96 @@ extension SessionServer {
         }
     }
 
+    @MainActor
+    func serveHostedDesigns(_ hosting: ThreadHosting) {
+        var designs = DesignHosting(startAgent: { [weak self] design, brief, prepared in
+            guard let self else { throw RemoteCreateAgentError("host is shutting down") }
+            return try await self.startPreparedDesign(design, brief: brief, prepared: prepared, hosting: hosting)
+        })
+        designs.prepare = { [weak self] design, brief, options in
+            guard let self else { throw RemoteCreateAgentError("host is shutting down") }
+            return try await self.prepareDesign(design, brief: brief, options: options, hosting: hosting)
+        }
+        serveDesigns(designs)
+    }
+
+    /// The design's working folder, derived the same way before creation (preflight) and at
+    /// start: preflight admits the launch the start commits.
+    @MainActor
+    private func designLaunchFolder(for design: Design) throws -> String {
+        if design.buildsSystem {
+            guard let space = design.sourceSpaceID.flatMap({ id in state.spaces.first { $0.id == id } }) else {
+                throw AgentStartFailure(message: "That space is gone.")
+            }
+            return space.path
+        }
+        guard let own = designs.folder(for: design.id) else { throw AgentStartFailure(message: "That design has no folder.") }
+        return own.path
+    }
+
+    /// Admits the design's launch before anything is created: the pinned route plus the
+    /// verified admission and the reserved agent ID it was verified for. An unqualified ID
+    /// is not a Pi selection. Design options carry no picked marker, so thinking stays a
+    /// preference the resolver may clamp, never an explicit request.
+    @MainActor
+    private func prepareDesign(_ design: Design, brief: String?, options: RemoteDesignCreate.Options,
+                               hosting: ThreadHosting) async throws -> PreparedDesignLaunch {
+        let defaults = hosting.defaults()
+        let folder = try designLaunchFolder(for: design)
+        let requested = options.model ?? defaults.model
+        var config = NewAgentConfig(spaceID: try await designsSpaceID(), workingDirectory: folder, model: requested,
+                                    thinking: options.thinking ?? defaults.thinking, initialPrompt: brief)
+        config.initialImages = options.images
+        config.initialName = design.name
+        config.designID = design.id
+        let reservedID = AgentID()
+        config.reservedAgentID = reservedID
+        let admission = try await launchAdmission(config, id: reservedID)
+        var pinned = options
+        pinned.model = admission.config.model.map { admission.engine.qualified($0) }
+        return PreparedDesignLaunch(options: pinned, admission: admission, reservedID: reservedID)
+    }
+
     /// A design's agent started by the host with no app: in the reserved designs space, working
     /// in the design's own folder (a system build: in the project it reads), on the host's defaults.
     @MainActor
     public func startDesignAgent(_ design: Design, brief: String?, options: RemoteDesignCreate.Options = .init(),
                                  hosting: ThreadHosting) async throws -> AgentID {
-        let folder: String
-        if design.buildsSystem {
-            guard let space = design.sourceSpaceID.flatMap({ id in state.spaces.first { $0.id == id } }) else {
-                throw AgentStartFailure(message: "That space is gone.")
-            }
-            folder = space.path
-        } else {
-            guard let own = designs.folder(for: design.id) else { throw AgentStartFailure(message: "That design has no folder.") }
-            folder = own.path
-        }
-        let defaults = hosting.defaults()
-        var config = NewAgentConfig(spaceID: try await designsSpaceID(), workingDirectory: folder, model: options.model ?? defaults.model,
-                                    thinking: options.thinking ?? defaults.thinking, initialPrompt: brief)
-        config.initialImages = options.images
-        config.initialName = design.name
-        config.designID = design.id
-        let agentID = try await startNewAgent(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp)
-        try await setDesignAgent(design.id, agentID: agentID)
-        return agentID
+        let prepared = try await prepareDesign(design, brief: brief, options: options, hosting: hosting)
+        return try await startPreparedDesign(design, brief: brief, prepared: prepared, hosting: hosting)
     }
 
-    /// New design (`RemoteDesignRequest.create`): the design, with its system installed before
-    /// any agent starts. An agent that fails to start is started when the design is next opened,
-    /// so the design is answered either way.
+    @MainActor
+    private func startPreparedDesign(_ design: Design, brief: String?, prepared: PreparedDesignLaunch,
+                                     hosting: ThreadHosting) async throws -> AgentID {
+        // Reopen and import have no prepared admission. Admit their saved default here, once;
+        // a prepared creation consumes its preflight admission without re-probing.
+        let launch = prepared.admission != nil ? prepared
+            : try await prepareDesign(design, brief: brief, options: prepared.options, hosting: hosting)
+        guard let admission = launch.admission, let reservedID = launch.reservedID else {
+            throw AgentStartFailure(message: "The design launch was not admitted.")
+        }
+        let defaults = hosting.defaults()
+        let receipt = try await startAdmittedAgent(admission, id: reservedID, launch: hosting.launch(),
+                                                   defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp)
+        try await setDesignAgent(design.id, agentID: receipt.agentID)
+        return receipt.agentID
+    }
+
+    /// New design (`RemoteDesignRequest.create`): the launch is admitted before the design
+    /// exists, and the design is created only for a verified route. An agent that fails to
+    /// start is started when the design is next opened, so the design is answered either way.
     @MainActor
     func createRequestedDesign(_ request: RemoteDesignCreate, hosting: DesignHosting) async throws -> RemoteDesignCreated {
         let design = Design(name: NewAgentConfig.provisionalName(for: request.brief), createdAt: Self.nowMilliseconds())
+        let prepared = try await hosting.prepare(design, request.brief, request.options ?? .init())
+        // A cancel during preflight must not persist a design its requester left, or start its agent later.
+        try Task.checkCancellation()
         _ = try await createDesign(design)
         if let system = request.systemNamespace { _ = try await installDesignSystem(design.id, namespace: system) }
         await hosting.changed()
-        let agent = try? await hosting.startAgent(design, request.brief, request.options ?? .init())
+        try Task.checkCancellation()
+        let agent = try? await hosting.startAgent(design, request.brief, prepared)
         return RemoteDesignCreated(designID: design.id, agentID: agent)
     }
 
@@ -214,9 +295,10 @@ extension SessionServer {
         guard startingSystemBuilds.insert(spaceID).inserted else { throw AgentStartFailure(message: "Its build is starting. Try again in a moment.") }
         defer { startingSystemBuilds.remove(spaceID) }
         let design = Design(name: space.name, createdAt: Self.nowMilliseconds(), buildsSystem: true, sourceSpaceID: space.id)
+        let prepared = try await hosting.prepare(design, DesignBrief.systemBuild, .init())
         _ = try await createDesign(design)
         await hosting.changed()
-        let agent = try? await hosting.startAgent(design, DesignBrief.systemBuild, .init())
+        let agent = try? await hosting.startAgent(design, DesignBrief.systemBuild, prepared)
         return RemoteDesignCreated(designID: design.id, agentID: agent)
     }
 }

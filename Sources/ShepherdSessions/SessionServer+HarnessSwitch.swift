@@ -861,15 +861,31 @@ extension SessionServer {
     }
 
     /// Main actor: another harness's conversation for a thread starting on one with none of its own: pi's, when pi had
-    /// one (a thread resumed or moved here with pi's conversation). Nil when there is nothing to take.
+    /// one (a thread resumed or moved here with pi's conversation). Nil when there is nothing to take. Requested
+    /// history (`requiring`) refuses when the transcript is stale, missing or unusable instead of silently starting fresh.
     @MainActor
-    func seedFromPi(agent: Agent, cwd: String) async -> URL? {
+    func seedFromPi(agent: Agent, cwd: String, requiring proof: PiResume? = nil) async throws -> URL? {
         let sessionID = agent.effectivePiSessionID, root = pi.sessionsRoot
         let seeds = supportDirectory.appendingPathComponent("harness-seeds", isDirectory: true)
         let note = agent.engine == .kestrel ? HarnessHistory.kestrelNote(readOnly: agent.sideChatOf != nil) : nil
-        return await Task.detached(priority: .userInitiated) { () -> URL? in
+        return try await Task.detached(priority: .userInitiated) { () -> URL? in
             guard let file = PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root),
-                  let seed = (try? Data(contentsOf: file)).flatMap(HarnessHistory.seed(piSession:)) else { return nil }
+                  let data = try? Data(contentsOf: file), let seed = HarnessHistory.seed(piSession: data) else {
+                if proof != nil { throw AgentStartFailure(message: "The original Pi conversation changed or is no longer available.") }
+                return nil
+            }
+            if let proof {
+                // The read file must still be the admission's own: a read of one
+                // conversation must never seed as another.
+                guard PiSessionFile.isOwnFile(file) && FileStamp(file) == proof.stamp else {
+                    throw AgentStartFailure(message: "The original Pi conversation changed or is no longer available.")
+                }
+                guard let written = try? HarnessHistory.writeSeed(note.map { HarnessHistory.withNote(seed, text: $0) } ?? seed,
+                                                                  directory: seeds, sessionID: sessionID) else {
+                    throw AgentStartFailure(message: "The original Pi conversation changed or is no longer available.")
+                }
+                return written
+            }
             return try? HarnessHistory.writeSeed(note.map { HarnessHistory.withNote(seed, text: $0) } ?? seed, directory: seeds, sessionID: sessionID)
         }.value
     }
@@ -882,6 +898,7 @@ extension SessionServer {
         var spawn = AgentSpawn(agent: agent, cwd: "", settings: harnessSwitchHosting?.launch() ?? AgentLaunchSettings())
         if let hosting = harnessSwitchHosting { spawn.mcp = hosting.mcp }
         spawn.handOff = true
+        spawn.stillWanted = { !Task.isCancelled }
         if let model { spawn.takeModelOverride = { model } }
         if let thinking { spawn.takeThinkingOverride = { thinking } }
         let started: SessionInfo

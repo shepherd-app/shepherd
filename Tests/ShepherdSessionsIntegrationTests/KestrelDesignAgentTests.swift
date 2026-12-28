@@ -195,7 +195,9 @@ struct KestrelDesignAgentTests {
         defer { kestrel.stop() }
         try kestrel.installPiFixture(input: ["text", "image"])
         kestrel.host.server.setHarnesses(["kestrel": true])
-        let (design, thread) = try await Self.design(kestrel, model: "fixture/fixture")
+        // Both fixtures offer fixture/fixture, which no verified launch resolves
+        // unqualified: the design starts on pi's, then moves as before.
+        let (design, thread) = try await Self.design(kestrel, model: "pi:fixture/fixture")
         #expect(kestrel.host.server.state.agents.first { $0.id == thread.agent.id }?.engine == nil, "on pi")
         var s = try await thread.ready()
         var answer: String

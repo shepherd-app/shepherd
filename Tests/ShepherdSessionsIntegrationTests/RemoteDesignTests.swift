@@ -461,6 +461,111 @@ struct RemoteDesignTests {
 
     // MARK: New design
 
+    /// A credential change between design preflight and commitment refuses the launch: the
+    /// design exists (admission passed), but no agent starts, nothing spawns, and commitment
+    /// re-probes nothing — it consumes the carried admission or refuses it.
+    @MainActor @Test func designLaunchRefusesCredentialChangeBetweenAdmissionAndCommit() async throws {
+        try await midflightDesign(invalidateBeforeCommit: true) { made, fences, probesAtCommit, probes, spawned, server in
+            #expect(server.state.designs.contains { $0.id == made.designID })
+            #expect(made.agentID == nil)
+            #expect(fences == 2)
+            #expect(probesAtCommit > 0)
+            #expect(probes == probesAtCommit)
+            #expect(!spawned)
+            #expect(await server.listSessions().isEmpty)
+        }
+    }
+
+    /// A cancel during design preflight persists nothing and starts nothing: no orphan
+    /// design, no later spawn.
+    @MainActor @Test func designLaunchCanceledDuringPreflightPersistsNothing() async throws {
+        try StubPi.installAsEngine()
+        let dir = try makeScratchDirectory("design-cancel")
+        try RefusedStartTests.install(.claude, in: dir)
+        let pi = PiSetup(engine: PiSetup.app.engine, home: dir.appendingPathComponent("pi"), userHome: dir.path)
+        let host = try ScratchServer(dir: dir, pi: pi)
+        defer { host.stop() }
+        let server = host.server
+        let space = Space(name: "scratch", path: dir.path)
+        try await server.addSpace(space)
+        var stub = StubbedHarness(id: .claude)
+        let spawned = Locked(false)
+        stub.starting = { spawned.withValue { $0 = true } }
+        // The probe thread cancels the serve task mid-admission: no checkpoint order
+        // may persist a design its requester left, or start its agent later.
+        stub.onRead = { [server] in server.designServeTaskForTests?.cancel() }
+        server.harnesses = [.claude: stub]
+        server.setHarnesses(["pi": false, "claude": true])
+        server.serveHostedDesigns(ThreadHosting(defaults: {
+            ThreadHosting.Defaults(model: nil, thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head,
+                                   worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        let create = try #require(server.onRemoteCreateDesign)
+        let request = RemoteDesignCreate(brief: "Draw", options: .init(model: "claude:fixture/fixture"))
+        let outcome: Result<RemoteDesignCreated, RemoteCreateAgentError> = await withCheckedContinuation { continuation in
+            create(request) { continuation.resume(returning: $0) }
+        }
+        guard case .failure(let error) = outcome else {
+            Issue.record("a canceled design creation must not answer success")
+            return
+        }
+        #expect(error.message.contains("CancellationError"))
+        #expect(server.state.designs.isEmpty)
+        #expect(server.state.agents.isEmpty)
+        #expect(!spawned.current)
+        #expect(await server.listSessions().isEmpty)
+    }
+
+    /// Control: with the account unchanged, the same design launch commits its admission.
+    @MainActor @Test func designLaunchCommitsUnchangedAdmission() async throws {
+        try await midflightDesign(invalidateBeforeCommit: false) { made, fences, _, _, spawned, server in
+            #expect(fences == 2)
+            let agentID = try #require(made.agentID)
+            #expect(spawned)
+            #expect(server.state.agents.contains { $0.id == agentID })
+            #expect(!(await server.listSessions().isEmpty))
+        }
+    }
+
+    @MainActor
+    private func midflightDesign(invalidateBeforeCommit: Bool,
+                                 check: (RemoteDesignCreated, Int, Int, Int, Bool, SessionServer) async throws -> Void) async throws {
+        try StubPi.installAsEngine()
+        let dir = try makeScratchDirectory("design-midflight")
+        try RefusedStartTests.install(.claude, in: dir)
+        let pi = PiSetup(engine: PiSetup.app.engine, home: dir.appendingPathComponent("pi"), userHome: dir.path)
+        let host = try ScratchServer(dir: dir, pi: pi)
+        defer { host.stop() }
+        let server = host.server
+        let space = Space(name: "scratch", path: dir.path)
+        try await server.addSpace(space)
+        var stub = StubbedHarness(id: .claude)
+        let spawned = Locked(false)
+        stub.starting = { spawned.withValue { $0 = true } }
+        let probes = stub.probes
+        server.harnesses = [.claude: stub]
+        server.setHarnesses(["pi": false, "claude": true])
+        server.serveHostedDesigns(ThreadHosting(defaults: {
+            ThreadHosting.Defaults(model: nil, thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head,
+                                   worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        let create = try #require(server.onRemoteCreateDesign)
+        let fences = Locked(0)
+        let probesAtCommit = Locked(-1)
+        server.afterCredentialFenceForTests = {
+            let count = fences.withValue { $0 += 1; return $0 }
+            if count == 1 { return }
+            probesAtCommit.withValue { $0 = probes.current }
+            if invalidateBeforeCommit { server.invalidateHarnessModels(.claude) }
+        }
+        defer { server.afterCredentialFenceForTests = nil }
+        let request = RemoteDesignCreate(brief: "Draw", options: .init(model: "claude:fixture/fixture"))
+        let made = try await withCheckedThrowingContinuation { continuation in
+            create(request) { continuation.resume(with: $0) }
+        }
+        try await check(made, fences.current, probesAtCommit.current, probes.current, spawned.current, server)
+    }
+
     /// Another device's New design is made by the host's app, with the brief trimmed and the
     /// system's name checked first; a host without the app to make it refuses.
     @Test func aRemoteNewDesignIsMadeByTheHostsApp() async throws {

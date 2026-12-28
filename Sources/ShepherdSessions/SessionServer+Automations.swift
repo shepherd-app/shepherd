@@ -100,9 +100,38 @@ extension SessionServer {
         let id = config.reservedAgentID ?? AgentID()
         guard creatingAgents.insert(id).inserted else { throw AgentStartFailure(message: "Thread is already starting.") }
         defer { creatingAgents.remove(id) }
-        let (config, engine) = try await admittedLaunch(config)
+        let admission = try await launchAdmission(config, id: id)
+        return try await startAdmitted(id: id, admission: admission, launch: launch,
+                                       defaultServiceTier: defaultServiceTier, mcp: mcp, prepare: prepare)
+    }
+
+    /// Starts an agent from a preflight admission (design creation): consumes the carried
+    /// authority directly through `LaunchFence` and `launchOnQueue`, rejecting stale
+    /// authority instead of re-probing. Host-only: the admission never crosses the wire.
+    @MainActor
+    func startAdmittedAgent(_ admission: Admission, id: AgentID, launch: AgentLaunchSettings, defaultServiceTier: ServiceTier,
+                            mcp: @escaping AgentSpawn.MCP = { _, _, _, _, _ in nil }) async throws -> AgentStartupReceipt {
+        guard state.spaces.contains(where: { $0.id == admission.config.spaceID }) else {
+            throw AgentStartFailure(message: "space no longer exists")
+        }
+        guard Self.folderExists(admission.config.workingDirectory) else {
+            throw AgentStartFailure(message: "\(admission.config.workingDirectory) is missing")
+        }
+        guard creatingAgents.insert(id).inserted else { throw AgentStartFailure(message: "Thread is already starting.") }
+        defer { creatingAgents.remove(id) }
+        try LaunchFence.checkAuthority(key: admission.key, resume: admission.resume, offer: harnessOffer)
+        return try await startAdmitted(id: id, admission: admission, launch: launch,
+                                       defaultServiceTier: defaultServiceTier, mcp: mcp, prepare: nil)
+    }
+
+    /// Commits one admission: the launch it verified, fenced from here to the process.
+    @MainActor
+    private func startAdmitted(id: AgentID, admission: Admission, launch: AgentLaunchSettings, defaultServiceTier: ServiceTier,
+                               mcp: @escaping AgentSpawn.MCP,
+                               prepare: (@MainActor (AgentID) async throws -> Void)?) async throws -> AgentStartupReceipt {
+        let (config, engine) = (admission.config, admission.engine)
         try Task.checkCancellation()
-        var (agent, tab, pane) = config.thread(id: id, in: state, defaultServiceTier: defaultServiceTier)
+        var (agent, tab, _) = config.thread(id: id, in: state, defaultServiceTier: defaultServiceTier)
         if engine != .pi { agent.engine = engine }
         // From its first push: lists never show it idle or at work before its harness is up.
         agent.startPhase = .starting
@@ -114,13 +143,16 @@ extension SessionServer {
             if let prepare {
                 try await prepare(id)
                 try Task.checkCancellation()
-                guard let current = state.agents.first(where: { $0.id == id && $0.tabID == tab.id }) else {
+                guard state.agents.contains(where: { $0.id == id && $0.tabID == tab.id }) else {
                     throw AgentStartFailure(message: "the thread was closed while it started")
                 }
-                agent = current
                 StartTimeline.mark("thread.prepared", id.rawValue)
             }
-            var spawn = AgentSpawn(agent: agent, cwd: AgentLaunch.resolvedCwd(pane.cwd), settings: launch)
+            let (prepared, pane) = try LaunchFence.prepared(agent, in: state)
+            guard Self.folderExists(pane.cwd) else { throw AgentStartFailure(message: "The prepared folder is missing.") }
+            var spawn = AgentSpawn(agent: prepared, cwd: AgentLaunch.resolvedCwd(pane.cwd), settings: launch)
+            spawn.fence = LaunchFence(agent: prepared, pane: pane, key: admission.key, resume: admission.resume)
+            spawn.seedProof = admission.resume
             spawn.requiresFast = config.startedBy != nil && config.serviceTier == .fast
             spawn.isAutomation = config.isAutomation
             spawn.mcp = mcp
@@ -138,7 +170,7 @@ extension SessionServer {
             try Task.checkCancellation()
             try await updatePaneSession(tabID: tab.id, paneID: pane.id, sessionID: info.id)
             StartTimeline.mark("thread.bound", id.rawValue)
-            return AgentStartupReceipt(agentID: id, sessionID: info.id, openingID: opening?.operationID, updates: updates, isRetry: false)
+            return AgentStartupReceipt(agentID: id, sessionID: info.id, openingID: opening?.operationID, updates: updates, isRetry: false, fence: spawn.fence)
         } catch {
             // A throw means the caller still owns the unsent opening. Never
             // leave a second, empty Retry target beside its next creation.

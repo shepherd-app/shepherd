@@ -2081,6 +2081,10 @@ public final class SessionServer: @unchecked Sendable {
     private let fleetReserved = FleetCounter()
     /// Tests: overrides Kestrel's ChatGPT `account.json` location for Fleet sync so tests stay in scratch directories.
     var fleetKestrelOpenAIFile: URL?
+    /// Scratch hosts can stage a credential write at the synchronization boundary without pairing.
+    var afterCredentialFenceForTests: (@Sendable () -> Void)?
+    /// Tests: the latest design-creation serve task, for cancellation.
+    var designServeTaskForTests: Task<Void, Never>?
     /// Tests: overrides Shepherd's Keychain API key store for Fleet sync so tests never touch the macOS Keychain.
     var fleetHarnessKeyStore: (any FleetHarnessKeyStore)?
     /// Tests: overrides `/usr/bin/security` Keychain sync (Claude subscription, Antigravity) so tests never touch the macOS Keychain.
@@ -2099,17 +2103,18 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
-    private func harnessAuthSyncWrote(_ engine: AgentEngine) {
+    func harnessAuthSyncWrote(_ engine: AgentEngine) {
+        invalidateHarnessModels(engine)
         queue.async { [self] in
             if engine == .muse {
                 MuseUsage.clear(home: MuseSessionFile.home(beside: pi.home))
             }
-            invalidateHarnessModels(engine)
             pushSettingsChanged(.harnessAccounts)
         }
     }
 
     private func harnessSecurityAuthSyncWrote(_ entry: FleetSecurityKeychainEntry) {
+        invalidateHarnessModels(entry.engine)
         queue.async { [self] in
             switch entry.engine {
             case .claude:
@@ -2121,12 +2126,12 @@ public final class SessionServer: @unchecked Sendable {
             default:
                 break
             }
-            invalidateHarnessModels(entry.engine)
             pushSettingsChanged(.harnessAccounts)
         }
     }
 
     private func harnessKeySyncWrote(_ entry: FleetHarnessKeyEntry) {
+        invalidateHarnessModels(entry.engine)
         queue.async { [self] in
             switch entry.engine {
             case .claude:
@@ -2138,7 +2143,6 @@ public final class SessionServer: @unchecked Sendable {
             default:
                 break
             }
-            invalidateHarnessModels(entry.engine)
             pushSettingsChanged(.harnessAccounts)
         }
     }
@@ -2151,6 +2155,7 @@ public final class SessionServer: @unchecked Sendable {
             queue.async { [self] in continuation.resume(returning: fleet?.isActive == true ? fleet?.syncEngine : nil) }
         }
         await engine?.catchUpCredentials()
+        afterCredentialFenceForTests?()
     }
 
     /// Tests: the saved versions of a unit in this host's fleet store, newest first, and what decides it now.
@@ -2401,7 +2406,7 @@ public final class SessionServer: @unchecked Sendable {
                 if let securityKeychain {
                     let entries = FleetSecurityKeychainEntry.defaults(supportDirectory: supportDirectory)
                     service.syncEngine.add(FleetSecurityKeychainSource(keychain: securityKeychain, exclusions: kept,
-                                                                       entries: entries) { [weak self] entry in
+                                                                       entries: entries, offer: harnessOffer) { [weak self] entry in
                         self?.harnessSecurityAuthSyncWrote(entry)
                     })
                 }
@@ -12665,10 +12670,18 @@ public final class SessionServer: @unchecked Sendable {
         try await createSession(params: params, resuming: resuming, startup: nil)
     }
 
-    func createSession(params: CreateSessionParams, resuming: String? = nil, startup: AgentStartup?) async throws -> SessionInfo {
-        return try await enqueue {
-            try self.makeSessionOnQueue(params: params, resuming: resuming, startup: startup)
+    func createSession(params: CreateSessionParams, resuming: String? = nil, startup: AgentStartup?,
+                       fence: LaunchFence? = nil) async throws -> SessionInfo {
+        try await enqueue {
+            try self.launchOnQueue(params: params, resuming: resuming, startup: startup, fence: fence)
         }
+    }
+
+    /// The last admission check and process creation share one turn with respect to Fleet writes.
+    func launchOnQueue(params: CreateSessionParams, resuming: String?, startup: AgentStartup?, fence: LaunchFence?) throws -> SessionInfo {
+        dispatchPrecondition(condition: .onQueue(queue))
+        try fence?.check(in: store.state, offer: harnessOffer)
+        return try makeSessionOnQueue(params: params, resuming: resuming, startup: startup)
     }
 
     /// Starting an agent's pi again after it stopped, before it served or on its own after
@@ -12703,7 +12716,7 @@ public final class SessionServer: @unchecked Sendable {
     public func retryStartup(_ previous: AgentStartupReceipt, launch: AgentLaunchSettings,
                              mcp: @escaping AgentSpawn.MCP = { _, _, _, _, _ in nil }) async throws -> AgentStartupReceipt? {
         let sid = previous.sessionID
-        guard !previous.isRetry, let agent = await enqueueValue({ () -> Agent? in
+        guard !previous.isRetry, var fence = previous.fence, let agent = await enqueueValue({ () -> Agent? in
             guard self.agentID(forSession: sid) == previous.agentID,
                   let kept = self.keptStarts[sid], kept.problem != nil, !kept.retrying else { return nil }
             if let id = previous.openingID, !kept.openingPrompts.contains(where: { $0.entry.id == id }) { return nil }
@@ -12713,6 +12726,9 @@ public final class SessionServer: @unchecked Sendable {
         let (updates, events) = AsyncStream<AgentStartupReceipt.Status>.makeStream(bufferingPolicy: .bufferingNewest(16))
         var spawn = AgentSpawn(agent: agent, cwd: "", settings: launch)
         spawn.mcp = mcp
+        fence.replacing = sid
+        spawn.fence = fence
+        spawn.seedProof = fence.resume
         spawn.startup = AgentStartup(opening: nil, events: events, waitsForBinding: true, transferredOpeningID: previous.openingID)
         spawn.stillWanted = { [weak self] in
             guard !Task.isCancelled, let pane = agent.paneID else { return false }
@@ -12721,7 +12737,7 @@ public final class SessionServer: @unchecked Sendable {
         do {
             guard let info = try await respawnAgent(spawn) else { return nil }
             return AgentStartupReceipt(agentID: agent.id, sessionID: info.id, openingID: previous.openingID,
-                                       updates: updates, isRetry: true)
+                                       updates: updates, isRetry: true, fence: fence)
         } catch let error as PaneBindingFailed {
             killSession(error.sessionID)
             throw error
