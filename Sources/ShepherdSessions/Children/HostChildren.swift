@@ -294,7 +294,7 @@ extension HostChildren {
         var model: String
         var engine: AgentEngine
         var cwd: String
-        var thinking: String
+        var thinking: String?
         var speed: ServiceTier?
         var task: String
         var context: String
@@ -366,7 +366,7 @@ extension HostChildren {
         var relays: [String: ToolCallCancellation] = [:]
 
         init(id: String, dir: URL, owner: String, role: String, name: String?, model: String, engine: AgentEngine, cwd: String,
-             thinking: String, task: String, context: String, delivery: String, tools: [String], sessionFile: String) {
+             thinking: String?, task: String, context: String, delivery: String, tools: [String], sessionFile: String) {
             self.id = id; self.dir = dir; self.owner = owner; self.role = role; self.name = name; self.model = model
             self.engine = engine; self.cwd = cwd; self.thinking = thinking; self.task = task; self.context = context
             self.delivery = delivery; self.tools = tools; self.sessionFile = sessionFile

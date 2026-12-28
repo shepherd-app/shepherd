@@ -163,7 +163,9 @@ test("a Claude helper gets only its profile's tools and isolated launch paths", 
     assert.equal(env.GH_CONFIG_DIR, "/fixture/gh");
     assert.equal(env.PATH, "/usr/bin:/fixture/bin", "a helper finds the programs its thread does");
     assert.equal(env.GIT_CONFIG_GLOBAL, undefined);
-    assert.ok(!launch({ thinking: "off" }).args.includes("--thinking"));
+    const off = launch({ thinking: "off" }).args;
+    assert.deepEqual(off.slice(off.indexOf("--thinking"), off.indexOf("--thinking") + 2), ["--thinking", "off"]);
+    assert.ok(!launch({ thinking: undefined }).args.includes("--thinking"));
     assert.throws(() => launch({ extensions: ["extra.ts"] }), /cannot load Pi extensions/);
     assert.throws(() => launch({ model: "claude:fixture/model" }), /claude:anthropic/);
     assert.throws(() => launch({ engine: "unknown" }), /Unknown helper harness/);
