@@ -450,6 +450,11 @@ final class FleetService: @unchecked Sendable {
     /// The Mac whose peer token this is.
     func authenticate(token: String) -> UUID? { peers.authenticate(token: token) ?? (testPeers.isEmpty ? nil : testPeers[FleetProtocol.hash(token)]) }
 
+    func activeMobile(_ id: UUID) -> Bool {
+        guard let device = devices.record(id), !device.isRevoked, device.tokenHash != nil else { return false }
+        return device.unverifiedKind != true && (device.kind == .iphone || device.kind == .ipad)
+    }
+
     func isDeviceActive(_ id: UUID) -> Bool { devices.record(id)?.isRevoked == false }
     func isDeviceRevoked(_ id: UUID) -> Bool { devices.record(id)?.isRevoked == true }
 

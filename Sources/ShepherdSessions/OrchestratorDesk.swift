@@ -221,6 +221,11 @@ final class OrchestratorDesk {
 
     func stop(_ id: AgentID) async throws {
         let threads = try await change(id) { lead, now in lead.stop(at: now) }
+        await finishStop(id, threads: threads)
+    }
+
+    /// Remote Stop persists the decision in the same server-queue turn as authorization.
+    func finishStop(_ id: AgentID, threads: [AgentID]) async {
         for thread in threads { working.remove(thread); server.stopThread(thread) }
         server.stopThread(id)
         for item in lead(id)?.work ?? [] where item.awaitsRemoteStop {
@@ -230,6 +235,11 @@ final class OrchestratorDesk {
 
     func resume(_ id: AgentID) async throws {
         let interrupted = try await change(id) { lead, now in lead.resume(at: now) }
+        await finishResume(id, interrupted: interrupted)
+    }
+
+    /// Remote Resume persists the decision in the same server-queue turn as authorization.
+    func finishResume(_ id: AgentID, interrupted: [OrchestratorWork]) async {
         pump(id)
         if !interrupted.isEmpty { _ = await deliver(OrchestratorText.resumed(interrupted), to: id) }
     }

@@ -551,6 +551,27 @@ struct HostHandoffTests {
         }
     }
 
+    /// Held sends from remote clients cross the hand-over as fail-closed markers (their checks can't);
+    /// local held sends cross unmarked. A hand-over from a build without the marker still reads.
+    @Test func heldRemoteSendsCrossTheHandoverMarked() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let remoteOp = UUID(), localOp = UUID(), agent = AgentID()
+        await host.server.enqueueValue {
+            host.server.waitingForPi[agent] = [
+                RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: remoteOp, text: "remote", sentAt: 0), images: []),
+                RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: localOp, text: "local", sentAt: 0), images: []),
+            ]
+            host.server.waitingForPiAuthorizations[remoteOp] = { true }
+        }
+        let held = await host.server.enqueueValue { host.server.heldForHandoff }
+        #expect(held.remoteHeld == [remoteOp])
+        var raw = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(held)) as? [String: Any])
+        raw.removeValue(forKey: "remoteHeld")
+        let old = try JSONDecoder().decode(HostHandoff.Held.self, from: JSONSerialization.data(withJSONObject: raw))
+        #expect(old.remoteHeld == nil)
+    }
+
     /// A deleted design is held in memory for Undo, so the host waits out that window instead of completing the deletion.
     @Test func aDeletedDesignHoldsTheUpdateBackUntilUndoCloses() async throws {
         let host = try ScratchServer.fresh()

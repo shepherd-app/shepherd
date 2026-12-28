@@ -79,6 +79,8 @@ extension FleetDispatch {
             thinking: thinking.rawValue, spaceID: project.id, createdAt: now)
         record.parentDepth = parent.threadDepth
         record.orchestratorWork = item.id
+        record.assignmentAttempt = UUID()
+        record.workerUnsent = true
         let macs = readyMacs(record)
         let provider = Self.launchProvider(model)
         if let provider, pressure.limitRemaining(provider) != nil { throw OrchestratorFlight.Deferred(reason: "Waiting for the \(provider) provider limit to lift") }
@@ -96,8 +98,9 @@ extension FleetDispatch {
         record.reasonCodes = reasons
         record.without = mac.withoutCommands
         orchestratorReservations[record.id] = target
-        return OrchestratorFlight(record: record, pin: pin, remote: .init(dispatchID: record.id, hostID: target,
-            name: mac.name, repoKey: key, commit: pin.sha))
+        var remote = OrchestratorRemote(dispatchID: record.id, hostID: target, name: mac.name, repoKey: key, commit: pin.sha)
+        remote.assignmentAttempt = record.assignmentAttempt
+        return OrchestratorFlight(record: record, pin: pin, remote: remote)
     }
 
     func acceptsWorker(_ record: FleetDispatchRecord) -> Bool {
@@ -106,6 +109,7 @@ extension FleetDispatch {
         let state = host.state()
         guard let item = state.agents.first(where: { $0.id == parent })?.orchestrator?[number],
               item.followsRemote, let receipt = item.placement?.remote, receipt.dispatchID == record.id,
+              receipt.assignmentAttempt == record.assignmentAttempt, receipt.heldUnsent != true,
               receipt.hostID == target, receipt.commit == record.commitSHA, receipt.repoKey == record.repoKey,
               state.spaces.contains(where: { !$0.hidden && $0.id == item.spaceID && $0.repoKey == record.repoKey }),
               let mac = readyMacs(record).first(where: { $0.hostID == target }) else { return false }

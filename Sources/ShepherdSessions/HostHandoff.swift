@@ -82,6 +82,9 @@ public struct HostHandoff: Codable, @unchecked Sendable {
         var moves: [Move] = []
         var designMerges: [DesignID: DesignGitMergeRun] = [:]
         var continueOnSwitchedAccount: Set<AgentID> = []
+        /// Held messages sent by remote clients: their checks can't cross, so the next build
+        /// fails them closed. Nil from a build that hands none over.
+        var remoteHeld: Set<UUID>?
     }
 
     var version = HostHandoff.version

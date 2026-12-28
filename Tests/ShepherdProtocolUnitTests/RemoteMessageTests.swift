@@ -749,7 +749,12 @@ struct RemoteRequestTests {
         .orchestrators(id: 83, request: .start(OrchestratorStart(spaceID: SpaceID(rawValue: "s1"), prompt: "Ship it",
                                                                  images: [NativeImage(mimeType: "image/png", data: Data([1, 2, 3]))],
                                                                  model: "sample/vision", thinking: .low, agentID: AgentID(rawValue: "a9")))),
+        .assignmentGrant(id: 87, request: .init(device: S.op, lead: AgentID(rawValue: "a9"), allowed: true)),
+        .assignmentAccess(id: 88, lead: AgentID(rawValue: "a9")),
         .orchestrators(id: 84, request: .stop(AgentID(rawValue: "a9"))),
+        .assignmentControl(id: 86, request: .init(lead: AgentID(rawValue: "a9"), work: 1, attempt: S.op, dispatch: S.dispatchID, action: .cancel)),
+        .assignmentControl(id: 86, request: .init(lead: AgentID(rawValue: "a9"), work: 1, attempt: S.op, dispatch: S.dispatchID, action: .send)),
+        .assignmentControl(id: 86, request: .init(lead: AgentID(rawValue: "a9"), work: 1, attempt: S.op, dispatch: S.dispatchID, action: .retarget(S.fleetHost))),
         .orchestrators(id: 85, request: .resume(AgentID(rawValue: "a9"))),
         .nativeThread(id: 80, agentID: S.agent, request: .snapshot(expectedSessionID: "s", beforeEntryID: "m:3", afterRevision: 9)),
         .nativeThread(id: 136, agentID: S.agent, request: .transcriptSnapshot()),
@@ -1770,7 +1775,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.fleetSyncCapability, RemoteProtocol.fleetSyncCompactCapability, RemoteProtocol.fleetSnapshotCapability, RemoteProtocol.fleetMoveCapability, RemoteProtocol.fleetMoveHarnessCapability, RemoteProtocol.fleetRendezvousCapability, RemoteProtocol.fleetLinkCapability, RemoteProtocol.fleetPairLinkCapability, RemoteProtocol.fleetUpdateCapability,
             RemoteProtocol.fleetDesignsCapability, RemoteProtocol.fleetDispatchLoopCapability, RemoteProtocol.fleetDispatchOrchestratorCapability,
             RemoteProtocol.fleetDispatchOrchestratorV2Capability, RemoteProtocol.fleetWorkerTurnCapability, RemoteProtocol.fleetWorkerCloseCapability,
-            RemoteProtocol.orchestratorsCapability,
+            RemoteProtocol.orchestratorsCapability, RemoteProtocol.assignmentControlCapability,
             // Offered to every client, a device included.
             RemoteProtocol.fleetViewCapability, RemoteProtocol.fleetFollowCapability, RemoteProtocol.fleetMoveViewCapability, RemoteProtocol.fleetUpdateViewCapability,
             // Offered whenever the host runs, and never to a client device (FleetAccess).

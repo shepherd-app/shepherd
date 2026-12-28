@@ -14,6 +14,10 @@ public enum OrchestratorPlacement: Codable, Hashable, Sendable {
 /// interprets a missing record (including a crash between claim and send) as permission to send.
 public struct OrchestratorRemote: Codable, Hashable, Sendable {
     public let dispatchID: UUID
+    public var assignmentAttempt: UUID?
+    public var previousAttempt: UUID?
+    public var previousWasSend: Bool?
+    public var heldUnsent: Bool?
     public let hostID: UUID
     public let name: String
     public let repoKey: String
@@ -66,6 +70,19 @@ extension OrchestratorWork {
 }
 
 extension OrchestratorLead {
+    /// True while any work item has a live or stop-pending remote assignment on another Mac.
+    public var hasActiveRemoteAssignments: Bool {
+        work.contains { $0.followsRemote || $0.awaitsRemoteStop }
+    }
+
+    /// True when whole-lead Stop or Resume would affect remote Fleet work.
+    public var hasRemoteAssignments: Bool {
+        hasActiveRemoteAssignments || work.contains {
+            ($0.state == .waiting || $0.state == .stopped)
+                && ($0.placement?.remote != nil || ($0.requestedHost != nil && $0.requestedHost != "local"))
+        }
+    }
+
     /// Called only after the matching terminal Fleet record has been persisted.
     public mutating func confirmRemoteStop(_ id: Int, dispatch: UUID) {
         guard let i = work.firstIndex(where: { $0.id == id }), work[i].awaitsRemoteStop,
@@ -141,6 +158,19 @@ extension OrchestratorLead {
         return true
     }
 
+    /// A deliberate placement consumes the old attempt, even when sending to the same Mac.
+    public mutating func replaceHeldAssignment(_ id: Int, remote: OrchestratorRemote, at now: Date) {
+        guard let i = work.firstIndex(where: { $0.id == id }) else { return }
+        updates.removeAll { $0.work == id && $0.kind == .needsYou }
+        work[i].placement = .fleet(remote)
+        work[i].requestedHost = remote.hostID.uuidString
+        if remote.heldUnsent == true {
+            work[i].set(.needsYou, "Not sent. Choose Send it to dispatch.", at: now)
+        } else {
+            work[i].set(.waiting, "Preparing dispatch", at: now)
+        }
+    }
+
     /// Undo a claim whose ledger submit failed. Restores the settled receipt so the
     /// lead can retry, with the same call ID or a new one; the abandoned
     /// operation never reached the ledger, so no duplicate can follow. Never
@@ -210,7 +240,7 @@ extension OrchestratorLead {
             work[i].set(.waiting, "Checking delivery; no receipt, not resending", at: now)
             return true
         }
-        guard record.id == dispatch, record.workerTurn == remote.turn, record.orchestratorWork == id, record.targetHostID == remote.hostID,
+        guard record.id == dispatch, record.assignmentAttempt == remote.assignmentAttempt, record.workerTurn == remote.turn, record.orchestratorWork == id, record.targetHostID == remote.hostID,
               record.repoKey == remote.repoKey, record.commitSHA == remote.commit,
               remote.agentID == nil || remote.agentID == record.remoteAgentID,
               (record.workerRevision ?? 0) >= (remote.revision ?? 0) else { return false }
@@ -236,7 +266,8 @@ extension OrchestratorLead {
             tell(id, .failed, reason, at: now)
         case .heldRestart:
             remote.uncertain = true
-            let reason = "Fleet paused this dispatch on restart; verify its status before replacing it."
+            remote.heldUnsent = record.workerUnsent
+            let reason = record.workerUnsent == true ? "Not sent. Choose Send it to dispatch." : "Fleet paused this dispatch on restart; verify its status before replacing it."
             work[i].set(.needsYou, reason, at: now)
             tell(id, .needsYou, reason, at: now)
         default:
