@@ -143,6 +143,40 @@ class SkipTests(unittest.TestCase):
         with patch.object(check, "fingerprint", lambda: None):
             self.assertEqual([self.run_builds(), self.run_builds()], [1, 1])
 
+    def test_a_real_build_shares_packages_first_and_a_skip_shares_nothing(self):
+        """A fresh worktree clones its build-rooted packages from a donor instead of refetching;
+        a skipped build touches no other worktree at all."""
+        self.assertEqual(check.shared_packages.share.call_count, 0)
+        self.run_builds()
+        self.assertEqual(check.shared_packages.share.call_count, 1)
+        self.run_builds()
+        self.assertEqual(check.shared_packages.share.call_count, 1)
+
+
+class CacheSharingTests(unittest.TestCase):
+    """Downloads and manifests stay in SwiftPM's per-user shared cache (already shared across
+    every worktree by SwiftPM's defaults), and each worktree's products stay in its own .build:
+    compiled modules embed absolute worktree paths, so relocating or sharing them would corrupt
+    parallel builds. check.py therefore passes no flag that moves or disables any of this."""
+
+    def build_command(self):
+        seen = {}
+
+        def run(command, **options):
+            seen["command"] = command
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with contextlib.redirect_stdout(io.StringIO()), patch.object(check.subprocess, "run", run):
+            check.build(TARGET, False)
+        return seen["command"]
+
+    def test_the_build_relocates_no_cache_or_products_and_disables_no_sharing(self):
+        command = self.build_command()
+        for flag in ("--build-path", "--cache-path", "--config-path", "--disable-dependency-cache"):
+            self.assertNotIn(flag, command)
+        if "--manifest-cache" in command:
+            self.assertEqual(command[command.index("--manifest-cache") + 1], "shared")
+
 
 class WidthTests(unittest.TestCase):
     def width(self, target, **environment):
