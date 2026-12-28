@@ -257,7 +257,10 @@ struct HostChildrenTests {
             emit({type:"extension_ui_request", method:"notify", message:JSON.stringify({shepherdChildTools:tools})});
             for await (const line of createInterface({input:process.stdin})) {
               const {type,id} = JSON.parse(line);
-              emit({type:"response", id, success:true, data:{model, models:[model]}});
+              const data = type === "get_state" ? {model, models:[model], thinkingLevel:value("--thinking")}
+                : type === "get_available_thinking_levels" ? {levels:["off","low","medium","high","xhigh","max"]}
+                : {model, models:[model]};
+              emit({type:"response", id, success:true, data});
               if (type === "prompt") {
                 const text = [args[0], model.id, value("--tools"), value("--thinking")].join(" ");
                 const message = {role:"assistant", stopReason:"stop", content:[{type:"text",text}]};
@@ -271,7 +274,9 @@ struct HostChildrenTests {
         try script.write(to: adapter, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: adapter.path)
         let setup = Self.json(["command": adapter.path, "binary": "/fixture/claude", "home": dir.path, "tools": ClaudeHarness.helperTools] as [String: Any])
-        let parent = try await RealPi.launch(engine: engine, nativeChildren: true, environment: ["SHEPHERD_CLAUDE_CHILD": setup])
+        // The adapter stands in pi-side only: no host could verify this route, so the thread keeps local routing.
+        let parent = try await RealPi.launch(engine: engine, nativeChildren: true,
+                                             environment: ["SHEPHERD_CLAUDE_CHILD": setup, "SHEPHERD_CHILD_MODEL_ROUTE": "0"])
         defer { parent.stop() }
         // No default profiles ship: a space's own read-only one, as the profile form saves it.
         let agents = parent.project.appendingPathComponent(".shepherd/agents", isDirectory: true)

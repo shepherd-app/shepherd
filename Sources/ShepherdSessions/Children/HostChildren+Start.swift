@@ -54,6 +54,12 @@ extension HostChildren {
     /// model, so neither its catalog nor an unanswered question of it can decide or block where a helper starts.
     static let helperEngines: [AgentEngine] = [.pi, .claude, .codex, .kestrel, .muse]
 
+    /// The effort a harness actually runs for a call's asking level. Claude has no minimal
+    /// effort: Shepherd launches it as low, so admission and launch verification check low.
+    static func launchedEffort(_ asked: String, on engine: AgentEngine) -> String {
+        engine == .claude && asked == "minimal" ? "low" : asked
+    }
+
     static func harnessName(_ engine: AgentEngine) -> String {
         switch engine {
         case .claude: "Claude Code"
@@ -133,7 +139,9 @@ extension HostChildren {
         }
         if let asked {
             let harness = Self.harnessName(choice.engine)
-            guard let level = ThinkingLevel(rawValue: asked), let levels = choice.levels else {
+            // The harness is already chosen; check the effort it actually runs.
+            let want = Self.launchedEffort(asked, on: choice.engine)
+            guard let level = ThinkingLevel(rawValue: want), let levels = choice.levels else {
                 throw Failure("The call asks for thinking \(asked), but \(harness) hasn't reported which levels \(choice.model) supports, so Shepherd can't confirm it and won't start a helper that might ignore it. Omit thinking to let \(harness) apply its own level.")
             }
             guard levels.contains(level) else {
@@ -439,7 +447,9 @@ extension HostChildren {
                       tools: requestedTools.filter { ChildProfiles.parentAllows($0, configuration.parentTools) },
                       sessionFile: ChildLauncher.sessionFile(dir: dir, engine: model.engine).path)
         // Only the call's intent is a requirement. The profile, Settings and parent provide defaults.
-        run.requestedThinking = (params["thinking"] as? String) ?? (params["model"] != nil ? model.thinking : nil)
+        // Launch verification checks the effort the harness actually runs, like admission.
+        let requested = (params["thinking"] as? String) ?? (params["model"] != nil ? model.thinking : nil)
+        run.requestedThinking = requested.map { Self.launchedEffort($0, on: model.engine) }
         run.speed = speed
         run.profileSource = profile.source; run.systemPromptMode = profile.systemPromptMode; run.inheritProjectContext = profile.inheritProjectContext
         run.extensions = profile.extensions; run.skills = skills; run.workflowID = workflowID; run.queueRequestID = queueInput?.requestID

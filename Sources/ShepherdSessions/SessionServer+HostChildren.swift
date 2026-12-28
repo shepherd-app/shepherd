@@ -9,6 +9,15 @@ extension SessionServer {
     /// In a harness thread's launch: the conversation its records belong to (`KestrelLaunch` passes the session id).
     static let harnessSessionKey = "SHEPHERD_HARNESS_SESSION"
 
+    private func childLauncher() -> ChildLauncher {
+        var launcher = ChildLauncher(pi: pi, kestrel: (harnesses[.kestrel] as? KestrelHarness)?.engine,
+                                     instructionsDirectory: instructions.directory, userHome: pi.userHome)
+        if harnessOffer.isOn(.claude) { launcher.claude = harnesses[.claude] as? ClaudeHarness }
+        if harnessOffer.isOn(.muse) { launcher.muse = harnesses[.muse] as? MuseHarness }
+        if harnessOffer.isOn(.codex) { launcher.codex = harnesses[.codex] as? CodexHarness }
+        return launcher
+    }
+
     private var helperLookup: @Sendable (String, AgentEngine) async -> Result<LaunchInventory.Resolution, LaunchInventory.Problem> {
         { [weak self] model, engine in
             guard let self else { return .failure(.checking) }
@@ -34,6 +43,23 @@ extension SessionServer {
         }
     }
 
+    /// Pi owns its runs. Use the same resolver on a lookup thread without registering,
+    /// restoring or starting a second runtime. Pi already qualified saved rows and inheritance.
+    func resolvePiChildModel(_ model: String, agentID: AgentID, effort: String?, cancellation: ToolCallCancellation) throws -> String {
+        try cancellation.check()
+        guard model.utf8.count <= 1024 else { throw LaunchInventory.Problem.invalidModel }
+        _ = try LaunchInventory.request(model, engine: nil)
+        let root = URL(fileURLWithPath: socketPath).deletingLastPathComponent()
+        let config = HostChildren.Configuration(agentID: agentID, parentEngine: .pi, owner: agentID.rawValue, cwd: root.path,
+            root: root, subagents: pi.files.sharedSubagents, defaults: .init(), userHome: pi.userHome, display: false,
+            launcher: childLauncher(), workflowWorker: [])
+        let host = HostChildren.Host(parentModel: { (nil, nil) }, piModels: { [modelCatalog] in modelCatalog().models },
+            parentMessages: { [] }, publish: { _ in }, deliver: { _, _, done in done(.rejected) }, resolveLaunch: helperLookup)
+        let route = try HostChildren(configuration: config, host: host)
+            .resolveModel(profile: nil, explicit: model, effort: effort, cancellation: cancellation)
+        return route.engine.rawValue + ":" + route.model
+    }
+
     /// Starts `agentID`'s runtime when its launch says the host runs its helpers, and registers it for its tools. Any queue.
     func startHostChildren(agentID: AgentID, env: [String: String], cwd: String, session: RPCSession, sessionQueue: DispatchQueue,
                            threadMarker: String?, hostTools: ShepherdHostTools? = nil, adopting: HostChildren.Handoff? = nil) -> HostChildren? {
@@ -45,18 +71,14 @@ extension SessionServer {
             ShepherdLog.warning("agent \(agentID) has no helpers: \(error)")
             return nil
         }
-        let kestrel = (harnesses[.kestrel] as? KestrelHarness)?.engine
         let parentEngine = AgentEngine(rawValue: env["SHEPHERD_HARNESS_ENGINE"] ?? "kestrel")
         let parent = harnesses[parentEngine]
         let pi = self.pi
-        var launcher = ChildLauncher(pi: pi, bridge: try? ChildrenExtension.installedPath(), kestrel: kestrel,
-                                     instructionsDirectory: instructions.directory, userHome: pi.userHome)
-        if harnessOffer.isOn(.claude) { launcher.claude = harnesses[.claude] as? ClaudeHarness }
-        if harnessOffer.isOn(.muse) { launcher.muse = harnesses[.muse] as? MuseHarness }
+        var launcher = childLauncher()
+        launcher.bridge = try? ChildrenExtension.installedPath()
         launcher.commandEnvironment = env.filter { [CommandEnvironment.key, CommandEnvironment.pathKey].contains($0.key) }
         launcher.museFullAccess = env["SHEPHERD_MUSE_FULL_ACCESS"] == "1"
         launcher.options = harnessOptions.withLock { $0 }
-        if harnessOffer.isOn(.codex) { launcher.codex = harnesses[.codex] as? CodexHarness }
         if parentEngine != .claude {
             launcher.environment = ProcessInfo.processInfo.environment.merging(env.filter { ["PATH", "HOME", "TMPDIR", "CFFIXED_USER_HOME"].contains($0.key) }) { $1 }
         }
@@ -67,7 +89,7 @@ extension SessionServer {
             subagents: pi.files.sharedSubagents, defaults: defaults, userHome: pi.userHome,
             skillDirectories: [space.appendingPathComponent(".shepherd/skills"), space.appendingPathComponent(".agents/skills"), pi.files.sharedSkills],
             display: env["SHEPHERD_SUBAGENT_DISPLAY"] != "0", launcher: launcher)
-        if let kestrel { configuration.workflowWorker = kestrel.command + [WorkflowWorker.argument] }
+        if let kestrel = launcher.kestrel { configuration.workflowWorker = kestrel.command + [WorkflowWorker.argument] }
         // A helper's processes carry its parent thread's marker, so closing the thread sweeps what they left running.
         configuration.ownedThread = threadMarker
         configuration.projectWorker = env["SHEPHERD_PROJECT_CONTEXT"] != nil

@@ -523,6 +523,45 @@ struct HostChildLaunchTests {
         #expect(refusal(await resolve(runtime, "fixture/fixture", thinking: "max")).contains("on Kestrel doesn't support"))
     }
 
+    @Test func claudeMinimalIsAdmittedAsTheLowItLaunchesWith() async throws {
+        // Claude has no minimal effort: Shepherd launches it as low, so admission checks low.
+        // A routed Pi sends the call's raw intent (thinking argument or :minimal suffix); the
+        // harness is already chosen, so the mapping never selects one.
+        let wide = try runtime(inventory: .init(choices: [Self.choice(.claude, "anthropic/fixture", levels: [.off, .low, .medium, .high, .xhigh, .max])]), claude: true)
+        defer { wide.shutdown() }
+        #expect(try await resolve(wide, "claude:anthropic/fixture", thinking: "minimal").get() == "claude:anthropic/fixture")
+        #expect(try await resolve(wide, "claude:anthropic/fixture:minimal").get() == "claude:anthropic/fixture")
+        // A bare model that resolves to Claude maps only after harness selection ...
+        #expect(try await resolve(wide, "anthropic/fixture", thinking: "minimal").get() == "claude:anthropic/fixture")
+        #expect(try await resolve(wide, "anthropic/fixture:minimal").get() == "claude:anthropic/fixture")
+        // ... and a level Claude truly lacks still refuses.
+        let narrow = try runtime(inventory: .init(choices: [Self.choice(.claude, "anthropic/fixture", levels: [.low])]), claude: true)
+        defer { narrow.shutdown() }
+        #expect(try await resolve(narrow, "claude:anthropic/fixture", thinking: "minimal").get() == "claude:anthropic/fixture")
+        #expect(refusal(await resolve(narrow, "claude:anthropic/fixture", thinking: "high")).contains("on Claude Code doesn't support"))
+    }
+
+    @Test func minimalStaysMinimalOffClaude() async throws {
+        // Non-Claude control: the minimal mapping is Claude's alone.
+        let control = try runtime(inventory: .init(choices: [Self.choice(.kestrel, levels: [.low]), Self.choice(.pi, "fixture/fixture", levels: [.minimal, .low])]))
+        defer { control.shutdown() }
+        #expect(try await resolve(control, "pi:fixture/fixture", thinking: "minimal").get() == "pi:fixture/fixture")
+        #expect(refusal(await resolve(control, "kestrel:fixture/fixture", thinking: "minimal")).contains("on Kestrel doesn't support"))
+        // Effort never breaks a tie between harnesses either.
+        let split = try runtime(inventory: .init(choices: [Self.choice(.claude, "anthropic/fixture", levels: [.low]),
+                                                           Self.choice(.pi, "anthropic/fixture", levels: [.minimal])]), claude: true)
+        defer { split.shutdown() }
+        #expect(refusal(await resolve(split, "anthropic/fixture", thinking: "minimal")).contains("Several harnesses"))
+    }
+
+    @Test func launchedEffortMapsOnlyClaudeMinimal() {
+        #expect(HostChildren.launchedEffort("minimal", on: .claude) == "low")
+        #expect(HostChildren.launchedEffort("low", on: .claude) == "low")
+        for engine in [AgentEngine.pi, .codex, .kestrel, .muse] {
+            #expect(HostChildren.launchedEffort("minimal", on: engine) == "minimal")
+        }
+    }
+
     @Test func aLevelOnAnInheritedModelIsCheckedWithTheParentsHarness() async throws {
         let asked = Asked()
         let runtime = try runtime(inventory: .init(choices: [Self.choice(.kestrel, levels: [.low])]), asked: asked)
