@@ -66,6 +66,8 @@ struct WorkReportDeliveryTests {
         _ = try await pi.waitForStdin("prompt", count: 2)
         _ = try await pi.send(middle, delivery: .steer, operationID: between, from: running)
         _ = try await pi.send(text, delivery: .steer, images: [image], operationID: paste, from: running)
+        // Both steers have reached pi before the hold and the tool's release.
+        _ = try await pi.waitForStdin("prompt", count: 4)
 
         try Data().write(to: host.dir.appendingPathComponent("hold-steer-start"))
         let release = host.dir.appendingPathComponent("release-steer-start")
