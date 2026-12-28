@@ -1713,6 +1713,24 @@ struct RemoteReplyTests {
         #expect(listing.offeredThinkingLevels(model).map(\.rawValue) == expected)
     }
 
+    /// Launch keeps a present-but-empty entry unknown (nil), an explicitly plain model Off,
+    /// and a missing entry on the legacy preference; a configured entry clamps it.
+    @Test func launchThinkingKeepsUnknownEffortUnknownUnlessExplicitlyPlain() {
+        let listing = ModelListing(models: ["qa/plain", "qa/deep", "qa/empty", "qa/strange", "qa/max"], defaultModel: "qa/deep",
+                                   withoutThinking: ["qa/plain"],
+                                   thinkingLevels: ["qa/empty": [], "qa/strange": ["ultra"],
+                                                    "qa/max": ["off", "minimal", "low", "medium", "high", "xhigh", "max"]])
+        #expect(listing.launchThinking(.medium, model: "qa/empty") == nil)
+        #expect(listing.launchThinking(.medium, model: "qa/strange") == nil)
+        #expect(listing.launchThinking(.medium, model: "qa/plain") == .off)
+        #expect(listing.launchThinking(.medium, model: "qa/deep") == .medium)
+        #expect(listing.launchThinking(.medium, model: "typed/other") == .medium)
+        #expect(listing.launchThinking(.medium, model: nil) == .medium)
+        #expect(listing.launchThinking(.low, model: "  ") == .low)
+        #expect(listing.launchThinking(.minimal, model: "qa/max") == .minimal)
+        #expect(listing.launchThinking(.max, model: "qa/deep") == .max)
+    }
+
     /// A host that does not know a level a newer client sends creates the agent at its default.
     @Test func aCreateAgentWithAnUnknownLevelDecodesWithoutOne() throws {
         let request = try Wire.decode(RemoteRequest.self, #"{"type":"createAgent","id":7,"spaceID":"space","thinking":"ultra"}"#)

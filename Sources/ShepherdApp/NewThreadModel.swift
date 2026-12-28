@@ -793,7 +793,8 @@ final class NewThreadState {
         // What the host is asked for: a row of pi's says so where its bare id could be another harness's too.
         let launchModel = chosenModel.isEmpty ? nil : NewThreadReadiness.launchModel(chosenModel, listing: listing)
         if pickedMac(vm) == nil { LastNewThreadModel.record(chosenModel, host: place.host) }
-        let level = thinkingLevel(vm)
+        let preference = thinkingLevel(vm)
+        let level: ThinkingLevel? = if let listing { listing.launchThinking(preference, model: chosenModel) } else { preference }
         // Explicit user thinking choices are always marked picked; defaults are fitted by the host.
         let thinkingPicked = edited.thinking
         let tier = place.host == nil || vm.remoteHosts.allConnections.first(where: { $0.id == place.host })?.supportsCreateAgentServiceTier == true
@@ -846,7 +847,7 @@ final class NewThreadState {
                     let start = await fleetStart(vm, spaceID: spaceID, worktree: useWorktree, base: submittedBase, branch: submittedBranch)
                     // Its design pieces go by name: the Mac that runs it sends them from its own copy of each design, as it is then.
                     let user = FleetUserThread(spaceID: spaceID, task: text, host: named, model: chosenModel.isEmpty ? nil : chosenModel,
-                                               thinking: level.rawValue, start: start,
+                                               thinking: level?.rawValue, start: start,
                                                designReferences: submittedReferences.map(\.reference.unpinned.string))
                     if let record = try await vm.fleet.sendThread(user) {
                         if prompt == submittedPrompt { prompt = "" }
@@ -889,8 +890,9 @@ final class NewThreadState {
                     // Design pieces go in the message the thread starts with, which the host sends once
                     // pi serves (`deliverOpeningDesignReferences`); the prompt waits for it, with the images.
                     let withPieces = !submittedReferences.isEmpty
+                    // `thinking` is the caller's fallback: the preference stands in where the listing reports no usable level.
                     var config = NewAgentConfig(spaceID: spaceID, workingDirectory: directory,
-                                                model: launchModel, thinking: level,
+                                                model: launchModel, thinking: level ?? preference,
                                                 initialPrompt: withPieces ? nil : text)
                     config.reservedAgentID = threadID
                     config.requestedThinking = thinkingPicked ? level : nil
