@@ -2558,6 +2558,15 @@ public final class SessionServer: @unchecked Sendable {
                 } while ContinuousClock.now < deadline
                 return FleetCloseProcesses(sessionsStopped: false, sweep: processes)
             },
+            sendWorkerTurn: { [weak self] turn, text, authorized, reply in
+                guard let thread = self?.rpcThread(forAgent: turn.thread), thread.isServable,
+                      !thread.piBusy, thread.items.isEmpty, !thread.handOffBegan, !thread.stopRequested else { return reply(false) }
+                thread.lastInputFromPerson = false
+                thread.send(id: turn.operation, text: text, delivery: .followUp, images: [], alone: true,
+                            fromPerson: false, authorization: authorized) { result in
+                    if case .accepted(let id) = result { reply(id == turn.operation) } else { reply(false) }
+                }
+            },
             messageThread: { [weak self] agentID, text, delivery in
                 await withCheckedContinuation { continuation in
                     self?.queue.async {
@@ -12808,8 +12817,11 @@ public final class SessionServer: @unchecked Sendable {
             // pi is idle and nothing continues (the run a done was held across has settled, or the
             // queue did not go after all): the agent is done even though its report was held.
             // Stop on a thread cancels the work it sent to other Macs, and nothing wakes it back up.
-            thread.onStopRequested = { [weak serverWeak] explicit in
+            thread.onStopRequested = { [weak serverWeak, weak thread] explicit in
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { return }
+                if let thread, server.rpcThread(forAgent: agentID) === thread {
+                    server.fleet?.dispatch.workerTurnStopped(agentID)
+                }
                 if explicit { server.fleet?.dispatch.retainWorker(agentID, explicitStop: true) }
                 HostChildren.runtime(for: agentID.rawValue)?.parentStopped(explicit: explicit)
                 if let children = server.clients.values.first(where: { $0.childrenAgentID == agentID }) {
@@ -13138,8 +13150,9 @@ public final class SessionServer: @unchecked Sendable {
             }
             thread.onUserMessageConsumed = { [weak serverWeak, weak thread] operation, entry in
                 guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid) else { return }
-                if let operation, server.rpcThread(forAgent: agentID) === thread {
-                    server.workerReportConsumed(owner: agentID, operation: operation)
+                if server.rpcThread(forAgent: agentID) === thread {
+                    server.fleet?.dispatch.workerConsumed(agentID, operation: operation)
+                    if let operation { server.workerReportConsumed(owner: agentID, operation: operation) }
                 }
                 server.designMergeMessageConsumed(operation: operation)
                 server.projectChildUserStarted(agentID: agentID, thread: thread, operation: operation)
@@ -13149,10 +13162,15 @@ public final class SessionServer: @unchecked Sendable {
             thread.onUnconsumedDispatchRetired = { [weak serverWeak, weak thread] deliveryID in
                 guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid),
                       server.rpcThread(forAgent: agentID) === thread else { return }
+                server.fleet?.dispatch.workerRetired(agentID, operation: deliveryID)
                 server.projectPromptRetired(agentID: agentID, deliveryID: deliveryID, thread: thread)
             }
             thread.onActualTurnSettled = { [weak serverWeak, weak thread] in
                 guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid) else { return }
+                if thread.actualTurnSettled, server.rpcThread(forAgent: agentID) === thread {
+                    if thread.stopRequested { server.fleet?.dispatch.workerTurnStopped(agentID) }
+                    else { server.fleet?.dispatch.workerSettled(agentID, assistant: thread.lastTurnAssistant) }
+                }
                 server.designMergeTurnSettled(agentID: agentID, thread: thread)
                 server.projectWorkerSettled(agentID: agentID)
                 server.executionSettled(agentID: agentID, thread: thread)

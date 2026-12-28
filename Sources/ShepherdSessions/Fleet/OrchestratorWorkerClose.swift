@@ -130,7 +130,7 @@ extension FleetDispatch {
         inbound[id]?.retiringWorker = key
         guard commitLedger() else {
             inbound[id] = entry
-            throw Self.workerWriteRefusal
+            throw Self.writeRefusal
         }
     }
 

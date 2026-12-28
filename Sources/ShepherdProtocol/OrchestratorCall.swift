@@ -8,7 +8,7 @@ public enum OrchestratorCall: Codable, Hashable, Sendable {
     case status(work: Int?)
     /// All of it or none.
     case dispatch(work: [Dispatch], callID: String? = nil)
-    case send(work: Int, text: String)
+    case send(work: Int, text: String, callID: String? = nil)
     case finish(work: Int, outcome: Outcome, note: String)
     case setFallbacks(models: [String])
 

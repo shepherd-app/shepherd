@@ -5,8 +5,6 @@ import ShepherdProtocol
 extension FleetDispatch {
     static let workerOwnershipRefusal = FleetDispatchRefusal(code: FleetDispatchCode.invalid,
         message: "This dispatch belongs to an Orchestrator. Use its work controls.")
-    static let workerWriteRefusal = FleetDispatchRefusal(code: FleetDispatchCode.hostNotReady,
-        message: "Cannot persist the worker receipt.")
 
     struct WorkerNotice: Equatable {
         let state: FleetDispatchState
@@ -58,6 +56,7 @@ extension FleetDispatch {
               ours.comparisonBranch == theirs.comparisonBranch,
               ours.model == theirs.model, ours.thinking == theirs.thinking, theirs.movedOn == nil,
               ours.remoteAgentID == nil || ours.remoteAgentID == theirs.remoteAgentID,
+              ours.workerTurn == theirs.workerTurn, theirs.pendingWorkerPrevious == nil,
               theirs.workerReceiptHash == nil, let revision = theirs.workerRevision else { return .reject }
 
         // Zero is only the stateless capacity refusal, never a receiver ledger revision.
@@ -82,6 +81,10 @@ extension FleetDispatch {
         }
 
         let result = theirs.state == .delivering || theirs.state == .done
+        if ours.workerTurn != nil {
+            guard [.running, .delivering, .done, .heldRestart, .failed, .cancelled].contains(theirs.state),
+                  !result || theirs.resultText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else { return .reject }
+        }
         guard result == (theirs.resultText != nil), result || theirs.resultBranchFacts == nil,
               result || (theirs.workerResultRevision == nil && theirs.closeReport == nil),
               theirs.workerResultRevision.map({ $0 > 0 && $0 <= revision }) ?? true,
@@ -93,6 +96,8 @@ extension FleetDispatch {
               theirs.remoteAgentID != nil || theirs.workerStarted != true,
               theirs.remoteAgentID == nil || theirs.branch?.isEmpty == false else { return .reject }
         switch theirs.state {
+        case .heldRestart:
+            return ours.workerTurn != nil && theirs.remoteAgentID != nil ? .accept : .reject
         case .preparing:
             return ours.state == .preparing && theirs.remoteAgentID == nil ? .accept : .reject
         case .running:
@@ -109,12 +114,12 @@ extension FleetDispatch {
     }
 
     /// This is the last barrier before createThread, after the asynchronous Git work.
-    func readyToLaunchWorker(_ id: UUID, space: Space) -> Bool {
+    func readyToLaunch(_ id: UUID, space: Space) -> Bool {
         guard let entry = inbound[id], entry.record.state == .preparing, !entry.cancelledBySender,
-              !stopped, host.state().spaces.contains(where: {
+              !stopped, entry.record.orchestratorWork == nil || host.state().spaces.contains(where: {
                   $0.id == space.id && $0.path == space.path && !$0.hidden && !$0.holdsThreads && $0.repoKey == entry.record.repoKey
-              }), commitLedger() else {
-            failInbound(id, FleetDispatchCode.hostNotReady, "Cannot commit worker launch or checkout changed")
+              }), commitLedger(.inbound(id)) else {
+            failInbound(id, FleetDispatchCode.hostNotReady, "Cannot commit dispatch launch or checkout changed")
             return false
         }
         return true
