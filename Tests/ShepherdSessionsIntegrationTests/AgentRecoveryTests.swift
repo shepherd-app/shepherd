@@ -321,6 +321,7 @@ struct AgentRecoveryTests {
         defer { restarted.stop() }
         let restored = try await resume(pi, on: restarted, env: ["STUB_PI_MESSAGES_FILE": messages.path])
         _ = try await restored.ready()
+        try await restored.historySettled()
         let hosting = ThreadHosting(defaults: {
             ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
                                    worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
