@@ -7,11 +7,26 @@ final class ToolHookChannel {
     let path = "/tmp/shepherd-\(UUID().uuidString).sock"
     private let listener: FileHandle
     private let trusts: (Int32) -> Bool
-    private var peers: [Int32: (file: FileHandle, lines: AdapterLines, key: String)] = [:]
+    private struct Peer {
+        /// Owns the fd; closing it is letting the hook go.
+        var file: FileHandle
+        var lines: AdapterLines
+        var key: String
+        /// Answer bytes still to flush; non-empty means the peer closes once flushed.
+        var outbox = Data()
+    }
+    private var peers: [Int32: Peer] = [:]
     /// Below the harness: through a shell, or a process of its own that runs hooks.
     private static let depth = 4
 
     var descriptors: [Int32] { [listener.fileDescriptor] + peers.keys }
+
+    /// What `poll` watches on `fd`: reads always, writes while an answer is queued for it.
+    func events(for fd: Int32) -> Int16 {
+        var events = POLLIN
+        if peers[fd]?.outbox.isEmpty == false { events |= POLLOUT }
+        return Int16(events)
+    }
 
     init(trusts: @escaping (Int32) -> Bool = LocalPeer.isTrusted) throws {
         self.trusts = trusts
@@ -46,38 +61,70 @@ final class ToolHookChannel {
         return "\(shellQuoted(executable.path)) \(ShepherdToolHook.argument) \(shellQuoted(path))"
     }
 
-    /// `fd` of `descriptors` is readable. `receive` gets what a hook was handed; `closed` one that left before its answer.
+    /// `fd` of `descriptors` is readable or writable. `receive` gets what a hook was handed; `closed` one that left
+    /// before its answer. Accepted sockets inherit the listener's non-blocking mode, so transient `EAGAIN` (same as
+    /// `EWOULDBLOCK` on Darwin) keeps the peer for the next event; only EOF or a hard error drops it.
     func service(_ fd: Int32, parent: pid_t, receive: (String, [String: Any]) throws -> Void, closed: (String) throws -> Void) throws {
         if fd == listener.fileDescriptor { return accept(parent: parent) }
-        guard var peer = peers[fd] else { return }
-        var bytes = [UInt8](repeating: 0, count: 65536)
-        let count = read(fd, &bytes, bytes.count)
-        if count == -1 && errno == EINTR { return }
-        guard count > 0 else {
-            peers[fd] = nil
-            return try closed(peer.key)
-        }
-        var inputs = [[String: Any]]()
-        do {
-            try peer.lines.take(bytes.prefix(count)) { line in
-                if let frame = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-                   let input = frame["input"] as? [String: Any] { inputs.append(input) }
+        if var peer = peers[fd] {
+            var bytes = [UInt8](repeating: 0, count: 65536)
+            let count = read(fd, &bytes, bytes.count)
+            if count > 0 {
+                var inputs = [[String: Any]]()
+                do {
+                    try peer.lines.take(bytes.prefix(count)) { line in
+                        if let frame = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                           let input = frame["input"] as? [String: Any] { inputs.append(input) }
+                    }
+                } catch {
+                    peers[fd] = nil
+                    return try closed(peer.key)
+                }
+                peers[fd] = peer
+                for input in inputs { try receive(peer.key, input) }
+            } else if count == 0 || (count == -1 && errno != EINTR && errno != EAGAIN) {
+                peers[fd] = nil
+                return try closed(peer.key)
             }
-        } catch {
-            peers[fd] = nil
-            return try closed(peer.key)
         }
-        peers[fd] = peer
-        for input in inputs { try receive(peer.key, input) }
+        try flush(fd, closed: closed)
     }
 
-    /// Answers a hook and lets it go. One that has left is dropped.
+    /// Writes what `answer` queued for `fd`: one bounded write per poll event, so a slow reader neither spins the
+    /// shared poll thread nor stalls other peers. Partial writes stay queued; a flushed peer is let go; one that
+    /// left mid-flush is reported closed. Missing peers and empty queues are no-ops.
+    private func flush(_ fd: Int32, closed: (String) throws -> Void) throws {
+        guard var peer = peers[fd], !peer.outbox.isEmpty else { return }
+        let written = peer.outbox.withUnsafeBytes { buffer -> Int in
+            guard let base = buffer.baseAddress else { return 0 }
+            return write(fd, base, buffer.count)
+        }
+        if written < 0 {
+            if errno == EINTR || errno == EAGAIN { return }
+            peers[fd] = nil
+            return try closed(peer.key)
+        }
+        if written > 0 {
+            peer.outbox.removeFirst(written)
+            peers[fd] = peer
+        }
+        if peer.outbox.isEmpty { peers[fd] = nil }
+    }
+
+    /// Answers a hook and lets it go. What fits the buffer is written at once; the rest is queued and flushed as
+    /// the hook reads, so a slow reader never stalls other peers. One that has left, or was already answered, is dropped.
     func answer(_ key: String, _ answer: ToolHookAnswer) {
-        guard let (fd, peer) = peers.first(where: { $0.value.key == key }) else { return }
-        peers[fd] = nil
         guard var data = try? JSONEncoder().encode(answer) else { return }
         data.append(10)
-        try? peer.file.write(contentsOf: data)
+        guard let (fd, found) = peers.first(where: { $0.value.key == key }), found.outbox.isEmpty else { return }
+        var peer = found
+        let written = data.withUnsafeBytes { buffer -> Int in
+            guard let base = buffer.baseAddress else { return 0 }
+            return write(fd, base, buffer.count)
+        }
+        if written < 0, errno != EINTR, errno != EAGAIN { peers[fd] = nil; return }
+        if written > 0 { data.removeFirst(written) }
+        if data.isEmpty { peers[fd] = nil } else { peer.outbox = data; peers[fd] = peer }
     }
 
     private func accept(parent: pid_t) {
@@ -94,7 +141,7 @@ final class ToolHookChannel {
                 continue
             }
             _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
-            peers[fd] = (FileHandle(fileDescriptor: fd, closeOnDealloc: true), AdapterLines(), UUID().uuidString)
+            peers[fd] = Peer(file: FileHandle(fileDescriptor: fd, closeOnDealloc: true), lines: AdapterLines(), key: UUID().uuidString)
         }
     }
 }
@@ -125,15 +172,20 @@ public enum ShepherdToolHook {
     }
 
     /// How a hook asks before it fails closed and blocks the call: a burst of hooks, or a listener still binding,
-    /// looks exactly like a dead one at first, so transient failures are retried briefly with jittered backoff.
-    /// Anything else — no trust, an unreadable answer — fails closed at once. Never retried past ~1s.
+    /// looks exactly like a dead one at first, so transient failures *before anything is written* are retried briefly
+    /// with jittered backoff. Once writing begins the request may be delivered, so every failure after that — a write
+    /// error, EOF, a partial or unreadable answer, a rejected peer — fails closed at once: a hook never replays a
+    /// request the host may have acted on. Never retried past ~1s.
     static let attempts = 4
     static let retryDelays: [TimeInterval] = [0.1, 0.25, 0.5]
 
     /// - Parameter trusted: `LocalPeer.isTrusted`; a test stands in its own check.
-    static func ask(_ path: String?, _ input: [String: Any]?, trusted: (Int32) -> Bool = LocalPeer.isTrusted) -> ToolHookAnswer? {
+    /// - Parameter onAttempt: told each attempt's 1-based number; a test coordinates on it.
+    static func ask(_ path: String?, _ input: [String: Any]?, trusted: (Int32) -> Bool = LocalPeer.isTrusted,
+                    onAttempt: ((Int) -> Void)? = nil) -> ToolHookAnswer? {
         guard let path, let input, (try? SessionServer.socketAddress(for: path)) != nil else { return nil }
         for attempt in 0..<attempts {
+            onAttempt?(attempt + 1)
             if attempt > 0 {
                 let delay = retryDelays[min(attempt - 1, retryDelays.count - 1)] * Double.random(in: 0.5...1.5)
                 usleep(useconds_t(delay * 1_000_000))
@@ -167,13 +219,13 @@ public enum ShepherdToolHook {
             return transient ? .retry : .refused
         }
         guard trusted(fd) else { close(fd); return .refused }
+        // Past this point the request may reach the host: any failure fails closed, never retried.
         let socket = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        // The host drops a connection it can't read or answer, so asking again starts clean.
-        guard (try? AdapterLines.write(["input": input], to: socket)) != nil else { return .retry }
+        guard (try? AdapterLines.write(["input": input], to: socket)) != nil else { return .refused }
         var reply = Data()
         while !reply.contains(10) {
             let chunk = socket.availableData
-            if chunk.isEmpty { return .retry }
+            if chunk.isEmpty { return .refused }
             reply.append(chunk)
         }
         guard let answer = try? JSONDecoder().decode(ToolHookAnswer.self, from: reply.prefix(while: { $0 != 10 })) else { return .refused }
