@@ -86,6 +86,15 @@ struct OrchestratorFleetTests {
         }
         _ = try await desk.perform(.dispatch(work: [.init(title: "Write fence", brief: "stall", host: b.name)]), from: parent.agent.id)
         try await Fleet.wait("injected \(boundary) failure") { failed.current }
+        if boundary == "launch" {
+            try await Fleet.wait("local launch refusal") { b.taken().first?.state == .failed }
+            #expect(a.sent().first?.state != .failed)
+            #expect(b.dispatched.isEmpty)
+            await b.server.queue.run {
+                b.server.fleet?.dispatch.writeLedger = FleetStore.write
+                b.server.fleet?.dispatch.pushPending()
+            }
+        }
         try await Fleet.wait("terminal refusal") { a.sent().first?.state == .failed }
         #expect(b.dispatched.isEmpty)
         if boundary != "launch" { #expect(b.taken().isEmpty) }
@@ -136,6 +145,64 @@ struct OrchestratorFleetTests {
         try await Fleet.wait("coordinated cancellation") { b.taken().first?.state == .cancelled }
     }
 
+    @Test func restartAfterUnreachableReceiptReplacesOnlyThatAttempt() async throws {
+        let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
+        defer { a.stop(); b.stop() }
+        for mac in [a, b] { try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/web.git"], in: mac.folder) }
+        try git(["switch", "-c", "source"], in: a.folder)
+        try git(["commit", "--allow-empty", "-m", "pinned"], in: a.folder)
+        let commit = try Fleet.head(a.folder)
+        let (parent, desk) = try await lead(on: a)
+        // Stop the sender on the ledger write, before the queued replacement can run.
+        await a.server.queue.run {
+            guard let engine = a.server.fleet?.dispatch else { return }
+            engine.writeLedger = { [weak engine] data, url in
+                guard FleetStore.write(data, to: url) else { return false }
+                if url.lastPathComponent == FleetDispatch.outboundFile, engine?.pins.values.first?.workerCommitRetry != nil {
+                    engine?.stop()
+                }
+                return true
+            }
+        }
+        _ = try await desk.perform(.dispatch(work: [.init(title: "Recover", brief: "stall", host: b.name)]), from: parent.agent.id)
+        try await Fleet.wait("durable failed receipt") { a.server.queue.sync { a.server.fleet?.dispatch.stopped == true } }
+        let failed = try #require(b.taken().first)
+        #expect(failed.failure == FleetDispatchCode.commitUnreachable && b.dispatched.isEmpty)
+        try git(["commit", "--allow-empty", "-m", "new tip"], in: a.folder)
+        try git(["switch", "-c", "other", "HEAD~2"], in: a.folder)
+        try "private".write(to: a.folder.appendingPathComponent("dirty"), atomically: true, encoding: .utf8)
+        try await a.server.queue.runThrowing {
+            let engine = try #require(a.server.fleet?.dispatch)
+            engine.writeLedger = FleetStore.write
+            engine.outbound.removeAll()
+            engine.pins.removeAll()
+            engine.releaseSnapshot(id: failed.id)
+            engine.load()
+            let saved = try #require(engine.record(failed.id))
+            #expect(saved.workerRevision == failed.workerRevision && saved.workerBundle == nil)
+            #expect(engine.pins[failed.id]?.workerCommitRetry == failed)
+            let target = try #require(saved.targetHostID)
+            for state in [FleetDispatchState.preparing, .failed, .running] {
+                var conflict = failed
+                conflict.state = state
+                conflict.failure = FleetDispatchCode.refused
+                #expect(!engine.changed(conflict, from: target))
+            }
+            #expect(engine.record(failed.id) == saved)
+            engine.stopped = false
+            engine.scheduleEvaluation()
+            engine.reconcile()
+            engine.reconcile()
+        }
+        let thread = try await b.runningThread(dispatch: failed.id)
+        let checkout = URL(fileURLWithPath: try #require(thread.worktreePath))
+        try await Fleet.wait("original pin") { (try? Fleet.head(checkout)) == commit }
+        try await Fleet.wait("newer revision") { a.sent().first?.state == .running }
+        #expect((a.sent().first?.workerRevision ?? 0) > (failed.workerRevision ?? 0))
+        #expect(!FileManager.default.fileExists(atPath: checkout.appendingPathComponent("dirty").path))
+        #expect(b.dispatched.count == 1 && b.taken().count == 1)
+    }
+
     @Test func interruptedCleanBundleResumesByHashWithoutEdits() async throws {
         let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
         defer { a.stop(); b.stop() }
@@ -145,9 +212,25 @@ struct OrchestratorFleetTests {
         let (parent, desk) = try await lead(on: a)
         await a.server.queue.run { a.server.fleet?.dispatch.wire = { _ in throw RemoteHostClientError.disconnected } }
         _ = try await desk.perform(.dispatch(work: [.init(title: "Resume", brief: "stall", host: b.name)]), from: parent.agent.id)
-        try await Fleet.wait("lost transfer") { a.sent().first?.checkingDelivery == true }
+        try await Fleet.wait("lost transfer") {
+            guard let record = a.sent().first else { return false }
+            return record.workerBundle != nil && record.checkingDelivery == true
+        }
         let sent = try #require(a.sent().first)
         let digest = try #require(sent.workerBundle)
+        try git(["commit", "--allow-empty", "-m", "advance"], in: a.folder)
+        try git(["switch", "-c", "different", "HEAD~2"], in: a.folder)
+        let outgoing = try await a.server.queue.runThrowing {
+            try #require(a.server.fleet?.dispatch.directory.appendingPathComponent("outgoing"))
+        }
+        let file = outgoing.appendingPathComponent("\(sent.id.uuidString.lowercased()).bundle")
+        #expect(FleetSnapshotBlobs.hash(of: file) == digest)
+        let other = try Fleet.head(a.folder)
+        #expect(throws: FleetSnapshotSender.Failure.self) {
+            _ = try FleetSnapshotSender.workerRepository(id: sent.id, root: a.folder.path, commit: other,
+                expected: digest, directory: outgoing, warnAbove: .max, refuseAbove: .max)
+        }
+        #expect(FleetSnapshotBlobs.hash(of: file) == digest)
         try "not part of the worker".write(to: a.folder.appendingPathComponent("dirty"), atomically: true, encoding: .utf8)
         await a.server.queue.run {
             guard let engine = a.server.fleet?.dispatch else { return }
@@ -362,7 +445,7 @@ struct OrchestratorFleetTests {
         // Crash after publishing the fence but before retiring the display row.
         let savedWhenInboundFailed = await queue.run {
             engine.writeLedger = { data, url in url.lastPathComponent != FleetDispatch.inboundFile && write(data, url) }
-            return engine.commitLedger(.inbound)
+            return engine.commitLedger(.inboundLedger)
         }
         await engine.drainHistory()
         #expect(!savedWhenInboundFailed)
@@ -428,8 +511,8 @@ struct OrchestratorFleetTests {
         let unreadable = await receiver()
         #expect(await queue.run { unreadable.createFence(create) == FleetDispatch.workerWriteRefusal })
         // Unreadable retirement index does not block unrelated outbound or live inbound saves.
-        #expect(await queue.run { unreadable.commitLedger(.outbound) })
-        #expect(await queue.run { unreadable.commitLedger(.inbound) })
+        #expect(await queue.run { unreadable.commitLedger(.outboundLedger) })
+        #expect(await queue.run { unreadable.commitLedger(.inboundLedger) })
     }
 
     @Test func missingInitializedInboundAndInterruptedBootstrapDistinguishedFromDamage() async throws {
@@ -490,8 +573,8 @@ struct OrchestratorFleetTests {
         try FileManager.default.removeItem(at: inboundURL)
         let missingWithDB = await makeEngine()
         #expect(await queue.run { !missingWithDB.inboundReadable })
-        #expect(await queue.run { !missingWithDB.commitLedger(.inbound) })
-        #expect(await queue.run { missingWithDB.commitLedger(.outbound) })
+        #expect(await queue.run { !missingWithDB.commitLedger(.inboundLedger) })
+        #expect(await queue.run { missingWithDB.commitLedger(.outboundLedger) })
         #expect(!FileManager.default.fileExists(atPath: inboundURL.path))
 
         // 5. Missing initialized inbound when only retired witness exists -> inboundReadable == false.
@@ -603,15 +686,24 @@ struct OrchestratorFleetTests {
             }
         }
         try await desk.stop(leadParent.agent.id)
-        try await Fleet.wait("B received cancel attempt") { b.taken().first?.state == .cancelled }
+        try await Fleet.wait("B received cancel attempt") {
+            b.server.queue.sync {
+                b.server.fleet?.dispatch.inbound[sent.id]?.workerStop == .cancel
+                    || b.server.fleet?.dispatch.inbound[sent.id]?.record.state == .cancelled
+            }
+        }
         // Give the failed cancel response a turn to settle on A, and verify cancelPending stays true.
         try await Task.sleep(for: .milliseconds(250))
         #expect(await a.server.queue.run { a.server.fleet?.dispatch.record(sent.id)?.cancelPending } == true)
         // Restore B's storage and drive retry: sender now settles cancelPending cleanly.
-        await b.server.queue.run { b.server.fleet?.dispatch.writeLedger = origWrite }
+        await b.server.queue.run {
+            b.server.fleet?.dispatch.writeLedger = origWrite
+            b.server.fleet?.dispatch.drainWorkerStops()
+        }
         await a.server.queue.run { a.server.fleet?.dispatch.evaluate() }
         try await Fleet.wait("cancel settled after storage recovery") {
             a.server.queue.sync { a.server.fleet?.dispatch.record(sent.id)?.cancelPending == nil }
+                && b.taken().first?.state == .cancelled
         }
     }
 
@@ -766,7 +858,7 @@ struct OrchestratorFleetTests {
                 engine.inbound[done.id] = .init(record: done)
             }
             engine.outbound[unrelatedOutbound.id] = unrelatedOutbound
-            return (engine.commitLedger(.outbound), engine.commitLedger(.inbound))
+            return (engine.commitLedger(.outboundLedger), engine.commitLedger(.inboundLedger))
         }
         await engine.drainHistory()
         #expect(persisted.0 && persisted.1)
@@ -780,7 +872,8 @@ struct OrchestratorFleetTests {
         #expect(savedOutbound.contains { $0.id == unrelatedOutbound.id })
     }
 
-    @Test func stopFencesAReplayedNamedDispatch() async throws {
+    @Test(arguments: [false, true])
+    func stopFencesAReplayedNamedDispatch(offline: Bool) async throws {
         let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
         defer { a.stop(); b.stop() }
         for mac in [a, b] { try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/web.git"], in: mac.folder) }
@@ -792,19 +885,59 @@ struct OrchestratorFleetTests {
         let thread = try await b.runningThread()
         let sent = try #require(a.sent().first)
         #expect(a.sent().count == 1 && sent.orchestratorWork == 1)
-        let space = SpaceID()
-        try await desk.change(id) { lead, now in
-            for i in 1...64 {
-                let draft = OrchestratorWork.Draft(title: "Later", brief: "Settled", spaceID: space)
-                let batch = try lead.dispatch([(draft, [])], callID: "settled-\(i)", at: now)
-                try lead.settle(batch[0], .done, note: "", at: now)
+        let disconnected = Locked(offline)
+        let target = try await b.hostID()
+        if offline {
+            try await Fleet.wait("sender sees running worker") { a.sent().first?.state == .running }
+            // B accepted the create, but A restarted without confirmation and cannot reach B.
+            try await a.server.queue.runThrowing {
+                let engine = try #require(a.server.fleet?.dispatch)
+                let connected = engine.client
+                engine.client = { disconnected.current ? nil : connected($0) }
+                engine.outbound[sent.id]?.state = .heldRestart
+                engine.save()
             }
+            try await Fleet.wait("only worker is uncertain") {
+                a.server.state.agents.first { $0.id == id }?.orchestrator?[1]?.state == .needsYou
+            }
+            #expect(desk.lead(id)?.isBusy == true)
+        } else {
+            let space = SpaceID()
+            try await desk.change(id) { lead, now in
+                for i in 1...64 {
+                    let draft = OrchestratorWork.Draft(title: "Later", brief: "Settled", spaceID: space)
+                    let batch = try lead.dispatch([(draft, [])], callID: "settled-\(i)", at: now)
+                    try lead.settle(batch[0], .done, note: "", at: now)
+                }
+            }
+            _ = try await desk.perform(call, from: id)
+            let old = OrchestratorCall.dispatch(work: [.init(title: "Old", brief: "stall", host: b.name)], callID: "settled-1")
+            let answerForOld = try await desk.perform(old, from: id)
+            #expect(answerForOld.contains("Already dispatched W2.") && a.sent().count == 1)
         }
-        _ = try await desk.perform(call, from: id)
-        let old = OrchestratorCall.dispatch(work: [.init(title: "Old", brief: "stall", host: b.name)], callID: "settled-1")
-        let answerForOld = try await desk.perform(old, from: id)
-        #expect(answerForOld.contains("Already dispatched W2.") && a.sent().count == 1)
         try await desk.stop(id)
+        if offline {
+            try await desk.resume(id)
+            try await a.server.queue.runThrowing {
+                let engine = try #require(a.server.fleet?.dispatch)
+                var late = try #require(engine.record(sent.id))
+                late.state = .delivering
+                late.workerRevision = (late.workerRevision ?? 0) + 1
+                late.remoteAgentID = thread.id
+                late.resultText = "Late result"
+                let accepted = engine.changed(late, from: target)
+                #expect(accepted)
+                let saved = try Data(contentsOf: engine.directory.appendingPathComponent(FleetDispatch.outboundFile))
+                let records = try JSONDecoder().decode([FleetDispatchRecord].self, from: saved)
+                let pending = try #require(records.first { $0.id == sent.id })
+                #expect(pending.state == .cancelled && pending.cancelPending == true)
+                #expect(pending.targetHostID == target && pending.parentAgentID == id && pending.resultText == nil)
+                disconnected.withValue { $0 = false }
+                engine.evaluate()
+            }
+            try await Fleet.wait("cancel acknowledged") { a.sent().first?.cancelPending == nil }
+            #expect(desk.lead(id)?.updates.isEmpty == true && a.sent().count == 1)
+        }
         try await Fleet.wait("receiver to honor Stop") { b.taken().first?.state == .cancelled }
         var create = FleetDispatchCreate(dispatchID: sent.id, task: sent.task, title: sent.title, repoKey: sent.repoKey,
             commitSHA: sent.commitSHA, model: sent.model, thinking: sent.thinking,

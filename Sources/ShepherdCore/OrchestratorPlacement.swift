@@ -35,10 +35,12 @@ public struct OrchestratorRemote: Codable, Hashable, Sendable {
 }
 
 extension OrchestratorWork {
-    public var followsRemote: Bool {
-        guard let remote = placement?.remote else { return false }
-        return state == .waiting || state == .working || (state == .needsYou && remote.uncertain == true)
+    /// A lost receipt can leave a worker executing even while its row asks for help.
+    var canStop: Bool {
+        state == .waiting || state == .working || (state == .needsYou && placement?.remote?.uncertain == true)
     }
+
+    public var followsRemote: Bool { placement?.remote != nil && canStop }
 }
 
 extension OrchestratorLead {

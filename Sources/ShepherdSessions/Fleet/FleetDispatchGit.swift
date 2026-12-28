@@ -25,6 +25,8 @@ enum FleetDispatchGit {
         var unpushed: Bool
         /// What was pinned: "HEAD", or the base or branch a thread the person started begins at (a bundle of its unpushed commits names it).
         var rev: String = "HEAD"
+        /// Private write-ahead intent. Only the exact failed status at the outbound revision can authorize replacement.
+        var workerCommitRetry: FleetDispatchRecord?
     }
 
     enum PinFailure: Error, Equatable {

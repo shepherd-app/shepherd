@@ -2499,6 +2499,13 @@ public final class SessionServer: @unchecked Sendable {
                         guard let self, let handler = self.onRemoteCreateAgent else {
                             return continuation.resume(returning: .failure(RemoteCreateAgentError("This Mac can't start threads right now.")))
                         }
+                        if let from = request.dispatchedFrom, from.orchestratorWork != nil {
+                            guard let entry = self.fleet?.dispatch.inbound[from.dispatchID],
+                                  entry.workerLaunch?.agent == request.agentID, entry.workerStop == nil,
+                                  entry.record.state == .preparing else {
+                                return continuation.resume(returning: .failure(RemoteCreateAgentError("Worker launch was withdrawn.")))
+                            }
+                        }
                         self.hopToMain { handler(request) { continuation.resume(returning: $0) } }
                     } ?? continuation.resume(returning: .failure(RemoteCreateAgentError("host is shutting down")))
                 }
@@ -2509,6 +2516,7 @@ public final class SessionServer: @unchecked Sendable {
             },
             stopThread: { [weak self] agentID in self?.rpcThread(forAgent: agentID)?.stop { _ in } },
             terminateThread: { [weak self] agentID in self?.terminateFleetThread(agentID) },
+            stopWorker: { [weak self] launch in self?.stopFleetWorker(launch) ?? Task { false } },
             closeThread: { [weak self] agent, dispatch in
                 guard let self else { throw FleetDispatchRefusal(code: "unreachable", message: "The receiving host is shutting down.") }
                 let (sessions, sweep) = try await self.deleteAgent(agent, closingDispatch: dispatch)
@@ -12309,6 +12317,48 @@ public final class SessionServer: @unchecked Sendable {
         return true
     }
 
+    /// Unlike ordinary best-effort cancel, a worker receipt requires its sessions to be
+    /// seen exited. Every signalled session is proven owned first (launch marker, RPC
+    /// session, launch agent): anything else fails closed with the stop still pending.
+    /// The group signal is the session's established teardown, as in `terminateFleetThread`:
+    /// only killing the whole group reaps a session whose pipes unmarked descendants hold.
+    /// Once the sessions are gone, a marker sweep clears escapees outside the group; known
+    /// marked survivors or a failed enumeration keep the stop pending.
+    /// Match the launch marker even before the session has been bound to a pane.
+    private func stopFleetWorker(_ launch: FleetDispatch.WorkerLaunch) -> Task<Bool, Never> {
+        guard let marker = launch.marker?.uuidString else { return Task { false } }
+        let ids = launchEnvironments.compactMap { $0.value.marker == marker ? $0.key : nil }
+        for id in ids where sessions[id]?.isAlive == true {
+            guard case .rpc(let rpc, _)? = sessions[id], rpc.launchAgentID == launch.agent else {
+                return Task { false }
+            }
+            startRecords[id]?.requestStop()
+            clearAgentRecovery(sessionID: id)
+            sessions[id]?.thread?.pushRunArmed = false
+            sessions[id]?.signalProcessGroup(SIGKILL)
+        }
+        let sweep = ThreadProcessSweep(markers: [marker], earliestBirth: launch.earliestBirth)
+        return Task.detached { [weak self] in
+            guard let self else { return false }
+            let deadline = ContinuousClock.now + .seconds(4)
+            while await self.enqueueValue({ self.sessionsWithMarker(marker) }) {
+                guard ContinuousClock.now < deadline else { return false }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            // Sessions first, then the sweep: a session still exiting must not spawn a
+            // marked child after the sweep already finished. `complete` fails closed on
+            // known marked survivors or enumeration failure without wedging on unrelated
+            // processes that merely couldn't be inspected.
+            return await sweep.run().complete
+        }
+    }
+
+    /// Whether any session recorded with this launch marker is still alive, resolved
+    /// fresh each pass so a session recorded mid-stop is waited on too.
+    private func sessionsWithMarker(_ marker: String) -> Bool {
+        launchEnvironments.contains { $0.value.marker == marker && sessions[$0.key]?.isAlive == true }
+    }
+
     /// Cancel stops pi and its owned descendants, not a person's terminals in the same tab.
     private func terminateFleetThread(_ id: AgentID) {
         guard store.state.agents.contains(where: { $0.id == id && $0.dispatchedFrom != nil && $0.movedTo == nil }) else { return }
@@ -12395,10 +12445,16 @@ public final class SessionServer: @unchecked Sendable {
             } else {
                 writeServiceTierFile(forLaunch: params)
                 do {
-                let marker = params.env?["SHEPHERD_AGENT_ID"].map { raw in
+                let marker = try params.env?["SHEPHERD_AGENT_ID"].map { raw in
                     let agent = AgentID(rawValue: raw)
                     // A delayed sweep keeps its old markers, never the replacement pi's.
-                    let marker = UUID().uuidString
+                    let token = UUID()
+                    let owner = store.state.agents.first(where: { $0.id == agent })
+                    if owner?.dispatchedFrom?.orchestratorWork != nil || fleet?.dispatch.launchingWorkers.contains(agent) == true {
+                        guard let fleet, let owner, let origin = owner.dispatchedFrom else { throw FleetDispatch.workerOwnershipRefusal }
+                        try fleet.dispatch.authorizeWorkerSpawn(owner, origin: origin, marker: token)
+                    }
+                    let marker = token.uuidString
                     threadProcessMarkers[agent, default: []].insert(marker)
                     return marker
                 }

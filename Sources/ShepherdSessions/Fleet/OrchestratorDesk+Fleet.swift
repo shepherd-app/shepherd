@@ -80,7 +80,8 @@ extension OrchestratorDesk {
         }
         if record?.state == .delivering, lead(parent)?[item.id]?.placement?.remote?.result != nil {
             await server.queue.run { [server] in
-                guard let engine = server.fleet?.dispatch, engine.record(dispatch)?.state == .delivering else { return }
+                guard let engine = server.fleet?.dispatch, engine.record(dispatch) == record,
+                      engine.outbound[dispatch] == record else { return }
                 engine.outbound[dispatch]?.state = .done
                 engine.save()
             }
