@@ -839,6 +839,13 @@ struct HostHandoffTests {
                 #expect(try await retried.queue(.edit(id: firstID, text: firstText), from: snapshot).failureCode == nil)
                 snapshot = try await retried.snapshot("the reviewed text to be restored") { $0.queue?.items.first?.text == firstText }
                 let exactReviewToken = try #require(snapshot.queue?.items.first?.localReviewToken)
+                let inspectedImageID = NativeThreadImages.localReviewID(operation: firstID, token: exactReviewToken, index: 0)
+                guard case .imageChunk(let inspectedImage) = try await retried.request(.image(
+                    expectedSessionID: snapshot.piSessionID, imageID: inspectedImageID, offset: 0)) else {
+                    Issue.record("The owning Mac could not inspect the handed-off attachment")
+                    return
+                }
+                #expect(inspectedImage.data == png.data)
                 let retryOperation = UUID()
                 let localRetry = try await retried.queue(.retryReviewed(id: firstID, token: exactReviewToken),
                                                          operationID: retryOperation, from: snapshot)

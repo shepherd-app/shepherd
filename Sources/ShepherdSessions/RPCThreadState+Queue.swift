@@ -454,7 +454,9 @@ extension RPCThreadState {
         let reviewed = items.filter { reviewIDs.contains($0.entry.id) && $0.reviewFingerprint != nil }
         if !reviewed.isEmpty {
             let localReviewAction: Bool = switch action {
-            case .sendNow: localReviewRetry
+            // This wire action has no review token. A local transport alone cannot approve a
+            // held row; only retryReviewed carries the capability bound to the inspected payload.
+            case .sendNow: false
             case .retryReviewed: localReviewRetry
             case .steer: localReviewRetry && reviewedRetrySteer
             case .delete, .clear: localReviewRetry
@@ -664,6 +666,10 @@ extension RPCThreadState {
             guard let item = items.first(where: { $0.entry.id == id && $0.entry.state == .queued && $0.reviewFingerprint != nil }),
                   token == localReviewImageToken(for: item) else {
                 completion(.failure(code: "review_stale", message: "This message changed after review. Reopen it on the owning Mac before retrying."))
+                return
+            }
+            guard localReviewAttachmentsInspected(item, token: token) else {
+                completion(.failure(code: "review_attachments_required", message: "Open every attachment on this Mac before retrying this message."))
                 return
             }
             let fingerprint = RPCThreadState.heldSendFingerprint(item)

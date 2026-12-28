@@ -710,6 +710,67 @@ struct QueueTests {
                 .failureCode == NativeImageCode.unknown, "a token from another thread cannot inspect a colliding operation id")
     }
 
+    @Test func reviewedQueueRequiresExactLocalRetryAndCompleteAttachmentInspection() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let pi = try await PiAgent.launch(on: host)
+        _ = try await pi.ready()
+        let operation = UUID()
+        let image = NativeImage(mimeType: "image/png", data: ThreadImagesTests.png(side: 8), name: "inspect.png")
+        let item = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: operation, text: "review before retry",
+            images: [NativeQueuedImage(mimeType: image.mimeType, name: image.name)], sentAt: 0), images: [image])
+        _ = try await pi.thread { $0.holdForLocalReview(item) }
+        let review = try await pi.snapshot("the held row to require review") { $0.queue?.items.first?.id == operation }
+        let token = try #require(review.queue?.items.first?.localReviewToken)
+
+        #expect(try await pi.queue(.sendNow(ids: [operation]), from: review).failureCode == "local_review_required",
+                "generic Send now has no review token and cannot approve a held row")
+        #expect(try await pi.queue(.retryReviewed(id: operation, token: token), from: review).failureCode == "review_attachments_required",
+                "the exact token alone cannot approve an attachment that was not opened locally")
+        let imageID = NativeThreadImages.localReviewID(operation: operation, token: token, index: 0)
+        guard case .imageChunk(let chunk) = try await pi.request(.image(expectedSessionID: review.piSessionID, imageID: imageID, offset: 0)) else {
+            Issue.record("The local Mac could not inspect the held attachment")
+            return
+        }
+        #expect(chunk.data == image.data)
+        #expect(try await pi.queue(.retryReviewed(id: operation, token: token), from: review).failureCode == nil)
+        let sent = try await pi.snapshot("the reviewed row to be delivered once") {
+            $0.queue?.items.isEmpty == true && $0.messages.contains { $0.operationID == operation }
+        }
+        #expect(sent.messages.filter { $0.operationID == operation }.count == 1)
+    }
+
+    @Test func heldRemoteOperationSurvivesMoreThanTheReplayCacheLimit() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let pi = try await PiAgent.launch(on: host)
+        let ready = try await pi.ready()
+        let heldID = UUID()
+        let held = NativeThreadRequest.send(expectedSessionID: ready.piSessionID, generation: ready.generation,
+            operationID: heldID, text: "remote message held during startup", delivery: .followUp)
+
+        let results = try await pi.thread { thread -> [NativeThreadResult] in
+            thread.pauseServableForTest()
+            var values: [NativeThreadResult] = []
+            for index in 0..<RPCThreadState.operationTableSize + 8 {
+                let request = index == 0 ? held : NativeThreadRequest.send(expectedSessionID: ready.piSessionID,
+                    generation: ready.generation, operationID: UUID(), text: "remote held \(index)", delivery: .followUp)
+                thread.handle(request, holdsSendsWhileStarting: true, transportAuthorization: { true }, remoteHeld: true) {
+                    values.append($0)
+                }
+            }
+            thread.handle(held, holdsSendsWhileStarting: true, transportAuthorization: { true }, remoteHeld: true) {
+                values.append($0)
+            }
+            return values
+        }
+        #expect(results.count == RPCThreadState.operationTableSize + 9)
+        #expect(results.allSatisfy { $0.failureCode == nil })
+        let opening = try await pi.thread { $0.openingPrompts }
+        #expect(opening.filter { $0.entry.id == heldID }.count == 1,
+                "same-ID replay after cache pressure must return the original result without duplicating the held send")
+    }
+
     /// All at once (the default): the queue reaches pi as one message, so pi runs one turn for
     /// it, and the message keeps each part with its own send time.
     @Test func everythingAtOnceArrivesAsOneTurnInOrder() async throws {

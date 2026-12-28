@@ -174,6 +174,9 @@ final class RPCThreadState {
         let check: () -> Bool
     }
     private var heldTransportAuthorizations: [UUID: HeldTransportAuthorization] = [:]
+    /// A held attachment counts as inspected only after its complete payload was read locally.
+    /// The token keys this to the exact review payload and naturally expires when it changes.
+    private var inspectedLocalReviewAttachments: [String: Set<Int>] = [:]
     /// Capabilities for queued attachments are local to this exact thread instance.
     let localReviewImageNamespace = UUID()
 
@@ -183,6 +186,26 @@ final class RPCThreadState {
         var data = Data("\(localReviewImageNamespace.uuidString)|\(piSessionID)|\(item.entry.id.uuidString)|".utf8)
         data.append(Self.heldSendFingerprint(item))
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    func localReviewAttachmentsInspected(_ item: QueueItem, token: String) -> Bool {
+        item.entry.images.count == item.images.count
+            && item.images.indices.allSatisfy { inspectedLocalReviewAttachments[token]?.contains($0) == true }
+    }
+
+    /// Keep replay protection for any operation whose send is still held in this thread. Ordinary
+    /// completed operations remain bounded by `operationTableSize`.
+    func trimOperations(protecting protected: Set<String> = []) {
+        func isHeld(_ key: String) -> Bool {
+            guard let id = UUID(uuidString: key) else { return false }
+            return openingPrompts.contains { $0.entry.id == id }
+                || stagingOpenings.contains { $0.entry.id == id }
+                || items.contains { $0.entry.id == id }
+        }
+        while operations.count > Self.operationTableSize,
+              let index = operations.firstIndex(where: { !protected.contains($0.id) && !isHeld($0.id) }) {
+            operations.remove(at: index)
+        }
     }
     /// The held messages pi never read (it stopped before the thread served).
     var unreadOpeningPrompts: [QueueItem] { openingPrompts }
@@ -1647,7 +1670,7 @@ final class RPCThreadState {
             }
             let operation = Operation(fingerprint: fingerprint)
             operations.append((key, operation))
-            if operations.count > Self.operationTableSize { operations.removeFirst() }
+            trimOperations(protecting: [key])
             perform(request, operationID: operationID, alone: olderClient || isolateSend,
                     recoveryBinding: recoveryBinding, recoveryAuthorization: recoveryAuthorization, inputAuthorization: inputAuthorization,
                     localReviewRetry: localReviewRetry) { [weak self] result in
@@ -1743,7 +1766,7 @@ final class RPCThreadState {
         let operation = Operation(fingerprint: fingerprint)
         operation.result = .accepted(operationID: id)
         operations.append((key, operation))
-        if operations.count > Self.operationTableSize { operations.removeFirst() }
+        trimOperations(protecting: [key])
     }
 
     static func dispatchFailure(_ result: Result<RPCResponse, RPCError>) -> NativeThreadResult? {
@@ -2030,8 +2053,14 @@ final class RPCThreadState {
                 return
             }
             let image = item.images[index]
-            completion(ThreadImages.chunk(imageID, mimeType: image.mimeType, data: image.data, offset: offset).map { .imageChunk(value: $0) }
-                       ?? notHere)
+            guard let chunk = ThreadImages.chunk(imageID, mimeType: image.mimeType, data: image.data, offset: offset) else {
+                completion(notHere)
+                return
+            }
+            if chunk.offset + chunk.data.count == chunk.totalBytes {
+                inspectedLocalReviewAttachments[String(parts[2]), default: []].insert(index)
+            }
+            completion(.imageChunk(value: chunk))
             return
         }
         // An open question's picture, held here rather than in pi's history.
@@ -2522,7 +2551,7 @@ final class RPCThreadState {
         let operation = Operation(fingerprint: fingerprint)
         operation.result = accepted
         operations.append((key, operation))
-        if operations.count > Self.operationTableSize { operations.removeFirst() }
+        trimOperations(protecting: [key])
         lastInputFromPerson = true
         heldAuthorizations[operationID] = authorization
         if remoteHeld {
