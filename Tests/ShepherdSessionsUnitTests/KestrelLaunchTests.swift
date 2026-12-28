@@ -409,6 +409,25 @@ struct KestrelLaunchTests {
                                     thinking: nil, instructionsFile: nil).script.contains("--seed-history"))
     }
 
+    @Test func switchingToANonReasoningModelMatchesAFreshKestrelLaunch() throws {
+        let model = "google/fixture", chatGPT = "openai-codex/fixture"
+        let listing = ModelListing(models: [model, chatGPT], defaultModel: nil, withoutThinking: [model],
+                                   thinkingLevels: [chatGPT: ["off", "low", "medium", "high", "max"]])
+        let home = try makeScratchDirectory("kestrel-switch")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let agent = Agent(name: "test", spaceID: SpaceID(), tabID: TabID())
+        func launch(_ level: ThinkingLevel) throws -> [String] {
+            try KestrelLaunch.command(for: agent, cwd: home.path, engine: engine, model: model, thinking: level,
+                                      instructionsDirectory: home, userHome: home.path, socketPath: "/s").argv
+        }
+        #expect(KestrelHarness(engine).relaunches(from: chatGPT, to: model))
+        let moved = SessionServer.handOffLevel(.high, model: model, listing: listing)
+        #expect(moved == .off)
+        let fresh = try launch(.off)
+        #expect(try launch(moved) == fresh)
+        #expect(SessionServer.handOffLevel(.high, model: chatGPT, listing: listing) == .high)
+    }
+
     @Test func kestrelStartsAgainOnlyForAnotherProvider() {
         let harness = KestrelHarness(engine)
         #expect(!harness.relaunches(from: "anthropic/claude-sonnet", to: "anthropic/claude-opus"))
