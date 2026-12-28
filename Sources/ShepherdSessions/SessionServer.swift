@@ -489,9 +489,11 @@ public final class SessionServer: @unchecked Sendable {
     @MainActor private var checkedBuild: (build: String, starts: Bool, at: ContinuousClock.Instant)?
     /// Sessions a previous build launched: each still runs that build's engine (`refreshAdoptedEngines`).
     private var adoptedSessions: Set<SessionID> = []
-    /// Approved MCP settings saved during a live thread turn, waiting for that exact engine session to reach a safe restart boundary.
-    var pendingMCPRefreshes: [AgentID: SessionID] = [:]
+    /// Approved MCP settings saved during a live thread turn, waiting for that exact session and Project assignment to reach a safe boundary.
+    var pendingMCPRefreshes: [AgentID: PendingMCPRefresh] = [:]
     var mcpRefreshRetryScheduled = false
+    /// Test seam for moving a Project assignment after refresh enqueue but before server-queue acceptance.
+    var mcpRefreshAcceptanceGate: (@Sendable (AgentID, @escaping @Sendable () -> Void) -> Void)?
     /// The questions open as this build took its agents over, whose banners the build before posted. Written once by
     /// `adoptHandoff`, and read only after it returns.
     private(set) var adoptedQuestions: [AgentID: String] = [:]
@@ -1390,13 +1392,14 @@ public final class SessionServer: @unchecked Sendable {
     /// Jobs handed to the app's window (`relayToApp`), by token.
     private var appRelays: [Int: (fd: Int32, answer: (AppRelayResult?) -> Void)] = [:]
     private var nextAppRelayToken = 0
-    private struct PendingMCPSetup {
+    private struct PendingMCPSetup: Sendable {
         var fd: Int32
         var requestID: Int
         var agentID: AgentID
         var ownerSpaceID: SpaceID
         var destinationSpaceID: SpaceID?
         var sessionID: SessionID?
+        var refreshAssignment: MCPRefreshAssignmentFence
     }
     /// MCP setup proposals awaiting a decision, by proposal ID. Server queue only.
     private var pendingMCPSetups: [UUID: PendingMCPSetup] = [:]
@@ -6217,7 +6220,8 @@ public final class SessionServer: @unchecked Sendable {
                                         expiresAt: Date().addingTimeInterval(300).timeIntervalSince1970 * 1000)
         pendingMCPSetups[proposal.id] = PendingMCPSetup(fd: client.fd, requestID: id, agentID: agentID,
                                                         ownerSpaceID: agent.spaceID, destinationSpaceID: spaceID,
-                                                        sessionID: sessionID)
+                                                        sessionID: sessionID,
+                                                        refreshAssignment: mcpRefreshAssignment(for: agentID, in: state))
         relayToApp(.mcpSetup(proposal: proposal)) { [weak self, weak client] result in
             guard let self, let pending = self.pendingMCPSetups[proposal.id],
                   pending.fd == client?.fd, pending.requestID == id,
@@ -6268,12 +6272,13 @@ public final class SessionServer: @unchecked Sendable {
             let cancelled = self.cancellingMCPSetups.contains(proposal.id)
             Task { @MainActor [weak self, weak client] in
                 guard let self, let client else { return }
-                let requested = cancelled ? false : self.requestMCPSetupRefreshIfCurrent(pending, proposalID: proposal.id,
-                                                                                          scope: proposal.scope, configReceipt: configReceipt)
+                let requested = cancelled ? false : await self.requestMCPSetupRefreshIfCurrent(
+                    pending, proposalID: proposal.id, scope: proposal.scope, configReceipt: configReceipt)
                 self.queue.async {
                     guard let latest = self.pendingMCPSetups.removeValue(forKey: proposal.id),
                           latest.fd == client.fd, latest.requestID == id,
                           self.clients[client.fd] === client else { return }
+                    let cancelledDuringAcceptance = self.cancellingMCPSetups.contains(proposal.id)
                     self.cancellingMCPSetups.remove(proposal.id)
                     let finalState = self.store.state
                     guard let finalAgent = finalState.agents.first(where: { $0.id == agentID }),
@@ -6286,11 +6291,13 @@ public final class SessionServer: @unchecked Sendable {
                         self.reply(.error(id: id, code: "stale_request", message: "The requesting thread or its MCP scope changed. Submit the proposal again."), to: client)
                         return
                     }
-                    guard requested != nil || cancelled else {
+                    let assignmentCurrent = self.mcpRefreshAssignmentIsCurrent(agentID, expected: latest.refreshAssignment, in: finalState)
+                    guard let finalOutcome = mcpSetupOutcomeAfterSavedConfig(
+                        refreshAccepted: requested, cancelled: cancelled || cancelledDuringAcceptance,
+                        assignmentCurrent: assignmentCurrent) else {
                         self.reply(.error(id: id, code: "stale_request", message: "The requesting thread or its MCP scope changed. Submit the proposal again."), to: client)
                         return
                     }
-                    let finalOutcome: MCPSetupOutcome = cancelled ? .cancelled : (requested == true ? .refreshPending : .saved)
                     self.reply(.mcpSetup(id: id, scope: proposal.scope, outcome: finalOutcome), to: client)
                 }
             }
@@ -6319,7 +6326,7 @@ public final class SessionServer: @unchecked Sendable {
     /// Main actor: revalidates the approved save against the live owner and session before requesting a refresh.
     @MainActor
     private func requestMCPSetupRefreshIfCurrent(_ pending: PendingMCPSetup, proposalID: UUID,
-                                                  scope: MCPSetupScope, configReceipt: MCPSetupConfigReceipt?) -> Bool? {
+                                                  scope: MCPSetupScope, configReceipt: MCPSetupConfigReceipt?) async -> Bool? {
         let currentState = state
         guard let current = currentState.agents.first(where: { $0.id == pending.agentID }),
               current.spaceID == pending.ownerSpaceID, !currentState.isDesignAgent(current), current.designID == nil,
@@ -6331,12 +6338,35 @@ public final class SessionServer: @unchecked Sendable {
         let currentSessionID = current.paneID.flatMap { paneID in
             currentState.tabs.first(where: { $0.id == current.tabID })?.layout.leaf(withID: paneID)?.sessionID
         }
-        guard currentSessionID == pending.sessionID else { return nil }
         if let configReceipt,
            !mcpSetupReceiptIsCurrent(configReceipt, proposalID: proposalID, scope: scope, pending: pending, state: currentState) {
             return nil
         }
-        return requestMCPRefresh(for: pending.agentID)
+        guard let expectedSessionID = pending.sessionID else { return false }
+        guard currentSessionID == expectedSessionID else { return nil }
+        guard mcpRefreshAssignmentIsCurrent(pending.agentID, expected: pending.refreshAssignment, in: currentState) else { return false }
+        let acceptingIf: @Sendable () -> Bool = { [weak self] in
+            guard let self,
+                  let latest = self.pendingMCPSetups[proposalID],
+                  latest.fd == pending.fd, latest.requestID == pending.requestID, latest.agentID == pending.agentID,
+                  latest.ownerSpaceID == pending.ownerSpaceID, latest.destinationSpaceID == pending.destinationSpaceID,
+                  latest.sessionID == pending.sessionID, latest.refreshAssignment == pending.refreshAssignment,
+                  !self.cancellingMCPSetups.contains(proposalID),
+                  let client = self.clients[latest.fd] else { return false }
+            let latestState = self.store.state
+            guard let agent = latestState.agents.first(where: { $0.id == latest.agentID }),
+                  agent.spaceID == latest.ownerSpaceID, !latestState.isDesignAgent(agent), agent.designID == nil,
+                  agent.coordinatorFor == nil, agent.startedBy == nil, agent.dispatchedFrom == nil,
+                  agent.automationOrigin == nil, !Self.unattendedAgentIDs(in: latestState).contains(latest.agentID),
+                  (latest.destinationSpaceID.map { targetID in
+                      targetID == agent.spaceID && latestState.spaces.contains { $0.id == targetID && !$0.hidden }
+                  } ?? true),
+                  self.mcpSetupCallerSessionIsCurrent(latest, client: client, state: latestState),
+                  self.mcpRefreshAssignmentIsCurrent(latest.agentID, expected: latest.refreshAssignment, in: latestState) else { return false }
+            return true
+        }
+        return await requestMCPRefresh(for: pending.agentID, sessionID: expectedSessionID,
+                                       assignment: pending.refreshAssignment, acceptingIf: acceptingIf)
     }
 
     /// Main actor: a successful OAuth result may refresh only the exact entry the app says it saved.
@@ -15270,9 +15300,14 @@ extension SessionServer {
             nextDeliveryID: nextPeerDeliveryID,
             kept: keptStarts.map { HostHandoff.Kept(session: $0.key, problem: $0.value.problem, openingPrompts: $0.value.openingPrompts) },
             retired: retiredRPCSessions, waitingForEngine: waitingForPi,
-            moves: harnessSwitches.map { HostHandoff.Move(agentID: $0.key, operationID: $0.value.operationID, target: $0.value.target, model: $0.value.model) },
+            moves: harnessSwitches.map {
+                HostHandoff.Move(agentID: $0.key, operationID: $0.value.operationID, target: $0.value.target, model: $0.value.model,
+                                 mcpRefreshAssignment: $0.value.mcpRefreshAssignment)
+            },
             designMerges: designGitMerges, continueOnSwitchedAccount: continueOnSwitchedAccount,
-            mcpRefreshes: pendingMCPRefreshes.map { HostHandoff.MCPRefresh(agentID: $0.key, sessionID: $0.value) }
+            mcpRefreshes: pendingMCPRefreshes.map {
+                HostHandoff.MCPRefresh(agentID: $0.key, sessionID: $0.value.sessionID, assignment: $0.value.assignment)
+            }
                 .sorted { $0.agentID.rawValue < $1.agentID.rawValue })
     }
 
@@ -15307,7 +15342,15 @@ extension SessionServer {
         waitingForPi.merge(held.waitingForEngine) { $1 + $0 }
         for move in held.moves {
             guard let thread = rpcThread(forAgent: move.agentID) else { continue }
+            if let assignment = move.mcpRefreshAssignment,
+               !mcpRefreshAssignmentIsCurrent(move.agentID, expected: assignment, in: store.state) {
+                thread.heldForHandOff = false
+                thread.handOffBegan = false
+                thread.drainIfReady()
+                continue
+            }
             let pending = HarnessSwitchPending(operationID: move.operationID, target: move.target, model: move.model, source: thread)
+            pending.mcpRefreshAssignment = move.mcpRefreshAssignment
             pending.projectPick = projectModelPick(move.agentID, model: move.target.qualified(move.model))
             harnessSwitches[move.agentID] = pending
             // Its engine was already asked to hold at its next boundary.
@@ -15322,7 +15365,14 @@ extension SessionServer {
             }
         }
         continueOnSwitchedAccount = held.continueOnSwitchedAccount
-        for refresh in held.mcpRefreshes ?? [] { pendingMCPRefreshes[refresh.agentID] = refresh.sessionID }
+        for refresh in held.mcpRefreshes ?? [] {
+            let assignment = refresh.assignment ?? mcpRefreshAssignment(for: refresh.agentID, in: store.state)
+            // Older handoffs had no assignment fence. Keep their ordinary-thread behavior, but never infer authority
+            // for a Project worker from whichever task happens to use its Agent now.
+            guard refresh.assignment != nil || assignment == .ordinary,
+                  mcpRefreshAssignmentIsCurrent(refresh.agentID, expected: assignment, in: store.state) else { continue }
+            pendingMCPRefreshes[refresh.agentID] = PendingMCPRefresh(sessionID: refresh.sessionID, assignment: assignment)
+        }
         if !pendingMCPRefreshes.isEmpty { retryMCPRefreshesLater() }
     }
 

@@ -70,10 +70,20 @@ public struct HostHandoff: Codable, @unchecked Sendable {
     }
 
     /// A move to another harness that waits for its run's next boundary.
-    struct Move: Codable { var agentID: AgentID; var operationID: UUID; var target: AgentEngine; var model: String }
+    struct Move: Codable {
+        var agentID: AgentID
+        var operationID: UUID
+        var target: AgentEngine
+        var model: String
+        var mcpRefreshAssignment: MCPRefreshAssignmentFence? = nil
+    }
 
-    /// An MCP refresh that must remain attached to the engine session that requested it.
-    struct MCPRefresh: Codable { var agentID: AgentID; var sessionID: SessionID }
+    /// An MCP refresh that must remain attached to the engine session and Project assignment that requested it.
+    struct MCPRefresh: Codable {
+        var agentID: AgentID
+        var sessionID: SessionID
+        var assignment: MCPRefreshAssignmentFence?
+    }
 
     /// What the server itself holds for its agents, beside their threads.
     struct Held: Codable {

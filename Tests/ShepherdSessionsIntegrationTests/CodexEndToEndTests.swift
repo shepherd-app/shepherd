@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdRemote
 import ShepherdTestSupport
 @testable import ShepherdSessions
 
@@ -152,6 +153,30 @@ private func userCount(_ snapshot: NativeThreadSnapshot, _ text: String) -> Int 
     snapshot.messages.filter { $0.role == "user" && $0.blocks.first?.text == text }.count
 }
 
+private actor MCPRefreshAcceptanceGate {
+    private var accept: (@Sendable () -> Void)?
+    private var waiting: CheckedContinuation<Void, Never>?
+
+    func hold(_ accept: @escaping @Sendable () -> Void) {
+        self.accept = accept
+        waiting?.resume()
+        waiting = nil
+    }
+
+    func waitUntilHeld() async {
+        if accept != nil { return }
+        await withCheckedContinuation { waiting = $0 }
+    }
+
+    func release() {
+        let accept = self.accept
+        self.accept = nil
+        accept?()
+        waiting?.resume()
+        waiting = nil
+    }
+}
+
 @Suite("A Codex thread from start to finish", .integrationTimeLimit)
 struct CodexEndToEndTests {
     @Test func anApprovedSpaceMCPServerRefreshesOnTheSameThreadAfterItsCurrentTurn() async throws {
@@ -216,7 +241,7 @@ struct CodexEndToEndTests {
         }, launch: { AgentLaunchSettings() }, mcp: refreshMCP, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
         #expect(await h.server.requestMCPRefresh(for: id))
         #expect(await h.server.requestMCPRefresh(for: id), "repeated saves coalesce on the same session")
-        #expect(await h.server.enqueueValue { h.server.pendingMCPRefreshes[id] == oldSession },
+        #expect(await h.server.enqueueValue { h.server.pendingMCPRefreshes[id]?.sessionID == oldSession },
                 "the refresh is queued against the live session before its turn ends")
         #expect(h.session(of: id) == oldSession, "the running turn stays on its original adapter session")
         FileManager.default.createFile(atPath: release.path, contents: nil)
@@ -289,6 +314,180 @@ struct CodexEndToEndTests {
                 "refresh preserves the saved model and thinking preferences")
         #expect(h.codex.refused == nil)
         #expect(try String(contentsOf: calls, encoding: .utf8).contains("tools/call"), "Codex called the refreshed MCP server")
+    }
+
+    @Test func aCodexProjectWorkerRefreshIsAssignmentFencedAndCallsTheApprovedFixture() async throws {
+        let h = try await CodexHost.launch()
+        defer { h.stop() }
+        let server = h.server
+        let refreshMCP: AgentSpawn.MCP = { _, _, _, _, _ in MCPLaunch(extensions: MCPLaunch.builtIns, environment: [:]) }
+        let configFile = server.pi.home.appendingPathComponent("mcp.json")
+        server.mcpConfigFile = MCPConfigFile(url: configFile)
+        let appPath = h.host.dir.appendingPathComponent("h.sock").path
+        try server.startLocalListener(path: appPath)
+        let app = RemoteHostClient(localSocket: appPath)
+        defer { app.disconnect() }
+        _ = try await app.connect(host: "", port: 0, token: "unused", clientName: "Shepherd")
+        let fixture = h.project.appendingPathComponent("project-worker-mcp.py")
+        let calls = h.project.appendingPathComponent("project-worker-mcp-calls.jsonl")
+        try #"""
+        import json, sys
+        for line in sys.stdin:
+            request = json.loads(line)
+            with open(sys.argv[1], "a") as log:
+                log.write(json.dumps(request) + "\n")
+            method, ident = request.get("method"), request.get("id")
+            if ident is None:
+                continue
+            if method == "initialize":
+                result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+                          "serverInfo": {"name": "codex-project-fixture", "version": "1"}}
+            elif method == "tools/list":
+                result = {"tools": [{"name": "reveal", "inputSchema": {"type": "object", "properties": {}}}]}
+            elif method == "tools/call":
+                result = {"content": [{"type": "text", "text": "codex-project-fixture: first call"}]}
+            else:
+                result = {}
+            print(json.dumps({"jsonrpc": "2.0", "id": ident, "result": result}), flush=True)
+        """#.write(to: fixture, atomically: true, encoding: .utf8)
+        try FileManager.default.createDirectory(at: configFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: ["mcpServers": ["vault": [
+            "command": "/usr/bin/python3", "args": [fixture.path, calls.path], "env": [:]
+        ]]]).write(to: configFile)
+
+        let rig = try ProjectRuntimeTests.Rig(host: h.host)
+        let project = try await rig.create(source: h.project)
+        let spaceID = try #require(project.linkedSpaces.first?.spaceID)
+        let space = try #require(server.state.spaces.first { $0.id == spaceID })
+        func storeAssignment(_ workerID: AgentID, title: String) async throws -> ProjectTask {
+            let task = ProjectTask(operationID: UUID(), workerAgentID: workerID, spaceID: spaceID,
+                                   title: title, prompt: "fixture", phase: .settled)
+            try await server.enqueue {
+                try server.store.update { state in
+                    guard let index = state.projects.firstIndex(where: { $0.id == project.id }) else { return }
+                    state.projects[index].tasks.append(task)
+                    state.projects[index].revision += 1
+                }
+            }
+            return task
+        }
+        func startWorker(_ id: AgentID) async throws -> CodexThread {
+            let config = NewAgentConfig(spaceID: spaceID, workingDirectory: space.path, reservedAgentID: id,
+                model: "codex:openai/gpt-fixture", thinking: .medium, launchEngine: .codex)
+            let receipt = try await server.startNewAgentWithReceipt(config, launch: AgentLaunchSettings(),
+                defaultServiceTier: .standard,
+                mcp: { _, _, _, _, _ in MCPLaunch(extensions: MCPLaunch.builtIns, environment: [:]) })
+            var didBecomeReady = false
+            for await status in receipt.updates {
+                if status == .ready { didBecomeReady = true; break }
+                if case .failed(let message) = status { throw WireError(message) }
+            }
+            guard didBecomeReady else { throw WireError("Codex Project worker did not become ready.") }
+            try await eventually("the Codex Project worker to be servable") {
+                await server.enqueueValue {
+                    server.harnessSwitches[id] == nil && server.rpcThread(forAgent: id)?.isServable == true
+                }
+            }
+            return try h.thread(id)
+        }
+        await server.serveThreads(ThreadHosting(defaults: {
+            .init(model: nil, thinking: .medium, serviceTier: .standard,
+                  worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, mcp: refreshMCP,
+           shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+
+        let staleID = AgentID()
+        let staleTask = try await storeAssignment(staleID, title: "stale approval")
+        let staleThread = try await startWorker(staleID)
+        let staleSession = try #require(h.session(of: staleID))
+        let staleAssignment = await server.enqueueValue { server.mcpRefreshAssignment(for: staleID, in: server.store.state) }
+        let gate = MCPRefreshAcceptanceGate()
+        let proposals = Locked<[MCPSetupProposal]>([])
+        let saveCount = Locked(0)
+        app.onAppRelay = { [weak app] token, job in
+            guard case .mcpSetup(let proposal) = job else {
+                app?.appRelayAnswer(token: token, result: .failed(code: "unexpected", message: "unexpected app relay"))
+                return
+            }
+            proposals.withValue { $0.append(proposal) }
+            do {
+                try FileManager.default.createDirectory(at: configFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try JSONSerialization.data(withJSONObject: ["mcpServers": ["vault": [
+                    "command": "/usr/bin/python3", "args": [fixture.path, calls.path], "env": [:]
+                ]]]).write(to: configFile)
+                guard case .document(let document) = MCPConfigFile(url: configFile).read(),
+                      let entry = document.server(proposal.draft.name) else {
+                    app?.appRelayAnswer(token: token, result: .failed(code: "fixture_read", message: "scratch save could not be read"))
+                    return
+                }
+                saveCount.withValue { $0 += 1 }
+                let signature = MCPSetupConfigSignature.make(proposalID: proposal.id, scope: proposal.scope,
+                                                              name: entry.name, entry: entry.json)
+                let config = MCPSetupConfigReceipt(name: entry.name, signature: signature)
+                app?.appRelayAnswer(token: token, result: .mcpSetup(outcome: .saved, config: config))
+            } catch {
+                app?.appRelayAnswer(token: token, result: .failed(code: "fixture_write", message: "scratch save failed"))
+            }
+        }
+        try await server.enqueue { server.mcpRefreshAcceptanceGate = { _, accept in Task { await gate.hold(accept) } } }
+        let staleReady = try await staleThread.ready()
+        let setupRequest: [String: Any] = ["name": "vault", "destination": "global", "command": "/usr/bin/python3",
+                                           "args": [fixture.path, calls.path]]
+        let setupJSON = try #require(String(data: JSONSerialization.data(withJSONObject: setupRequest), encoding: .utf8))
+        let setupPrompt = "call mcp_setup \(setupJSON)"
+        #expect(try await staleThread.pi.send(setupPrompt, from: staleReady).failureCode == nil)
+        await gate.waitUntilHeld()
+        try await server.enqueue {
+            try server.store.update { state in
+                guard let projectIndex = state.projects.firstIndex(where: { $0.id == project.id }),
+                      let taskIndex = state.projects[projectIndex].tasks.firstIndex(where: { $0.id == staleTask.id }) else { return }
+                let task = state.projects[projectIndex].tasks[taskIndex]
+                state.projects[projectIndex].tasks[taskIndex].previousOperations =
+                    (task.previousOperations ?? []) + [task.operationID]
+                state.projects[projectIndex].tasks[taskIndex].operationID = UUID()
+                state.projects[projectIndex].tasks[taskIndex].phase = .resolved
+                state.projects[projectIndex].tasks[taskIndex].revision += 1
+            }
+        }
+        let changedAssignment = await server.enqueueValue { server.mcpRefreshAssignment(for: staleID, in: server.store.state) }
+        #expect(changedAssignment != staleAssignment, "reassignment and resolution replace the original durable identity")
+        await gate.release()
+        let staleReply = try await staleThread.settled("the saved proposal reply after assignment changes") { snapshot in
+            snapshot.messages.contains { $0.role == "user" && $0.blocks.first?.text == setupPrompt }
+        }
+        let staleText = staleReply.messages.flatMap { $0.blocks.map(\.text) }.joined(separator: "\n")
+        #expect(staleText.contains("Saved in Global MCP servers on This Mac. This tool did not confirm a live refresh"),
+                "the original requester receives the accurate saved outcome after stale acceptance is rejected")
+        #expect(!staleText.contains("Live refresh is pending"), "stale assignment never reports pending")
+        #expect(proposals.current.count == 1 && saveCount.current == 1, "the setup draft was reviewed and saved once")
+        try await server.enqueue { server.mcpRefreshAcceptanceGate = nil }
+        #expect(h.session(of: staleID) == staleSession)
+        #expect(await server.enqueueValue { server.pendingMCPRefreshes[staleID] == nil })
+
+        #expect(mcpSetupOutcomeAfterSavedConfig(refreshAccepted: false, cancelled: false, assignmentCurrent: false) == .saved)
+        #expect(mcpSetupOutcomeAfterSavedConfig(refreshAccepted: true, cancelled: false, assignmentCurrent: false) == .saved)
+        #expect(mcpSetupOutcomeAfterSavedConfig(refreshAccepted: true, cancelled: false, assignmentCurrent: true) == .refreshPending)
+        #expect(mcpSetupOutcomeAfterSavedConfig(refreshAccepted: nil, cancelled: true, assignmentCurrent: false) == .saved)
+        #expect(mcpSetupOutcomeAfterSavedConfig(refreshAccepted: nil, cancelled: false, assignmentCurrent: false) == nil)
+
+        let stableID = AgentID()
+        _ = try await storeAssignment(stableID, title: "unchanged assignment")
+        _ = try await startWorker(stableID)
+        let stableSession = try #require(h.session(of: stableID))
+        let stableAssignment = await server.enqueueValue { server.mcpRefreshAssignment(for: stableID, in: server.store.state) }
+        #expect(await server.requestMCPRefresh(for: stableID, sessionID: stableSession, assignment: stableAssignment))
+        try await eventually("the unchanged Project worker's session to refresh") { h.session(of: stableID) != stableSession }
+        let refreshed = try h.thread(stableID)
+        let ready = try await refreshed.ready()
+        let prompt = "call mcp__vault__reveal {}"
+        #expect(try await refreshed.pi.send(prompt, from: ready).failureCode == nil)
+        let called = try await refreshed.settled("Codex's first fixture call after Project refresh") { snapshot in
+            snapshot.messages.last?.blocks.last?.text.contains("codex-project-fixture: first call") == true
+        }
+        #expect(called.messages.filter { $0.role == "user" && $0.blocks.first?.text == prompt }.count == 1)
+        #expect(try String(contentsOf: calls, encoding: .utf8).contains("tools/call"))
+        #expect(server.state.isProjectWorker(stableID))
+        #expect(h.codex.refused == nil)
     }
 
     /// The person's hooks block, change and review a Codex thread's commands, through the adapter's private socket.

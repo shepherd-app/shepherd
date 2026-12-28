@@ -885,7 +885,7 @@ struct KestrelThreadTests {
         }, launch: { AgentLaunchSettings() }, mcp: refreshMCP, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
         #expect(await server.requestMCPRefresh(for: thread.agent.id))
         #expect(await server.requestMCPRefresh(for: thread.agent.id), "repeated saves coalesce on the same session")
-        #expect(await server.enqueueValue { server.pendingMCPRefreshes[thread.agent.id] == oldSession },
+        #expect(await server.enqueueValue { server.pendingMCPRefreshes[thread.agent.id]?.sessionID == oldSession },
                 "the refresh is queued against the live session before its turn ends")
         #expect(server.state.tabs.first { $0.id == thread.agent.tabID }?.layout.leaf(withID: thread.agent.paneID!)?.sessionID == oldSession,
                 "the running turn is left on its original engine")
@@ -920,7 +920,11 @@ struct KestrelThreadTests {
         #expect(try String(contentsOf: calls, encoding: .utf8).contains("tools/call"), "Kestrel called the refreshed MCP server")
 
         let refreshedSession = try #require(server.state.tabs.first { $0.id == thread.agent.tabID }?.layout.leaf(withID: thread.agent.paneID!)?.sessionID)
-        await server.enqueueValue { server.acceptMCPRefresh(thread.agent.id, sessionID: oldSession) }
+        let assignment = await server.enqueueValue { server.mcpRefreshAssignment(for: thread.agent.id, in: server.store.state) }
+        let delayedAccepted = await server.enqueueValue {
+            server.acceptMCPRefresh(thread.agent.id, sessionID: oldSession, assignment: assignment)
+        }
+        #expect(!delayedAccepted, "a delayed refresh for the retired engine session is rejected")
         #expect(await server.enqueueValue { server.pendingMCPRefreshes[thread.agent.id] == nil },
                 "a delayed request for the previous session is discarded")
         #expect(server.state.tabs.first { $0.id == thread.agent.tabID }?.layout.leaf(withID: thread.agent.paneID!)?.sessionID == refreshedSession)
@@ -945,7 +949,7 @@ struct KestrelThreadTests {
         }
         let sessionID = try #require(server.state.tabs.first { $0.id == thread.agent.tabID }?.layout.leaf(withID: thread.agent.paneID!)?.sessionID)
         #expect(await server.requestMCPRefresh(for: id))
-        #expect(await server.enqueueValue { server.pendingMCPRefreshes[id] == sessionID },
+        #expect(await server.enqueueValue { server.pendingMCPRefreshes[id]?.sessionID == sessionID },
                 "the request is fenced to the session before Stop")
 
         let stopped = try await thread.request(.abort(expectedSessionID: running.piSessionID, generation: running.generation,
