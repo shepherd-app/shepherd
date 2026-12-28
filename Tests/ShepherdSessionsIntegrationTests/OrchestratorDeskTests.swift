@@ -435,6 +435,7 @@ struct OrchestratorDeskTests {
         _ = lead.claim(done, thread: doneWorker.agent.id, branch: "done", at: now)
         _ = lead.started(done, thread: doneWorker.agent.id, model: nil)
         lead.turnEnded(doneWorker.agent.id, text: "Found it", pullRequest: nil, at: now)
+        try lead.settle(done, .done, note: "", at: now)
         let open = try lead.add(.init(title: "Next", brief: "Do it", spaceID: space.id, after: [done]), at: now)
         // Stopped with every thread present: the desk's tick is a no-op, so only the clear mutates.
         lead.stopped = true
@@ -456,12 +457,77 @@ struct OrchestratorDeskTests {
         try await h.server.clearOrchestratorPastWork(owner.agent.id)
         let state = h.server.state
         #expect(state.agents.first { $0.id == owner.agent.id }?.orchestrator?.work.map(\.id) == [done, open])
+        #expect(state.agents.first { $0.id == owner.agent.id }?.orchestrator?.clearedThreads == [mergedWorker.agent.id])
         #expect(try h.persisted().agents.first { $0.id == owner.agent.id }?.orchestrator?.work.map(\.id) == [done, open])
         #expect(state.agents.contains { $0.id == kept.agent.id })
         #expect(try String(contentsOf: checkout.appendingPathComponent("notes.txt"), encoding: .utf8) == "user work")
         await #expect(throws: OrchestratorRefusal.self, "only a lead clears") {
             try await h.server.clearOrchestratorPastWork(AgentID())
         }
+    }
+
+    @Test func clearPastWorkKeepsUnheardNewsUntilTheLeadHearsItExactlyOnce() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Old", brief: "Say hello", kind: .research))
+        try await s.finishes(1)
+        try await s.settled(1, .done)
+        #expect(try await s.news("W1").contains("Old"), "the heard row's report was delivered")
+        try await eventuallyOnMain("Old heard") { s.record.updates.isEmpty }
+        let oldThread = try #require(s.thread(1)?.id)
+        // Hold the lead: the next report stays pending.
+        try await s.mailStatus(.working)
+        try await s.dispatch(.init(title: "New", brief: "Say hello", kind: .research))
+        try await s.finishes(2)
+        try await s.settled(2, .done)
+        #expect(s.record.updates.map(\.work) == [2])
+        // Clearing drops the heard row and keeps the unheard row with its news.
+        try await s.h.server.clearOrchestratorPastWork(s.lead)
+        #expect(s.record.work.map(\.id) == [2])
+        #expect(s.record.updates.map(\.work) == [2])
+        #expect(s.record.clearedThreads == [oldThread])
+        // The lead rests, hears the report exactly once, and the row becomes eligible.
+        let newThread = try #require(s.thread(2)?.id)
+        try await s.mailStatus(.done)
+        #expect(try await s.news("W2").contains("New"))
+        try await eventuallyOnMain("New heard") { s.record.updates.isEmpty }
+        let box = Unchecked(value: s.mail)
+        #expect((try? await blocking({ try box.value.readReply(timeout: .milliseconds(300)) })) == nil, "no duplicate delivery")
+        guard case .snapshot(let saved) = try await s.h.server.nativeThread(agentID: s.lead, request: .snapshot()) else {
+            Issue.record("Missing lead transcript"); return
+        }
+        #expect(saved.messages.flatMap(\.workReports).filter { $0.threadID == newThread }.count == 1)
+        try await s.h.server.clearOrchestratorPastWork(s.lead)
+        #expect(s.record.work.isEmpty, "eligible after acknowledgement")
+    }
+
+    @Test func stopClearAndResumeThroughTheServerPreservesParkedWorkAndEdges() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Old", brief: "Say hello", kind: .research))
+        try await s.finishes(1)
+        try await s.settled(1, .done)
+        _ = try await s.news("W1")
+        try await eventuallyOnMain("Old heard") { s.record.updates.isEmpty }
+        try await s.dispatch(.init(title: "Runs", brief: "stall"), .init(title: "Waits", brief: "stall", after: ["Runs"]))
+        try await s.runs(2)
+        #expect(s.record[3]?.state == .waiting)
+        let running = try #require(s.thread(2)?.id)
+        try await s.h.server.stopOrchestrator(s.lead)
+        try await eventuallyOnMain("the thread to stop", timeout: .seconds(30)) {
+            s.h.server.queue.sync { s.h.server.rpcThread(forAgent: running)?.running == false }
+        }
+        try await s.h.server.clearOrchestratorPastWork(s.lead)
+        #expect(s.record.work.map(\.id) == [2, 3], "parked Stop All rows stay")
+        #expect(s.record[3]?.after == [2])
+        let saved = try s.h.persisted()
+        #expect(saved.agents.first { $0.id == s.lead }?.orchestrator?.work.map(\.id) == [2, 3])
+        #expect(saved.agents.first { $0.id == s.lead }?.orchestrator?[3]?.after == [2])
+        try await s.h.server.resumeOrchestrator(s.lead)
+        #expect(try await s.news("resumed").contains("W2 Runs"), "the lead takes up what was interrupted")
+        #expect(s.record[3]?.state == .waiting, "what never started is back in line behind it")
+        #expect(s.record[3]?.after == [2])
+        #expect(s.record.work.map(\.id) == [2, 3], "the cleared row stays gone")
     }
 
     @Test func markReportSeenAcknowledgesOnlyTheConsumedTurn() async throws {

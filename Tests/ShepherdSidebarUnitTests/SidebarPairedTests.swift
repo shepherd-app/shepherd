@@ -478,13 +478,24 @@ struct SidebarPairedTests {
         record.turnFailed(failed.id, "It broke", at: now)
         children.append(failed)
         let next = try record.add(.init(title: "Next", brief: "Do it", spaceID: SpaceID(), after: [runningWork]), at: now)
+        // Ordinary completed children: one sent by a plain thread, one recordless under the lead with no clearing
+        // mark. Missing records alone prove nothing, so both stay visible before and after clearing unrelated work.
+        let sender = agent("sender", .idle, at: 9)
+        var plainChild = agent("plain-child", .done, at: 10)
+        plainChild.startedBy = StartedBy(agentID: sender.id, agentTitle: "sender", at: 7, depth: 1)
+        plainChild.completedAt = 800
+        plainChild.seenCompletedAt = 800
+        var legacy = agent("legacy", .done, at: 11)
+        legacy.startedBy = StartedBy(agentID: lead.id, agentTitle: "lead", at: 8, depth: 1)
+        legacy.completedAt = 700
+        legacy.seenCompletedAt = 700
         let pinned = agent("pinned", .idle, at: 2)
         var fresh = agent("fresh", .done, at: 1)
         fresh.completedAt = 900
         var pins = FleetSidebarState()
         pins.pin(FleetRef(host: studio, agent: pinned.id))
         lead.orchestrator = record
-        let agents = [lead] + children + [pinned, fresh]
+        let agents = [lead] + children + [sender, plainChild, legacy, pinned, fresh]
         func project(_ agents: [Agent]) -> SidebarLists {
             lists([.init(id: studio, name: "Studio", state: ShepherdState(agents: agents))], state: pins)
         }
@@ -503,7 +514,8 @@ struct SidebarPairedTests {
         #expect(try disclosures(before).count == 1)
         #expect(try disclosures(before).first?.count == 3)
         #expect(try disclosures(before).first?.lead == leadRow)
-        #expect(try expanded(before).orchestrators.map(\.title) == ["lead", "running", "asking", "failed"])
+        #expect(try expanded(before).orchestrators.map(\.title) == ["lead", "running", "asking", "failed", "legacy"])
+        #expect(try expanded(before).recents.map(\.title) == ["sender", "plain-child"])
         #expect(SidebarDerivation.summary(try #require(agents[0].orchestrator))
             == ["1 needs you", "1 failed", "1 working", "1 waiting", "1 merged"])
 
@@ -521,8 +533,10 @@ struct SidebarPairedTests {
         let nested = after.orchestrators.map(\.title)
         #expect(["settled-done", "settled-merged", "settled-stopped"].allSatisfy(nested.contains), "retained threads stay reachable")
         #expect(after.activity.map(\.title).contains("settled-merged"), "history still reaches the #1551 thread")
-        #expect(try expanded(after).orchestrators.map(\.title) == ["lead", "running", "asking", "failed"],
+        #expect(try expanded(after).orchestrators.map(\.title) == ["lead", "running", "asking", "failed", "legacy"],
             "clearing a collapsed Past work exposes no old rows, even expanded")
+        #expect(try expanded(after).recents.map(\.title) == ["sender", "plain-child"],
+            "ordinary completed children stay visible after clearing unrelated work")
         #expect(after.orchestrators.first { $0.title == "lead" }?.help.contains("1 waiting") == true)
         #expect(after.needsYou.map(\.title) == ["asking"])
         let failedRow = try #require(after.orchestrators.first { $0.title == "failed" })
@@ -537,29 +551,36 @@ struct SidebarPairedTests {
         completed[settledDone].completedAt = 2000
         let latest = project(completed)
         #expect(try expanded(latest).orchestrators.map(\.title)
-            == ["lead", "settled-done", "running", "asking", "failed"])
+            == ["lead", "settled-done", "running", "asking", "failed", "legacy"])
         #expect(latest.done.map(\.title) == ["fresh"], "a nested unread row reads under its lead")
     }
 
     /// Sent counts skip cleared quiet threads: with only one, the lead carries no "sent, back" line and shows alone,
     /// while an unread one still counts and shows.
     @Test func sentCountsSkipClearedQuietThreadsButKeepUnreadOnes() throws {
+        let now = Date(timeIntervalSince1970: 1)
         var lead = agent("lead", .working, at: 3)
-        lead.orchestrator = OrchestratorLead()
-        func retained(_ name: String, seen: Bool, at: Double) -> Agent {
-            var child = agent(name, .done, at: at)
-            child.startedBy = StartedBy(agentID: lead.id, agentTitle: "lead", at: at, depth: 1)
-            child.completedAt = 1000
-            if seen { child.seenCompletedAt = 1000 }
-            return child
-        }
-        let quiet = retained("quiet", seen: true, at: 1)
+        var quiet = agent("quiet", .done, at: 1)
+        quiet.startedBy = StartedBy(agentID: lead.id, agentTitle: "lead", at: 1, depth: 1)
+        quiet.completedAt = 1000
+        quiet.seenCompletedAt = 1000
+        var record = OrchestratorLead()
+        let done = try record.add(.init(title: "Done", brief: "Do it", kind: .research, spaceID: SpaceID()), at: now)
+        _ = record.claim(done, thread: quiet.id, branch: "quiet", at: now)
+        _ = record.started(done, thread: quiet.id, model: nil)
+        record.turnEnded(quiet.id, text: "Found it", pullRequest: nil, at: now)
+        try record.settle(done, .done, note: "", at: now)
+        let cleared = record.clearPastWork()
+        #expect(cleared == 1)
+        lead.orchestrator = record
         let raw = SidebarDerivation.lists(.init(local: .init(agents: [lead, quiet])))
         #expect(raw.orchestrators.map(\.title) == ["lead", "quiet"], "the raw lists keep it reachable")
         #expect(raw.orchestrators.first?.subtitle == nil, "nothing visible to count")
         #expect(raw.presented(selected: nil, shortcuts: false).orchestrators.map(\.title) == ["lead"])
 
-        let unread = retained("unread", seen: false, at: 2)
+        var unread = agent("unread", .done, at: 2)
+        unread.startedBy = StartedBy(agentID: lead.id, agentTitle: "lead", at: 2, depth: 1)
+        unread.completedAt = 1000
         let mixed = SidebarDerivation.lists(.init(local: .init(agents: [lead, quiet, unread])))
         #expect(mixed.orchestrators.first?.subtitle?.text == "1 sent, 1 back")
         #expect(mixed.presented(selected: nil, shortcuts: false).orchestrators.map(\.title) == ["lead", "unread"])

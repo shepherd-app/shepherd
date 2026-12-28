@@ -23,8 +23,8 @@ public struct SidebarSentInfo: Equatable {
     /// `line` says more than the thread's own state, which is all a row's label has: work "in review" is on a thread that is done.
     var spoken = false
     var settled = false
-    /// Under an Orchestrator with no work record and nothing fresh: cleared history on a quiet retained thread.
-    /// `arrange` hides it from visible rows unless it has a visible descendant; navigation, history and search keep it.
+    /// The lead explicitly cleared this thread's history and nothing fresh arrived since: `arrange` hides it from
+    /// visible rows unless it has a visible descendant; navigation, history and search keep it.
     var clearedQuiet = false
     /// The work's tone, in place of `tone`'s.
     var workTone: SHSidebarRow.Subtitle.Tone?
@@ -81,10 +81,11 @@ extension SidebarDerivation {
                         info.untimed = starting || work.state == .stopped
                         info.reason = [.needsYou, .failed].contains(work.state) ? work.detail : ""
                     }
-                } else {
-                    // Cleared history (Clear Past Work drops the record, keeps the thread). Only a completed turn
-                    // proves a settled past: a thread that never finished is fresh, not cleared. Unread stays visible
-                    // through the row's own section; `arrange` keeps ancestors of anything visible.
+                } else if lead.clearedThreads.contains(agent.id) {
+                    // Explicitly cleared history, and nothing fresh since: a missing record alone proves nothing, so
+                    // only the lead's own mark hides the row. A completed turn, seen and asking nothing, keeps it
+                    // hidden; unread stays visible through the row's own section, and `arrange` keeps ancestors of
+                    // anything visible.
                     info.clearedQuiet = (agent.status == .idle || agent.status == .done)
                         && agent.completedAt != nil
                         && agent.waitingOn == nil && agent.waitingReason == nil && agent.keptQuestion == nil

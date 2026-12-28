@@ -12,6 +12,9 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     public var fallbackModels: [String] = []
     /// What the lead hasn't been told yet. Persisted, so a restart loses none.
     public var updates: [OrchestratorUpdate] = []
+    /// Threads whose settled history the person explicitly cleared: positive evidence for hiding their quiet retained
+    /// rows, scoped to this lead. Missing on older states, which hide nothing.
+    public var clearedThreads: Set<AgentID> = []
     private var nextNumber = 1
 
     public static let settledLimit = 60
@@ -20,7 +23,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
 
     public init() {}
 
-    private enum CodingKeys: String, CodingKey { case stopped, work, fallbackModels, updates, nextNumber }
+    private enum CodingKeys: String, CodingKey { case stopped, work, fallbackModels, updates, clearedThreads, nextNumber }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -28,6 +31,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         work = try c.decodeIfPresent([OrchestratorWork].self, forKey: .work) ?? []
         fallbackModels = try c.decodeIfPresent([String].self, forKey: .fallbackModels) ?? []
         updates = try c.decodeIfPresent([OrchestratorUpdate].self, forKey: .updates) ?? []
+        clearedThreads = try c.decodeIfPresent(Set<AgentID>.self, forKey: .clearedThreads) ?? []
         nextNumber = max(try c.decodeIfPresent(Int.self, forKey: .nextNumber) ?? 1, (work.map(\.id).max() ?? 0) + 1)
     }
 
@@ -255,21 +259,33 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         return item.state == .needsYou || item.state == .failed
     }
 
-    /// The settled history Clear Past Work would drop: merged, done or stopped rows no open work still builds on or reviews.
+    /// The settled history Clear Past Work would drop: merged, done or stopped rows no open work still builds on or
+    /// reviews. Never rows the lead hasn't heard yet (pending and stamped in-flight updates stay listed until
+    /// acknowledged), nor rows Stop All parked for Resume. The menu and the host both read this, so eligibility never differs.
     public var clearablePastWork: [OrchestratorWork] {
-        let referenced = Set(work.filter(\.state.isOpen).flatMap { $0.after + ($0.reviews.map { [$0] } ?? []) })
-        return work.filter { [.merged, .done, .stopped].contains($0.state) && !referenced.contains($0.id) }
+        // Open work pins what it builds on; parked Stop All work is paused-open, so its edges pin too: clearing
+        // under it would resume work with severed dependencies.
+        let live = work.filter { $0.state.isOpen || ($0.state == .stopped && $0.detail == Self.stoppedByPerson) }
+        let referenced = Set(live.flatMap { $0.after + ($0.reviews.map { [$0] } ?? []) })
+        let unheard = Set(updates.map(\.work))
+        return work.filter {
+            [.merged, .done, .stopped].contains($0.state) && !referenced.contains($0.id) && !unheard.contains($0.id)
+                && !($0.state == .stopped && $0.detail == Self.stoppedByPerson)
+        }
     }
 
-    /// Drops the settled history `clearablePastWork` names: what the person's Clear Past Work asks for. Open work, and
-    /// anything it builds on or reviews, stays. Returns how many rows went.
+    /// Drops the settled history `clearablePastWork` names: what the person's Clear Past Work asks for. Open work,
+    /// anything it builds on or reviews, unheard news and parked Stop All rows stay. Cleared threads are recorded, so the
+    /// sidebar can tell explicit clearing from a merely missing record. Returns how many rows went.
     @discardableResult
     public mutating func clearPastWork() -> Int {
         let gone = Set(clearablePastWork.map(\.id))
         guard !gone.isEmpty else { return 0 }
+        for id in gone {
+            if let thread = self[id]?.threadID { clearedThreads.insert(thread) }
+        }
         work.removeAll { gone.contains($0.id) }
         for index in work.indices { work[index].after.removeAll { gone.contains($0) } }
-        updates.removeAll { gone.contains($0.work) }
         return gone.count
     }
 
