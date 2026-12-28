@@ -347,6 +347,7 @@ extension ShepherdViewModel {
         worktreeFetchFirst: Bool? = nil,
         initialImages: [NativeImage] = [],
         serviceTier: ServiceTier? = nil,
+        thinkingPicked: Bool = false,
         shown: (@MainActor (RemoteAgentRef) -> Void)? = nil
     ) async throws {
         let connection = remoteHosts.allConnections.first { $0.id == hostID }
@@ -396,7 +397,8 @@ extension ShepherdViewModel {
                 worktreeFetchFirst: worktreeFetchFirst,
                 initialImages: initialImages,
                 serviceTier: serviceTier,
-                agentID: chosen
+                agentID: chosen,
+                thinkingPicked: thinkingPicked
             )
         } catch let error as RemoteHostClientError where error.leavesOutcomeUnknown {
             // The host goes on with the start: reporting a failure here would have it sent, and run, twice.

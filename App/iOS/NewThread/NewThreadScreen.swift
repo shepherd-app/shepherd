@@ -45,9 +45,9 @@ struct NewThreadScreen: View {
                     Button { model.start() } label: { Label("Send", systemImage: "arrow.up") }
                         .buttonStyle(.glassProminent)
                         .tint(Color.sh.primary)
-                        .disabled(navigator.layout == .pad ? model.blocker != nil : !model.canSend)
+                        .disabled(navigator.layout == .pad ? model.blocker != nil || model.readiness != nil : !model.canSend)
                         .accessibilityLabel(model.starting ? "Starting thread" : navigator.layout == .pad ? "Start thread" : "Send")
-                        .accessibilityHint(model.blocker?.message ?? "")
+                        .accessibilityHint(model.blocker?.message ?? model.modelBlocker ?? "")
                 }
                 .visibilityPriority(.high)
             }
@@ -92,6 +92,7 @@ private struct NewThreadForm: View {
         ScrollView {
             VStack(alignment: .leading, spacing: SH.Space.l) {
                 card
+                readinessCard
                 footnote
                 status
             }
@@ -108,9 +109,11 @@ private struct NewThreadForm: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .background(Color.sh.bgWindow)
-        .onAppear { promptFocused = true }
+        .onAppear { promptFocused = model.readiness?.card == nil }
         // A picker needs the room the keyboard takes, most of all an iPad popover.
         .onChange(of: model.panel) { _, panel in if panel != nil { promptFocused = false } }
+        // Send waits for the card's own buttons, which the keyboard would cover on iPhone.
+        .onChange(of: model.readiness?.card, initial: true) { _, card in if card != nil { promptFocused = false } }
         .sheet(isPresented: panel(.workspace)) {
             NewThreadWhereItRuns(model: model)
                 .presentationDetents([.large])
@@ -304,7 +307,8 @@ private struct NewThreadForm: View {
     }
 
     private var modelTitle: String {
-        ModelNames.shared.name(of: model.defaults.model).map { NativeModelChoices.chipTitle(model.defaults.model, name: $0) }
+        if let readiness = model.readiness, !readiness.keepsChoice { return NewThreadReadiness.Action.chooseModel.title }
+        return ModelNames.shared.name(of: model.defaults.model).map { NativeModelChoices.chipTitle(model.defaults.model, name: $0) }
             ?? NativeModelChoices.composerName(NewThreadRules.shortModel(AgentEngine.parse(model.defaults.model).model))
     }
 
@@ -312,7 +316,7 @@ private struct NewThreadForm: View {
     /// without truncating (DuoRedesignClosedNewThread).
     private func modelChipLabel(level: Bool) -> some View {
         SHTouchModelChipLabel(model: modelTitle, harness: pad ? model.selectedHarness?.rawValue : nil, thinking: level ? model.thinking.title : nil,
-                              padding: pad ? SH.Space.m : SH.Space.xs, minHeight: SH.Height.touch)
+                              warning: model.readiness?.keepsChoice == true, padding: pad ? SH.Space.m : SH.Space.xs, minHeight: SH.Height.touch)
     }
 
     private func open(_ panel: NewThreadModel.Panel) {
@@ -398,6 +402,14 @@ private struct NewThreadForm: View {
                 }
                 .frame(idealHeight: MobileLayout.newThreadPopoverHeight)
             }
+        }
+    }
+
+    /// Why nothing can start with the chosen model, and what fixes it: right under the prompt (HarnessReadyPhone).
+    @ViewBuilder private var readinessCard: some View {
+        if let card = model.readiness?.card {
+            SHStartProblemCard(title: card.title, message: card.message,
+                               actions: card.actions.map { action in .init(action.title) { model.act(on: action) } })
         }
     }
 

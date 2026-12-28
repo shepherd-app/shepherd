@@ -39,6 +39,7 @@ struct NewThreadAttachTests {
     @Test func aNewThreadOnThisMacSendsItsImagesWithTheOpeningPrompt() async throws {
         try StubPi.installAsEngine()
         let app = try AppHarness()
+        app.settings.defaultModel = "stub/model-a"
         defer { app.stop() }
         let space = Fixture.space(path: app.dir.path)
         let vm = try await app.start(with: ShepherdState(spaces: [space]))
@@ -66,6 +67,7 @@ struct NewThreadAttachTests {
     @Test func creatingAThreadConsumesOnlyItsSubmittedDraft() async throws {
         try StubPi.installAsEngine()
         let app = try AppHarness()
+        app.settings.defaultModel = "stub/model-a"
         defer { app.stop() }
         let space = Fixture.space(path: app.dir.path)
         let vm = try await app.start(with: ShepherdState(spaces: [space]))
@@ -87,6 +89,7 @@ struct NewThreadAttachTests {
     @Test func aNewThreadOnAHostSendsItsImagesWithTheOpeningPrompt() async throws {
         try StubPi.installAsEngine()
         let local = try AppHarness(), remote = try RemoteHostHarness()
+        remote.host.settings.defaultModel = "stub/model-a"
         defer { local.stop(); remote.stop() }
         let space = Fixture.space("remote", path: remote.host.dir.path)
         try await remote.host.start(with: ShepherdState(spaces: [space]))
@@ -114,6 +117,7 @@ struct NewThreadAttachTests {
     /// client sends it: Send says why, and nothing reaches the host.
     @Test func anOlderHostIsRefusedImagesBeforeAnythingIsCreated() async throws {
         let local = try AppHarness(), remote = try RemoteHostHarness()
+        remote.host.settings.defaultModel = "stub/model-a"
         defer { local.stop(); remote.stop() }
         remote.host.server.advertisedCapabilities = RemoteProtocol.capabilities.filter { $0 != RemoteProtocol.createAgentImagesCapability }
         let space = Fixture.space("remote", path: remote.host.dir.path)

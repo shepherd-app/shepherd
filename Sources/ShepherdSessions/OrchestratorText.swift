@@ -31,6 +31,7 @@ enum OrchestratorText {
         }
         if let blocker = item.state == .waiting ? lead.blocker(of: item) : nil { parts.append(blocker) } else if !item.detail.isEmpty { parts.append(item.detail) }
         if let pull = item.pullRequest { parts.append("PR #\(pull.number)") }
+        if let speed = item.speed { parts.append("requested speed: \(speed.rawValue)") }
         if let revision = reviewRevision(item, in: lead) { parts.append(revision) }
         return parts.joined(separator: " | ")
     }

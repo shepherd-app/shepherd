@@ -7,6 +7,17 @@ import ShepherdCore
 /// replies by hand, so both the Swift round trip and the exact hand-written shapes are contract.
 @Suite("Extension socket messages")
 struct ExtensionMessageTests {
+    @Test func rejectsMalformedWorkerSpeedAndUnsupportedFleetSpeed() {
+        for value in ["null", "42", #""Fast""#, #""priority""#] {
+            let json = #"{"title":"A","brief":"B","speed":\#(value)}"#
+            #expect(throws: DecodingError.self) { try JSONDecoder().decode(OrchestratorCall.Dispatch.self, from: Data(json.utf8)) }
+        }
+        for speed in ServiceTier.allCases {
+            let json = #"{"type":"fleetDispatch","id":1,"agentID":"a","task":"test","speed":"\#(speed.rawValue)"}"#
+            #expect(throws: DecodingError.self) { try JSONDecoder().decode(ExtensionMessage.self, from: Data(json.utf8)) }
+        }
+    }
+
     static let agent = AgentID(rawValue: "a1")
     static let pane = PaneID(rawValue: "p1")
     static let automation = AutomationID(rawValue: "au1")
@@ -40,8 +51,8 @@ struct ExtensionMessageTests {
         .orchestrator(id: 86, agent: agent, request: .status(work: 3)),
         .orchestrator(id: 87, agent: agent, request: .dispatch(work: [
             .init(title: "Fix the badge", brief: "Do it"),
-            .init(title: "Then this", brief: "And this", kind: .research, project: "Shop", model: "p/m", thinking: .high, after: ["Fix the badge"]),
-            .init(title: "Check it", brief: "Try it", reviews: 1),
+            .init(title: "Then this", brief: "And this", kind: .research, project: "Shop", model: "p/m", thinking: .high, speed: .standard, after: ["Fix the badge"]),
+            .init(title: "Check it", brief: "Try it", speed: .fast, reviews: 1),
             .init(title: "From the branch", brief: "Build on it", baseBranch: "orchestrator/w31-agent/calm-stone-3831")])),
         .orchestrator(id: 88, agent: agent, request: .send(work: 1, text: "Fix line 4")),
         .orchestrator(id: 89, agent: agent, request: .finish(work: 1, outcome: .needsYou, note: "Which address?")),

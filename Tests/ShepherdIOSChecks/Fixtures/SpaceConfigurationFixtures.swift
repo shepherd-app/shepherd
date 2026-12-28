@@ -9,7 +9,8 @@ extension FixtureCatalog {
         let root = "/demo/acme/acme-web"
         let parent = "/demo/acme"
         let name = "acme-web"
-        let space = Space(id: SpaceID(rawValue: "space-acme-web"), name: name, path: root)
+        var space = Space(id: SpaceID(rawValue: "space-acme-web"), name: name, path: root)
+        space.worktreeBase = "origin/nightly"
         let agents = ProjectFile(path: "AGENTS.md", category: .instructions, exists: true)
         let settings = ProjectFile(path: ".shepherd/settings.json", category: .pi, exists: true)
         let mcp = ProjectFile(path: ".shepherd/mcp.json", category: .mcp, exists: true)

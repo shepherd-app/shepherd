@@ -1133,7 +1133,7 @@ export default function shepherdPanes(pi: ExtensionAPI) {
       label: "Dispatch to Another Mac",
       description:
         "Send separate work to another Mac: it runs as a new thread on a fresh branch at this thread's commit. " +
-        "Give the task and the context it needs. host: omit or \"auto\", or a name from fleet_hosts. " +
+        "Explicit speed is unsupported. Give the task and the context it needs. host: omit or \"auto\", or a name from fleet_hosts. " +
         "Returns a dispatch id; the host may refuse. The result comes back as a message.",
       promptSnippet: line(deferFleet, "Send separate work to another Mac"),
       ...fleetShared,
@@ -1145,6 +1145,7 @@ export default function shepherdPanes(pi: ExtensionAPI) {
         thinking: Type.Optional(Type.String({ description: "Pin the reasoning level; omit for the default" })),
       }),
       async execute(toolCallId, params, signal) {
+        if ("speed" in params) throw new Error("Fleet cannot guarantee an explicit speed. Do not retry with another speed or model.");
         const host = params.host?.trim();
         const named = host && host.toLowerCase() !== "auto" ? host : undefined;
         const { reply, failure } = await fleetCall({

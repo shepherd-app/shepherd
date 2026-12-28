@@ -28,6 +28,24 @@ final class OrchestratorDesk {
     private var continued: Set<AgentID> = []
     /// Threads whose pull request was refreshed while reconciling unverified work. Once per host run each.
     private var refreshedPRs: Set<AgentID> = []
+    /// Only for the first pump of a newly accepted batch. Never a property of persisted work.
+    private struct Approval: Equatable, Sendable {
+        let cwd: String
+        let base: String?
+        let reviewTitle: String?
+        let reviewBranch: String?
+        let reviewPullURL: String?
+
+        init(_ item: OrchestratorWork, in lead: OrchestratorLead, cwd: String) {
+            self.cwd = cwd
+            base = lead.base(of: item)
+            let target = item.reviews.flatMap { lead[$0] }
+            reviewTitle = target?.title
+            reviewBranch = target?.branch
+            reviewPullURL = target?.pullRequest?.url
+        }
+    }
+    private var approvals: [AgentID: [OrchestratorWork: Approval]] = [:]
     private var pumping: Set<AgentID> = []
     private var pumpAgain: Set<AgentID> = []
     private var telling: Set<AgentID> = []
@@ -129,17 +147,78 @@ final class OrchestratorDesk {
         case .dispatch(let drafts):
             guard !current.stopped else { throw OrchestratorRefusal("The person stopped this work. Wait for them to write to you.") }
             let state = server.state
-            let home = state.agents.first { $0.id == id }?.spaceID
+            guard let sender = state.agents.first(where: { $0.id == id }) else { throw OrchestratorRefusal("The lead is gone.") }
+            let home = sender.spaceID
             var ready: [(work: OrchestratorWork.Draft, after: [String])] = []
             for draft in drafts {
                 let space = try Self.space(draft.project, home: home, in: state)
-                ready.append((.init(title: draft.title, brief: draft.brief, kind: draft.kind ?? .change, spaceID: space, model: draft.model,
-                                    thinking: draft.thinking, reviews: draft.reviews, baseBranch: draft.baseBranch), draft.after ?? []))
+                var model = draft.model
+                var thinking = draft.thinking
+                if draft.speed == .fast {
+                    model = model ?? sender.model.map { (sender.engine ?? .pi).qualified($0) } ?? hosting.defaults().model
+                    thinking = thinking ?? hosting.defaults().thinking
+                }
+                ready.append((.init(title: draft.title, brief: draft.brief, kind: draft.kind ?? .change, spaceID: space, model: model,
+                                    thinking: thinking, speed: draft.speed, reviews: draft.reviews, baseBranch: draft.baseBranch), draft.after ?? []))
             }
             guard !ready.isEmpty else { throw OrchestratorRefusal("Name at least one piece of work.") }
+            // Dry-run even dependency and review accounting before the first confirmation.
+            let pinned = ready.contains { $0.work.speed == .fast }
+            var preview = current
+            if pinned { _ = try preview.dispatch(ready, at: Date()) }
+            for index in ready.indices where ready[index].work.speed == .fast {
+                guard let model = ready[index].work.model else { throw OrchestratorRefusal("Fast requires a pinned model.") }
+                ready[index].work.model = try await server.spawnModel(model).get()
+                try await server.validateFastSpawn(model: ready[index].work.model)
+            }
             let asked = ready
-            // All or none: a refused item leaves nothing half dispatched.
-            let made = try await change(id) { lead, now in try lead.dispatch(asked, at: now).compactMap { lead[$0] } }
+            preview = current
+            let proposed = pinned ? try preview.dispatch(asked, at: Date()) : []
+            var expectedScopes: [Int: (spaceID: SpaceID, scope: Approval, needsApproval: Bool)] = [:]
+            for (offset, number) in proposed.enumerated() {
+                guard let item = preview[number], item.speed == .fast else { continue }
+                guard let model = item.model, let space = state.spaces.first(where: { $0.id == item.spaceID }) else {
+                    throw OrchestratorRefusal("Missing Fast assignment model or project.")
+                }
+                let scope = Approval(item, in: preview, cwd: space.path)
+                let prompt = OrchestratorText.brief(item, in: preview)
+                let defaults = hosting.defaults()
+                try await server.confirmFastSpawn(model: model, sender: id, cwd: scope.cwd, prompt: prompt, defaults: { defaults })
+                expectedScopes[offset] = (item.spaceID, scope, defaults.serviceTier != .fast && preview.blocker(of: item) == nil)
+            }
+            for (_, expected) in expectedScopes {
+                guard let liveSpace = server.state.spaces.first(where: { $0.id == expected.spaceID }),
+                      liveSpace.path == expected.scope.cwd else {
+                    throw OrchestratorRefusal("Work changed during dispatch. Check status before dispatching again.")
+                }
+            }
+            let checkedScopes = expectedScopes
+            let (made, approved) = try await change(id) { lead, now -> ([OrchestratorWork], [(OrchestratorWork, Approval)]) in
+                guard !lead.stopped else {
+                    throw OrchestratorRefusal("The person stopped this work. Wait for them to write to you.")
+                }
+                var next = lead
+                let numbers = try next.dispatch(asked, at: now)
+                let items = numbers.compactMap { next[$0] }
+                guard items.count == asked.count else {
+                    throw OrchestratorRefusal("Work changed during dispatch. Check status before dispatching again.")
+                }
+                var carry: [(OrchestratorWork, Approval)] = []
+                for (offset, expected) in checkedScopes {
+                    let item = items[offset]
+                    guard Approval(item, in: next, cwd: expected.scope.cwd) == expected.scope else {
+                        throw OrchestratorRefusal("Work changed during dispatch. Check status before dispatching again.")
+                    }
+                    if expected.needsApproval, next.blocker(of: item) == nil {
+                        carry.append((item, expected.scope))
+                    }
+                }
+                lead = next
+                return (items, carry)
+            }
+            for (item, scope) in approved {
+                approvals[id, default: [:]][item] = scope
+            }
             pump(id)
             return "Dispatched " + made.map { item in
                 "W\(item.id) \(item.title)" + (item.after.isEmpty ? "" : " (after " + item.after.map { "W\($0)" }.joined(separator: ", ") + ")")
@@ -151,7 +230,12 @@ final class OrchestratorDesk {
             guard let item = current[work] else { throw OrchestratorRefusal("There is no W\(work).") }
             guard let thread = item.threadID else { throw OrchestratorRefusal("W\(work) has no thread to write to. Dispatch new work instead.") }
             let name = server.state.agents.first { $0.id == id }?.name ?? "Orchestrator"
-            guard await deliver(AgentMessageFraming.framed(from: name, text), to: thread) else {
+            switch await deliver(AgentMessageFraming.framed(from: name, text), to: thread) {
+            case .sent:
+                break
+            case .refused(let reason):
+                throw OrchestratorRefusal("W\(work): \(reason)")
+            case .unavailable:
                 throw OrchestratorRefusal("W\(work)'s thread could not be started, so it did not get this. Try again in a moment, or dispatch new work from its branch.")
             }
             try await change(id) { lead, now in try lead.resumed(work, at: now) }
@@ -224,6 +308,7 @@ final class OrchestratorDesk {
 
     func stop(_ id: AgentID) async throws {
         let threads = try await change(id) { lead, now in lead.stop(at: now) }
+        approvals[id] = nil
         for thread in threads { working.remove(thread); server.stopThread(thread) }
         server.stopThread(id)
     }
@@ -252,22 +337,39 @@ final class OrchestratorDesk {
         }
     }
 
+    /// Launches that run side by side: everything startable still starts, in waves, but no more than this many
+    /// thread/worktree creations run at once, so dispatching a dozen independent items doesn't stampede git worktree
+    /// locks and hook sockets. Only launches are bounded — how many workers run is still the Orchestrator's to decide.
+    static let maxConcurrentStarts = 4
+
     private func startWork(_ id: AgentID) async {
+        let batch = approvals.removeValue(forKey: id)
         guard !server.drainsForUpdate, let current = lead(id) else { return }
-        // Everything that can start does: how much to run at once is the person's and the Orchestrator's to decide, not a number here.
         let next = current.startable
         await withTaskGroup(of: Void.self) { group in
-            for item in next { group.addTask { await self.start(item, for: id) } }
+            var inFlight = 0
+            for item in next {
+                if inFlight >= Self.maxConcurrentStarts {
+                    _ = await group.next()
+                    inFlight -= 1
+                }
+                let approval = batch?[item]
+                group.addTask { await self.start(item, for: id, approval: approval) }
+                inFlight += 1
+            }
         }
     }
 
-    private func start(_ item: OrchestratorWork, for id: AgentID) async {
+    private func start(_ item: OrchestratorWork, for id: AgentID, approval: Approval?) async {
         guard let sender = server.state.agents.first(where: { $0.id == id }), let current = sender.orchestrator else { return }
         let space = server.state.spaces.first { $0.id == item.spaceID }
         let thread = AgentID()
         let branch = space.flatMap { GitWorktree.isRepo($0.path) ? "orchestrator/w\(item.id)-\(GitWorktree.generatedBranch())" : nil }
         do {
-            guard try await change(id, { lead, now in lead.claim(item.id, thread: thread, branch: branch, at: now) }) else { return }
+            guard try await change(id, { lead, now in
+                guard lead[item.id] == item else { return false }
+                return lead.claim(item.id, thread: thread, branch: branch, at: now)
+            }) else { return }
         } catch {
             // Still waiting, so the next tick tries again.
             ShepherdLog.warning("orchestrator \(id): W\(item.id) could not be claimed: \(error)")
@@ -279,9 +381,25 @@ final class OrchestratorDesk {
             guard let create = server.onRemoteCreateAgent else { throw OrchestratorRefusal("This Mac can't start threads right now.") }
             let defaults = hosting.defaults()
             let model = item.model ?? sender.model.map { (sender.engine ?? .pi).qualified($0) } ?? defaults.model
+            let scope = Approval(item, in: current, cwd: space.path)
+            let prompt = OrchestratorText.brief(item, in: current)
+            if item.speed == .fast {
+                guard let pinned = item.model else { throw OrchestratorRefusal("Fast requires a pinned model.") }
+                if approval == scope {
+                    try await server.validateFastSpawn(model: pinned)
+                } else {
+                    // Waiting, retry and restart carry intent, not a previous answer.
+                    _ = try await server.authorizeSpawnSpeed(.fast, model: pinned, sender: id, cwd: space.path,
+                                                             prompt: prompt, defaults: hosting.defaults)
+                }
+                guard let live = lead(id), !live.stopped, live[item.id]?.threadID == thread,
+                      server.state.spaces.contains(where: { $0.id == item.spaceID && $0.path == space.path }),
+                      Approval(item, in: live, cwd: space.path) == scope else { throw OrchestratorRefusal("Fast assignment changed before launch.") }
+            }
             var request = RemoteCreateAgentRequest(spaceID: space.id, cwd: space.path, model: model,
                                                    thinking: item.thinking ?? defaults.thinking,
-                                                   initialPrompt: OrchestratorText.brief(item, in: current))
+                                                   initialPrompt: prompt)
+            request.serviceTier = item.speed
             request.name = item.title
             request.agentID = thread
             request.startedBy = StartedBy(agentID: id, agentTitle: sender.name, at: Date().timeIntervalSince1970 * 1000, depth: sender.threadDepth + 1,
@@ -450,6 +568,12 @@ final class OrchestratorDesk {
     /// Goes on with the first model the person approved from another provider. With none, the work waits for them.
     private func moveOffLimit(_ agent: AgentID, lead id: AgentID, reason: String) async -> Bool {
         guard let current = lead(id), let item = current.work(of: agent) else { return false }
+        // A model fallback is a different assignment; never carry a Fast thread's tier across it.
+        if item.speed == .fast || server.state.agents.first(where: { $0.id == agent })?.serviceTier == .fast {
+            await note(id) { lead, now in lead.needsPerson(agent, "Fast cannot move to another model automatically. Wait for the limit to reset or dispatch new work.", tellLead: true, at: now) }
+            tell(id)
+            return true
+        }
         let currentModel = server.state.agents.first { $0.id == agent }.flatMap { thread in
             thread.model.flatMap { $0.isEmpty ? nil : (thread.engine ?? .pi).qualified($0) }
         } ?? item.model
@@ -475,7 +599,7 @@ final class OrchestratorDesk {
         for next in candidates {
             do {
                 try await server.setThreadModel(agent, to: next)
-                guard await deliver(OrchestratorText.moved(to: next), to: agent) else { return false }
+                guard await deliver(OrchestratorText.moved(to: next), to: agent).delivered else { return false }
                 await note(id) { lead, date in
                     guard let index = lead.work.firstIndex(where: { $0.threadID == agent }) else { return }
                     lead.work[index].model = next
@@ -562,29 +686,47 @@ final class OrchestratorDesk {
         }
     }
 
+    private enum DeliveryResult {
+        case sent
+        case refused(String)
+        case unavailable
+
+        var delivered: Bool {
+            if case .sent = self { return true }
+            return false
+        }
+    }
+
     /// Writes to a thread, starting its agent first when none runs: after a restart a resting thread has none until someone opens it.
-    private func deliver(_ text: String, to id: AgentID, wake: OrchestratorWake? = nil) async -> Bool {
+    private func deliver(_ text: String, to id: AgentID, wake: OrchestratorWake? = nil) async -> DeliveryResult {
         func stillWanted() -> Bool {
             guard let wake else { return true }
             guard let agent = server.state.agents.first(where: { $0.id == id }), let current = agent.orchestrator else { return false }
             return agent.canHearWork && wake.matches(current) && server.orchestratorDesk === self
         }
-        guard stillWanted() else { return false }
-        if await server.pushMessage(toAgent: id, text: text, wake: wake) { return true }
-        guard let agent = server.state.agents.first(where: { $0.id == id }) else { return false }
+        guard stillWanted(), let agent = server.state.agents.first(where: { $0.id == id }) else { return .unavailable }
+        let work = leadID(of: id).flatMap { lead($0)?.work(of: id) }
+        if let refusal = SpawnSpeed.deliveryRefusal(to: agent, requested: work?.speed, model: work?.model) {
+            return .refused(refusal)
+        }
+        if await server.pushMessage(toAgent: id, text: text, wake: wake) { return .sent }
         let session = server.state.tabs.first { $0.id == agent.tabID }?.layout.leaf(withID: agent.paneID ?? PaneID())?.sessionID
         let runs = if let session { await server.sessionInfo(sessionID: session)?.isAlive == true } else { false }
-        guard stillWanted() else { return false }
-        if runs, wake != nil { return false } // retry undelivered news on the next idle event or tick
+        guard stillWanted() else { return .unavailable }
+        if runs, wake != nil { return .unavailable } // retry undelivered news on the next idle event or tick
         if !runs { await server.startThreadPi(id, hosting: hosting) }
         // Its extensions connect a moment after it starts. Under the tools' own 30 seconds.
         let deadline = ContinuousClock.now + .seconds(25)
         for _ in 0..<50 {
-            guard stillWanted(), ContinuousClock.now < deadline else { return false }
-            if await server.pushMessage(toAgent: id, text: text, wake: wake) { return true }
+            guard stillWanted(), ContinuousClock.now < deadline,
+                  let live = server.state.agents.first(where: { $0.id == id }) else { return .unavailable }
+            if let refusal = SpawnSpeed.deliveryRefusal(to: live, requested: work?.speed, model: work?.model) {
+                return .refused(refusal)
+            }
+            if await server.pushMessage(toAgent: id, text: text, wake: wake) { return .sent }
             try? await Task.sleep(for: .milliseconds(500))
         }
-        return false
+        return .unavailable
     }
 
     // MARK: Waking the lead
@@ -603,7 +745,7 @@ final class OrchestratorDesk {
                 OrchestratorWake.reserve(&lead, reconcile: reconcile, newID: operation)
             }), let latest = lead(id) else { return }
             let text = wake.report?.text ?? OrchestratorText.reminder(wake.reminders, in: latest, agents: agents)
-            guard await deliver(text, to: id, wake: wake) else { return }
+            guard await deliver(text, to: id, wake: wake).delivered else { return }
             // A failed connection never consumes the reminder. Never acknowledge a replacement row.
             await note(id) { lead, _ in
                 wake.acknowledgeNews(in: &lead)
@@ -646,8 +788,11 @@ final class OrchestratorDesk {
         await withTaskGroup(of: Void.self) { group in
             for thread in threads {
                 group.addTask { @MainActor in
-                    // One that couldn't be reached is tried again next tick.
-                    if await self.deliver(OrchestratorText.interrupted, to: thread) { self.continued.insert(thread) }
+                    // One that couldn't be reached is tried again next tick; a deterministic policy refusal is not retried.
+                    switch await self.deliver(OrchestratorText.interrupted, to: thread) {
+                    case .sent, .refused: self.continued.insert(thread)
+                    case .unavailable: break
+                    }
                 }
             }
         }

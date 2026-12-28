@@ -59,6 +59,9 @@ public enum MuseAdapter {
             let hookIndex = fds.count
             fds += hooks?.descriptors ?? []
             var descriptors = fds.map { pollfd(fd: $0, events: Int16(POLLIN), revents: 0) }
+            if let hooks {
+                for i in hookIndex..<descriptors.count { descriptors[i].events = hooks.events(for: descriptors[i].fd) }
+            }
             let wait = bridge.deadline.map { Int32(max(0, min(3_600, $0.timeIntervalSinceNow) * 1000).rounded(.up)) } ?? -1
             let count = poll(&descriptors, nfds_t(fds.count), wait)
             if count == -1 && errno == EINTR { continue }

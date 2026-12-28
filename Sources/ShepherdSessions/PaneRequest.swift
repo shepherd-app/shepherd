@@ -8,6 +8,8 @@ public struct RemoteCreateAgentRequest: Sendable {
     public var cwd: String?
     public var model: String?
     public var thinking: ThinkingLevel?
+    /// Somebody picked `thinking` (`NewAgentConfig.requestedThinking`); otherwise it is a fallback fitted to the model.
+    public var thinkingPicked = false
     public var serviceTier: ServiceTier?
     public var initialPrompt: String?
     /// Go to pi with the opening prompt (`RemoteProtocol.createAgentImagesCapability`).

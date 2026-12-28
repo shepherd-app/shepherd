@@ -176,12 +176,23 @@ extension ShepherdViewModel {
     /// waits for This Mac's host to connect, so a picker says it is loading rather than that nothing is signed in. A connected
     /// host that fails the ask failed every harness's list: nothing says they are signed out.
     func modelListing() async -> ModelListing {
+        await verifiedModelListing().listing
+    }
+
+    /// Reads this Mac's host catalog and reports whether the answer was verified live for the current catalog revision.
+    func verifiedModelListing() async -> (listing: ModelListing, revision: UUID?) {
         while remoteHosts.knownModels(hostID: nil) == nil, localHost?.phase != .connected, !Task.isCancelled {
             await localModelsMoved()
         }
         let unanswered = ModelListing(models: [], defaultModel: nil, failedHarnesses: harnessesOn.map(\.id.rawValue))
-        if let host = localHost, let listing = try? await remoteHosts.listModels(hostID: host.id) { return listing }
-        return remoteHosts.knownModels(hostID: nil) ?? unanswered
+        if let host = localHost {
+            let revision = host.modelCatalogID
+            if let listing = try? await remoteHosts.listModels(hostID: host.id) {
+                let verified = revision != nil && host.modelCatalogID == revision && host.phase == .connected ? revision : nil
+                return (listing, verified)
+            }
+        }
+        return (remoteHosts.knownModels(hostID: nil) ?? unanswered, nil)
     }
 
     /// Returns once This Mac's host or its saved models change, or the task is cancelled.

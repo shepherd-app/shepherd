@@ -113,6 +113,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         item.brief = brief
         item.model = draft.model
         item.thinking = draft.thinking
+        item.speed = draft.speed
         item.after = Array(Set(draft.after)).sorted()
         item.baseBranch = baseBranch
         item.reviews = draft.reviews
@@ -453,6 +454,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         public var spaceID: SpaceID
         public var model: String?
         public var thinking: ThinkingLevel?
+        public var speed: ServiceTier?
         /// Work this builds on.
         public var after: [Int]
         /// Work this reviews.
@@ -461,13 +463,14 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         public var baseBranch: String?
 
         public init(title: String, brief: String, kind: Kind = .change, spaceID: SpaceID, model: String? = nil,
-                    thinking: ThinkingLevel? = nil, after: [Int] = [], reviews: Int? = nil, baseBranch: String? = nil) {
+                    thinking: ThinkingLevel? = nil, speed: ServiceTier? = nil, after: [Int] = [], reviews: Int? = nil, baseBranch: String? = nil) {
             self.title = title
             self.brief = brief
             self.kind = kind
             self.spaceID = spaceID
             self.model = model
             self.thinking = thinking
+            self.speed = speed
             self.after = after
             self.reviews = reviews
             self.baseBranch = baseBranch
@@ -487,6 +490,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     public var branch: String?
     public var model: String?
     public var thinking: ThinkingLevel?
+    public var speed: ServiceTier?
     public var after: [Int] = []
     /// An existing branch or ref this started from instead of the project's base. Never with `after`.
     public var baseBranch: String?
@@ -573,7 +577,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, kind, spaceID, state, detail, threadID, branch, model, thinking, after, baseBranch, verifiedCommit
+        case id, title, kind, spaceID, state, detail, threadID, branch, model, thinking, speed, after, baseBranch, verifiedCommit
         case reviews, reviewRounds
         case reviewMark, reviewingHead, obsoleteReview, roundsByHead, reminderID
         case pullRequest, brief, reminded, createdAt, updatedAt
@@ -592,6 +596,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         branch = try c.decodeIfPresent(String.self, forKey: .branch)
         model = try c.decodeIfPresent(String.self, forKey: .model)
         thinking = try? c.decodeIfPresent(ThinkingLevel.self, forKey: .thinking)
+        speed = try? c.decodeIfPresent(ServiceTier.self, forKey: .speed)
         after = try c.decodeIfPresent([Int].self, forKey: .after) ?? []
         baseBranch = try c.decodeIfPresent(String.self, forKey: .baseBranch)
         verifiedCommit = try c.decodeIfPresent(String.self, forKey: .verifiedCommit)

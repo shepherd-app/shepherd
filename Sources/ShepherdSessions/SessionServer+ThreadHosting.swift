@@ -188,6 +188,7 @@ extension SessionServer {
         spawn.checksResume = checksResume
         if let model { spawn.takeModelOverride = { model } }
         do {
+            try await checkRetry(agent, model: model)
             _ = try await respawnAgent(spawn)
         } catch let failed as PaneBindingFailed {
             killSession(failed.sessionID)
@@ -205,6 +206,8 @@ extension SessionServer {
             guard let (_, pane) = try? threadPane(of: agent.id), let session = pane.sessionID,
                   let problem = await enqueueValue({ self.startProblem(of: session) }), problem.kind == .notSignedIn,
                   waitsOn(agent, problem.lines) else { continue }
+            // A first message nothing has read goes only when the person says Retry.
+            guard await heldOpening(sessionID: session) == nil else { continue }
             do { try await perform(.restartPi(newConversation: false), on: agent.id, hosting: hosting) }
             catch { ShepherdLog.warning("restart of \(agent.id) after a sign-in failed: \(error)") }
         }
@@ -257,6 +260,7 @@ extension SessionServer {
                                     model: startupModel ?? defaults.model, thinking: request.thinking ?? defaults.thinking,
                                     initialPrompt: request.initialPrompt, initialImages: request.initialImages,
                                     serviceTier: request.serviceTier)
+        config.requestedThinking = request.thinkingPicked ? request.thinking : nil
         config.initialName = request.name
         config.piSessionID = request.piSessionID
         config.reservedAgentID = request.agentID
@@ -562,7 +566,7 @@ extension SessionServer {
     }
 
     @MainActor
-    private func threadPane(of agentID: AgentID) throws -> (Tab, LeafPane) {
+    func threadPane(of agentID: AgentID) throws -> (Tab, LeafPane) {
         guard let agent = state.agents.first(where: { $0.id == agentID }),
               let tab = state.tabs.first(where: { $0.id == agent.tabID }) else { throw SessionServerError.noSuchAgent(agentID) }
         return (tab, agent.paneID.flatMap { tab.layout.leaf(withID: $0) } ?? tab.layout.firstLeaf)

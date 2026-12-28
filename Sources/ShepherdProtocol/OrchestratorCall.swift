@@ -26,20 +26,33 @@ public enum OrchestratorCall: Codable, Hashable, Sendable {
         public var project: String?
         public var model: String?
         public var thinking: ThinkingLevel?
+        public var speed: ServiceTier?
         /// Another piece's title in the same call, or earlier work as "W3" (`OrchestratorLead.dispatch`).
         public var after: [String]?
         public var reviews: Int?
         /// An existing branch or ref to start from instead of the project's base. Never with `after`.
         public var baseBranch: String?
 
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            try self.init(title: c.decode(String.self, forKey: .title), brief: c.decode(String.self, forKey: .brief),
+                          kind: c.decodeIfPresent(OrchestratorWork.Kind.self, forKey: .kind),
+                          project: c.decodeIfPresent(String.self, forKey: .project), model: c.decodeIfPresent(String.self, forKey: .model),
+                          thinking: c.decodeIfPresent(ThinkingLevel.self, forKey: .thinking),
+                          speed: c.contains(.speed) ? c.decode(ServiceTier.self, forKey: .speed) : nil,
+                          after: c.decodeIfPresent([String].self, forKey: .after), reviews: c.decodeIfPresent(Int.self, forKey: .reviews),
+                          baseBranch: c.decodeIfPresent(String.self, forKey: .baseBranch))
+        }
+
         public init(title: String, brief: String, kind: OrchestratorWork.Kind? = nil, project: String? = nil, model: String? = nil,
-                    thinking: ThinkingLevel? = nil, after: [String]? = nil, reviews: Int? = nil, baseBranch: String? = nil) {
+                    thinking: ThinkingLevel? = nil, speed: ServiceTier? = nil, after: [String]? = nil, reviews: Int? = nil, baseBranch: String? = nil) {
             self.title = title
             self.brief = brief
             self.kind = kind
             self.project = project
             self.model = model
             self.thinking = thinking
+            self.speed = speed
             self.after = after
             self.reviews = reviews
             self.baseBranch = baseBranch

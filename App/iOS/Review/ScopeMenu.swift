@@ -6,7 +6,7 @@ import ShepherdRemote
 /// What to compare (ChangesStates › ScopeMenu; the phone's title, the iPad's Branch pill): Last
 /// turn, the working tree (Uncommitted, Unstaged, Staged), then Commits, Branch and Pull request,
 /// each with its diffstat; a scope the host can't compare says why and is off. Branch opens the
-/// base picker from "Compare against…". An older host offers its two sides.
+/// base picker from "Compare with…". An older host offers its two sides.
 struct ChangesScopeMenu<Label: View>: View {
     let store: ReviewStore
     /// Opens the base picker.
@@ -61,7 +61,7 @@ struct ChangesScopeMenu<Label: View>: View {
                     if let stat = statText(option) { Text(stat) }
                     if option.selected { Image(systemName: "checkmark") }
                 }
-                Button("Compare against…", systemImage: SHGlyph.gitBranch.symbolName, action: pickBase)
+                Button("Compare with…", systemImage: SHGlyph.gitBranch.symbolName, action: pickBase)
             } label: {
                 SwiftUI.Label(option.title, systemImage: SHGlyph.gitBranch.symbolName)
                 if let detail = option.detail { Text(detail) }
@@ -136,8 +136,8 @@ struct ChangesTitle: View {
     }
 }
 
-/// The base picker (ChangesStates › BasePicker): a search field, then "Compare against" with
-/// the default base first (tagged "default"), recents, and every other branch by its last commit
+/// The base picker (ChangesStates › BasePicker): a search field, then the branches with
+/// the space's base first (tagged "base"), recents, and every other branch by its last commit
 /// (a branch checked out in another worktree tagged "worktree"); the one compared against now is
 /// checked. Then the PR's base, when the checkout has a pull request.
 struct ChangesBasePicker: View {
@@ -155,15 +155,15 @@ struct ChangesBasePicker: View {
                             .listRowBackground(Color.clear)
                     }
                     Section {
-                        ForEach(changesBaseOptions(branches, selected: store.base, query: query)) { option in
+                        ForEach(changesBaseOptions(branches, selected: store.comparedBase ?? "", query: query)) { option in
                             Button { choose(option.id) } label: { row(option) }
                                 .listRowBackground(sh.bgRaised)
                                 .listRowInsets(EdgeInsets(top: 0, leading: SH.Space.l, bottom: 0, trailing: SH.Space.l))
                         }
                     } header: {
-                        Text("Compare against").shSectionLabel()
+                        Text("Branches").shSectionLabel()
                     }
-                    if let base = branches.pullRequestBase, query.isEmpty {
+                    if let base = changesPullRequestBase(branches, branch: store.overview?.branch), query.isEmpty {
                         Section {
                             Button { choose(base) } label: {
                                 HStack(spacing: SH.Space.m) {
@@ -196,7 +196,7 @@ struct ChangesBasePicker: View {
             .environment(\.defaultMinListRowHeight, SH.Height.touch)
             .background(sh.bgBase)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search branches")
-            .navigationTitle("Compare against")
+            .navigationTitle("Compare with")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: done) }
@@ -211,7 +211,7 @@ struct ChangesBasePicker: View {
             Image(systemName: SHGlyph.gitBranch.symbolName).foregroundStyle(sh.textSecondary).accessibilityHidden(true)
             Text(option.name).font(.sh(.code)).foregroundStyle(sh.textPrimary).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: SH.Space.s)
-            if let tag = option.tag { Text(tag).font(.sh(.mono)).foregroundStyle(sh.textTertiary) }
+            if let tag = option.tag ?? option.age { Text(tag).font(.sh(.mono)).foregroundStyle(sh.textTertiary) }
             if option.selected {
                 Image(systemName: "checkmark").font(.sh(.caption, weight: .semibold)).foregroundStyle(sh.textPrimary)
             }

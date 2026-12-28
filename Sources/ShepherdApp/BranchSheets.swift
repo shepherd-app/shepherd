@@ -11,7 +11,7 @@ struct BranchUpdateSheet: View {
     let vm: ShepherdViewModel
     let agentID: AgentID
     let branch: String
-    /// The worktree's recorded base; nil reads origin's default branch when the sheet opens.
+    /// The thread's recorded base, worktree override else space; nil reads origin's default branch when the sheet opens.
     let recordedBase: String?
     let cwd: String
     /// Set by previews: the sheet opens there and runs no git.
@@ -269,9 +269,10 @@ struct BranchSheetView: View {
             if let cwd = vm.checkoutDirectory(of: id) { BranchCommitSheet(vm: vm, agentID: id, cwd: cwd) }
         case .update(let id):
             if let agent = agent(id), let label = AgentBranchLabel(agent: agent), let cwd = vm.checkoutDirectory(of: id) {
+                let recorded = agent.changesBase(in: vm.state)
                 BranchUpdateSheet(vm: vm, agentID: id, branch: label.branch,
-                                  recordedBase: agent.worktreeBase.map(BranchCardGitReader.baseName), cwd: cwd,
-                                  requireOrigin: agent.worktreeBase?.hasPrefix("origin/") ?? true)
+                                  recordedBase: recorded.map(BranchCardGitReader.baseName), cwd: cwd,
+                                  requireOrigin: recorded?.hasPrefix("origin/") ?? true)
             }
         case .newBranch(let id), .renameBranch(let id):
             if let agent = agent(id), let label = AgentBranchLabel(agent: agent), let cwd = vm.checkoutDirectory(of: id) {

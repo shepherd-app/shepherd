@@ -206,14 +206,15 @@ public struct ClaudeAccount: Sendable {
         package var name: String?
         /// Claude Code's `supportsFastMode`: the Fast switch is offered for this model.
         package var fast = false
+        /// An absent list isn't the same as an explicit supportsEffort:false.
+        var effortKnown = true
     }
 
     /// The models this account can use, as Claude Code reports them to the Agent SDK's
     /// `initialize` request. That request sends no prompt and uses no tokens.
     ///
-    /// Until Claude Code has downloaded an account's catalog it reports a short built-in list, never shown: the catalog
-    /// Shepherd ships (`shipped`) stands in at once. `downloading`: the account's own is still to come (`downloadedModels`).
-    /// An API key account may never get one.
+    /// These picker suggestions include shipped rows until a subscription catalog downloads.
+    /// An API-key account may never get one: its picker uses reportedModels() instead.
     package func availableModels() throws -> (models: [Model], downloading: Bool) {
         let rows = try reportedRows()
         guard Self.isBuiltIn(rows) else { return (Self.models(from: rows), false) }
@@ -240,6 +241,22 @@ public struct ClaudeAccount: Sendable {
             }
             return Self.models(from: rows)
         }
+    }
+
+    /// An API key may never receive a subscription catalog. The picker and launch
+    /// validator both use the CLI's actual aliases/resolved IDs for that account;
+    /// shipped suggestions are not evidence of access or effort support.
+    func reportedModels() throws -> [Model] {
+        let rows = try reportedRows()
+        let models: [Model]
+        if Self.isBuiltIn(rows), try !hasKey() {
+            guard let downloaded = try downloadedModels() else { throw Failure.unavailable }
+            models = downloaded
+        } else {
+            models = Self.models(from: rows)
+        }
+        guard !models.isEmpty else { throw Failure.unavailable }
+        return models
     }
 
     private func reportedRows() throws -> [[String: Any]] { try control(["subtype": "initialize"]) { try Self.rows($0) } }
@@ -360,7 +377,8 @@ public struct ClaudeAccount: Sendable {
             let levels = row["supportsEffort"] as? Bool == false ? [] : row["supportedEffortLevels"] as? [String] ?? []
             let name = (row["displayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let model = Model(id: id, effortLevels: levels.filter(ClaudeAdapter.effortLevels.contains),
-                              name: name?.isEmpty == false ? name : nil, fast: row["supportsFastMode"] as? Bool == true)
+                              name: name?.isEmpty == false ? name : nil, fast: row["supportsFastMode"] as? Bool == true,
+                              effortKnown: row["supportsEffort"] as? Bool == false || row["supportedEffortLevels"] is [String])
             if value == "default" {
                 if resolved != nil { first = model }
                 continue
@@ -368,8 +386,10 @@ public struct ClaudeAccount: Sendable {
             if seen.insert(id).inserted { result.append(model) }
         }
         if var first {
-            // Keep the default's effort settings, but never label a model “Default (recommended)”.
-            first.name = result.first { $0.id == first.id }?.name
+            // A pointer with no effort metadata must not discard the actual row's levels.
+            let actual = result.first { $0.id == first.id }
+            if !first.effortKnown, let actual, actual.effortKnown { first = actual }
+            first.name = actual?.name
             result.removeAll { $0.id == first.id }
             result.insert(first, at: 0)
         }
