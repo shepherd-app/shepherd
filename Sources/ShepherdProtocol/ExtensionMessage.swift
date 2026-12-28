@@ -125,7 +125,8 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
     /// one), or takes them out of theirs with nil. No ids is the caller's own thread. Refused while Thread groups is off. Replies `ok`.
     case groupAgents(id: Int, agentID: AgentID, targetAgentIDs: [AgentID], name: String?)
     /// Receipt of a tokenized peer task; the host transfers it into its tracked native queue.
-    case peerMessageReceived(agentID: AgentID, deliveryID: Int)
+    case peerMessageReceived(agentID: AgentID, deliveryID: Int, continuationGate: Bool? = nil)
+    case admitContinuation(id: Int, agentID: AgentID, deliveryID: Int)
 
     // MARK: Fleet (request/reply)
 
@@ -322,7 +323,7 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
         case type, id, agentID, status, name, piSessionID, sessionID, children, provisional, resultPending
         case paneID, axis, cwd, relativeTo, command, text, submit, reference
         case title, body
-        case prompt, enabled, start, deleteAfterRun, settings, automationID, targetAgentID, targetAgentIDs, request, requestID, result, delivery, spaceID, deliveryID
+        case prompt, enabled, start, deleteAfterRun, settings, automationID, targetAgentID, targetAgentIDs, request, requestID, result, delivery, spaceID, deliveryID, continuationGate
         case model, thinking, host, dispatchID, task, place, branch
         case error
         case line, reason, file
@@ -345,7 +346,7 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
         case createAutomation, listAutomations, updateAutomation, deleteAutomation
         case startAutomation, stopAutomation
         case loopList, loopRead, loopSignal, createLoop, updateLoop, loopPick, loopSuggest, loopOptions, loopReflect, loopMetric, loopNote
-        case generateTitle, listAgents, sendToAgent, spawnAgent, moveAgent, renameAgent, groupAgents, peerMessageReceived, coordinateAgent, agentResponse, cancelAgentRequest
+        case generateTitle, listAgents, sendToAgent, spawnAgent, moveAgent, renameAgent, groupAgents, peerMessageReceived, admitContinuation, coordinateAgent, agentResponse, cancelAgentRequest
         case fleetListHosts, fleetDispatch, fleetDispatchStatus, fleetDispatchMessage, fleetDispatchCancel, fleetDispatchClose, fleetDispatchRename, fleetListDispatches
         case suggestInstruction
         case designList, designRead, designWriteBoard, designEditBoard, designUpdateIndex, designComments, designCommentReply
@@ -532,7 +533,11 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
                 delivery: try c.decodeIfPresent(AgentMessageDelivery.self, forKey: .delivery) ?? .task
             )
         case .peerMessageReceived:
-            self = .peerMessageReceived(agentID: try c.decode(AgentID.self, forKey: .agentID), deliveryID: try c.decode(Int.self, forKey: .deliveryID))
+            self = .peerMessageReceived(agentID: try c.decode(AgentID.self, forKey: .agentID), deliveryID: try c.decode(Int.self, forKey: .deliveryID),
+                                        continuationGate: try c.decodeIfPresent(Bool.self, forKey: .continuationGate))
+        case .admitContinuation:
+            self = .admitContinuation(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID),
+                                      deliveryID: try c.decode(Int.self, forKey: .deliveryID))
         case .groupAgents:
             self = .groupAgents(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID),
                                 targetAgentIDs: try c.decodeIfPresent([AgentID].self, forKey: .targetAgentIDs) ?? [],
@@ -1023,7 +1028,13 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
             try c.encode(agentID, forKey: .agentID)
             try c.encode(targetAgentID, forKey: .targetAgentID)
             try c.encode(text, forKey: .text)
-        case .peerMessageReceived(let agentID, let deliveryID):
+        case .admitContinuation(let id, let agentID, let deliveryID):
+            try c.encode(Kind.admitContinuation, forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(agentID, forKey: .agentID)
+            try c.encode(deliveryID, forKey: .deliveryID)
+        case .peerMessageReceived(let agentID, let deliveryID, let gate):
+            try c.encodeIfPresent(gate, forKey: .continuationGate)
             try c.encode(Kind.peerMessageReceived, forKey: .type)
             try c.encode(agentID, forKey: .agentID)
             try c.encode(deliveryID, forKey: .deliveryID)

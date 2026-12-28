@@ -7698,9 +7698,25 @@ public final class SessionServer: @unchecked Sendable {
                                      problem: sendProblem(sender: agentID, target: targetAgentID)) else { return }
             routeAgentPeerRequest(.send(agentID: agentID, targetAgentID: targetAgentID, text: text, delivery: delivery),
                                   requestID: id, client: client)
-        case .peerMessageReceived(let agentID, let deliveryID):
+        case .admitContinuation(let id, let agentID, let deliveryID):
+            guard let pending = peerDeliveries[deliveryID], pending.agentID == agentID,
+                  pending.client === client, pending.dispatched, !pending.admitted,
+                  let attempt = pending.receipt?.wake.interrupted, attempt.authorized(on: self, for: agentID),
+                  let thread = rpcThread(forAgent: agentID), thread.inputPreparationVersion == pending.inputVersion,
+                  thread.dispatches.contains(where: { $0.continuation == attempt.item.continuation && $0.text == pending.text })
+            else {
+                reply(.error(id: id, code: "stale_continuation", message: "The worker assignment changed."), to: client)
+                return
+            }
+            peerDeliveries[deliveryID]?.admitted = true
+            reply(.ok(id: id), to: client)
+        case .peerMessageReceived(let agentID, let deliveryID, let gate):
             guard var pending = peerDeliveries[deliveryID], pending.agentID == agentID,
                   pending.client === client, !pending.dispatched else { return }
+            if pending.receipt?.wake.interrupted != nil, gate != true {
+                peerDeliveries.removeValue(forKey: deliveryID)
+                return
+            }
             if pending.delivery == .task {
                 pending.received = true
                 peerDeliveries[deliveryID] = pending
@@ -8538,6 +8554,7 @@ public final class SessionServer: @unchecked Sendable {
             return
         }
         pending.dispatched = true
+        pending.inputVersion = thread.inputPreparationVersion
         peerDeliveries[id] = pending
         sendPeerTask(pending.text, to: thread, fleetResultID: pending.fleetResultID, wake: pending.receipt?.wake,
                      deliveryID: id) { [weak self] accepted in
@@ -8557,7 +8574,10 @@ public final class SessionServer: @unchecked Sendable {
         let authorized = { [weak self] (accepting: Bool) -> Bool in
             guard let attempt else { return true }
             guard let self else { return false }
-            if let deliveryID, self.peerDeliveries[deliveryID]?.receipt?.wake.operation != operation { return false }
+            if let deliveryID {
+                guard let delivery = self.peerDeliveries[deliveryID], delivery.receipt?.wake.operation == operation,
+                      !accepting || delivery.admitted else { return false }
+            }
             return attempt.authorized(on: self, for: attempt.worker, accepting: accepting)
         }
         // canRecoverCheckpoint admitted this as the only input. Do not let a busy thread
@@ -8569,7 +8589,8 @@ public final class SessionServer: @unchecked Sendable {
         }
         thread.lastInputFromPerson = false
         thread.send(id: operation, text: text, delivery: .followUp, images: [], alone: true, fleetResultID: fleetResultID,
-                    fromPerson: false, authorization: { authorized(false) }) { [weak thread] result in
+                    fromPerson: false, authorization: { authorized(false) }, continuation: attempt?.item.continuation,
+                    piDelivery: attempt == nil ? nil : deliveryID) { [weak thread] result in
             if thread?.kestrelFeatures?.interruptedInput?.operation == operation {
                 thread?.kestrelFeatures?.interruptedInput = nil
             }
@@ -8593,7 +8614,7 @@ public final class SessionServer: @unchecked Sendable {
                     continuation.resume(returning: false)
                     return
                 }
-                if let wake, let thread = rpcThread(forAgent: agentID), thread.isServable, wake.survived(in: thread) {
+                if let wake, wake.interrupted == nil, let thread = rpcThread(forAgent: agentID), thread.isServable, wake.survived(in: thread) {
                     continuation.resume(returning: true)
                     return
                 }
@@ -8603,7 +8624,14 @@ public final class SessionServer: @unchecked Sendable {
                     continuation.resume(returning: false)
                     return
                 }
-                if let client = clients.values.first(where: { $0.agentID == agentID }) {
+                let agent = store.state.agents.first(where: { $0.id == agentID })
+                let isPi = (agent?.engine ?? .pi) == .pi
+                // Non-Pi harnesses (Kestrel, Muse, Claude, Codex, Antigravity) never load Pi's
+                // continuation-gate extensions; route interrupted desk continuations directly so
+                // their in-host fence governs input without waiting on a Pi-only extension gate.
+                let directContinuation = wake?.interrupted != nil && delivery == .task && !isPi
+                if !directContinuation,
+                   let client = clients.values.first(where: { $0.agentID == agentID && (wake?.interrupted == nil || $0.hostTools == nil) }) {
                     nextPeerDeliveryID += 1
                     let id = nextPeerDeliveryID
                     guard peerDeliveries.values.reduce(0, { $0 + $1.text.utf8.count }) + text.utf8.count <= 2 * NDJSON.maxPayloadBytes else {
@@ -8618,7 +8646,7 @@ public final class SessionServer: @unchecked Sendable {
                     let runtime = sessions.first { _, value in
                         if case .rpc(let rpc, _) = value { return rpc.isAlive && rpc.processIdentifier == client.peerPID }
                         return false
-                    }?.key ?? store.state.agents.first(where: { $0.id == agentID }).flatMap { agent in
+                    }?.key ?? agent.flatMap { agent in
                         store.state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: agent.paneID ?? PaneID())?.sessionID
                     }
                     peerDeliveries[id] = PendingPeerDelivery(agentID: agentID, client: client, sessionID: runtime, text: text, delivery: delivery, fleetResultID: fleetResultID)
@@ -8636,7 +8664,7 @@ public final class SessionServer: @unchecked Sendable {
                 // Non-Pi harnesses (Kestrel, Muse, Claude, Codex, Antigravity) have no persistent extension socket;
                 // deliver tasks directly to their live RPC thread.
                 guard delivery == .task,
-                      let agent = store.state.agents.first(where: { $0.id == agentID }), (agent.engine ?? .pi) != .pi,
+                      agent != nil, !isPi,
                       let thread = rpcThread(forAgent: agentID), thread.isServable, thread.session.isAlive,
                       text.utf8.count <= NDJSON.maxPayloadBytes else {
                     continuation.resume(returning: false)
@@ -12167,6 +12195,8 @@ public final class SessionServer: @unchecked Sendable {
         var receipt: OrchestratorReceipt?
         var received = false
         var dispatched = false
+        var admitted = false
+        var inputVersion: UInt64?
     }
     private var peerDeliveries: [Int: PendingPeerDelivery] = [:]
     private var nextPeerDeliveryID = 0
@@ -13689,7 +13719,7 @@ public final class SessionServer: @unchecked Sendable {
             Set(self.store.state.agents.compactMap { agent -> AgentID? in
                 guard self.allowsAgentRecovery(agent.id),
                       let saved = try? self.agentRecovery.checkpoint(for: agent.id),
-                      !self.orchestratorOwnsRecovery(agent.id),
+                      !self.orchestratorOwnsRecovery(agent.id) || self.canRestoreWorkerQueue(agent.id, saved),
                       saved.sessionID == agent.effectivePiSessionID,
                       saved.attempts < AgentRecoveryStore.attemptLimit,
                       saved.active || saved.operationID != nil
@@ -13853,6 +13883,15 @@ public final class SessionServer: @unchecked Sendable {
         store.state.agents.contains { agent in
             guard let lead = agent.orchestrator else { return false }
             return (agent.id == id && lead.stopped) || lead.work(of: id) != nil
+        }
+    }
+
+    private func canRestoreWorkerQueue(_ id: AgentID, _ checkpoint: AgentRecoveryStore.Checkpoint) -> Bool {
+        guard checkpoint.hasReadyQueue else { return false }
+        return store.state.agents.contains { owner in
+            guard let item = owner.orchestrator?.work(of: id),
+                  let attempt = InterruptedWork(leadID: owner.id, item: item, state: store.state) else { return false }
+            return attempt.conversation == checkpoint.sessionID
         }
     }
 
@@ -14044,15 +14083,20 @@ public final class SessionServer: @unchecked Sendable {
                 restored = true
                 return
             }
+            // Even if the assignment was removed, a desk dispatch never becomes personal
+            // input. Only the desk can authorize a new attempt.
+            checkpoint.discardContinuations()
             // Opening a dormant worker manually must not bypass the startup exclusion,
-            // including across a harness switch. Preserve queued input for explicit
-            // review, never resume the engine or drain it.
+            // including across a harness switch. The queue can belong to the person
+            // even when the interrupted turn belongs to the desk.
             if orchestratorOwnsRecovery(id) {
                 checkpoint.active = false
                 checkpoint.operationID = nil
                 checkpoint.token = nil
                 checkpoint.fence = nil
-                checkpoint.paused = checkpoint.paused || !checkpoint.items.isEmpty || !checkpoint.pending.isEmpty
+                if !canRestoreWorkerQueue(id, checkpoint), !checkpoint.items.isEmpty || !checkpoint.pending.isEmpty {
+                    checkpoint.paused = true
+                }
             }
             if checkpoint.active || (!checkpoint.paused && (!checkpoint.items.isEmpty || !checkpoint.pending.isEmpty)) {
                 // Commit the attempt before any model call, including a crash during recovery.

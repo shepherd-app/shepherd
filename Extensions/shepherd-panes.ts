@@ -278,7 +278,9 @@ export default function shepherdPanes(pi: ExtensionAPI) {
                   } else if (reply.delivery === undefined || reply.delivery === "task") {
                     if (reply.id > 0) {
                       // The host transfers this receipt into its tracked native queue atomically.
-                      s.write(JSON.stringify({ type: "peerMessageReceived", agentID, deliveryID: reply.id }) + "\n");
+                      const probe = { ready: false };
+                      pi.events?.emit?.("shepherd:continuation-probe", probe);
+                      s.write(JSON.stringify({ type: "peerMessageReceived", agentID, deliveryID: reply.id, continuationGate: probe.ready || undefined }) + "\n");
                     } else { pi.sendUserMessage(reply.text, { deliverAs: "followUp" }); }
                   }
                 } catch {
@@ -317,6 +319,13 @@ export default function shepherdPanes(pi: ExtensionAPI) {
     }).finally(() => { connecting = undefined; });
     return connecting;
   }
+
+  // Use the same registered connection that received the offer. No listener, disconnect,
+  // timeout or a replacement connection can grant permission.
+  pi.events?.on?.("shepherd:continuation", (gate: any) => {
+    gate.allowed = request({ type: "admitContinuation", deliveryID: gate.deliveryID }, undefined, 5000)
+      .then(reply => reply.type === "ok", () => false);
+  });
 
   // Throws on failure: pi marks a tool errored only when execute throws.
   async function request(payload: Record<string, unknown>, signal?: AbortSignal, timeout = REQUEST_TIMEOUT_MS): Promise<Reply> {

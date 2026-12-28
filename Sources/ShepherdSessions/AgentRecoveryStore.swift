@@ -27,6 +27,19 @@ final class AgentRecoveryStore {
         /// A Claude Code thread had a question open, which a restart drops with the turn that asked it: the thread
         /// says so. Older files decode it as nil; written only when set.
         var question: Bool?
+
+        /// Only confirmed host queue entries can run without reconciling an engine receipt.
+        var hasReadyQueue: Bool {
+            !paused && heldAfterExit != true && question != true && attempts < AgentRecoveryStore.attemptLimit
+                && items.contains { $0.continuation == nil }
+                && !items.contains { $0.entry.held || $0.entry.state == .steering }
+                && !pending.contains { $0.continuation == nil }
+        }
+
+        mutating func discardContinuations() {
+            items.removeAll { $0.continuation != nil }
+            pending.removeAll { $0.continuation != nil }
+        }
     }
 
     private let directory: URL

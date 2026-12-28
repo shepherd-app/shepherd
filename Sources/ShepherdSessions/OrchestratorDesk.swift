@@ -26,6 +26,7 @@ final class OrchestratorDesk {
     private let startedAt = Date()
     /// Only work inherited at startup can be interrupted. Never rediscover it under a new assignment.
     private var interrupted: [AgentID: InterruptedWork] = [:]
+    private let tookOver: Bool
     private var continuing: Set<AgentID> = []
     private var pumping: Set<AgentID> = []
     private var pumpAgain: Set<AgentID> = []
@@ -39,6 +40,7 @@ final class OrchestratorDesk {
     init(server: SessionServer, hosting: ThreadHosting, tookOver: Bool = false) {
         self.server = server
         self.hosting = hosting
+        self.tookOver = tookOver
         let status = server.onAgentStatus
         server.onAgentStatus = { [weak self] id, now, failure in
             status?(id, now, failure)
@@ -527,6 +529,30 @@ final class OrchestratorDesk {
             server.orchestratorDesk === self && candidate.matches(server.state)
         }
         guard wanted(attempt) else { cancelContinuation(worker); return }
+        let live = if let session = attempt.session { await server.sessionInfo(sessionID: session)?.isAlive == true } else { false }
+        let saved = await server.enqueueValue { [server] in server.handOffCheckpoint(for: worker) }
+        guard wanted(attempt) else { cancelContinuation(worker); return }
+        let checkpoint = saved?.sessionID == attempt.conversation ? saved : nil
+        // Startup queue restoration owns the next turn. Never race it with a second prompt.
+        if checkpoint?.hasReadyQueue == true { cancelContinuation(worker); return }
+        // A reservation survives a crash before, during or after provider admission. None
+        // proves completion. Only an in-place handoff can still own the original engine.
+        if attempt.reservedAtStartup && tookOver && live {
+            cancelContinuation(worker)
+            return
+        }
+        if attempt.reservedAtStartup || checkpoint?.paused == true
+            || (checkpoint?.attempts ?? 0) >= AgentRecoveryStore.attemptLimit
+            || checkpoint?.pending.isEmpty == false || checkpoint?.operationID != nil {
+            let original = attempt
+            await note(attempt.leadID) { lead, now in
+                guard original.matches(lead) else { return }
+                lead.needsPerson(worker, "Recovery paused. Check the worker’s last actions and queue before sending a message to continue.",
+                                 tellLead: true, at: now)
+            }
+            cancelContinuation(worker)
+            return
+        }
         if attempt.item.continuation == nil {
             let original = attempt, operation = UUID()
             guard let reserved = try? await change(attempt.leadID, { lead, _ in
@@ -540,8 +566,6 @@ final class OrchestratorDesk {
             interrupted[worker] = attempt
         }
 
-        let live = if let session = attempt.session { await server.sessionInfo(sessionID: session)?.isAlive == true } else { false }
-        guard wanted(attempt) else { cancelContinuation(worker); return }
         if !live {
             // Only adopt the binding returned by our own start, never a replacement session.
             // A dead session leaves a stale generation behind; clear it so a fresh start can be adopted.
