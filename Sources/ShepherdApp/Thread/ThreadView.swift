@@ -1145,11 +1145,12 @@ struct ThreadView: View {
         }
     }
 
-    /// Put the failed prompt back in the composer when nothing can continue it. Never sends.
+    /// Put the failed prompt back in the composer when nothing can continue it. Never sends, and never a Continue that
+    /// arrived after the button did.
     private func restoreAction(_ row: NativeThreadRow, running: Bool) -> (() -> Void)? {
         guard store.canRestorePrompt(row, running: running, wakeups: projectSend?.runtimeOperations ?? []) else { return nil }
         return { [store, input, wakeups = projectSend?.runtimeOperations ?? []] in
-            Task { await store.retry(row, wakeups: wakeups, composer: ThreadSubmissions.composer(input)) }
+            Task { await store.retry(row, wakeups: wakeups, composer: ThreadSubmissions.composer(input), restoreOnly: true) }
         }
     }
 

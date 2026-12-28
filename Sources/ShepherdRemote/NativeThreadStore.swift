@@ -2915,10 +2915,16 @@ public final class NativeThreadStore {
     /// Continue from the exact displayed checkpoint. Never fall back to sending a message. When the model, thinking or tools changed
     /// since the failure, nothing can continue: the person's words and images come back to an empty composer to send again (never a
     /// Project's own wake-up, named by `wakeups`, or what dispatched threads reported). `composer` is where the images go.
-    public func retry(_ row: NativeThreadRow, wakeups: Set<UUID> = [], composer: PromptComposer? = nil) async {
+    /// `restoreOnly` is the error card's Back to composer: it restores the draft and can never launch a Continue, even when a
+    /// checkpoint appears after the button did.
+    public func retry(_ row: NativeThreadRow, wakeups: Set<UUID> = [], composer: PromptComposer? = nil, restoreOnly: Bool = false) async {
         guard row.offersRetry, let entryID = row.retryEntryID else { return }
         guard rows.last == row else {
             notice = "That reply changed. Use Continue on the current interrupted reply."; return
+        }
+        if restoreOnly {
+            await restorePrompt(of: row, wakeups: wakeups, composer: composer)
+            return
         }
         guard supports("checkpointRecovery") else {
             notice = "This thread doesn’t support message-free checkpoint recovery."
@@ -2983,8 +2989,11 @@ public final class NativeThreadStore {
             for ref in pictures.compactMap(\.image) {
                 if case .image(let data) = await images.image(ref) { restored.append(NativeImage(mimeType: ref.mimeType, data: data)) }
             }
-            // Reading them took a moment: another thread's session, or words typed since, are left alone.
-            guard snapshot?.piSessionID == session, empty() else { return }
+            // Reading them took a moment: a moved-on thread, another session, a started run, or words typed since, are left alone.
+            guard rows.last?.id == row.id, snapshot?.piSessionID == session, snapshot?.running != true, empty() else {
+                notice = (notice.map { $0 + " " } ?? "") + "The thread changed, so the failed prompt stayed in the thread."
+                return
+            }
         }
         guard !text.isEmpty || !restored.isEmpty else { return }
         draft = text

@@ -2592,6 +2592,107 @@ struct NativeThreadStoreTests {
         #expect(host.actions.isEmpty, "an aborted restore never sends")
     }
 
+    /// Back to composer stays draft-only when a checkpoint arrives after the button did: the same tap without the
+    /// intent would Continue.
+    @Test func restoreOnlyNeverContinuesWhenACheckpointAppearsMidFlight() async throws {
+        var snapshot = F.snapshot(actions: ["send", "abort", "retry", "checkpointRecovery"],
+                                  messages: [F.user("go", id: "u"), F.assistant("", status: "error", id: "a")])
+        snapshot.checkpointRecovery = NativeCheckpointRecovery(refusal: "recovery_context_changed")
+        let (store, host, task) = await started(snapshot)
+        defer { task.cancel() }
+        let offered = try #require(store.rows.last)
+        #expect(store.canRestorePrompt(offered, running: false))
+        #expect(!store.canRetry(offered, running: false))
+        var continued = host.snapshot
+        continued.checkpointRecovery = NativeCheckpointRecovery(checkpoint: NativeRecoveryCheckpoint(token: "sealed", failedEntryID: "a"))
+        continued.revision += 1
+        host.snapshot = continued
+        await store.refresh()
+        let row = try #require(store.rows.last)
+        #expect(store.canRetry(row, running: false), "a plain tap would Continue now")
+        let composer = RestoredComposer()
+        await store.retry(row, composer: composer.composer(), restoreOnly: true)
+        #expect(host.actions.isEmpty, "restore-only never performs the recovery")
+        #expect(store.draft == "go")
+        #expect(store.notice?.contains("back in the composer") == true)
+        await store.retry(row, composer: composer.composer())
+        #expect(host.actions.count == 1, "without the intent the same state Continues")
+        guard case .retry = host.actions.first else { Issue.record("expected checkpoint recovery"); return }
+    }
+
+    /// A turn that lands while pictures load moves the failure out of place: the stale prompt stays out of the composer.
+    @Test func restoreSkipsWhenANewTurnLandsMidLoad() async throws {
+        var opener = F.user("go", id: "u")
+        opener.blocks.append(NativeThreadBlock(kind: .unsupportedImage, text: "", imageID: "n1", mimeType: "image/png"))
+        var snapshot = F.snapshot(actions: ["send", "abort", "retry", "checkpointRecovery"],
+                                  messages: [opener, F.assistant("", status: "error", id: "a")])
+        snapshot.checkpointRecovery = NativeCheckpointRecovery(refusal: "recovery_context_changed")
+        let (store, host, task) = await started(snapshot)
+        defer { task.cancel() }
+        let gate = ImageGate()
+        let bytes = Data([9])
+        store.images.configure(sessionID: "s") { _ in
+            gate.entered = true
+            await withCheckedContinuation { gate.release = $0 }
+            return .imageChunk(value: NativeImageChunk(imageID: "n1", mimeType: "image/png", totalBytes: bytes.count,
+                                                       offset: 0, data: bytes))
+        }
+        let row = try #require(store.rows.last)
+        #expect(store.canRestorePrompt(row, running: false))
+        let composer = RestoredComposer()
+        let restoring = Task { await store.retry(row, composer: composer.composer(), restoreOnly: true) }
+        while !gate.entered { await Task.yield() }
+        var moved = host.snapshot
+        moved.messages += [F.user("later", id: "u2"), F.assistant("reply", id: "a2")]
+        moved.revision += 1
+        host.snapshot = moved
+        await store.refresh()
+        gate.release?.resume()
+        await restoring.value
+        #expect(store.rows.last?.id != row.id)
+        #expect(store.draft.isEmpty)
+        #expect(composer.images.isEmpty)
+        #expect(store.notice?.contains("stayed in the thread") == true)
+        #expect(host.actions.isEmpty, "a skipped restore never sends")
+    }
+
+    /// A run that starts while pictures load ends the failure's rest: the prompt stays out of the composer.
+    @Test func restoreSkipsWhenTheThreadStartsRunningMidLoad() async throws {
+        var opener = F.user("go", id: "u")
+        opener.blocks.append(NativeThreadBlock(kind: .unsupportedImage, text: "", imageID: "r1", mimeType: "image/png"))
+        var snapshot = F.snapshot(actions: ["send", "abort", "retry", "checkpointRecovery"],
+                                  messages: [opener, F.assistant("", status: "error", id: "a")])
+        snapshot.checkpointRecovery = NativeCheckpointRecovery(refusal: "recovery_context_changed")
+        let (store, host, task) = await started(snapshot)
+        defer { task.cancel() }
+        let gate = ImageGate()
+        let bytes = Data([11])
+        store.images.configure(sessionID: "s") { _ in
+            gate.entered = true
+            await withCheckedContinuation { gate.release = $0 }
+            return .imageChunk(value: NativeImageChunk(imageID: "r1", mimeType: "image/png", totalBytes: bytes.count,
+                                                       offset: 0, data: bytes))
+        }
+        let row = try #require(store.rows.last)
+        #expect(store.canRestorePrompt(row, running: false))
+        let composer = RestoredComposer()
+        let restoring = Task { await store.retry(row, composer: composer.composer(), restoreOnly: true) }
+        while !gate.entered { await Task.yield() }
+        var running = host.snapshot
+        running.running = true
+        running.revision += 1
+        host.snapshot = running
+        await store.refresh()
+        gate.release?.resume()
+        await restoring.value
+        #expect(store.rows.last?.id == row.id)
+        #expect(!store.hasDraft)
+        #expect(store.draft.isEmpty)
+        #expect(composer.images.isEmpty)
+        #expect(store.notice?.contains("stayed in the thread") == true)
+        #expect(host.actions.isEmpty, "a skipped restore never sends")
+    }
+
     @Test func uncertainRecoveryKeepsItsOperationAndLateReplyCannotChangeTheNewRun() async throws {
         let checkpoint = NativeRecoveryCheckpoint(token: "sealed", failedEntryID: "failure")
         var initial = F.snapshot(actions: ["send", "abort", "retry"],
