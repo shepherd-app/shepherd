@@ -492,6 +492,101 @@ struct QueueTests {
         #expect(done.provisional.isEmpty)
     }
 
+    @Test func localSendNowCanSteerAnExactReviewItemWhilePiRuns() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h)
+        let running = try await startRun(pi)
+        let id = UUID()
+        let item = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: id, text: "tools:0 reviewed retry", sentAt: 0), images: [])
+        _ = try await pi.thread { $0.holdForLocalReview(item) }
+        let review = try await pi.snapshot("the review item while pi runs") {
+            $0.running && $0.queue?.items.map(\.id) == [id] && $0.queue?.paused == true
+        }
+
+        let retry = UUID()
+        #expect(try await pi.queue(.sendNow(ids: [id]), operationID: retry, from: review) == .accepted(operationID: retry))
+        let sent = try await pi.waitForStdin("prompt", count: 2)
+        #expect(sent["message"] as? String == "tools:0 reviewed retry")
+        pi.finishTool(1)
+        let settled = try await pi.snapshot("the reviewed retry to land once") { snapshot in
+            !snapshot.running && snapshot.queue?.items.isEmpty == true
+                && snapshot.messages.contains { $0.operationID == id }
+        }
+        #expect(settled.messages.filter { $0.operationID == id }.count == 1)
+        #expect(prompts(pi) == ["tools:1 build", "tools:0 reviewed retry"])
+    }
+
+    @Test(arguments: [false, true])
+    func localReviewRetryRechecksItsFingerprintAfterDeferredCapture(changedAfterRetry: Bool) async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h)
+        let running = try await startRun(pi)
+        let id = UUID()
+        let original = "tools:0 exact reviewed retry"
+        let item = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: id, text: original, sentAt: 0), images: [])
+        _ = try await pi.thread { $0.holdForLocalReview(item) }
+        let review = try await pi.snapshot("the review item while pi runs") {
+            $0.running && $0.queue?.items.map(\.id) == [id] && $0.queue?.paused == true
+        }
+
+        let releaseCapture = DispatchSemaphore(value: 0)
+        defer { releaseCapture.signal() }
+        await withCheckedContinuation { continuation in
+            h.server.changes.captureQueue(pi.agent.id).async {
+                continuation.resume()
+                releaseCapture.wait()
+            }
+        }
+        pi.finishTool(1)
+        let settled = try await pi.snapshot("the turn settled while capture remains held") {
+            !$0.running && $0.queue?.items.map(\.id) == [id]
+        }
+        let capturePending = try await pi.thread { $0.settleCapture != nil }
+        #expect(capturePending)
+
+        let retryOperation = UUID()
+        #expect(try await pi.queue(.sendNow(ids: [id]), operationID: retryOperation, from: settled)
+                == .accepted(operationID: retryOperation))
+        let deferred = try await pi.thread { thread in
+            thread.sendAfterCapture == [id]
+                && thread.sendAfterCaptureReviewFingerprints[id] == thread.items.first?.reviewFingerprint
+        }
+        #expect(deferred, "the defer retains the reviewed fingerprint with the selected item")
+
+        if changedAfterRetry {
+            let edited = "tools:0 changed after local Retry"
+            #expect(try await pi.queue(.edit(id: id, text: edited), from: settled).failureCode == nil)
+            let changed = try await pi.thread { thread in
+                thread.items.first?.entry.text == edited
+                    && thread.sendAfterCaptureReviewFingerprints[id] != thread.items.first?.reviewFingerprint
+            }
+            #expect(changed, "the queued payload changed while its deferred Retry was pending")
+        }
+
+        releaseCapture.signal()
+        if changedAfterRetry {
+            let reviewHeld = try await pi.snapshot("changed content stays in local review") { snapshot in
+                snapshot.queue?.items.first?.text == "tools:0 changed after local Retry"
+                    && snapshot.queue?.paused == true
+                    && snapshot.queue?.notice?.contains("needs review on this Mac") == true
+            }
+            #expect(reviewHeld.queue?.items.map(\.id) == [id])
+            #expect(prompts(pi) == ["tools:1 build"], "the changed payload was not sent")
+            #expect(!reviewHeld.messages.contains { $0.operationID == id })
+        } else {
+            let sent = try await pi.waitForStdin("prompt", count: 2)
+            #expect(sent["message"] as? String == original)
+            let delivered = try await pi.snapshot("the unchanged explicit Retry to settle once") { snapshot in
+                !snapshot.running && snapshot.queue?.items.isEmpty == true
+                    && snapshot.messages.contains { $0.operationID == id }
+            }
+            #expect(delivered.messages.filter { $0.operationID == id }.count == 1)
+            #expect(prompts(pi) == ["tools:1 build", original])
+        }
+    }
+
     /// All at once (the default): the queue reaches pi as one message, so pi runs one turn for
     /// it, and the message keeps each part with its own send time.
     @Test func everythingAtOnceArrivesAsOneTurnInOrder() async throws {

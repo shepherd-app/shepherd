@@ -1335,11 +1335,13 @@ public final class SessionServer: @unchecked Sendable {
     /// Messages a person sent to a thread before its pi existed, by agent: they go to the pi bound to its pane next
     /// (`updatePaneSession`). Kept in memory only, for the moments between a thread being opened and its pi being spawned.
     var waitingForPi: [AgentID: [RPCThreadState.QueueItem]] = [:]
-    /// Live server-queue authorization checks for remote sends held in `waitingForPi` or `keptStarts` (local
-    /// sends hold none: presence here means the send needs remote authority). Thread-held checks move here when pi
-    /// exits; across a host hand-over they become failing sentinels (`Held.remoteHeld`), so a grant lost with the
-    /// old build still drops the held send.
-    var waitingForPiAuthorizations: [UUID: () -> Bool] = [:]
+    struct WaitingForPiSendKey: Hashable {
+        var agentID: AgentID
+        var operationID: UUID
+    }
+    /// Live authorization checks for remote sends held in `waitingForPi` or `keptStarts`, bound to
+    /// the owning thread, operation and exact payload. Local sends have no entry.
+    var waitingForPiAuthorizations: [WaitingForPiSendKey: RPCThreadState.HeldTransportAuthorization] = [:]
     /// When each agent with no pi yet was first asked for (`stallMarked`); cleared once a pi exists for it.
     private var askedWithoutPi: [AgentID: ContinuousClock.Instant] = [:]
     /// When a start counts as stuck (`StartProgress`); tests shorten them.
@@ -1351,6 +1353,8 @@ public final class SessionServer: @unchecked Sendable {
         var openingPrompts: [RPCThreadState.QueueItem] = []
         /// Retry is starting pi again: the thread is starting until the new pi is bound.
         var retrying = false
+        /// The owning thread survives pane rebinding and hand-off. nil only in old hand-offs.
+        var agentID: AgentID?
     }
     /// `generation` of the snapshot a kept start answers with.
     static let startProblemGeneration = "start-problem"
@@ -1360,6 +1364,73 @@ public final class SessionServer: @unchecked Sendable {
     private enum NativeOutcome {
         case result(NativeThreadResult)
         case failure(code: String, message: String)
+    }
+
+    /// Server queue: accepts one held operation per owning thread and payload. A retry replays
+    /// acceptance; reusing its ID for changed content fails before the thread is ready.
+    func holdBeforePi(_ source: RPCThreadState.QueueItem, for agentID: AgentID,
+                      transportAuthorization: @escaping () -> Bool, remoteHeld: Bool) -> NativeThreadResult {
+        var item = source
+        item.sendDelivery = item.sendDelivery ?? .followUp
+        let fingerprint = item.operationFingerprint ?? RPCThreadState.heldSendFingerprint(item)
+        item.operationFingerprint = fingerprint
+        let key = WaitingForPiSendKey(agentID: agentID, operationID: item.entry.id)
+
+        if let index = waitingForPi[agentID]?.firstIndex(where: { $0.entry.id == item.entry.id }),
+           var existing = waitingForPi[agentID]?[index] {
+            let prior = existing.operationFingerprint ?? RPCThreadState.heldSendFingerprint(existing)
+            guard prior == fingerprint else {
+                return .failure(code: "operation_conflict", message: "Operation ID was reused with a different payload.")
+            }
+            existing.operationFingerprint = prior
+            waitingForPi[agentID]?[index] = existing
+            return .accepted(operationID: item.entry.id)
+        }
+        if let agent = store.state.agents.first(where: { $0.id == agentID }), let paneID = agent.paneID,
+           let tab = store.state.tabs.first(where: { $0.id == agent.tabID }),
+           let sessionID = tab.layout.leaf(withID: paneID)?.sessionID,
+           let index = keptStarts[sessionID]?.openingPrompts.firstIndex(where: { $0.entry.id == item.entry.id }),
+           let existing = keptStarts[sessionID]?.openingPrompts[index] {
+            let prior = existing.operationFingerprint ?? RPCThreadState.heldSendFingerprint(existing)
+            guard prior == fingerprint else {
+                return .failure(code: "operation_conflict", message: "Operation ID was reused with a different payload.")
+            }
+            keptStarts[sessionID]?.openingPrompts[index].operationFingerprint = prior
+            return .accepted(operationID: item.entry.id)
+        }
+
+        waitingForPi[agentID, default: []].append(item)
+        if remoteHeld {
+            waitingForPiAuthorizations[key] = RPCThreadState.HeldTransportAuthorization(
+                fingerprint: fingerprint, check: transportAuthorization)
+        }
+        return .accepted(operationID: item.entry.id)
+    }
+
+    /// Server queue: discarding a thread's held sends must discard only that thread's grants.
+    private func clearHeldSendAuthorizations(_ items: [RPCThreadState.QueueItem], agentID: AgentID) {
+        for item in items {
+            waitingForPiAuthorizations[WaitingForPiSendKey(agentID: agentID, operationID: item.entry.id)] = nil
+        }
+    }
+
+    /// Server queue: transfers a pre-start item to its own thread, consuming only that thread's
+    /// authority record. Unproven legacy items become locally reviewable queue rows.
+    func bindHeldSend(_ item: RPCThreadState.QueueItem, agentID: AgentID, to thread: RPCThreadState) {
+        let key = WaitingForPiSendKey(agentID: agentID, operationID: item.entry.id)
+        let authorization = waitingForPiAuthorizations.removeValue(forKey: key)
+        if item.reviewFingerprint != nil {
+            // Preserve uncertain content even when its old remote grant is gone. The row itself
+            // carries no transport authority and can leave this hold only through local review.
+            thread.holdForLocalReview(item)
+            return
+        }
+        let fingerprint = item.operationFingerprint ?? RPCThreadState.heldSendFingerprint(item)
+        if let authorization, authorization.fingerprint != fingerprint {
+            thread.holdForLocalReview(item)
+            return
+        }
+        thread.hold(item, authorization: authorization?.check)
     }
 
     /// childCommand frames awaiting their childCommandResult, by correlation id.
@@ -3642,8 +3713,15 @@ public final class SessionServer: @unchecked Sendable {
     /// Pi-level failures remain NativeThreadResult.failure. Cancellation does not undo
     /// dispatch; as with TCP, callers must ignore stale responses and never auto-retry.
     public func nativeThread(agentID: AgentID, request: NativeThreadRequest) async throws -> NativeThreadResult {
+        try await nativeThread(agentID: agentID, request: request, localReviewRetry: Self.remoteAssignmentCheck == nil)
+    }
+
+    /// A design-reference send may arrive through the remote listener and then use this local
+    /// resolver. Carry its transport origin explicitly so it cannot inherit local Retry rights.
+    private func nativeThread(agentID: AgentID, request: NativeThreadRequest,
+                              localReviewRetry: Bool) async throws -> NativeThreadResult {
         guard let sent = request.designReferences, !sent.isEmpty else {
-            return try await dispatchNativeThread(agentID: agentID, request: request)
+            return try await dispatchNativeThread(agentID: agentID, request: request, localReviewRetry: localReviewRetry)
         }
         // Design references: resolved at the version each pins and kept with the message, fenced
         // from what the host read, never from what was sent; the agent may read those copies once
@@ -3670,7 +3748,9 @@ public final class SessionServer: @unchecked Sendable {
         }
         let payloads = kept.map(\.payload.id)
         do {
-            let result = try await dispatchNativeThread(agentID: agentID, request: request.withDesignReferences(kept.map(\.record)))
+            let result = try await dispatchNativeThread(agentID: agentID,
+                                                        request: request.withDesignReferences(kept.map(\.record)),
+                                                        localReviewRetry: localReviewRetry)
             await releaseSendingDesignPayloads(payloads, of: agentID)
             if case .failure = result { await withdrawDesignReferences(payloads, from: agentID) }
             return result
@@ -3696,7 +3776,8 @@ public final class SessionServer: @unchecked Sendable {
         return agent
     }
 
-    private func dispatchNativeThread(agentID: AgentID, request: NativeThreadRequest) async throws -> NativeThreadResult {
+    private func dispatchNativeThread(agentID: AgentID, request: NativeThreadRequest,
+                                      localReviewRetry: Bool) async throws -> NativeThreadResult {
         let assignmentCheck = Self.remoteAssignmentCheck
         return try await withCheckedThrowingContinuation { continuation in
             queue.async {
@@ -3720,7 +3801,8 @@ public final class SessionServer: @unchecked Sendable {
                 }
                 let transportAuth: () -> Bool = assignmentCheck.map { check in { (try? check()) != nil } } ?? { true }
                 self.dispatchNativeThread(agentID: agentID, request: request, requestBytes: bytes,
-                                          transportAuthorization: transportAuth, remoteHeld: assignmentCheck != nil) { outcome in
+                                          transportAuthorization: transportAuth, remoteHeld: assignmentCheck != nil,
+                                          localReviewRetry: localReviewRetry) { outcome in
                     self.hopToMain {
                         switch outcome {
                         case .result(let result): continuation.resume(returning: result)
@@ -3787,6 +3869,7 @@ public final class SessionServer: @unchecked Sendable {
         readOnlyAssignment: Bool = false,
         transportAuthorization: @escaping () -> Bool = { true },
         remoteHeld: Bool = false,
+        localReviewRetry: Bool = false,
         completion reply: @escaping (NativeOutcome) -> Void
     ) {
         // A client that can't decode a Ready goal gets none in its snapshots.
@@ -3866,14 +3949,14 @@ public final class SessionServer: @unchecked Sendable {
                 // thread not yet started does.
                 if problem.resumesOnSend == true, onNativeThreadDemand != nil, agent.movedTo == nil,
                    fleet?.dispatch.isMoving(agentID) != true, store.state.isOrdinaryThread(agent), transportAuthorization(),
-                   case .send(_, _, let operationID, _, _, _, _, _, _) = request,
+                   case .send = request,
                    let item = RPCThreadState.heldItem(for: request, alone: olderClient) {
+                    let result = holdBeforePi(item, for: agentID, transportAuthorization: transportAuthorization, remoteHeld: remoteHeld)
+                    if case .failure = result { completion(.result(result)); return }
                     keptStarts[sessionID]?.retrying = true
                     startProblemCleared(kept, sessionID: sessionID)
-                    waitingForPi[agentID, default: []].append(item)
-                    if remoteHeld { waitingForPiAuthorizations[operationID] = transportAuthorization }
                     hopToMain { [weak self] in self?.onNativeThreadDemand?(agentID) }
-                    completion(.result(.accepted(operationID: operationID)))
+                    completion(.result(result))
                 } else if case .snapshot = request {
                     if previews {
                         // A viewer that reads session files gets the conversation under the problem, so a
@@ -3907,18 +3990,15 @@ public final class SessionServer: @unchecked Sendable {
                 // A person's message to a thread whose pi has not started yet (a saved thread opened, a new one before its pi
                 // is bound) waits here and goes to the thread's pi as it is bound (`updatePaneSession`).
                 if agent.coordinatorFor == nil, store.state.isOrdinaryThread(agent), transportAuthorization(),
-                   case .send(_, _, let operationID, _, _, _, _, _, _) = request,
+                   case .send = request,
                    let item = RPCThreadState.heldItem(for: request, alone: olderClient) {
                     // Nothing would carry it: the move starts no pi here, and the other Mac never hears what waits in memory.
                     guard agent.movedTo == nil, fleet?.dispatch.isMoving(agentID) != true else {
                         completion(.failure(code: "thread_moving", message: "This thread is moving to another Mac."))
                         return
                     }
-                    if !waitingForPi[agentID, default: []].contains(where: { $0.entry.id == operationID }) {
-                        waitingForPi[agentID, default: []].append(item)
-                        if remoteHeld { waitingForPiAuthorizations[operationID] = transportAuthorization }
-                    }
-                    completion(.result(.accepted(operationID: operationID)))
+                    completion(.result(holdBeforePi(item, for: agentID,
+                                                    transportAuthorization: transportAuthorization, remoteHeld: remoteHeld)))
                     return
                 }
                 completion(.failure(code: NativeThreadCode.starting, message: "The agent is starting."))
@@ -4012,7 +4092,8 @@ public final class SessionServer: @unchecked Sendable {
                               && current.worktreePath == agent.worktreePath
                               && self.executionSpaceAuthority[agent.spaceID] == spaceAuthority
                               && self.store.state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: paneID)?.cwd == leaf.cwd
-                      }, transportAuthorization: transportAuthorization, remoteHeld: remoteHeld) { [weak self] result in
+                      }, transportAuthorization: transportAuthorization, remoteHeld: remoteHeld,
+                      localReviewRetry: localReviewRetry) { [weak self] result in
             if isSend || resumesGoal, case .failure = result, self?.sessions[sessionID]?.isAlive == true {
                 thread.pushRunArmed = previousPush.0
                 thread.pushAwaitingStart = previousPush.1
@@ -4977,7 +5058,8 @@ public final class SessionServer: @unchecked Sendable {
                                  stalls: client.clientCapabilities.contains(RemoteProtocol.nativeThreadStalledCapability),
                                  readsGoalReady: client.clientCapabilities.contains(RemoteProtocol.nativeGoalReadyCapability),
                                  readOnlyAssignment: readOnlyAssignment,
-                                 transportAuthorization: transportAuthorization, remoteHeld: !client.isLocal) { [weak self, weak client] outcome in
+                                 transportAuthorization: transportAuthorization, remoteHeld: !client.isLocal,
+                                 localReviewRetry: client.isLocal) { [weak self, weak client] outcome in
                 guard let self, let client else { return }
                 switch outcome {
                 case .result(let result): self.send(.nativeThread(id: id, result: result), to: client)
@@ -6702,7 +6784,8 @@ public final class SessionServer: @unchecked Sendable {
             let reply: RemoteReply = await Self.$remoteAssignmentCheck.withValue(assignmentCheck) {
                 do {
                     if let assignmentCheck { try await self.enqueue { try assignmentCheck() } }
-                    return .nativeThread(id: id, result: try await self.nativeThread(agentID: agentID, request: request))
+                    return .nativeThread(id: id, result: try await self.nativeThread(agentID: agentID, request: request,
+                                                                                      localReviewRetry: false))
                 } catch let error as ProjectFileError {
                     return .error(id: id, code: error.code, message: error.description)
                 } catch RemoteHostClientError.rejected(let code, let message) {
@@ -8849,7 +8932,8 @@ public final class SessionServer: @unchecked Sendable {
             if let sessionID = leaf.sessionID, self.sessions[sessionID]?.isAlive == true { return nil }
             if let sessionID = leaf.sessionID, let kept = self.keptStarts[sessionID] {
                 guard !silentOnly || kept.problem == nil || kept.retrying else { return nil }
-                self.keptStarts[sessionID] = KeptStart(problem: problem, openingPrompts: kept.openingPrompts)
+                self.keptStarts[sessionID] = KeptStart(problem: problem, openingPrompts: kept.openingPrompts,
+                                                       agentID: kept.agentID ?? agentID)
                 self.recordAgentFailure(agentID: agentID, self.failureTitle(problem, agent: agentID))
                 self.sendToLocalApps(.agentStartProblem(agentID: agentID, problem: problem))
                 self.fleet?.dispatch.agentStopped(agentID, problem: problem, title: self.failureTitle(problem, agent: agentID))
@@ -8859,7 +8943,7 @@ public final class SessionServer: @unchecked Sendable {
             guard !passing else { return nil }
             // No engine ever ran: the pane holds an id of its own for the problem, as for a pi that exited.
             let sessionID = SessionID()
-            self.keptStarts[sessionID] = KeptStart(problem: problem)
+            self.keptStarts[sessionID] = KeptStart(problem: problem, agentID: agentID)
             return (agent.tabID, paneID, sessionID)
         }
         guard let unbound else { return }
@@ -10183,6 +10267,10 @@ public final class SessionServer: @unchecked Sendable {
             // Pi may have served before its Agent/Tab existed. Finish recovery now that an
             // owner is bound; remove the announcement first because recovery can commit state.
             restoreAgentRecovery(sessionID: sessionID)
+            if let thread = sessions[sessionID]?.thread,
+               let waiting = waitingForPi.removeValue(forKey: agentID) {
+                for item in waiting { bindHeldSend(item, agentID: agentID, to: thread) }
+            }
             hopToMain { [weak self] in self?.onNativeThreadServable?(agentID) }
         }
     }
@@ -10254,27 +10342,36 @@ public final class SessionServer: @unchecked Sendable {
             }
             // A pi started again in place of one that stopped takes over the
             // opening prompt that one never read.
-            if let previous, previous != sessionID, let kept = self.keptStarts.removeValue(forKey: previous) {
-                self.startProblemCleared(kept, sessionID: sessionID ?? previous)
-                if let sessionID, let thread = self.sessions[sessionID]?.thread {
+            let owningAgent = self.store.state.agents.first(where: { $0.tabID == tabID && $0.paneID == paneID })?.id
+                ?? expected.2
+                ?? sessionID.flatMap { self.agentID(forSession: $0) }
+                ?? previous.flatMap { self.agentID(forSession: $0) }
+            if let previous, previous != sessionID, let kept = self.keptStarts[previous],
+               let sessionID, let agentID = owningAgent,
+               (kept.agentID ?? expected.2 ?? self.recoveryAgentID(sessionID: previous)) == agentID {
+                self.keptStarts[previous] = nil
+                self.startProblemCleared(kept, sessionID: sessionID)
+                if let thread = self.sessions[sessionID]?.thread {
                     for prompt in kept.openingPrompts {
-                        let auth = self.waitingForPiAuthorizations.removeValue(forKey: prompt.entry.id)
-                        if auth?() == false { continue }
-                        thread.hold(prompt, authorization: auth)
+                        self.bindHeldSend(prompt, agentID: agentID, to: thread)
                     }
+                } else if !kept.openingPrompts.isEmpty {
+                    // The pane may be bound before makeSessionOnQueue has made its thread.
+                    // Keep unread opening prompts ahead of sends that arrived in the meantime.
+                    self.waitingForPi[agentID] = kept.openingPrompts + (self.waitingForPi[agentID] ?? [])
                 }
             }
             if let sessionID, let agent = self.agentID(forSession: sessionID) { self.clearUnboundStart(agent) }
             // Messages sent before this pi existed go to it, after its opening prompt; to the next one when it already stopped.
             if let sessionID, let agent = self.agentID(forSession: sessionID) { self.askedWithoutPi[agent] = nil }
-            if let sessionID, let agent = self.agentID(forSession: sessionID), let waiting = self.waitingForPi.removeValue(forKey: agent) {
+            if let sessionID, let agent = owningAgent, let waiting = self.waitingForPi[agent] {
                 if self.sessions[sessionID]?.isAlive != true, self.keptStarts[sessionID] != nil {
+                    self.waitingForPi[agent] = nil
                     self.keptStarts[sessionID]?.openingPrompts.append(contentsOf: waiting)
                 } else if let thread = self.sessions[sessionID]?.thread {
+                    self.waitingForPi[agent] = nil
                     for item in waiting {
-                        let auth = self.waitingForPiAuthorizations.removeValue(forKey: item.entry.id)
-                        if auth?() == false { continue }
-                        thread.hold(item, authorization: auth)
+                        self.bindHeldSend(item, agentID: agent, to: thread)
                     }
                 }
             }
@@ -11106,7 +11203,9 @@ public final class SessionServer: @unchecked Sendable {
 
             // Nothing will come for it now: a message waiting for its pi goes with it.
             if let dropped = self.waitingForPi.removeValue(forKey: agentID) {
-                for item in dropped { self.waitingForPiAuthorizations[item.entry.id] = nil }
+                for item in dropped {
+                    self.waitingForPiAuthorizations[WaitingForPiSendKey(agentID: agentID, operationID: item.entry.id)] = nil
+                }
             }
             self.askedWithoutPi[agentID] = nil
             self.unboundStarts[agentID] = nil
@@ -11114,7 +11213,9 @@ public final class SessionServer: @unchecked Sendable {
             for sessionID in layoutSessions {
                 // A stopped pi's session is already retired; its kept start (and the opening
                 // prompt it holds) goes with the agent.
-                self.keptStarts.removeValue(forKey: sessionID)
+                if let kept = self.keptStarts.removeValue(forKey: sessionID) {
+                    self.clearHeldSendAuthorizations(kept.openingPrompts, agentID: agentID)
+                }
                 self.killSessionOnQueue(sessionID)
                 if closingDispatch != nil, let session = self.sessions[sessionID] {
                     if session.isAlive { session.signalProcessGroup(SIGKILL) }
@@ -11212,7 +11313,9 @@ public final class SessionServer: @unchecked Sendable {
             return false
         }
         for session in sessions {
-            keptStarts.removeValue(forKey: session)
+            if let kept = keptStarts.removeValue(forKey: session) {
+                clearHeldSendAuthorizations(kept.openingPrompts, agentID: agentID)
+            }
             killSessionOnQueue(session)
         }
         return true
@@ -13550,8 +13653,13 @@ public final class SessionServer: @unchecked Sendable {
         guard let session = sessions[sessionID], !session.isAlive else { return false }
         if session.thread != nil { retiredRPCSessions.updateValue(session.exitCode, forKey: sessionID) }
         // A kept start outlives its session only while an agent's pane is bound to it.
-        if keptStarts[sessionID] != nil, agentID(forSession: sessionID) == nil {
-            keptStarts.removeValue(forKey: sessionID)
+        if let kept = keptStarts[sessionID] {
+            let owner = kept.agentID ?? recoveryAgentID(sessionID: sessionID)
+            let ownerStillExists = owner.map { id in store.state.agents.contains(where: { $0.id == id }) } == true
+            if !ownerStillExists {
+                keptStarts[sessionID] = nil
+                if let owner { clearHeldSendAuthorizations(kept.openingPrompts, agentID: owner) }
+            }
         }
         unannouncedServable.remove(sessionID)
         sessions.removeValue(forKey: sessionID)
@@ -13681,7 +13789,12 @@ public final class SessionServer: @unchecked Sendable {
             diagnosticDuration("agent.stop", since: started)
         }
         peerDeliveries = peerDeliveries.filter { $0.value.sessionID != sessionID }
+        let launchedAgent = (sessions[sessionID].flatMap { session -> AgentID? in
+            if case .rpc(let rpc, _) = session { return rpc.launchAgentID }
+            return nil
+        })
         let agent = agentID(forSession: sessionID)
+            ?? launchedAgent.flatMap { id in store.state.agents.contains(where: { $0.id == id }) ? id : nil }
         if let agent { fleetCommandAgents.set(agent, false) }
         defer { updateSleepAssertion() }
         if let agent {
@@ -13709,9 +13822,11 @@ public final class SessionServer: @unchecked Sendable {
             if problem?.kind == .stopped, store.state.agents.first(where: { $0.id == agent })?.engine == .claude {
                 problem?.resumesOnSend = true
             }
-            keptStarts[sessionID] = KeptStart(problem: problem, openingPrompts: thread?.unreadOpeningPrompts ?? [])
-            if let thread {
-                for (id, auth) in thread.unreadTransportAuthorizations() { waitingForPiAuthorizations[id] = auth }
+            keptStarts[sessionID] = KeptStart(problem: problem, openingPrompts: thread?.unreadOpeningPrompts ?? [], agentID: agent)
+            if let agent, let thread {
+                for (id, auth) in thread.unreadTransportAuthorizations() {
+                    waitingForPiAuthorizations[WaitingForPiSendKey(agentID: agent, operationID: id)] = auth
+                }
             }
             if let problem, problem.kind == .stopped, let agent {
                 if store.state.agents.first(where: { $0.id == agent })?.engine == .claude,
@@ -13722,7 +13837,8 @@ public final class SessionServer: @unchecked Sendable {
                    checkpoint.attempts < AgentRecoveryStore.attemptLimit {
                     ShepherdLog.warning("Claude Code session \(sessionID) stopped mid-turn; auto-continuing (attempt \(checkpoint.attempts + 1)/\(AgentRecoveryStore.attemptLimit))")
                     checkpointAgentRecovery(sessionID: sessionID, thread: thread, force: true, holding: false)
-                    keptStarts[sessionID] = KeptStart(problem: nil, openingPrompts: thread.unreadOpeningPrompts, retrying: true)
+                    keptStarts[sessionID] = KeptStart(problem: nil, openingPrompts: thread.unreadOpeningPrompts,
+                                                      retrying: true, agentID: agent)
                     threadRevised(sessionID: sessionID)
                     hopToMain { [weak self] in self?.onNativeThreadDemand?(agent) }
                     return
@@ -13914,7 +14030,8 @@ public final class SessionServer: @unchecked Sendable {
     /// Server queue: this Mac's app hears that the agent whose pane holds `sessionID` no longer
     /// waits on `kept`'s start problem (`RemoteReply.agentStartProblem`).
     private func startProblemCleared(_ kept: KeptStart, sessionID: SessionID) {
-        guard kept.problem != nil, !kept.retrying, let agent = agentID(forSession: sessionID) else { return }
+        guard kept.problem != nil, !kept.retrying,
+              let agent = kept.agentID ?? agentID(forSession: sessionID) else { return }
         if setHarnessStopped(false, agentID: agent) {
             let committedState = store.state
             scheduleRemoteState()
@@ -13982,7 +14099,20 @@ public final class SessionServer: @unchecked Sendable {
             }
             sessionAgents = (store.version, agents)
         }
-        return sessionAgents?.agents[sessionID]
+        if let agent = sessionAgents?.agents[sessionID] { return agent }
+        // A live pane binding can arrive without advancing the persisted version. Repair a
+        // negative cache entry from the current state before a stopped session is retired.
+        guard let agent = store.state.agents.first(where: { candidate in
+            guard let paneID = candidate.paneID,
+                  let tab = store.state.tabs.first(where: { $0.id == candidate.tabID }) else { return false }
+            return tab.layout.leaf(withID: paneID)?.sessionID == sessionID
+        })?.id else { return nil }
+        if let cached = sessionAgents, cached.version == store.version {
+            var agents = cached.agents
+            agents[sessionID] = agent
+            sessionAgents = (cached.version, agents)
+        }
+        return agent
     }
 
     private func recoveryAgentID(sessionID: SessionID) -> AgentID? {
@@ -14943,8 +15073,15 @@ extension SessionServer {
 
     /// Server queue: what this server holds for its agents beside their threads.
     var heldForHandoff: HostHandoff.Held {
-        let remotePromptIDs = Set(keptStarts.values.flatMap(\.openingPrompts).map(\.entry.id))
-            .union(waitingForPi.values.flatMap { $0.map(\.entry.id) })
+        let remoteHeldByThread = Set(waitingForPiAuthorizations.compactMap { key, authorization -> HostHandoff.Held.RemoteHeldSend? in
+            let waiting = waitingForPi[key.agentID]?.first { $0.entry.id == key.operationID }
+            let kept = keptStarts.compactMap { session, record -> RPCThreadState.QueueItem? in
+                guard record.agentID == key.agentID || agentID(forSession: session) == key.agentID else { return nil }
+                return record.openingPrompts.first { $0.entry.id == key.operationID }
+            }.first
+            guard waiting != nil || kept != nil else { return nil }
+            return .init(agentID: key.agentID, operationID: key.operationID, fingerprint: authorization.fingerprint)
+        })
         return HostHandoff.Held(
             deliveries: peerDeliveries.map { id, pending in
                 HostHandoff.Delivery(id: id, agentID: pending.agentID, fd: pending.client.flatMap { $0.hostTools == nil ? $0.fd : nil },
@@ -14952,15 +15089,43 @@ extension SessionServer {
                                      fleetResultID: pending.fleetResultID, received: pending.received, dispatched: pending.dispatched)
             },
             nextDeliveryID: nextPeerDeliveryID,
-            kept: keptStarts.map { HostHandoff.Kept(session: $0.key, problem: $0.value.problem, openingPrompts: $0.value.openingPrompts) },
+            kept: keptStarts.map { HostHandoff.Kept(session: $0.key, problem: $0.value.problem,
+                                                    openingPrompts: $0.value.openingPrompts,
+                                                    agentID: $0.value.agentID ?? agentID(forSession: $0.key)) },
             retired: retiredRPCSessions, waitingForEngine: waitingForPi,
             moves: harnessSwitches.map { HostHandoff.Move(agentID: $0.key, operationID: $0.value.operationID, target: $0.value.target, model: $0.value.model) },
             designMerges: designGitMerges, continueOnSwitchedAccount: continueOnSwitchedAccount,
-            remoteHeld: Set(waitingForPiAuthorizations.keys).intersection(remotePromptIDs))
+            remoteHeld: Set(remoteHeldByThread.map(\.operationID)), remoteHeldByThread: remoteHeldByThread)
     }
 
     /// Server queue, once the agents and their connections are back.
     private func adopt(_ held: HostHandoff.Held) {
+        let waitingItems: [(agentID: AgentID, item: RPCThreadState.QueueItem)] = held.waitingForEngine.flatMap { entry in
+            entry.value.map { (agentID: entry.key, item: $0) }
+        }
+        var keptItems: [(agentID: AgentID, item: RPCThreadState.QueueItem)] = []
+        for kept in held.kept {
+            guard let agentID = kept.agentID ?? agentID(forSession: kept.session) else { continue }
+            keptItems += kept.openingPrompts.map { (agentID: agentID, item: $0) }
+        }
+        let items = waitingItems + keptItems
+        let operationCounts = Dictionary(grouping: items, by: { $0.item.entry.id }).mapValues(\.count)
+        func prepared(_ source: RPCThreadState.QueueItem, for agentID: AgentID) -> (RPCThreadState.QueueItem, Bool) {
+            var item = source
+            item.sendDelivery = item.sendDelivery ?? .followUp
+            item.operationFingerprint = item.operationFingerprint ?? RPCThreadState.heldSendFingerprint(item)
+            let keyMatches = held.remoteHeldByThread?.filter { $0.agentID == agentID && $0.operationID == item.entry.id } ?? []
+            if keyMatches.contains(where: { $0.fingerprint == item.operationFingerprint }) { return (item, true) }
+            if !keyMatches.isEmpty {
+                item.reviewFingerprint = item.reviewFingerprint ?? RPCThreadState.heldSendFingerprint(item)
+            } else if held.remoteHeldByThread == nil, let remoteHeld = held.remoteHeld, remoteHeld.contains(item.entry.id) {
+                if operationCounts[item.entry.id, default: 0] == 1 { return (item, true) }
+                item.reviewFingerprint = item.reviewFingerprint ?? RPCThreadState.heldSendFingerprint(item)
+            } else if held.remoteHeldByThread == nil && held.remoteHeld == nil {
+                item.reviewFingerprint = item.reviewFingerprint ?? RPCThreadState.heldSendFingerprint(item)
+            }
+            return (item, false)
+        }
         nextPeerDeliveryID = held.nextDeliveryID
         for saved in held.deliveries {
             var pending = PendingPeerDelivery(agentID: saved.agentID, client: saved.fd.flatMap { clients[$0] }, sessionID: saved.sessionID,
@@ -14971,22 +15136,46 @@ extension SessionServer {
         }
         retiredRPCSessions = held.retired
         for kept in held.kept {
+            let agent = kept.agentID ?? agentID(forSession: kept.session)
+            let prompts = kept.openingPrompts.map { item -> RPCThreadState.QueueItem in
+                guard let agent else {
+                    var item = item
+                    item.reviewFingerprint = item.reviewFingerprint ?? RPCThreadState.heldSendFingerprint(item)
+                    return item
+                }
+                let (prepared, remote) = prepared(item, for: agent)
+                if remote {
+                    waitingForPiAuthorizations[WaitingForPiSendKey(agentID: agent, operationID: item.entry.id)] =
+                        RPCThreadState.HeldTransportAuthorization(
+                            fingerprint: prepared.operationFingerprint ?? RPCThreadState.heldSendFingerprint(prepared), check: { false })
+                }
+                return prepared
+            }
             // A stop the build before never followed with a start would read as starting for ever: the thread is one with
             // no engine, which its next read starts.
-            if kept.problem == nil, let agent = agentID(forSession: kept.session), !held.moves.contains(where: { $0.agentID == agent }) {
+            if kept.problem == nil, let agent, !held.moves.contains(where: { $0.agentID == agent }) {
                 retiredRPCSessions[kept.session] = nil
-                if !kept.openingPrompts.isEmpty { waitingForPi[agent, default: []] += kept.openingPrompts }
+                if !prompts.isEmpty { waitingForPi[agent, default: []] += prompts }
                 continue
             }
-            keptStarts[kept.session] = KeptStart(problem: kept.problem, openingPrompts: kept.openingPrompts)
+            keptStarts[kept.session] = KeptStart(problem: kept.problem, openingPrompts: prompts, agentID: agent)
             // What lists say of a stopped thread is live state, which the state file drops.
-            if kept.problem?.kind == .stopped, let agent = agentID(forSession: kept.session), setHarnessStopped(true, agentID: agent) {
+            if kept.problem?.kind == .stopped, let agent, setHarnessStopped(true, agentID: agent) {
                 scheduleRemoteState()
             }
         }
-        waitingForPi.merge(held.waitingForEngine) { $1 + $0 }
-        // Held sends from remote clients lost their checks with the old build: fail them closed.
-        for id in held.remoteHeld ?? [] { waitingForPiAuthorizations[id] = { false } }
+        for (agent, prompts) in held.waitingForEngine {
+            let preparedItems = prompts.map { item -> RPCThreadState.QueueItem in
+                let (prepared, remote) = prepared(item, for: agent)
+                if remote {
+                    waitingForPiAuthorizations[WaitingForPiSendKey(agentID: agent, operationID: item.entry.id)] =
+                        RPCThreadState.HeldTransportAuthorization(
+                            fingerprint: prepared.operationFingerprint ?? RPCThreadState.heldSendFingerprint(prepared), check: { false })
+                }
+                return prepared
+            }
+            waitingForPi[agent] = preparedItems + (waitingForPi[agent] ?? [])
+        }
         for move in held.moves {
             guard let thread = rpcThread(forAgent: move.agentID) else { continue }
             let pending = HarnessSwitchPending(operationID: move.operationID, target: move.target, model: move.model, source: thread)
