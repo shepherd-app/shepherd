@@ -7,6 +7,10 @@ enum RemoteSamples {
     static let op = UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!
     static let agent = AgentID(rawValue: "agent")
     static let session = SessionID(rawValue: "session")
+    static let held = HeldOpening(sessionID: SessionID(rawValue: "session"),
+                                  operationID: UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!,
+                                  revision: UUID(uuidString: "00000000-0000-0000-0000-00000000000B")!,
+                                  operations: [UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!], imageCounts: [0])
     static let space = SpaceID(rawValue: "space")
     static let pane = PaneID(rawValue: "pane")
     static let tab = TabID(rawValue: "tab")
@@ -959,7 +963,9 @@ struct RemoteRequestTests {
         .rename(name: "x"), .move(spaceID: SpaceID(rawValue: "destination")), .deleteKeepingWorktree, .reorder(target: AgentID(rawValue: "b")),
         .renameTerminal(paneID: PaneID(rawValue: "p"), title: "logs"), .renameTerminal(paneID: PaneID(rawValue: "p"), title: nil),
         .killTerminalProcess(paneID: PaneID(rawValue: "p")), .startTerminal(paneID: PaneID(rawValue: "p")),
-        .openTerminal(cwd: "/host/repo/apps/web", command: "pnpm dev"), .restartPi(newConversation: true), .restartPi(newConversation: false, model: "anthropic/claude-x"), .markSeen(upTo: 1_760_000_000_123), .mutePushes(true), .mutePushes(false), .readCheckout,
+        .openTerminal(cwd: "/host/repo/apps/web", command: "pnpm dev"), .restartPi(newConversation: true), .restartPi(newConversation: false, model: "anthropic/claude-x"),
+        .restartPi(newConversation: false, model: "anthropic/claude-x", retry: S.held),
+        .markSeen(upTo: 1_760_000_000_123), .mutePushes(true), .mutePushes(false), .readCheckout,
         .moveToMac(FleetMoveRequest(moveID: S.op, agentID: AgentID(rawValue: "a"), host: "Mac mini", when: .whenDone)),
         .startSideChat(question: "why retry there?"),
         .setGroup(ThreadGroup(id: "launch", name: "Checkout launch")), .setGroup(nil),
@@ -1001,6 +1007,17 @@ struct RemoteRequestTests {
         let json = #"{"name":"pdf","summary":"PDFs.","isOn":true,"invocation":"automatic","updatedAt":1,"files":[]}"#
         let skill = try JSONDecoder().decode(InstalledSkill.self, from: Data(json.utf8))
         #expect(skill.copiedFrom == nil && skill.source == nil)
+    }
+
+    /// An older client's Retry names no held opening: it decodes as a bare one, and a
+    /// Retry that carries none sends the same bytes an older host reads.
+    @Test func restartPiWithoutRetryDecodesAsBare() throws {
+        let older = try JSONDecoder().decode(RemoteAgentAction.self, from: Data(#"{"restartPi":{"newConversation":false,"model":"anthropic/claude-x"}}"#.utf8))
+        #expect(older == .restartPi(newConversation: false, model: "anthropic/claude-x"))
+        let encoded = try Wire.object(RemoteAgentAction.restartPi(newConversation: false, model: "anthropic/claude-x"))
+        #expect((encoded["restartPi"] as? [String: Any])?["retry"] == nil)
+        #expect(try Wire.roundTrip(RemoteAgentAction.restartPi(newConversation: false, model: "anthropic/claude-x", retry: S.held))
+            == .restartPi(newConversation: false, model: "anthropic/claude-x", retry: S.held))
     }
 
     /// An older client's `changes*` reads name no folder: the agent's own.
