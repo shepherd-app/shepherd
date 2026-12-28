@@ -31,6 +31,90 @@ struct ClaudeHarnessTests {
         #expect(!cancelled)
     }
 
+    @Test func aNewerListingWinsOverAnExpiredCommandLookup() throws {
+        let root = try makeScratchDirectory("claude-sequence")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let executable = root.appendingPathComponent("fixture")
+        let harness = ClaudeHarness(support: root)
+        let agent = Agent(name: "Test", spaceID: SpaceID(), tabID: TabID())
+        let launch = AgentHarnessLaunch(model: "anthropic/opus", thinking: nil, userHome: root.path,
+                                        socketPath: "fixture", instructionsDirectory: root)
+        func publish(_ models: [ClaudeAccount.Model], now: Date) throws {
+            let account = ClaudeHarness.accountGeneration
+            let lookup = try #require(ClaudeHarness.listed.withLock { $0.begin(key: executable.path, account: account, now: now) })
+            #expect(ClaudeHarness.listed.withLock { $0.publish(models, key: executable.path, lookup: lookup) })
+        }
+        // Seed the cache, then read it expired: the command must refresh.
+        try publish([.init(id: "opus", effortLevels: ["low"])], now: .now)
+        let expired = Date().addingTimeInterval(601)
+        // A newer listing wins while the refresh runs: the stale levels never reach the adapter.
+        #expect(throws: LaunchInventory.Problem.checking) {
+            try harness.command(for: agent, cwd: root.path, launch: launch, executable: executable,
+                                environment: [:], now: expired) {
+                try publish([.init(id: "opus", effortLevels: ["high"])], now: expired)
+                return [.init(id: "opus", effortLevels: ["max"])]
+            }
+        }
+        // An unchanged lookup still uses its refresh.
+        let command = try harness.command(for: agent, cwd: root.path, launch: launch, executable: executable,
+                                          environment: [:], now: expired) {
+            [.init(id: "opus", effortLevels: ["max"])]
+        }
+        let index = try #require(command.argv.firstIndex(of: "--effort-levels"))
+        #expect(command.argv[index + 1] == "max")
+    }
+
+    @Test func coldAndExpiredClaudeCommandsRefreshOnlyReportedEfforts() throws {
+        let root = try makeScratchDirectory("claude-commands")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let harness = ClaudeHarness(support: root)
+        let agent = Agent(name: "Test", spaceID: SpaceID(), tabID: TabID())
+        let launch = AgentHarnessLaunch(model: "anthropic/opus", thinking: nil, userHome: root.path,
+                                        socketPath: "fixture", instructionsDirectory: root)
+        func levels(at date: Date, reported: [String]?) throws -> String? {
+            let command = try harness.command(for: agent, cwd: root.path, launch: launch,
+                                              executable: root.appendingPathComponent("fixture"), environment: [:], now: date) {
+                var rows = [ClaudeAccount.Model(id: "other", effortLevels: ["max"])]
+                if let reported { rows.append(.init(id: "opus", effortLevels: reported)) }
+                return rows
+            }
+            guard let index = command.argv.firstIndex(of: "--effort-levels") else { return nil }
+            return command.argv[index + 1]
+        }
+        #expect(try levels(at: .now, reported: ["high"]) == "high")
+        #expect(try levels(at: Date().addingTimeInterval(601), reported: ["low"]) == "low")
+        #expect(try levels(at: Date().addingTimeInterval(601), reported: nil) == nil)
+    }
+
+    @Test func liveEffortIsRestrictedToTheChosenClaudeRow() throws {
+        let root = try makeScratchDirectory("claude-effort")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let rows = ClaudeAccount.models(from: [
+            ["value": "opus", "supportedEffortLevels": ["high", "ultra"]],
+            ["value": "other", "supportedEffortLevels": ["low"]],
+            ["value": "future", "supportedEffortLevels": ["ultra"]],
+            ["value": "unknown"],
+        ])
+        for row in rows {
+            let frames = Locked<[Data]>([])
+            let relay = ClaudeToolRelay { data in frames.withValue { $0.append(data) } }
+            let adapter = try ClaudeAdapter(["--model", row.id, "--session", root.appendingPathComponent(row.id).path,
+                                             "--effort-levels", row.effortLevels.joined(separator: ",")], relay: relay)
+            func response(_ command: ClaudeAdapter.Frame) throws -> ClaudeAdapter.Frame {
+                try adapter.receive(command)
+                let data = try #require(frames.withValue { $0.last })
+                return try #require(JSONSerialization.jsonObject(with: data) as? ClaudeAdapter.Frame)
+            }
+            let reply = try response(["type": "get_available_thinking_levels"])
+            let expected = row.id == "opus" ? ["high"] : row.id == "other" ? ["low"] : []
+            #expect((reply["data"] as? ClaudeAdapter.Frame)?["levels"] as? [String] == expected)
+            for level in ["off", "low", "high", "ultra"] {
+                let result = try response(["type": "set_thinking_level", "level": level])
+                #expect(result["success"] as? Bool == expected.contains(level))
+            }
+        }
+    }
+
     @Test func modelNamesAreScopedToTheirHarness() {
         let id = "anthropic/claude-opus-5-6"
         var listing = ModelListing(models: [id], defaultModel: id, names: [id: "Other name"])

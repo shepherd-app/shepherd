@@ -414,9 +414,12 @@ struct HarnessHistoryTests {
         #expect(SessionServer.handOffLevel(.medium, model: "acme/small", listing: listing) == .some(.medium))
         #expect(SessionServer.handOffLevel(.medium, model: "acme/future", listing: listing) == nil)
         #expect(SessionServer.handOffLevel(.medium, model: "acme/plain", listing: listing) == .some(.off))
-        // Claude Code takes Off on every model with effort levels.
+        // Omission uses Claude's default, but isn't an explicit Off level.
         let claude = ClaudeHarness.listing([.init(id: "opus", effortLevels: ["low", "high"])])
-        #expect(SessionServer.handOffLevel(.off, model: "anthropic/opus", listing: claude) == .some(.off))
+        #expect(claude.offeredThinkingLevels("anthropic/opus") == [.low, .high])
+        #expect(SessionServer.handOffLevel(.off, model: "anthropic/opus", listing: claude) == .some(.low))
+        let explicit = ClaudeHarness.listing([.init(id: "opus", effortLevels: ["off", "low"])])
+        #expect(SessionServer.handOffLevel(.off, model: "anthropic/opus", listing: explicit) == .some(.off))
         #expect(SessionServer.handOffLevel(.medium, model: "anthropic/opus", listing: claude) == .some(.high))
     }
 
