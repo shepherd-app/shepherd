@@ -320,8 +320,21 @@ struct AgentRecoveryTests {
         let restarted = try ScratchServer(dir: directory)
         defer { restarted.stop() }
         let restored = try await resume(pi, on: restarted, env: ["STUB_PI_MESSAGES_FILE": messages.path])
-        _ = try await restored.ready()
+        let ready = try await restored.ready()
         try await restored.historySettled()
+        let expectedSession = restored.sessionID, expectedConversation = ready.piSessionID
+        let receiptState = try await restored.thread { thread in
+            (thread.session.id == expectedSession, thread.session.isAlive, thread.isServable, !thread.historyUnread,
+             thread.piSessionID == expectedConversation,
+             thread.items.contains { $0.entry.id == operation }, thread.operationsByEntry.values.contains(operation),
+             thread.origins.values.contains { $0.operationID == operation }, thread.history.contains { $0.operationID == operation })
+        }
+        if afterSend {
+            #expect(receiptState.0 && receiptState.1 && receiptState.2 && receiptState.3 && receiptState.4,
+                    "The restarted worker must have a readable live session before receipt reconciliation: \(receiptState)")
+            #expect(receiptState.5 || receiptState.6 || receiptState.7 || receiptState.8,
+                    "The operation receipt must survive in the queue, transcript, or origin mapping: \(receiptState)")
+        }
         let hosting = ThreadHosting(defaults: {
             ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
                                    worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
