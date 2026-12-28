@@ -801,6 +801,11 @@ final class CodexBridge: ToolHookAdapter {
             data["thinkingLevel"] = effort ?? current?.defaultEffort
             try respond(frame, data)
         case "get_messages": try respond(frame, conversation.transcript.page(frame))
+        case "get_image":
+            guard let hash = frame["sha256"] as? String, let image = conversation.image(sha256: hash) else {
+                return try respond(frame, error: "That image is not in this thread.")
+            }
+            try respond(frame, ["mimeType": image.mimeType, "data": image.data])
         case "get_session_stats": try respond(frame, stats)
         case "register_commands":
             hostCommands = frame["commands"] as? [CodexFrame] ?? []

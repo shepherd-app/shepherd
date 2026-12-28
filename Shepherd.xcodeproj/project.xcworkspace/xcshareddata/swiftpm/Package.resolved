@@ -1,5 +1,5 @@
 {
-  "originHash" : "5a1cbfae0476f091c131d2daa2ab0a45f95bb89c9b0117db8c51391d9d84a301",
+  "originHash" : "6ec9474d75cd29de69b641b8cd2d402f640fa71edc2a1fe1a6668a0da86c562f",
   "pins" : [
     {
       "identity" : "fluidaudio",
@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/bailycase/kestrel",
       "state" : {
-        "revision" : "a5a914d7d4d84ffd9d5962c809858022bd2570e9",
-        "version" : "0.1.21"
+        "revision" : "39d0c5e3c08902aa925df94af77fef56cc000222",
+        "version" : "0.1.22"
       }
     },
     {

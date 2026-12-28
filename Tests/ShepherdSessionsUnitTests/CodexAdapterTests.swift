@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 import ShepherdCore
@@ -8,6 +9,12 @@ import ShepherdRemote
 /// Frames as `codex app-server` 0.154.0's generated types shape them. No CLI, account or service is involved.
 @Suite("Codex session protocol")
 struct CodexAdapterTests {
+    private static func png(width: Int = 8, height: Int = 8) -> Data {
+        let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,
+                                      hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        return bitmap.representation(using: .png, properties: [:])!
+    }
+
     final class Fixture {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("codex-\(UUID())")
         var host = [CodexFrame]()
@@ -1443,6 +1450,70 @@ struct CodexAdapterTests {
         #expect(((shell?["content"] as? [CodexFrame])?.first?["text"] as? String) == "no\nCommand exited with code 1")
         #expect(fixture.messages.first?["role"] as? String == "user")
         #expect(fixture.events("agent_start").count == 1 && fixture.events("agent_settled").count == 1)
+    }
+
+    @Test func computerUseMCPImagesStayInModelHistoryAndCanBeFetchedAfterReopen() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.send(bridge, "read Safari", id: "1")
+        try fixture.begin(bridge, turn: "t")
+        try fixture.read(bridge, turn: "t")
+
+        let data = Self.png(), base64 = data.base64EncodedString()
+        let content: [CodexFrame] = [["type": "text", "text": "Window state"],
+                                     ["type": "image", "mimeType": "image/png", "data": base64]]
+        try fixture.item(bridge, "item/completed", turn: "t", [
+            "type": "mcpToolCall", "id": "screen", "server": "shepherd", "tool": "get_window_state", "status": "completed",
+            "arguments": ["app": "Safari"], "result": ["content": content],
+        ])
+        try fixture.item(bridge, "item/completed", turn: "t", ["type": "agentMessage", "id": "answer", "text": "Done."])
+        try fixture.complete(bridge, turn: "t")
+
+        let ended = try #require(fixture.events("tool_execution_end").first { $0["toolCallId"] as? String == "screen" })
+        let hostContent = try #require((ended["result"] as? CodexFrame)?["content"] as? [CodexFrame])
+        #expect(hostContent.count == 2 && hostContent[1]["type"] as? String == "image")
+        #expect(hostContent[1]["mimeType"] as? String == "image/png" && hostContent[1]["data"] as? String == base64)
+        let saved = try #require(fixture.messages.first { $0["role"] as? String == "toolResult" })
+        let savedContent = try #require(saved["content"] as? [CodexFrame])
+        #expect(savedContent.count == 2 && savedContent[1]["data"] as? String == base64,
+                "the screenshot remains in Codex's existing transcript for the model")
+        let transcript = try AdapterTranscript(home: fixture.directory, session: "thread")
+        let transcriptBytes = try Data(contentsOf: transcript.file)
+
+        let hash = try #require(ThreadImages.inspect(mimeType: "image/png", base64: base64)?.meta.hash)
+        try bridge.receiveHost(["type": "get_image", "id": "image", "sha256": hash])
+        let reply = try #require(fixture.response("image")?["data"] as? CodexFrame)
+        #expect(reply["mimeType"] as? String == "image/png" && reply["data"] as? String == base64)
+
+        let reopened = try fixture.resume()
+        try reopened.receiveHost(["type": "get_image", "id": "image-reopened", "sha256": hash])
+        let replayed = try #require(fixture.response("image-reopened")?["data"] as? CodexFrame)
+        #expect(replayed["mimeType"] as? String == "image/png" && replayed["data"] as? String == base64)
+        #expect(try Data(contentsOf: transcript.file) == transcriptBytes, "inspection reads existing transcript pixels without persisting another copy")
+
+        let foreign = Fixture()
+        let foreignBridge = try foreign.open()
+        try foreign.send(foreignBridge, "read another thread", id: "foreign-prompt")
+        try foreign.begin(foreignBridge, turn: "foreign-turn")
+        try foreign.read(foreignBridge, turn: "foreign-turn")
+        let foreignData = Self.png(width: 9), foreignBase64 = foreignData.base64EncodedString()
+        try foreign.item(foreignBridge, "item/completed", turn: "foreign-turn", [
+            "type": "mcpToolCall", "id": "foreign-screen", "server": "shepherd", "tool": "get_window_state", "status": "completed",
+            "arguments": ["app": "Safari"],
+            "result": ["content": [["type": "image", "mimeType": "image/png", "data": foreignBase64]] as [CodexFrame]],
+        ])
+        try foreign.complete(foreignBridge, turn: "foreign-turn")
+        let foreignHash = try #require(ThreadImages.inspect(mimeType: "image/png", base64: foreignBase64)?.meta.hash)
+        try reopened.receiveHost(["type": "get_image", "id": "foreign-image", "sha256": foreignHash])
+        let deniedForeign = try #require(fixture.response("foreign-image"))
+        #expect(deniedForeign["success"] as? Bool == false && (deniedForeign["data"] as? CodexFrame)?.isEmpty == true,
+                "a hash present only in another thread cannot fetch its image")
+
+        let foreignTranscript = try AdapterTranscript(home: foreign.directory, session: "thread")
+        try reopened.receiveHost(["type": "get_image", "id": "file-path", "sha256": foreignTranscript.file.path])
+        let deniedPath = try #require(fixture.response("file-path"))
+        #expect(deniedPath["success"] as? Bool == false && (deniedPath["data"] as? CodexFrame)?.isEmpty == true,
+                "image lookup rejects filesystem paths instead of reading arbitrary files")
     }
 
     @Test func aCompactionTurnIsNotAnAnswer() throws {

@@ -234,5 +234,30 @@ struct TurnTests {
         #expect(second.flatMap(\.thoughts).map(\.text) == ["It moved."])
     }
 
+    @Test func computerUseScreenshotsStayWithRepeatedActionsAcrossReplay() throws {
+        func shot(_ id: String, _ tool: String, _ imageID: String) -> NativeThreadMessage {
+            var result = F.tool(tool, args: #"{"app":"Safari"}"#, id: "entry-\(id)", callID: id)
+            result.blocks = [Self.named(imageID)]
+            return result
+        }
+        let messages = [shot("1", "get_window_state", "shot-1"), shot("2", "click", "shot-2"),
+                        shot("3", "get_window_state", "shot-3"), F.assistant("Done.", id: "reply")]
+
+        func check(_ messages: [NativeThreadMessage]) throws {
+            let presentation = nativeTurnPresentation(messages, live: false)
+            let activity = try #require(presentation.items.compactMap { item -> [NativeActivityBurst]? in
+                if case .activity(_, let bursts) = item { bursts } else { nil }
+            }.flatMap { $0 }.first)
+            #expect(activity.calls.map(\.toolCallID) == ["1", "2", "3"])
+            #expect(activity.calls.map { $0.observationImages.map(\.id) } == [["shot-1"], ["shot-2"], ["shot-3"]])
+            #expect(presentation.items.filter { if case .images = $0 { true } else { false } }.isEmpty,
+                    "computer-use screenshots belong to their activity calls")
+        }
+
+        try check(messages)
+        let reopened = try JSONDecoder().decode([NativeThreadMessage].self, from: JSONEncoder().encode(messages))
+        try check(reopened)
+    }
+
     // MARK: The neutral count (ThreadImagesSent, ThreadImagesReceived)
 }
