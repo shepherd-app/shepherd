@@ -57,6 +57,7 @@ struct ExtensionMessageTests {
         .projectPublish(id: 76, agentID: agent, request: .eligibility),
         .orchestrator(id: 85, agent: agent, request: .status(work: nil)),
         .orchestrator(id: 86, agent: agent, request: .status(work: 3)),
+        .orchestrator(id: 92, agent: agent, request: .status(work: 3, report: 2, offset: 8192)),
         .orchestrator(id: 87, agent: agent, request: .dispatch(work: [
             .init(title: "Fix the badge", brief: "Do it"),
             .init(title: "Then this", brief: "And this", kind: .research, project: "Shop", model: "p/m", thinking: .high, speed: .standard, after: ["Fix the badge"]),

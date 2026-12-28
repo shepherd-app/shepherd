@@ -52,6 +52,49 @@ import ShepherdCore
         #expect(OrchestratorWake.reserve(&rebooted, reconcile: true, newID: UUID()) == nil)
     }
 
+    @Test func abandonedReportsAreBudgetedAndOnlyOwnedFilesAreSwept() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let store = OrchestratorReports(root: root, owner: worker, archive: UUID())
+        func append() throws {
+            try store.append(reviewer: 2, thread: worker, target: 1, head: nil, status: .finished, body: "findings")
+        }
+        try append()
+        let dir = store.directory
+        let report = dir.appendingPathComponent("001-2.report")
+        func temp() -> URL { dir.appendingPathComponent(UUID().uuidString) }
+        let orphan = temp(), unknown = temp(), linked = temp(), symlink = temp(), unsafe = temp()
+        let arbitrary = dir.appendingPathComponent("personal.report")
+        try fm.copyItem(at: report, to: orphan)
+        try fm.copyItem(at: report, to: unsafe)
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: unsafe.path)
+        let external = root.appendingPathComponent("external")
+        try fm.copyItem(at: report, to: external)
+        try fm.linkItem(at: external, to: linked)
+        try fm.createSymbolicLink(at: symlink, withDestinationURL: external)
+        for url in [unknown, arbitrary] {
+            try Data("unrelated".utf8).write(to: url)
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        }
+        try OrchestratorReports.prune(root: root, keeping: [dir.lastPathComponent])
+        #expect(!fm.fileExists(atPath: orphan.path))
+        #expect(fm.fileExists(atPath: report.path))
+        try OrchestratorReports.prune(root: root, keeping: [])
+        #expect(!fm.fileExists(atPath: report.path))
+        for url in [external, linked, symlink, unknown, arbitrary, unsafe] { #expect(fm.fileExists(atPath: url.path)) }
+        try fm.removeItem(at: symlink)
+        for _ in 0..<4 {
+            let reserved = temp()
+            try Data("partial".utf8).write(to: reserved)
+            let handle = try FileHandle(forWritingTo: reserved)
+            try handle.truncate(atOffset: 8 * 1024 * 1024)
+            try handle.close()
+        }
+        #expect(throws: OrchestratorRefusal.self) { try append() }
+    }
+
     @Test func exhaustedReminderNamesHumanDecisionInsteadOfStrandedReviewer() throws {
         var lead = try fixture()
         let draft = OrchestratorWork.Draft(title: "Reader", brief: "Read", spaceID: space, reviews: 1)

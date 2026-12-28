@@ -265,6 +265,7 @@ extension SessionServer {
                                     initialPrompt: request.initialPrompt, initialImages: request.initialImages,
                                     serviceTier: request.serviceTier)
         config.requestedThinking = request.thinkingPicked ? request.thinking : nil
+        config.openingReview = request.openingReview
         config.initialName = request.name
         config.piSessionID = request.piSessionID
         config.reservedAgentID = request.agentID
