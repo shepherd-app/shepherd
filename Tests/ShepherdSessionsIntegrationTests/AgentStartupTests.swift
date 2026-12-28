@@ -597,7 +597,7 @@ struct AgentStartupTests {
         var (agent, tab, pane) = admission.config.thread(id: id, in: server.state, defaultServiceTier: .standard)
         agent.engine = admission.engine
         try await server.addAgent(agent, withTab: tab)
-        let fence = LaunchFence(agent: agent, pane: pane, key: try #require(admission.key), resume: nil)
+        let fence = LaunchFence(agent: agent, pane: pane, key: try #require(admission.key), resume: nil, kestrelResume: admission.kestrelResume)
         try fence.check(in: server.state, offer: server.harnessOffer)
         let auth = host.dir.appendingPathComponent("account.json")
         let exclusions = host.dir.appendingPathComponent("excluded.json")
@@ -1050,7 +1050,7 @@ struct AgentStartupTests {
         var (agent, tab, pane) = admission.config.thread(id: id, in: server.state, defaultServiceTier: .standard)
         agent.engine = admission.engine
         try await server.addAgent(agent, withTab: tab)
-        let fence = LaunchFence(agent: agent, pane: pane, key: try #require(admission.key), resume: nil)
+        let fence = LaunchFence(agent: agent, pane: pane, key: try #require(admission.key), resume: nil, kestrelResume: admission.kestrelResume)
         try fence.check(in: server.state, offer: server.harnessOffer)
         switch mutation {
         case "signOut": try FileManager.default.removeItem(at: auth)

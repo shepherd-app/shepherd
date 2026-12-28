@@ -291,15 +291,15 @@ struct LaunchReadinessTests {
         try Data("installed transcript".utf8).write(to: file)
         let proof = try #require(FileStamp(file).map { PiResume(file: file, stamp: $0) })
         // Valid control: the install's own bytes under the check's own authority pass.
-        try LaunchFence.checkAuthority(key: key, resume: proof, offer: offer)
+        try LaunchFence.checkAuthority(key: key, resume: proof, kestrelResume: nil, offer: offer)
         // The transcript changed after the install: refused.
         try Data("installed transcript, edited".utf8).write(to: file, options: .atomic)
-        #expect(throws: AgentStartFailure.self) { try LaunchFence.checkAuthority(key: key, resume: proof, offer: offer) }
+        #expect(throws: AgentStartFailure.self) { try LaunchFence.checkAuthority(key: key, resume: proof, kestrelResume: nil, offer: offer) }
         // The authority changed after the check (fresh proof, so only the key is stale): refused.
         let restamped = try #require(FileStamp(file).map { PiResume(file: file, stamp: $0) })
-        try LaunchFence.checkAuthority(key: key, resume: restamped, offer: offer)
+        try LaunchFence.checkAuthority(key: key, resume: restamped, kestrelResume: nil, offer: offer)
         var staleAuthority = key
         staleAuthority.catalog = PiModelCatalog.LaunchIdentity(generation: -1, version: nil, inputs: [], settings: nil)
-        #expect(throws: AgentStartFailure.self) { try LaunchFence.checkAuthority(key: staleAuthority, resume: restamped, offer: offer) }
+        #expect(throws: AgentStartFailure.self) { try LaunchFence.checkAuthority(key: staleAuthority, resume: restamped, kestrelResume: nil, offer: offer) }
     }
 }

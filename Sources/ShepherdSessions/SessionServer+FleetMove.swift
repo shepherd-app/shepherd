@@ -188,10 +188,12 @@ extension SessionServer {
             let admission = try await launchAdmission(config, id: agentID)
             // The carried authority alone, before the tombstone is revived: a changed sign-in or transcript refuses here,
             // with the thread still live where it was, instead of reviving a thread whose start would fail it.
-            try LaunchFence.checkAuthority(key: admission.key, resume: admission.resume, offer: harnessOffer)
+            try LaunchFence.checkAuthority(key: admission.key, resume: admission.resume,
+                                           kestrelResume: admission.kestrelResume, offer: harnessOffer)
             try await reviveMovedThread(agentID, request: request, moved: moved, space: space, cwd: cwd, branch: branch,
                                         admitted: admission.config, engine: admission.engine)
-            await startThreadPi(agentID, hosting: hosting, key: admission.key, resume: admission.resume)
+            await startThreadPi(agentID, hosting: hosting, key: admission.key, resume: admission.resume,
+                                kestrelResume: admission.kestrelResume)
             return agentID
         }
         do {
