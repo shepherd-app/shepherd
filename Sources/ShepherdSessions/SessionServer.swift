@@ -3289,7 +3289,7 @@ public final class SessionServer: @unchecked Sendable {
                     }
                     for i in state.agents.indices {
                         if staleReviews, var lead = state.agents[i].orchestrator {
-                            lead.recoverInterruptedReviews(at: Date())
+                            lead.recoverInterruptedReviews(at: Date(), existingThreads: Set(state.agents.map(\.id)))
                             for item in lead.work where item.reviewMark?.action == .readyToMerge {
                                 if let thread = item.threadID { lead.lookupUnavailable(thread) }
                             }

@@ -110,10 +110,22 @@ struct OrchestratorReports: Sendable {
             total += Int(info.st_size)
         }
         guard total <= 32 * 1024 * 1024 else { throw Self.unavailable }
-        // Bump first so a crash leaves a gap, never a reuse or a collision (the exclusive
-        // rename below still guards a lost counter against an existing file).
-        let floor = existing.compactMap(Self.number(of:)).max().map { $0 + 1 } ?? 1
-        let next = max(floor, (try? Self.readCounter(fd)) ?? floor)
+        // The counter issues numbers, never the file floor: if the highest file vanished with
+        // an unreadable counter, max-plus-one would reuse its number for a different operation.
+        // A counter below the floor is tampering, not history. Refuse either ambiguity; only a
+        // fresh directory may start at one. Reads never need the counter, so legacy pages work.
+        // Bump first so a crash leaves a gap, never a reuse or a collision.
+        let numbered = existing.compactMap(Self.number(of:))
+        let floor = numbered.max().map { $0 + 1 } ?? 1
+        let next: Int
+        if let counter = try? Self.readCounter(fd) {
+            guard counter >= floor else { throw Self.unavailable }
+            next = counter
+        } else if numbered.isEmpty {
+            next = 1
+        } else {
+            throw Self.unavailable
+        }
         try Self.writeCounter(fd, next + 1)
         let name = String(format: "%03d", next) + "-\(reviewer).report"
         let temp = UUID().uuidString
@@ -127,6 +139,14 @@ struct OrchestratorReports: Sendable {
         try file.close()
         guard renameatx_np(fd, temp, fd, name, UInt32(RENAME_EXCL)) == 0 else { throw Self.unavailable }
         renamed = true
+    }
+
+    /// The first report number the work row can actually read: the target's view spans every
+    /// reviewer, a reviewer's only its own files, and gaps stay gaps in both.
+    func first(work: OrchestratorWork) -> Int? {
+        guard work.reviewArchive == archive,
+              let names = try? files().filter({ work.reviews == nil || $0.hasSuffix("-\(work.id).report") }) else { return nil }
+        return names.compactMap(Self.number(of:)).min()
     }
 
     func page(work: OrchestratorWork, number: Int, offset: Int) throws -> Page {

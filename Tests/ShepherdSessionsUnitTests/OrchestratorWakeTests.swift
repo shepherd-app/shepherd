@@ -165,6 +165,120 @@ import ShepherdCore
         #expect(try reread.page(work: target, number: 4, offset: 0).text == "E")
     }
 
+    @Test func highestRemovedWithUnreadableCounterRefusesAppendButKeepsReads() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        var lead = OrchestratorLead()
+        try lead.add(.init(title: "Fix", brief: "Build", spaceID: space), at: now)
+        _ = lead.claim(1, thread: worker, branch: "target", at: now)
+        _ = lead.started(1, thread: worker, model: nil)
+        lead.turnEnded(worker, text: "Built", pullRequest: nil, at: now)
+        let second = try lead.add(.init(title: "Read", brief: "Check", spaceID: space, reviews: 1), at: now)
+        _ = lead.claim(second, thread: AgentID(), branch: "r", at: now)
+        let archive = try #require(lead[second]?.reviewArchive)
+        let store = OrchestratorReports(root: root, owner: worker, archive: archive)
+        try store.append(reviewer: second, thread: worker, target: 1, head: nil, status: .finished, body: "A")
+        try store.append(reviewer: second, thread: worker, target: 1, head: nil, status: .finished, body: "B")
+        try store.append(reviewer: second, thread: worker, target: 1, head: nil, status: .finished, body: "C")
+        let dir = store.directory
+        try fm.removeItem(at: dir.appendingPathComponent("003-\(second).report"))
+        try fm.removeItem(at: dir.appendingPathComponent("next"))
+        let target = try #require(lead[1])
+        #expect(throws: OrchestratorRefusal.self) {
+            try store.append(reviewer: second, thread: worker, target: 1, head: nil, status: .finished, body: "D")
+        }
+        #expect(!fm.fileExists(atPath: dir.appendingPathComponent("003-\(second).report").path))
+        #expect(try store.page(work: target, number: 1, offset: 0).text == "A")
+        #expect(try store.page(work: target, number: 2, offset: 0).text == "B")
+    }
+
+    @Test func tamperedLowCounterRefusesAppend() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let store = OrchestratorReports(root: root, owner: worker, archive: UUID())
+        try store.append(reviewer: 2, thread: worker, target: 1, head: nil, status: .finished, body: "A")
+        try store.append(reviewer: 2, thread: worker, target: 1, head: nil, status: .finished, body: "B")
+        try Data("1\n".utf8).write(to: store.directory.appendingPathComponent("next"))
+        #expect(throws: OrchestratorRefusal.self) {
+            try store.append(reviewer: 2, thread: worker, target: 1, head: nil, status: .finished, body: "C")
+        }
+        #expect(fm.fileExists(atPath: store.directory.appendingPathComponent("002-2.report").path))
+    }
+
+    @Test func freshDirectoryStartsAtOneWithoutCounter() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let store = OrchestratorReports(root: root, owner: worker, archive: UUID())
+        try store.append(reviewer: 2, thread: worker, target: 1, head: nil, status: .finished, body: "A")
+        #expect(fm.fileExists(atPath: store.directory.appendingPathComponent("001-2.report").path))
+        #expect(fm.fileExists(atPath: store.directory.appendingPathComponent("next").path))
+        let reread = OrchestratorReports(root: root, owner: worker, archive: store.archive)
+        try reread.append(reviewer: 2, thread: worker, target: 1, head: nil, status: .finished, body: "B")
+        #expect(fm.fileExists(atPath: store.directory.appendingPathComponent("002-2.report").path))
+    }
+
+    @Test func pagedNavigationSkipsGaps() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        var lead = OrchestratorLead()
+        try lead.add(.init(title: "Fix", brief: "Build", spaceID: space), at: now)
+        _ = lead.claim(1, thread: worker, branch: "target", at: now)
+        _ = lead.started(1, thread: worker, model: nil)
+        lead.turnEnded(worker, text: "Built", pullRequest: nil, at: now)
+        let second = try lead.add(.init(title: "Read", brief: "Check", spaceID: space, reviews: 1), at: now)
+        _ = lead.claim(second, thread: AgentID(), branch: "r", at: now)
+        let archive = try #require(lead[second]?.reviewArchive)
+        let store = OrchestratorReports(root: root, owner: worker, archive: archive)
+        for body in ["A", "B", "C", "D"] {
+            try store.append(reviewer: second, thread: worker, target: 1, head: nil, status: .finished, body: body)
+        }
+        try fm.removeItem(at: store.directory.appendingPathComponent("001-\(second).report"))
+        try fm.removeItem(at: store.directory.appendingPathComponent("003-\(second).report"))
+        let target = try #require(lead[1])
+        let page = try store.page(work: target, number: 2, offset: 0)
+        #expect(page.text == "B" && page.count == 2)
+        #expect(page.render(in: lead).contains("Next: report 4, offset 0."))
+        let last = try store.page(work: target, number: 4, offset: 0)
+        #expect(last.text == "D" && !last.render(in: lead).contains("Next:"))
+    }
+
+    @Test func firstAccessibleReportRespectsViewAndGaps() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        var lead = OrchestratorLead()
+        try lead.add(.init(title: "Fix", brief: "Build", spaceID: space), at: now)
+        _ = lead.claim(1, thread: worker, branch: "target", at: now)
+        _ = lead.started(1, thread: worker, model: nil)
+        lead.turnEnded(worker, text: "Built", pullRequest: nil, at: now)
+        let second = try lead.add(.init(title: "Read", brief: "Check", spaceID: space, reviews: 1), at: now)
+        let reader = AgentID()
+        _ = lead.claim(second, thread: reader, branch: "r2", at: now)
+        lead.turnEnded(reader, text: "Read", pullRequest: nil, at: now)
+        let third = try lead.add(.init(title: "Recheck", brief: "Check", spaceID: space, reviews: 1), at: now)
+        _ = lead.claim(third, thread: AgentID(), branch: "r3", at: now)
+        let archive = try #require(lead[second]?.reviewArchive)
+        let store = OrchestratorReports(root: root, owner: worker, archive: archive)
+        #expect(store.first(work: try #require(lead[1])) == nil)
+        try store.append(reviewer: second, thread: worker, target: 1, head: nil, status: .finished, body: "A")
+        try store.append(reviewer: third, thread: worker, target: 1, head: nil, status: .finished, body: "C")
+        try fm.removeItem(at: store.directory.appendingPathComponent("001-\(second).report"))
+        #expect(store.first(work: try #require(lead[1])) == 2)
+        #expect(store.first(work: try #require(lead[second])) == nil)
+        #expect(store.first(work: try #require(lead[third])) == 2)
+        let foreign = OrchestratorReports(root: root, owner: worker, archive: UUID())
+        #expect(foreign.first(work: try #require(lead[1])) == nil)
+    }
+
     @Test func exhaustedReminderNamesHumanDecisionInsteadOfStrandedReviewer() throws {
         var lead = try fixture()
         let draft = OrchestratorWork.Draft(title: "Reader", brief: "Read", spaceID: space, reviews: 1)

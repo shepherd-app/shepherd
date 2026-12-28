@@ -1153,6 +1153,88 @@ struct OrchestratorDeskTests {
         #expect(started[2]?.reviewArchive == archive)
     }
 
+    @Test func statusDetailPointsAtFirstAccessibleReport() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        let server = s.h.server
+        try await s.dispatch(.init(title: "Fix", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        _ = try await s.news("W1")
+        try await s.dispatch(.init(title: "Review", brief: "stall", reviews: 1))
+        try await s.runs(2)
+        let reader = try #require(s.thread(2)?.id)
+        let token = try #require(s.record[2]?.reviewOperations?.first)
+        func reply(_ body: String) -> RPCMessage {
+            .init(role: "assistant", content: [.text(body)], stopReason: "stop")
+        }
+        server.queue.sync {
+            server.keepReviewReply(reply("First"), dispatch: .init(thread: reader, token: token), final: false)
+        }
+        await server.flushReviewReports()
+        server.queue.sync {
+            server.keepReviewReply(reply("Second"), dispatch: .init(thread: reader, token: token), final: true)
+        }
+        await server.flushReviewReports()
+        let archive = try #require(s.record[2]?.reviewArchive)
+        let reports = OrchestratorReports(root: s.h.dir, owner: s.lead, archive: archive)
+        try FileManager.default.removeItem(at: reports.directory.appendingPathComponent("001-2.report"))
+        let reviewerDetail = try await s.desk.perform(.status(work: 2), from: s.lead)
+        #expect(reviewerDetail.contains("report: 2) to read from the beginning"))
+        let targetDetail = try await s.desk.perform(.status(work: 1), from: s.lead)
+        #expect(targetDetail.contains("report: 2) to read from the beginning"))
+    }
+
+    @Test func createdButUnstartedReviewKeepsThreadAfterRestart() async throws {
+        let s = try await Setup()
+        var stopped = false
+        defer { if !stopped { s.stop() } }
+        try await s.dispatch(.init(title: "Fix", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        _ = try await s.news("W1")
+        try await eventuallyOnMain("acknowledged") { s.record.updates.isEmpty }
+        // Crash image between thread creation and started(): the reviewer thread
+        // record exists, the brief is still held, and a send claim is in flight.
+        // The host replays the mutation before committing: fixed inputs, or it never settles.
+        let phantom = AgentID(), token = UUID(), now = Date()
+        let space = try #require(s.record[1]?.spaceID)
+        let home = try #require(s.h.server.state.agents.first { $0.id == s.lead })
+        try await s.h.server.commitStateOffQueue { state in
+            let i = try #require(state.agents.firstIndex { $0.id == s.lead })
+            var lead = try #require(state.agents[i].orchestrator)
+            let id = try lead.add(.init(title: "Read", brief: "Read it", spaceID: space, reviews: 1), at: now)
+            guard lead.claim(id, thread: phantom, branch: "r", reviewToken: token, at: now) else {
+                throw OrchestratorRefusal("Claim lost")
+            }
+            state.agents[i].orchestrator = lead
+            // No pane: a crash between creation and started() leaves the record unmounted.
+            state.agents.append(Agent(id: phantom, name: "Review", spaceID: space, tabID: home.tabID))
+        }
+        let folder = s.h.dir
+        s.stopServer(keepFiles: true)
+        stopped = true
+        defer { try? FileManager.default.removeItem(at: s.root) }
+        let restarted = try ScratchServer(dir: folder)
+        defer { restarted.stop() }
+        restarted.server.serveThreads(s.hosting)
+        restarted.server.serveOrchestrators(s.hosting)
+        func reloaded() -> OrchestratorLead? {
+            restarted.server.state.agents.first { $0.id == s.lead }?.orchestrator
+        }
+        // Not requeued: the persisted thread may be live, so recovery asks the person.
+        let kept = try #require(reloaded())
+        #expect(kept[2]?.state == .needsYou && kept[2]?.threadID == phantom)
+        #expect(kept[2]?.reviewOperations == nil)
+        #expect(kept.updates.contains { $0.work == 2 })
+        // And the desk never launches a duplicate for it.
+        let desk = try #require(restarted.server.orchestratorDesk)
+        await desk.tick()
+        try await Task.sleep(for: .seconds(2))
+        #expect(reloaded()?[2]?.threadID == phantom)
+        #expect(restarted.server.state.agents.filter { $0.id != s.lead }.count == 2)
+    }
+
     @Test func anOrdinaryThreadCannotDispatch() async throws {
         let s = try await Setup()
         defer { s.stop() }

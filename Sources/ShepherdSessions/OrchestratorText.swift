@@ -50,13 +50,13 @@ enum OrchestratorText {
         return lines.joined(separator: "\n")
     }
 
-    static func detail(_ item: OrchestratorWork, in lead: OrchestratorLead, agents: [Agent], lastMessage: String?) -> String {
+    static func detail(_ item: OrchestratorWork, in lead: OrchestratorLead, agents: [Agent], lastMessage: String?, firstReport: Int? = nil) -> String {
         var lines = [line(item, in: lead, agents: agents)]
         if let branch = item.branch { lines.append("Branch: \(branch)") }
         if let url = item.pullRequest?.url { lines.append("Pull request: \(url)") }
         if let thread = item.threadID { lines.append("Thread: \(thread.rawValue)") }
         if item.reviewArchive != nil {
-            lines.append("Review reports: orchestrator_status(work: \(item.id), report: 1) to read from the beginning.")
+            lines.append("Review reports: orchestrator_status(work: \(item.id), report: \(firstReport ?? 1)) to read from the beginning.")
         }
         if item.reviewStorageFailed == true { lines.append(OrchestratorReports.unavailable.description) }
         if item.reviewRounds > 0 { lines.append("Reviews: \(item.reviewRounds) of \(OrchestratorLead.reviewLimit)") }

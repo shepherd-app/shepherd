@@ -159,7 +159,14 @@ final class OrchestratorDesk {
             guard offset == nil else { throw OrchestratorRefusal("Specify a report for this offset.") }
             if let work {
                 guard let item = current[work] else { throw OrchestratorRefusal("There is no W\(work).") }
-                return OrchestratorText.detail(item, in: current, agents: server.state.agents, lastMessage: item.reviews == nil ? item.threadID.flatMap(server.lastAssistantText) : nil)
+                var firstReport: Int?
+                if let archive = item.reviewArchive {
+                    let store = OrchestratorReports(root: server.store.url.deletingLastPathComponent(), owner: id, archive: archive)
+                    firstReport = await withCheckedContinuation { done in
+                        server.reportFiles.async { done.resume(returning: store.first(work: item)) }
+                    }
+                }
+                return OrchestratorText.detail(item, in: current, agents: server.state.agents, lastMessage: item.reviews == nil ? item.threadID.flatMap(server.lastAssistantText) : nil, firstReport: firstReport)
             }
             return OrchestratorText.board(current, agents: server.state.agents, spaces: server.state.spaces.filter { !$0.hidden }, home: server.state.agents.first { $0.id == id }?.spaceID)
         case .dispatch(let drafts):

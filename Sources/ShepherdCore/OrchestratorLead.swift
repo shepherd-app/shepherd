@@ -222,13 +222,16 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         needsPerson(thread, "Review interrupted or withdrawn. Inspect the thread before requesting a new pass.", tellLead: true, at: now)
     }
 
-    public mutating func recoverInterruptedReviews(at now: Date) {
+    public mutating func recoverInterruptedReviews(at now: Date, existingThreads: Set<AgentID>) {
         for i in work.indices {
-            // A claim whose thread was never made (brief still held) never delivered or captured
-            // anything: requeue it silently instead of billing the person or the review budget for
-            // a thread that never existed. Anything ambiguous still fails closed below.
+            // A claim whose thread was never made (brief still held, no persisted thread) never
+            // delivered or captured anything: requeue it silently instead of billing the person or
+            // the review budget for a thread that never existed. A persisted thread may be live
+            // from a crash between creation and started(): never abandon it for a duplicate.
+            // Anything ambiguous still fails closed below.
             if !stopped, work[i].brief != nil, work[i].reviewStorageFailed != true,
-               work[i].reviewWrite == nil, work[i].reviewSending == nil, work[i].reviewOperations?.isEmpty == false {
+               work[i].reviewWrite == nil, work[i].reviewSending == nil, work[i].reviewOperations?.isEmpty == false,
+               work[i].threadID.map({ !existingThreads.contains($0) }) ?? true {
                 work[i].wait(at: now)
                 continue
             }

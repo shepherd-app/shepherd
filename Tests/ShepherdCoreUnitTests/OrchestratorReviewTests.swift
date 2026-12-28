@@ -109,7 +109,7 @@ import Testing
         lead.resolveReviewSend(reviewer, token: queued, accepted: true, at: now)
         lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
         #expect(lead[id]?.reviewOperations == [opening, queued])
-        lead.recoverInterruptedReviews(at: now)
+        lead.recoverInterruptedReviews(at: now, existingThreads: [reviewer])
         lead.workingAgain(reviewer, at: now)
         #expect(lead[id]?.state == .needsYou && lead[id]?.reviewOperations == nil)
         try lead.reserveReviewSend(reviewer, token: replacement)
@@ -117,7 +117,7 @@ import Testing
         lead.withdrawReview(reviewer, token: opening, at: now)
         #expect(lead[id]?.reviewOperations == [replacement])
         _ = lead.stop(at: now)
-        lead.recoverInterruptedReviews(at: now)
+        lead.recoverInterruptedReviews(at: now, existingThreads: [reviewer])
         #expect(lead.stopped && lead[id]?.state == .stopped && lead[id]?.reviewOperations == nil)
     }
 
@@ -129,11 +129,11 @@ import Testing
         // Persist/reload before creation: the thread never existed.
         lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
         let rounds = lead[1]?.reviewRounds
-        lead.recoverInterruptedReviews(at: now)
+        lead.recoverInterruptedReviews(at: now, existingThreads: [])
         #expect(lead[id]?.state == .waiting && lead[id]?.threadID == nil)
         #expect(lead[id]?.reviewOperations == nil && lead[id]?.brief != nil)
         #expect(!lead.updates.contains { $0.work == id } && lead[1]?.reviewRounds == rounds)
-        lead.recoverInterruptedReviews(at: now)
+        lead.recoverInterruptedReviews(at: now, existingThreads: [])
         #expect(lead[id]?.state == .waiting && !lead.updates.contains { $0.work == id })
         // The requeued review starts normally with a stable archive and no new charge.
         let archive = lead[id]?.reviewArchive
@@ -142,12 +142,23 @@ import Testing
         #expect(lead[1]?.reviewRounds == rounds)
     }
 
+    @Test func createdButUnstartedThreadIsNeverAbandonedForADuplicate() throws {
+        var lead = try fixture()
+        let id = try lead.add(.init(title: "Read", brief: "Read", spaceID: space, reviews: 1), at: now)
+        _ = lead.claim(id, thread: reviewer, branch: "r", reviewToken: UUID(), at: now)
+        // Crash between creation and started(): brief still held, but the thread record exists.
+        lead.recoverInterruptedReviews(at: now, existingThreads: [reviewer])
+        #expect(lead[id]?.state == .needsYou && lead[id]?.threadID == reviewer)
+        #expect(lead[id]?.reviewOperations == nil)
+        #expect(lead.updates.contains { $0.work == id })
+    }
+
     @Test func ambiguousStartedSendStillFailsClosedBeforeCreation() throws {
         var lead = try fixture()
         let id = try lead.add(.init(title: "Read", brief: "Read", spaceID: space, reviews: 1), at: now)
         _ = lead.claim(id, thread: reviewer, branch: "r", reviewToken: UUID(), at: now)
         try lead.reserveReviewSend(reviewer, token: UUID())
-        lead.recoverInterruptedReviews(at: now)
+        lead.recoverInterruptedReviews(at: now, existingThreads: [])
         #expect(lead[id]?.reviewStorageFailed == true && lead[id]?.state == .needsYou)
         #expect(lead.updates.contains { $0.work == id })
     }
@@ -157,7 +168,7 @@ import Testing
         let id = try lead.add(.init(title: "Read", brief: "Read", spaceID: space, reviews: 1), at: now)
         _ = lead.claim(id, thread: reviewer, branch: "r", reviewToken: UUID(), at: now)
         _ = lead.stop(at: now)
-        lead.recoverInterruptedReviews(at: now)
+        lead.recoverInterruptedReviews(at: now, existingThreads: [])
         #expect(lead[id]?.state == .stopped && lead[id]?.threadID == nil)
         #expect(lead[id]?.reviewOperations == nil && lead.updates.isEmpty)
     }
