@@ -121,6 +121,47 @@ import Testing
         #expect(lead.stopped && lead[id]?.state == .stopped && lead[id]?.reviewOperations == nil)
     }
 
+    @Test func preCreationClaimRequeuesOnceAfterReload() throws {
+        var lead = try fixture()
+        let id = try lead.add(.init(title: "Read", brief: "Read", spaceID: space, reviews: 1), at: now)
+        let opening = UUID()
+        _ = lead.claim(id, thread: reviewer, branch: "r", reviewToken: opening, at: now)
+        // Persist/reload before creation: the thread never existed.
+        lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        let rounds = lead[1]?.reviewRounds
+        lead.recoverInterruptedReviews(at: now)
+        #expect(lead[id]?.state == .waiting && lead[id]?.threadID == nil)
+        #expect(lead[id]?.reviewOperations == nil && lead[id]?.brief != nil)
+        #expect(lead.updates.isEmpty && lead[1]?.reviewRounds == rounds)
+        lead.recoverInterruptedReviews(at: now)
+        #expect(lead[id]?.state == .waiting && lead.updates.isEmpty)
+        // The requeued review starts normally with a stable archive and no new charge.
+        let archive = lead[id]?.reviewArchive
+        _ = lead.claim(id, thread: reviewer, branch: "r", reviewToken: UUID(), at: now)
+        #expect(lead[id]?.reviewArchive == archive && lead[id]?.reviewOperations?.count == 1)
+        #expect(lead[1]?.reviewRounds == rounds)
+    }
+
+    @Test func ambiguousStartedSendStillFailsClosedBeforeCreation() throws {
+        var lead = try fixture()
+        let id = try lead.add(.init(title: "Read", brief: "Read", spaceID: space, reviews: 1), at: now)
+        _ = lead.claim(id, thread: reviewer, branch: "r", reviewToken: UUID(), at: now)
+        try lead.reserveReviewSend(reviewer, token: UUID())
+        lead.recoverInterruptedReviews(at: now)
+        #expect(lead[id]?.reviewStorageFailed == true && lead[id]?.state == .needsYou)
+        #expect(lead.updates.contains { $0.work == id })
+    }
+
+    @Test func stoppedPreCreationClaimClearsQuietlyWithoutRequeue() throws {
+        var lead = try fixture()
+        let id = try lead.add(.init(title: "Read", brief: "Read", spaceID: space, reviews: 1), at: now)
+        _ = lead.claim(id, thread: reviewer, branch: "r", reviewToken: UUID(), at: now)
+        _ = lead.stop(at: now)
+        lead.recoverInterruptedReviews(at: now)
+        #expect(lead[id]?.state == .stopped && lead[id]?.threadID == reviewer)
+        #expect(lead[id]?.reviewOperations == nil && lead.updates.isEmpty)
+    }
+
     @Test func obsoleteWatermarkSurvivesReviewerEvictionBeforeHeadChange() throws {
         var lead = try fixture()
         let id = try lead.add(.init(title: "Read", brief: "Read", spaceID: space, reviews: 1), at: now)

@@ -1096,6 +1096,51 @@ struct OrchestratorDeskTests {
         #expect(!fm.fileExists(atPath: reports.directory.path))
     }
 
+    @Test func preCreationClaimRequeuesAndRunsAfterRestart() async throws {
+        let s = try await Setup()
+        var stopped = false
+        defer { if !stopped { s.stop() } }
+        try await s.dispatch(.init(title: "Fix", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        // Persist a claim whose creation never ran: no thread, no started(), in one commit.
+        let phantom = AgentID(), token = UUID()
+        let space = try #require(s.record[1]?.spaceID)
+        try await s.h.server.commitStateOffQueue { state in
+            let i = try #require(state.agents.firstIndex { $0.id == s.lead })
+            var lead = try #require(state.agents[i].orchestrator)
+            let id = try lead.add(.init(title: "Read", brief: "Read it", spaceID: space, reviews: 1), at: Date())
+            guard lead.claim(id, thread: phantom, branch: "r", reviewToken: token, at: Date()) else {
+                throw OrchestratorRefusal("Claim lost")
+            }
+            state.agents[i].orchestrator = lead
+        }
+        #expect(s.record[2]?.state == .working && s.record[2]?.brief != nil)
+        let folder = s.h.dir
+        s.stop(keepFiles: true)
+        stopped = true
+        let restarted = try ScratchServer(dir: folder)
+        defer { restarted.stop() }
+        restarted.server.serveOrchestrators(s.hosting)
+        func reloaded() -> OrchestratorLead? {
+            restarted.server.state.agents.first { $0.id == s.lead }?.orchestrator
+        }
+        // Reload requeued silently: waiting, no phantom advice, budget charged once.
+        let quiet = try #require(reloaded())
+        #expect(quiet[2]?.state == .waiting && quiet[2]?.threadID == nil)
+        #expect(quiet[2]?.reviewOperations == nil && !quiet.updates.contains { $0.work == 2 })
+        #expect(quiet[1]?.reviewRounds == 1)
+        let archive = quiet[2]?.reviewArchive
+        // And the desk starts it normally with a stable archive and no new charge.
+        let desk = try #require(restarted.server.orchestratorDesk)
+        await desk.tick()
+        try await eventuallyOnMain("requeued review starts") { reloaded()?[2]?.threadID != nil }
+        let started = try #require(reloaded())
+        #expect(started[1]?.reviewRounds == 1)
+        #expect(started[2]?.threadID != nil && started[2]?.threadID != phantom)
+        #expect(started[2]?.reviewArchive == archive)
+    }
+
     @Test func anOrdinaryThreadCannotDispatch() async throws {
         let s = try await Setup()
         defer { s.stop() }

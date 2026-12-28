@@ -224,6 +224,14 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
 
     public mutating func recoverInterruptedReviews(at now: Date) {
         for i in work.indices {
+            // A claim whose thread was never made (brief still held) never delivered or captured
+            // anything: requeue it silently instead of billing the person or the review budget for
+            // a thread that never existed. Anything ambiguous still fails closed below.
+            if !stopped, work[i].brief != nil, work[i].reviewStorageFailed != true,
+               work[i].reviewWrite == nil, work[i].reviewSending == nil, work[i].reviewOperations?.isEmpty == false {
+                work[i].wait(at: now)
+                continue
+            }
             let interrupted = work[i].reviewOperations?.isEmpty == false
             work[i].reviewOperations = nil
             guard work[i].reviewWrite != nil || work[i].reviewSending != nil else {
@@ -350,13 +358,18 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     /// acknowledged), nor rows Stop All parked for Resume. The menu and the host both read this, so eligibility never differs.
     public var clearablePastWork: [OrchestratorWork] {
         // Open work pins what it builds on; parked Stop All work is paused-open, so its edges pin too: clearing
-        // under it would resume work with severed dependencies.
-        let live = work.filter { $0.state.isOpen || ($0.state == .stopped && $0.detail == Self.stoppedByPerson) }
+        // under it would resume work with severed dependencies. A reserved follow-up pins its own references
+        // the same way through capture, and a protected row is never clearable itself.
+        let live = work.filter {
+            $0.state.isOpen || ($0.state == .stopped && $0.detail == Self.stoppedByPerson) || $0.reviewSending != nil
+                || $0.reviewWrite != nil || $0.reviewOperations?.isEmpty == false
+        }
         let referenced = Set(live.flatMap { $0.after + ($0.reviews.map { [$0] } ?? []) })
         let unheard = Set(updates.map(\.work))
         return work.filter {
             [.merged, .done, .stopped].contains($0.state) && !referenced.contains($0.id) && !unheard.contains($0.id)
                 && !($0.state == .stopped && $0.detail == Self.stoppedByPerson)
+                && !$0.reviewProtected && $0.reviewOperations?.isEmpty != false
         }
     }
 
