@@ -291,6 +291,73 @@ struct ExtensionSocketTests {
         try await eventually("the registration to lapse") { !(await h.server.pushMessage(toAgent: target, text: "gone?", delivery: delivery)) }
     }
 
+    @Test func piHelperRouteRequiresItsControllerAndOnlyConsidersReadyHelperHarnesses() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        // The thread-only harness advertises the very same model. Only Kestrel can run the helper.
+        let listing = #"{"models":[{"provider":"fixture","id":"fixture"},{"provider":"fixture","id":"limited","thinkingLevels":["high"]}]}"#
+        var engine = KestrelEngine(command: ["/bin/sh", "-c", "printf '%s' '\(listing)'"], home: h.dir)
+        engine.endpointProviders = ["fixture"]
+        h.server.harnesses = [.kestrel: KestrelHarness(engine), .antigravity: StubbedHarness(id: .antigravity)]
+        _ = h.server.harnessOffer.set(["pi": false, "kestrel": true, "antigravity": true])
+        let space = Fixture.space()
+        let worker = Fixture.agent(in: space)
+        try await h.seed(Fixture.workspace([worker], space: space))
+        let client = try ExtensionClient(path: h.socketPath)
+        let request = ExtensionMessage.resolveChildModel(id: 12, agentID: worker.agent.id, model: "fixture/fixture", thinking: nil)
+        try client.send(request)
+        guard case .error(12, "child_controller", _) = try await client.reply() else { throw WireError("Unregistered lookup accepted") }
+        try client.send(.helloChildren(agentID: worker.agent.id))
+        try client.send(request)
+        #expect(try await client.reply() == .childModel(id: 12, model: "kestrel:fixture/fixture"))
+        try client.send(.resolveChildModel(id: 13, agentID: worker.agent.id, model: "fixture/fixture", thinking: "high"))
+        guard case .error(13, "child_model", let reason) = try await client.reply() else { throw WireError("Unverified effort accepted") }
+        #expect(reason.contains("Kestrel hasn't reported which levels fixture/fixture supports"))
+        try client.send(.resolveChildModel(id: 14, agentID: worker.agent.id, model: "pi:fixture/fixture", thinking: nil))
+        guard case .error(14, "child_model", _) = try await client.reply() else { throw WireError("Explicit Pi was rerouted") }
+        try client.send(.resolveChildModel(id: 15, agentID: worker.agent.id, model: "fixture/limited:low", thinking: nil))
+        guard case .error(15, "child_model", let unsupported) = try await client.reply() else { throw WireError("Unsupported suffix accepted") }
+        #expect(unsupported.contains("thinking low") && unsupported.contains("fixture/limited on Kestrel"))
+        try client.send(.resolveChildModel(id: 16, agentID: worker.agent.id, model: "fixture/limited:low", thinking: "high"))
+        #expect(try await client.reply() == .childModel(id: 16, model: "kestrel:fixture/limited"))
+        try client.send(.resolveChildModel(id: 17, agentID: worker.agent.id, model: "antigravity:google/fixture", thinking: nil))
+        guard case .error(17, "child_model", let refused) = try await client.reply() else { throw WireError("Thread-only helper accepted") }
+        #expect(refused == HostChildren.noAntigravityHelpers)
+    }
+
+    @Test func cancelledPiLookupCannotReplyOverAFreshRequest() async throws {
+        // Gate a live probe, not the picker: picker absence no longer participates in admission.
+        let h = try ScratchServer.fresh()
+        let entered = h.dir.appendingPathComponent("entered"), release = h.dir.appendingPathComponent("release")
+        defer { try? Data().write(to: release); h.stop() }
+        let script = #"""
+            : > "$1"
+            while [ -f "$1" ] && [ ! -f "$2" ]; do /bin/sleep 0.02; done
+            printf '%s' '{"models":[]}'
+            printf 'returned' > "$1"
+            """#
+        let engine = KestrelEngine(command: ["/bin/sh", "-c", script, "probe", entered.path, release.path], home: h.dir)
+        h.server.harnesses = [.kestrel: KestrelHarness(engine)]
+        _ = h.server.harnessOffer.set(["pi": false, "kestrel": true])
+        let space = Fixture.space()
+        let worker = Fixture.agent(in: space)
+        try await h.seed(Fixture.workspace([worker], space: space))
+        let client = try ExtensionClient(path: h.socketPath)
+        try client.send(.helloChildren(agentID: worker.agent.id))
+        try client.send(.resolveChildModel(id: 1, agentID: worker.agent.id, model: "kestrel:anthropic/old", thinking: nil))
+        try await eventually("lookup entered") { FileManager.default.fileExists(atPath: entered.path) }
+        try client.send(.cancelChildModel(id: 1, agentID: worker.agent.id))
+        // A barrier on the same socket: cancellation was handled before the old read returns.
+        try client.send(.resolveChildModel(id: 2, agentID: worker.agent.id, model: "unsupported:fixture/new", thinking: nil))
+        guard case .error(2, "child_model", let reason) = try await client.reply() else { throw WireError("Lookup channel was lost") }
+        #expect(reason.contains("unsupported:fixture/new"))
+        try Data().write(to: release)
+        try await eventually("cancelled probe returned") { (try? String(contentsOf: entered, encoding: .utf8)) == "returned" }
+        try client.send(.resolveChildModel(id: 1, agentID: worker.agent.id, model: "pi:fixture/fresh", thinking: nil))
+        guard case .error(1, "child_model", let message) = try await client.reply() else { throw WireError("Fresh lookup did not reply") }
+        #expect(message.contains("pi:fixture/fresh") && !message.contains("anthropic/old"))
+    }
+
     /// One children control channel per agent: a newer helloChildren replaces the old connection.
     @Test func aNewChildrenConnectionReplacesTheOldOne() async throws {
         let h = try ScratchServer.fresh()

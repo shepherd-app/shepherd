@@ -784,13 +784,44 @@ class QueueTests(unittest.TestCase):
             waiter.communicate(timeout=60)
         self.assertEqual(log.read_text().split(), list("1234"))
 
-    def build(self, order, name):
+    def build(self, order, name, slots=2):
         """Another process that takes a build slot, writes its name to `order`, and keeps the slot until its stdin closes."""
-        body = (f"import sys; sys.path.insert(0, {str(ROOT / 'scripts')!r}); import machine_queue as q; q.SLOTS['build'] = 2; q.short_of_memory = lambda: False\n"
+        body = (f"import sys; sys.path.insert(0, {str(ROOT / 'scripts')!r}); import machine_queue as q; q.SLOTS['build'] = {slots}; q.short_of_memory = lambda: False\n"
                 f"with q.lane('build', {name!r}):\n open({str(order)!r}, 'a').write({name!r}); print('building', flush=True); sys.stdin.read()")
         process = self.child([sys.executable, "-c", body], stdin=subprocess.PIPE)
         self.addCleanup(process.stdin.close)
         return process
+
+    def test_build_slots_and_compiler_jobs(self):
+        for cores, memory, slots, jobs in (
+            (4, 48 << 30, 1, 2),
+            (11, 48 << 30, 1, 5),
+            (12, 16 << 30, 2, 4),
+            (15, 64 << 30, 2, 5),
+            (16, (48 << 30) - 1, 2, 6),
+            (16, 48 << 30, 3, 4),
+            (20, 64 << 30, 3, 4),
+            (24, 64 << 30, 3, 6),
+        ):
+            with self.subTest(cores=cores, memory=memory):
+                self.assertEqual(machine_queue.build_slots(cores, memory), slots)
+                with patch.object(machine_queue, "CORES", cores), patch.dict(machine_queue.SLOTS, build=slots):
+                    self.assertEqual(machine_queue.jobs(), jobs)
+                    self.assertEqual(machine_queue.capped(["xcodebuild"]), ["xcodebuild", "-jobs", str(jobs)])
+
+    def test_three_builds_share_the_first_two_slots_with_older_checkouts_and_a_fourth_waits(self):
+        order = self.directory / "builds"
+        for name in "ab":
+            self.assertEqual(self.build(order, name).stdout.readline(), "building\n")
+        third = self.build(order, "c", 3)
+        self.assertEqual(third.stdout.readline(), "building\n")
+        fourth = self.build(order, "d", 3)
+        self.assertIn("Waiting for the build lane", fourth.stdout.readline())
+        self.assertEqual(order.read_text(), "abc")
+        third.stdin.close()  # Release slot 3 while the older checkouts still hold slots 1 and 2.
+        self.assertEqual(fourth.stdout.readline(), "Got the build lane\n")
+        self.assertEqual(fourth.stdout.readline(), "building\n")
+        self.assertEqual(order.read_text(), "abcd")
 
     def test_two_builds_run_together_and_the_third_takes_the_first_slot_to_come_free(self):
         for freed in (0, 1):

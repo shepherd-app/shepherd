@@ -18,6 +18,17 @@ public struct AgentStartFailure: Error, CustomStringConvertible {
     public var description: String { message }
 }
 
+extension AgentEngine {
+    /// These adapters can omit effort. A host or space preference isn't evidence that
+    /// this account's model accepts it. Other engines keep inherited defaults.
+    func launchThinking(_ requested: ThinkingLevel?, inherited: ThinkingLevel?) -> ThinkingLevel? {
+        switch self {
+        case .codex, .muse, .claude: requested
+        default: requested ?? inherited
+        }
+    }
+}
+
 /// What a new agent starts from: New thread (⌘N), a worktree, a design, an automation.
 public struct NewAgentConfig: Sendable {
     public var spaceID: SpaceID
@@ -32,7 +43,9 @@ public struct NewAgentConfig: Sendable {
     public var coordinatorFor: ProjectID?
     public var model: String?
     /// A caller's fallback (also used for previews), not evidence of an explicit pick.
-    public var thinking: ThinkingLevel
+    public var thinking: ThinkingLevel?
+    /// A default that applies only when the resolved harness accepts inherited effort.
+    public var inheritedThinking: ThinkingLevel?
     public var requestedThinking: ThinkingLevel?
     /// Set for a saved engine/picker identity, including a legacy bare Pi row.
     public var launchEngine: AgentEngine?
@@ -90,7 +103,8 @@ public struct NewAgentConfig: Sendable {
     public var lastActiveAt: Double?
 
     public init(spaceID: SpaceID, workingDirectory: String, reservedAgentID: AgentID? = nil, coordinatorFor: ProjectID? = nil,
-                model: String? = nil, thinking: ThinkingLevel, initialPrompt: String? = nil, initialImages: [NativeImage] = [],
+                model: String? = nil, thinking: ThinkingLevel?, inheritedThinking: ThinkingLevel? = nil,
+                initialPrompt: String? = nil, initialImages: [NativeImage] = [],
                 openingReferencesPending: Bool = false, initialName: String? = nil, worktreeBranch: String? = nil,
                 worktreeBase: String? = nil, worktreePath: String? = nil, isAutomation: Bool = false,
                 piSessionID: String? = nil, designID: DesignID? = nil, serviceTier: ServiceTier? = nil,
@@ -107,6 +121,7 @@ public struct NewAgentConfig: Sendable {
         self.coordinatorFor = coordinatorFor
         self.model = model
         self.thinking = thinking
+        self.inheritedThinking = inheritedThinking
         self.initialPrompt = initialPrompt
         self.initialImages = initialImages
         self.openingReferencesPending = openingReferencesPending

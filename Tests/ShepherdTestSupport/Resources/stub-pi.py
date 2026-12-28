@@ -173,6 +173,9 @@ the agent's tier file holds at its start and before each prompt, as the extensio
 get_available_thinking_levels answers pi's reasoning set (off, minimal, low, medium, high),
 or $STUB_PI_THINKING_LEVELS: a comma list for every model, or a JSON object from model id to
 its list ("*" for the rest); "unsupported" answers as a pi without the command.
+$STUB_PI_THINKING_LEVELS_GATE holds the first levels reply while later RPCs keep running; once
+the gate file appears the reply is sent and `<gate>.replied` is written in the cwd.
+$STUB_PI_STATE_THINKING_LEVELS (a JSON list) embeds levels in get_state.
 A prompt carrying images also logs {"type": "stub-images", "count": N}.
 
 $STUB_PI_HISTORY_BYTES seeds that many bytes of prior history (see below).
@@ -355,6 +358,16 @@ def respond(cmd, command, success=True, data=None, error=None):
     if error is not None:
         r["error"] = error
     emit(r)
+
+
+def delayed_thinking_levels_reply(cmd, levels, gate):
+    wait_for_file(gate, timeout=60.0)
+    if os.environ.get("STUB_PI_LEVELS_FAILURE"):
+        respond(cmd, "get_available_thinking_levels", success=False, error="offline")
+    else:
+        respond(cmd, "get_available_thinking_levels", data={"levels": levels})
+    with open(gate + ".replied", "w") as marker:
+        marker.write("sent\n")
 
 
 STATE = {
@@ -1706,7 +1719,7 @@ def startup():
     if isinstance(config.get("children"), dict):
         threading.Thread(target=hold_children_connection, args=(config["children"],), daemon=True).start()
     delay = os.environ.get("STUB_PI_STARTUP_DELAY") or config.get("delay")
-    gate = os.environ.get("STUB_PI_STARTUP_GATE") or config.get("gate")
+    startup_gate_path = os.environ.get("STUB_PI_STARTUP_GATE") or config.get("gate")
     code = os.environ.get("STUB_PI_STARTUP_EXIT") or config.get("exit")
     new_session = os.environ.get("STUB_PI_STARTUP_NEW_SESSION") or config.get("newSession")
     message = os.environ.get("STUB_PI_STARTUP_STDERR") or config.get("stderr") or "stub-pi: failed to start"
@@ -1715,14 +1728,14 @@ def startup():
               "options": ["Yes", "No"]})
     if delay:
         time.sleep(float(delay))
-    if gate and os.environ.get("STUB_PI_STARTUP_BUSY"):
+    if startup_gate_path and os.environ.get("STUB_PI_STARTUP_BUSY"):
         deadline = time.monotonic() + 60.0
-        while time.monotonic() < deadline and not os.path.exists(gate):
+        while time.monotonic() < deadline and not os.path.exists(startup_gate_path):
             spun = time.monotonic() + 0.02
             while time.monotonic() < spun:
                 pass
-    elif gate:
-        wait_for_file(gate, timeout=60.0)
+    elif startup_gate_path:
+        wait_for_file(startup_gate_path, timeout=60.0)
     if new_session:
         args = sys.argv[1:]
         session_id = args[args.index("--session-id") + 1] if "--session-id" in args[:-1] else "stub-session"
@@ -1768,6 +1781,7 @@ fail_switched_history = False
 
 skill_refresh_reply_lost = False
 skill_commands_failed = False
+thinking_levels_gate_used = False
 history_gate_watching = False
 for raw in sys.stdin.buffer:
     line = raw.rstrip(b"\n").rstrip(b"\r")
@@ -1790,7 +1804,13 @@ for raw in sys.stdin.buffer:
         with QUEUE_LOCK:
             pending_count = len(steering) + len(follow_up)
         recovery = {} if os.environ.get("STUB_PI_RECOVERY_UNSUPPORTED") else {"checkpointRecovery": recovery_checkpoint(streaming)}
-        respond(cmd, t, data=dict(STATE, isStreaming=streaming, pendingMessageCount=pending_count, **recovery))
+        state = dict(STATE, isStreaming=streaming, pendingMessageCount=pending_count, **recovery)
+        embedded_levels = os.environ.get("STUB_PI_STATE_THINKING_LEVELS")
+        if embedded_levels is not None:
+            state["thinkingLevels"] = json.loads(embedded_levels)
+        if os.environ.get("STUB_PI_LEVELS_PENDING"):
+            state["thinkingLevelsPending"] = True
+        respond(cmd, t, data=state)
         if held_history_request is not None:
             respond(held_history_request, "get_messages", data={"messages": stale_history})
             held_history_request = None
@@ -1850,8 +1870,8 @@ for raw in sys.stdin.buffer:
                  "fence": os.environ.get("STUB_PI_RESTART_FENCE", "b" * 64), "leafID": "stub-leaf"}}
         if reason := os.environ.get("STUB_PI_RESTART_REFUSAL"):
             state = {"version": 1, "refusal": reason}
-        if gate := os.environ.get("STUB_PI_RESTART_CHECK_GATE"):
-            def delayed_restart_check(command=cmd, data=state, filename=gate):
+        if restart_gate_path := os.environ.get("STUB_PI_RESTART_CHECK_GATE"):
+            def delayed_restart_check(command=cmd, data=state, filename=restart_gate_path):
                 wait_for_file(filename)
                 respond(command, "get_restart_recovery", data=data)
             threading.Thread(target=delayed_restart_check, daemon=True).start()
@@ -1956,7 +1976,13 @@ for raw in sys.stdin.buffer:
                 levels = table.get(STATE["model"]["id"], table.get("*", []))
             else:
                 levels = [level for level in spec.split(",") if level]
-            respond(cmd, t, data={"levels": levels})
+            thinking_levels_gate_path = os.environ.get("STUB_PI_THINKING_LEVELS_GATE")
+            gated_model = os.environ.get("STUB_PI_THINKING_LEVELS_GATE_MODEL")
+            if thinking_levels_gate_path and not thinking_levels_gate_used and (not gated_model or STATE["model"]["id"] == gated_model):
+                thinking_levels_gate_used = True
+                threading.Thread(target=delayed_thinking_levels_reply, args=(cmd, levels, thinking_levels_gate_path), daemon=True).start()
+            else:
+                respond(cmd, t, data={"levels": levels})
     elif t == "set_thinking_level":
         STATE["thinkingLevel"] = cmd.get("level")
         if os.path.exists("ignore-thinking-response-once"):

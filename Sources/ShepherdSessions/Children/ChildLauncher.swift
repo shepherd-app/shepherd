@@ -32,7 +32,7 @@ struct ChildLauncher: Sendable {
         var engine: AgentEngine
         /// As that harness names it: `provider/id`.
         var model: String
-        var thinking: String
+        var thinking: String?
         var tools: [String]
         var systemPromptMode: String?
         var inheritProjectContext: Bool?
@@ -234,7 +234,7 @@ struct ChildLauncher: Sendable {
         if let relay = run.relay { env["SHEPHERD_CHILD_RELAY"] = relay }
         let trusted = PiHome.canonical(run.cwd) != PiHome.canonical(userHome)
         var words = ["--mode", "rpc", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-themes", trusted ? "--approve" : "--no-approve",
-                     "-e", bridge, "--session", Self.sessionFile(dir: run.dir, engine: .pi).path, "--model", run.model, "--thinking", run.thinking,
+                     "-e", bridge, "--session", Self.sessionFile(dir: run.dir, engine: .pi).path, "--model", run.model, "--thinking", run.thinking ?? "off",
                      "--tools", (run.tools + own).joined(separator: ","),
                      run.systemPromptMode == "replace" ? "--system-prompt" : "--append-system-prompt", run.dir.appendingPathComponent("prompt.md").path]
         if run.inheritProjectContext == false { words.append("--no-context-files") }
@@ -282,7 +282,7 @@ struct ChildLauncher: Sendable {
         if run.speed == .fast {
             throw Unavailable(description: "Fast isn't supported on this helper harness.")
         }
-        if run.thinking != "off" { words += ["--thinking", run.thinking] }
+        if let thinking = run.thinking, thinking != "off" { words += ["--thinking", thinking] }
         if let seed = run.seed { words += ["--seed-messages", seed.path] }
         if let skillsFolder { words += ["--skills", skillsFolder.path] }
         let script = KestrelLaunch.commandStartup(env) + "cd -- \(PiLaunch.quoted(run.cwd)) && exec" + words.map { " " + PiLaunch.quoted($0) }.joined()

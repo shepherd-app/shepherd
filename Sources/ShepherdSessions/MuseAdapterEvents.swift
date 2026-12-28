@@ -10,8 +10,7 @@ extension MuseBridge {
         case "session/modelChanged":
             if let id = params["modelId"] as? String { try changeContextModel(id) }
         case "session/reasoningEffortChanged":
-            let level = params["reasoningEffort"] as? String
-            thinking = level == "none" ? "off" : level
+            receiveEffort(params)
         case "usage/changed" where configuration.subscription:
             try? MuseUsage.record(params, home: configuration.home)
         case "session/contextUsage":
