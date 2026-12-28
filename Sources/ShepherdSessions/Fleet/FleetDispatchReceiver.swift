@@ -400,7 +400,13 @@ extension FleetDispatch {
                 do {
                     try await self.host.sendDesignReferences(agent, Self.prompt(for: record, branch: branch), record.designReferences)
                 } catch {
-                    await self.queue.run { self.host.terminateThread(agent) }
+                    await self.queue.run {
+                        if record.orchestratorWork == nil {
+                            let before = self.inbound[id]
+                            if !self.noteCreatedThread(id, agent), let before { self.inbound[id] = before }
+                        }
+                        self.host.terminateThread(agent)
+                    }
                     let reason = (error as? LocalizedError)?.errorDescription ?? "\(error)"
                     outcome = .failure(RemoteCreateAgentError("The thread started, but its design pieces didn't go: \(reason)"))
                 }
@@ -469,12 +475,18 @@ extension FleetDispatch {
             + "You start on \(branch); commit and push (git push -u origin \(branch)) unless the task names another branch." + tail
     }
 
-    private func prepared(_ id: UUID, _ outcome: Result<AgentID, RemoteCreateAgentError>) {
+    func prepared(_ id: UUID, _ outcome: Result<AgentID, RemoteCreateAgentError>) {
         snapshotsIn[id] = nil
         var settledAgent: AgentID?
         guard var entry = inbound[id], entry.record.state == .preparing else {
-            // Cancelled while it was being made: the thread that came out of it is stopped.
-            if case .success(let agent) = outcome { host.terminateThread(agent) }
+            // Cancelled while it was being made: the thread that came out of it is stopped. Name it on the
+            // receipt with its launch markers, so a local Stop proves its exit instead of assuming the signal
+            // landed, or stalling for markers that never come.
+            if case .success(let agent) = outcome {
+                // Already adopted (named and signalled) by the stop: do not signal it again.
+                if inbound[id]?.record.remoteAgentID != agent { host.terminateThread(agent) }
+                if inbound[id]?.record.orchestratorWork == nil { _ = noteCreatedThread(id, agent) }
+            }
             return
         }
         switch outcome {
@@ -698,13 +710,6 @@ extension FleetDispatch {
 
     private func replyAfterCommit(_ id: UUID, reply: (Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void) {
         guard commitLedger(.inbound(id)), let receipt = savedInbound[id] else { return reply(.failure(Self.writeRefusal)) }
-        reply(.success(receipt.record))
-    }
-
-    private func replyAfterCommit(_ id: UUID, reply: (Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void) {
-        guard commitLedger(.inbound(id)), let receipt = savedInbound[id] else {
-            return reply(.failure(Self.writeRefusal))
-        }
         reply(.success(receipt.record))
     }
 

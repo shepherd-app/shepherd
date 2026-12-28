@@ -445,7 +445,7 @@ extension FleetDispatch {
         record.state = .failed
         record.failure = code
         record.failureDetail = detail
-        record.cancelPending = record.targetHostID != nil && record.targetHostID != hostID ? true : nil
+        record.cancelPending = record.targetHostID != nil && record.targetHostID != hostID && record.neverSent != true ? true : nil
         record.updatedAt = now
         outbound[id] = record
         releaseSnapshot(id: id)

@@ -53,6 +53,16 @@ struct FleetDispatchRecordTests {
         #expect(record.summary.task.isEmpty && record.summary.resultText == nil && record.summary.title == record.title)
     }
 
+    @Test func neverSentDefaultsToUnknownAndStaysOutOfSummaries() throws {
+        var record = Self.record()
+        let old = try JSONDecoder().decode(FleetDispatchRecord.self, from: JSONEncoder().encode(record))
+        #expect(old.neverSent == nil)
+        record.neverSent = true
+        let saved = try JSONDecoder().decode(FleetDispatchRecord.self, from: JSONEncoder().encode(record))
+        #expect(saved.neverSent == true)
+        #expect(saved.summary.neverSent == nil)
+    }
+
     @Test func dispatchedFromIsWrittenOnlyWhenSetAndDecodesWithoutIt() throws {
         var agent = Agent(name: "Fix flaky test", spaceID: SpaceID(), tabID: TabID())
         let plain = String(decoding: try JSONEncoder().encode(agent), as: UTF8.self)

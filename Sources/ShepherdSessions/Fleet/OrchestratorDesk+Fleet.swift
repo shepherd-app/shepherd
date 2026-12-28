@@ -50,9 +50,9 @@ extension OrchestratorDesk {
         let claimed = try? await change(parent.id) { lead, now in
             lead.claimRemote(item.id, remote: flight.remote, model: model, thinking: thinking, at: now)
         }
-        await server.queue.run { [server] in
+        try await server.queue.runThrowing { [server] in
             guard let engine = server.fleet?.dispatch else { return }
-            if claimed == true { engine.submitWorker(flight) }
+            if claimed == true { try engine.submitWorker(flight) }
             else { engine.orchestratorReservations[flight.record.id] = nil }
         }
         return .submitted
