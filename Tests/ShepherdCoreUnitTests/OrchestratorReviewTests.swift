@@ -49,7 +49,89 @@ import Testing
         #expect(lead.awaitingAttention.isEmpty)
     }
 
-    @Test func reviewerCoverageAndBudgetFollowTheExactRevision() throws {
+    @Test(arguments: [OrchestratorWork.State.stopped, .failed])
+    func strandedReviewerDoesNotOwnTheTarget(_ outcome: OrchestratorWork.State) throws {
+        var lead = try fixture()
+        let draft = OrchestratorWork.Draft(title: "Read", brief: "Check", spaceID: space, reviews: 1)
+        var queued = draft
+        queued.after = [3]
+        let old = try lead.add(queued, at: now)
+        lead.updates.removeAll()
+        #expect(!lead.awaitingAttention.contains { $0.id == 1 })
+        #expect(throws: OrchestratorRefusal.self) { try lead.add(draft, at: now) }
+        if outcome == .failed {
+            lead.turnFailed(lead[3]!.threadID!, "Failed", at: now)
+        } else {
+            try lead.settle(3, .stopped, note: "Stopped", at: now)
+        }
+        lead.updates.removeAll()
+        #expect(lead.unattended().contains { $0.id == 1 })
+        var decided = lead
+        try decided.markReview(1, head: "abc", action: .verifying, evidence: "Build", at: now)
+        #expect(decided[old]?.state == .stopped)
+        let replacement = try lead.add(draft, at: now)
+        try lead.settle(3, .done, note: "Recovered", at: now)
+        #expect(lead.startable.map(\.id) == [replacement])
+        #expect(lead[old]?.state == .stopped)
+        #expect(!lead.awaitingAttention.contains { $0.id == 1 })
+        try lead.settle(replacement, .done, note: "Read", at: now)
+        #expect(throws: OrchestratorRefusal.self) { try lead.add(draft, at: now) }
+    }
+
+    @Test func upgradeAddsBranchOnlyReviewsToTrimmedPinnedChargesExactlyOnce() throws {
+        var lead = try fixture()
+        lead.pullRequestAbsent(a)
+        let draft = OrchestratorWork.Draft(title: "Read", brief: "Check", spaceID: space, reviews: 1)
+        let local = try lead.add(draft, at: now)
+        try lead.settle(local, .done, note: "Read branch", at: now)
+        lead.work[0].roundsByHead = ["abc": 1] // Older pinned row already trimmed.
+        let pinned = try lead.add(.init(title: "Read B", brief: "Check", spaceID: space, reviews: 2), at: now)
+        try lead.settle(pinned, .done, note: "Read def", at: now)
+        lead.work[1].roundsByHead = ["def": 1] // Same admission as the retained row.
+        for _ in 0..<2 {
+            lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+            #expect(lead[1]?.reviewRounds == 2)
+            #expect(lead[2]?.reviewRounds == 1)
+            #expect(throws: OrchestratorRefusal.self) { try lead.add(draft, at: now) }
+            lead.pullRequestSeen(a, pull, at: now)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func personHoldRetiresQueuedReviewAcrossRecovery(pinned: Bool) throws {
+        var lead = try fixture()
+        if !pinned { lead.pullRequestAbsent(a) }
+        let queued = try lead.add(.init(title: "Read", brief: "Check", spaceID: space, after: [3], reviews: 1), at: now)
+        lead.turnFailed(lead[3]!.threadID!, "Failed", at: now)
+        try lead.settle(1, .needsYou, note: "Decide", at: now)
+        lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        try lead.settle(3, .done, note: "Recovered", at: now)
+        #expect(lead[1]?.state == .needsYou)
+        #expect(lead[queued]?.state == .stopped)
+        #expect(lead.startable.isEmpty)
+        let claimed = lead.claim(queued, thread: reviewer, branch: "reader", at: now)
+        #expect(!claimed)
+    }
+
+    @Test func upgradePreservesLegacyAndPerHeadCharges() throws {
+        var lead = try fixture()
+        lead.work[0].pullRequest?.head = nil
+        lead.work[0].reviewRounds = 2
+        lead.work[1].roundsByHead = ["old": 1, "def": 1]
+        lead.work[1].reviewRounds = 1
+        var restored = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        restored.pullRequestSeen(a, pull, at: now)
+        restored.pullRequestAbsent(b)
+        restored = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(restored))
+        for id in [1, 2] {
+            #expect(restored[id]?.reviewRounds == 2)
+            let draft = OrchestratorWork.Draft(title: "Read", brief: "Check", spaceID: space, reviews: id)
+            let error = #expect(throws: OrchestratorRefusal.self) { try restored.add(draft, at: now) }
+            #expect(error?.description.contains("needs_you") == true)
+        }
+    }
+
+    @Test func reviewerCoverageFollowsRevisionButBudgetFollowsWork() throws {
         var lead = try fixture()
         let draft = OrchestratorWork.Draft(title: "Review", brief: "Read", spaceID: space, reviews: 1)
         let old = try lead.add(draft, at: now)
@@ -62,7 +144,7 @@ import Testing
         next.head = "def"
         lead.pullRequestSeen(a, next, at: now)
         #expect(lead.awaitingAttention.map(\.id).contains(1))
-        #expect(lead[1]?.reviewRounds == 0)
+        #expect(lead[1]?.reviewRounds == 1)
         let replacement = try lead.add(draft, at: now)
         #expect(lead[replacement]?.reviewingHead == "def")
         #expect(lead[old]?.reviewingHead == "abc")
@@ -71,10 +153,12 @@ import Testing
         #expect(lead.reviewStage(for: 1, agents: []) == .awaitingReview)
         lead.pullRequestSeen(a, pull, at: now)
         #expect(lead[replacement]?.state == .stopped)
-        #expect(lead[1]?.reviewRounds == 1)
+        #expect(lead[1]?.reviewRounds == 2)
         #expect(!lead.isCurrentReviewer(lead[old]!))
-        let last = try lead.add(draft, at: now)
-        try lead.settle(last, .done, note: "Read", at: now)
+        #expect(throws: OrchestratorRefusal.self) { try lead.add(draft, at: now) }
+        next.head = "ghi"
+        lead.pullRequestSeen(a, next, at: now)
+        lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
         #expect(throws: OrchestratorRefusal.self) { try lead.add(draft, at: now) }
     }
 

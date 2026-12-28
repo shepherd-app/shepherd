@@ -60,12 +60,13 @@ extension OrchestratorLead {
               !head.isEmpty, pull.head == head, !note.isEmpty else {
             throw OrchestratorRefusal("Read orchestrator_status and supply the current open PR head and concrete evidence.")
         }
-        guard !work.contains(where: { $0.reviews == id && $0.state.isOpen && isCurrentReviewer($0) }) else {
+        guard pendingReviewer(for: id) == nil else {
             throw OrchestratorRefusal("Resolve the outstanding review first.")
         }
         guard action != .readyToMerge || pull.allowsReadiness(proof) else {
             throw OrchestratorRefusal("Readiness requires a fresh open non-draft PR, no failed, unknown or pending checks, and proof: github (all passed) or local (name actual passing checks on this head).")
         }
+        retireWaitingReviews(of: id, at: now)
         let sameAction = work[index].reviewMark?.action == action
         work[index].reviewMark = .init(proof: proof, head: head, action: action, evidence: note)
         if sameAction { return }
@@ -108,14 +109,42 @@ extension OrchestratorLead {
               work[index].state != .merged else { return }
         invalidateReview(of: work[index].id)
         work[index].pullRequest = nil
-        work[index].reviewRounds = 0
+    }
+
+    /// Revision identity alone doesn't guarantee that a queued reviewer can ever start.
+    private func coversTarget(_ reviewer: OrchestratorWork) -> Bool {
+        guard reviewer.state.isOpen, isCurrentReviewer(reviewer) else { return false }
+        guard reviewer.state == .waiting else { return true }
+        var pending = reviewer.after
+        var visited = Set<Int>()
+        while let id = pending.popLast() {
+            guard visited.insert(id).inserted, let dependency = self[id] else { continue }
+            switch dependency.state {
+            case .failed, .stopped: return false
+            case .waiting: pending += dependency.after
+            default: continue
+            }
+        }
+        return true
+    }
+
+    public func pendingReviewer(for id: Int) -> OrchestratorWork? {
+        work.first { $0.reviews == id && coversTarget($0) }
+    }
+
+    /// Dependency recovery must not launch a superseded review or bypass a person hold.
+    mutating func retireWaitingReviews(of id: Int, at now: Date) {
+        for i in work.indices where work[i].reviews == id && work[i].state == .waiting {
+            work[i].obsoleteReview = true
+            work[i].set(.stopped, "Review superseded before start", at: now)
+        }
     }
 
     /// A linked reviewer owns the next event (including a failure, user question or quiet warning).
     /// Never issue a second request for its parent while that review remains open.
     var unattendedIndices: [Int] {
         guard !stopped, updates.isEmpty else { return [] }
-        let covered = Set(work.filter { $0.state.isOpen && isCurrentReviewer($0) }.compactMap(\.reviews))
+        let covered = Set(work.filter(coversTarget).compactMap(\.reviews))
         return work.indices.filter {
             let item = work[$0]
             return [.inReview, .failed].contains(item.state) && !item.reminded && !covered.contains(item.id)
