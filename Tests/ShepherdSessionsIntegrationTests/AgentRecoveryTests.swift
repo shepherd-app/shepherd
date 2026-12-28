@@ -35,7 +35,8 @@ extension Fixture {
             if change == "stop" {
                 _ = state.agents[index].orchestrator?.stop(at: now)
             } else {
-                let pr = OrchestratorPullRequest(number: 1, url: "a", merged: false, head: change == "head" ? "def" : "abc", checks: .passed)
+                let pr = OrchestratorPullRequest(number: 1, url: "a", merged: false, head: change == "head" ? "def" : "abc", checks: .passed,
+                                                 availability: change == "closed" ? .closed : .open)
                 _ = state.agents[index].orchestrator?.pullRequestSeen(target, pr, at: now)
             }
         }
@@ -95,7 +96,7 @@ struct AgentRecoveryTests {
         return PiAgent(host: host, agent: original.agent, sessionID: session.id, log: log)
     }
 
-    @Test(arguments: ["stop", "head", "checks"])
+    @Test(arguments: ["stop", "head", "checks", "closed"])
     func onlyTheDeskMayRecoverAssignedWorkers(_ change: String) async throws {
         let (pi, host) = try await restartedMidTurn()
         defer { host.stop() }

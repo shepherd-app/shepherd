@@ -73,7 +73,7 @@ final class OrchestratorDesk {
                 guard let thread = item.threadID, let status = server.state.agents.first(where: { $0.id == thread })?.status else { continue }
                 switch status {
                 case .working, .blocked: working.insert(thread); cancelContinuation(thread)
-                case .done: Task { await turnEnded(thread, nil, lead: agent.id) }
+                case .done: cancelContinuation(thread); Task { await turnEnded(thread, nil, lead: agent.id) }
                 case .idle: break
                 }
             }
@@ -557,7 +557,10 @@ final class OrchestratorDesk {
             let original = attempt, operation = UUID()
             guard let reserved = try? await change(attempt.leadID, { lead, _ in
                 original.reserve(in: &lead, operation: operation)
-            }) else { return }
+            }) else {
+                if !wanted(attempt) { cancelContinuation(worker) }
+                return
+            }
             attempt.item = reserved
             guard wanted(attempt) else { cancelContinuation(worker); return }
             interrupted[worker] = attempt
@@ -565,8 +568,12 @@ final class OrchestratorDesk {
 
         if !live {
             // Only adopt the binding returned by our own start, never a replacement session.
-            guard attempt.generation == nil,
-                  let session = await server.startThreadPi(worker, hosting: hosting, interrupted: attempt) else { return }
+            // A dead session leaves a stale generation behind; clear it so a fresh start can be adopted.
+            attempt.generation = nil
+            guard let session = await server.startThreadPi(worker, hosting: hosting, interrupted: attempt) else {
+                if !wanted(attempt) { cancelContinuation(worker) }
+                return
+            }
             attempt.session = session
             guard wanted(attempt) else { cancelContinuation(worker); return }
             interrupted[worker] = attempt
@@ -574,18 +581,30 @@ final class OrchestratorDesk {
         let deadline = ContinuousClock.now + .seconds(25)
         repeat {
             guard wanted(attempt) else { cancelContinuation(worker); return }
-            if attempt.generation == nil {
-                attempt.generation = await server.enqueueValue { [server] in server.rpcThread(forAgent: worker)?.generation }
-                guard wanted(attempt), attempt.generation != nil else { return }
-                interrupted[worker] = attempt
+            let expectedSession = attempt.session
+            let currentGeneration = await server.enqueueValue { [server] () -> String? in
+                guard let thread = server.rpcThread(forAgent: worker), thread.session.id == expectedSession else { return nil }
+                return thread.generation
             }
-            guard let wake = OrchestratorWake.continuation(attempt) else { return }
+            if let currentGeneration {
+                if attempt.generation != currentGeneration {
+                    attempt.generation = currentGeneration
+                    interrupted[worker] = attempt
+                }
+            } else {
+                guard wanted(attempt) else { cancelContinuation(worker); return }
+                return
+            }
+            guard wanted(attempt) else { cancelContinuation(worker); return }
+            guard let wake = OrchestratorWake.continuation(attempt) else { cancelContinuation(worker); return }
             if await server.pushMessage(toAgent: worker, text: OrchestratorText.interrupted, wake: wake) {
                 cancelContinuation(worker)
                 return
             }
             // A live thread can retry on the next tick. Give a newly started extension time to connect.
-            guard !live, wanted(attempt), !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return }
+            guard wanted(attempt) else { cancelContinuation(worker); return }
+            guard !live else { return }
             try? await Task.sleep(for: .milliseconds(500))
         } while ContinuousClock.now < deadline
     }

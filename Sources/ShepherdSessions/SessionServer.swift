@@ -14086,8 +14086,10 @@ public final class SessionServer: @unchecked Sendable {
             // Even if the assignment was removed, a desk dispatch never becomes personal
             // input. Only the desk can authorize a new attempt.
             checkpoint.discardContinuations()
-            // The queue can belong to the person even when the interrupted turn belongs to the desk.
-            if !handingOff.contains(id), orchestratorOwnsRecovery(id) {
+            // Opening a dormant worker manually must not bypass the startup exclusion,
+            // including across a harness switch. The queue can belong to the person
+            // even when the interrupted turn belongs to the desk.
+            if orchestratorOwnsRecovery(id) {
                 checkpoint.active = false
                 checkpoint.operationID = nil
                 checkpoint.token = nil

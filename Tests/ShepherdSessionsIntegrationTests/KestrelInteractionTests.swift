@@ -242,7 +242,7 @@ struct KestrelInteractionTests {
         #expect(replies.first?.blocks.last?.text.contains("the fixture context") == true, "\(replies.first?.blocks.last?.text ?? "")")
     }
 
-    @Test(arguments: ["stop", "head", "checks"])
+    @Test(arguments: ["stop", "head", "checks", "closed"])
     func continuationRechecksAfterPromptHook(_ change: String) async throws {
         let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }
