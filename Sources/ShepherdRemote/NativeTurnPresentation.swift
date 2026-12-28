@@ -300,7 +300,9 @@ public func nativeTurnPresentation(
         if message.toolName != nil || message.role == "toolResult" {
             raw.append(.tool(message))
             let refs = message.blocks.compactMap(\.image)
-            if !refs.isEmpty { raw.append(.toolImages(refs)) }
+            // Shepherd's computer-use images are observations for their tool calls. Keeping them out of the raw item stream lets
+            // the next action stay in the same activity burst; NativeActivityCall carries the refs into expanded call details.
+            if !refs.isEmpty, !NativeComputerActivity.isTool(message.toolName ?? "") { raw.append(.toolImages(refs)) }
             continue
         }
         if message.role == "assistant", message.status == "error" {

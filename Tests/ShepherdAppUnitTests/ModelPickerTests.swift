@@ -90,6 +90,22 @@ struct ModelPickerTests {
         #expect(subtitles["gone/model-x"] == .some(nil), "a model the catalog lacks has no second line")
     }
 
+    @Test func astraRPCLevelsReachTheCurrentPickerWithoutOffOrMinimal() throws {
+        let id = "openai-codex/gpt-6.3-astra"
+        let fixture = Data(#"{"id":"astra-fixture","type":"response","command":"get_available_thinking_levels","success":true,"data":{"levels":["low","medium","high","xhigh","max"]}}"#.utf8)
+        let levels = try #require(JSONDecoder().decode(RPCResponse.self, from: fixture).thinkingLevels)
+        let generic = "openai-codex/gpt-6"
+        let catalog = ModelCatalog([PiModelCatalog.Entry(id: id), PiModelCatalog.Entry(id: generic)],
+                                   levels: [id: ["off", "low", "medium", "high", "max"],
+                                            generic: ["off", "low", "medium", "high", "max"]])
+        let list = catalog.list(query: "", recent: [], current: id, currentLevels: levels)
+
+        #expect(catalog.model(id)?.levels == ["off", "low", "medium", "high", "max"], "the catalog remains a fallback until Kestrel RPC answers")
+        #expect(NativeThinkingLevel.levels(levels).map(\.id) == ["low", "medium", "high", "xhigh", "max"])
+        #expect(list.options.first { $0.id == id }?.subtitle == "Low, Medium, High, Extra high, Max")
+        #expect(list.options.first { $0.id == generic }?.subtitle == "Off, Low, Medium, High, Max")
+    }
+
     /// The thread's current model shows the levels pi reports for it, which are live; without
     /// them, the catalog's.
     @Test(arguments: [(["off", "low", "medium", "high", "xhigh"], "Off, Low, Medium, High, Extra high"),

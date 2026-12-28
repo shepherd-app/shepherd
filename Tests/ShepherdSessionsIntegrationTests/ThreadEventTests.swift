@@ -115,6 +115,566 @@ struct ThreadEventTests {
         }
     }
 
+    /// A real CodexBridge on synthetic app-server frames, whose host frames drive a real thread.
+    final class CodexDriver: @unchecked Sendable {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("codex-\(UUID())")
+        var host = [CodexFrame]()
+        var server = [CodexFrame]()
+        var time = Date(timeIntervalSince1970: 2_000_000_000)
+        deinit { try? FileManager.default.removeItem(at: directory) }
+
+        func open() throws -> CodexBridge {
+            let environment = ["SHEPHERD_CODEX_HOME": directory.path, "SHEPHERD_CODEX_BINARY": "/fixture/codex",
+                               "SHEPHERD_CODEX_SESSION": "thread", "SHEPHERD_CODEX_ACCESS": "full",
+                               "SHEPHERD_CODEX_THINKING": "high"]
+            let config = try CodexConfiguration(environment: environment, cwd: "/fixture", hookCommand: nil)
+            let bridge = try CodexBridge(configuration: config, now: { [unowned self] in time },
+                                         host: { [unowned self] in host.append($0) },
+                                         server: { [unowned self] in server.append($0) })
+            try bridge.initialize()
+            func answer(_ method: String, _ result: CodexFrame) throws {
+                let id = try #require(server.filter { $0["method"] as? String == method }.last?["id"] as? Int)
+                try bridge.receiveServer(["id": id, "result": result])
+            }
+            try answer("initialize", ["userAgent": "fixture"])
+            try answer("account/read", ["account": ["type": "apiKey"], "requiresOpenaiAuth": true])
+            let efforts = ["medium", "high"].map { ["reasoningEffort": $0] }
+            try answer("model/list", ["data": [
+                ["model": "gpt-fixture", "isDefault": true, "defaultReasoningEffort": "medium",
+                 "supportedReasoningEfforts": efforts, "serviceTiers": [["id": "priority"]]] as CodexFrame]])
+            try answer("thread/start", ["thread": ["id": "native"], "model": "gpt-fixture",
+                                                "approvalPolicy": ["granular": ["sandbox_approval": true, "rules": false,
+                                                                                "mcp_elicitations": true]],
+                                                "approvalsReviewer": "user",
+                                                "sandbox": ["type": "dangerFullAccess", "networkAccess": false] as CodexFrame])
+            host.removeAll()
+            return bridge
+        }
+
+        func params(_ method: String) throws -> CodexFrame {
+            try #require(server.filter { $0["method"] as? String == method }.last?["params"] as? CodexFrame)
+        }
+    }
+
+    /// Codex runs overlapping commands while it talks on: the live thread and the reopened history read the same —
+    /// the commentary above both commands, in completion order, with their outputs.
+    @Test func codexOverlappingCallsReadTheSameLiveAndReopened() async throws {
+        let driver = CodexDriver()
+        let bridge = try driver.open()
+        let t = try Thread()
+        defer { t.stop() }
+        _ = try await t.ready()
+        t.queue.sync { t.state.savesCallsAtTheirEnd = AgentEngine.codex.savesCallsAtTheirEnd }
+        #expect(AgentEngine.codex.savesCallsAtTheirEnd && AgentEngine.antigravity.savesCallsAtTheirEnd
+            && AgentEngine.muse.savesCallsAtTheirEnd && AgentEngine.claude.savesCallsAtTheirEnd
+            && AgentEngine.kestrel.savesCallsAtTheirEnd)
+        #expect(!AgentEngine.pi.savesCallsAtTheirEnd)
+
+        var fed = 0
+        func pendingFrames() -> [CodexFrame] {
+            let frames = Array(driver.host[fed...])
+            fed = driver.host.count
+            return frames.filter { $0["type"] as? String != "response" }
+        }
+        func feed(_ frames: [CodexFrame]) async throws {
+            for frame in frames {
+                try await t.feed(String(decoding: try JSONSerialization.data(withJSONObject: frame), as: UTF8.self))
+            }
+        }
+        func item(_ method: String, _ item: CodexFrame) throws {
+            try bridge.receiveServer(["method": method, "params": ["threadId": "native", "turnId": "t",
+                                                                 "item": item] as CodexFrame])
+        }
+
+        try bridge.receiveHost(["type": "prompt", "id": "p", "message": "go"])
+        try await feed(pendingFrames())
+        let startID = try #require(driver.server.filter { $0["method"] as? String == "turn/start" }.last?["id"] as? Int)
+        try bridge.receiveServer(["id": startID, "result": ["turn": ["id": "t"]]])
+        try await feed(pendingFrames())
+        // Codex records the prompt, starts a slow command, talks on, and starts a second one.
+        let client = try #require(try driver.params("turn/start")["clientUserMessageId"] as? String)
+        driver.time.addTimeInterval(1)
+        try item("item/completed", ["type": "userMessage", "id": "u-\(client)", "clientId": client, "content": [CodexFrame]()])
+        try await feed(pendingFrames())
+        driver.time.addTimeInterval(1)
+        try item("item/started", ["type": "commandExecution", "id": "a", "command": "/bin/zsh -lc 'python3 extract.py'",
+                                              "status": "inProgress"])
+        try await feed(pendingFrames())
+        driver.time.addTimeInterval(1)
+        try bridge.receiveServer(["method": "item/agentMessage/delta",
+                                  "params": ["threadId": "native", "turnId": "t", "itemId": "m",
+                                             "delta": "Working on it."] as CodexFrame])
+        try await feed(pendingFrames())
+        driver.time.addTimeInterval(1)
+        try item("item/started", ["type": "commandExecution", "id": "b", "command": "/bin/zsh -lc 'ls -la'",
+                                              "status": "inProgress"])
+        try await feed(pendingFrames())
+        // The second command ends first: saved above the still-running first one, live and settled alike.
+        driver.time.addTimeInterval(1)
+        try item("item/completed", ["type": "commandExecution", "id": "b", "command": "ls -la", "status": "completed",
+                                                "exitCode": 0, "aggregatedOutput": "total 8\nb-marker"])
+        let bFrames = pendingFrames()
+        #expect(bFrames.map { $0["type"] as? String } == ["tool_execution_end", "message_end"])
+        try await feed(Array(bFrames.prefix(1)))
+        var snapshot = try await t.snapshot()
+        let liveTools = snapshot.provisional.filter { $0.toolName != nil }
+        #expect(liveTools.map(\.toolCallID) == ["b", "a"])
+        #expect(liveTools.map(\.status) == ["complete", "running"])
+        let shown = snapshot.messages + snapshot.provisional
+        let commentary = try #require(shown.firstIndex { $0.blocks.contains { $0.text == "Working on it." } })
+        let ended = try #require(shown.firstIndex { $0.toolCallID == "b" })
+        #expect(commentary < ended, "what was said meanwhile stays above the command")
+        try await feed(Array(bFrames.suffix(1)))
+        // Then the first one ends: live reads the commentary, then both commands in completion order.
+        driver.time.addTimeInterval(1)
+        try item("item/completed", ["type": "commandExecution", "id": "a", "command": "python3 extract.py",
+                                                "status": "completed", "exitCode": 0, "aggregatedOutput": "extracted\na-marker"])
+        try await feed(pendingFrames())
+        snapshot = try await t.snapshot()
+        let live = snapshot.provisional
+        #expect(live.map(\.role) == ["user", "assistant", "assistant", "assistant", "toolResult", "toolResult"])
+        let tools = live.filter { $0.toolName != nil }
+        #expect(tools.map(\.toolCallID) == ["b", "a"])
+        #expect(tools.map(\.status) == ["complete", "complete"])
+        #expect(tools.map(\.entryID) == ["provisional:tool:b", "provisional:tool:a"])
+        #expect(tools.map(\.isError) == [false, false])
+        #expect(tools.map { $0.blocks.compactMap(\.text).joined() } == ["total 8\nb-marker", "extracted\na-marker"])
+        #expect(tools.compactMap(\.argumentsText).joined(separator: "\n").contains("extract.py"))
+        #expect(tools.compactMap(\.argumentsText).joined(separator: "\n").contains("ls -la"))
+        // Reopened: the transcript replayed as history reads the same, grouped alike.
+        let saved = try bridge.conversation.transcript.lines.map { try JSONDecoder().decode(RPCMessage.self, from: $0) }
+        let reopened = RPCThreadState.projectHistory(saved)
+        #expect(reopened.map(\.role) == live.map(\.role))
+        let reopenedTools = reopened.filter { $0.role == "toolResult" }
+        #expect(reopenedTools.map(\.toolCallID) == tools.map(\.toolCallID))
+        #expect(reopenedTools.map(\.entryID) == ["t:b", "t:a"])
+        #expect(reopenedTools.map { $0.blocks.compactMap(\.text).joined() }
+            == tools.map { $0.blocks.compactMap(\.text).joined() })
+        func activityCalls(_ rows: [NativeThreadMessage]) -> [String] {
+            nativeTurnPresentation(rows, live: false).items.flatMap { item -> [String] in
+                if case .activity(_, let bursts) = item { bursts.flatMap(\.calls).map { "\($0.id)\n\($0.output)" } } else { [] }
+            }
+        }
+        #expect(activityCalls(live) == activityCalls(reopened))
+        #expect(activityCalls(reopened) == ["b\ntotal 8\nb-marker", "a\nextracted\na-marker"])
+        let regrouped = nativeTurnPresentation(reopened, live: false)
+        let prose = regrouped.items.compactMap { if case .prose(_, let text, _) = $0 { text } else { nil } }
+        #expect(prose == ["Working on it."])
+        // The turn settles with nothing running and nothing left live.
+        try bridge.receiveServer(["method": "turn/completed", "params": ["threadId": "native",
+                                                                        "turn": ["id": "t", "status": "completed"]] as CodexFrame])
+        try await feed(pendingFrames())
+        snapshot = try await t.snapshot()
+        #expect(!snapshot.running)
+        #expect(snapshot.provisional.isEmpty)
+    }
+
+    /// A real MuseBridge on synthetic MSP frames, whose host frames drive a real thread.
+    final class MuseDriver: @unchecked Sendable {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("muse-\(UUID())")
+        var host = [MuseFrame]()
+        var server = [MuseFrame]()
+        deinit { try? FileManager.default.removeItem(at: directory) }
+
+        func open() throws -> MuseBridge {
+            let environment = ["SHEPHERD_MUSE_HOME": directory.path, "SHEPHERD_MUSE_BINARY": "/fixture/muse",
+                               "SHEPHERD_MUSE_SESSION": "thread", "SHEPHERD_MUSE_MODEL": "spark",
+                               "SHEPHERD_MUSE_THINKING": "high"]
+            let config = try MuseConfiguration(environment: environment, cwd: "/fixture")
+            let bridge = try MuseBridge(configuration: config,
+                                        host: { [unowned self] in host.append($0) },
+                                        server: { [unowned self] in server.append($0) })
+            try bridge.initialize()
+            try bridge.receiveHost(["id": "state", "type": "get_state"])
+            try bridge.receiveServer(["id": 1, "result": ["schema": ["version": 1], "sessionDurability": "durable",
+                                                          "grantedCapabilities": ["sessionMcp"]] as MuseFrame])
+            try bridge.receiveServer(["id": 2, "result": ["session": ["sessionId": "native", "modelId": config.model]]])
+            host.removeAll()
+            return bridge
+        }
+
+        func params(_ method: String) throws -> MuseFrame {
+            try #require(server.filter { $0["method"] as? String == method }.last?["params"] as? MuseFrame)
+        }
+
+        func answerTurnStart(_ bridge: MuseBridge, turn: String, disposition: String? = nil) throws {
+            let id = try #require(server.filter { $0["method"] as? String == "turn/start" }.last?["id"] as? Int)
+            var result: MuseFrame = ["turnId": turn]
+            if let disposition { result["disposition"] = disposition }
+            try bridge.receiveServer(["id": id, "result": result])
+        }
+    }
+
+    /// Muse runs overlapping commands while it talks on, takes a queued followup, and runs it next: the live
+    /// thread and the reopened history read the same throughout.
+    @Test func museOverlappingCallsReadTheSameLiveAndReopened() async throws {
+        let driver = MuseDriver()
+        let bridge = try driver.open()
+        let t = try Thread()
+        defer { t.stop() }
+        _ = try await t.ready()
+        t.queue.sync { t.state.savesCallsAtTheirEnd = AgentEngine.muse.savesCallsAtTheirEnd }
+
+        var fed = 0
+        func pendingFrames() -> [MuseFrame] {
+            let frames = Array(driver.host[fed...])
+            fed = driver.host.count
+            return frames.filter { $0["type"] as? String != "response" }
+        }
+        func feed(_ frames: [MuseFrame]) async throws {
+            for frame in frames {
+                try await t.feed(String(decoding: try JSONSerialization.data(withJSONObject: frame), as: UTF8.self))
+            }
+        }
+        func item(_ method: String, turn: String = "t1", _ item: MuseFrame) throws {
+            try bridge.receiveServer(["method": method, "params": ["turnId": turn, "item": item] as MuseFrame])
+        }
+        func shell(_ id: String, _ command: String, output: String? = nil) -> MuseFrame {
+            var item: MuseFrame = ["kind": "toolCall", "itemId": id, "tool": "shell", "callId": id,
+                                   "args": #"{"command":"\#(command)"}"#]
+            if let output { item["visibleOutput"] = output; item["status"] = "completed" }
+            return item
+        }
+
+        try bridge.receiveHost(["type": "prompt", "id": "p1", "message": "go"])
+        try await feed(pendingFrames())
+        try driver.answerTurnStart(bridge, turn: "t1")
+        try await feed(pendingFrames())
+        let first = try #require(try driver.params("turn/start")["commandId"] as? String)
+        try bridge.receiveServer(["method": "turn/started", "params": ["turnId": "t1"]])
+        try await feed(pendingFrames())
+        // Muse records the prompt, starts a slow command, talks on, and starts a second one.
+        try item("item/completed", ["kind": "userMessage", "itemId": "u1", "commandId": first, "text": "go"])
+        try await feed(pendingFrames())
+        try item("item/started", shell("a", "python3 extract.py"))
+        try await feed(pendingFrames())
+        try item("item/completed", ["kind": "agentMessage", "itemId": "m", "text": "Working on it."])
+        try await feed(pendingFrames())
+        try item("item/started", shell("b", "ls -la"))
+        try await feed(pendingFrames())
+        // Progress on the second command shows live, while it runs.
+        try bridge.receiveServer(["method": "item/delta", "params": ["turnId": "t1", "itemId": "b",
+                                                                    "field": "output", "delta": "partial-listing"] as MuseFrame])
+        try await feed(pendingFrames())
+        var snapshot = try await t.snapshot()
+        #expect(snapshot.provisional.first { $0.toolCallID == "b" }?.blocks.compactMap(\.text).joined()
+            .contains("partial-listing") == true)
+        // A followup sent meanwhile is queued server-side, silently.
+        try bridge.receiveHost(["type": "prompt", "id": "p2", "message": "and tests"])
+        try driver.answerTurnStart(bridge, turn: "t1", disposition: "queued")
+        #expect(pendingFrames().isEmpty)
+        let second = try #require(try driver.params("turn/start")["commandId"] as? String)
+        // The second command ends first: saved above the still-running first one, live and settled alike.
+        try item("item/completed", shell("b", "ls -la", output: "total 8\nb-marker"))
+        let bFrames = pendingFrames()
+        #expect(bFrames.map { $0["type"] as? String } == ["tool_execution_end", "message_end"])
+        try await feed(Array(bFrames.prefix(1)))
+        snapshot = try await t.snapshot()
+        let liveTools = snapshot.provisional.filter { $0.toolName != nil }
+        #expect(liveTools.map(\.toolCallID) == ["b", "a"])
+        #expect(liveTools.map(\.status) == ["complete", "running"])
+        let shown = snapshot.messages + snapshot.provisional
+        let commentary = try #require(shown.firstIndex { $0.blocks.contains { $0.text == "Working on it." } })
+        let ended = try #require(shown.firstIndex { $0.toolCallID == "b" })
+        #expect(commentary < ended, "what was said meanwhile stays above the command")
+        try await feed(Array(bFrames.suffix(1)))
+        // Then the first one ends: live reads the commentary, then both commands in completion order.
+        try item("item/completed", shell("a", "python3 extract.py", output: "extracted\na-marker"))
+        try await feed(pendingFrames())
+        snapshot = try await t.snapshot()
+        let live = snapshot.provisional
+        #expect(live.map(\.role) == ["user", "assistant", "assistant", "assistant", "toolResult", "toolResult"])
+        let tools = live.filter { $0.toolName != nil }
+        #expect(tools.map(\.toolCallID) == ["b", "a"])
+        #expect(tools.map(\.status) == ["complete", "complete"])
+        #expect(tools.map(\.entryID) == ["provisional:tool:b", "provisional:tool:a"])
+        #expect(tools.map { $0.blocks.compactMap(\.text).joined() }.map { $0.contains("b-marker") } == [true, false])
+        #expect(tools.map { $0.blocks.compactMap(\.text).joined() }.map { $0.contains("a-marker") } == [false, true])
+        #expect(tools.compactMap(\.argumentsText).joined(separator: "\n").contains("extract.py"))
+        #expect(tools.compactMap(\.argumentsText).joined(separator: "\n").contains("ls -la"))
+        // Reopened: the transcript replayed as history reads the same, grouped alike.
+        func reopened() throws -> [NativeThreadMessage] {
+            let saved = try #require(try bridge.history.page([:])["messages"] as? [MuseFrame])
+            let messages = try JSONDecoder().decode([RPCMessage].self, from: JSONSerialization.data(withJSONObject: saved))
+            return RPCThreadState.projectHistory(messages)
+        }
+        func activityCalls(_ rows: [NativeThreadMessage]) -> [String] {
+            nativeTurnPresentation(rows, live: false).items.flatMap { item -> [String] in
+                if case .activity(_, let bursts) = item { bursts.flatMap(\.calls).map { "\($0.id)\n\($0.output)" } } else { [] }
+            }
+        }
+        var replayed = try reopened()
+        #expect(replayed.map(\.role) == live.map(\.role))
+        let reopenedTools = replayed.filter { $0.role == "toolResult" }
+        #expect(reopenedTools.map(\.toolCallID) == tools.map(\.toolCallID))
+        #expect(reopenedTools.map(\.entryID) == ["t:b", "t:a"])
+        #expect(reopenedTools.map { $0.blocks.compactMap(\.text).joined() }
+            == tools.map { $0.blocks.compactMap(\.text).joined() })
+        #expect(activityCalls(live) == activityCalls(replayed))
+        // The followup runs next, still live: everything stays provisional until the run ends.
+        try bridge.receiveServer(["method": "turn/started", "params": ["turnId": "t2"]])
+        try bridge.receiveServer(["method": "turn/unqueued", "params": ["turnId": "t1"]])
+        try await feed(pendingFrames())
+        try item("item/completed", turn: "t2", ["kind": "userMessage", "itemId": "u2", "commandId": second, "text": "and tests"])
+        try item("item/completed", turn: "t2", ["kind": "agentMessage", "itemId": "m2", "text": "On it."])
+        try await feed(pendingFrames())
+        snapshot = try await t.snapshot()
+        let both = snapshot.provisional
+        #expect(both.map(\.role) == ["user", "assistant", "assistant", "assistant", "toolResult", "toolResult",
+                                     "user", "assistant"])
+        #expect(both.compactMap { $0.role == "user" ? $0.blocks.compactMap(\.text).joined() : nil } == ["go", "and tests"])
+        replayed = try reopened()
+        #expect(replayed.map(\.role) == both.map(\.role))
+        #expect(activityCalls(both) == activityCalls(replayed))
+        let regrouped = nativeTurnPresentation(replayed, live: false)
+        let prose = regrouped.items.compactMap { if case .prose(_, let text, _) = $0 { text } else { nil } }
+        #expect(prose == ["Working on it.", "On it."])
+        // The run settles with nothing running and nothing left live.
+        try bridge.receiveServer(["method": "turn/completed", "params": ["turnId": "t2", "terminal": "completed"]])
+        try await feed(pendingFrames())
+        snapshot = try await t.snapshot()
+        #expect(!snapshot.running)
+        #expect(snapshot.provisional.isEmpty)
+    }
+
+    /// A real ClaudeAdapter on synthetic stream-json, whose relayed frames drive a real thread.
+    final class ClaudeDriver: @unchecked Sendable {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("claude-\(UUID())")
+        var frames = [[String: Any]]()
+        private var buffer = Data()
+        deinit { try? FileManager.default.removeItem(at: directory) }
+
+        func open() throws -> (ClaudeAdapter, URL) {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let session = directory.appendingPathComponent("session-\(UUID()).json")
+            let relay = ClaudeToolRelay(sink: { [unowned self] in append($0) })
+            return (try ClaudeAdapter(["--session", session.path, "--model", "sonnet"], relay: relay), session)
+        }
+
+        func append(_ data: Data) {
+            buffer += data
+            while let end = buffer.firstIndex(of: 10) {
+                if let frame = try? JSONSerialization.jsonObject(with: buffer[..<end]) as? [String: Any] { frames.append(frame) }
+                buffer.removeSubrange(...end)
+            }
+        }
+    }
+
+    /// Claude Code's overlapping calls read the same live and reopened, whichever order its results arrive in.
+    /// (Prompt delivery needs its CLI, so a queued followup has no synthetic path; Muse's test covers one running.)
+    @Test func claudeOverlappingCallsReadTheSameLiveAndReopened() async throws {
+        for order in [["b", "a"], ["a", "b"]] {
+            try await claudeRun(results: order)
+        }
+    }
+
+    private func claudeRun(results order: [String]) async throws {
+        let driver = ClaudeDriver()
+        let (adapter, session) = try driver.open()
+        let t = try Thread()
+        defer { t.stop() }
+        _ = try await t.ready()
+        t.queue.sync { t.state.savesCallsAtTheirEnd = AgentEngine.claude.savesCallsAtTheirEnd }
+
+        var fed = 0
+        func pendingFrames() -> [[String: Any]] {
+            let frames = Array(driver.frames[fed...])
+            fed = driver.frames.count
+            return frames.filter { $0["type"] as? String != "response" }
+        }
+        func feed(_ frames: [[String: Any]]) async throws {
+            for frame in frames {
+                try await t.feed(String(decoding: try JSONSerialization.data(withJSONObject: frame), as: UTF8.self))
+            }
+        }
+        func text(_ text: String) -> [String: Any] { ["type": "text", "text": text] }
+        func use(_ id: String, _ command: String) -> [String: Any] {
+            ["type": "tool_use", "id": id, "name": "Bash", "input": ["command": command]]
+        }
+        let outputs = ["a": "extracted\na-marker", "b": "total 8\nb-marker"]
+        // Claude answers, starts a slow command, talks on while it runs, and starts a second one.
+        try adapter.consume(["type": "assistant", "message": ["content": [
+            text("Starting extract."), use("a", "python3 extract.py")]]])
+        try await feed(pendingFrames())
+        try adapter.consume(["type": "stream_event", "event": ["type": "content_block_delta", "index": 0,
+            "delta": ["type": "text_delta", "text": "Working on it."]]])
+        try await feed(pendingFrames())
+        var snapshot = try await t.snapshot()
+        #expect(snapshot.provisional.contains { $0.blocks.contains { $0.text == "Working on it." } }, "progress shows live")
+        try adapter.consume(["type": "assistant", "message": ["content": [
+            text("Working on it."), use("b", "ls -la")]]])
+        try await feed(pendingFrames())
+        // Its results arrive in the order Claude Code supplies them.
+        try adapter.consume(["type": "user", "message": ["content": order.map { id in
+            ["type": "tool_result", "tool_use_id": id,
+             "content": [["type": "text", "text": outputs[id] ?? ""]]] }]])
+        let resultFrames = pendingFrames()
+        let firstEnd = try #require(resultFrames.firstIndex { $0["type"] as? String == "tool_execution_end" })
+        try await feed(Array(resultFrames[...firstEnd]))
+        snapshot = try await t.snapshot()
+        let liveTools = snapshot.provisional.filter { $0.toolName != nil }
+        #expect(liveTools.map(\.toolCallID) == order, "\(order)")
+        #expect(liveTools.map(\.status) == ["complete", "running"], "\(order)")
+        try await feed(Array(resultFrames[(firstEnd + 1)...]))
+        try adapter.consume(["type": "result", "is_error": false])
+        try await feed(pendingFrames())
+        snapshot = try await t.snapshot()
+        let live = snapshot.provisional
+        // No CLI runs in this test, so no agent lifecycle frames end the turn: everything stays live.
+        #expect(live.map(\.role) == ["assistant", "assistant", "toolResult", "toolResult"], "\(order)")
+        let tools = live.filter { $0.toolName != nil }
+        #expect(tools.map(\.toolCallID) == order, "\(order)")
+        #expect(tools.map(\.status) == ["complete", "complete"], "\(order)")
+        #expect(tools.map(\.entryID) == order.map { "provisional:tool:\($0)" }, "\(order)")
+        #expect(tools.map { $0.blocks.compactMap(\.text).joined() } == order.map { outputs[$0] ?? "" }, "\(order)")
+        // Reopened: the session file replayed as history reads the same, grouped alike.
+        let saved = try Data(contentsOf: session).split(separator: 10).map { try JSONDecoder().decode(RPCMessage.self, from: $0) }
+        let reopened = RPCThreadState.projectHistory(saved)
+        #expect(reopened.map(\.role) == live.map(\.role), "\(order)")
+        let reopenedTools = reopened.filter { $0.role == "toolResult" }
+        #expect(reopenedTools.map(\.toolCallID) == tools.map(\.toolCallID), "\(order)")
+        #expect(reopenedTools.map(\.entryID) == order.map { "t:\($0)" }, "\(order)")
+        #expect(reopenedTools.map { $0.blocks.compactMap(\.text).joined() }
+            == tools.map { $0.blocks.compactMap(\.text).joined() }, "\(order)")
+        func activityCalls(_ rows: [NativeThreadMessage]) -> [String] {
+            nativeTurnPresentation(rows, live: false).items.flatMap { item -> [String] in
+                if case .activity(_, let bursts) = item { bursts.flatMap(\.calls).map { "\($0.id)\n\($0.output)" } } else { [] }
+            }
+        }
+        #expect(activityCalls(live) == activityCalls(reopened), "\(order)")
+        let regrouped = nativeTurnPresentation(reopened, live: false)
+        let prose = regrouped.items.compactMap { if case .prose(_, let text, _) = $0 { text } else { nil } }
+        #expect(prose == ["Starting extract.", "Working on it."], "\(order)")
+    }
+
+    /// Kestrel (`Package.swift` pin, currently 0.1.22) appends each message to its transcript as it ends
+    /// (`KestrelRPC.Transcript.append`, called per event in `Server.run`, never from AgentCore's call-ordered
+    /// `newMessages`): results land in completion order, and a host message lands where it arrives. The thread shows
+    /// running calls last, converging with that replay. If the pin moves, recheck `Transcript.append`'s call sites in
+    /// the new KestrelRPC `Server.run` (0.1.22 verified identical to 0.1.21: thinking-level metadata only).
+    @Test func kestrelOverlappingCallsReadTheSameLiveAndReopened() async throws {
+        let t = try Thread()
+        defer { t.stop() }
+        _ = try await t.ready()
+        t.queue.sync { t.state.savesCallsAtTheirEnd = AgentEngine.kestrel.savesCallsAtTheirEnd }
+        let reply = #"{"role":"assistant","content":[{"type":"text","text":"Working."},{"type":"toolCall","id":"a","name":"bash","arguments":{"command":"python3 extract.py"}},{"type":"toolCall","id":"b","name":"bash","arguments":{"command":"ls -la"}}],"stopReason":"toolUse","timestamp":2}"#
+        func result(_ id: String, _ output: String, at time: Int) -> String {
+            #"{"role":"toolResult","toolCallId":"\#(id)","toolName":"bash","content":[{"type":"text","text":"\#(output)"}],"isError":false,"timestamp":\#(time)}"#
+        }
+        let resultB = result("b", "total 8\\nb-marker", at: 3)
+        let resultA = result("a", "extracted\\na-marker", at: 5)
+        let hostMessage = #"{"role":"custom","customType":"shepherd.hook","content":"Hook ran.","display":true,"timestamp":4}"#
+        try await t.feed(#"{"type":"agent_start"}"#, #"{"type":"turn_start"}"#,
+                         #"{"type":"message_start","message":{"role":"assistant","content":[],"timestamp":1,"stopReason":"stop"}}"#,
+                         #"{"type":"message_end","message":\#(reply)}"#,
+                         #"{"type":"tool_execution_start","toolCallId":"a","toolName":"bash","args":{"command":"python3 extract.py"}}"#,
+                         #"{"type":"tool_execution_start","toolCallId":"b","toolName":"bash","args":{"command":"ls -la"}}"#,
+                         #"{"type":"tool_execution_end","toolCallId":"b","toolName":"bash","result":{"content":[{"type":"text","text":"total 8\nb-marker"}]},"isError":false}"#,
+                         #"{"type":"message_start","message":\#(resultB)}"#, #"{"type":"message_end","message":\#(resultB)}"#)
+        var snapshot = try await t.snapshot()
+        var liveTools = snapshot.provisional.filter { $0.toolName != nil }
+        #expect(liveTools.map(\.toolCallID) == ["b", "a"])
+        #expect(liveTools.map(\.status) == ["complete", "running"])
+        let shown = snapshot.messages + snapshot.provisional
+        let commentary = try #require(shown.firstIndex { $0.blocks.contains { $0.text == "Working." } })
+        let ended = try #require(shown.firstIndex { $0.toolCallID == "b" })
+        #expect(commentary < ended)
+        try await t.feed(#"{"type":"turn_end","message":\#(reply),"toolResults":[\#(resultB)]}"#,
+                         #"{"type":"message_start","message":\#(hostMessage)}"#, #"{"type":"message_end","message":\#(hostMessage)}"#,
+                         #"{"type":"tool_execution_end","toolCallId":"a","toolName":"bash","result":{"content":[{"type":"text","text":"extracted\na-marker"}]},"isError":false}"#,
+                         #"{"type":"message_start","message":\#(resultA)}"#, #"{"type":"message_end","message":\#(resultA)}"#)
+        snapshot = try await t.snapshot()
+        let live = snapshot.provisional
+        // A displayed custom message joins the thread through history, never live; the replay below holds it.
+        #expect(live.map(\.role) == ["assistant", "toolResult", "toolResult"])
+        liveTools = live.filter { $0.toolName != nil }
+        #expect(liveTools.map(\.toolCallID) == ["b", "a"])
+        #expect(liveTools.map(\.status) == ["complete", "complete"])
+        #expect(liveTools.map(\.entryID) == ["provisional:tool:b", "provisional:tool:a"])
+        #expect(liveTools.map { $0.blocks.compactMap(\.text).joined() } == ["total 8\nb-marker", "extracted\na-marker"])
+        // Reopened: the transcript replayed as history reads B, the message, then A, with output attached.
+        let saved = try JSONDecoder().decode([RPCMessage].self, from: Data("[\(reply),\(resultB),\(hostMessage),\(resultA)]".utf8))
+        let reopened = RPCThreadState.projectHistory(saved)
+        #expect(reopened.map(\.role) == ["assistant", "toolResult", "custom", "toolResult"])
+        let reopenedTools = reopened.filter { $0.role == "toolResult" }
+        #expect(reopenedTools.map(\.toolCallID) == liveTools.map(\.toolCallID))
+        #expect(reopenedTools.map(\.entryID) == ["t:b", "t:a"])
+        #expect(reopened.first { $0.role == "custom" }?.blocks.compactMap(\.text).joined() == "Hook ran.")
+        #expect(reopenedTools.map { $0.blocks.compactMap(\.text).joined() }
+            == liveTools.map { $0.blocks.compactMap(\.text).joined() })
+        func activityCalls(_ rows: [NativeThreadMessage]) -> [String] {
+            nativeTurnPresentation(rows, live: false).items.flatMap { item -> [String] in
+                if case .activity(_, let bursts) = item { bursts.flatMap(\.calls).map { "\($0.id)\n\($0.output)" } } else { [] }
+            }
+        }
+        #expect(activityCalls(live) == ["b\ntotal 8\nb-marker", "a\nextracted\na-marker"])
+        #expect(activityCalls(reopened) == activityCalls(live))
+        try await t.feed(#"{"type":"agent_end","messages":[\#(reply)]}"#, #"{"type":"agent_settled"}"#)
+        snapshot = try await t.snapshot()
+        #expect(!snapshot.running)
+        #expect(snapshot.provisional.isEmpty)
+    }
+
+    /// Pinned pi 1.10.0 emits execution ends in completion order but saves results in start order (after Promise.all),
+    /// queuing commentary until turn_end: start order is its live and reopened order alike, so it keeps start order.
+    /// Negative control: the same shape under running-last diverges mid-run and stays diverged.
+    @Test func piStartOrderIsItsLiveAndReopenedOrder() async throws {
+        for savesAtEnd in [false, true] {
+            try await piLeg(savesAtEnd: savesAtEnd)
+        }
+    }
+
+    private func piLeg(savesAtEnd: Bool) async throws {
+        let t = try Thread()
+        defer { t.stop() }
+        _ = try await t.ready()
+        // False is the policy value (`AgentEngine.pi.savesCallsAtTheirEnd`); true is the counterfactual.
+        t.queue.sync { t.state.savesCallsAtTheirEnd = savesAtEnd }
+        let reply = #"{"role":"assistant","content":[{"type":"text","text":"Working."},{"type":"toolCall","id":"a","name":"bash","arguments":{"command":"python3 extract.py"}},{"type":"toolCall","id":"b","name":"bash","arguments":{"command":"ls -la"}}],"stopReason":"toolUse","timestamp":2}"#
+        func result(_ id: String, _ output: String, at time: Int) -> String {
+            #"{"role":"toolResult","toolCallId":"\#(id)","toolName":"bash","content":[{"type":"text","text":"\#(output)"}],"isError":false,"timestamp":\#(time)}"#
+        }
+        let resultA = result("a", "extracted\\na-marker", at: 5)
+        let resultB = result("b", "total 8\\nb-marker", at: 6)
+        try await t.feed(#"{"type":"agent_start"}"#, #"{"type":"turn_start"}"#,
+                         #"{"type":"message_start","message":{"role":"assistant","content":[],"timestamp":1,"stopReason":"stop"}}"#,
+                         #"{"type":"message_end","message":\#(reply)}"#,
+                         #"{"type":"tool_execution_start","toolCallId":"a","toolName":"bash","args":{"command":"python3 extract.py"}}"#,
+                         #"{"type":"tool_execution_start","toolCallId":"b","toolName":"bash","args":{"command":"ls -la"}}"#,
+                         #"{"type":"tool_execution_end","toolCallId":"b","toolName":"bash","result":{"content":[{"type":"text","text":"total 8\nb-marker"}]},"isError":false}"#)
+        var snapshot = try await t.snapshot()
+        let mid = snapshot.provisional.filter { $0.toolName != nil }
+        #expect(mid.map(\.toolCallID) == (savesAtEnd ? ["b", "a"] : ["a", "b"]), "savesAtEnd: \(savesAtEnd)")
+        #expect(mid.map(\.status) == (savesAtEnd ? ["complete", "running"] : ["running", "complete"]), "savesAtEnd: \(savesAtEnd)")
+        try await t.feed(#"{"type":"tool_execution_end","toolCallId":"a","toolName":"bash","result":{"content":[{"type":"text","text":"extracted\na-marker"}]},"isError":false}"#,
+                         #"{"type":"message_end","message":\#(resultA)}"#,
+                         #"{"type":"message_end","message":\#(resultB)}"#,
+                         #"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"First."}],"stopReason":"stop","timestamp":7}}"#,
+                         #"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Second."}],"stopReason":"stop","timestamp":8}}"#)
+        snapshot = try await t.snapshot()
+        let live = snapshot.provisional
+        #expect(live.map(\.role) == ["assistant", "toolResult", "toolResult", "assistant", "assistant"], "savesAtEnd: \(savesAtEnd)")
+        let tools = live.filter { $0.toolName != nil }
+        let saved = try JSONDecoder().decode([RPCMessage].self, from: Data("[\(reply),\(resultA),\(resultB)]".utf8))
+        let reopenedTools = RPCThreadState.projectHistory(saved).filter { $0.role == "toolResult" }
+        if savesAtEnd {
+            #expect(tools.map(\.toolCallID) == ["b", "a"], "running-last diverges from pi's start-order replay")
+            #expect(reopenedTools.map(\.toolCallID) == ["a", "b"])
+        } else {
+            #expect(tools.map(\.toolCallID) == ["a", "b"])
+            #expect(tools.map(\.status) == ["complete", "complete"])
+            #expect(reopenedTools.map(\.toolCallID) == tools.map(\.toolCallID))
+            let regrouped = nativeTurnPresentation(RPCThreadState.projectHistory(
+                try JSONDecoder().decode([RPCMessage].self, from: Data("[\(reply),\(resultA),\(resultB)]".utf8))), live: false)
+            #expect(regrouped.items.compactMap { item -> [String]? in
+                if case .activity(_, let bursts) = item { bursts.flatMap(\.calls).map(\.id) } else { nil } } == [["a", "b"]])
+        }
+        try await t.feed(#"{"type":"turn_end"}"#, #"{"type":"agent_end"}"#, #"{"type":"agent_settled"}"#)
+        snapshot = try await t.snapshot()
+        #expect(!snapshot.running)
+        #expect(snapshot.provisional.isEmpty)
+    }
+
     /// Whatever the harness left out, a settled thread has nothing running: a call with no end reads stopped.
     @Test func aSettledThreadHasNothingRunning() async throws {
         let t = try Thread()

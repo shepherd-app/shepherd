@@ -290,6 +290,24 @@ final class CodexConversation {
         try transcript.append(message)
     }
 
+    /// The image a native thread asked to inspect, found in Codex's existing transcript. No image copy is kept here; the
+    /// caller gets the original MCP/user result only after its bounded raster data hashes to the requested identity.
+    func image(sha256: String) -> (mimeType: String, data: String)? {
+        guard sha256.utf8.count == ThreadImages.hashLength, sha256.utf8.allSatisfy({
+            (48...57).contains($0) || (97...102).contains($0)
+        }) else { return nil }
+        for line in transcript.lines.reversed() {
+            guard let row = try? JSONSerialization.jsonObject(with: line) as? CodexFrame,
+                  let blocks = row["content"] as? [CodexFrame] else { continue }
+            for block in blocks where block["type"] as? String == "image" {
+                guard let mimeType = block["mimeType"] as? String, let data = block["data"] as? String,
+                      let inspected = ThreadImages.inspect(mimeType: mimeType, base64: data), inspected.meta.hash == sha256 else { continue }
+                return (mimeType, data)
+            }
+        }
+        return nil
+    }
+
     func archiveUnread(id: String, text: String, images: [CodexBinding.Message.Image],
                        row: CodexFrame, announce: () throws -> Void) throws {
         guard stagedAppend == nil, binding.injecting != true else { throw Self.invalid }
