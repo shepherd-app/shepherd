@@ -505,6 +505,7 @@ struct ThreadTranscript: View {
                             }
                         }
                         if thinking, liveRow == nil { LiveWaitLine(wait: store.liveWait) }
+                        if !projectTranscript { ThreadStartSection(store: store, ref: ref) }
                         Color.clear.frame(height: 1).id(Self.bottomID)
                     }
                     .scrollTargetLayout()
@@ -971,6 +972,7 @@ struct ThreadTitle: View {
             else if store.loadError != nil { state = .failed; label = "Error" }
             else if let problem = store.startProblem { state = .failed; label = problem.statusLabel }
             else if !store.dialogs.isEmpty { state = .attention; label = AgentState.attention.label }
+            else if agent?.isStarting == true { state = .queued; label = "Starting" }
             else if store.running { state = .running; label = AgentState.running.label }
             else if store.lastTurnFailed { state = .failed; label = AgentState.failed.label }
             else if let agent { state = AgentState(agent.status); label = state.label }

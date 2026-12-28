@@ -232,10 +232,14 @@ extension RPCThreadState {
             if word == "pause" { refusedResume = nil }
             let starts = fromPerson && !["", "status", "pause", "clear", "off"].contains(word)
             let endStop: () -> Void = starts ? stopEnder() : {}
-            session.request(.prompt(message: text, streamingBehavior: .steer), timeout: Self.promptTimeout) { result in
+            startup?.dispatching(id, prompt: text)
+            session.request(.prompt(message: text, streamingBehavior: .steer), timeout: Self.promptTimeout) { [weak self] result in
                 commandDone?()
                 let failure = Self.dispatchFailure(result)
-                if failure == nil { endStop() }
+                if failure == nil {
+                    self?.startup?.accepted(id, disposition: "handled")
+                    endStop()
+                }
                 completion(failure ?? .accepted(operationID: id))
             }
             return
@@ -883,12 +887,15 @@ extension RPCThreadState {
                 return
             }
             let commandDone = self.beginCommandWindow(for: prompt)
+            self.startup?.dispatching(id, prompt: prompt)
             self.requestInput(prompt: self.markedPrompt(prompt, id: id), images: images, delivery: delivery, workerReport: workReportBatch != nil,
                               timeout: remaining.map { min(5, $0) } ?? self.dispatchTimeout, expiresAt: expiresAt,
                               canSend: { !answered && authorization() && (expiresAt.map { $0 > Date().timeIntervalSince1970 * 1000 } ?? true) },
                               admitted: { [weak self] in
                 wasAdmitted = true
                 self?.preparingPrompts.removeValue(forKey: id)
+            }, accepted: { [weak self] disposition in
+                self?.startup?.accepted(id, disposition: disposition)
             }) { [weak self] failure in
                 commandDone?()
                 guard let self, !answered else { return }

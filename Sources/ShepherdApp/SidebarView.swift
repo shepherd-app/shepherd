@@ -177,7 +177,7 @@ private struct SidebarItemView: View, Equatable {
             switch item {
             case .header(let section, let count, let collapsed):
                 SHSidebarSectionHeader(section.title, count: count, isExpanded: !collapsed,
-                                       attention: section == .needsYou, pulse: section == .working,
+                                       attention: section == .needsYou, pulse: section == .working && count > 0,
                                        toggle: { vm.toggleActivitySection(section) },
                                        markAllSeen: section == .done ? { vm.markAllSidebarDoneSeen() } : nil,
                                        chip: section == .projects ? ("New project", { vm.showNewProject() })
@@ -321,7 +321,7 @@ private extension SidebarItemView {
     func accessory(_ row: SidebarListRow) -> SHSidebarRow.Accessory {
         if row.fleetNested, case .reason = row.accessory { return .reason("asks you") }
         // Under its group a thread's section isn't said, so a working one keeps its activity.
-        if row.section == .working, !row.fleetNested, !row.groupMember, case .local = row.id {
+        if row.section == .working, !row.isStarting, !row.fleetNested, !row.groupMember, case .local = row.id {
             if case .shortcut = row.accessory { return row.accessory }
             return .none
         }
