@@ -159,6 +159,21 @@ struct StateCodingTests {
         #expect(unchanged.persisted == unchanged)
     }
 
+    /// Where a start stands crosses the wire and is never saved; a phase this build doesn't know reads as none.
+    @Test func aStartPhaseIsLiveOnlyAndOptional() throws {
+        var agent = Agent(name: "a", spaceID: SpaceID(), tabID: TabID())
+        #expect(try Fixture.encodeObject(agent)["startPhase"] == nil)
+        for phase in [AgentStartPhase.starting, .cantStart] {
+            agent.startPhase = phase
+            #expect(try Fixture.roundTrip(agent).startPhase == phase)
+            #expect(ShepherdState(agents: [agent]).persisted.agents.map(\.startPhase) == [nil])
+        }
+        var object = try Fixture.encodeObject(agent)
+        object["startPhase"] = "warming"
+        let newer = try JSONDecoder().decode(Agent.self, from: JSONSerialization.data(withJSONObject: object))
+        #expect(newer.startPhase == nil && newer.id == agent.id)
+    }
+
     @Test func spaceHiddenDefaultsFalseAndRoundTrips() throws {
         #expect(try Fixture.decode(Space.self, #"{"id":"s","name":"n","path":"/p"}"#).hidden == false)
         let hidden = Space(name: "automations", path: "/tmp", hidden: true)

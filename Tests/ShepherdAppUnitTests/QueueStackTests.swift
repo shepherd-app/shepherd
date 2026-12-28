@@ -124,6 +124,16 @@ struct QueueStackTests {
         #expect(QueueStackLayout.drop(rows: rows, moving: Self.c.id.uuidString, translation: -1.5 * SHQueueMetrics.rowHeight) == .init(boundary: 1, index: 1))
     }
 
+    @Test func queuedWorkerReportsCannotRunInSubagent() {
+        let report = NativeWorkReport(work: 1, title: "Docs", status: .finished, body: "R",
+                                      threadID: nil, pullRequestNumber: nil, clippedSummary: nil)
+        var waiting = Self.message("R", id: 5)
+        waiting.workReportBatch = NativeWorkReportBatch(prompt: "R", reports: [(0, report)])
+        let paste = Self.message("R", id: 6)
+        let rows = QueueStackLayout.rows(queue: [Self.steering, waiting, paste], undo: [])
+        #expect(rows.map { $0.message?.canRunInSubagent } == [false, false, true])
+    }
+
     // MARK: Keys
 
     static let alternate = KeyChord(key: "return", command: true)
