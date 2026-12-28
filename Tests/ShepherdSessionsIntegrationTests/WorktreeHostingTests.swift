@@ -230,18 +230,30 @@ struct WorktreeHostingTests {
         func query(_ request: RemoteAgentQuery) async throws -> RemoteAgentResult {
             try await hosted.client.agentQuery(agentID: plain, query: request)
         }
+        // Snapshot before any comparison read: these queries must not write.
+        let head = try git(["rev-parse", "HEAD"], in: repo)
+        let branches = try git(["branch", "-a"], in: repo)
+        let porcelain = try git(["status", "--porcelain"], in: repo)
         guard case .changesOverview(let overview) = try await query(.changesOverview()),
               case .changesList(let files) = try await query(.changesList(scope: overview.defaultScope, options: .init())),
               case .branchStatus(let before) = try await query(.branchStatus),
               case .changesList(let manual) = try await query(.changesList(scope: .branch(base: "refs/heads/main"), options: .init())),
               case .branchStatus(let after) = try await query(.branchStatus),
-              case .changesOverview(let recorded) = try await hosted.client.agentQuery(agentID: explicit, query: .changesOverview())
+              case .changesOverview(let recorded) = try await hosted.client.agentQuery(agentID: explicit, query: .changesOverview()),
+              case .branchStatus(let override) = try await hosted.client.agentQuery(agentID: explicit, query: .branchStatus)
         else { Issue.record("Missing host read"); return }
         #expect(overview.defaultScope == .uncommitted && overview.defaultBase == "nightly" && overview.pullRequest == nil)
         #expect(files.summary == ["A scratch"] && manual.summary == ["A release", "A scratch"])
-        #expect(before == after && after.additions == 1 && after.pull == nil && after.base == nil)
+        // The plain thread inherits the space's base: status resolves "nightly", idempotently.
+        #expect(before == after && after.additions == 1 && after.pull == nil && after.base == "nightly" && after.behind == 0)
         #expect(after.sync == BranchSyncStatus(branch: "nightly", upstream: "refs/heads/main", ahead: 1, behind: 0))
+        // The recorded thread's own worktree override wins over the inherited base.
+        #expect(override.base == "main" && override.behind == 0)
         #expect(recorded.defaultScope == .branch(base: nil) && recorded.defaultBase == "main")
+        // The comparison reads wrote nothing: same HEAD, same branches, same tree.
+        #expect(try git(["rev-parse", "HEAD"], in: repo) == head)
+        #expect(try git(["branch", "-a"], in: repo) == branches)
+        #expect(try git(["status", "--porcelain"], in: repo) == porcelain)
     }
 
     /// An inherited space base is the base Update reads and runs against; when it goes missing,
