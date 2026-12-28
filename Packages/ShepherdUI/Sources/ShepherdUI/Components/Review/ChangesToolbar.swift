@@ -111,14 +111,33 @@ public struct SHCompareRow: View {
         case compare(head: String, base: String)
         /// "The agent’s last turn", "3:07–3:11 PM · after “Wrap errors with context”".
         case turn(title: String, detail: String)
+        /// A branch's working tree, compared with no other branch (BaseSyncMacDirty): "nightly", "working tree".
+        case branch(String)
+    }
+
+    /// A word at the row's end (BaseSyncMacDirty, BaseSyncMacCompare): "Compare with…" with the picker's chevron, "Back to uncommitted".
+    public struct Action {
+        let title: String
+        let picks: Bool
+        let isOpen: Bool
+        let perform: () -> Void
+
+        public init(_ title: String, picks: Bool = false, isOpen: Bool = false, perform: @escaping () -> Void) {
+            self.title = title
+            self.picks = picks
+            self.isOpen = isOpen
+            self.perform = perform
+        }
     }
 
     let lead: Lead
     let note: String?
     let pickBase: (() -> Void)?
     let pickerOpen: Bool
+    let action: Action?
 
-    public init(_ lead: Lead, note: String?, pickerOpen: Bool = false, pickBase: (() -> Void)? = nil) {
+    public init(_ lead: Lead, note: String?, pickerOpen: Bool = false, action: Action? = nil, pickBase: (() -> Void)? = nil) {
+        self.action = action
         self.lead = lead
         self.note = note
         self.pickerOpen = pickerOpen
@@ -162,10 +181,30 @@ public struct SHCompareRow: View {
             case .turn(let title, let detail):
                 Text(title).font(.sh(.ui, weight: .medium)).foregroundStyle(sh.textPrimary).lineLimit(1).fixedSize()
                 Text(detail).font(.sh(.caption)).foregroundStyle(sh.textTertiary).lineLimit(1).truncationMode(.tail)
+            case .branch(let name):
+                Text(name).font(.shMono(SHTextStyle.caption.size)).foregroundStyle(sh.textPrimary).lineLimit(1).truncationMode(.middle)
             }
-            Spacer(minLength: SH.Space.m)
             if let note {
                 Text(note).font(.sh(.caption)).foregroundStyle(sh.textTertiary).lineLimit(1)
+            }
+            Spacer(minLength: SH.Space.m)
+            if let action {
+                Button(action: action.perform) {
+                    HStack(spacing: SH.Space.xs) {
+                        Text(action.title).font(.sh(.caption, weight: .medium)).foregroundStyle(sh.textPrimary).lineLimit(1)
+                        if action.picks {
+                            Image(systemName: "chevron.down").font(.system(size: SHChangesMetrics.scopeChevron, weight: .semibold)).foregroundStyle(sh.textTertiary)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .padding(.horizontal, SH.Space.s)
+                    .frame(height: SH.Height.controlS)
+                    .background(action.isOpen ? sh.bgSelected : .clear, in: RoundedRectangle(cornerRadius: SH.Radius.s))
+                    .contentShape(RoundedRectangle(cornerRadius: SH.Radius.s))
+                }
+                .buttonStyle(.shRow(radius: SH.Radius.s))
+                .fixedSize()
+                .padding(.trailing, -SH.Space.s)
             }
         }
         .foregroundStyle(sh.textSecondary)
@@ -203,11 +242,14 @@ public struct SHCompareRow: View {
                     .foregroundStyle(sh.textSecondary)
                 Text(title).font(.shSans(12)).foregroundStyle(sh.textSecondary).lineLimit(1).fixedSize()
                 Text(detail).font(.shMono(11)).foregroundStyle(sh.textTertiary).lineLimit(1).truncationMode(.tail)
+            case .branch(let name):
+                Text(name).font(.sh(.mono)).foregroundStyle(sh.textPrimary).lineLimit(1).truncationMode(.middle)
             }
             Spacer(minLength: SH.Space.m)
             if let note {
                 Text(note).font(.shMono(10.5)).foregroundStyle(sh.textTertiary).lineLimit(1)
             }
+            if let action { Button(action.title, action: action.perform).buttonStyle(.shLink).fixedSize() }
         }
         .padding(.horizontal, SH.Space.l)
         .frame(height: SHChangesMetrics.compareHeight)

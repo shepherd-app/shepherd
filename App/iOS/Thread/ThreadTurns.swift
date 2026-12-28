@@ -383,7 +383,8 @@ struct ActivityLineView: View, Equatable {
     }
 
     var body: some View {
-        ThreadActivityLine(burst: burst, review: review, presents: detailActive) { output, _ in ToolOutputSheet(output: output) }
+        ThreadActivityLine(burst: burst, review: review, presents: detailActive,
+                           imageDetails: { AnyView(ReceivedImages(refs: $0.observationImages)) }) { output, _ in ToolOutputSheet(output: output) }
     }
 }
 
