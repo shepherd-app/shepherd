@@ -418,6 +418,19 @@ extension SessionServer {
     }
 
     @MainActor
+    func pauseAutomationTriggers(_ automationID: AutomationID) async throws {
+        stoppingAutomations[automationID, default: 0] += 1
+        defer {
+            let remaining = stoppingAutomations[automationID, default: 0] - 1
+            if remaining <= 0 { stoppingAutomations.removeValue(forKey: automationID) }
+            else { stoppingAutomations[automationID] = remaining }
+        }
+        // Invalidate any start that already captured its fence before the actor records Pause.
+        await enqueueValue { self.stopPendingAutomationWork(automationID) }
+        try await automationTriggers.pause(automationID)
+    }
+
+    @MainActor
     func handleAutomationRequest(_ request: AutomationRequest) async -> AutomationOutcome {
         do {
             // Legacy requests carry no Project revision or authenticated Project scope.

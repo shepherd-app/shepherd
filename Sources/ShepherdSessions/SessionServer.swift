@@ -434,6 +434,8 @@ public final class SessionServer: @unchecked Sendable {
     /// Tests only: awaited by a Goal loop's start after its stop fence is captured and before
     /// its cycle is created, so a test can Delete or Stop mid-launch deterministically.
     public var cycleStartGate: (() async -> Void)?
+    /// Tests only: awaited after a claimed start snapshots the trigger epoch, before it queues cycle creation.
+    public var cycleBeginGate: (() async -> Void)?
     /// Tests only: awaited at a triggered run's entry, before fence capture, so a test can
     /// Stop or Delete before the launch captures anything deterministically.
     public var triggeredStartGate: (() async -> Void)?
@@ -5882,8 +5884,7 @@ public final class SessionServer: @unchecked Sendable {
             guard let automation else { return fail("no_such_automation", "The loop no longer exists on the host.") }
             return answer { .status(await triggers.status(of: automation)) }
         case .pause:
-            stopPendingAutomationWork(automationID)
-            return answer { try await triggers.pause(automationID); return .ok }
+            return answer { try await self.pauseAutomationTriggers(automationID); return .ok }
         case .resume:
             return answer { try await triggers.resume(automationID); await triggers.tick(); return .ok }
         case .dismissEvent(let eventID):
@@ -13001,7 +13002,7 @@ public final class SessionServer: @unchecked Sendable {
     private var movingThreads: Set<AgentID> = []
     /// Server queue: bumped on Stop, Pause or Delete so in-flight automation starts fail closed.
     var automationStopGeneration: [AutomationID: UInt64] = [:]
-    /// Main actor: overlapping Stops/Deletes in progress by automation, before their generation
+    /// Main actor: overlapping Stops, Deletes, or Pauses by automation, before their generation
     /// bumps land. A loop start admitted while the count is positive refuses at entry; one
     /// admitted before captures a stale fence. Raised synchronously at entry, lowered when the
     /// request finishes, so an overlapping request cannot clear another's flag early.

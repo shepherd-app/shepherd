@@ -79,8 +79,8 @@ extension SessionServer {
     func startCycle(_ automation: Automation, events: [AutomationEvent], scope: AutomationDeliveryScope? = nil,
                     authority: AutomationTriggers.LaunchAuthority? = nil) async throws {
         guard let hosting = automationHosting else { throw AgentStartFailure(message: "loops aren't served") }
-        // A Stop or Delete already in progress refuses the start here: with the flag set,
-        // the stop's generation bump is still to come, so a fence captured now would be fresh.
+        // A Stop, Delete, or Pause already in progress refuses the start here: with the flag set,
+        // the generation bump is still to come, so a fence captured now would be fresh.
         guard stoppingAutomations[automation.id, default: 0] <= 0 else {
             throw AgentStartFailure(message: "the loop was stopped")
         }
@@ -101,6 +101,7 @@ extension SessionServer {
         if let epoch = authority?.epoch {
             epochCheck = (epoch, await automationTriggers.currentEpoch(for: automation.id))
         }
+        await cycleBeginGate?()
         try await enqueue {
             if let scope { try self.checkDelivery(scope) }
             try self.beginCycle(automation.id, trigger: trigger, events: events, scope: scope, stopFence: stopFence,
@@ -193,8 +194,7 @@ extension SessionServer {
                 if fleet?.dispatch.cancelLoopStep(agentID) == true { continue }
                 stopLoopThread(agentID)
             case .pauseLoop:
-                let triggers = automationTriggers
-                Task { try? await triggers.pause(id) }
+                Task { @MainActor [weak self] in try? await self?.pauseAutomationTriggers(id) }
             case .startStep(let step, let suggestionID):
                 let agentID = AgentID()
                 do {
@@ -947,7 +947,8 @@ extension SessionServer {
                 return routeLoopRequest(.update(automationID: automationID, name: name, prompt: prompt, cwd: cwd, enabled: enabled, settings: settings),
                                         requestID: id, client: client, done: "updated loop \(automationID.rawValue)") {
                     guard let paused else { return }
-                    if paused { try await triggers.pause(automationID) } else { try await triggers.resume(automationID) }
+                    if paused { try await self.pauseAutomationTriggers(automationID) }
+                    else { try await triggers.resume(automationID) }
                 }
             case .loopPick(_, _, let automationID, let cycleID, let revision, let optionID, let text):
                 guard !automationThread else { throw LoopCycles.Refusal("loop_scope", "An automation's thread can't pick for a loop.") }

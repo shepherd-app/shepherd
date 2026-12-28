@@ -241,4 +241,62 @@ struct LoopFleetTests {
         #expect(failed.failure?.contains("a Shepherd that runs loop steps") == true, "\(failed.failure ?? "")")
         #expect(b.dispatched.isEmpty && b.taken().isEmpty)
     }
+
+    /// A Pause after the schedule claim snapshots its epoch must fence the cycle before it can
+    /// place Suggest on another Mac. Resume drops that claim instead of replaying the Fleet step.
+    @Test func loopUpdatePauseAfterClaimEpochDoesNotDispatchOrReplayFleetStep() async throws {
+        let (a, b, _) = try await D.pair(busyA: 90, busyB: 10)
+        defer { a.stop(); b.stop() }
+        let t0 = ISO8601DateFormatter().date(from: "2026-10-30T08:00:00Z")!
+        await a.server.automationTriggers.setTestClock({ t0 })
+        let automation = Automation(name: "Checkout latency", prompt: "Make checkout fast.", cwd: a.folder.path,
+                                    trigger: .schedule(AutomationSchedule(rrule: "FREQ=HOURLY;BYMINUTE=0")),
+                                    loop: LoopSpec(goal: "p95 of checkout under 300 ms", placement: .auto))
+        try await a.server.addAutomation(automation)
+        serve(a)
+        await a.server.automationTriggers.tick()
+        await a.server.automationTriggers.setTestClock({ t0.addingTimeInterval(3_700) })
+
+        var reaches = 0
+        var releases: [CheckedContinuation<Void, Never>] = []
+        a.server.cycleBeginGate = {
+            reaches += 1
+            await withCheckedContinuation { continuation in releases.append(continuation) }
+        }
+        defer {
+            a.server.cycleBeginGate = nil
+            releases.forEach { $0.resume() }
+        }
+        let tick = Task { await a.server.automationTriggers.tick() }
+        try await D.wait("the claimed start to snapshot its epoch") { !releases.isEmpty }
+
+        guard case .loopResult = try await ask(.updateLoop(id: 1, agentID: AgentID(rawValue: "planner"), automationID: automation.id,
+                                                           name: nil, prompt: nil, cwd: nil, enabled: nil, settings: nil, paused: true),
+                                               socket: a.host.socketPath) else {
+            Issue.record("loop_update Pause was refused")
+            return
+        }
+        #expect(await a.server.automationTriggers.status(of: automation).state == .paused)
+
+        releases.forEach { $0.resume() }
+        releases.removeAll()
+        await tick.value
+        #expect(reaches == 1, "one claimed start reached the post-epoch gate")
+        #expect(try await cycle(automation, on: a) == nil, "Pause refuses cycle creation")
+        #expect(a.server.state.agents.allSatisfy { $0.automationOrigin?.automationID != automation.id })
+        #expect(a.sent().isEmpty && b.dispatched.isEmpty && b.taken().isEmpty,
+                "Pause prevents the loop step from reaching the peer")
+
+        guard case .loopResult = try await ask(.updateLoop(id: 2, agentID: AgentID(rawValue: "planner"), automationID: automation.id,
+                                                           name: nil, prompt: nil, cwd: nil, enabled: nil, settings: nil, paused: false),
+                                               socket: a.host.socketPath) else {
+            Issue.record("loop_update Resume was refused")
+            return
+        }
+        await a.server.automationTriggers.tick()
+        #expect(try await cycle(automation, on: a) == nil, "Resume does not replay the claimed schedule")
+        #expect(a.server.state.agents.allSatisfy { $0.automationOrigin?.automationID != automation.id })
+        #expect(a.sent().isEmpty && b.dispatched.isEmpty && b.taken().isEmpty,
+                "the refused Fleet step never reappears after Resume")
+    }
 }

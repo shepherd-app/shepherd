@@ -1446,4 +1446,96 @@ struct LoopCycleServerTests {
         #expect(h.server.stoppingAutomations.isEmpty, "the flag empties when both finish")
         #expect(!h.server.state.automations.contains(where: { $0.id == automation.id }), "the delete completed")
     }
+
+    /// Pause can land after the trigger actor's epoch was checked but before the cycle reaches the server queue.
+    @Test func loopUpdatePauseAfterClaimEpochRefusesScheduledCycleAndResumeDoesNotReplay() async throws {
+        let t0 = ISO8601DateFormatter().date(from: "2026-10-30T08:00:00Z")!
+        try await pauseBetweenClaimEpochAndBeginCycle(
+            trigger: .schedule(AutomationSchedule(rrule: "FREQ=HOURLY;BYMINUTE=0")),
+            prepare: { h, _ in
+                await h.server.automationTriggers.setTestClock({ t0 })
+                await h.server.automationTriggers.tick()
+                await h.server.automationTriggers.setTestClock({ t0.addingTimeInterval(3700) })
+            })
+    }
+
+    /// GitHub claims use the same server fence, and their event does not replay after Resume.
+    @Test func loopUpdatePauseAfterClaimEpochRefusesGitHubCycleAndResumeDoesNotReplay() async throws {
+        let t0 = ISO8601DateFormatter().date(from: "2026-10-30T08:00:00Z")!
+        let at = t0.addingTimeInterval(115)
+        let item = GitHubItem(repo: "acme/app", number: 1, isPullRequest: false, title: "Issue 1", body: "please fix",
+                              url: "https://github.com/acme/app/issues/1", createdAt: t0,
+                              author: "stranger", association: "NONE", labels: ["shepherd"], headOID: nil, updatedAt: at,
+                              events: [.init(id: "L1-\(Int(at.timeIntervalSince1970))", at: at,
+                                             activity: .labeled(label: "shepherd", actor: "maintainer"))])
+        try await pauseBetweenClaimEpochAndBeginCycle(
+            trigger: .github([GitHubTrigger(events: [.issueLabeled], labels: ["shepherd"])]),
+            prepare: { h, _ in
+                await h.server.automationTriggers.setTestClock({ t0 })
+                await h.server.automationTriggers.setTestSource(AutomationTriggers.Source(activity: { _, _ in [] },
+                                                                                     originRepo: { _ in "acme/app" }))
+                await h.server.automationTriggers.tick()
+                await h.server.automationTriggers.setTestSource(AutomationTriggers.Source(activity: { _, _ in [item] },
+                                                                                     originRepo: { _ in "acme/app" }))
+                await h.server.automationTriggers.setTestClock({ t0.addingTimeInterval(120) })
+            })
+    }
+
+    private func pauseBetweenClaimEpochAndBeginCycle(trigger: AutomationTrigger,
+                                                     prepare: (ScratchServer, Automation) async throws -> Void) async throws {
+        try StubPi.installAsEngine()
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let (automation, _) = try await savedLoop(on: h, trigger: trigger)
+        let log = h.dir.appendingPathComponent("pi-stdin.jsonl")
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_LOG": log.path]
+        h.server.serveAutomations(h.server.headlessAutomationHosting(launch: { [launch] in launch }, defaults: { .stub }))
+        try await prepare(h, automation)
+
+        var reaches = 0
+        var releases: [CheckedContinuation<Void, Never>] = []
+        h.server.cycleBeginGate = {
+            reaches += 1
+            await withCheckedContinuation { continuation in releases.append(continuation) }
+        }
+        defer {
+            h.server.cycleBeginGate = nil
+            releases.forEach { $0.resume() }
+        }
+        let tick = Task { await h.server.automationTriggers.tick() }
+        try await eventuallyOnMain("the claimed start to snapshot its epoch") { !releases.isEmpty }
+
+        guard case .loopResult = try await ask(.updateLoop(id: 1, agentID: AgentID(rawValue: "planner"), automationID: automation.id,
+                                                           name: nil, prompt: nil, cwd: nil, enabled: nil, settings: nil, paused: true),
+                                               socket: h.socketPath) else {
+            Issue.record("loop_update Pause was refused")
+            return
+        }
+        #expect(await h.server.automationTriggers.status(of: automation).state == .paused)
+        #expect(h.server.stoppingAutomations[automation.id] == nil, "Pause releases its admission block after invalidation")
+
+        releases.forEach { $0.resume() }
+        releases.removeAll()
+        await tick.value
+        #expect(reaches == 1, "one claimed start reached the post-epoch gate")
+        var cycles = try await h.server.enqueue { @Sendable in try h.server.loopStore.cycles(automation.id) }
+        var steps = h.server.state.agents.filter { $0.automationOrigin?.automationID == automation.id }
+        var launches = StubPi.launches().filter { $0.env["SHEPHERD_LOOP_STEP"]?.hasPrefix(automation.id.rawValue) == true }
+        #expect(cycles.isEmpty, "a pause after the epoch snapshot refuses cycle creation")
+        #expect(steps.isEmpty && launches.isEmpty && prompts(in: log).isEmpty, "no step or opening prompt starts")
+
+        guard case .loopResult = try await ask(.updateLoop(id: 2, agentID: AgentID(rawValue: "planner"), automationID: automation.id,
+                                                           name: nil, prompt: nil, cwd: nil, enabled: nil, settings: nil, paused: false),
+                                               socket: h.socketPath) else {
+            Issue.record("loop_update Resume was refused")
+            return
+        }
+        await h.server.automationTriggers.tick()
+        cycles = try await h.server.enqueue { @Sendable in try h.server.loopStore.cycles(automation.id) }
+        steps = h.server.state.agents.filter { $0.automationOrigin?.automationID == automation.id }
+        launches = StubPi.launches().filter { $0.env["SHEPHERD_LOOP_STEP"]?.hasPrefix(automation.id.rawValue) == true }
+        #expect(cycles.isEmpty, "Resume drops the claimed schedule or GitHub event")
+        #expect(steps.isEmpty && launches.isEmpty && prompts(in: log).isEmpty, "the refused launch never replays")
+    }
 }
