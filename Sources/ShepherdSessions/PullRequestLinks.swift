@@ -399,7 +399,10 @@ public final class PullRequestLinks {
         // A loop's Build thread: its pull request moves the cycle (review, then Reflect).
         server?.loopPullRequestSeen(id, found)
         // An Orchestrator's worker: a merge settles its work and closes it, whatever Close threads on merge says.
-        server?.orchestratorDesk?.pullRequestSeen(id, found)
+        // Validated upstream: the answer survived the asked-site checks above, or confirms the
+        // exact recorded merge. The desk re-verifies the checkout itself, so it may attach even a
+        // headless sighting while the checkout still holds it — but never settles an empty head.
+        server?.orchestratorDesk?.pullRequestSeen(id, found, validated: true)
         // Before the close below, which may delete the thread.
         if let found { server?.runPullRequestSeen(id, url: found.ref.url, head: found.headRefName) }
         await closeIfMerged(id)

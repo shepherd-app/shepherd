@@ -543,11 +543,12 @@ final class OrchestratorDesk {
         }
     }
 
-    /// GitHub's word on a worker's pull request, from `PullRequestLinks`. Only a change listens, and
-    /// only for the branch it actually sits on: a base branch's own pull request, or an answer the
-    /// checkout has since left, is never attached or settled. A merge of the recorded pull request
-    /// settles wherever the checkout is. The thread's link itself is kept regardless.
-    func pullRequestSeen(_ agent: AgentID, _ link: ThreadPullRequest?) {
+    /// GitHub's word on a worker's pull request, from `PullRequestLinks`. Only a change listens.
+    /// Ownership needs proof: a head naming the owned branch, or links' asked-site validation for
+    /// a headless answer. Without either nothing attaches, replaces, settles or retires. A merge of
+    /// the exact recorded pull request settles wherever the checkout is, but only naming its head.
+    /// The thread's link itself is kept regardless.
+    func pullRequestSeen(_ agent: AgentID, _ link: ThreadPullRequest?, validated: Bool = false) {
         guard let id = leadID(of: agent) else { return }
         let site = Self.callbackSite(of: agent, on: server)
         let previous = noting
@@ -562,10 +563,12 @@ final class OrchestratorDesk {
                 return
             }
             let seen = link.orchestratorPull
-            let recordedMerge = seen.merged && item.pullRequest.map({ $0.number == seen.number && $0.url == seen.url }) == true
+            let recordedMerge = seen.merged && !link.headRefName.isEmpty
+                && item.pullRequest.map({ $0.number == seen.number && $0.url == seen.url }) == true
             if !recordedMerge {
-                // A merge settles for good, so an empty head never settles what it can't name —
-                // only the exact recorded pull request above. An open sighting still attaches.
+                // A headless answer attaches only on links' asked-site proof, and never settles:
+                // an empty head can't name what it would retire.
+                guard !link.headRefName.isEmpty || validated else { return }
                 guard let site, let fresh = Self.callbackSite(of: agent, on: server), fresh == site,
                       let branch = fresh.branch,
                       branch == link.headRefName || (!seen.merged && link.headRefName.isEmpty) else { return }
