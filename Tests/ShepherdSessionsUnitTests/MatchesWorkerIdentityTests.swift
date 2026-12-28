@@ -33,7 +33,7 @@ struct MatchesWorkerIdentityTests {
         advanced.workerRevision = 4
         #expect(engine.matchesWorker(advanced, valid))
         // Absent or empty identity never matches, even when both sides agree.
-        for (model, thinking) in [(nil, nil), ("", "off"), ("m", nil)] as [(String?, String?)] {
+        for (model, thinking) in [(nil, nil), ("", "off"), ("m", nil), ("m", "")] as [(String?, String?)] {
             let (theirs, ours) = records(host: host, model: model, thinking: thinking)
             #expect(!engine.matchesWorker(theirs, ours))
             // A valid ledger never accepts an identity-stripped push.

@@ -315,6 +315,12 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
             guard state != .merged, state != .done || work[index].kind != .change else {
                 throw OrchestratorRefusal("W\(id) needs a GitHub-confirmed merge. Use stopped to abandon it or needs_you to wait for the person.")
             }
+            if work[index].needsOutcomeValidation {
+                // Settling out of quarantine drops the unverified claims with it.
+                remote.result = nil
+                remote.head = nil
+                work[index].pullRequest = nil
+            }
             remote.uncertain = nil
             work[index].placement = .fleet(remote)
         }

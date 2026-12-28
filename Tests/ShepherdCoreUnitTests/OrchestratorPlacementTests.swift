@@ -281,6 +281,7 @@ struct OrchestratorPlacementTests {
         let next = try lead.add(.init(title: "Next", brief: "Run", spaceID: SpaceID(), after: [1]), at: now)
         try lead.settle(1, .stopped, note: "abandoned", at: now)
         #expect(lead[1]?.state == .stopped && lead.updates.isEmpty)
+        #expect(lead[1]?.placement?.remote?.result == nil && lead[1]?.placement?.remote?.head == nil && lead[1]?.pullRequest == nil)
         #expect(lead.blocker(of: try #require(lead[next])) == "W1 didn’t finish")
         // A verified merge still refuses every settle: there is nothing to abandon.
         var settled = try claimed()
@@ -289,6 +290,30 @@ struct OrchestratorPlacementTests {
         let confirmed = settled.observeRemotePull(current, mergedPR, at: now)
         #expect(confirmed)
         #expect(throws: OrchestratorRefusal.self) { try settled.settle(1, .stopped, note: "abandoned", at: now) }
+    }
+
+    @Test func settlingQuarantinedWorkDropsUnverifiedClaims() throws {
+        var record = FleetDispatchRecord(id: remote.dispatchID, parentHostID: UUID(), parentHostName: "sender",
+            targetHostID: remote.hostID, state: .delivering, title: "Ship", task: "Run", repoKey: remote.repoKey,
+            commitSHA: remote.commit, branch: "fleet/ship", model: "codex:openai/gpt", thinking: "high", remoteAgentID: AgentID(), resultText: "report", createdAt: 0)
+        record.orchestratorWork = 1
+        record.workerRevision = 5
+        record.workerStarted = true
+        record.resultBranchFacts = .init(branch: "fleet/ship", head: String(repeating: "d", count: 40))
+        var lead = try claimed()
+        lead.observeRemote(1, dispatch: remote.dispatchID, record: record, at: now)
+        var legacy = try #require(lead[1]?.placement?.remote)
+        legacy.verifiedLaunch = nil
+        lead.work[0].placement = .fleet(legacy)
+        #expect(lead[1]?.needsOutcomeValidation == true)
+        try lead.settle(1, .needsYou, note: "person decides", at: now)
+        #expect(lead[1]?.state == .needsYou && lead[1]?.needsOutcomeValidation == false)
+        #expect(lead[1]?.placement?.remote?.result == nil && lead[1]?.placement?.remote?.head == nil && lead[1]?.pullRequest == nil)
+        // Verified rows keep their outcome when the person takes over.
+        var settled = try claimed()
+        settled.observeRemote(1, dispatch: remote.dispatchID, record: record, at: now)
+        try settled.settle(1, .needsYou, note: "person decides", at: now)
+        #expect(settled[1]?.placement?.remote?.result != nil && settled[1]?.placement?.remote?.head != nil)
     }
 
     @Test func stopThenResumeDoesNotRedispatch() throws {

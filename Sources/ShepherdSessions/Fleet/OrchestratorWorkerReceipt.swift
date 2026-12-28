@@ -41,7 +41,7 @@ extension FleetDispatch {
               ours.branch == nil || ours.branch == theirs.branch,
               theirs.resultBranchFacts == nil || theirs.resultBranchFacts?.branch == theirs.branch,
               let ourModel = ours.model, !ourModel.isEmpty, ourModel == theirs.model,
-              let ourThinking = ours.thinking, ourThinking == theirs.thinking, theirs.movedOn == nil,
+              let ourThinking = ours.thinking, !ourThinking.isEmpty, ourThinking == theirs.thinking, theirs.movedOn == nil,
               ours.remoteAgentID == nil || ours.remoteAgentID == theirs.remoteAgentID,
               let revision = theirs.workerRevision, revision >= (ours.workerRevision ?? 0) else { return false }
         if [.running, .delivering, .done].contains(theirs.state), theirs.remoteAgentID == nil { return false }
