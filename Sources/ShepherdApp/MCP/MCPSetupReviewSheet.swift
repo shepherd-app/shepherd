@@ -313,11 +313,8 @@ struct MCPSetupReviewSheet: View {
                 } else if let loadError {
                     unavailable(loadError)
                 } else {
-                    VStack(spacing: SH.Space.l) {
-                        ProgressView()
-                        Text("Opening the owning space’s MCP settings…").foregroundStyle(Color.sh.textSecondary)
-                    }
-                    .frame(width: AppLayout.mcpSheetWidth, height: AppLayout.mcpSheetMinHeight)
+                    SHBusyLabel("Opening the owning space’s MCP settings…", font: .sh(.ui))
+                        .frame(width: AppLayout.mcpSheetWidth, height: AppLayout.mcpSheetMinHeight)
                 }
             }
         }
@@ -399,8 +396,12 @@ struct MCPSetupReviewSheet: View {
 
     private func unavailable(_ message: String) -> some View {
         VStack(alignment: .leading, spacing: SH.Space.xl) {
-            Text("Add an MCP server").font(.shSans(20, .semibold)).foregroundStyle(Color.sh.textPrimary)
-            Text("Scope: \(proposal.scope.label)").font(.shSans(13)).foregroundStyle(Color.sh.textSecondary)
+            Text("Add an MCP server")
+                .font(.shSans(SHPiSignInMetrics.sheetTitleSize, .semibold))
+                .foregroundStyle(Color.sh.textPrimary)
+            Text("Scope: \(proposal.scope.label)")
+                .font(.shSans(AppLayout.mcpNoteSize))
+                .foregroundStyle(Color.sh.textSecondary)
             SHInlineProblem(message)
             HStack {
                 Spacer()

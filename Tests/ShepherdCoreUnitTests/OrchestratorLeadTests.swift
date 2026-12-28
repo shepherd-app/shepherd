@@ -417,11 +417,12 @@ import Testing
         let reloaded = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
         #expect(reloaded.clearedThreads == [doneThread])
         // Legacy states without the key hide nothing.
-        var legacy = String(decoding: try JSONEncoder().encode(lead), as: UTF8.self)
-        if let start = legacy.range(of: "\"clearedThreads\":["),
-           let end = legacy[start.upperBound...].range(of: "],") {
-            legacy.removeSubrange(start.lowerBound..<end.upperBound)
-        }
-        #expect(try JSONDecoder().decode(OrchestratorLead.self, from: Data(legacy.utf8)).clearedThreads.isEmpty)
+        let encoded = try JSONEncoder().encode(lead)
+        var legacy = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        #expect(legacy["clearedThreads"] != nil)
+        legacy.removeValue(forKey: "clearedThreads")
+        #expect(legacy["clearedThreads"] == nil)
+        let legacyData = try JSONSerialization.data(withJSONObject: legacy)
+        #expect(try JSONDecoder().decode(OrchestratorLead.self, from: legacyData).clearedThreads.isEmpty)
     }
 }
