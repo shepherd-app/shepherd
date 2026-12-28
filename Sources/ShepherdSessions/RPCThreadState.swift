@@ -735,6 +735,11 @@ final class RPCThreadState {
     /// snapshots of the working tree (`ChangesService`). Called on the session queue.
     var onTurnEvent: ((TurnEvent) -> Void)?
     private(set) var lastTurnAssistant: NativeThreadMessage?
+    /// The just-settled turn's own last assistant words, read only on the session queue. Callers should capture a
+    /// classification with the corresponding done event instead of retaining this text for a later lookup.
+    var settledAssistantText: String? {
+        lastTurnAssistant?.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n")
+    }
     /// Only the final successful assistant reply supplied by this run's agent_end, never history.
     private(set) var pushFinalText: String?
     var projectResultDeliveryID: UUID?

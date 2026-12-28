@@ -2,6 +2,15 @@ import Foundation
 import ShepherdCore
 import ShepherdProtocol
 
+/// Evidence captured with one exact `.done` status on the server queue. The assistant text itself never leaves the
+/// thread state; only the classification needed by Orchestrator work and the completion identity are carried onward.
+struct OrchestratorTurnCompletion: Sendable {
+    let turnSequence: Int?
+    let completedAt: Double?
+    let failure: TurnFailure?
+    let quotaExhaustion: Bool
+}
+
 // An Orchestrator is an ordinary thread whose record says so (`Agent.orchestrator`). What it dispatches is `OrchestratorDesk`'s.
 extension SessionServer {
     /// Called once, before accepting settings requests: whether this host starts with Orchestrators on. Later changes go through its

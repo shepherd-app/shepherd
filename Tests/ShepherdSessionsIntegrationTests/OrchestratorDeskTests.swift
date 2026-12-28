@@ -554,6 +554,8 @@ struct OrchestratorDeskTests {
         // The turn ends: the desk captures this completion, then a newer turn lands across its awaits.
         h.server.onAgentStatus?(worker.agent.id, .working, nil)
         h.server.onAgentStatus?(worker.agent.id, .done, nil)
+        h.server.onOrchestratorTurnCompleted?(worker.agent.id,
+            OrchestratorTurnCompletion(turnSequence: nil, completedAt: 1000, failure: nil, quotaExhaustion: false))
         var newer = h.server.state
         let at = try #require(newer.agents.firstIndex { $0.id == worker.agent.id })
         newer.agents[at].completedAt = 2000
@@ -625,6 +627,56 @@ struct OrchestratorDeskTests {
         try await server.stopOrchestrator(lead)
         try await eventuallyOnMain("its turn to end", timeout: .seconds(30)) { running() == false }
         #expect(s.record.stopped)
+    }
+
+    @Test func stopThenResumeCancelsDeliveryAlreadyAtPromptPreflight() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        await s.h.server.startThreadPi(s.lead, hosting: s.hosting)
+        let server = s.h.server, lead = s.lead
+        var ready: NativeThreadSnapshot?
+        for _ in 0..<100 where ready == nil {
+            if case .snapshot(let now)? = try? await server.nativeThread(agentID: lead, request: .snapshot()) { ready = now }
+            else { try await Task.sleep(for: .milliseconds(100)) }
+        }
+        _ = try #require(ready, "the Orchestrator could not be read")
+
+        let permit = try #require(s.desk.deliveryFence.permit(for: lead))
+        let authorization = s.desk.deliveryFence.authorization(for: permit)
+        let queued = await server.pushMessage(toAgent: lead, text: "must stay stopped", wake: nil,
+                                              authorizedBy: lead, authorization: authorization)
+        #expect(queued)
+        let mail = Unchecked(value: s.mail)
+        guard case .message(let deliveryID, let text, .task) = try await blocking({
+            try mail.value.readReply(timeout: .seconds(30))
+        }) else {
+            Issue.record("missing queued Orchestrator delivery")
+            return
+        }
+        #expect(text == "must stay stopped")
+
+        let preparing = Locked<(() -> Void)?>(nil)
+        try await server.enqueue { @Sendable in
+            server.rpcThread(forAgent: lead)?.beforePrompt = { send in preparing.withValue { $0 = send } }
+        }
+        try s.mail.send(.peerMessageReceived(agentID: lead, deliveryID: deliveryID))
+        try await eventuallyOnMain("delivery to reach prompt preflight") { preparing.current != nil }
+
+        s.desk.deliveryFence.stop(lead)
+        await server.cancelOrchestratorDeliveries(authorizedBy: lead)
+        s.desk.deliveryFence.resume(lead)
+        #expect(!authorization())
+        let afterResume = await server.pushMessage(toAgent: lead, text: "must stay stopped", wake: nil,
+                                                   authorizedBy: lead, authorization: authorization)
+        #expect(!afterResume)
+        try await server.enqueue { @Sendable in preparing.current?() }
+
+        try await eventuallyOnMain("cancelled delivery to leave no prompt") {
+            server.queue.sync {
+                guard let thread = server.rpcThread(forAgent: lead) else { return false }
+                return thread.dispatches.isEmpty && !thread.live.contains { $0.value.blocks.contains { $0.text == "must stay stopped" } }
+            }
+        }
     }
 
     @Test func reconcileOnlyUncoveredWorkAcrossTicksAndHandoff() async throws {

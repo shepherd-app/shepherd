@@ -4,6 +4,36 @@ import ShepherdCore
 
 @Suite("Orchestrator fallbacks")
 struct OrchestratorFallbacksTests {
+    @Test func deliveryAuthorizationCannotBeReopenedByResume() throws {
+        let fence = OrchestratorDeliveryFence()
+        let lead = AgentID()
+        let first = try #require(fence.permit(for: lead))
+        let oldAuthorization = fence.authorization(for: first)
+        #expect(oldAuthorization())
+
+        fence.stop(lead)
+        #expect(!oldAuthorization())
+        #expect(fence.permit(for: lead) == nil)
+
+        fence.resume(lead)
+        #expect(!oldAuthorization(), "Stop → Resume must not revive an earlier queued send")
+        let resumed = try #require(fence.permit(for: lead))
+        #expect(fence.authorization(for: resumed)())
+    }
+
+    @Test func quotaTextMustEndInARealNoticeAndUpgradeAloneDoesNotCount() {
+        let notice = "Individual quota reached.\nPlease upgrade your subscription to increase your limits.\nResets in 2 hours."
+        #expect(ProviderLimit.isQuotaExhaustion(notice))
+        #expect(ProviderLimit.isQuotaExhaustion(notice), "identical notices on separate settled turns remain real notices")
+
+        #expect(!ProviderLimit.isQuotaExhaustion("Please upgrade your subscription to increase your limits."))
+        #expect(!ProviderLimit.isQuotaExhaustion("I fixed handling of too many requests and added tests."))
+        #expect(!ProviderLimit.isQuotaExhaustion("The request hit a quota limit, then succeeded."))
+        #expect(!ProviderLimit.isQuotaExhaustion("```text\nIndividual quota reached.\n```\nFinished the task."))
+        #expect(ProviderLimit.isQuotaExhaustion("429 resource_exhausted"))
+        #expect(ProviderLimit.isLimit("out of usage credits"))
+    }
+
     @Test func providerExtractsUnderlyingProviderAcrossEveryHarness() {
         #expect(ProviderLimit.provider("anthropic/claude-sonnet") == "anthropic")
         #expect(ProviderLimit.provider("pi:anthropic/claude-sonnet") == "anthropic")

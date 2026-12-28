@@ -3,6 +3,56 @@ import ShepherdCore
 import ShepherdRemote
 import ShepherdProtocol
 
+/// A Stop closes the gate immediately, before its state save can yield. Resume opens a new generation, so a
+/// delivery queued before Stop cannot become valid again when `stopped` returns to false.
+final class OrchestratorDeliveryFence: @unchecked Sendable {
+    struct Permit: Sendable {
+        fileprivate let leadID: AgentID
+        fileprivate let generation: UInt64
+    }
+
+    private struct Gate {
+        var generation: UInt64 = 0
+        var stopped = false
+    }
+
+    private let lock = NSLock()
+    private var gates: [AgentID: Gate] = [:]
+
+    func permit(for leadID: AgentID) -> Permit? {
+        lock.lock(); defer { lock.unlock() }
+        let gate = gates[leadID] ?? Gate()
+        guard !gate.stopped else { return nil }
+        return Permit(leadID: leadID, generation: gate.generation)
+    }
+
+    func allows(_ permit: Permit) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard let gate = gates[permit.leadID] else { return permit.generation == 0 }
+        return !gate.stopped && gate.generation == permit.generation
+    }
+
+    func authorization(for permit: Permit) -> @Sendable () -> Bool {
+        { [self] in allows(permit) }
+    }
+
+    func stop(_ leadID: AgentID) {
+        lock.lock(); defer { lock.unlock() }
+        var gate = gates[leadID] ?? Gate()
+        gate.generation &+= 1
+        gate.stopped = true
+        gates[leadID] = gate
+    }
+
+    func resume(_ leadID: AgentID) {
+        lock.lock(); defer { lock.unlock() }
+        var gate = gates[leadID] ?? Gate()
+        gate.generation &+= 1
+        gate.stopped = false
+        gates[leadID] = gate
+    }
+}
+
 /// Runs every Orchestrator's work (`Agent.orchestrator`): starts a thread per piece of work, each on its own branch in its own
 /// worktree, tells the lead when one finishes or needs something, moves work off a limited provider, and closes threads GitHub says
 /// are merged. The lead and its workers are ordinary threads, so everything else about them (tools, Stop, limits, recovery after a
@@ -20,6 +70,7 @@ final class OrchestratorDesk {
     /// Held while work is on its way; the server lets go of this as it stops.
     private let server: SessionServer
     private let hosting: ThreadHosting
+    let deliveryFence = OrchestratorDeliveryFence()
     /// Threads whose turn was seen running in this host's run: only the end of one of those is news.
     private var working: Set<AgentID> = []
     private var lastSeen: [AgentID: Date] = [:]
@@ -56,10 +107,18 @@ final class OrchestratorDesk {
     init(server: SessionServer, hosting: ThreadHosting, tookOver: Bool = false) {
         self.server = server
         self.hosting = hosting
+        for agent in server.state.agents where agent.orchestrator?.stopped == true {
+            deliveryFence.stop(agent.id)
+        }
         let status = server.onAgentStatus
         server.onAgentStatus = { [weak self] id, now, failure in
             status?(id, now, failure)
             MainActor.assumeIsolated { self?.statusChanged(id, now, failure) }
+        }
+        let completed = server.onOrchestratorTurnCompleted
+        server.onOrchestratorTurnCompleted = { [weak self] id, completion in
+            completed?(id, completion)
+            MainActor.assumeIsolated { self?.turnCompleted(id, completion) }
         }
         if tookOver { takeOver() }
         ticker = Task { [weak self] in
@@ -82,7 +141,9 @@ final class OrchestratorDesk {
                 case .working, .blocked: working.insert(thread); continued.insert(thread)
                 case .done:
                     let stamp = server.state.agents.first(where: { $0.id == thread })?.completedAt
-                    Task { await turnEnded(thread, nil, lead: agent.id, completedStamp: stamp) }
+                    let completion = OrchestratorTurnCompletion(turnSequence: nil, completedAt: stamp,
+                                                                failure: nil, quotaExhaustion: false)
+                    Task { await turnEnded(thread, completion, lead: agent.id) }
                 case .idle: break
                 }
             }
@@ -306,14 +367,23 @@ final class OrchestratorDesk {
     // MARK: The person's controls
 
     func stop(_ id: AgentID) async throws {
-        let threads = try await change(id) { lead, now in lead.stop(at: now) }
+        deliveryFence.stop(id)
+        let threads: [AgentID]
+        do {
+            threads = try await change(id) { lead, now in lead.stop(at: now) }
+        } catch {
+            deliveryFence.resume(id)
+            throw error
+        }
         approvals[id] = nil
+        await server.cancelOrchestratorDeliveries(authorizedBy: id)
         for thread in threads { working.remove(thread); server.stopThread(thread) }
         server.stopThread(id)
     }
 
     func resume(_ id: AgentID) async throws {
         let interrupted = try await change(id) { lead, now in lead.resume(at: now) }
+        deliveryFence.resume(id)
         pump(id)
         if !interrupted.isEmpty { _ = await deliver(OrchestratorText.resumed(interrupted), to: id) }
     }
@@ -326,7 +396,14 @@ final class OrchestratorDesk {
     /// The person wrote to a stopped Orchestrator: it may dispatch what they ask for now. What they stopped stays stopped.
     func personWrote(to id: AgentID) {
         guard lead(id)?.stopped == true else { return }
-        Task { await note(id) { lead, _ in lead.stopped = false } }
+        Task {
+            do {
+                try await change(id) { lead, _ in lead.stopped = false }
+                deliveryFence.resume(id)
+            } catch {
+                ShepherdLog.warning("orchestrator \(id): \(error)")
+            }
+        }
     }
 
     // MARK: Starting work
@@ -454,27 +531,36 @@ final class OrchestratorDesk {
                 await note(id) { lead, now in lead.needsPerson(agent, "Asked you a question in its thread", tellLead: false, at: now) }
             }
         case .done:
-            guard working.remove(agent) != nil else { return }
-            // Captured at the status edge, before the awaits below: only this turn is ever acknowledged, never a newer
-            // one that lands while its report is being recorded.
-            let stamp = server.state.agents.first(where: { $0.id == agent })?.completedAt
-            Task { await turnEnded(agent, failure, lead: id, completedStamp: stamp) }
+            // The matching OrchestratorTurnCompletion arrives beside this status callback, already tied to the exact
+            // turn on the server queue. It owns the work transition and report acknowledgement.
+            break
         case .idle: break
         }
     }
 
-    private func turnEnded(_ agent: AgentID, _ failure: TurnFailure?, lead id: AgentID, completedStamp: Double?) async {
-        if let failure {
+    private func turnCompleted(_ agent: AgentID, _ completion: OrchestratorTurnCompletion) {
+        guard lead(agent) == nil, working.remove(agent) != nil, let id = leadID(of: agent) else { return }
+        Task { await turnEnded(agent, completion, lead: id) }
+    }
+
+    private func turnEnded(_ agent: AgentID, _ completion: OrchestratorTurnCompletion, lead id: AgentID) async {
+        if let failure = completion.failure {
             let reason = failure.message ?? "Its turn failed."
-            if ProviderLimit.isLimit(reason), await moveOffLimit(agent, lead: id, reason: reason) { return }
+            if (ProviderLimit.isLimit(reason) || completion.quotaExhaustion),
+               await moveOffLimit(agent, lead: id, reason: reason) { return }
             await note(id) { lead, now in lead.turnFailed(agent, reason, at: now) }
+        } else if completion.quotaExhaustion {
+            // A quota printed as the turn's last words rather than as its failure still limits the turn. Never publish
+            // that provider text in the Orchestrator's updates.
+            if await moveOffLimit(agent, lead: id, reason: "Provider quota reached.") { return }
+            await note(id) { lead, now in lead.turnFailed(agent, OrchestratorText.limitUnmoved, at: now) }
         } else {
             let text = server.lastAssistantText(agent) ?? ""
             // Only the lookup callback distinguishes an authoritative absence from an offline cached result.
             await server.pullRequestLinks?.refresh(agent)
             await noting?.value
             await note(id) { lead, now in lead.turnEnded(agent, text: text, pullRequest: nil, at: now) }
-            await markReportSeen(agent, lead: id, completedStamp: completedStamp)
+            await markReportSeen(agent, lead: id, completedStamp: completion.completedAt)
         }
         tell(id)
         pump(id)
@@ -491,10 +577,19 @@ final class OrchestratorDesk {
     /// Goes on with the first model the person approved from another provider. With none, the work waits for them.
     private func moveOffLimit(_ agent: AgentID, lead id: AgentID, reason: String) async -> Bool {
         guard let current = lead(id), let item = current.work(of: agent) else { return false }
+        guard let permit = deliveryFence.permit(for: id) else { return true }
+        let authorization = deliveryFence.authorization(for: permit)
+        func stillWanted() -> Bool {
+            guard authorization(), let current = lead(id), !current.stopped,
+                  let latest = current.work(of: agent) else { return false }
+            return latest.id == item.id && latest.threadID == agent && latest.state == .working
+        }
+        guard stillWanted() else { return true }
         // A model fallback is a different assignment; never carry a Fast thread's tier across it.
         if item.speed == .fast || server.state.agents.first(where: { $0.id == agent })?.serviceTier == .fast {
+            guard stillWanted() else { return true }
             await note(id) { lead, now in lead.needsPerson(agent, "Fast cannot move to another model automatically. Wait for the limit to reset or dispatch new work.", tellLead: true, at: now) }
-            tell(id)
+            if authorization(), lead(id)?.stopped == false { tell(id) }
             return true
         }
         let currentModel = server.state.agents.first { $0.id == agent }.flatMap { thread in
@@ -507,17 +602,22 @@ final class OrchestratorDesk {
             candidates = []
         } else {
             let available = await availableFallbackModels(for: otherProvider)
+            guard stillWanted() else { return true }
             candidates = ProviderLimit.fallbacks(from: current.fallbackModels, off: currentModel, available: available)
         }
         guard !candidates.isEmpty else {
+            guard stillWanted() else { return true }
             await note(id) { lead, now in lead.needsPerson(agent, "Its provider's limit was reached. Tell the Orchestrator which other model it may use, or continue it once the limit resets", tellLead: true, at: now) }
-            tell(id)
+            if authorization(), lead(id)?.stopped == false { tell(id) }
             return true
         }
         for next in candidates {
             do {
                 try await server.setThreadModel(agent, to: next)
-                guard await deliver(OrchestratorText.moved(to: next), to: agent).delivered else { return false }
+                guard stillWanted() else { return true }
+                let delivered = await deliver(OrchestratorText.moved(to: next), to: agent).delivered
+                guard stillWanted() else { return true }
+                guard delivered else { return false }
                 await note(id) { lead, date in
                     guard let index = lead.work.firstIndex(where: { $0.threadID == agent }) else { return }
                     lead.work[index].model = next
@@ -611,17 +711,22 @@ final class OrchestratorDesk {
 
     /// Writes to a thread, starting its agent first when none runs: after a restart a resting thread has none until someone opens it.
     private func deliver(_ text: String, to id: AgentID, wake: OrchestratorWake? = nil) async -> DeliveryResult {
+        guard let ownerID = leadID(of: id) ?? (lead(id) == nil ? nil : id),
+              let permit = deliveryFence.permit(for: ownerID) else { return .unavailable }
+        let authorization = deliveryFence.authorization(for: permit)
         func stillWanted() -> Bool {
+            guard authorization(), server.orchestratorDesk === self,
+                  let owner = lead(ownerID), !owner.stopped else { return false }
             guard let wake else { return true }
             guard let agent = server.state.agents.first(where: { $0.id == id }), let current = agent.orchestrator else { return false }
-            return agent.canHearWork && wake.matches(current) && server.orchestratorDesk === self
+            return agent.canHearWork && wake.matches(current)
         }
         guard stillWanted(), let agent = server.state.agents.first(where: { $0.id == id }) else { return .unavailable }
         let work = leadID(of: id).flatMap { lead($0)?.work(of: id) }
         if let refusal = SpawnSpeed.deliveryRefusal(to: agent, requested: work?.speed, model: work?.model) {
             return .refused(refusal)
         }
-        if await server.pushMessage(toAgent: id, text: text, wake: wake) { return .sent }
+        if await server.pushMessage(toAgent: id, text: text, wake: wake, authorizedBy: ownerID, authorization: authorization) { return .sent }
         let session = server.state.tabs.first { $0.id == agent.tabID }?.layout.leaf(withID: agent.paneID ?? PaneID())?.sessionID
         let runs = if let session { await server.sessionInfo(sessionID: session)?.isAlive == true } else { false }
         guard stillWanted() else { return .unavailable }
@@ -635,7 +740,7 @@ final class OrchestratorDesk {
             if let refusal = SpawnSpeed.deliveryRefusal(to: live, requested: work?.speed, model: work?.model) {
                 return .refused(refusal)
             }
-            if await server.pushMessage(toAgent: id, text: text, wake: wake) { return .sent }
+            if await server.pushMessage(toAgent: id, text: text, wake: wake, authorizedBy: ownerID, authorization: authorization) { return .sent }
             try? await Task.sleep(for: .milliseconds(500))
         }
         return .unavailable
@@ -750,7 +855,52 @@ final class OrchestratorDesk {
 /// A provider's limit, from the words of a failed turn.
 enum ProviderLimit {
     static func isLimit(_ message: String) -> Bool {
-        message.range(of: #"rate.?limit|usage.?limit|quota|too many requests|\b429\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+        message.range(of: #"rate.?limit|usage.?limit|quota|too many requests|\b429\b|resource.?exhausted|out of (usage )?credits"#,
+                      options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    /// A limit a harness printed as the turn's last words instead of failing it (Antigravity's "Individual quota
+    /// reached. Please upgrade your subscription to increase your limits. Resets in ..."). Only a notice that runs
+    /// to the end of the message counts: a worker's own prose can mention quotas and rate limits in passing
+    /// ("Fixed handling of Too Many Requests and added tests"), quote them, fence them as examples, report a limit
+    /// of its own ("I hit the usage limit, so I stopped here"), or show one mid-message and go on to succeed.
+    static func isQuotaExhaustion(_ text: String) -> Bool {
+        let lines = noticeLines(text)
+        guard !lines.isEmpty else { return false }
+        var head = lines.count - 1
+        while head > 0, isAntigravityTail(lines[head]) { head -= 1 }
+        return isNoticeLine(lines[head])
+    }
+
+    private static func isAntigravityTail(_ line: String) -> Bool {
+        line.range(of: #"^(please upgrade your subscription\b.*|to increase your limits\.?|increase your limits\.?|resets? in\b.*)$"#,
+                   options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    private static func noticeLines(_ text: String) -> [String] {
+        var lines: [String] = []
+        var fence: Character? = nil
+        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let open = fence {
+                let stripped = line.filter { $0 != " " && $0 != "\t" }
+                if stripped.count >= 3, stripped.allSatisfy({ $0 == open }) { fence = nil }
+                continue
+            }
+            if line.hasPrefix("```") || line.hasPrefix("~~~") {
+                let mark = line.first!
+                let rest = line.dropFirst(line.prefix(while: { $0 == mark }).count)
+                if !rest.contains(String(repeating: mark, count: 3)) { fence = mark }
+                continue
+            }
+            if !line.isEmpty { lines.append(line) }
+        }
+        return lines
+    }
+
+    private static func isNoticeLine(_ line: String) -> Bool {
+        line.range(of: #"^(individual quota reached\b.*|quota (reached|exceeded|exhausted)\b.*|you('ve| have)? (hit|exceeded)\b.{0,28}\b((usage|rate).?limits?|quota)\b.*|(your |the )?usage limits?\b.{0,8}(reached|exceeded|exhausted)\b.*|(your |the )?rate limits?\b.{0,8}(reached|exceeded)\b.*|too many requests\.?|out of (usage )?credits\.?|(error[\s:]+)?(429[\s:]+)?resource.?exhausted\.?|insufficient[_\s-]?quota\.?)$"#,
+                   options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     /// "anthropic" of "kestrel:anthropic/claude" or "meta" of "muse:meta/muse-spark-1.3".

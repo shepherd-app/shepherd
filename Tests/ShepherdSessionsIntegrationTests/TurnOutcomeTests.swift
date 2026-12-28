@@ -59,6 +59,50 @@ struct TurnOutcomeTests {
         #expect(agent.current == .done)
     }
 
+    @Test func quotaEvidenceIsBoundToEachDoneAndDoesNotRetainDeletedText() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let agent = try await launch(h)
+        defer { agent.status.closeConnection() }
+        let completions = Locked<[(AgentID, OrchestratorTurnCompletion)]>([])
+        h.server.onOrchestratorTurnCompleted = { id, completion in
+            completions.withValue { $0.append((id, completion)) }
+        }
+
+        for expectedCount in 1...2 {
+            if expectedCount > 1 {
+                try agent.report(.working)
+                try await eventually("the next quota turn to start") { agent.current == .working }
+            }
+            let before = try await agent.pi.snapshot()
+            _ = try await agent.pi.send("quota-text", from: before)
+            _ = try await agent.pi.snapshot("quota turn \(expectedCount) to settle") {
+                !$0.running && $0.messages.count > before.messages.count
+            }
+            let settledText = try await agent.pi.thread { $0.settledAssistantText }
+            #expect(settledText?.contains("Individual quota reached.") == true)
+            #expect(settledText.map { ProviderLimit.isQuotaExhaustion($0) } == true)
+            let settledSequence = try await agent.pi.thread { $0.turnSequence }
+            try agent.report(.done)
+            try await eventually("quota completion \(expectedCount) to be captured") {
+                completions.current.count == expectedCount
+            }
+            #expect(completions.current.last?.1.turnSequence == settledSequence)
+        }
+
+        let captured = completions.current.map(\.1)
+        #expect(captured.count == 2)
+        #expect(captured.allSatisfy { $0.quotaExhaustion && $0.failure == nil })
+        #expect(captured[0].turnSequence != captured[1].turnSequence)
+        #expect(!String(reflecting: completions.current).contains("Individual quota reached"))
+
+        try await h.server.deleteAgent(agent.id)
+        #expect(h.server.state.agents.first { $0.id == agent.id } == nil)
+        let persisted = try Data(contentsOf: h.dir.appendingPathComponent("state.json"))
+        #expect(!String(decoding: persisted, as: UTF8.self).contains("Individual quota reached"))
+        #expect(completions.current.map(\.1).map(\.quotaExhaustion) == [true, true])
+    }
+
     /// The failure outlives the relaunch along with its done, and is how the thread still says it
     /// failed. The next good turn clears it.
     @Test func aFailedTurnIsRememberedAcrossARelaunchUntilATurnEndsWell() async throws {

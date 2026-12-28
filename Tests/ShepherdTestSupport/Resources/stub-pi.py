@@ -1175,6 +1175,8 @@ def agent_run(first):
                     if RUN["abort"].is_set():
                         continue
                 answer = f"Reply to {text}"
+                if text == "quota-text":
+                    answer = "Individual quota reached.\nPlease upgrade your subscription to increase your limits.\nResets in 1 hour."
                 if (long := re.search(r"long:(\d+)", text)):
                     # A long answer: that many paragraphs, then a code block.
                     answer += "".join(f"\n\nParagraph {i} of a long answer, written to wrap onto a second line or two inside the thread's column." for i in range(int(long.group(1))))
@@ -2157,7 +2159,7 @@ for raw in sys.stdin.buffer:
             respond(cmd, t)
             ui("notify", message="Continue requires message-free checkpoint recovery support.", notifyType="warning")
             continue
-        if re.search(r"tools:\d+", message):
+        if re.search(r"tools:\d+", message) or message == "quota-text":
             RUN["active"] = True
             respond(cmd, t)
             RUN["thread"] = threading.Thread(target=agent_run, args=((message, cmd.get("images") or [], now_ms()),), daemon=True)
