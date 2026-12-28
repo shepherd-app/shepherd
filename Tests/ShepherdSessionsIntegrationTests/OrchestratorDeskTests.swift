@@ -227,16 +227,22 @@ struct OrchestratorDeskTests {
         let note = "Stub"
         let listed: [String]
         let logFile: URL?
+        /// Models the harness lists but then refuses to run, as one whose discovery failed between listing and switch.
+        let refused: Set<String>
 
-        init(id: AgentEngine, name: String, models: [String], logFile: URL? = nil) {
+        init(id: AgentEngine, name: String, models: [String], logFile: URL? = nil, refused: Set<String> = []) {
             self.id = id
             self.name = name
             self.listed = models
             self.logFile = logFile
+            self.refused = refused
         }
 
         func models() -> ModelListing { ModelListing(models: listed, defaultModel: listed.first) }
         func runs(_ config: NewAgentConfig) -> Bool { true }
+        func check(model: String) throws {
+            if refused.contains(model) { throw HarnessProblem("The stub \(id.rawValue) harness refuses \(model).") }
+        }
         func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
             var env: [String: String] = ["SHEPHERD_HARNESS_ENGINE": id.rawValue]
             if let logFile { env["STUB_PI_LOG"] = logFile.path }
@@ -413,6 +419,43 @@ struct OrchestratorDeskTests {
         #expect(s.record[1]?.state == .working, "the work goes on rather than settling")
         #expect(s.record.updates.isEmpty, "the lead is not interrupted by the move")
         #expect(s.record.work.count == 1, "no duplicate work item is dispatched")
+    }
+
+    @Test func printedQuotaWithNoFallbackWaitsForThePerson() async throws {
+        let catalog = ModelListing(models: ["anthropic/claude-sonnet"], defaultModel: "anthropic/claude-sonnet")
+        let s = try await Setup(modelCatalog: { catalog }, isolatedPi: true)
+        defer { s.stop() }
+        try configureMultiHarnesses(on: s)
+        s.h.server.setHarnesses(["pi": true, "muse": true, "antigravity": false, "kestrel": false, "claude": false, "codex": false])
+        // No fallbacks approved: the printed notice waits for the person rather than settling as finished.
+        try await s.dispatch(.init(title: "Quota without fallback", brief: "quota-text", model: "anthropic/claude-sonnet"))
+        try await s.finishes(1)
+        try await eventuallyOnMain("W1 to wait for the person", timeout: .seconds(40)) {
+            s.record[1]?.state == .needsYou
+        }
+        #expect(s.record[1]?.model == "anthropic/claude-sonnet")
+        #expect(s.record.updates.contains { $0.work == 1 && $0.kind == .needsYou }, "the lead hears it needs the person")
+        #expect(!s.record.updates.contains { $0.work == 1 && $0.kind == .finished }, "it never settles as successful")
+    }
+
+    @Test func printedQuotaThatCannotMoveRecordsFailure() async throws {
+        let catalog = ModelListing(models: ["anthropic/claude-sonnet"], defaultModel: "anthropic/claude-sonnet")
+        let s = try await Setup(modelCatalog: { catalog }, isolatedPi: true)
+        defer { s.stop() }
+        try configureMultiHarnesses(on: s)
+        // Muse lists the fallback but refuses to run it: the move fails and the turn records as failed, not finished.
+        s.h.server.harnesses[.muse] = StubHarness(id: .muse, name: "Muse", models: ["meta/muse-spark-1.3"], refused: ["meta/muse-spark-1.3"])
+        s.h.server.setHarnesses(["pi": true, "muse": true, "antigravity": false, "kestrel": false, "claude": false, "codex": false])
+        _ = try await s.desk.perform(.setFallbacks(models: ["muse:meta/muse-spark-1.3"]), from: s.lead)
+        try await s.dispatch(.init(title: "Unmovable quota", brief: "quota-text", model: "anthropic/claude-sonnet"))
+        try await s.finishes(1)
+        try await eventuallyOnMain("W1 to record its printed quota as failed", timeout: .seconds(40)) {
+            s.record[1]?.state == .failed
+        }
+        #expect(s.record[1]?.model == "anthropic/claude-sonnet", "the work stays on its model")
+        #expect(s.thread(1)?.engine != .muse, "the thread never moves")
+        #expect(s.record.updates.contains { $0.work == 1 && $0.kind == .failed }, "the lead hears it failed")
+        #expect(!s.record.updates.contains { $0.work == 1 && $0.kind == .finished }, "it never settles as successful")
     }
 
     @Test func stopEndsWhatRunsAndKeepsWhatWaitsFromStarting() async throws {

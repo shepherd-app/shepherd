@@ -124,19 +124,32 @@ struct OrchestratorFallbacksTests {
     }
 
     @Test func printedQuotaTriggersFailoverWhileWorkerProseDoesNot() {
+        // Standalone provider notices: fail over.
         #expect(ProviderLimit.isQuotaExhaustion("Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 3h 12m."))
+        #expect(ProviderLimit.isQuotaExhaustion("Individual quota reached."))
         #expect(ProviderLimit.isQuotaExhaustion("You've hit your usage limit. Try again later."))
-        #expect(ProviderLimit.isQuotaExhaustion("I hit the usage limit, so I stopped here."))
+        #expect(ProviderLimit.isQuotaExhaustion("You have exceeded your account quota."))
         #expect(ProviderLimit.isQuotaExhaustion("Rate limit exceeded. Resets in 40s."))
+        #expect(ProviderLimit.isQuotaExhaustion("Usage limit reached. Try again tomorrow."))
         #expect(ProviderLimit.isQuotaExhaustion("Quota exceeded for quota metric 'GenerateRequests'"))
         #expect(ProviderLimit.isQuotaExhaustion("Error: RESOURCE_EXHAUSTED"))
+        #expect(ProviderLimit.isQuotaExhaustion("Too many requests."))
+        #expect(ProviderLimit.isQuotaExhaustion("Out of usage credits."))
         #expect(ProviderLimit.isQuotaExhaustion("Please upgrade your subscription to continue."))
-        // A worker's own prose in passing: no failover.
+        #expect(ProviderLimit.isQuotaExhaustion("Working on it...\nIndividual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h."))
+        // A worker's own prose: embedded, quoted, prefixed or first-person mentions are not the harness speaking.
+        #expect(!ProviderLimit.isQuotaExhaustion("Fixed handling of Too Many Requests and added tests."))
+        #expect(!ProviderLimit.isQuotaExhaustion("I hit the usage limit, so I stopped here."))
         #expect(!ProviderLimit.isQuotaExhaustion("I updated 429 files across 12 folders."))
         #expect(!ProviderLimit.isQuotaExhaustion("The S3 quota for this account is 100 buckets, and we're using 12."))
         #expect(!ProviderLimit.isQuotaExhaustion("I was rate limited by GitHub, so I waited a minute and retried."))
         #expect(!ProviderLimit.isQuotaExhaustion("Checked the usage limits dashboard; all green."))
+        #expect(!ProviderLimit.isQuotaExhaustion("The error said \"quota reached\", so I retried."))
+        #expect(!ProviderLimit.isQuotaExhaustion("\"Too many requests.\""))
+        #expect(!ProviderLimit.isQuotaExhaustion("> quota reached\n> try again later"))
+        #expect(!ProviderLimit.isQuotaExhaustion("Status: quota reached"))
         #expect(!ProviderLimit.isQuotaExhaustion("Done. The pull request is ready."))
+        #expect(!ProviderLimit.isQuotaExhaustion(""))
     }
 
     @Test func canonicalTrimsAndNormalizesHarnessPrefix() {
