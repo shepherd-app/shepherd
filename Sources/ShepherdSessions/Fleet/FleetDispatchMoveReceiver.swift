@@ -48,12 +48,18 @@ extension FleetDispatch {
         guard var entry = inbound[id], entry.record.kind == .move, entry.record.parentHostID == sender, entry.handoff != nil else {
             return reply(.failure(.init(code: FleetDispatchProtocol.Code.unknownDispatch, message: "That Mac has no such move.")))
         }
-        switch entry.record.move?.stage {
-        case .moved?:
+        // Stage records the last step reached, not whether it succeeded. A repeated commit
+        // after a lost refusal must give the sender the same reason to reclaim its thread.
+        if entry.record.state == .failed {
+            return reply(.failure(.init(code: entry.record.failure ?? FleetDispatchCode.snapshotFailed,
+                                        message: entry.record.failureDetail ?? "The move failed.")))
+        }
+        switch (entry.record.state, entry.record.move?.stage) {
+        case (.done, .moved?):
             reply(.success(entry.record))
-        case .starting?:
+        case (.preparing, .starting?) where commitWaiters[id]?.isEmpty == false:
             commitWaiters[id, default: []].append(reply)
-        case .staged?:
+        case (.preparing, .staged?), (.preparing, .starting?):
             commitWaiters[id, default: []].append(reply)
             entry.record.move?.stage = .starting
             entry.record.updatedAt = now
@@ -68,11 +74,15 @@ extension FleetDispatch {
     private func startMoved(_ id: UUID) {
         guard let entry = inbound[id], let handoff = entry.handoff, let spaceID = entry.spaceID, let worktree = entry.worktree,
               let space = host.state().spaces.first(where: { $0.id == spaceID }) else {
-            return movedStarted(id, .failure(RemoteCreateAgentError("This Mac no longer holds what the move built.")))
+            return movedStarted(id, .failure(FleetStartFailure(message: "This Mac no longer holds what the move built.")))
         }
+        let thinking: ThinkingLevel?
+        do { thinking = try Self.thinkingLevel(handoff.thinking) }
+        catch { return movedStarted(id, .failure(FleetStartFailure(message: "Unknown reasoning level.", problem: error))) }
         var request = RemoteCreateAgentRequest(
-            // A thread of another harness names it as New thread does (`AgentEngine.qualified`), so it runs on it here too.
-            spaceID: space.id, cwd: space.path, model: handoff.engine.map { $0.qualified(handoff.model ?? "") } ?? handoff.model, thinking: handoff.thinking.flatMap(ThinkingLevel.init(rawValue:)), initialPrompt: nil,
+            // The thread keeps the harness it ran on, named with its model (pi's too), so this Mac resolves that one or refuses: a bare
+            // model could be taken by another harness that offers it. One with no model of its own names only another harness.
+            spaceID: space.id, cwd: space.path, model: Self.movedModel(handoff), thinking: thinking, initialPrompt: nil,
             worktreeBranch: entry.record.branch, worktreeBase: handoff.worktreeBase)
         request.serviceTier = handoff.serviceTier.flatMap(ServiceTier.init(rawValue:))
         request.agentID = handoff.agentID
@@ -94,11 +104,18 @@ extension FleetDispatch {
         }
     }
 
-    private func movedStarted(_ id: UUID, _ outcome: Result<AgentID, RemoteCreateAgentError>) {
+    /// The model a moved thread is started on here, with its harness: "pi:anthropic/x", "kestrel:anthropic/x".
+    static func movedModel(_ handoff: FleetMoveHandoff) -> String? {
+        guard let model = handoff.model?.fleetNonEmpty else { return handoff.engine.map { $0.qualified("") } }
+        return (handoff.engine ?? .pi).rawValue + ":" + model
+    }
+
+    private func movedStarted(_ id: UUID, _ outcome: Result<FleetStartedThread, FleetStartFailure>) {
         let waiting = commitWaiters.removeValue(forKey: id) ?? []
         guard var entry = inbound[id] else { return waiting.forEach { $0(.failure(.init(code: FleetDispatchProtocol.Code.unknownDispatch, message: "No such move."))) } }
         switch outcome {
-        case .success(let agent):
+        case .success(let started):
+            let agent = started.agentID
             entry.record.state = .done
             entry.record.move?.stage = .moved
             entry.record.move?.movedAt = now
@@ -121,16 +138,19 @@ extension FleetDispatch {
             waiting.forEach { $0(.success(entry.record)) }
             pushPending()
         case .failure(let error):
-            // No thread started here: the sender takes its copy back, and what this Mac built goes.
+            // No thread started here: the sender takes its copy back, and what this Mac built goes. A harness or model that went away
+            // between the check and the hand over is said as that.
+            let refusal = error.problem.map { Self.launchRefusal($0, model: entry.handoff.flatMap(Self.movedModel)) }
             entry.record.state = .failed
-            entry.record.failure = FleetDispatchCode.snapshotFailed
-            entry.record.failureDetail = String(error.message.prefix(300))
+            entry.record.failure = refusal?.code ?? FleetDispatchCode.snapshotFailed
+            entry.record.failureDetail = refusal?.detail ?? String(error.message.prefix(300))
             entry.record.updatedAt = now
             entry.unsent = false
             inbound[id] = entry
             discardStaged(entry)
             save()
-            waiting.forEach { $0(.failure(.init(code: FleetDispatchCode.snapshotFailed, message: error.message))) }
+            let (code, message) = (entry.record.failure ?? FleetDispatchCode.snapshotFailed, entry.record.failureDetail ?? error.message)
+            waiting.forEach { $0(.failure(.init(code: code, message: message))) }
         }
     }
 

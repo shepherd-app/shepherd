@@ -188,7 +188,14 @@ extension SessionServer {
         await launchInventory(for: config, engine: nil, provider: nil)
     }
 
-    private func launchInventory(for config: NewAgentConfig?, engine: AgentEngine?, provider: String?) async -> LaunchInventory {
+    /// The whole inventory but for `skipping`: harnesses the caller will not have looked at (Fleet's report, which never starts a
+    /// managed harness's first look).
+    func launchInventory(skipping: Set<AgentEngine>) async -> LaunchInventory {
+        await launchInventory(for: nil, engine: nil, provider: nil, skipping: skipping)
+    }
+
+    private func launchInventory(for config: NewAgentConfig?, engine: AgentEngine?, provider: String?,
+                                 skipping: Set<AgentEngine> = []) async -> LaunchInventory {
         var sources: [LaunchSource] = []
         if engine == nil || engine == .pi {
             sources.append(harnessOffer.launchSource(.pi, compatible: true, read: { [pi] in
@@ -198,7 +205,7 @@ extension SessionServer {
                 return try pi.catalog.launchListing()
             }))
         }
-        for harness in harnesses.values where engine == nil || engine == harness.id {
+        for harness in harnesses.values where (engine == nil || engine == harness.id) && !skipping.contains(harness.id) {
             if engine == nil, let provider, harness.launchProviders?.contains(provider) == false { continue }
             let compatible = config.map(harness.runs) ?? true
             var source = harnessOffer.launchSource(harness.id, compatible: compatible, read: {
@@ -226,7 +233,9 @@ extension SessionServer {
         if let engine, let prefix = parsed?.engine, engine != prefix {
             throw AgentStartFailure(message: LaunchInventory.Problem.conflictingHarness.localizedDescription)
         }
-        if let session = config.piSessionID, !session.isEmpty, engine == nil || engine == .pi {
+        // A moved thread whose session is named by its own id carries no separate session id (`Agent.effectivePiSessionID`).
+        let known = config.piSessionID ?? (config.movedFrom != nil ? config.reservedAgentID?.rawValue : nil)
+        if let session = known, !session.isEmpty, engine == nil || engine == .pi {
             let cwd = (config.workingDirectory as NSString).expandingTildeInPath
             let resumes = await Task.detached { [pi] in
                 PiSessionFile.hasRuntimeState(sessionID: session, cwd: cwd, sessionsRoot: pi.sessionsRoot)
@@ -267,20 +276,20 @@ extension SessionServer {
             config.thinking = resolution.thinking ?? config.thinking.clamped(to: choice.levels ?? [])
             return (config, choice.engine)
         } catch let problem as LaunchInventory.Problem {
-            guard let engine = required else { throw AgentStartFailure(message: problem.localizedDescription) }
+            guard let engine = required else { throw AgentStartFailure(message: problem.localizedDescription, launchProblem: problem) }
             let name = harnessName(engine)
             switch problem {
             case .disabled:
-                throw AgentStartFailure(message: "\(name) is off in Settings ▸ \(name). Enable it or choose another harness.")
+                throw AgentStartFailure(message: "\(name) is off in Settings ▸ \(name). Enable it or choose another harness.", launchProblem: problem)
             case .incompatible:
-                throw AgentStartFailure(message: "\(name) can't run this kind of thread. Choose a compatible harness.")
+                throw AgentStartFailure(message: "\(name) can't run this kind of thread. Choose a compatible harness.", launchProblem: problem)
             case .notInstalled, .checking:
                 let reason = (harnesses[engine] as? CodexHarness)?.discovery.snapshot?.reason
                     ?? (harnesses[engine] as? AntigravityHarness)?.discovery.snapshot?.reason
-                if let reason { throw AgentStartFailure(message: reason) }
+                if let reason { throw AgentStartFailure(message: reason, launchProblem: problem) }
             default: break
             }
-            throw AgentStartFailure(message: "\(name): \(problem.localizedDescription)")
+            throw AgentStartFailure(message: "\(name): \(problem.localizedDescription)", launchProblem: problem)
         }
     }
 
@@ -302,7 +311,7 @@ extension SessionServer {
     func refusal(of problem: LaunchInventory.Problem, model: String?) -> AgentStartFailure {
         let request = model.map(AgentEngine.parseLaunch)
         guard let engine = request?.engine, let reason = NativeStartCause.Reason(problem) else {
-            return AgentStartFailure(message: problem.localizedDescription)
+            return AgentStartFailure(message: problem.localizedDescription, launchProblem: problem)
         }
         let name = harnessName(engine)
         let message = switch reason {
@@ -313,7 +322,8 @@ extension SessionServer {
         default: problem.localizedDescription
         }
         return AgentStartFailure(message: message, kind: reason == .notInstalled ? .harnessMissing : .refused,
-                                 cause: NativeStartCause(reason: reason, harness: engine.rawValue, model: request?.model))
+                                 cause: NativeStartCause(reason: reason, harness: engine.rawValue, model: request?.model),
+                                 launchProblem: problem)
     }
 
     /// Retry of a thread whose first message was never read: its harness has to be able to run it now. A probe that can't tell
