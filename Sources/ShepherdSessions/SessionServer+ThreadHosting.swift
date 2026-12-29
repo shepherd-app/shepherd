@@ -136,7 +136,7 @@ extension SessionServer {
         watchCheckouts()
         // A client opened a thread whose pi has not started since the host did.
         onNativeThreadDemand = { [weak self] agentID in
-            Task { @MainActor in await self?.startThreadPi(agentID, hosting: hosting) }
+            Task { @MainActor in try? await self?.startThreadPi(agentID, hosting: hosting) }
         }
         serveHostedDesigns(hosting)
         // No web view here: the app's window draws boards.
@@ -177,8 +177,11 @@ extension SessionServer {
     }
 
     /// Starts a thread's pi with the host's launch settings; a failure is logged.
+    /// Strict, a failure also throws, for callers that roll the start back (a revived move): marked failures keep the thread here
+    /// saying why, unmarked ones must refuse the move instead of leaving it started nowhere.
     @MainActor
-    func startThreadPi(_ agentID: AgentID, hosting: ThreadHosting, checksResume: Bool = true, model: String? = nil) async {
+    func startThreadPi(_ agentID: AgentID, hosting: ThreadHosting, checksResume: Bool = true, model: String? = nil,
+                       strict: Bool = false) async throws {
         guard let agent = state.agents.first(where: { $0.id == agentID }) else { return }
         var spawn = AgentSpawn(agent: agent, cwd: "", settings: hosting.launch())
         spawn.mcp = hosting.mcp
@@ -189,10 +192,13 @@ extension SessionServer {
             _ = try await respawnAgent(spawn)
         } catch let failed as PaneBindingFailed {
             killSession(failed.sessionID)
+            if strict { throw failed }
         } catch is CancellationError {
             // A canceled restart neither spawns nor warns.
+            if strict { throw CancellationError() }
         } catch {
             ShepherdLog.warning("start of \(agentID) failed: \(error)")
+            if strict { throw error }
         }
     }
 
@@ -232,10 +238,10 @@ extension SessionServer {
             guard try await move() else { return }
         } catch {
             // Only a pi the move had already stopped starts again.
-            if wasAlive, let sessionID, await sessionInfo(sessionID: sessionID)?.isAlive != true { await startThreadPi(agentID, hosting: hosting) }
+            if wasAlive, let sessionID, await sessionInfo(sessionID: sessionID)?.isAlive != true { try await startThreadPi(agentID, hosting: hosting) }
             throw error
         }
-        if wasAlive { await startThreadPi(agentID, hosting: hosting) }
+        if wasAlive { try await startThreadPi(agentID, hosting: hosting) }
     }
 
     /// A client's new thread, in a new worktree when it names a branch.
@@ -398,7 +404,7 @@ extension SessionServer {
                 guard try await authorizeAndBeginRetry(retry, sessionID: session, agentID: agentID, model: model) else { return }
             }
             await retryUnboundStart(agentID)
-            await startThreadPi(agentID, hosting: hosting, checksResume: !newConversation, model: model)
+            try await startThreadPi(agentID, hosting: hosting, checksResume: !newConversation, model: model)
         case .markSeen(let upTo): try await markCompletionSeen(agentID, upTo: upTo)
         case .mutePushes(let muted): try await setPushMuted(agentID, muted: muted)
         case .setGroup(let group): try await setThreadGroup(agentID, group)

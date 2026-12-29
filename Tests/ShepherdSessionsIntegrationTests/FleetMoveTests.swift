@@ -694,7 +694,168 @@ struct FleetMoveTests {
         #expect(FleetDispatch.moveProblem(for: agent, in: ShepherdState(), unattended: [])
                 == "Switch this \(name) thread to Pi before moving it to another Mac.")
     }
+    @Test(arguments: ["image", "imageRef", "legacy", "priorMove", "tool", "thinking", "opaqueThinking"])
+    func movedRuntimeHistorySurvivesTheDividerAndReopen(_ shape: String) async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let named = shape == "legacy" ? "stub/model-b" : nil
+        let (agent, folder) = try await Self.thread(on: a, messages: 0)
+        var saved = agent
+        saved.model = named
+        saved.thinkingLevel = .high
+        try await a.server.updateAgent(saved)
+        let source = try #require(PiSessionFile.file(sessionID: agent.id.rawValue, cwd: folder.path, sessionsRoot: a.server.pi.sessionsRoot))
+        let history: String
+        switch shape {
+        case "image":
+            history = #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":[{"type":"image","mimeType":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}]}}"#
+        case "imageRef":
+            history = #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":[{"type":"image","mimeType":"image/png","sha256":"2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae","byteCount":68,"width":1,"height":1}]}}"#
+        case "legacy":
+            history = #"{"type":"message","id":"m","message":{"role":"user","content":"the original request"}}"# + "\n"
+                + #"{"type":"thinking_level_change","id":"level","thinkingLevel":"high"}"#
+        case "priorMove":
+            history = #"{"type":"message","id":"m","message":{"role":"user","content":"the original request"}}"# + "\n"
+                + #"{"type":"thinking_level_change","id":"level","thinkingLevel":"high"}"# + "\n"
+                + #"{"type":"custom_message","id":"mv1","parentId":"level","customType":"shepherd.move","content":[{"type":"text","text":"Moved earlier"}],"display":true}"#
+        case "tool":
+            history = #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"toolCall","id":"a","name":"read","arguments":{}}]}}"#
+        case "opaqueThinking":
+            history = #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"","thinkingSignature":"{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[],\"encrypted_content\":\"gAAAAB\"}"}]}}"#
+        default:
+            history = #"{"type":"message","id":"m","parentId":null,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"consider alternatives"}]}}"#
+        }
+        try (Data(contentsOf: source) + Data((history + "\n").utf8)).write(to: source)
+        let out = try await Self.move(agent.id, from: a, to: "Mac mini")
+        try await Self.finish(out.id, from: a)
+        let moved = try #require(Self.copy(of: agent.id, on: b))
+        #expect(moved.model == (named ?? "stub/model-a") && moved.thinkingLevel == .high)
+        let cwd = try #require(moved.worktreePath)
+        let file = try #require(PiSessionFile.file(sessionID: moved.effectivePiSessionID, cwd: cwd, sessionsRoot: b.server.pi.sessionsRoot))
+        let path = PiSessionPreview.walk(try Data(contentsOf: file).split(separator: 10)).path
+        #expect(path.first?.id == "m" && path.last?.customType == "shepherd.move")
+        if shape == "legacy" || shape == "priorMove" {
+            #expect(path.map(\.id).prefix(2) == ["m", "level"])
+            #expect(PiSessionFile.transcript(file: file, sessionID: moved.effectivePiSessionID, origins: nil) == "user: the original request")
+        }
+        for launch in try await Self.moveLaunchesAndReopen(moved, on: b) {
+            #expect(!launch.argv.contains("--model") && !launch.argv.contains("--thinking"))
+        }
+    }
 
+    private static func moveLaunchesAndReopen(_ moved: Agent, on b: Mac) async throws -> [StubPi.Launch] {
+        let cwd = try #require(moved.worktreePath)
+        try await FleetDispatchTests.wait("the moved thread to serve") {
+            await b.server.enqueueValue { @Sendable in b.server.rpcThread(forAgent: moved.id)?.isServable == true }
+        }
+        await b.server.stopPiForMove(moved.id)
+        #expect(try await b.server.respawnAgent(AgentSpawn(agent: moved, cwd: cwd, settings: AgentLaunchSettings())) != nil)
+        try await eventuallyOnMain("the moved thread to reopen") { Self.launches(of: moved.id, in: cwd).count == 2 }
+        let launches = Self.launches(of: moved.id, in: cwd)
+        #expect(launches.count == 2)
+        for launch in launches { #expect(launch.argv.contains(moved.effectivePiSessionID)) }
+        return launches
+    }
+
+    nonisolated private static let nonHistory: [String] = [
+        "missing", "", "  ", "{bad", #"{"type":"future","id":"x"}"#,
+        #"{"type":"message","id":"x","message":{"role":"user","content":"  "}}"#,
+        #"{"type":"message","id":"x","message":{"role":"user","content":[{"type":"image","mimeType":"image/png"}]}}"#,
+        #"{"type":"message","id":"x","message":{"role":"user","content":[{"type":"image","data":"YQ=="}]}}"#,
+        #"{"type":"message","id":"x","message":{"role":"user","content":[{"type":"image","mimeType":"image/png","data":"invalid!"}]}}"#,
+        #"{"type":"message","id":"x","message":{"role":"user","content":[{"type":"image","mimeType":"image/png","data":"YQ=="}]}}"#,
+        #"{"type":"message","id":"x","message":{"role":"user","content":[{"type":"image","mimeType":"image/jpeg","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}]}}"#,
+        #"{"type":"message","id":"x","message":{"role":"assistant","content":[{"type":"thinking","thinking":"  "}]}}"#,
+        #"{"type":"message","id":"x","message":{"role":"assistant","content":[{"type":"thinking","thinking":"","thinkingSignature":"reasoning_content"}]}}"#,
+        #"{"type":"message","id":"x","message":{"role":"assistant","content":[{"type":"thinking","thinking":"","thinkingSignature":"{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[]}"}]}}"#,
+        #"{"type":"message","id":"x","message":{"role":"assistant","content":[{"type":"thinking","thinking":"[Reasoning redacted]","redacted":true}]}}"#,
+        #"{"type":"message","id":"x","message":{"role":"assistant","content":[{"type":"toolCall","id":"a","name":"read"}]}}"#,
+        #"{"type":"message","id":"x","message":{"role":"assistant","content":[{"type":"unknown","text":"not text"}]}}"#,
+        #"{"type":"custom_message","id":"x","customType":"shepherd.move","content":"moved"}"#,
+        #"{"type":"model_change","id":"root","parentId":null}"# + "\n"
+            + #"{"type":"message","id":"hidden","parentId":"root","message":{"role":"user","content":"not on this branch"}}"# + "\n"
+            + #"{"type":"thinking_level_change","id":"leaf","parentId":"root","thinkingLevel":"high"}"#,
+        #"{"type":"message","id":"hidden","parentId":null,"message":{"role":"user","content":"another root"}}"# + "\n"
+            + #"{"type":"thinking_level_change","id":"leaf","parentId":null,"thinkingLevel":"high"}"#,
+        #"{"type":"message","id":"hidden","parentId":null,"message":{"role":"user","content":"another root"}}"# + "\n"
+            + #"{"type":"thinking_level_change","id":"leaf","parentId":null,"thinkingLevel":"high"}"# + "\n"
+            + #"{"type":"custom_message","id":"mv1","parentId":null,"customType":"shepherd.move","content":[{"type":"text","text":"Moved"}],"display":true}"#
+    ]
+
+    @Test(arguments: nonHistory)
+    func aDividerCannotTurnAnEmptySessionIntoAResume(_ body: String) async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let (agent, folder) = try await Self.thread(on: a, messages: 0)
+        let file = try #require(PiSessionFile.file(sessionID: agent.id.rawValue, cwd: folder.path, sessionsRoot: a.server.pi.sessionsRoot))
+        if body == "missing" {
+            try FileManager.default.removeItem(at: file)
+        } else if !body.isEmpty {
+            let header = try Data(contentsOf: file)
+            try (header + Data((body + "\n").utf8)).write(to: file)
+        }
+        let out = try await Self.move(agent.id, from: a, to: "Mac mini")
+        try await Self.finish(out.id, from: a)
+        let moved = try #require(Self.copy(of: agent.id, on: b))
+        #expect(moved.model == "stub/model-a" && moved.engine == nil)
+        // The relaunches carry the session; the thread's model comes from its own
+        // record and the Mac's defaults, not a launch override.
+        _ = try await Self.moveLaunchesAndReopen(moved, on: b)
+    }
+
+    @Test func aRevivedThreadWhosePiExitsIsKeptWithItsStopProblem() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let (agent, _) = try await Self.thread(on: a)
+        let out = try await Self.move(agent.id, from: a, to: "Mac mini")
+        try await Self.finish(out.id, from: a)
+        // Control: a clean return lands, the tombstone revived.
+        let home = try await Self.move(agent.id, from: b, to: "MacBook Pro")
+        try await Self.finish(home.id, from: b)
+        #expect(Self.copy(of: agent.id, on: a)?.movedTo == nil, "control: the clean return landed")
+        let away = try await Self.move(agent.id, from: a, to: "Mac mini")
+        try await Self.finish(away.id, from: a)
+        let held = try #require(Self.copy(of: agent.id, on: b))
+        // Poison: the worktree carries a startup config that makes the revived pi exit at once.
+        let heldWorktree = try #require(held.worktreePath)
+        try Data(#"{"exit":1,"stderr":"Error: poisoned startup"}"#.utf8)
+            .write(to: URL(fileURLWithPath: heldWorktree).appendingPathComponent("stub-pi-startup.json"))
+        let back = try await Self.move(agent.id, from: b, to: "MacBook Pro")
+        try await Self.finish(back.id, from: b)
+        let ended = try #require(Self.moves(b).first { $0.id == back.id })
+        #expect(ended.state == .done, "the move went; a silent stop refuses nothing")
+        try await FleetDispatchTests.wait("the revived pi's failure marked") {
+            Self.copy(of: agent.id, on: a)?.lastFailure != nil
+        }
+        let kept = try #require(Self.copy(of: agent.id, on: a))
+        let servable = await a.server.enqueueValue { @Sendable in a.server.rpcThread(forAgent: agent.id)?.isServable }
+        let stopProblem = await a.server.enqueueValue { @Sendable in a.server.fleet?.dispatch.host.threadFacts(agent.id)?.stopProblem != nil }
+        #expect(kept.movedTo == nil && servable != true && stopProblem, "live here, its pi dead, its stop recorded")
+        #expect(Self.copy(of: agent.id, on: b)?.movedTo != nil, "the sender holds only its tombstone")
+    }
+
+    /// Rolling a revive back restores the tombstone's ownership on real state: the thread is a tombstone again, its
+    /// pane back where it was, while admitted metadata stays as revived for the next move to re-stage.
+    @Test func aRolledBackReviveRestoresTheTombstone() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let (agent, _) = try await Self.thread(on: a)
+        let out = try await Self.move(agent.id, from: a, to: "Mac mini")
+        try await Self.finish(out.id, from: a)
+        let tombstone = try #require(Self.copy(of: agent.id, on: a))
+        #expect(tombstone.movedTo != nil)
+        let home = try await Self.move(agent.id, from: b, to: "MacBook Pro")
+        try await Self.finish(home.id, from: b)
+        let revived = try #require(Self.copy(of: agent.id, on: a))
+        #expect(revived.movedTo == nil, "control: the return revived the tombstone")
+        await a.server.rollbackRevive(agent.id, to: tombstone, cwd: "/original/place")
+        let rolled = try #require(Self.copy(of: agent.id, on: a))
+        #expect(rolled.movedTo != nil && rolled.movedFrom == nil, "ownership is the tombstone's again")
+        #expect(rolled.status == tombstone.status && rolled.lastFailure == tombstone.lastFailure)
+        #expect(rolled.model == revived.model, "admitted metadata stays as revived")
+        let rolledCwd = a.server.state.tabs.first { $0.id == rolled.tabID }?.layout.leaf(withID: rolled.paneID ?? PaneID())?.cwd
+        #expect(rolledCwd == "/original/place", "its pane goes back where it was")
+    }
     @Test func aMoveIdIsOneMoveWhicheverWayItIsRepeated() async throws {
         let (a, b, _) = try await Self.pair()
         defer { a.stop(); b.stop() }

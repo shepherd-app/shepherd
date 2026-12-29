@@ -1164,7 +1164,7 @@ struct OrchestratorDeskTests {
     @Test func stoppingEndsTheOrchestratorsOwnTurnToo() async throws {
         let s = try await Setup()
         defer { s.stop() }
-        await s.h.server.startThreadPi(s.lead, hosting: s.hosting)
+        try await s.h.server.startThreadPi(s.lead, hosting: s.hosting)
         let server = s.h.server, lead = s.lead
         func running() -> Bool? { server.queue.sync { server.rpcThread(forAgent: lead)?.running } }
         var ready: NativeThreadSnapshot?
@@ -1185,7 +1185,7 @@ struct OrchestratorDeskTests {
     @Test func stopThenResumeCancelsDeliveryAlreadyAtPromptPreflight() async throws {
         let s = try await Setup()
         defer { s.stop() }
-        await s.h.server.startThreadPi(s.lead, hosting: s.hosting)
+        try await s.h.server.startThreadPi(s.lead, hosting: s.hosting)
         let server = s.h.server, lead = s.lead
         var ready: NativeThreadSnapshot?
         for _ in 0..<100 where ready == nil {

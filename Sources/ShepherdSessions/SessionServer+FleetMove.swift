@@ -98,26 +98,34 @@ extension SessionServer {
                 do {
                     try await Task.detached { try KestrelSessionFile.install(packed, engine: kestrel, sessionID: sessionID, cwd: cwd, note: note) }.value
                 } catch { throw RemoteCreateAgentError("This Mac couldn't keep the conversation: \(error)") }
+            } else {
+                // No transcript installs nothing: clear a previous attempt's files for this id, so the native check
+                // reads what arrived (nothing) instead of stale bytes. Best-effort, like the install's own pre-clean.
+                let target = KestrelSessionFile.sessionURL(sessionID: sessionID, cwd: cwd, home: kestrel.home)
+                for url in [target, KestrelSessionFile.transcript(beside: target)] {
+                    try? FileManager.default.removeItem(at: url)
+                }
             }
         }
-        let installed = engine == .kestrel ? true : await Task.detached { () -> Bool in
+        let installed = engine == .kestrel ? nil : await Task.detached { () -> (resumes: Bool, file: URL)? in
             var source = moved.transcript
             if source == nil {
                 // A thread that never ran has no conversation: pi's own header for it is the start of one.
                 PiSessionFile.seedIfMissing(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
                 source = PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
             }
-            guard let source else { return false }
-            return PiSessionFile.install(source, sessionID: sessionID, cwd: cwd, sessionsRoot: root, note: note)
+            return PiSessionFile.installMove(source, sessionID: sessionID, cwd: cwd, sessionsRoot: root, note: note)
         }.value
-        guard installed else { throw RemoteCreateAgentError("This Mac couldn't keep the conversation.") }
-        // Attribution the sender verified, kept only once the thread is here: a local
-        // origin record with no operation id, re-proved against the installed bytes, or
-        // nothing when nothing verifies. A refused adoption writes nothing. The file read
-        // and parse run off the main actor; the store's own queue orders the write ahead
-        // of the thread's first preview read, so no synchronous flush is needed.
+        guard engine == .kestrel || installed != nil else { throw RemoteCreateAgentError("This Mac couldn't keep the conversation.") }
+        let resumes = installed?.resumes ?? false
+        // Attribution the sender verified, kept only once the thread is here and the
+        // installed transcript resumes it: a local origin record with no operation id,
+        // re-proved against the installed bytes, or nothing when nothing verifies. A
+        // refused adoption writes nothing. The file read and parse run off the main
+        // actor; the store's own queue orders the write ahead of the thread's first
+        // preview read, so no synchronous flush is needed.
         func keepAttribution() async {
-            guard let attribution = moved.reportAttribution, !attribution.isEmpty else { return }
+            guard resumes, let attribution = moved.reportAttribution, !attribution.isEmpty else { return }
             let origins = originStore
             await Task.detached { [sessionID, cwd, root, attribution, origins] in
                 guard let installedFile = PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root),
@@ -127,12 +135,6 @@ extension SessionServer {
             }.value
         }
         let defaults = hosting.defaults()
-        if existing != nil {
-            try await reviveMovedThread(agentID, request: request, moved: moved, space: space, cwd: cwd, branch: branch)
-            await startThreadPi(agentID, hosting: hosting)
-            await keepAttribution()
-            return agentID
-        }
         var config = NewAgentConfig(spaceID: space.id, workingDirectory: cwd, model: request.model ?? defaults.model,
                                     thinking: request.thinking ?? defaults.thinking, initialPrompt: nil, serviceTier: request.serviceTier)
         config.reservedAgentID = agentID
@@ -147,6 +149,29 @@ extension SessionServer {
         config.nameIsFinal = moved.nameIsFinal
         config.pushMuted = moved.pushMuted
         config.lastActiveAt = moved.lastActiveAt
+        if let tombstone = existing {
+            // The carried authority alone, before the tombstone is revived: a changed sign-in or transcript refuses here,
+            // with the thread still live where it was, instead of reviving a thread whose start would fail it.
+            let admission = try await launchAdmission(config, id: agentID)
+            try LaunchFence.checkAuthority(key: admission.key, resume: admission.resume,
+                                           kestrelResume: admission.kestrelResume, offer: harnessOffer)
+            let reviveCwd = state.tabs.first { $0.id == tombstone.tabID }?.layout.leaf(withID: tombstone.paneID ?? PaneID())?.cwd
+            try await reviveMovedThread(agentID, request: request, moved: moved, space: space, cwd: cwd, branch: branch)
+            do {
+                try await startThreadPi(agentID, hosting: hosting, strict: true)
+                await keepAttribution()
+            } catch {
+                // Marked failures keep the thread here saying why, like a new move; an unmarked one (a fence the start
+                // tripped after the revive) rolls the revive back and refuses, so exactly one Mac owns a live copy.
+                if state.agents.first(where: { $0.id == agentID })?.lastFailure != nil {
+                    await keepAttribution()
+                    return agentID
+                }
+                await rollbackRevive(agentID, to: tombstone, cwd: reviveCwd)
+                throw error
+            }
+            return agentID
+        }
         do {
             let agent = try await startNewAgent(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp)
             await keepAttribution()
@@ -198,6 +223,32 @@ extension SessionServer {
                     if let paneID { state.tabs[tabIndex].layout = state.tabs[tabIndex].layout.updatingLeaf(paneID) { $0.cwd = cwd; $0.sessionID = nil } }
                 }
             }
+        }
+    }
+
+    /// Undoes a revive whose start was refused without marking the thread: the ownership fields go back to the tombstone,
+    /// so the refused move's sender takes the thread back instead of two Macs owning a live copy. Admitted metadata
+    /// (model, space) stays as revived; the next move re-stages it.
+    @MainActor
+    func rollbackRevive(_ agentID: AgentID, to tombstone: Agent, cwd: String?) async {
+        do {
+            try await enqueue { [weak self] in
+                guard let self, self.store.state.agents.contains(where: { $0.id == agentID }) else { return }
+                try self.mutateState { state in
+                    guard let index = state.agents.firstIndex(where: { $0.id == agentID }) else { return }
+                    state.agents[index].movedTo = tombstone.movedTo
+                    state.agents[index].movedFrom = nil
+                    state.agents[index].status = tombstone.status
+                    state.agents[index].lastFailure = tombstone.lastFailure
+                    let tabID = state.agents[index].tabID
+                    if let cwd, let paneID = state.agents[index].paneID,
+                       let tabIndex = state.tabs.firstIndex(where: { $0.id == tabID }) {
+                        state.tabs[tabIndex].layout = state.tabs[tabIndex].layout.updatingLeaf(paneID) { $0.cwd = cwd }
+                    }
+                }
+            }
+        } catch {
+            ShepherdLog.warning("rollback of revived \(agentID) failed: \(error)")
         }
     }
 }

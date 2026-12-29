@@ -1678,7 +1678,7 @@ struct AgentStartupTests {
         let threads = hosting { settings }
         let started = Task {
             await host.server.retryUnboundStart(id)
-            await host.server.startThreadPi(id, hosting: threads)
+            try? await host.server.startThreadPi(id, hosting: threads)
         }
         try Data().write(to: gate)
         await started.value
