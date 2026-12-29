@@ -245,7 +245,7 @@ final class ThreadFlowHost: @unchecked Sendable {
                 if let index = queue.items.firstIndex(where: { $0.id == id }) { queue.items[index].held = held }
             case .setMode(let mode):
                 queue.mode = mode
-            case .sendNow, .subagent:
+            case .sendNow, .subagent, .retryReviewed:
                 break
             }
             snapshot.queue = queue

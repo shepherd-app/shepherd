@@ -297,7 +297,7 @@ final class QueueStackState {
     /// ↑ in an empty composer: the last queued message of the person's (a thread's report is read-only).
     @discardableResult
     func editLast(store: NativeThreadStore, allowsLocalReview: Bool = false) -> Bool {
-        guard let last = visible.last(where: { $0.isEditable }) else { return false }
+        guard let last = visible.last(where: \.isEditable) else { return false }
         guard last.localReviewToken == nil || allowsLocalReview else { return false }
         edit(last.id, store: store, allowsLocalReview: allowsLocalReview)
         return true

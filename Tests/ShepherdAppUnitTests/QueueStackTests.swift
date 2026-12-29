@@ -105,6 +105,53 @@ struct QueueStackTests {
         #expect(QueueStackState.pausedReason(paused: true, notice: "Queue stopped", hasRemoteReview: false) == "Queue stopped")
     }
 
+    /// Ordinary, held-review and report rows together: the ordinary row keeps its controls, the
+    /// remote review row keeps none, and the report stays read-only, on either host.
+    @Test func mixedOrdinaryReviewAndReportRowsKeepTheirOwnControls() {
+        let reviewed = NativeQueuedMessage(id: UUID(), text: "held for local review", sentAt: 0,
+                                           localReviewToken: String(repeating: "d", count: 64))
+        var reported = Self.message("R", id: 6)
+        reported.workReportBatch = NativeWorkReportBatch(prompt: "R", reports: [(0, NativeWorkReport(work: 2, title: "Docs",
+            status: .finished, body: "R", threadID: nil, pullRequestNumber: nil, clippedSummary: nil))])
+        let state = QueueStackState()
+        state.update([Self.a, reviewed, reported])
+        let store = NativeThreadStore()
+
+        #expect(state.hasSteerableQueued && state.hasReviewedQueued)
+        #expect(state.canRetryLocalReview(reviewed), "text-only review needs no image inspection")
+        #expect(!state.canRetryLocalReview(Self.a), "an ordinary row never offers Retry")
+
+        // A remote client: the review row takes no edit, move, delete, clear, drag or key control,
+        // while the ordinary row still edits and the report never does.
+        state.edit(reviewed.id, store: store)
+        #expect(state.editing == nil)
+        #expect(!state.move(reviewed.id, by: 1, store: store))
+        #expect(state.handle(.edit, on: reviewed.id.uuidString, running: true, store: store) == .row(reviewed.id.uuidString))
+        state.delete(reviewed.id, store: store)
+        state.clear(store: store)
+        state.drag(reviewed.id.uuidString, by: -SHQueueMetrics.rowHeight)
+        state.edit(reported.id, store: store)
+        #expect(state.editing == nil, "reports stay read-only")
+        state.edit(Self.a.id, store: store)
+        #expect(state.editing == Self.a.id, "ordinary rows keep their editor")
+        state.cancelEdit(store: store)
+        state.steer([reviewed.id], running: true, store: store)
+        #expect(state.rows.map(\.id) == [Self.a.id.uuidString, reviewed.id.uuidString, reported.id.uuidString])
+        #expect(state.undo.isEmpty && state.dragging == nil)
+
+        // The owning Mac edits the review row, and only an opened attachment enables its Retry.
+        state.edit(reviewed.id, store: store, allowsLocalReview: true)
+        #expect(state.editing == reviewed.id)
+        state.cancelEdit(store: store)
+        let pictured = NativeQueuedMessage(id: UUID(), text: "held with a picture",
+            images: [NativeQueuedImage(mimeType: "image/png", name: "remote.png")],
+            sentAt: 0, localReviewToken: String(repeating: "e", count: 64))
+        let pictureID = NativeThreadImages.localReviewID(operation: pictured.id, token: String(repeating: "e", count: 64), index: 0)
+        #expect(!state.canRetryLocalReview(pictured))
+        state.reviewedLocalAttachment(pictureID)
+        #expect(state.canRetryLocalReview(pictured))
+    }
+
     // MARK: Drops
 
     /// Past the middle of a neighbour a dragged message takes its side; short of it, it stays.
