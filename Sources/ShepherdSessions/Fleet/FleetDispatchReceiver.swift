@@ -752,7 +752,14 @@ extension FleetDispatch {
             guard let current = inbound[id], current.record.parentHostID == sender else {
                 return reply(.failure(Self.writeRefusal))
             }
-            if control != .cancel, current.record != entry.record { return reply(.failure(Self.writeRefusal)) }
+            if control != .cancel, current.record != entry.record {
+                guard control == .commit, entry.record.kind == .move, current.record.kind == .move else {
+                    return reply(.failure(Self.writeRefusal))
+                }
+                // A repeated handover retries the receipt, never the adoption. While disk
+                // is unavailable, even an older sender must see a move still in progress.
+                guard commitLedger(.inbound(id)) else { return reply(.success(entry.record)) }
+            }
             entry = current
         }
         if entry.record.orchestratorWork != nil, control != .status, control != .cancel {

@@ -47,7 +47,7 @@ extension FleetDispatch {
 
     /// Whether `agent` has work out on other Macs: its result would come back to a thread that moved away.
     private func hasLiveDispatch(from agent: AgentID) -> Bool {
-        outbound.values.contains { $0.kind == .agentDispatch && $0.parentAgentID == agent && $0.state.isLive }
+        outbound.values.contains { $0.kind == .agentDispatch && $0.parentAgentID == agent && ($0.state.isLive || $0.cancelPending == true) }
     }
 
     private static let hasDispatchesWords = "This thread has work running on other Macs. Wait for it, or stop it, before moving the thread."
@@ -405,7 +405,16 @@ extension FleetDispatch {
         let finish: @Sendable (Result<FleetDispatchRecord, Error>) -> Void = { [weak self] result in
             self?.queue.async { self?.committed(id, result) }
         }
-        Task { do { finish(.success(try await link.fleetDispatchControl(id, .commit))) } catch { finish(.failure(error)) } }
+        Task {
+            do {
+                do { finish(.success(try await link.fleetDispatchControl(id, .commit))) }
+                catch RemoteHostClientError.rejected {
+                    // A launch refusal and a failed ledger write can both say host_not_ready.
+                    // Only the peer's stored outcome proves that it didn't take ownership.
+                    finish(.success(try await link.fleetDispatchControl(id, .status)))
+                }
+            } catch { finish(.failure(error)) }
+        }
     }
 
     func committed(_ id: UUID, _ result: Result<FleetDispatchRecord, Error>) {
@@ -413,6 +422,8 @@ extension FleetDispatch {
         guard var record = outbound[id], record.kind == .move, record.state == .preparing, var info = record.move, info.committed else { return }
         switch result {
         case .success(let theirs):
+            guard theirs.id == id, theirs.kind == .move, theirs.parentHostID == hostID,
+                  theirs.move?.agentID == info.agentID else { return scheduleEvaluation() }
             guard theirs.state == .done, theirs.move?.stage == .moved else {
                 if theirs.state == .failed || theirs.state == .cancelled { return failMove(id, theirs.failure ?? FleetDispatchCode.refused, theirs.failureDetail) }
                 // Still starting there: asked again by the next evaluation.
@@ -428,11 +439,8 @@ extension FleetDispatch {
             releaseSnapshot(id: id)
             save()
             handOffInbound(of: info.agentID, to: record.targetHostID, name: record.targetHostName ?? "")
-        case .failure(let error):
-            // The other Mac answered that it didn't start the thread, or never heard of the move: no copy is live there, so this one is again.
-            if case RemoteHostClientError.rejected(let code, let message) = error, !Self.transportCodes.contains(code) {
-                return failMove(id, code == FleetDispatchProtocol.Code.unknownDispatch ? FleetDispatchCode.peerGone : code, String(message.prefix(200)))
-            }
+        case .failure:
+            // A missing receipt (even unknownDispatch) doesn't release our tombstone.
             scheduleEvaluation()
         }
     }

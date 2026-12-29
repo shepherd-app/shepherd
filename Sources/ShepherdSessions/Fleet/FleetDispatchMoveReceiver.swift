@@ -67,15 +67,29 @@ extension FleetDispatch {
         case (.preparing, .starting?) where commitWaiters[id]?.isEmpty == false:
             commitWaiters[id, default: []].append(reply)
         case (.preparing, .staged?), (.preparing, .starting?):
-            commitWaiters[id, default: []].append(reply)
             entry.record.move?.stage = .starting
             entry.record.updatedAt = now
             inbound[id] = entry
-            save()
+            guard commitLedger(.inbound(id)) else {
+                return reply(pendingCommit(id))
+            }
+            commitWaiters[id, default: []].append(reply)
+            // After restart, the thread may have been saved before its move receipt.
+            // Finish the ledger (including any forwarded assignment) without launching again.
+            if let agent = entry.handoff?.agentID, host.state().agents.contains(where: {
+                $0.id == agent && $0.movedFrom?.moveID == id && $0.movedFrom?.hostID == sender
+            }) {
+                return movedStarted(id, .success(FleetStartedThread(agentID: agent)))
+            }
             startMoved(id)
         default:
             reply(.failure(.init(code: "not_staged", message: "That move hasn't arrived here yet (it is \(entry.record.state.rawValue)).")))
         }
+    }
+
+    private func pendingCommit(_ id: UUID) -> Result<FleetDispatchRecord, FleetDispatchRefusal> {
+        guard let saved = savedInbound[id] else { return .failure(Self.writeRefusal) }
+        return .success(saved.record)
     }
 
     private func startMoved(_ id: UUID) {
@@ -142,7 +156,9 @@ extension FleetDispatch {
                 inbound[dispatched.id] = Inbound(record: dispatched, expectsResult: true, startedWorking: false, unsent: true,
                                                  worktree: entry.worktree, acceptedAt: now)
             }
-            save()
+            guard commitLedger(.inbound(id)) else {
+                return waiting.forEach { $0(pendingCommit(id)) }
+            }
             waiting.forEach { $0(.success(entry.record)) }
             pushPending()
         case .failure(let error):
@@ -156,7 +172,9 @@ extension FleetDispatch {
             entry.unsent = false
             inbound[id] = entry
             discardStaged(entry)
-            save()
+            guard commitLedger(.inbound(id)) else {
+                return waiting.forEach { $0(pendingCommit(id)) }
+            }
             let (code, message) = (entry.record.failure ?? FleetDispatchCode.snapshotFailed, entry.record.failureDetail ?? error.message)
             waiting.forEach { $0(.failure(.init(code: code, message: message))) }
         }

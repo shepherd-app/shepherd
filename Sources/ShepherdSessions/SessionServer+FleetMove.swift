@@ -52,11 +52,14 @@ extension SessionServer {
 
     /// A client's `RemoteAgentAction.moveToMac`: asks the fleet's engine and answers once the move is accepted (or refused with the reason).
     func moveThreadToMac(_ request: FleetMoveRequest) async throws {
-        let refusal: FleetDispatchRefusal? = await withCheckedContinuation { continuation in
+        let assignmentCheck = Self.remoteAssignmentCheck
+        let refusal: FleetDispatchRefusal? = try await withCheckedThrowingContinuation { continuation in
             queue.async { [self] in
                 guard let dispatch = fleet?.dispatch else {
                     return continuation.resume(returning: FleetDispatchRefusal(code: FleetDispatchCode.fleetOff, message: "Fleet isn't running on this Mac."))
                 }
+                do { try assignmentCheck?() }
+                catch { return continuation.resume(throwing: error) }
                 dispatch.moveThread(request) { result in
                     if case .failure(let refusal) = result { continuation.resume(returning: refusal) } else { continuation.resume(returning: nil) }
                 }

@@ -448,6 +448,107 @@ struct FleetMoveTests {
         #expect(try await restarted.server.respawnAgent(AgentSpawn(agent: kept, cwd: "", settings: AgentLaunchSettings())) != nil)
     }
 
+    @Test(arguments: [false, true]) func lostMoveReceiptKeepsOneOwner(reload: Bool) async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let (agent, _) = try await Self.thread(on: a)
+        let sender = try await a.hostID()
+        _ = Self.engineOf(a) { $0.holdHandover = true }
+        let id = try await Self.move(agent.id, from: a, to: "Mac mini").id
+        try await FleetDispatchTests.wait("source tombstone") { Self.copy(of: agent.id, on: a)?.movedTo != nil }
+        _ = Self.engineOf(b) { engine in
+            engine.writeLedger = { data, url in
+                if url.lastPathComponent == FleetDispatch.inboundFile,
+                   let entries = try? JSONDecoder().decode([FleetDispatch.Inbound].self, from: data),
+                   entries.contains(where: { $0.record.id == id && $0.record.move?.stage == .moved }) { return false }
+                return FleetStore.write(data, to: url)
+            }
+        }
+        func commit() async -> Result<FleetDispatchRecord, FleetDispatchRefusal> {
+            await withCheckedContinuation { continuation in
+                _ = Self.engineOf(b) { engine in
+                    engine.control(id, .commit, from: sender) { @Sendable result in continuation.resume(returning: result) }
+                }
+            }
+        }
+        let lost = await commit()
+        #expect((try? lost.get())?.state != .done)
+        #expect(Self.copy(of: agent.id, on: b)?.movedFrom?.moveID == id)
+        #expect(Self.engineOf(b) { $0.savedInbound[id]?.record.move?.stage == .starting } == true)
+        let duplicate = await commit()
+        #expect(try duplicate.get().move?.stage == .starting)
+        _ = Self.engineOf(a) { engine in
+            // Older peers can reject a retry while their inbound ledger is dirty.
+            engine.committed(id, .failure(RemoteHostClientError.rejected(code: FleetDispatchCode.hostNotReady, message: "Write failed")))
+            if case .success(let pending) = duplicate { engine.committed(id, .success(pending)) }
+        }
+        #expect(Self.copy(of: agent.id, on: a)?.movedTo?.moveID == id)
+        #expect(Self.moves(a).first?.state == .preparing)
+        _ = Self.engineOf(b) { engine in
+            if reload { engine.load() }
+            engine.writeLedger = FleetStore.write
+            engine.host.createThread = { _ in
+                Issue.record("Replayed a completed adoption")
+                return .failure(FleetStartFailure(message: "Already adopted"))
+            }
+        }
+        let recovered = try await commit().get()
+        #expect(recovered.move?.stage == .moved)
+        #expect(Self.engineOf(b) { $0.savedInbound[id]?.record == recovered } == true)
+        _ = Self.engineOf(a) { $0.committed(id, .success(recovered)) }
+        #expect(Self.moves(a).first?.state == .done)
+        #expect(Self.copy(of: agent.id, on: a)?.movedTo?.moveID == id)
+        #expect(b.server.state.agents.filter { $0.id == agent.id && $0.movedTo == nil }.count == 1)
+    }
+
+    @Test func moveRechecksGrant() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let (agent, _) = try await Self.thread(on: a)
+        let request = FleetMoveRequest(moveID: UUID(), agentID: agent.id, host: "Mac mini")
+        let queue = a.server.queue
+        do {
+            try await SessionServer.$remoteAssignmentCheck.withValue({
+                dispatchPrecondition(condition: .onQueue(queue))
+                throw ProjectFileError("forbidden", "Grant revoked")
+            }) { try await a.server.moveThreadToMac(request) }
+            Issue.record("Revoked grant allowed a move")
+            return
+        } catch is ProjectFileError {}
+        #expect(Self.moves(a).isEmpty)
+    }
+
+    @Test func moveWaitsForStopReceipt() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let (agent, _) = try await Self.thread(on: a)
+        let request = FleetMoveRequest(moveID: UUID(), agentID: agent.id, host: "Mac mini")
+        let queue = a.server.queue
+        let work = UUID()
+        _ = Self.engineOf(a) { engine in
+            var record = FleetDispatchRecord(id: work, parentHostID: engine.hostID, parentHostName: "A",
+                                             state: .cancelled, title: "Stop", task: "Stop", repoKey: "repo", createdAt: 1)
+            record.parentAgentID = agent.id
+            record.orchestratorWork = 1
+            record.cancelPending = true
+            engine.outbound[work] = record
+        }
+        do {
+            try await a.server.moveThreadToMac(request)
+            Issue.record("Moved before Stop acknowledgement")
+            return
+        } catch let refusal as FleetMoveRefused {
+            #expect(refusal.code == FleetDispatchCode.hasDispatches)
+        }
+        #expect(Self.moves(a).isEmpty && Self.copy(of: agent.id, on: a)?.movedTo == nil)
+        #expect(Self.copy(of: agent.id, on: b) == nil)
+        _ = Self.engineOf(a) { $0.outbound[work]?.cancelPending = nil }
+        try await SessionServer.$remoteAssignmentCheck.withValue({
+            dispatchPrecondition(condition: .onQueue(queue))
+        }) { try await a.server.moveThreadToMac(request) }
+        try await Self.finish(request.moveID, from: a)
+    }
+
     @Test func aSourceThatDiesAfterItHandedOverRepeatsTheHandOverAndTheThreadStartsOnTheOtherMacOnce() async throws {
         let (a, b, origin) = try await Self.pair()
         defer { b.stop() }

@@ -727,6 +727,35 @@ struct OrchestratorFleetTests {
         #expect(a.server.state.agents.contains { $0.id == owner })
         #expect(b.taken().first?.state == .running)
 
+        // Revoke after the phone's move passed authorization, before the host submits it.
+        try await a.local.setAssignmentControl(device: device, lead: owner, allowed: true)
+        let move = FleetMoveRequest(moveID: UUID(), agentID: owner, host: b.name)
+        let moveClient = RemoteHostClient()
+        defer { moveClient.disconnect() }
+        _ = try await moveClient.connect(host: "127.0.0.1", port: a.port, token: phone.token, clientName: phone.intro.name,
+                                         capabilities: RemoteProtocol.clientCapabilities + [RemoteProtocol.fleetMoveViewCapability])
+        let reachedMove = Locked(false)
+        a.server.onRemoteAgentAction = { agentID, action, completion in
+            Task { @MainActor in
+                if agentID == owner, case .moveToMac = action {
+                    reachedMove.withValue { $0 = true }
+                    do { try await a.local.setAssignmentControl(device: device, lead: owner, allowed: false) }
+                    catch { Issue.record("Failed to revoke phone grant: \(error)") }
+                }
+                originalActionHandler?(agentID, action, completion)
+            }
+        }
+        do {
+            try await moveClient.agentAction(agentID: owner, action: .moveToMac(move))
+            Issue.record("Revoked phone moved a lead")
+        } catch RemoteHostClientError.rejected(let code, _) {
+            #expect(code == FleetProtocol.Code.forbidden)
+        }
+        a.server.onRemoteAgentAction = originalActionHandler
+        #expect(reachedMove.current)
+        #expect(!a.sent().contains { $0.id == move.moveID })
+        #expect(b.taken().first?.state == .running)
+
         // 3. Stopped lead: revoking the grant blocks both orchestrators(.resume) and nativeThread(.send)
         // so a revoked device cannot un-stop the lead or re-dispatch work.
         try await a.local.setAssignmentControl(device: device, lead: owner, allowed: true)
