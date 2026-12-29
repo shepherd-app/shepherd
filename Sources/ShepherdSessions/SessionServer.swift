@@ -9363,10 +9363,13 @@ public final class SessionServer: @unchecked Sendable {
                     // wake; an existing false closure remains a Stop or revocation.
                     switch thread.reauthorizeQueuedWake(operationID: wake.operation, text: text, batch: batch,
                                                         authorization: queuedAuthorization) {
-                    case .restored, .unavailable:
+                    case .restored:
                         continuation.resume(returning: false)
                         return
-                    case .executable:
+                    case .executable, .unavailable:
+                        // Report revisions can legitimately enrich the batch while keeping
+                        // the operation. Let receipt validation decide; an invalid row still
+                        // blocks a second send because this operation is already present.
                         continuation.resume(returning: wake.survived(in: thread))
                         return
                     case .absent:
