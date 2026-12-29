@@ -101,6 +101,7 @@ enum OrchestratorFallbackCheckpoint: Equatable, Sendable {
     case beforeSwitch(String)
     case switched(String)
     case candidateFailed(String)
+    case waitingForLeadSave(String)
     case beforeDelivery(String)
 }
 
@@ -110,12 +111,6 @@ enum OrchestratorFallbackCheckpoint: Equatable, Sendable {
 /// restart) is what any thread has. Main actor, like the thread hosting it uses; the record lives in state.json.
 @MainActor
 final class OrchestratorDesk {
-    private struct TurnCompletionKey: Hashable {
-        let agent: AgentID
-        let sequence: Int?
-        let completedAt: Double?
-    }
-
     /// Work without a sign of life for this long is mentioned to the lead, once.
     static let quietAfter: TimeInterval = 20 * 60
     static let tickInterval: Duration = .seconds(60)
@@ -129,8 +124,9 @@ final class OrchestratorDesk {
     private let hosting: ThreadHosting
     let deliveryFence = OrchestratorDeliveryFence()
     var fallbackCheckpoint: (@MainActor @Sendable (OrchestratorFallbackCheckpoint) async -> Void)?
+    var leadSaveCheckpoint: (@MainActor @Sendable (AgentID) async -> Void)?
     /// The newest completion accepted per worker. A newer turn can finish while an older completion is suspended.
-    private var latestCompletion: [AgentID: TurnCompletionKey] = [:]
+    private var latestCompletion: [AgentID: OrchestratorTurnCompletionKey] = [:]
     private var lastSeen: [AgentID: Date] = [:]
     private let startedAt = Date()
     /// Told to go on after this host's start. Once each.
@@ -203,7 +199,7 @@ final class OrchestratorDesk {
                     let stamp = server.state.agents.first(where: { $0.id == thread })?.completedAt
                     let completion = OrchestratorTurnCompletion(turnSequence: nil, completedAt: stamp,
                                                                 failure: nil, quotaExhaustion: false, assistantText: nil)
-                    latestCompletion[thread] = TurnCompletionKey(agent: thread, sequence: nil, completedAt: stamp)
+                    latestCompletion[thread] = OrchestratorTurnCompletionKey(rpcLifetime: nil, sequence: nil, completedAt: stamp)
                     Task { await turnEnded(thread, completion, lead: agent.id, work: item.id) }
                 case .idle: break
                 }
@@ -222,8 +218,10 @@ final class OrchestratorDesk {
         deliveryFence.beginLeadChange(id)
         defer { deliveryFence.endLeadChange(id) }
         let before = saving, now = Date()
+        let checkpoint = leadSaveCheckpoint
         let save = Task { @MainActor [server] in
             await before?.value
+            await checkpoint?(id)
             return try await Self.save(id, on: server) { try body(&$0, now) }
         }
         saving = Task { _ = await save.result }
@@ -640,25 +638,13 @@ final class OrchestratorDesk {
     private func turnCompleted(_ agent: AgentID, _ completion: OrchestratorTurnCompletion) {
         guard lead(agent) == nil, let id = leadID(of: agent),
               let item = lead(id)?.work(of: agent) else { return }
-        let key = TurnCompletionKey(agent: agent, sequence: completion.turnSequence, completedAt: completion.completedAt)
-        if let previous = latestCompletion[agent] {
-            if let sequence = key.sequence {
-                if let previousSequence = previous.sequence {
-                    guard sequence > previousSequence else { return }
-                } else if let previousStamp = previous.completedAt, let stamp = key.completedAt {
-                    guard stamp >= previousStamp else { return }
-                }
-            } else if previous.sequence != nil {
-                return
-            } else if let previousStamp = previous.completedAt, let stamp = key.completedAt {
-                guard stamp > previousStamp else { return }
-            } else {
-                guard key != previous else { return }
-            }
-        }
-        latestCompletion[agent] = key
         Task { @MainActor [weak self] in
             guard let self else { return }
+            guard completion.matches(await self.server.currentOrchestratorRPCIdentity(agent)) else { return }
+            let key = OrchestratorTurnCompletionKey(rpcLifetime: completion.rpcLifetime,
+                                                    sequence: completion.turnSequence, completedAt: completion.completedAt)
+            if let previous = self.latestCompletion[agent], !key.follows(previous) { return }
+            self.latestCompletion[agent] = key
             guard await self.isCurrentCompletion(agent, completion, lead: id, work: item.id) else { return }
             await self.turnEnded(agent, completion, lead: id, work: item.id)
             guard await self.isCurrentCompletion(agent, completion, lead: id, work: item.id) else { return }
@@ -667,9 +653,10 @@ final class OrchestratorDesk {
 
     private func isCurrentCompletion(_ agent: AgentID, _ completion: OrchestratorTurnCompletion,
                                      lead id: AgentID, work workID: Int) async -> Bool {
-        let key = TurnCompletionKey(agent: agent, sequence: completion.turnSequence, completedAt: completion.completedAt)
+        let key = OrchestratorTurnCompletionKey(rpcLifetime: completion.rpcLifetime,
+                                                sequence: completion.turnSequence, completedAt: completion.completedAt)
         guard latestCompletion[agent] == key, server.orchestratorDesk === self else { return false }
-        if let sequence = completion.turnSequence, await server.currentTurnSequence(agent) != sequence { return false }
+        guard completion.matches(await server.currentOrchestratorRPCIdentity(agent)) else { return false }
         // Recheck desk and assignment after the server-queue await: either can change while it yields.
         guard latestCompletion[agent] == key, server.orchestratorDesk === self, leadID(of: agent) == id,
               let current = lead(id), !current.stopped,
@@ -687,11 +674,15 @@ final class OrchestratorDesk {
                 let server = self.server
                 await note(id) { lead, now in
                     guard !lead.stopped, lead.work(of: agent)?.id == workID,
-                          completion.turnSequence.map({ server.currentTurnSequenceOnQueue(agent) == $0 }) ?? true else { return }
+                          completion.matches(server.currentOrchestratorRPCIdentityOnQueue(agent)) else { return }
                     lead.needsPerson(agent, OrchestratorReports.unavailable.description, tellLead: true, at: now)
                 }
                 guard await isCurrentCompletion(agent, completion, lead: id, work: workID) else { return }
                 if lead(id)?.stopped == false { tell(id); pump(id) }
+                return
+            }
+            if completion.quotaExhaustion {
+                _ = await moveOffLimit(agent, completion, lead: id, work: workID)
                 return
             }
             guard completion.failure != nil, item.reviewOperations?.isEmpty == true, item.state == .working else {
@@ -717,7 +708,7 @@ final class OrchestratorDesk {
             let server = self.server
             await note(id) { lead, now in
                 guard !lead.stopped, lead.work(of: agent)?.id == workID,
-                      completion.turnSequence.map({ server.currentTurnSequenceOnQueue(agent) == $0 }) ?? true else { return }
+                      completion.matches(server.currentOrchestratorRPCIdentityOnQueue(agent)) else { return }
                 lead.turnFailed(agent, reason, at: now)
             }
         } else {
@@ -730,7 +721,7 @@ final class OrchestratorDesk {
             let server = self.server
             await note(id) { lead, now in
                 guard !lead.stopped, lead.work(of: agent)?.id == workID,
-                      completion.turnSequence.map({ server.currentTurnSequenceOnQueue(agent) == $0 }) ?? true else { return }
+                      completion.matches(server.currentOrchestratorRPCIdentityOnQueue(agent)) else { return }
                 lead.turnEnded(agent, text: text, pullRequest: nil, at: now)
             }
             guard await isCurrentCompletion(agent, completion, lead: id, work: workID) else { return }
@@ -755,10 +746,17 @@ final class OrchestratorDesk {
               let item = lead(id)?.work(of: agent),
               let permit = deliveryFence.permit(for: id) else { return false }
         let authorization = deliveryFence.authorization(for: permit)
-        var sequenceFence = completion.turnSequence
+        var turnFence = await server.currentOrchestratorRPCIdentity(agent)
+        guard completion.matches(turnFence) else { return false }
+
         func stillWanted() async -> Bool {
             guard server.orchestratorDesk === self, authorization() else { return false }
-            if let sequenceFence, await server.currentTurnSequence(agent) != sequenceFence { return false }
+            if let turnFence {
+                guard let live = await server.currentOrchestratorRPCIdentity(agent),
+                      live.namesSameTurn(as: turnFence) else { return false }
+            } else if let sequence = completion.turnSequence, await server.currentTurnSequence(agent) != sequence {
+                return false
+            }
             guard server.orchestratorDesk === self, leadID(of: agent) == id,
                   let current = lead(id), !current.stopped,
                   let currentWork = current.work(of: agent), currentWork.id == workID else { return false }
@@ -768,9 +766,12 @@ final class OrchestratorDesk {
         func needsPerson(_ message: String) async -> Bool {
             guard await stillWanted() else { return false }
             let server = self.server
+            let expectedTurn = turnFence
             await note(id) { lead, now in
-                guard !lead.stopped, lead.work(of: agent)?.id == workID,
-                      completion.turnSequence.map({ server.currentTurnSequenceOnQueue(agent) == $0 }) ?? true else { return }
+                let live = server.currentOrchestratorRPCIdentityOnQueue(agent)
+                let matchesTurn = expectedTurn.map { live?.namesSameTurn(as: $0) == true } ?? completion.matches(live)
+                guard authorization(), !lead.stopped, lead.work(of: agent)?.id == workID,
+                      matchesTurn else { return }
                 lead.needsPerson(agent, message, tellLead: true, at: now)
             }
             guard await stillWanted() else { return false }
@@ -795,6 +796,7 @@ final class OrchestratorDesk {
         if item.speed == .fast || server.state.agents.first(where: { $0.id == agent })?.serviceTier == .fast {
             return await needsPerson("Fast cannot move to another model automatically. Wait for the limit to reset or dispatch new work.")
         }
+        let originalEngine = server.state.agents.first { $0.id == agent }?.engine ?? .pi
         let currentModel = server.state.agents.first { $0.id == agent }.flatMap { thread in
             thread.model.flatMap { $0.isEmpty ? nil : (thread.engine ?? .pi).qualified($0) }
         } ?? item.model
@@ -831,11 +833,16 @@ final class OrchestratorDesk {
             }
             guard let switchPermit = deliveryFence.switchPermit(for: id, workID: workID,
                                                                  model: next, approved: refreshedLead.fallbackModels) else {
-                return false
+                await fallbackCheckpoint?(.waitingForLeadSave(next))
+                guard await stillWanted() else { return false }
+                attempted.remove(next)
+                await saving?.value
+                guard await stillWanted() else { return false }
+                continue
             }
             let expectedAssignment = refreshedWork.model
             do {
-                try await server.setThreadModel(agent, to: next, expectedTurnSequence: completion.turnSequence,
+                try await server.setThreadModel(agent, to: next, expectedTurnSequence: turnFence?.turnSequence ?? completion.turnSequence,
                                                 authorization: deliveryFence.authorization(for: switchPermit))
                 // The switch already happened. Reconcile it before any later await, even when Stop
                 // or a newer worker turn landed while the harness was switching.
@@ -844,26 +851,48 @@ final class OrchestratorDesk {
                     await reconcileActualModel(actual ?? next, replacing: expectedAssignment)
                 }
                 guard lead(id)?.work(of: agent)?.model == next else { return false }
-                let postSwitchSequence = await server.currentTurnSequence(agent)
-                if let sequenceFence, postSwitchSequence != sequenceFence && postSwitchSequence != 0 { return false }
-                sequenceFence = postSwitchSequence
+                guard let postSwitch = await server.currentOrchestratorRPCIdentity(agent) else { return false }
+                if let turnFence {
+                    guard postSwitch.completedAt == turnFence.completedAt else { return false }
+                    if postSwitch.lifetime == turnFence.lifetime {
+                        guard postSwitch.turnSequence == turnFence.turnSequence || postSwitch.turnSequence == 0 else { return false }
+                    } else {
+                        guard !postSwitch.running else { return false }
+                    }
+                }
+                turnFence = postSwitch
                 guard await stillWanted() else { return false }
                 await fallbackCheckpoint?(.switched(next))
                 guard await stillWanted() else { return false }
                 await fallbackCheckpoint?(.beforeDelivery(next))
                 guard await stillWanted() else { return false }
                 let delivered = await deliver(OrchestratorText.moved(to: next), to: agent,
-                                              expectedTurnSequence: sequenceFence).delivered
+                                              expectedTurnSequence: turnFence?.turnSequence ?? completion.turnSequence).delivered
                 guard await stillWanted() else { return false }
                 if !delivered { return await needsPerson("Moved to \(next), but the continuation could not be delivered. Check the thread before resuming the work.") }
                 return true
             } catch {
                 ShepherdLog.warning("orchestrator \(id): \(agent) could not move to \(next): \(error)")
-                if await server.currentThreadModel(agent) == next {
-                    let actual = next
-                    await reconcileActualModel(actual, replacing: expectedAssignment)
+                let actual = await server.currentThreadModel(agent)
+                if actual == next {
+                    await reconcileActualModel(next, replacing: expectedAssignment)
+                }
+                let priorFence = turnFence
+                let assignmentStillMatches = lead(id)?.work(of: agent)?.model == expectedAssignment
+                let restoredEngine = server.state.agents.first { $0.id == agent }?.engine ?? .pi
+                if let priorFence, let restored = await server.currentOrchestratorRPCIdentity(agent),
+                   restored.lifetime != priorFence.lifetime,
+                   restored.completedAt == priorFence.completedAt, !restored.running,
+                   restored.turnSequence == priorFence.turnSequence || restored.turnSequence == 0,
+                   assignmentStillMatches, actual != next, restoredEngine == originalEngine {
+                    // A rejected destination may have restarted the original engine. Rebase only
+                    // on its same completed turn, with no active or newly completed worker turn.
+                    turnFence = restored
                 }
                 await fallbackCheckpoint?(.candidateFailed(next))
+                guard await stillWanted() else { return false }
+                discoveredApprovals = lead(id)?.fallbackModels ?? []
+                available = await availableFallbackModels(for: discoveredApprovals)
                 guard await stillWanted() else { return false }
             }
         }

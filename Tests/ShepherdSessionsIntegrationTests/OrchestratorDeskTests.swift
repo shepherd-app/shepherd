@@ -520,6 +520,46 @@ struct OrchestratorDeskTests {
         #expect(s.record.updates.allSatisfy { !$0.text.contains("Individual quota reached") })
     }
 
+    @Test func unrelatedLeadSaveDoesNotStrandQuotaFallbackOnTransientSwitchPermitDenial() async throws {
+        let catalog = ModelListing(models: ["stub/model-a", "anthropic/claude-sonnet"], defaultModel: "stub/model-a")
+        let s = try await Setup(modelCatalog: { catalog })
+        defer { s.stop() }
+        _ = try await s.desk.perform(.setFallbacks(models: ["anthropic/claude-sonnet"]), from: s.lead)
+        let beforeSwitch = OrchestratorStageGate()
+        let permitDenied = OrchestratorStageGate()
+        let pendingSave = OrchestratorStageGate()
+        defer { beforeSwitch.open(); permitDenied.open(); pendingSave.open() }
+        let blockNextSave = Locked(true)
+        s.desk.fallbackCheckpoint = { stage in
+            if stage == .beforeSwitch("anthropic/claude-sonnet") { await beforeSwitch.pause() }
+            if stage == .waitingForLeadSave("anthropic/claude-sonnet") { await permitDenied.pause() }
+        }
+        try await s.dispatch(.init(title: "Quota beside another save", brief: "quota-text"))
+        try await s.finishes(1, assistantText: Self.quotaNotice)
+        #expect(await beforeSwitch.waitUntilEntered())
+
+        s.desk.leadSaveCheckpoint = { _ in
+            let shouldPause = blockNextSave.withValue { shouldPause -> Bool in
+                guard shouldPause else { return false }
+                shouldPause = false
+                return true
+            }
+            if shouldPause { await pendingSave.pause() }
+        }
+        let unrelated = Task { try await s.dispatch(.init(title: "Independent work", brief: "stall")) }
+        #expect(await pendingSave.waitUntilEntered(), "an unrelated dispatch is holding a lead save")
+        beforeSwitch.open()
+        #expect(await permitDenied.waitUntilEntered(), "the fallback sees the transient switch-permit denial")
+        #expect(s.record[1]?.state == .working && s.record[1]?.model == "stub/model-a")
+        permitDenied.open()
+        pendingSave.open()
+        _ = try await unrelated.value
+        try await eventuallyOnMain("quota work to retry the switch after the lead save settles", timeout: .seconds(40)) {
+            s.record[1]?.model == "anthropic/claude-sonnet"
+        }
+        #expect(s.record[1]?.state != .needsYou || s.record[1]?.detail != OrchestratorText.limitUnmoved)
+    }
+
     @Test func modelSwitchRechecksAuthorizationAtTheServerQueue() async throws {
         let catalog = ModelListing(models: ["stub/model-a", "anthropic/claude-sonnet"], defaultModel: "stub/model-a")
         let s = try await Setup(modelCatalog: { catalog })
@@ -590,6 +630,19 @@ struct OrchestratorDeskTests {
                 }
             }
             return SessionCommand(argv: ["/usr/bin/env", "python3", StubPi.path], env: env)
+        }
+    }
+
+    private struct FailingStartHarness: AgentHarness {
+        let id: AgentEngine
+        let name: String
+        let note = "Scratch harness that exits before serving"
+        let listed: [String]
+
+        func models() -> ModelListing { ModelListing(models: listed, defaultModel: listed.first) }
+        func runs(_ config: NewAgentConfig) -> Bool { true }
+        func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
+            SessionCommand(argv: ["/usr/bin/false"], env: [:])
         }
     }
 
@@ -733,6 +786,70 @@ struct OrchestratorDeskTests {
         try await eventuallyOnMain("W3 to move from Muse to Antigravity", timeout: .seconds(40)) {
             s.record[3]?.model == "antigravity:google/gemini-4-neon-high" && s.thread(3)?.engine == .antigravity
         }
+    }
+
+    @Test func failedCrossHarnessFallbackRestoresAndTriesNextApprovedModel() async throws {
+        let piModel = "anthropic/claude-opus-4-5"
+        let catalog = ModelListing(models: [piModel], defaultModel: piModel)
+        let s = try await Setup(modelCatalog: { catalog }, isolatedPi: true)
+        defer { s.stop() }
+        let antigravityLog = s.root.appendingPathComponent("agy-after-failure.log")
+        try configureMultiHarnesses(on: s, antigravityLog: antigravityLog)
+        s.h.server.harnesses[.muse] = FailingStartHarness(
+            id: .muse, name: "Muse", listed: ["meta/muse-spark-1.3"])
+        s.h.server.setHarnesses(["pi": true, "muse": true, "antigravity": true,
+                                 "kestrel": false, "claude": false, "codex": false])
+        _ = try await s.desk.perform(.setFallbacks(models: [
+            "muse:meta/muse-spark-1.3", "antigravity:google/gemini-4-neon-high",
+        ]), from: s.lead)
+
+        let failed = OrchestratorStageGate()
+        defer { failed.open() }
+        let stages = Locked<[OrchestratorFallbackCheckpoint]>([])
+        s.desk.fallbackCheckpoint = { stage in
+            stages.withValue { $0.append(stage) }
+            if stage == .candidateFailed("muse:meta/muse-spark-1.3") { await failed.pause() }
+        }
+        try await s.dispatch(.init(title: "Restore after failed fallback", brief: "quota-text", model: piModel))
+        try await s.runs(1)
+        let worker = try #require(s.record[1]?.threadID)
+        let oldGeneration = try #require(s.h.server.queue.sync { s.h.server.rpcThread(forAgent: worker)?.generation })
+        try await s.finishes(1, assistantText: Self.quotaNotice)
+        #expect(await failed.waitUntilEntered(), "the first fallback fails after the original engine restarts")
+
+        // Remove the failed candidate while the fallback is suspended. The next attempt must use
+        // the live approval set and rediscovered availability after the restore.
+        _ = try await s.desk.perform(.setFallbacks(models: ["antigravity:google/gemini-4-neon-high"]), from: s.lead)
+        failed.open()
+        do {
+            try await eventuallyOnMain("the remaining approved fallback to start", timeout: .seconds(60)) {
+                s.record[1]?.model == "antigravity:google/gemini-4-neon-high" && s.thread(1)?.engine == .antigravity
+            }
+        } catch {
+            let live = await s.h.server.currentOrchestratorRPCIdentity(worker)
+            let actualModel = await s.h.server.currentThreadModel(worker)
+            Issue.record("fallback stayed on \(s.record[1]?.model ?? "nil"); actual=\(actualModel ?? "nil"); state=\(String(describing: s.record[1]?.state)); detail=\(s.record[1]?.detail ?? ""); live=\(String(describing: live)); stages=\(stages.current)")
+            throw error
+        }
+        try await eventually("the replacement RPC to receive the fallback continuation", timeout: .seconds(20)) { @Sendable in
+            guard case .snapshot(let snapshot) = try? await s.h.server.nativeThread(agentID: worker, request: .snapshot()),
+                  !snapshot.running else { return false }
+            return snapshot.messages.contains { message in
+                message.role == "user" && message.blocks.contains {
+                    $0.text.contains("you now run on antigravity:google/gemini-4-neon-high")
+                }
+            }
+        }
+        try await s.settled(1, .inReview)
+        let newGeneration = try #require(s.h.server.queue.sync { s.h.server.rpcThread(forAgent: worker)?.generation })
+        #expect(newGeneration != oldGeneration, "a cross-harness switch starts a distinct RPC lifetime")
+        #expect(stages.current.contains(.candidateFailed("muse:meta/muse-spark-1.3")))
+        #expect(stages.current.contains(.beforeSwitch("antigravity:google/gemini-4-neon-high")))
+        #expect(stages.current.contains(.switched("antigravity:google/gemini-4-neon-high")))
+
+        // The first completion on the replacement RPC lifetime is handled as its own turn.
+        #expect(s.record[1]?.detail != Self.quotaNotice, "the replacement lifetime's completion replaces the quota result")
+        #expect(s.record.updates.allSatisfy { !$0.text.contains("Individual quota reached") })
     }
 
     @Test func stopEndsWhatRunsAndKeepsWhatWaitsFromStarting() async throws {
@@ -1445,6 +1562,48 @@ struct OrchestratorDeskTests {
         #expect(try reports.page(work: settled, number: 2, offset: 0).text == "second finding")
         try await change { $0.updates.removeAll() }
         #expect(try record().finishedThreads.contains(reader))
+    }
+
+    @Test func quotaOnlyReviewerReplyIsSanitizedAndNeverArchivedAsFindings() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Target", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+
+        try await s.dispatch(.init(title: "Quota limited review", brief: "quota-text", reviews: 1))
+        try await s.finishes(2, assistantText: Self.quotaNotice)
+        try await s.settled(2, .needsYou)
+        let item = try #require(s.record[2])
+        #expect(item.reviewOperations?.isEmpty == true)
+        #expect(item.reviewStorageFailed != true, "a provider limit is not an archive failure")
+        #expect(item.detail == OrchestratorText.limitUnmoved)
+        #expect(s.record.updates.allSatisfy { !$0.text.contains("Individual quota reached") })
+
+        let archive = try #require(item.reviewArchive)
+        let reports = OrchestratorReports(root: s.h.dir, owner: s.lead, archive: archive)
+        #expect(!FileManager.default.fileExists(atPath: reports.directory.path),
+                "quota prose must be classified before the archive creates report files")
+    }
+
+    @Test func reviewerArchiveKeepsRecoveredQuotaProseBoundToItsOperation() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Target", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+
+        let recovered = "Individual quota reached. I retried and the PR is up."
+        try await s.dispatch(.init(title: "Recovered review", brief: "recovered-quota-prose", reviews: 1))
+        try await s.finishes(2, assistantText: recovered)
+        try await s.settled(2, .done)
+        let item = try #require(s.record[2])
+        #expect((item.reviewOperations ?? []).isEmpty && item.reviewSending == nil)
+        #expect(item.reviewStorageFailed != true)
+        let archive = try #require(item.reviewArchive)
+        let reports = OrchestratorReports(root: s.h.dir, owner: s.lead, archive: archive)
+        let page = try reports.page(work: item, number: 1, offset: 0)
+        #expect(page.count == 1 && page.text == recovered)
     }
 
     @Test func reviewReportsOutliveDeliveryDeletionAndRestart() async throws {

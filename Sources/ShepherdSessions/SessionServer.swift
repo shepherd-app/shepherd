@@ -9983,7 +9983,8 @@ public final class SessionServer: @unchecked Sendable {
                 // the current status); the callback still fires so launch UI
                 // learns pi is up.
                 let completion = status == .done && !restoring
-                    ? OrchestratorTurnCompletion(turnSequence: thread?.turnSequence,
+                    ? OrchestratorTurnCompletion(rpcLifetime: thread?.generation,
+                                                 turnSequence: thread?.turnSequence,
                                                  completedAt: store.state.agents[index].completedAt,
                                                  failure: failure, quotaExhaustion: quotaExhaustion, assistantText: reportText)
                     : nil
@@ -10021,7 +10022,8 @@ public final class SessionServer: @unchecked Sendable {
         }
         let committedState = store.state
         let completion = status == .done && !restoring
-            ? OrchestratorTurnCompletion(turnSequence: thread?.turnSequence,
+            ? OrchestratorTurnCompletion(rpcLifetime: thread?.generation,
+                                         turnSequence: thread?.turnSequence,
                                          completedAt: committedState.agents.first { $0.id == agentID }?.completedAt,
                                          failure: failure, quotaExhaustion: quotaExhaustion, assistantText: reportText)
             : nil
