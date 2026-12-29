@@ -147,11 +147,38 @@ extension SessionServer {
         if Self.automationRunAgentIDs(in: state).contains(agentID) { spawn.isAutomation = true }
         if spawn.problem == nil, !Self.folderExists(pane.cwd) { spawn.problem = PiHomeProblem("folder missing: \(pane.cwd)") }
         if let bound = pane.sessionID, await sessionInfo(sessionID: bound)?.isAlive == true { return nil }
-        // A first message no harness has read: this attempt has its own deadline, as the first did.
-        if spawn.startup == nil, !spawn.handOff, let bound = pane.sessionID, let opening = await heldOpening(sessionID: bound) {
-            let (_, events) = AsyncStream<AgentStartupReceipt.Status>.makeStream(bufferingPolicy: .bufferingNewest(1))
-            spawn.startup = AgentStartup(opening: nil, events: events, waitsForBinding: true, transferredOpeningID: opening)
-        }
+        // Demand and recovery cannot borrow another caller's in-flight Retry.
+        if let bound = pane.sessionID, let held = await enqueueValue({ self.heldIdentity(bound) }) {
+            guard let retry = spawn.startup?.retry, retry.held == held,
+                  await enqueueValue({ self.isRetrying(bound) && self.currentHold(held, agent: agentID) }) else { return nil }
+            let (_, originalPane) = try LaunchFence.prepared(retry.agent, in: self.state, replacing: bound)
+            do {
+                if let model = retry.model {
+                    let full = try await checkRetry(agent, model: model)
+                    spawn.startup?.retry = .init(held: held, agent: retry.agent, model: full)
+                    spawn.takeModelOverride = { full }
+                } else {
+                    // No model is allowed only for a proven Pi resume. Preserve a receipt's
+                    // original file stamp and check any model known from the transcript too.
+                    let cwd = spawn.cwd, proof = spawn.fence?.resume, session = agent.effectivePiSessionID
+                    guard spawn.checksResume, agent.runsOnPi, agent.model == nil,
+                          let (resume, settings) = await Task.detached(operation: { [pi] () -> (PiResume, NativeThreadSnapshot?)? in
+                              guard let resume = proof ?? PiResume.capture(session: session, cwd: cwd, root: pi.sessionsRoot) else { return nil }
+                              return (resume, PiSessionPreview.snapshot(file: resume.file, sessionID: session))
+                          }).value else {
+                        throw AgentStartFailure(message: "The original Pi conversation is missing or has no usable history.")
+                    }
+                    if proof == nil {
+                        spawn.fence = LaunchFence(agent: retry.agent, pane: originalPane, key: nil, resume: resume, replacing: bound)
+                    }
+                    spawn.startup?.retry = .init(held: held, agent: retry.agent, model: settings?.model,
+                                                 resumedSession: session, resumedThinking: settings?.thinking)
+                }
+            } catch {
+                await keepRefusedStart(agentID, error: error)
+                throw error
+            }
+        } else if spawn.startup?.retry != nil { return nil }
         // Read just before pi spawns: the pane still holds the agent, and nothing bound it meanwhile.
         let wanted = spawn.stillWanted
         spawn.stillWanted = { [unowned self] in

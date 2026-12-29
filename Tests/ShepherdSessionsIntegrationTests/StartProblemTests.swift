@@ -288,6 +288,7 @@ struct StartProblemTests {
         let callbacks = Callbacks(h.server)
         let broken = try await PiAgent.launch(on: h, env: ["STUB_PI_STARTUP_GATE": Self.gate, "STUB_PI_STARTUP_EXIT": "1",
                                                            "STUB_PI_STARTUP_STDERR": "No models available."])
+        try await broken.bindPane()
         let prompt = try #require(OpeningPrompt("Fix the login redirect", agentID: broken.agent.id))
         await h.server.sendOpeningPrompt(prompt, sessionID: broken.sessionID)
         FileManager.default.createFile(atPath: h.dir.appendingPathComponent(Self.gate).path, contents: nil)
@@ -295,13 +296,17 @@ struct StartProblemTests {
         #expect(try await broken.request(.snapshot()).snapshotValue?.startProblem?.kind == .notSignedIn)
         await h.server.retireSession(sessionID: broken.sessionID)
 
-        await h.server.retryStart(sessionID: broken.sessionID)
+        let claim = try await h.server.authorizeAndBeginRetry(nil, sessionID: broken.sessionID, agentID: broken.agent.id,
+                                                            model: "anthropic/claude-sonnet-4-20250514")
+        let (_, events) = AsyncStream<AgentStartupReceipt.Status>.makeStream()
+        let startup = AgentStartup(opening: nil, events: events, waitsForBinding: true, retry: try #require(claim.retry))
         #expect(await code { try await broken.request(.snapshot()) } == NativeThreadCode.starting)
         try FileManager.default.removeItem(at: h.dir.appendingPathComponent(Self.gate))
 
         let log = h.dir.appendingPathComponent("retry.log")
         let info = try await h.server.createSession(params: CreateSessionParams(
-            cwd: h.dir.path, command: StubPi.command, env: ["STUB_PI_LOG": log.path], runtime: .rpc))
+            cwd: h.dir.path, command: StubPi.command, env: ["STUB_PI_LOG": log.path,
+                "SHEPHERD_AGENT_ID": broken.agent.id.rawValue], runtime: .rpc), startup: startup)
         try await h.server.updatePaneSession(tabID: broken.agent.tabID, paneID: try #require(broken.agent.paneID), sessionID: info.id)
         let retried = PiAgent(host: h, agent: broken.agent, sessionID: info.id, log: log)
         let sent = try await retried.waitForStdin("prompt")

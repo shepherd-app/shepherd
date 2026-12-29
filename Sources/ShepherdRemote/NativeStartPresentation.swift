@@ -235,12 +235,12 @@ extension NativeStartProblem {
             case .off: return [.turnOn(engine), .retry, .chooseModel]
             case .notInstalled: return (installs ? [.install(engine)] : []) + [.retry, .chooseModel]
             case .modelGone: return [.chooseModel, .retry]
-            case .timedOut, .exited, .unreadable, .stoppedByPerson: return [.retry, .chooseModel]
+            case .timedOut, .exited, .unreadable, .stoppedByPerson, .routeMismatch: return [.retry, .chooseModel]
             }
         }
         switch kind {
         case .folderMissing: return canLocateFolder ? [.locateFolder] : []
-        case .resumedAsNew: return [.startNewConversation, .retry]
+        case .resumedAsNew where heldOpening == nil: return [.startNewConversation, .retry]
         default: return [.retry]
         }
     }
@@ -299,6 +299,8 @@ extension NativeStartProblem {
             return say("Couldn’t start: \(name) no longer offers \(model)", "Nothing was picked in its place.", saved)
         case .unreadable:
             return say("Couldn’t start: \(name) didn’t answer", "Its models on \(host) couldn’t be read.", saved)
+        case .routeMismatch:
+            return say("Couldn’t start: \(name) didn’t confirm the selection", "Check the model and thinking level before retrying.", saved)
         case .stoppedByPerson:
             return say("Stopped before it started", "You stopped it while \(name) was starting.", saved)
         }

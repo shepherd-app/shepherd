@@ -4342,9 +4342,13 @@ public final class SessionServer: @unchecked Sendable {
         if !thread.turnChangesSet { thread.setTurnChanges(changes.turns(agentID: agentID)) }
         // Stop before its harness is ready: there is no turn to end, so the start ends, and its message waits for Retry.
         if case .abort(_, _, let operationID) = request, session.isAlive, thread.startup != nil, !thread.isServable, authorized() {
+            guard !thread.unreadOpeningPrompts.contains(where: { $0.entry.id == operationID }) else {
+                completion(.result(.failure(code: "operation_conflict", message: "That operation already holds a message.")))
+                return
+            }
             startRecords[sessionID]?.requestStop(.byPerson)
+            thread.expireStartup()
             thread.startup?.finish(.cancelled)
-            if case .rpc(let rpc, _) = session { rpc.kill() }
             completion(.result(.accepted(operationID: operationID)))
             return
         }
@@ -11526,6 +11530,20 @@ public final class SessionServer: @unchecked Sendable {
             guard !state.agents.contains(where: { $0.tabID == tabID && $0.paneID == paneID && self.movingThreads.contains($0.id) }) else {
                 throw ProjectFileError("thread_moving", "This thread is moving to another space.")
             }
+            // Rechecked on the server queue immediately before commit. Only the process
+            // created for this exact Retry can inherit sendable input or its crash copy.
+            let replacement = sessionID.flatMap { self.sessions[$0]?.thread }
+            let sendable = leaf.sessionID.flatMap { self.keptStarts[$0] }?.openingPrompts.contains { $0.reviewFingerprint == nil }
+            if leaf.sessionID != sessionID, sendable == true || replacement?.startup?.retry != nil {
+                guard let previous = leaf.sessionID, let thread = replacement, thread.awaitingStartupBinding,
+                      let retry = thread.startup?.retry, retry.held.sessionID == previous,
+                      thread.startup?.openingID == retry.held.operationID, retry.agent.id == leaf.agentID,
+                      thread.session.launchAgentID == retry.agent.id, self.isRetrying(previous),
+                      self.currentHold(retry.held, agent: retry.agent.id) else {
+                    throw SessionServerError.conflict("The held message needs its own Retry.")
+                }
+                _ = try LaunchFence.prepared(retry.agent, in: state, replacing: previous)
+            }
             state.tabs[index].layout = state.tabs[index].layout.updatingLeaf(paneID) { $0.sessionID = sessionID }
         }, didCommit: { before in
             let previous = before.tabs.first(where: { $0.id == tabID })?.layout.leaf(withID: paneID)?.sessionID
@@ -13881,20 +13899,51 @@ public final class SessionServer: @unchecked Sendable {
     /// success without starting another engine. A legitimate later Retry arrives after
     /// failure, on a fresh kept start that isn't retrying. Returns whether the caller owns
     /// the start. Throws as `authorizeRetry` does.
-    func authorizeAndBeginRetry(_ retry: HeldOpening?, sessionID: SessionID, agentID: AgentID, model: String? = nil) async throws -> Bool {
-        let (verdict, admitted) = await enqueueValue { () -> (RetryVerdict, Bool) in
+    func authorizeAndBeginRetry(_ retry: HeldOpening?, sessionID: SessionID, agentID: AgentID,
+                                model: String? = nil) async throws -> (admitted: Bool, retry: AgentStartup.Retry?) {
+        let (verdict, admitted, route) = await enqueueValue { () -> (RetryVerdict, Bool, AgentStartup.Retry?) in
             let verdict = self.retryVerdict(retry, sessionID: sessionID, agentID: agentID, model: model)
-            guard verdict == .proceed, let kept = self.keptStarts[sessionID] else { return (verdict, true) }
-            guard !kept.retrying else { return (verdict, false) }
+            guard verdict == .proceed, let kept = self.keptStarts[sessionID] else { return (verdict, true, nil) }
+            guard !kept.retrying else { return (verdict, false, nil) }
+            var route: AgentStartup.Retry?
+            if let held = self.heldIdentity(sessionID) {
+                guard let agent = self.store.state.agents.first(where: { $0.id == agentID }) else {
+                    return (.stale, false, nil)
+                }
+                let picked = model ?? agent.model
+                let parsed = picked.map(AgentEngine.parseLaunch)
+                let engine = agent.engine ?? .pi
+                guard parsed?.engine == nil || parsed?.engine == engine else { return (.choiceChanged, false, nil) }
+                // A missing provider is valid only for the saved legacy ID. Never
+                // widen a qualified route to a suffix match supplied by a client.
+                if let name = parsed?.model {
+                    guard (try? LaunchInventory.request(picked, engine: engine)) != nil ||
+                            (name == agent.model && !name.isEmpty && !name.contains("/") && !name.contains(":")) else {
+                        return (.choiceChanged, false, nil)
+                    }
+                } else if engine != .pi { return (.choiceChanged, false, nil) }
+                route = .init(held: held, agent: agent, model: parsed?.model)
+            }
             self.keptStarts[sessionID]?.retrying = true
             self.startProblemCleared(kept, sessionID: sessionID)
             if kept.problem?.kind != .stopped, let agent = self.agentID(forSession: sessionID) {
                 self.announceStartPhase(.starting, agentID: agent)
             }
-            return (verdict, true)
+            return (verdict, true, route)
         }
         try Self.checkRetryVerdict(verdict)
-        return admitted
+        return (admitted, route)
+    }
+
+    /// A cancelled or superseded launch can return without binding or recording a failure.
+    func releaseRetry(_ held: HeldOpening) async {
+        await enqueueValue {
+            guard self.heldIdentity(held.sessionID) == held, self.isRetrying(held.sessionID),
+                  let agent = self.agentID(forSession: held.sessionID) else { return }
+            self.keptStarts[held.sessionID]?.retrying = false
+            self.announceStartPhase(.cantStart, agentID: agent)
+            self.threadRevised(sessionID: held.sessionID)
+        }
     }
 
     /// Server queue: what a restart may do with the held set.
@@ -13902,7 +13951,7 @@ public final class SessionServer: @unchecked Sendable {
 
     /// Server queue: the verdict behind `authorizeRetry` and `authorizeAndBeginRetry`.
     func retryVerdict(_ retry: HeldOpening?, sessionID: SessionID, agentID: AgentID, model: String? = nil) -> RetryVerdict {
-        guard let kept = keptStarts[sessionID], !kept.openingPrompts.isEmpty else { return .proceed }
+        guard let kept = keptStarts[sessionID], !kept.openingPrompts.isEmpty else { return retry == nil ? .proceed : .stale }
         if let retry {
             guard currentHold(retry, agent: agentID) else { return .stale }
         } else {
@@ -13966,16 +14015,17 @@ public final class SessionServer: @unchecked Sendable {
                              mcp: @escaping AgentSpawn.MCP = { _, _, _, _, _ in nil }) async throws -> AgentStartupReceipt? {
         let sid = previous.sessionID
         guard !previous.isRetry, var fence = previous.fence,
-              let claimed = await enqueueValue({ () -> (agent: Agent, unattended: Bool)? in
+              let claimed = await enqueueValue({ () -> (agent: Agent, unattended: Bool, held: HeldOpening?)? in
             guard self.agentID(forSession: sid) == previous.agentID,
                   let kept = self.keptStarts[sid], kept.problem != nil, !kept.retrying else { return nil }
-            if let id = previous.openingID, !kept.openingPrompts.contains(where: { $0.entry.id == id }) { return nil }
+            let held = self.heldIdentity(sid)
+            guard held?.operationID == previous.openingID, kept.openingPrompts.count <= 1 else { return nil }
             guard let agent = self.store.state.agents.first(where: { $0.id == previous.agentID }) else { return nil }
             // Claim atomically on the server queue so concurrent retries cannot double-spawn.
             self.keptStarts[sid]?.retrying = true
             self.startProblemCleared(kept, sessionID: sid)
             let unattended = Self.unattendedAgentIDs(in: self.store.state).contains(agent.id)
-            return (agent, unattended)
+            return (agent, unattended, held)
         }) else { return nil }
         let agent = claimed.agent
 
@@ -13986,7 +14036,8 @@ public final class SessionServer: @unchecked Sendable {
         spawn.fence = fence
         spawn.seedProof = fence.resume
         spawn.startup = AgentStartup(opening: nil, events: events, waitsForBinding: true,
-                                     withdrawFailedOpening: claimed.unattended, transferredOpeningID: previous.openingID)
+                                     withdrawFailedOpening: claimed.unattended,
+                                     retry: claimed.held.map { .init(held: $0, agent: agent, model: agent.model) })
         spawn.stillWanted = { [weak self] in
             guard !Task.isCancelled, let pane = agent.paneID else { return false }
             return self?.state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: pane)?.sessionID == sid
@@ -14779,6 +14830,7 @@ public final class SessionServer: @unchecked Sendable {
                 server.projectRuntimeReady(agentID: server.agentID(forSession: sid))
                 server.executionReady(agentID: server.agentID(forSession: sid))
             }
+            thread.onStartupMismatch = { [weak serverWeak] in serverWeak?.startRecords[sid]?.requestStop(.routeMismatch) }
             thread.onStartupExpired = { [weak serverWeak] in serverWeak?.startRecords[sid]?.requestStop(.timedOut) }
             thread.onStartupEnded = { [weak serverWeak, weak thread] _ in
                 // One that never served is told by its exit, with why. One that did is up, whatever became of its message.
@@ -14946,7 +14998,7 @@ public final class SessionServer: @unchecked Sendable {
             }
             thread.onLevelsChanged = { [weak serverWeak, weak thread] model, levels in
                 guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid),
-                      server.rpcThread(forAgent: agentID) === thread, thread.model == model,
+                      server.rpcThread(forAgent: agentID) === thread, thread.model == model, thread.acceptsStartupSettings,
                       let agent = server.store.state.agents.first(where: { $0.id == agentID }),
                       agent.model == model, let level = agent.thinkingLevel, !levels.contains(level.rawValue) else { return }
                 server.rememberHarnessSetting(agentID: agentID, model: nil, thinking: .replace(nil))
