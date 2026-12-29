@@ -11659,8 +11659,21 @@ public final class SessionServer: @unchecked Sendable {
                 }
                 throw ProjectFileError("thread_moving", "This thread is moving to another space.")
             }
-            return (tab.spaceID, leaf.cwd, leaf.agentID, leaf.sessionID)
+            var retirement: AgentRecoveryStore.OpeningRetirement?
+            if let previous = leaf.sessionID, previous != sessionID, let sessionID,
+               let thread = self.sessions[sessionID]?.thread, let retry = thread.startup?.retry,
+               let reviewed = retry.held.operations, let kept = self.keptStarts[previous] {
+                let omitted = kept.openingPrompts.filter { $0.reviewFingerprint == nil && !reviewed.contains($0.entry.id) }
+                retirement = try self.agentRecovery.retiring(omitted, for: retry.agent.id,
+                    conversation: retry.agent.effectivePiSessionID, launch: thread.recoveryAtLaunch)
+            }
+            return (tab.spaceID, leaf.cwd, leaf.agentID, leaf.sessionID, retirement: retirement)
         }
+        let staged: AgentRecoveryStore.Stage?
+        if let retirement = expected.retirement, retirement.remaining != nil {
+            staged = try await Task.detached { try retirement.stage() }.value
+        } else { staged = nil }
+        defer { if let staged { _ = unlink(staged.url.path) } }
         try await mutateStateOffQueue({ state in
             if let interrupted, !interrupted.matches(state) { throw CancellationError() }
             guard let index = state.tabs.firstIndex(where: { $0.id == tabID }) else { throw SessionServerError.noSuchTab(tabID) }
@@ -11687,6 +11700,8 @@ public final class SessionServer: @unchecked Sendable {
                 _ = try LaunchFence.prepared(retry.agent, in: state, replacing: previous)
             }
             state.tabs[index].layout = state.tabs[index].layout.updatingLeaf(paneID) { $0.sessionID = sessionID }
+        }, willCommit: {
+            if let retirement = expected.retirement { try self.agentRecovery.commit(retirement, staged: staged) }
         }, didCommit: { before in
             let previous = before.tabs.first(where: { $0.id == tabID })?.layout.leaf(withID: paneID)?.sessionID
             // Started only to compact before its thread moves: what was sent meanwhile is for the harness it moves to.
@@ -16388,6 +16403,10 @@ public final class SessionServer: @unchecked Sendable {
     private func checkpointAgentRecoveryAsync(sessionID: SessionID, thread: RPCThreadState) -> Bool {
         // A held checkpoint is final: it waits for Retry and nothing replaces it.
         guard !thread.recoveryHeld else { return true }
+        // Retry has already fenced its complete checkpoint. While binding
+        // survivors, a partial live queue cannot replace unrestored input.
+        if thread.restoringRecovery, thread.startup?.retry != nil, thread.recoveryAtLaunch != nil,
+           !thread.stopRequested { return true }
         // Explicit cancellation is a write-ahead fence, not a replaceable presentation update.
         if thread.stopRequested || (thread.restoringRecovery && !thread.unreadOpeningPrompts.isEmpty) {
             return checkpointAgentRecovery(sessionID: sessionID, thread: thread)
@@ -16468,7 +16487,8 @@ public final class SessionServer: @unchecked Sendable {
                         if existing != candidate {
                             // A background save of the unchanged baseline may have completed
                             // first; that is not a competing intent and may be safely rebased.
-                            guard self.agentRecovery.revision(for: id) == version || existing == baseline else {
+                            guard self.agentRecovery.revision(for: id) == version ||
+                                    (existing == baseline && self.agentRecovery.permitsRebase(for: id, from: version)) else {
                                 completion(false); return
                             }
                             try self.agentRecovery.commit(staged, for: id, version: self.agentRecovery.revision(for: id))

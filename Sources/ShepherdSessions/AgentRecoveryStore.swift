@@ -36,6 +36,11 @@ final class AgentRecoveryStore {
     private var loaded: Set<AgentID> = []
     private var records: [AgentID: Checkpoint] = [:]
     private var revisions: [AgentID: UInt64] = [:]
+    private var lastRetirement: [AgentID: UInt64] = [:]
+    func permitsRebase(for agent: AgentID, from version: UInt64) -> Bool {
+        version >= lastRetirement[agent, default: 0]
+    }
+
     func revision(for agent: AgentID) -> UInt64 { revisions[agent, default: 0] }
 
     struct Stage: Sendable {
@@ -70,6 +75,65 @@ final class AgentRecoveryStore {
         records[agent] = staged.checkpoint
         loaded.insert(agent)
         revisions[agent, default: 0] &+= 1
+    }
+
+    /// A Retry may omit remote operations whose grants were revoked. Stage
+    /// only the surviving checkpoint off queue, then fence it at pane bind.
+    struct OpeningRetirement: Sendable {
+        let agent: AgentID
+        let version: UInt64
+        let file: URL
+        let remaining: Checkpoint?
+
+        func stage() throws -> Stage? {
+            try remaining.map { try AgentRecoveryStore.stage($0, at: file) }
+        }
+    }
+
+    func retiring(_ omitted: [RPCThreadState.QueueItem], for agent: AgentID,
+                  conversation: String, launch: Checkpoint?) throws -> OpeningRetirement? {
+        guard !omitted.isEmpty else { return nil }
+        let saved = try checkpoint(for: agent)
+        guard saved == launch else { throw CancellationError() }
+        guard var next = saved else { return nil }
+        guard next.sessionID == conversation else { throw CancellationError() }
+        let ids = Set(omitted.map(\.entry.id))
+        // Never erase queued, in-flight or local-review input on an ID match.
+        // The unread index and the saved payload must identify the held copy.
+        guard ids.count == omitted.count, next.items.allSatisfy({ !ids.contains($0.entry.id) }) else {
+            throw CancellationError()
+        }
+        let matches = next.pending.filter { ids.contains($0.entry.id) }
+        guard Set(matches.map(\.entry.id)).count == matches.count,
+              matches.allSatisfy({ row in
+                  row.remoteHeld == true && row.reviewFingerprint == nil &&
+                  next.unreadOpenings?.contains(row.entry.id) == true &&
+                  omitted.contains { $0.entry.id == row.entry.id && $0.remoteHeld == true && $0.reviewFingerprint == nil &&
+                      RPCThreadState.heldSendFingerprint($0) == RPCThreadState.heldSendFingerprint(row) }
+              }) else { throw CancellationError() }
+        guard !matches.isEmpty else { return nil }
+        next.pending.removeAll { ids.contains($0.entry.id) }
+        next.unreadOpenings?.removeAll { ids.contains($0) }
+        if next.unreadOpenings?.isEmpty == true { next.unreadOpenings = nil }
+        let empty = next.items.isEmpty && next.pending.isEmpty && !next.active && next.operationID == nil && next.question == nil
+        return OpeningRetirement(agent: agent, version: revision(for: agent), file: file(for: agent), remaining: empty ? nil : next)
+    }
+
+    func commit(_ retirement: OpeningRetirement, staged: Stage?) throws {
+        let agent = retirement.agent
+        guard retirement.version == revision(for: agent), retirement.remaining == staged?.checkpoint else {
+            throw CancellationError()
+        }
+        if let staged {
+            try commit(staged, for: agent, version: retirement.version)
+        } else {
+            guard unlink(retirement.file.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            records[agent] = nil
+            revisions[agent, default: 0] &+= 1
+        }
+        // Equal baselines (including nil) must never let an older stage
+        // reintroduce a send that Retry just retired.
+        lastRetirement[agent] = revision(for: agent)
     }
 
     init(directory: URL) { self.directory = directory }

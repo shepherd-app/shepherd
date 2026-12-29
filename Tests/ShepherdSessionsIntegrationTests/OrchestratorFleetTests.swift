@@ -1019,7 +1019,54 @@ struct OrchestratorFleetTests {
         try await Fleet.wait("revocation reaches unwatched device") { pushes.current == 2 }
     }
 
-    @Test func revokedHeldSendStaysDroppedAcrossPiRestart() async throws {
+    @Test func retiringHeldCopiesPreservesOtherInputAndFencesWriters() throws {
+        let root = try makeScratchDirectory("retire-held")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AgentRecoveryStore(directory: root)
+        let agent = AgentID()
+        func input(_ text: String) -> RPCThreadState.QueueItem {
+            .init(entry: .init(id: UUID(), text: text, sentAt: 1), images: [], remoteHeld: true)
+        }
+        let revoked = input("revoked"), authorized = input("authorized")
+        var review = input("review"), queued = input("queued")
+        review.reviewFingerprint = RPCThreadState.heldSendFingerprint(review)
+        queued.remoteHeld = nil
+        let pending = [revoked, authorized, review]
+        let saved = AgentRecoveryStore.Checkpoint(sessionID: "conversation", active: false, items: [queued],
+            pending: pending, paused: true, mode: .oneAtATime, unreadOpenings: pending.map(\.entry.id))
+        try store.save(saved, for: agent)
+        func plan() throws -> AgentRecoveryStore.OpeningRetirement {
+            try #require(try store.retiring([revoked], for: agent, conversation: saved.sessionID, launch: saved))
+        }
+        let version = store.revision(for: agent)
+        let stale = try AgentRecoveryStore.stage(saved, at: store.file(for: agent))
+        let retirement = try plan()
+        let missing = try #require(try retirement.stage())
+        try FileManager.default.removeItem(at: missing.url)
+        #expect(throws: POSIXError.self) { try store.commit(retirement, staged: missing) }
+        #expect(try AgentRecoveryStore(directory: root).checkpoint(for: agent) == saved)
+        #expect(store.revision(for: agent) == version)
+        let replacement = try retirement.stage()
+        try store.save(saved, for: agent, force: true)
+        #expect(throws: CancellationError.self) { try store.commit(retirement, staged: replacement) }
+        var conflict = revoked
+        conflict.entry.text = "another payload"
+        #expect(throws: CancellationError.self) {
+            _ = try store.retiring([conflict], for: agent, conversation: saved.sessionID, launch: saved)
+        }
+        let latest = try plan()
+        try store.commit(latest, staged: latest.stage())
+        #expect(!store.permitsRebase(for: agent, from: latest.version))
+        #expect(store.permitsRebase(for: agent, from: store.revision(for: agent)))
+        #expect(throws: CancellationError.self) { try store.commit(stale, for: agent, version: latest.version) }
+        let disk = try AgentRecoveryStore(directory: root).checkpoint(for: agent)
+        #expect(disk?.items == [queued])
+        #expect(disk?.pending == [authorized, review])
+        #expect(disk?.unreadOpenings == [authorized.entry.id, review.entry.id])
+    }
+
+    @Test(arguments: [false, true])
+    func revokedHeldSendStaysDroppedAcrossPiRestart(keepLocal: Bool) async throws {
         let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model],
                                              modelsB: [Self.model], orchestrators: true)
         defer { a.stop(); b.stop() }
@@ -1038,7 +1085,7 @@ struct OrchestratorFleetTests {
         }
         try await a.local.setAssignmentControl(device: device, lead: owner, allowed: true)
 
-        // Hold one remote and one local send, then kill pi before either serves.
+        // Hold one remote and optionally a local send, then kill pi before either serves.
         let firstSession = try #require(paneSession())
         a.server.pauseServableForTest(owner)
         let revokedOp = UUID()
@@ -1046,51 +1093,118 @@ struct OrchestratorFleetTests {
             expectedSessionID: "s", generation: "g", operationID: revokedOp, text: "g1 revoked held", delivery: .followUp))
         if case .accepted(let opID) = heldRemote { #expect(opID == revokedOp) } else { Issue.record("Expected held send acceptance") }
         let localOp = UUID()
-        let heldLocal = try await a.local.nativeThread(agentID: owner, request: .send(
-            expectedSessionID: "s", generation: "g", operationID: localOp, text: "g1 local held", delivery: .followUp))
-        if case .accepted(let opID) = heldLocal { #expect(opID == localOp) } else { Issue.record("Expected local held send acceptance") }
+        if keepLocal {
+            let heldLocal = try await a.local.nativeThread(agentID: owner, request: .send(
+                expectedSessionID: "s", generation: "g", operationID: localOp, text: "g1 local held", delivery: .followUp))
+            if case .accepted(let opID) = heldLocal { #expect(opID == localOp) } else { Issue.record("Expected local held send acceptance") }
+        }
         a.server.killSession(firstSession)
-        try await Fleet.wait("stopped pi keeps both held sends") { a.server.keptOpeningPromptCount(firstSession) == 2 }
+        try await Fleet.wait("stopped pi keeps the held sends") { a.server.keptOpeningPromptCount(firstSession) == (keepLocal ? 2 : 1) }
         // Revoke while the remote worker is still active, then Retry: the kept remote send
         // must stay dropped while the kept local send delivers.
         #expect(a.sent().first?.state == .running)
         try await a.local.setAssignmentControl(device: device, lead: owner, allowed: false)
-        func retry(_ session: SessionID, reviewing operation: UUID) async throws {
+        let gate = a.host.dir.appendingPathComponent("retry-boot")
+        let hosting = ThreadHosting(defaults: {
+            .init(model: Self.model, thinking: .off, serviceTier: .standard,
+                  worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: {
+            var launch = AgentLaunchSettings()
+            launch.childEnvironment = ["STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#,
+                                       "STUB_PI_REPORTED_THINKING": parent.agent.thinkingLevel?.rawValue ?? "off"]
+            launch.childEnvironment["STUB_PI_STARTUP_GATE"] = gate.path
+            return launch
+        }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
+        func retry(_ session: SessionID, reviewing operations: [UUID]) async throws {
             let identity = await a.server.enqueueValue { @Sendable [server = a.server] in server.heldIdentity(session) }
             let held = try #require(identity)
-            #expect(held.operations == [operation])
-            let hosting = ThreadHosting(defaults: {
-                .init(model: Self.model, thinking: .off, serviceTier: .standard,
-                      worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
-            }, launch: {
-                var launch = AgentLaunchSettings()
-                launch.childEnvironment = ["STUB_PI_MODEL": #"{"provider":"stub","id":"model-a"}"#,
-                                           "STUB_PI_REPORTED_THINKING": parent.agent.thinkingLevel?.rawValue ?? "off"]
-                return launch
-            }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
+            #expect(held.operations == operations)
             try await a.server.perform(.restartPi(newConversation: false, model: Self.model, retry: held),
                                        on: owner, hosting: hosting)
         }
-        try await retry(firstSession, reviewing: localOp)
+        let survivors = keepLocal ? [localOp] : []
+        try await retry(firstSession, reviewing: survivors)
+        let bound = try #require(paneSession())
+        try #require(bound != firstSession)
+        let server = a.server
+        try #require(server.queue.sync {
+            guard let thread = server.rpcThread(forAgent: owner) else { return false }
+            return thread.session.id == bound && !thread.awaitingStartupBinding && !thread.isServable
+        })
+
+        // Snapshot only durable files at bind. A clean shutdown would rewrite the
+        // checkpoint and hide a resurrection between binding and bootstrap.
+        let copy = try makeScratchDirectory("held-bind")
+        for name in ["state.json", "agent-recovery"] {
+            try FileManager.default.copyItem(at: a.host.dir.appendingPathComponent(name), to: copy.appendingPathComponent(name))
+        }
+        let disk = AgentRecoveryStore(directory: copy.appendingPathComponent("agent-recovery"))
+        let saved = try disk.checkpoint(for: owner)
+        #expect((saved?.pending.map(\.entry.id) ?? []) == survivors)
+        #expect(saved?.items.isEmpty != false)
+        if !keepLocal { #expect(saved == nil) }
+        let setup = PiSetup(engine: PiSetup.app.engine, home: copy.appendingPathComponent("pi"), userHome: copy.path)
+        let cold = try ScratchServer(dir: copy, orchestrators: true, pi: setup)
+        defer { cold.stop() }
+        let pane = try #require(parent.agent.paneID)
+        let coldSession = cold.server.state.tabs.first { $0.id == parent.agent.tabID }?.layout.leaf(withID: pane)?.sessionID
+        let restored = cold.server.queue.sync { coldSession.flatMap { cold.server.heldIdentity($0) } }
+        #expect(restored?.operations == (keepLocal ? survivors : nil))
+        if let coldSession { #expect(cold.server.keptOpeningPromptCount(coldSession) == survivors.count) }
+
+        if !keepLocal {
+            let launched = try await cold.server.startBoundThread(owner, hosting: hosting, checksResume: false, strict: true)
+            try #require(launched != nil)
+            let fresh = UUID()
+            let accepted = await withCheckedContinuation { continuation in
+                cold.server.queue.async {
+                    guard let thread = cold.server.rpcThread(forAgent: owner) else {
+                        continuation.resume(returning: NativeThreadResult.failure(code: "missing", message: "no thread"))
+                        return
+                    }
+                    thread.handle(.send(expectedSessionID: "", generation: "", operationID: fresh,
+                                        text: "tools:0 cold authorized", delivery: .followUp),
+                                  holdsSendsWhileStarting: true, transportAuthorization: { true }, remoteHeld: true) {
+                        continuation.resume(returning: $0)
+                    }
+                }
+            }
+            try #require(accepted == .accepted(operationID: fresh))
+        }
+        try Data().write(to: gate)
+        if !keepLocal {
+            try await Fleet.wait("cold host delivers only the newly authorized send") {
+                do {
+                    if case .snapshot(let snap) = try await cold.server.nativeThread(agentID: owner, request: .snapshot()),
+                       messages(containing: "cold authorized", in: snap), !snap.running {
+                        #expect(!messages(containing: "g1 revoked held", in: snap))
+                        #expect(snap.queue?.items.contains { $0.id == revokedOp } != true)
+                        return true
+                    }
+                } catch RemoteHostClientError.rejected(let code, _) where code == NativeThreadCode.starting {
+                    return false
+                }
+                return false
+            }
+        }
         var rebound: NativeThreadSnapshot?
         try await Fleet.wait("rebound pi delivers kept local send") {
             do {
                 if case .snapshot(let snap) = try await a.local.nativeThread(agentID: owner, request: .snapshot()) {
                     rebound = snap
-                    return messages(containing: "g1 local held", in: snap)
+                    return (!keepLocal || messages(containing: "g1 local held", in: snap)) && !snap.running
                 }
             } catch RemoteHostClientError.rejected(let code, _) where code == NativeThreadCode.starting {
                 return false
             }
             return false
         }
-        #expect(messages(containing: "g1 local held", in: rebound))
+        #expect(messages(containing: "g1 local held", in: rebound) == keepLocal)
         #expect(!messages(containing: "g1 revoked held", in: rebound))
 
         // An omitted operation must not return through recovery as a queued
         // local review row, which would also block the next durable opening.
         #expect(rebound?.queue?.items.contains { $0.id == revokedOp } != true)
-        let server = a.server
         #expect(server.queue.sync {
             let checkpoint = server.handOffCheckpoint(for: owner)
             return checkpoint?.items.contains { $0.entry.id == revokedOp } != true &&
@@ -1107,7 +1221,7 @@ struct OrchestratorFleetTests {
         try #require(heldAuthorized == .accepted(operationID: authorizedOp))
         a.server.killSession(secondSession)
         try await Fleet.wait("stopped pi keeps authorized held send") { a.server.keptOpeningPromptCount(secondSession) == 1 }
-        try await retry(secondSession, reviewing: authorizedOp)
+        try await retry(secondSession, reviewing: [authorizedOp])
         var reboundAgain: NativeThreadSnapshot?
         try await Fleet.wait("rebound pi delivers kept authorized send") {
             do {
