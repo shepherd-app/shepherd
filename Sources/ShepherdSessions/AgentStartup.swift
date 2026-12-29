@@ -33,6 +33,9 @@ struct AgentStartup: Sendable {
     let events: AsyncStream<AgentStartupReceipt.Status>.Continuation
     var timeout: TimeInterval = 60
     var waitsForBinding = false
+    var withdrawFailedOpening = false
+    /// Checked on the owning queue immediately before a reviewed prompt goes out.
+    var permitsOpening: (@Sendable () -> Bool)?
     /// The old session still owns this prompt until the new pane binding commits.
     var transferredOpeningID: UUID?
 }
@@ -44,6 +47,8 @@ extension RPCThreadState {
         let openingID: UUID?
         private let events: AsyncStream<AgentStartupReceipt.Status>.Continuation
         private let timeout: TimeInterval
+        private let withdrawFailedOpening: Bool
+        private let permitsOpening: (@Sendable () -> Bool)?
         private var deadline = UUID()
         private var waiting = false
         private var served = false
@@ -54,6 +59,8 @@ extension RPCThreadState {
             openingID = launch.opening?.operationID ?? launch.transferredOpeningID
             events = launch.events
             timeout = launch.timeout
+            withdrawFailedOpening = launch.withdrawFailedOpening
+            permitsOpening = launch.permitsOpening
             self.thread = thread
             events.yield(.pending)
             arm()
@@ -80,6 +87,10 @@ extension RPCThreadState {
             served = true
             guard !waiting else { return }
             if openingID == nil { finish(.ready) } else { arm() }
+        }
+
+        func permits(_ operation: UUID) -> Bool {
+            operation != openingID || permitsOpening?() != false
         }
 
         func dispatching(_ operation: UUID, prompt: String) {
@@ -122,6 +133,16 @@ extension RPCThreadState {
         func finish(_ status: AgentStartupReceipt.Status) {
             guard let thread, thread.startup === self else { return }
             thread.startup = nil
+            // Make the withdrawal atomic with failure or cancellation. A queue
+            // resume or bootstrap completion can race the receipt observer; only
+            // the originating unattended message is ours.
+            if withdrawFailedOpening, let openingID {
+                switch status {
+                case .failed, .cancelled:
+                    thread.withdrawOpeningPrompt(id: openingID)
+                default: break
+                }
+            }
             thread.onStartupEnded?(status)
             events.yield(status)
             events.finish()

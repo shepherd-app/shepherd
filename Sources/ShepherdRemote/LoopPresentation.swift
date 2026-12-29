@@ -36,6 +36,9 @@ public struct LoopStepCell: Equatable, Sendable, Identifiable {
     /// Waits on you (the board's orange).
     public var attention: Bool
     public var action: Action?
+    public var startupIssue: AutomationStartupIssue?
+    public var uncertainDelivery = false
+    public var retryAfterConfirmation = false
 
     public var id: LoopStep { step }
 
@@ -51,7 +54,7 @@ public struct LoopStepCell: Equatable, Sendable, Identifiable {
     /// The link's words: "Open thread", "Pick an option", "Retry step".
     public var actionTitle: String? {
         switch action {
-        case .openThread?: "Open thread"
+        case .openThread?: uncertainDelivery ? "Open original thread" : "Open thread"
         case .pick?: "Pick an option"
         case .retry?: "Retry step"
         case nil: nil
@@ -93,6 +96,16 @@ public enum LoopWords {
 
     // MARK: Steps
 
+    private static func startupStatus(_ record: LoopStepRecord) -> String? {
+        switch (record.state, record.startup?.phase) {
+        case (.running, .pending): "Starting"
+        case (.running, .ready): "Ready"
+        case (.needsYou, .needsInput), (.running, .needsInput): "Needs input"
+        case (.failed, .admissionFailed), (.failed, .failed): "Can't start"
+        default: nil
+        }
+    }
+
     /// The cycle's five steps as its strip shows them. `now` times a running step.
     public static func steps(_ cycle: LoopCycle, now: Date = Date()) -> [LoopStepCell] {
         let current = current(cycle.phase)
@@ -105,17 +118,32 @@ public enum LoopWords {
                 return LoopStepCell(step: step, title: title, word: word, state: .later)
             }
             let open = record.agentID.map(LoopStepCell.Action.openThread)
+            if record.requiresDeliveryReview {
+                let issue = AutomationStartupIssue(record.startup, reason: record.failure, original: record.agentID)
+                let warning = AutomationStartupIssue.warning(original: record.agentID)
+                let word = issue.map { "Can't start: \($0.message)" }
+                    ?? [record.failure, warning].compactMap { $0 }.joined(separator: " ")
+                var cell = LoopStepCell(step: step, title: title, word: word, state: .failed, action: open)
+                cell.startupIssue = issue
+                cell.uncertainDelivery = true
+                cell.retryAfterConfirmation = record.state == .interrupted ? cycle.phase == .interrupted
+                    : !cycle.phase.isEnded && !(step == .solutions && cycle.pick != nil)
+                return cell
+            }
             switch record.state {
             case .running:
                 let elapsed = duration(now.timeIntervalSince1970 - record.startedAt)
                 if step == .build, cycle.phase == .reviewing, let pr = pullRequestNumber(cycle.pullRequestURL) {
                     return LoopStepCell(step: step, title: title, word: "PR #\(pr) open", state: .current, action: open)
                 }
+                if let status = startupStatus(record) {
+                    return LoopStepCell(step: step, title: title, word: status, state: .current, action: open)
+                }
                 // A step another Mac of the Fleet runs says where: "Working on Mac mini, 4m".
                 return LoopStepCell(step: step, title: title, word: record.host.map { "Working on \($0), \(elapsed)" } ?? "Working, \(elapsed)",
                                     state: .current, action: open)
             case .needsYou:
-                return LoopStepCell(step: step, title: title, word: "Asks you", state: .current, attention: true, action: open)
+                return LoopStepCell(step: step, title: title, word: startupStatus(record) ?? "Asks you", state: .current, attention: true, action: open)
             case .done:
                 let took = record.endedAt.map { duration($0 - record.startedAt) }
                 if step == .build, let pr = pullRequestNumber(cycle.pullRequestURL) {
@@ -125,8 +153,11 @@ public enum LoopWords {
                 }
                 return LoopStepCell(step: step, title: title, word: took.map { "Done, \($0)" } ?? "Done", state: .done, action: open)
             case .failed:
-                let word = record.failure.map { "Failed: \($0)" } ?? "Failed"
-                return LoopStepCell(step: step, title: title, word: word, state: .failed, action: cycle.phase.isEnded ? open : .retry)
+                let issue = AutomationStartupIssue(record.startup, reason: record.failure)
+                let word = issue.map { "Can't start: \($0.message)" } ?? record.failure.map { "Failed: \($0)" } ?? "Failed"
+                var cell = LoopStepCell(step: step, title: title, word: word, state: .failed, action: cycle.phase.isEnded ? open : .retry)
+                cell.startupIssue = issue
+                return cell
             case .stopped:
                 // Its thread may be gone. Past the pick, another Solutions would only take the cycle back.
                 let over = cycle.phase.isEnded || (step == .solutions && cycle.pick != nil)
@@ -299,6 +330,10 @@ public enum LoopWords {
         guard let cycle else {
             if goal == .met { return (loop.afterDone == .keepWatching ? "Goal met, watching" : "Goal met", .normal) }
             return ("No cycles yet", .quiet)
+        }
+        if let step = current(cycle.phase), let attempt = cycle.steps.last(where: { $0.step == step }),
+           let word = startupStatus(attempt) {
+            return ("\(word), cycle \(cycle.number)", attempt.state == .failed ? .failed : attempt.state == .needsYou ? .attention : .normal)
         }
         let since = { (at: Double) in duration(now.timeIntervalSince1970 - at) }
         switch cycle.phase {

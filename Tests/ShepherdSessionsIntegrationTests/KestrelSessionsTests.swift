@@ -220,9 +220,18 @@ struct KestrelSessionsTests {
         let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }
         let server = kestrel.host.server
+        let automation = Automation(name: "Kestrel loop", prompt: "Build the change.", cwd: kestrel.project.path,
+                                    trigger: .manual, loop: LoopSpec(goal: "Build the change."))
+        try await server.addAutomation(automation)
+        let stepAgentID = AgentID()
+        let now = Date().timeIntervalSince1970
+        let cycle = LoopCycle(number: 1, startedAt: now, phase: .building,
+                              steps: [LoopStepRecord(step: .build, agentID: stepAgentID, startedAt: now)])
+        try await server.enqueue { @Sendable in try server.loopStore.saveCycle(automation.id, cycle) }
         var config = kestrel.config()
         config.isAutomation = true
-        config.automationOrigin = AutomationOrigin(automationID: AutomationID(), loopStep: LoopStepRef(cycleID: UUID(), step: .build))
+        config.reservedAgentID = stepAgentID
+        config.automationOrigin = AutomationOrigin(automationID: automation.id, loopStep: LoopStepRef(cycleID: cycle.id, step: .build))
         config.initialPrompt = "hello"
         let id = try await server.startNewAgent(config, launch: AgentLaunchSettings(), defaultServiceTier: .standard)
         #expect(server.state.agents.first { $0.id == id }?.engine == .kestrel)

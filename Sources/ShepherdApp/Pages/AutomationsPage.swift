@@ -33,6 +33,7 @@ struct AutomationsPageActions {
     /// A Goal loop's page (its cycle, journal and runs), and its Pick sheet.
     var openLoop: (AutomationKey) -> Void = { _ in }
     var pick: (AutomationKey) -> Void = { _ in }
+    var harnessSettings: (AutomationKey, AgentEngine) -> Void = { _, _ in }
 }
 
 /// The Loops page (LoopsList): the header with Pause all triggers, the filter and New loop, every
@@ -252,10 +253,21 @@ struct AutomationDetailPane: View, Equatable {
                 .foregroundStyle(Color.sh.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
-            Text(detail.summary)
+            Text(detail.startupIssue.map { "Can't start: \($0.message)" } ?? detail.summary)
                 .font(.sh(.ui, weight: .regular))
-                .foregroundStyle(Color.sh.textSecondary)
+                .foregroundStyle(detail.startupIssue == nil ? Color.sh.textSecondary : AgentState.failed.textColor)
                 .fixedSize(horizontal: false, vertical: true)
+            if let original = detail.uncertainRun {
+                action("Open original thread", nil, main: true) {
+                    if let thread = original.agent { actions.openThread(thread) }
+                }
+                .disabled(original.agent == nil)
+            }
+            if let engine = detail.startupIssue?.settingsEngine, detail.canEdit {
+                action("\(HarnessModelPicker.name(of: engine)) settings", nil, main: false) {
+                    actions.harnessSettings(detail.key, engine)
+                }
+            }
         }
         .padding(.top, M.headerTop)
         .padding(.bottom, M.headerBottom)
@@ -282,8 +294,15 @@ struct AutomationDetailPane: View, Equatable {
             } else {
                 VStack(spacing: 0) {
                     ForEach(detail.runs) { run in
-                        SHAutomationRunLine(started: run.started, word: run.word, state: run.state, duration: run.duration,
-                                            open: run.thread.map { thread in { actions.openThread(thread) } })
+                        VStack(alignment: .leading, spacing: SH.Space.xxs) {
+                            SHAutomationRunLine(started: run.started, word: run.word, state: run.state, duration: run.duration,
+                                                open: run.thread.map { thread in { actions.openThread(thread) } })
+                            if let reason = run.failure {
+                                Text(reason).font(.sh(.caption)).foregroundStyle(AgentState.failed.textColor)
+                                    .padding(.horizontal, SHAutomationDetailMetrics.side)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
                     }
                 }
             }
@@ -295,23 +314,25 @@ struct AutomationDetailPane: View, Equatable {
         let M = SHAutomationDetailMetrics.self
         let key = detail.key
         return HStack(spacing: M.actionGap) {
-            if detail.triggered {
+            if detail.live && !detail.triggered {
+                action("Stop", "stop.fill", main: true) { actions.stop(key) }
+                    .disabled(!detail.canStop)
+            } else if detail.uncertainRun != nil {
+                Button("Run now…") { actions.run(key) }
+                    .buttonStyle(.shLink(color: Color.sh.textSecondary, font: .sh(.ui, weight: .regular)))
+                    .disabled(!detail.canRun)
+            } else {
                 action("Run now", "play.fill", main: true) { actions.run(key) }
                     .disabled(!detail.canRun)
-                    .help("Starts one run now, outside the trigger and its limits")
+            }
+            if detail.triggered {
                 // A paused trigger's banner holds Resume.
                 if let paused = detail.paused, !(paused && detail.banner?.canResume == true) {
                     action(paused ? "Resume" : "Pause", nil, main: false) { paused ? actions.resume(key) : actions.pause(key) }
                         .disabled(!detail.canEdit)
                 }
-            } else if detail.live {
-                action("Stop", "stop.fill", main: true) { actions.stop(key) }
-                    .disabled(!detail.canStop)
-            } else {
-                action("Run now", "play.fill", main: true) { actions.run(key) }
-                    .disabled(!detail.canRun)
             }
-            action("Edit", nil, main: false) { actions.edit(key) }
+            action(detail.triggered ? detail.startupIssue?.editTitle ?? "Edit" : "Edit", nil, main: false) { actions.edit(key) }
                 .disabled(!detail.canEdit)
             if let reason = detail.readOnlyReason {
                 Text(reason)
@@ -513,7 +534,7 @@ struct LoopTableRowView: View, Equatable {
             if row.live {
                 Button("Stop") { actions.stop(key) }.disabled(!row.canStop)
             } else {
-                Button("Run Now") { actions.run(key) }.disabled(!row.canRun)
+                Button(row.reviewDelivery ? "Run Now…" : "Run Now") { actions.run(key) }.disabled(!row.canRun)
             }
             Button("Edit…") { actions.edit(key) }.disabled(!row.canEdit)
             Divider()
@@ -600,7 +621,7 @@ struct LoopListCard: View, Equatable {
                                     Text(step.title).foregroundStyle(Color.sh.textSecondary).frame(width: M.factLabel + SH.Space.xxl, alignment: .leading)
                                     Text(step.word)
                                         .foregroundStyle(step.attention ? Color.sh.lanternText : step.later ? Color.sh.textTertiary : Color.sh.textPrimary)
-                                        .lineLimit(1)
+                                        .fixedSize(horizontal: false, vertical: true)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                     if let took = step.took { Text(took).foregroundStyle(Color.sh.textTertiary) }
                                 }

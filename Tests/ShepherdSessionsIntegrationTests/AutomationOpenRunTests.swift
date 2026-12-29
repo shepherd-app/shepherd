@@ -155,6 +155,23 @@ struct AutomationOpenRunTests {
         #expect(h.server.state.tabs.isEmpty, "the thread's layout goes with it")
     }
 
+    @Test func watcherUsesTurnFailureBeforeMetadataIsPersisted() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h, engine: .kestrel)
+        let idle = try await pi.ready()
+        let watch = Automation(name: "Watch", prompt: "watch", cwd: h.dir.path, agentID: pi.agent.id)
+        try await h.server.addAutomation(watch)
+        _ = try await pi.send("provider-error", from: idle)
+        _ = try await pi.snapshot { $0.running }
+        try Data().write(to: h.dir.appendingPathComponent("fail-turn"))
+        try await eventually("the real failure to settle the watcher") { @Sendable in
+            await h.server.automationRuns(watch.id).last?.settledAt != nil
+        }
+        let run = try #require(await h.server.automationRuns(watch.id).last)
+        #expect(run.result == .failed && run.failure == "529 overloaded" && run.unread)
+    }
+
     @Test func settledFailureDeletesButCreationAndPromptRefusalDoNot() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }

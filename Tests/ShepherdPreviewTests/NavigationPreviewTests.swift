@@ -243,6 +243,7 @@ extension PreviewTests {
     @Test func sidebarOpeningThread() async throws {
         try StubPi.installAsEngine()
         let workspace = try PreviewWorkspace()
+        workspace.settings.defaultModel = "stub/model-a"
         defer { workspace.stop() }
         try Data(#"{"gate":"release-pi"}"#.utf8)
             .write(to: workspace.dir.appendingPathComponent("stub-pi-startup.json"))
