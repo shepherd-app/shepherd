@@ -45,7 +45,7 @@ struct QuestionPanel: View {
          skips: Bool = true, draft: Binding<NativeQuestionDraft?>? = nil, answer: @escaping (NativeQuestionAnswer) -> Void) {
         self.skips = skips
         self.prompt = prompt
-        self.count = count
+        self.count = prompt.questionCount(visible: count)
         self.enabled = enabled
         self.images = images
         self.preview = preview
@@ -74,6 +74,11 @@ struct QuestionPanel: View {
         let sh = Color.sh
         // A picture question's sheet has no hide chevron (AskPicsPhone).
         SHQuestionCard(count: count, question: prompt.question, hide: prompt.hasPictures ? nil : hide) {
+            if let dock = prompt.leadDecision {
+                SHQuestionSource(work: dock.address.work, title: dock.workTitle, workerID: dock.workerID.rawValue)
+                    .padding(.horizontal, SHTouchQuestionMetrics.headInset)
+                    .padding(.vertical, -SH.Space.m)
+            }
             // The details and answers scroll inside a panel too tall for the screen (long
             // details, a large text size); Answer stays in reach under them. A picture question with nothing
             // more to say goes straight from its headline to its cards (AskPicsPhone).
@@ -133,7 +138,7 @@ struct QuestionPanel: View {
             pick(number)
             looking = nil
         } : nil
-        return SHQuestionPictureViewer(question: prompt.question, options: pictureOptions,
+        return SHQuestionPictureViewer(question: prompt.foldedQuestion, options: pictureOptions,
                                        pictures: drawnQuestionPictures(prompt, pictures), image: drawn,
                                        looking: Binding(get: { shown }, set: { looking = $0 }),
                                        closeInBar: navigator?.hingeClosed != nil, pick: picks, close: { looking = nil })
@@ -223,6 +228,7 @@ struct QuestionPanel: View {
             } else {
                 Spacer(minLength: 0)
             }
+            if skips && prompt.consultation != nil { skipButton }
             Button("Answer") { send() }.buttonStyle(.shTouchPill(.primary)).disabled(!ready)
         }
         .padding(.top, SHTouchQuestionMetrics.footerTop)
@@ -315,17 +321,8 @@ struct QuestionPanel: View {
 
     @ViewBuilder private var actions: some View {
         let ready = enabled && prompt.answer(picks) != nil
-        let canSkip = enabled && prompt.blocked == nil
         Spacer(minLength: 0)
-        if skips {
-            Button("Skip") { skip() }
-                .buttonStyle(.plain)
-                .font(.sh(.ui))
-                .foregroundStyle(Color.sh.textSecondary)
-                .shTouchTarget(height: SHTouchControlMetrics.pillHeight)
-                .disabled(!canSkip)
-                .accessibilityHint("The agent is told you didn't answer")
-        }
+        if skips { skipButton }
         Button("Answer") { send() }.buttonStyle(.shTouchPill(.primary)).disabled(!ready).frame(minHeight: SH.Height.touch)
     }
 
@@ -333,6 +330,16 @@ struct QuestionPanel: View {
         guard enabled, let answer = prompt.answer(picks) else { return }
         field = nil
         self.answer(answer)
+    }
+
+    private var skipButton: some View {
+        Button("Skip") { skip() }
+            .buttonStyle(.plain)
+            .font(.sh(.ui))
+            .foregroundStyle(Color.sh.textSecondary)
+            .shTouchTarget(height: SHTouchControlMetrics.pillHeight)
+            .disabled(!enabled || prompt.blocked != nil)
+            .accessibilityHint("The agent is told you didn't answer")
     }
 
     private func skip() {

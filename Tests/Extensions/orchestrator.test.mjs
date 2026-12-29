@@ -56,12 +56,32 @@ test('an Orchestrator gets its tools and its way of working, and loses no tool',
   assert.ok(!used.includes('setActiveTools'));
 });
 
+test('a worker gets only an advisory channel, with no answer or authority parameters', async t => {
+  const { calls, tools, hooks } = await launch(t, 'worker');
+  assert.deepEqual([...tools.keys()], ['consult_lead']);
+  assert.equal(hooks.size, 0);
+  const tool = tools.get('consult_lead');
+  assert.deepEqual(Object.keys(tool.parameters.properties), ['question', 'details', 'options', 'pictures']);
+  const prompt = { question: 'Layout?', options: ['One', 'Two'], pictures: ['a.png', ''] };
+  await tool.execute('q', prompt);
+  assert.deepEqual(calls[0].request, { consult: prompt });
+});
+
+test('a worker never retries a lost reply or needs lead-only tools', async t => {
+  const lost = await launch(t, 'worker', () => null);
+  await assert.rejects(lost.tools.get('consult_lead').execute('q', { question: 'report.format' }),
+    error => /outcome unknown.*Do not repeat/.test(error.message) && !error.message.includes('orchestrator_status'));
+  assert.equal(lost.calls.length, 1);
+});
+
 test('a call reaches the host in the shape it decodes', async t => {
   const { calls, tools } = await launch(t, '1');
   const item = tools.get('orchestrator_dispatch').parameters.properties.work.items;
   assert.deepEqual(item.properties.speed.enum, ['standard', 'fast']);
   assert.ok(!item.required.includes('speed'));
-  const work = [{ title: 'Fix', brief: 'Do it', after: ['W1'], thinking: 'high', speed: 'standard' },
+  assert.equal(item.properties.host.type, 'string');
+  assert.ok(!item.required.includes('host'));
+  const work = [{ title: 'Fix', brief: 'Do it', host: 'Studio', after: ['W1'], thinking: 'high', speed: 'standard' },
     { title: 'Check', brief: 'Review', reviews: 1, speed: 'fast' }];
   const result = await tools.get('orchestrator_dispatch').execute('c1', { work });
   assert.deepEqual(result.content, [{ type: 'text', text: 'ok' }]);
@@ -69,7 +89,7 @@ test('a call reaches the host in the shape it decodes', async t => {
   const page = { work: 51, report: 1, offset: 8192 };
   await tools.get('orchestrator_status').execute('c3', page);
   assert.deepEqual(calls.map(({ agentID, request }) => [agentID, request]), [
-    ['lead', { dispatch: { work } }], ['lead', { status: {} }], ['lead', { status: page }],
+    ['lead', { dispatch: { work, callID: 'c1' } }], ['lead', { status: {} }], ['lead', { status: page }],
   ]);
 });
 

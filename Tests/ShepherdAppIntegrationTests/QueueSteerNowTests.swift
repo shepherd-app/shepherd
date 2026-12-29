@@ -30,6 +30,24 @@ struct QueueSteerNowTests {
         }
     }
 
+    @Test func aReviewedRowOpensItsRemoteAttachmentThenRetriesLocallyDuringARun() async {
+        await #expect(processExitsWith: .success) {
+            await recordingErrors { try await Self.retryingReviewedAttachmentFromTheStack() }
+        }
+    }
+
+    @Test func aTextOnlyReviewedRowOffersRetryOnlyOnItsLocalHost() async {
+        await #expect(processExitsWith: .success) {
+            await recordingErrors { try await Self.retryingReviewedTextOnlyRowOnItsLocalHost() }
+        }
+    }
+
+    @Test func aRemoteReviewedRowHasNoInspectionOrMutationControls() async {
+        await #expect(processExitsWith: .success) {
+            await recordingErrors { try await Self.remoteReviewedRowHasNoInspectionOrMutationControls() }
+        }
+    }
+
     @MainActor
     private final class Log {
         var steered = 0
@@ -106,5 +124,99 @@ struct QueueSteerNowTests {
         }
         try await thread.settle()
         #expect(thread.host.sends.isEmpty, "Steer now sent nothing new: it moved a queued message")
+    }
+
+    /// The real Mac row fetches an attachment that this client did not send, opens it through the
+    /// local image viewer route, then uses the explicit Retry action while pi is running. It never
+    /// goes through the row's generic Steer/Interrupt action.
+    @MainActor
+    static func retryingReviewedAttachmentFromTheStack() async throws {
+        AccessibilityNode.enable()
+        let operation = UUID()
+        let token = String(repeating: "a", count: 64)
+        let image = NSBitmapImageRep(data: NSImage(size: NSSize(width: 8, height: 8), flipped: false) { rect in
+            NSColor.systemTeal.setFill(); rect.fill(); return true
+        }.tiffRepresentation!)!.representation(using: .png, properties: [:])!
+        let message = NativeQueuedMessage(id: operation, text: "review this remote attachment",
+            images: [NativeQueuedImage(mimeType: "image/png", name: "remote.png")],
+            sentAt: 0, localReviewToken: token)
+        let thread = QueueThread(queue: [message], interrupts: true, allowsLocalFiles: true, queuedImageBytes: [operation: [image]])
+        defer { thread.close() }
+        try await thread.waitUntilReady()
+        #expect(!thread.state.canRetryLocalReview(message), "an attachment must be opened before Retry is enabled")
+        let actions = ControlPress.actions(onLabelContaining: "Queued 1 of 1", under: thread.window.host)
+        #expect(Set(actions) == ["Retry", "Edit", "Delete", "Move up", "Move down", "Open remote.png"],
+                "the owning Mac keeps inspection, edit, delete, reorder, and explicit Retry: \(actions)")
+
+        try ControlPress.perform("Open remote.png", onLabelContaining: "Queued 1 of 1", under: thread.window.host)
+        try await eventuallyOnMain("the remote attachment to load and be opened") {
+            thread.state.canRetryLocalReview(thread.host.queue[0])
+        }
+        try ControlPress.perform("Retry", onLabelContaining: "Queued 1 of 1", under: thread.window.host)
+        try await eventuallyOnMain("one token-bound local Retry request") {
+            thread.host.actions.contains { if case .retryReviewed(let id, let supplied) = $0 { id == operation && supplied == token } else { false } }
+        }
+        #expect(thread.host.actions.filter { if case .retryReviewed(let id, let supplied) = $0 { id == operation && supplied == token } else { false } }.count == 1)
+        #expect(!thread.host.actions.contains { if case .sendNow = $0 { true } else { false } })
+        #expect(!thread.host.actions.contains { if case .interrupt = $0 { true } else { false } })
+        #expect(!thread.host.actions.contains { if case .steer = $0 { true } else { false } })
+    }
+
+    /// Text-only review rows need no attachment reads, but Retry still belongs only to the owning Mac.
+    @MainActor
+    static func retryingReviewedTextOnlyRowOnItsLocalHost() async throws {
+        AccessibilityNode.enable()
+        let operation = UUID()
+        let token = String(repeating: "b", count: 64)
+        let message = NativeQueuedMessage(id: operation, text: "review this text", sentAt: 0, localReviewToken: token)
+
+        let local = QueueThread(queue: [message], allowsLocalFiles: true)
+        defer { local.close() }
+        try await local.waitUntilReady()
+        #expect(local.state.canRetryLocalReview(message), "text-only review needs no image inspection")
+        let localActions = ControlPress.actions(onLabelContaining: "Queued 1 of 1", under: local.window.host)
+        #expect(localActions.contains("Retry") && !localActions.contains("Steer now"), "the owning Mac offers local Retry")
+        try ControlPress.perform("Retry", onLabelContaining: "Queued 1 of 1", under: local.window.host)
+        try await eventuallyOnMain("one explicit Retry for the text-only row") {
+            local.host.actions.contains { if case .retryReviewed(let id, let supplied) = $0 { id == operation && supplied == token } else { false } }
+        }
+        #expect(local.host.actions.filter {
+            if case .retryReviewed(let id, let supplied) = $0 { id == operation && supplied == token } else { false }
+        }.count == 1)
+
+        let remote = QueueThread(queue: [message], allowsLocalFiles: false)
+        defer { remote.close() }
+        try await remote.waitUntilReady()
+        let remoteActions = ControlPress.actions(onLabelContaining: "Queued 1 of 1", under: remote.window.host)
+        #expect(remoteActions.isEmpty, "a remote host view exposes no reviewed row actions: \(remoteActions)")
+    }
+
+    @MainActor
+    static func remoteReviewedRowHasNoInspectionOrMutationControls() async throws {
+        AccessibilityNode.enable()
+        let reviewedID = UUID()
+        let token = String(repeating: "c", count: 64)
+        let reviewed = NativeQueuedMessage(id: reviewedID, text: "held remote attachment",
+            images: [NativeQueuedImage(mimeType: "image/png", name: "remote.png")],
+            sentAt: 0, localReviewToken: token)
+        let normal = NativeQueuedMessage(id: UUID(), text: "ordinary queued message", sentAt: 0)
+        let thread = QueueThread(queue: [reviewed, normal], allowsLocalFiles: false)
+        defer { thread.close() }
+        try await thread.waitUntilReady()
+
+        let reviewedActions = ControlPress.actions(onLabelContaining: "Queued 1 of 2", under: thread.window.host)
+        #expect(reviewedActions.isEmpty, "a remote held row has no accessibility open, edit, delete, move, or retry: \(reviewedActions)")
+        let normalActions = ControlPress.actions(onLabelContaining: "Queued 2 of 2", under: thread.window.host)
+        #expect(Set(normalActions) == ["Steer now", "Edit", "Delete", "Move up", "Move down"],
+                "ordinary queue controls remain available: \(normalActions)")
+
+        thread.state.delete(reviewedID, store: thread.store)
+        thread.state.edit(reviewedID, store: thread.store)
+        #expect(!thread.state.move(reviewedID, by: 1, store: thread.store))
+        thread.state.clear(store: thread.store)
+        #expect(thread.state.rows.map(\.id) == [reviewedID.uuidString, normal.id.uuidString],
+                "the remote held row and ordinary rows remain visible; Clear cannot remove the held row optimistically")
+        #expect(thread.host.actions.isEmpty, "remote held-row interactions are not sent to the host")
+
     }
 }

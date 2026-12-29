@@ -409,4 +409,54 @@ import Testing
         lead.updates.removeAll()
         #expect(lead.awaitingAttention.isEmpty)
     }
+
+    @Test func remoteReviewerIsCurrentForVerifiedPinnedHead() throws {
+        var lead = OrchestratorLead()
+        let producer = try lead.add(.init(title: "Ship", brief: "Run", spaceID: space, host: "Studio"), at: now)
+        let dispatch = UUID(), host = UUID()
+        let commit = String(repeating: "a", count: 40), head = String(repeating: "b", count: 40)
+        let placement = OrchestratorRemote(dispatchID: dispatch, hostID: host, name: "Studio", repoKey: "example.org/team/web", commit: commit)
+        let claimed = lead.claimRemote(producer, remote: placement, model: "m", thinking: .off, at: now)
+        #expect(claimed)
+        var record = FleetDispatchRecord(id: dispatch, parentHostID: UUID(), parentHostName: "sender",
+            targetHostID: host, state: .delivering, title: "Ship", task: "Run", repoKey: placement.repoKey,
+            commitSHA: commit, branch: "fleet/ship", model: "m", thinking: "off", remoteAgentID: AgentID(), resultText: "report", createdAt: 0)
+        record.orchestratorWork = producer
+        record.workerRevision = 1
+        record.workerStarted = true
+        record.resultBranchFacts = .init(branch: "fleet/ship", head: head)
+        lead.observeRemote(producer, dispatch: dispatch, record: record, at: now)
+        #expect(lead[producer]?.state == .inReview)
+        #expect(lead[producer]?.needsOutcomeValidation == false)
+        // add() cannot pin a remote head; dispatch pins the published review head.
+        let draft = OrchestratorWork.Draft(title: "Read", brief: "Check", spaceID: space, reviews: producer)
+        let review = try lead.add(draft, at: now)
+        let reviewIndex = try #require(lead.work.firstIndex { $0.id == review })
+        lead.work[reviewIndex].remoteReview = OrchestratorPullRequest(number: 8, url: "https://github.com/team/web/pull/8", merged: false, head: head)
+        lead.work[reviewIndex].reviewingHead = head
+        #expect(lead.isCurrentReviewer(lead[review]!))
+        #expect(lead.pendingReviewer(for: producer)?.id == review)
+        let duplicate = #expect(throws: OrchestratorRefusal.self) { try lead.add(draft, at: now) }
+        #expect(duplicate?.description.contains("already being reviewed") == true)
+        let seen = OrchestratorPullRequest(number: 8, url: "https://github.com/team/web/pull/8", merged: false, head: head, checks: .passed, availability: .open)
+        #expect(lead.observeRemotePull(try #require(lead[producer]), seen, at: now))
+        let blocked = #expect(throws: OrchestratorRefusal.self) {
+            try lead.markReview(producer, head: head, action: .verifying, evidence: "Build", at: now)
+        }
+        #expect(blocked?.description.contains("outstanding review") == true)
+        // A newer worker revision moves the head: the pinned review is stale.
+        let producerIndex = try #require(lead.work.firstIndex { $0.id == producer })
+        var moved = try #require(lead.work[producerIndex].placement?.remote)
+        moved.head = String(repeating: "c", count: 40)
+        moved.revision = 2
+        lead.work[producerIndex].placement = .fleet(moved)
+        #expect(!lead.isCurrentReviewer(lead[review]!))
+        #expect(lead.pendingReviewer(for: producer) == nil)
+        // An unverified outcome authorizes no review currency either.
+        moved.head = head
+        moved.verifiedLaunch = nil
+        lead.work[producerIndex].placement = .fleet(moved)
+        #expect(lead[producer]?.needsOutcomeValidation == true)
+        #expect(!lead.isCurrentReviewer(lead[review]!))
+    }
 }

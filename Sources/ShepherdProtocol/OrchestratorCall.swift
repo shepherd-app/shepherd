@@ -9,11 +9,16 @@ public enum OrchestratorCall: Codable, Hashable, Sendable {
     /// One page of local worker launch choices, optionally restricted to one harness.
     case models(harness: String? = nil, offset: Int? = nil)
     /// All of it or none.
-    case dispatch(work: [Dispatch])
+    case dispatch(work: [Dispatch], callID: String? = nil)
     case send(work: Int, text: String)
     case finish(work: Int, outcome: Outcome, note: String)
     case review(work: Int, head: String, action: OrchestratorReviewMark.Action, evidence: String, proof: OrchestratorReviewMark.Proof? = nil)
     case setFallbacks(models: [String])
+
+    // The worker can only open an advisory request, not nominate an owner, dialog or answer source.
+    case consult(question: String, details: String?, options: [String]?, pictures: [String]?)
+    case inbox
+    case resolve(work: Int, questionID: UUID, attempt: UUID, advice: String?, escalate: Bool?)
 
     public enum Outcome: String, Codable, Hashable, Sendable {
         case done, stopped
@@ -31,6 +36,7 @@ public enum OrchestratorCall: Codable, Hashable, Sendable {
         public var speed: ServiceTier?
         /// Another piece's title in the same call, or earlier work as "W3" (`OrchestratorLead.dispatch`).
         public var after: [String]?
+        public var host: String?
         public var reviews: Int?
         /// An existing branch or ref to start from instead of the project's base. Never with `after`.
         public var baseBranch: String?
@@ -43,11 +49,11 @@ public enum OrchestratorCall: Codable, Hashable, Sendable {
                           thinking: c.decodeIfPresent(ThinkingLevel.self, forKey: .thinking),
                           speed: c.contains(.speed) ? c.decode(ServiceTier.self, forKey: .speed) : nil,
                           after: c.decodeIfPresent([String].self, forKey: .after), reviews: c.decodeIfPresent(Int.self, forKey: .reviews),
-                          baseBranch: c.decodeIfPresent(String.self, forKey: .baseBranch))
+                          host: c.decodeIfPresent(String.self, forKey: .host), baseBranch: c.decodeIfPresent(String.self, forKey: .baseBranch))
         }
 
         public init(title: String, brief: String, kind: OrchestratorWork.Kind? = nil, project: String? = nil, model: String? = nil,
-                    thinking: ThinkingLevel? = nil, speed: ServiceTier? = nil, after: [String]? = nil, reviews: Int? = nil, baseBranch: String? = nil) {
+                    thinking: ThinkingLevel? = nil, speed: ServiceTier? = nil, after: [String]? = nil, reviews: Int? = nil, host: String? = nil, baseBranch: String? = nil) {
             self.title = title
             self.brief = brief
             self.kind = kind
@@ -56,6 +62,7 @@ public enum OrchestratorCall: Codable, Hashable, Sendable {
             self.thinking = thinking
             self.speed = speed
             self.after = after
+            self.host = host
             self.reviews = reviews
             self.baseBranch = baseBranch
         }

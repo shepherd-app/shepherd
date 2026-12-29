@@ -83,14 +83,23 @@ test("options with pictures: a Pictures trailer Shepherd draws, names with descr
     "Floating pill\nThey wait in a pill until you let go",
     "Talk mode",
   ]);
-  // A crop that isn't a box is dropped, never the picture; a path is made absolute against the thread's folder, and may be cut too.
+  // A crop that isn't a box drops the picture, never just the crop; a path is made absolute against the thread's folder, and may be cut too.
   assert.deepEqual(JSON.parse(trailer), [
     { design: "d-1", board: "A.dc.html", crop: [0, 400, 560, 220] },
-    { design: "d-1", board: "B.dc.html" },
+    null,
     { path: "/tmp/acme-web/shots/talk.png" },
   ]);
   assert.deepEqual(result.details, { answer: "Floating pill" });
   assert.match(result.content[0].text, /^The person answered: Floating pill \(A picture from an image path/, "talk.png isn't there");
+  for (const crop of ["", "0", "oops", "-1,0,1,2", "0,1,2,0", "1e8,0,2,2", "0,0,2", "0,0,1,1@1,2,3,4"]) {
+    await tool.execute("bad", { question: "Which?", options, pictures: ["a.png@" + crop] }, undefined, undefined, ctx);
+    assert.ok(!dialogs.at(-1).title.includes("Pictures:"));
+  }
+  await tool.execute("retina", { question: "Which?", options,
+    pictures: ["sidebar@2x.png", "sidebar@2x.png@1,2,3,4", "sidebar@2x.png@0,0,0,4"] }, undefined, undefined, ctx);
+  assert.deepEqual(JSON.parse(dialogs.at(-1).title.split("\n\nPictures:\n")[1]), [
+    { path: "/tmp/acme-web/sidebar@2x.png" }, { path: "/tmp/acme-web/sidebar@2x.png", crop: [1, 2, 3, 4] }, null,
+  ]);
   // The person's own words come back as typed.
   reply = () => "Something with a waveform";
   assert.deepEqual((await tool.execute("p", { question: "Which?", options, pictures }, undefined, undefined, ctx)).details,

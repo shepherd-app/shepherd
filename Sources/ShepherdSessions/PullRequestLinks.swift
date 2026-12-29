@@ -99,6 +99,8 @@ public struct PullRequestLinkHosting {
     public var lookupURL: @MainActor (_ url: String, _ cwd: String) async throws -> ThreadPullRequest? = {
         try await ThreadPullRequest.lookup(url: $0, cwd: $1)
     }
+    /// Read-only observation for Fleet workers without a local checkout.
+    var workerRead: ForgeService.Runner?
     /// Whether a host that isn't github.com is one this checkout or gh knows.
     var knowsHost: @MainActor (_ host: String, _ cwd: String) async -> Bool = {
         await ForeignPullRequest.isKnownHost($0, cwd: $1)
@@ -142,6 +144,7 @@ extension SessionServer {
                 guard let observer = self.pullRequestLinks else { throw OrchestratorRefusal("No active merge observer.") }
                 return try await observer.removeVerified(id)
             })
+        hosting.workerRead = ForgeService.gh
         hosting.closed = { agent, link, _, _, kept in
             ShepherdLog.info("closed \(agent.id): pull request #\(link.ref.number) merged\(kept.map { "; kept branch \($0)" } ?? "")")
         }
@@ -254,11 +257,24 @@ public final class PullRequestLinks {
     private var refreshes: [AgentID: Task<ThreadPullRequest?, Never>] = [:]
     private weak var server: SessionServer?
     private let hosting: PullRequestLinkHosting
+    var workerRead: ForgeService.Runner? { hosting.workerRead }
     private var workspace: ShepherdState? { server?.state }
 
     init(server: SessionServer, hosting: PullRequestLinkHosting) {
         self.server = server
         self.hosting = hosting
+    }
+
+    /// Unlike refresh, admission must not reuse a cached answer when gh fails.
+    /// gh pr view accepts an assigned branch as a selector too. Never take
+    /// URLs, branch names, or repository arguments from worker prose.
+    func workerReview(branch: String, cwd: String) async -> ThreadPullRequest? {
+        guard branch.hasPrefix("fleet/"), ChangesService.isSafeName(branch) else { return nil }
+        return try? await hosting.lookupURL(branch, cwd)
+    }
+
+    func reviewLookup(_ ref: ForgeItemRef, cwd: String) async -> ThreadPullRequest? {
+        try? await hosting.lookupURL(ref.url, cwd)
     }
 
     /// A turn that ended may have opened, pushed to or merged the branch's pull request.
@@ -466,6 +482,7 @@ public final class PullRequestLinks {
         }
         passAnswers = nil
         guard !Task.isCancelled, let server else { return }
+        await server.orchestratorDesk?.pollRemotePulls()
         for orphan in await server.orphanedLoopPullRequests() {
             guard !Task.isCancelled else { return }
             // gh couldn't say: the cycle stays as it is until the next poll.

@@ -492,6 +492,327 @@ struct QueueTests {
         #expect(done.provisional.isEmpty)
     }
 
+    @Test func localSendNowCanSteerAnExactReviewItemWhilePiRuns() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h)
+        let running = try await startRun(pi)
+        let id = UUID()
+        let item = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: id, text: "tools:0 reviewed retry", sentAt: 0), images: [])
+        _ = try await pi.thread { $0.holdForLocalReview(item) }
+        let review = try await pi.snapshot("the review item while pi runs") {
+            $0.running && $0.queue?.items.map(\.id) == [id] && $0.queue?.paused == true
+        }
+
+        let retry = UUID()
+        let token = try #require(review.queue?.items.first?.localReviewToken)
+        #expect(try await pi.queue(.retryReviewed(id: id, token: token), operationID: retry, from: review) == .accepted(operationID: retry))
+        let sent = try await pi.waitForStdin("prompt", count: 2)
+        #expect(sent["message"] as? String == "tools:0 reviewed retry")
+        pi.finishTool(1)
+        let settled = try await pi.snapshot("the reviewed retry to land once") { snapshot in
+            !snapshot.running && snapshot.queue?.items.isEmpty == true
+                && snapshot.messages.contains { $0.operationID == id }
+        }
+        #expect(settled.messages.filter { $0.operationID == id }.count == 1)
+        #expect(prompts(pi) == ["tools:1 build", "tools:0 reviewed retry"])
+    }
+
+    @Test(arguments: ["unchanged", "text", "image"])
+    func localReviewRetryRechecksItsFingerprintAfterDeferredCapture(mutation: String) async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h)
+        let running = try await startRun(pi)
+        let id = UUID()
+        let original = "tools:0 exact reviewed retry"
+        let originalImage = NativeImage(mimeType: "image/png", data: Data([1, 2, 3]), name: "held.png")
+        let images = mutation == "image" ? [originalImage] : []
+        let item = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: id, text: original,
+            images: images.map { NativeQueuedImage(mimeType: $0.mimeType, name: $0.name) }, sentAt: 0), images: images)
+        _ = try await pi.thread { $0.holdForLocalReview(item) }
+        let review = try await pi.snapshot("the review item while pi runs") {
+            $0.running && $0.queue?.items.map(\.id) == [id] && $0.queue?.paused == true
+        }
+
+        let releaseCapture = DispatchSemaphore(value: 0)
+        defer { releaseCapture.signal() }
+        await withCheckedContinuation { continuation in
+            h.server.changes.captureQueue(pi.agent.id).async {
+                continuation.resume()
+                releaseCapture.wait()
+            }
+        }
+        pi.finishTool(1)
+        let settled = try await pi.snapshot("the turn settled while capture remains held") {
+            !$0.running && $0.queue?.items.map(\.id) == [id]
+        }
+        let capturePending = try await pi.thread { $0.settleCapture != nil }
+        #expect(capturePending)
+
+        let retryOperation = UUID()
+        let token = try #require(settled.queue?.items.first?.localReviewToken)
+        if !images.isEmpty {
+            let imageID = NativeThreadImages.localReviewID(operation: id, token: token, index: 0)
+            guard case .imageChunk(let inspected) = try await pi.request(.image(
+                expectedSessionID: settled.piSessionID, imageID: imageID, offset: 0)) else {
+                Issue.record("The local Mac could not inspect the held attachment before Retry")
+                return
+            }
+            #expect(inspected.data == originalImage.data)
+        }
+        #expect(try await pi.queue(.retryReviewed(id: id, token: token), operationID: retryOperation, from: settled)
+                == .accepted(operationID: retryOperation))
+        let deferred = try await pi.thread { thread in
+            thread.sendAfterCapture == [id]
+                && thread.sendAfterCaptureReviewFingerprints[id] == thread.items.first?.reviewFingerprint
+        }
+        #expect(deferred, "the defer retains the reviewed fingerprint with the selected item")
+
+        if mutation == "text" {
+            let edited = "tools:0 changed after local Retry"
+            #expect(try await pi.queue(.edit(id: id, text: edited), from: settled).failureCode == nil)
+            let changed = try await pi.thread { thread in
+                thread.items.first?.entry.text == edited
+                    && thread.sendAfterCaptureReviewFingerprints[id] != thread.items.first?.reviewFingerprint
+            }
+            #expect(changed, "the queued payload changed while its deferred Retry was pending")
+        } else if mutation == "image" {
+            let changed = try await pi.thread { thread -> Bool in
+                guard let index = thread.items.firstIndex(where: { $0.entry.id == id }), !thread.items[index].images.isEmpty else { return false }
+                thread.items[index].images[0].data = Data([9, 8, 7])
+                return thread.sendAfterCaptureReviewFingerprints[id] != RPCThreadState.heldSendFingerprint(thread.items[index])
+            }
+            #expect(changed, "the image bytes changed while deferred Retry was pending")
+        }
+
+        releaseCapture.signal()
+        if mutation != "unchanged" {
+            let expectedText = mutation == "text" ? "tools:0 changed after local Retry" : original
+            let reviewHeld = try await pi.snapshot("changed content stays in local review") { snapshot in
+                snapshot.queue?.items.first?.text == expectedText
+                    && snapshot.queue?.paused == true
+                    && snapshot.queue?.notice?.contains("needs review on this Mac") == true
+            }
+            #expect(reviewHeld.queue?.items.map(\.id) == [id])
+            #expect(prompts(pi) == ["tools:1 build"], "the changed payload was not sent")
+            #expect(!reviewHeld.messages.contains { $0.operationID == id })
+        } else {
+            let sent = try await pi.waitForStdin("prompt", count: 2)
+            #expect(sent["message"] as? String == original)
+            let delivered = try await pi.snapshot("the unchanged explicit Retry to settle once") { snapshot in
+                !snapshot.running && snapshot.queue?.items.isEmpty == true
+                    && snapshot.messages.contains { $0.operationID == id }
+            }
+            #expect(delivered.messages.filter { $0.operationID == id }.count == 1)
+            #expect(prompts(pi) == ["tools:1 build", original])
+        }
+    }
+
+    @Test(arguments: ["text", "image"])
+    func heldOpeningPromptRechecksCachedFingerprintAtDelivery(mutation: String) async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let pi = try await PiAgent.launch(on: host)
+        _ = try await startRun(pi)
+        let operation = UUID()
+        let image = NativeImage(mimeType: "image/png", data: Data([1, 2, 3]), name: "opening.png")
+        let carriesImage = mutation == "image"
+        var item = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: operation, text: "authorized opening",
+            images: carriesImage ? [NativeQueuedImage(mimeType: image.mimeType, name: image.name)] : [], sentAt: 0),
+            images: carriesImage ? [image] : [])
+        item.operationFingerprint = RPCThreadState.heldSendFingerprint(item)
+        _ = try await pi.thread { thread in
+            thread.pauseServableForTest()
+            thread.hold(item, authorization: { true })
+        }
+        try await pi.thread { thread in
+            guard let index = thread.openingPrompts.firstIndex(where: { $0.entry.id == operation }) else { return }
+            if mutation == "text" {
+                thread.openingPrompts[index].entry.text = "changed after authorization"
+            } else {
+                thread.openingPrompts[index].images[0].data = Data([9, 8, 7])
+            }
+        }
+        try await pi.thread { $0.resumeServableForTest() }
+
+        let review = try await pi.snapshot("the changed authorized opening to remain reviewable") {
+            $0.queue?.items.first?.id == operation && $0.queue?.paused == true
+        }
+        #expect(review.queue?.items.first?.text == (mutation == "text" ? "changed after authorization" : "authorized opening"))
+        #expect(prompts(pi) == ["tools:1 build"], "changed text or image bytes never reach pi")
+        #expect(!review.messages.contains { $0.operationID == operation })
+    }
+
+    @Test func heldReviewImagesAreLocalOnlyAndBoundToThreadOperationAndCurrentPayload() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let owner = try await PiAgent.launch(on: host)
+        let other = try await PiAgent.launch(on: host)
+        _ = try await owner.ready()
+        _ = try await other.ready()
+
+        let operation = UUID()
+        let originalBytes = ThreadImagesTests.png(side: 8)
+        let originalImage = NativeImage(mimeType: "image/png", data: originalBytes, name: "from-remote.png")
+        let item = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: operation, text: "review the remote image",
+            images: [NativeQueuedImage(mimeType: originalImage.mimeType, name: originalImage.name)], sentAt: 0), images: [originalImage])
+        _ = try await owner.thread { $0.holdForLocalReview(item) }
+        let reviewed = try await owner.snapshot("the held remote attachment") { $0.queue?.items.first?.id == operation }
+        let token = try #require(reviewed.queue?.items.first?.localReviewToken)
+        let oldID = NativeThreadImages.localReviewID(operation: operation, token: token, index: 0)
+        let request = NativeThreadRequest.image(expectedSessionID: reviewed.piSessionID, imageID: oldID, offset: 0)
+
+        guard case .imageChunk(let chunk) = try await owner.request(request) else {
+            Issue.record("The owning Mac could not inspect the held remote attachment")
+            return
+        }
+        #expect(chunk.data == originalBytes, "the viewer receives the exact bytes retained with the held send")
+
+        let deniedRemotely = try await owner.thread { thread -> NativeThreadResult in
+            var result: NativeThreadResult = .failure(code: NativeImageCode.unknown, message: "not called")
+            thread.handle(request, localReviewRetry: false) { result = $0 }
+            return result
+        }
+        #expect(deniedRemotely.failureCode == NativeImageCode.unknown, "remote image reads reveal no held bytes")
+
+        let unavailableOperation = UUID()
+        let unavailableItem = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: unavailableOperation, text: "missing attachment",
+            images: [NativeQueuedImage(mimeType: "image/png", name: "missing.png")], sentAt: 0), images: [])
+        _ = try await owner.thread { $0.holdForLocalReview(unavailableItem) }
+        let unavailableSnapshot = try await owner.snapshot("the held unavailable attachment") {
+            $0.queue?.items.contains { $0.id == unavailableOperation } == true
+        }
+        let unavailableToken = try #require(unavailableSnapshot.queue?.items.first { $0.id == unavailableOperation }?.localReviewToken)
+        let unavailableID = NativeThreadImages.localReviewID(operation: unavailableOperation, token: unavailableToken, index: 0)
+        #expect(try await owner.request(.image(expectedSessionID: unavailableSnapshot.piSessionID, imageID: unavailableID, offset: 0))
+                .failureCode == NativeImageCode.unknown, "missing bytes remain visible but cannot be reviewed or retried")
+
+        let replacementBytes = ThreadImagesTests.png(side: 9)
+        try await owner.thread { thread in
+            guard let index = thread.items.firstIndex(where: { $0.entry.id == operation }) else { return }
+            thread.items[index].entry.text = "replacement held content"
+            thread.items[index].images[0].data = replacementBytes
+        }
+        let replaced = try await owner.snapshot("the replaced held attachment") {
+            $0.queue?.items.first { $0.id == operation }?.text == "replacement held content"
+        }
+        let replacementToken = try #require(replaced.queue?.items.first { $0.id == operation }?.localReviewToken)
+        #expect(replacementToken != token, "replacing text or image bytes invalidates the old review capability")
+        #expect(try await owner.request(.image(expectedSessionID: replaced.piSessionID, imageID: oldID, offset: 0))
+                .failureCode == NativeImageCode.unknown, "the previous image is no longer accessible")
+        let replacementID = NativeThreadImages.localReviewID(operation: operation, token: replacementToken, index: 0)
+        guard case .imageChunk(let replacement) = try await owner.request(.image(expectedSessionID: replaced.piSessionID,
+                                                                                  imageID: replacementID, offset: 0)) else {
+            Issue.record("The owning Mac could not inspect the replacement attachment")
+            return
+        }
+        #expect(replacement.data == replacementBytes)
+
+        let sameOperationElsewhere = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: operation, text: "review the remote image",
+            images: [NativeQueuedImage(mimeType: originalImage.mimeType, name: originalImage.name)], sentAt: 0), images: [originalImage])
+        _ = try await other.thread { $0.holdForLocalReview(sameOperationElsewhere) }
+        let otherSnapshot = try await other.snapshot("the same operation id in a different thread") {
+            $0.queue?.items.contains { $0.id == operation } == true
+        }
+        #expect(try await other.request(.image(expectedSessionID: otherSnapshot.piSessionID, imageID: oldID, offset: 0))
+                .failureCode == NativeImageCode.unknown, "a token from another thread cannot inspect a colliding operation id")
+    }
+
+    @Test func reviewedQueueRequiresExactLocalRetryAndCompleteAttachmentInspection() async throws {
+        let remoteHost = try RemoteHost()
+        defer { remoteHost.stop() }
+        let host = remoteHost.host
+        let pi = try await PiAgent.launch(on: host)
+        let remote = try await remoteHost.typed()
+        defer { remote.disconnect() }
+        _ = try await pi.ready()
+        let operation = UUID()
+        let image = NativeImage(mimeType: "image/png", data: Data(repeating: 7, count: NativeImage.chunkBytes + 17), name: "inspect.png")
+        let item = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: operation, text: "review before retry",
+            images: [NativeQueuedImage(mimeType: image.mimeType, name: image.name)], sentAt: 0), images: [image])
+        _ = try await pi.thread { $0.holdForLocalReview(item) }
+        let textOperation = UUID()
+        let textItem = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: textOperation, text: "review text before retry", sentAt: 0), images: [])
+        _ = try await pi.thread { $0.holdForLocalReview(textItem) }
+        let review = try await pi.snapshot("the held row to require review") { $0.queue?.items.first?.id == operation }
+        let token = try #require(review.queue?.items.first?.localReviewToken)
+        let textToken = try #require(review.queue?.items.first { $0.id == textOperation }?.localReviewToken)
+
+        #expect(try await pi.queue(.sendNow(ids: [operation]), from: review).failureCode == "local_review_required",
+                "generic Send now has no review token and cannot approve a held row")
+        let remoteRetry = try await remote.nativeThread(agentID: pi.agent.id, request: .queue(
+            expectedSessionID: review.piSessionID, generation: review.generation, operationID: UUID(),
+            action: .retryReviewed(id: textOperation, token: textToken)))
+        #expect(remoteRetry.failureCode == "local_review_required", "even text-only reviewed rows require local-host Retry")
+        #expect(try await pi.queue(.delete(id: textOperation), from: review).failureCode == nil)
+        let restore = NativeQueueAction.restore(ids: [textOperation], index: 1)
+        let remoteRestore = try await remote.nativeThread(agentID: pi.agent.id, request: .queue(
+            expectedSessionID: review.piSessionID, generation: review.generation, operationID: UUID(), action: restore))
+        #expect(remoteRestore.failureCode == "local_review_required")
+        #expect(try await pi.queue(restore, from: review).failureCode == nil)
+        #expect(try await pi.queue(.retryReviewed(id: operation, token: token), from: review).failureCode == "review_attachments_required",
+                "the exact token alone cannot approve an attachment that was not opened locally")
+        let imageID = NativeThreadImages.localReviewID(operation: operation, token: token, index: 0)
+        guard case .imageChunk(let finalByte) = try await pi.request(.image(expectedSessionID: review.piSessionID, imageID: imageID,
+                                                                             offset: image.data.count - 1)) else {
+            Issue.record("The local Mac could not inspect the final byte of the held attachment")
+            return
+        }
+        #expect(finalByte.data.count == 1)
+        #expect(try await pi.queue(.retryReviewed(id: operation, token: token), from: review).failureCode == "review_attachments_required",
+                "a final-byte read is not a complete inspection")
+        guard case .imageChunk(let firstChunk) = try await pi.request(.image(expectedSessionID: review.piSessionID, imageID: imageID, offset: 0)) else {
+            Issue.record("The local Mac could not inspect the held attachment")
+            return
+        }
+        #expect(firstChunk.data.count == NativeImage.chunkBytes)
+        #expect(try await pi.queue(.retryReviewed(id: operation, token: token), from: review).failureCode == "review_attachments_required",
+                "the first chunk and final byte leave a gap")
+        guard case .imageChunk(let lastChunk) = try await pi.request(.image(expectedSessionID: review.piSessionID, imageID: imageID,
+                                                                            offset: NativeImage.chunkBytes)) else {
+            Issue.record("The local Mac could not inspect the remaining attachment bytes")
+            return
+        }
+        #expect(firstChunk.data + lastChunk.data == image.data)
+        #expect(try await pi.queue(.retryReviewed(id: operation, token: token), from: review).failureCode == nil)
+        let sent = try await pi.snapshot("the reviewed row to be delivered once") {
+            !($0.queue?.items.contains(where: { $0.id == operation }) ?? true) && $0.messages.contains { $0.operationID == operation }
+        }
+        #expect(sent.messages.filter { $0.operationID == operation }.count == 1)
+    }
+
+    @Test func heldRemoteOperationSurvivesMoreThanTheReplayCacheLimit() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let pi = try await PiAgent.launch(on: host)
+        let ready = try await pi.ready()
+        let heldID = UUID()
+        let held = NativeThreadRequest.send(expectedSessionID: ready.piSessionID, generation: ready.generation,
+            operationID: heldID, text: "remote message held during startup", delivery: .followUp)
+
+        let results = try await pi.thread { thread -> [NativeThreadResult] in
+            thread.pauseServableForTest()
+            var values: [NativeThreadResult] = []
+            for index in 0..<RPCThreadState.operationTableSize + 8 {
+                let request = index == 0 ? held : NativeThreadRequest.send(expectedSessionID: ready.piSessionID,
+                    generation: ready.generation, operationID: UUID(), text: "remote held \(index)", delivery: .followUp)
+                thread.handle(request, holdsSendsWhileStarting: true, transportAuthorization: { true }, remoteHeld: true) {
+                    values.append($0)
+                }
+            }
+            thread.handle(held, holdsSendsWhileStarting: true, transportAuthorization: { true }, remoteHeld: true) {
+                values.append($0)
+            }
+            return values
+        }
+        #expect(results.count == RPCThreadState.operationTableSize + 9)
+        #expect(results.allSatisfy { $0.failureCode == nil })
+        let opening = try await pi.thread { $0.openingPrompts }
+        #expect(opening.filter { $0.entry.id == heldID }.count == 1,
+                "same-ID replay after cache pressure must return the original result without duplicating the held send")
+    }
+
     /// All at once (the default): the queue reaches pi as one message, so pi runs one turn for
     /// it, and the message keeps each part with its own send time.
     @Test func everythingAtOnceArrivesAsOneTurnInOrder() async throws {

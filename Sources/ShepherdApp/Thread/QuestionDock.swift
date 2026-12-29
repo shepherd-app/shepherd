@@ -58,7 +58,7 @@ struct QuestionDock: View {
          preview: @escaping (NativeQuestionOption) async -> CGImage? = { _ in nil },
          answer: @escaping (NativeQuestionAnswer) -> Void, setHidden: @escaping (Bool) -> Void) {
         self.prompt = prompt
-        self.count = count
+        self.count = prompt.questionCount(visible: count)
         self.enabled = enabled
         self.hidden = hidden
         self.focused = focused
@@ -81,7 +81,7 @@ struct QuestionDock: View {
         // hiding and showing keep the key monitor watching.
         ZStack(alignment: .bottom) {
             if hidden {
-                SHQuestionDockHidden(question: prompt.question, keys: hints) { setHidden(false) }
+                SHQuestionDockHidden(question: prompt.foldedQuestion, keys: hints) { setHidden(false) }
                     .shTransition(.content)
             } else {
                 // A question that cannot be answered here says why, and its answers stand down.
@@ -92,6 +92,9 @@ struct QuestionDock: View {
                                    { number in Self.board(prompt, number).map(references.io.open) }
                                },
                                fullScreen: fullScreen.map { center in { openFullScreen($0, in: center) } },
+                               source: prompt.leadDecision.map {
+                                   SHQuestionSource(work: $0.address.work, title: $0.workTitle, workerID: $0.workerID.rawValue)
+                               },
                                answer: { send($0) }, skip: { if enabled { answer(.skip) } }, hide: { setHidden(true) })
                     .shTransition(.content)
             }

@@ -1560,9 +1560,37 @@ public final class RemoteHostClient: @unchecked Sendable {
         }
     }
 
+    /// Host app only. No device can grant itself access.
+    public func setAssignmentControl(device: UUID, lead: AgentID, allowed: Bool) async throws {
+        guard isLocal else { throw RemoteHostClientError.rejected(code: "forbidden", message: "Local app only.") }
+        try require(.assignmentControl, "Assignment grants unavailable on this host.")
+        let grant = AssignmentGrant(device: device, lead: lead, allowed: allowed)
+        try expectOk(await request { .assignmentGrant(id: $0, request: grant) })
+    }
+
+    /// Per connection and lead. Refresh on reconnect or before offering controls; never cache a grant.
+    public func canControlAssignments(lead: AgentID) async -> Bool {
+        guard !isLocal, supports(.assignmentControl) else { return false }
+        do {
+            let reply = try await request { .assignmentAccess(id: $0, lead: lead) }
+            if case .ok = reply { return true }
+        } catch { return false }
+        return false
+    }
+
+    public func controlAssignment(_ control: AssignmentControl) async throws {
+        guard !isLocal else { throw RemoteHostClientError.rejected(code: "forbidden", message: "Device control only.") }
+        try require(.assignmentControl, "Assignment control unavailable on this host.")
+        let reply = try await request { .assignmentControl(id: $0, request: control) }
+        guard case .ok = reply else { throw Self.unexpected(reply, "Unexpected assignment control reply.") }
+    }
+
     /// Starts, stops or resumes an Orchestrator, or clears its settled history; a start answers its thread's id.
     @discardableResult
     public func orchestrators(_ request: OrchestratorRequest) async throws -> AgentID? {
+        if case .worker = request {
+            throw RemoteHostClientError.rejected(code: "unsupported", message: "Use the scoped worker endpoint.")
+        }
         try require(.orchestrators, "Update Shepherd on the host to use Orchestrators.")
         try require(.orchestratorClearPastWork, if: request.requiresClearPastWork, "Update Shepherd on the host to clear past work.")
         var outbound = request
@@ -1732,10 +1760,14 @@ public final class RemoteHostClient: @unchecked Sendable {
 
     // MARK: - Connection plumbing (client queue)
 
-    /// A request's id once sent, and whether its task was cancelled first. Client queue only.
+    /// Cancellation must win even when the client queue is busy. The last locked
+    /// check commits us to a possible send; never hold a lock across transport I/O.
     private final class RequestTicket: @unchecked Sendable {
-        var id: Int?
-        var cancelled = false
+        var id: Int? // Client queue only.
+        private let lock = NSLock()
+        private var cancelled = false
+        func cancel() { lock.withLock { cancelled = true } }
+        var canSend: Bool { lock.withLock { !cancelled } }
     }
 
     /// The one rule for a request that waits on slow work on the host (a harness listing or start, git, a helper): it
@@ -1762,12 +1794,13 @@ public final class RemoteHostClient: @unchecked Sendable {
 
     /// Issue an id-correlated request and await its reply. A `cancellable` request (a read: a
     /// snapshot, a page, an image) throws `CancellationError` as soon as its task is cancelled,
-    /// and its late reply is dropped without ending the connection. A mutation is never
-    /// cancellable: its outcome is known only from its reply or a timeout.
+    /// and its late reply is dropped without ending the connection. Worker answers
+    /// explicitly distinguish cancellation before send from loss of an acknowledgement.
     func request(
         timeout: TimeInterval = RemoteHostClient.requestTimeout,
         connectionGeneration: UUID? = nil,
         cancellable: Bool = false,
+        workerAnswer: Bool = false,
         keepConnectionOnTimeout: Bool = false,
         _ make: @escaping (Int) -> RemoteRequest
     ) async throws -> RemoteReply {
@@ -1775,7 +1808,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 queue.async {
-                    guard !ticket.cancelled else {
+                    guard ticket.canSend else {
                         continuation.resume(throwing: CancellationError())
                         return
                     }
@@ -1785,9 +1818,14 @@ public final class RemoteHostClient: @unchecked Sendable {
                     }
                     let id = self.nextRequestID
                     self.nextRequestID += 1
+                    let message = make(id)
+                    guard ticket.canSend else {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
                     ticket.id = id
                     self.pendingReplies[id] = continuation
-                    guard self.transmit(id: id, make(id)) else {
+                    guard self.transmit(id: id, message) else {
                         // A remote client was torn down, which already failed it; a local one fails just this.
                         self.pendingReplies.removeValue(forKey: id)?.resume(throwing: RemoteHostClientError.rejected(
                             code: "not_sent", message: "The host isn't reading requests right now. Try again."))
@@ -1811,12 +1849,16 @@ public final class RemoteHostClient: @unchecked Sendable {
                 }
             }
         } onCancel: {
-            guard cancellable else { return }
+            guard cancellable || workerAnswer else { return }
+            ticket.cancel()
             queue.async {
-                ticket.cancelled = true
                 guard let id = ticket.id, let pending = self.pendingReplies.removeValue(forKey: id) else { return }
                 self.cancelledReplies.insert(id)
-                pending.resume(throwing: CancellationError())
+                if workerAnswer {
+                    pending.resume(throwing: RemoteHostClientError.outcomeUnknown(message: "The answer may have arrived. Refresh the worker; never replay it."))
+                } else {
+                    pending.resume(throwing: CancellationError())
+                }
                 self.notifyIdle()
             }
         }
@@ -2024,7 +2066,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         func push(_ event: PushedEvent) { self.push(event, bytes: line.count) }
         switch reply {
         case .fleetDigest(let id, _), .nativeThread(let id, _), .nativeThreadDelta(let id, _), .uploadResult(let id, _), .creationOptions(let id, _), .agentResult(let id, _), .helloOk(let id, _, _, _, _),
-             .fleetIdentity(let id, _, _, _, _), .fleetPaired(let id, _, _, _), .fleetResult(let id, _), .fleetSyncReply(let id, _), .fleetRepoManifestAck(let id, _), .fleetSnapshotAck(let id, _), .fleetDevices(let id, _), .fleetPressureSample(let id, _, _), .fleetCheckReport(let id, _), .fleetDispatchAccepted(let id, _), .fleetDispatchState(let id, _), .ok(let id), .paneOpened(let id, _),
+             .fleetIdentity(let id, _, _, _, _), .fleetPaired(let id, _, _, _), .fleetResult(let id, _), .fleetSyncReply(let id, _), .fleetRepoManifestAck(let id, _), .fleetSnapshotAck(let id, _), .fleetDevices(let id, _), .fleetPressureSample(let id, _, _), .fleetCheckReport(let id, _), .fleetDispatchAccepted(let id, _), .workerView(let id, _), .fleetDispatchState(let id, _), .ok(let id), .paneOpened(let id, _),
              .attached(let id, _),
              .dirListing(let id, _, _, _), .models(let id, _, _, _, _, _, _, _, _, _, _, _, _, _),
              .spaceAdded(let id, _), .agentCreated(let id, _), .automationResult(let id, _), .forgeResult(let id, _), .instructions(let id, _),

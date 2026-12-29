@@ -15,6 +15,8 @@ public enum FleetPlacement {
     /// leave this Mac (`FleetRoom.moveMargin`, 1.5x): noisy samples must not send work to a clone for a few points of room.
     public static let cloneMargin = FleetRoom.moveMargin
 
+    /// The detail of `hostNotReady` for a Mac that listed its models and has none (`Mac.startsNothing`).
+    public static let noModels = "a signed-in model"
 
     /// Whether the folder holds an Xcode project or workspace at its top level: what a dispatch of that repository needs Xcode for.
     public static func hasXcodeProject(atPath folder: String, fileManager: FileManager = .default) -> Bool {
@@ -64,8 +66,12 @@ public enum FleetPlacement {
         public var hasRepo: Bool?
         /// What it lacks (`FleetReadinessReport.lacks`).
         public var lacks: [Lack]
-        /// The models its pi can start (`FleetReadinessReport.models`); nil when it hasn't said, which refuses no model.
+        /// The models it can start now (`FleetReadinessReport.models`): pi's bare, another harness's led by its id. Nil when it hasn't said,
+        /// which refuses no model.
         public var models: [String]?
+        /// The harnesses whose models it couldn't verify (`FleetReadinessReport.unverifiedHarnesses`): unknown, so no model of theirs is
+        /// refused here. That Mac decides when the work arrives.
+        public var unverified: Set<String>
         public var sample: FleetPressureSample?
         /// Seconds since the sample arrived, by the sender's clock.
         public var sampleAge: TimeInterval?
@@ -76,8 +82,9 @@ public enum FleetPlacement {
 
         public init(hostID: UUID, name: String, isLocal: Bool = false, connected: Bool = true, hasRepo: Bool? = nil,
                     lacks: [Lack] = [], sample: FleetPressureSample? = nil, sampleAge: TimeInterval? = nil,
-                    weight: FleetSendWeight = .normal, inFlight: Int = 0, models: [String]? = nil) {
+                    weight: FleetSendWeight = .normal, inFlight: Int = 0, models: [String]? = nil, unverified: Set<String> = []) {
             self.models = models
+            self.unverified = unverified
             self.hostID = hostID
             self.name = name
             self.isLocal = isLocal
@@ -93,7 +100,7 @@ public enum FleetPlacement {
         /// What it lacks that this dispatch needs: git, Xcode when the repository has an Xcode project, and the provider of the thread's model
         /// when it can't start there.
         public func problems(needsXcode: Bool, provider: String? = nil) -> [String] {
-            lacks.filter { lack in
+            (startsNothing ? [FleetPlacement.noModels] : []) + lacks.filter { lack in
                 switch lack {
                 case .git: true
                 case .xcode: needsXcode
@@ -104,10 +111,20 @@ public enum FleetPlacement {
             }.map(\.name)
         }
 
-        /// It said which models its pi can start, and `model` isn't one: its pi would refuse the thread (`Model "x" not found`).
+        /// It listed what it can start, verified every harness, and nothing came of it: no thread starts there, whatever its model.
+        public var startsNothing: Bool { models?.isEmpty == true && unverified.isEmpty }
+
+        /// It said which models it can start, and `model` isn't one of them as that Mac would resolve it (`LaunchInventory.resolve`): a
+        /// model with its harness ("kestrel:anthropic/x", "pi:anthropic/x") needs that harness's row, a bare one any harness's. A harness
+        /// it couldn't verify refuses nothing: unknown is not missing.
         public func lacks(model: String?) -> Bool {
             guard let model, let models else { return false }
-            return !models.contains(model)
+            let asked = AgentEngine.parseLaunch(model)
+            if let engine = asked.engine { if unverified.contains(engine.rawValue) { return false } } else if !unverified.isEmpty { return false }
+            return !models.contains { row in
+                let offered = AgentEngine.parse(row)
+                return offered.model == asked.model && (asked.engine == nil || asked.engine == offered.engine)
+            }
         }
 
         /// The MCP commands it lacks: the thread starts without those servers.
@@ -144,14 +161,17 @@ public enum FleetPlacement {
     /// (the part of "anthropic/claude-x" before the slash), nil when the thread takes the default. `model`: the thread's model, which a Mac
     /// whose pi can't start it never takes (Auto passes it by; a named one refuses it with `modelMissing`).
     public static func place(host: String?, macs: [Mac], needsXcode: Bool = false, provider: String? = nil, model: String? = nil,
-                             batteryCountsHalf: Bool = true) -> Outcome {
-        isAuto(host) ? auto(macs, needsXcode: needsXcode, provider: provider, model: model, batteryCountsHalf: batteryCountsHalf)
+                             batteryCountsHalf: Bool = true, observed: (history: FleetReliability.History, now: Date)? = nil) -> Outcome {
+        let provider = Self.provider(ofModel: model) ?? provider
+        return isAuto(host) ? auto(macs, needsXcode: needsXcode, provider: provider, model: model, batteryCountsHalf: batteryCountsHalf, observed: observed)
             : named(host ?? "", macs, needsXcode: needsXcode, provider: provider, model: model)
     }
 
     /// The provider of a model id: "anthropic" for "anthropic/claude-x"; nil for a bare name.
     public static func provider(ofModel model: String?) -> String? {
-        guard let model, let slash = model.firstIndex(of: "/"), slash != model.startIndex else { return nil }
+        guard let listed = model else { return nil }
+        let model = AgentEngine.parseLaunch(listed).model
+        guard let slash = model.firstIndex(of: "/"), slash != model.startIndex else { return nil }
         return String(model[..<slash])
     }
 
@@ -172,7 +192,8 @@ public enum FleetPlacement {
 
     // MARK: Auto
 
-    private static func auto(_ macs: [Mac], needsXcode: Bool, provider: String?, model: String?, batteryCountsHalf: Bool) -> Outcome {
+    private static func auto(_ macs: [Mac], needsXcode: Bool, provider: String?, model: String?, batteryCountsHalf: Bool,
+                             observed: (history: FleetReliability.History, now: Date)?) -> Outcome {
         // A Mac that hasn't said whether it has the repo isn't known to take work; one that says it lacks it clones it.
         let withRepo = macs.filter { $0.hasRepo != nil }
         guard !withRepo.isEmpty else { return .refuse(code: FleetDispatchCode.repoMissing, detail: nil) }
@@ -210,7 +231,13 @@ public enum FleetPlacement {
         let local = usable.first(where: \.isLocal)
         // The clone is a cost: a Mac without the repo counts for its score over `cloneMargin`.
         let candidates = counted.map { FleetRoom.Candidate(id: $0.mac.hostID, score: $0.mac.hasRepo == false ? $0.score / cloneMargin : $0.score) }
-        guard let winnerID = FleetRoom.nextGoesTo(candidates, local: local?.hostID) else { return .waitForRoom }
+        guard let baseline = FleetRoom.nextGoesTo(candidates, local: local?.hostID) else { return .waitForRoom }
+        // Only orchestrated Auto supplies observations. Compare the actual decisions, including the move margin.
+        var winnerID = baseline
+        if let observed {
+            let adjusted = observed.history.prefer(candidates, local: local?.hostID, now: observed.now)
+            winnerID = FleetRoom.nextGoesTo(adjusted, local: local?.hostID) ?? baseline
+        }
 
         let scores = Dictionary(uniqueKeysWithValues: counted.map { ($0.mac.hostID, $0.score) })
         var reasons: [FleetPlacementReason] = []
@@ -219,7 +246,9 @@ public enum FleetPlacement {
         let others = counted.filter { $0.score > 0 && $0.mac.hostID != winnerID }
         // What the winner is running, as it said: the log says "no builds running" of it.
         let commands = counted.first { $0.mac.hostID == winnerID }?.mac.sample?.commandAgents
-        if winnerID == local?.hostID, let localScore, localScore > 0 {
+        if winnerID != baseline {
+            reasons.append(FleetPlacementReason(.observedAvailability, commands: commands))
+        } else if winnerID == local?.hostID, let localScore, localScore > 0 {
             // Stayed here: because nothing else counted, or because the best peer didn't clear the margin.
             if let best = others.map(\.score).max(), best > localScore {
                 reasons.append(FleetPlacementReason(.keptLocal, ratio: best / localScore, commands: commands))

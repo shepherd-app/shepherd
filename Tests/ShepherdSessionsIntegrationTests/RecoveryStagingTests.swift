@@ -230,6 +230,83 @@ struct RecoveryStagingTests {
         #expect(pi.stdin("prompt").compactMap { $0["message"] as? String } == ["tools:0 fresh", "tools:0 staged"])
     }
 
+    @Test(arguments: ["input", "transport", "duringResume", "restart", "authorized"])
+    func stoppedRemoteOpeningKeepsItsChecksUntilDispatch(_ boundary: String) async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h)
+        let ready = try await pi.ready()
+        let input = Locked(true), transport = Locked(true), id = UUID()
+        try await h.server.enqueue {
+            let thread = try #require(h.server.rpcThread(forAgent: pi.agent.id))
+            h.server.recoveryWritesInFlight += 8
+            thread.pauseServableForTest()
+            thread.handle(.send(expectedSessionID: ready.piSessionID, generation: ready.generation, operationID: id,
+                                text: "tools:0 staged remote", delivery: .followUp, images: nil),
+                          holdsSendsWhileStarting: true, inputAuthorization: { input.current },
+                          transportAuthorization: { transport.current }, remoteHeld: true) {
+                #expect($0.wasAccepted)
+            }
+            thread.resumeServableForTest()
+        }
+        try await eventually("the remote opening to wait for a save slot") { try await pi.thread { $0.awaitingSaveRetry } }
+        let stopping = try await pi.snapshot()
+        #expect(try await pi.request(.abort(expectedSessionID: stopping.piSessionID, generation: stopping.generation,
+                                            operationID: UUID())).wasAccepted)
+        try await h.server.enqueue { h.server.recoveryWritesInFlight -= 8 }
+        let parked = try await pi.snapshot("Stop to park the opening") {
+            $0.queue?.paused == true && $0.queue?.items.map(\.id) == [id]
+        }
+        if boundary == "restart" {
+            let checkpoint = try #require(try await pi.thread { $0.recoveryCheckpoint(sessionID: "test") })
+            let saved = try JSONDecoder().decode(AgentRecoveryStore.Checkpoint.self, from: JSONEncoder().encode(checkpoint))
+            let other = try await PiAgent.launch(on: h)
+            _ = try await other.ready()
+            try await other.thread { $0.restoreRecovery(saved) }
+            let restored = try await other.snapshot()
+            let result = try await other.queue(.sendNow(ids: [id]), from: restored)
+            guard case .failure("authorization_uncertain", _) = result else {
+                Issue.record("Lost authorization must keep the restored row paused")
+                return
+            }
+            #expect(other.stdin("prompt").isEmpty)
+            return
+        }
+        if boundary == "duringResume" {
+            // The row has passed Send Now admission. Revoke while its pending checkpoint
+            // is being written, before dispatch can put the prompt on the harness pipe.
+            try await eventually("Stop checkpoint drained") { try await h.server.enqueue { h.server.recoveryWritesInFlight == 0 } }
+            let gate = DispatchSemaphore(value: 0)
+            h.server.recoveryFiles.async { gate.wait() }
+            defer { gate.signal() }
+            let resuming = Task { try await pi.queue(.sendNow(ids: [id]), from: parked) }
+            try await eventually("resumed prompt staged") { try await h.server.enqueue { h.server.recoveryWritesInFlight > 0 } }
+            transport.withValue { $0 = false }
+            gate.signal()
+            _ = try await resuming.value
+            try await eventually("revoked dispatch drained") { try await h.server.enqueue { h.server.recoveryWritesInFlight == 0 } }
+            #expect(pi.stdin("prompt").isEmpty)
+            let current = try await pi.snapshot()
+            #expect(try await pi.send("tools:0 fresh", from: current).wasAccepted)
+            _ = try await pi.waitForStdin("prompt", count: 1)
+            _ = try await pi.snapshot("fresh turn settled without the revoked opening") {
+                !$0.running && ($0.queue?.items.isEmpty ?? true)
+            }
+            #expect(pi.stdin("prompt").compactMap { $0["message"] as? String } == ["tools:0 fresh"])
+            return
+        }
+        if boundary == "input" { input.withValue { $0 = false } }
+        if boundary == "transport" { transport.withValue { $0 = false } }
+        let resumed = try await pi.queue(.sendNow(ids: [id]), from: parked)
+        #expect(resumed.wasAccepted == (boundary == "authorized"))
+        if boundary == "authorized" { _ = try await pi.waitForStdin("prompt", count: 1) }
+        let idle = try await pi.snapshot("the paused opening to settle") { !$0.running && ($0.queue?.items.isEmpty ?? true) }
+        #expect(try await pi.send("tools:0 fresh", from: idle).wasAccepted)
+        _ = try await pi.waitForStdin("prompt", count: boundary == "authorized" ? 2 : 1)
+        let expected = boundary == "authorized" ? ["tools:0 staged remote", "tools:0 fresh"] : ["tools:0 fresh"]
+        #expect(pi.stdin("prompt").compactMap { $0["message"] as? String } == expected)
+    }
+
     @Test func everyHeldMessageGoesAheadOfASendMadeWhileTheFirstWaits() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }

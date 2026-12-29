@@ -95,6 +95,12 @@ extension OrchestratorLead {
     public func isCurrentReviewer(_ reviewer: OrchestratorWork) -> Bool {
         guard reviewer.obsoleteReview != true, let target = reviewer.reviews.flatMap({ self[$0] }),
               target.state == .inReview, target.pullRequest?.availability != .closed else { return false }
+        if let remote = target.placement?.remote {
+            // A remote producer has no local pull request: the pinned head must match the
+            // verified remote head. An unverified outcome or a moved head is stale.
+            guard !target.needsOutcomeValidation, let pinned = reviewer.reviewingHead, pinned == remote.head else { return false }
+            return true
+        }
         return reviewer.reviewingHead == target.pullRequest?.head
     }
 
@@ -158,7 +164,7 @@ extension OrchestratorLead {
         return work.indices.filter {
             let item = work[$0]
             return [.inReview, .failed].contains(item.state) && !item.reminded && !covered.contains(item.id)
-                && item.pullRequest?.availability != .closed && (item.reviews == nil || isCurrentReviewer(item))
+                && item.pullRequest?.availability != .closed && (item.reviews == nil || isCurrentReviewer(item)) && !item.needsOutcomeValidation
         }
     }
 

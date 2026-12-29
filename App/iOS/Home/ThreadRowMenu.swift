@@ -24,7 +24,8 @@ extension FleetThreadAbilities {
     /// A listed thread's, on its own host; nil for one that host no longer lists.
     @MainActor init?(thread: AgentRef, hosts: MobileHosts) {
         guard let host = hosts.host(thread.host), let agent = host.agent(thread.agent) else { return nil }
-        self.init(agent: agent, state: host.state, connected: host.phase.isConnected, capabilities: host.capabilities)
+        self.init(agent: agent, state: host.state, connected: host.phase.isConnected, capabilities: host.capabilities,
+                  assignmentControlAllowed: host.canControlAssignments(lead: thread.agent))
     }
 }
 
@@ -41,12 +42,20 @@ struct ThreadRowMenuItems: View {
         let sidebar = SidebarThreads.of(hosts)
         if let host = hosts.host(thread.host), let client = host.connectedClient, host.supports(RemoteProtocol.orchestratorsCapability),
            let orchestrator = host.agent(thread.agent)?.orchestrator, orchestrator.stopped || orchestrator.isBusy {
+            let needsGrant = orchestrator.hasRemoteAssignments
+            let allowed = !needsGrant || host.canControlAssignments(lead: thread.agent)
             Button(orchestrator.stopped ? "Resume work" : "Stop all work", systemImage: orchestrator.stopped ? "play" : "stop") {
                 let (agent, stopping) = (thread.agent, !orchestrator.stopped)
                 AgentActions.run("Couldn’t \(stopping ? "stop" : "resume") the work", navigator: navigator) {
-                    try await client.orchestrators(stopping ? .stop(agent) : .resume(agent))
+                    do {
+                        try await client.orchestrators(stopping ? .stop(agent) : .resume(agent))
+                    } catch {
+                        if needsGrant { host.clearAssignmentAccess(lead: agent) }
+                        throw error
+                    }
                 }
             }
+            .disabled(!allowed)
         }
         if abilities.pin {
             let pinned = sidebar.isPinned(thread)

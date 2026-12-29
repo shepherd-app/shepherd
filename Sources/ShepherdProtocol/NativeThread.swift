@@ -214,9 +214,13 @@ public struct NativeQueuedMessage: Codable, Hashable, Sendable, Identifiable {
     public var workReports: [NativeWorkReport] { workReportBatch?.reports(in: text) ?? [] }
     /// Waiting human input that may move to a subagent (trusted worker reports stay in this thread).
     public var canRunInSubagent: Bool { state == .queued && workReports.isEmpty }
+    /// Opaque capability for the owning Mac to inspect attachments on a held local-review row.
+    /// It is bound by the host to this thread, operation and current payload. Absent on ordinary
+    /// queue rows and older hosts; it grants no send authority.
+    public var localReviewToken: String?
 
     public init(id: UUID, text: String, images: [NativeQueuedImage] = [], sentAt: Double, state: State = .queued, held: Bool = false,
-                elements: [BrowserElement] = []) {
+                elements: [BrowserElement] = [], localReviewToken: String? = nil) {
         self.id = id
         self.text = text
         self.images = images
@@ -224,9 +228,10 @@ public struct NativeQueuedMessage: Codable, Hashable, Sendable, Identifiable {
         self.state = state
         self.held = held
         self.elements = elements
+        self.localReviewToken = localReviewToken
     }
 
-    private enum CodingKeys: String, CodingKey { case id, text, images, sentAt, state, held, elements, workReportBatch }
+    private enum CodingKeys: String, CodingKey { case id, text, images, sentAt, state, held, elements, workReportBatch, localReviewToken }
 
     public func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
@@ -238,6 +243,7 @@ public struct NativeQueuedMessage: Codable, Hashable, Sendable, Identifiable {
         try values.encode(held, forKey: .held)
         try values.encodeIfPresent(workReportBatch, forKey: .workReportBatch)
         if !elements.isEmpty { try values.encode(elements, forKey: .elements) }
+        try values.encodeIfPresent(localReviewToken, forKey: .localReviewToken)
     }
 
     public init(from decoder: Decoder) throws {
@@ -250,6 +256,7 @@ public struct NativeQueuedMessage: Codable, Hashable, Sendable, Identifiable {
         held = try values.decodeIfPresent(Bool.self, forKey: .held) ?? false
         workReportBatch = try? values.decodeIfPresent(NativeWorkReportBatch.self, forKey: .workReportBatch)
         elements = try values.decodeIfPresent([BrowserElement].self, forKey: .elements) ?? []
+        localReviewToken = try values.decodeIfPresent(String.self, forKey: .localReviewToken)
     }
 }
 
@@ -298,6 +305,9 @@ public enum NativeQueueAction: Codable, Hashable, Sendable {
     case setMode(mode: NativeQueueMode?)
     /// While pi is idle (a paused queue): send these now as the next turn.
     case sendNow(ids: [UUID])
+    /// A local Mac reviewed the current held payload (and each attachment). The opaque token is
+    /// checked against that exact thread, operation and payload before the host retries it.
+    case retryReviewed(id: UUID, token: String)
 }
 
 /// How a user message reached pi, when Shepherd delivered it: steered into a running turn, or
@@ -1146,6 +1156,10 @@ public struct NativeImageRef: Hashable, Sendable, Identifiable {
 }
 
 public struct NativeThreadDialog: Codable, Hashable, Sendable {
+    /// Set only by the local consultation broker, never copied from a harness request.
+    public var consultation: WorkerConsultation.Dock?
+    /// Snapshot only: total pending questions when the host withholds queued lead decisions.
+    public var pendingQuestionCount: Int?
     public enum Kind: String, Codable, Hashable, Sendable { case select, confirm, input, editor }
     public var id: String
     public var kind: Kind

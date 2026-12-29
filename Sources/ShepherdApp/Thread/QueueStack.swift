@@ -189,9 +189,19 @@ final class QueueStackState {
     @ObservationIgnored private var hovers: [String: MessageHover] = [:]
     @ObservationIgnored private var deadlines: [String: ContinuousClock.Instant] = [:]
     @ObservationIgnored private var thumbnails: [UUID: [Image?]] = [:]
+    private(set) var reviewedAttachmentIDs: Set<String> = []
+    @ObservationIgnored private var retrying: Set<UUID> = []
 
     /// Something to show: a message, or an Undo row.
     var isVisible: Bool { !rows.isEmpty }
+    var hasSteerableQueued: Bool { visible.contains { $0.state == .queued && $0.localReviewToken == nil } }
+    var hasReviewedQueued: Bool { visible.contains { $0.state == .queued && $0.localReviewToken != nil } }
+
+    static func pausedReason(paused: Bool, notice: String?, hasRemoteReview: Bool) -> String? {
+        guard paused else { return nil }
+        if hasRemoteReview { return "Review held messages on the owning Mac." }
+        return NativeQueueStack.pausedReason(paused: paused, notice: notice)
+    }
 
     /// The queue as the store has it now. `images` are the ones this Mac sent with a message
     /// (`NativeThreadStore.queuedImages`), for the rows' thumbnails.
@@ -209,6 +219,11 @@ final class QueueStackState {
         if queue.isEmpty, undo.isEmpty, expanded { expanded = false }
         let live = Set(queue.map(\.id))
         if thumbnails.keys.contains(where: { !live.contains($0) }) { thumbnails = thumbnails.filter { live.contains($0.key) } }
+        let currentReviewImages = Set(queue.flatMap { message -> [String] in
+            guard let token = message.localReviewToken else { return [] }
+            return message.images.indices.map { NativeThreadImages.localReviewID(operation: message.id, token: token, index: $0) }
+        })
+        reviewedAttachmentIDs.formIntersection(currentReviewImages)
         derive()
     }
 
@@ -221,7 +236,8 @@ final class QueueStackState {
         if queued != queuedCount { queuedCount = queued }
     }
 
-    /// A message's chips: its images' names, with the thumbnails this Mac has (decoded once).
+    /// A message's chips: local images use this Mac's bytes; held review images get a thread-bound
+    /// identifier that the owner can open through the host's local-only image endpoint.
     private func attachments(_ message: NativeQueuedMessage) -> [SHQueueAttachment] {
         let elements = message.elements.enumerated().map { index, element in
             SHQueueAttachment(id: "\(message.id.uuidString)/element/\(index)", name: element.label, isElement: true)
@@ -233,9 +249,25 @@ final class QueueStackState {
             return value
         }()
         return elements + message.images.enumerated().map { index, image in
-            SHQueueAttachment(id: "\(message.id.uuidString)/\(index)", name: image.name ?? "Image",
-                              thumbnail: decoded.indices.contains(index) ? decoded[index] : nil)
+            let id = message.localReviewToken.map {
+                NativeThreadImages.localReviewID(operation: message.id, token: $0, index: index)
+            } ?? "\(message.id.uuidString)/\(index)"
+            return SHQueueAttachment(id: id, name: image.name ?? "Image",
+                                     thumbnail: decoded.indices.contains(index) ? decoded[index] : nil)
         }
+    }
+
+    func canRetryLocalReview(_ message: NativeQueuedMessage) -> Bool {
+        guard message.localReviewToken != nil else { return false }
+        return message.images.indices.allSatisfy {
+            reviewedAttachmentIDs.contains(NativeThreadImages.localReviewID(operation: message.id,
+                                                                              token: message.localReviewToken!, index: $0))
+        }
+    }
+
+    func reviewedLocalAttachment(_ id: String) {
+        reviewedAttachmentIDs.insert(id)
+        derive()
     }
 
     /// The row's pointer state; the row reads it, so a hover redraws only that row.
@@ -252,8 +284,9 @@ final class QueueStackState {
 
     /// Opens the editor on a queued message; it keeps its place, and the host holds the queue
     /// while it is open (the view renews the hold).
-    func edit(_ id: UUID, store: NativeThreadStore) {
+    func edit(_ id: UUID, store: NativeThreadStore, allowsLocalReview: Bool = false) {
         guard let message = visible.first(where: { $0.id == id && $0.isEditable }) else { return }
+        guard message.localReviewToken == nil || allowsLocalReview else { return }
         if let open = editing, open != id { cancelEdit(store: store) }
         draft = NativeCaptureCard.queueEditText(message.text)
         draftMayBeEmpty = NativeCaptureCard.parse(message.text) != nil
@@ -263,20 +296,29 @@ final class QueueStackState {
 
     /// ↑ in an empty composer: the last queued message of the person's (a thread's report is read-only).
     @discardableResult
-    func editLast(store: NativeThreadStore) -> Bool {
+    func editLast(store: NativeThreadStore, allowsLocalReview: Bool = false) -> Bool {
         guard let last = visible.last(where: \.isEditable) else { return false }
-        edit(last.id, store: store)
+        guard last.localReviewToken == nil || allowsLocalReview else { return false }
+        edit(last.id, store: store, allowsLocalReview: allowsLocalReview)
         return true
     }
 
     func saveEdit(store: NativeThreadStore) {
         guard let id = editing else { return }
-        let original = queue.first { $0.id == id }?.text
+        let originalMessage = queue.first { $0.id == id }
+        let original = originalMessage?.text
         let text = NativeCaptureCard.queueEdited(draft, original: original ?? "")
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         editing = nil
         let changed = original != text
-        if changed { NativeQueueRules.edit(id, text: text, in: &queue) }
+        if changed {
+            if let originalMessage, let token = originalMessage.localReviewToken {
+                for index in originalMessage.images.indices {
+                    reviewedAttachmentIDs.remove(NativeThreadImages.localReviewID(operation: id, token: token, index: index))
+                }
+            }
+            NativeQueueRules.edit(id, text: text, in: &queue)
+        }
         derive()
         Task.immediate { changed ? await store.editQueued(id, text: text) : await store.holdQueued(id, false) }
     }
@@ -292,6 +334,7 @@ final class QueueStackState {
     /// first in the queue until it has), or, from a host that can't, steers them in. While pi is
     /// idle (a paused queue) the messages go now.
     func steer(_ ids: [UUID], running: Bool, store: NativeThreadStore) {
+        let ids = ids.filter { id in visible.first(where: { $0.id == id })?.localReviewToken == nil }
         guard !ids.isEmpty else { return }
         if running {
             if store.hostInterrupts { NativeQueueRules.interrupt(ids, in: &queue) } else { NativeQueueRules.steer(ids, in: &queue) }
@@ -306,7 +349,23 @@ final class QueueStackState {
 
     /// Steer all now (Send all now while pi is idle).
     func steerAll(running: Bool, store: NativeThreadStore) {
-        steer(visible.filter { $0.state == .queued }.map(\.id), running: running, store: store)
+        steer(visible.filter { $0.state == .queued && $0.localReviewToken == nil }.map(\.id), running: running, store: store)
+    }
+
+    /// Deliberate local Retry for the exact held row. It always uses sendNow, including while a
+    /// turn runs; generic Steer and Interrupt never receive reviewed rows.
+    func retryLocalReview(_ id: UUID, store: NativeThreadStore) {
+        guard !retrying.contains(id), let message = visible.first(where: { $0.id == id && $0.state == .queued }),
+              let token = message.localReviewToken, canRetryLocalReview(message) else { return }
+        retrying.insert(id)
+        removing.insert(id)
+        derive()
+        Task.immediate {
+            await store.retryReviewedQueuedNow(id, token: token)
+            retrying.remove(id)
+            removing.remove(id)
+            update(store.queue, images: store.queuedImages)
+        }
     }
 
     /// Back to the queue: a steering message returns as #1.
@@ -317,9 +376,10 @@ final class QueueStackState {
     }
 
     /// Deletes a queued message now; its Undo row takes its place for `queueUndoWindow`.
-    func delete(_ id: UUID, store: NativeThreadStore) {
+    func delete(_ id: UUID, store: NativeThreadStore, allowsLocalReview: Bool = false) {
         guard let index = NativeQueueRules.queuedIndex(of: id, in: visible),
               let message = visible.first(where: { $0.id == id }) else { return }
+        guard message.localReviewToken == nil || allowsLocalReview else { return }
         if editing == id { editing = nil }
         remember(QueueStackLayout.Undo(id: id.uuidString, messages: [message], index: index, cleared: false))
         removing.insert(id)
@@ -332,9 +392,12 @@ final class QueueStackState {
     }
 
     /// Clears the queue (steering messages stay), leaving one Undo row for all of it.
-    func clear(store: NativeThreadStore) {
+    func clear(store: NativeThreadStore, allowsLocalReview: Bool = false) {
         let cleared = visible.filter { $0.state == .queued }
         guard !cleared.isEmpty else { return }
+        // The host's clear action is atomic. A remote client cannot clear ordinary rows alongside
+        // a held review row because that would also request the review row's removal.
+        guard allowsLocalReview || !cleared.contains(where: { $0.localReviewToken != nil }) else { return }
         editing = nil
         remember(QueueStackLayout.Undo(id: "cleared:" + UUID().uuidString, messages: cleared, index: 0, cleared: true))
         let ids = Set(cleared.map(\.id))
@@ -386,9 +449,10 @@ final class QueueStackState {
 
     /// ⌥↑ ⌥↓: one place up or down among the queued messages.
     @discardableResult
-    func move(_ id: UUID, by offset: Int, store: NativeThreadStore) -> Bool {
+    func move(_ id: UUID, by offset: Int, store: NativeThreadStore, allowsLocalReview: Bool = false) -> Bool {
         let queued = visible.filter { $0.state == .queued }
         guard let index = queued.firstIndex(where: { $0.id == id }) else { return false }
+        guard queued[index].localReviewToken == nil || allowsLocalReview else { return false }
         let target = min(max(0, index + offset), queued.count - 1)
         guard target != index else { return false }
         NativeQueueRules.move(id, toQueuedIndex: target, in: &queue)
@@ -404,7 +468,10 @@ final class QueueStackState {
 
     // MARK: Drag
 
-    func drag(_ id: String, by translation: CGFloat) {
+    func drag(_ id: String, by translation: CGFloat, allowsLocalReview: Bool = false) {
+        guard let uuid = UUID(uuidString: id),
+              let message = visible.first(where: { $0.id == uuid }),
+              message.localReviewToken == nil || allowsLocalReview else { return }
         if dragging != id {
             dragging = id
             dragFrom = slots.firstIndex { $0.id == id }
@@ -435,10 +502,16 @@ final class QueueStackState {
     }
 
     /// Lets go: the message takes its new place (the list moves around it), or returns to its own.
-    func endDrag(_ id: String, at translation: CGFloat, store: NativeThreadStore) {
+    func endDrag(_ id: String, at translation: CGFloat, store: NativeThreadStore, allowsLocalReview: Bool = false) {
+        guard let uuid = UUID(uuidString: id),
+              let message = visible.first(where: { $0.id == uuid }),
+              message.localReviewToken == nil || allowsLocalReview else {
+            endDrag()
+            return
+        }
         let drop = QueueStackLayout.drop(rows: rows, moving: id, translation: translation)
         endDrag()
-        guard let drop, let uuid = UUID(uuidString: id) else { return }
+        guard let drop else { return }
         NativeQueueRules.move(uuid, toQueuedIndex: drop.index, in: &queue)
         derive()
         Task.immediate { await store.moveQueued(uuid, to: drop.index) }
@@ -454,29 +527,34 @@ final class QueueStackState {
     // MARK: Keys
 
     /// Handles a key on a focused message and says where focus goes.
-    func handle(_ key: QueueRowKey, on id: String, running: Bool, store: NativeThreadStore) -> QueueFocus {
+    func handle(_ key: QueueRowKey, on id: String, running: Bool, store: NativeThreadStore,
+                allowsLocalReview: Bool = false) -> QueueFocus {
         let messages = rows.filter(\.isMessage)
         guard let index = messages.firstIndex(where: { $0.id == id }), let uuid = UUID(uuidString: id) else { return .composer }
         let queued = messages[index].isQueued
+        let reviewed = messages[index].message?.localReviewToken != nil
         switch key {
         case .previous:
             return .row(messages[max(0, index - 1)].id)
         case .next:
             return index + 1 < messages.count ? .row(messages[index + 1].id) : .composer
         case .moveUp, .moveDown:
-            if queued { move(uuid, by: key == .moveUp ? -1 : 1, store: store) }
+            if queued { move(uuid, by: key == .moveUp ? -1 : 1, store: store, allowsLocalReview: allowsLocalReview) }
             return .row(id)
         case .delete:
             guard queued else { return .row(id) }
             let neighbour = index + 1 < messages.count ? messages[index + 1].id : index > 0 ? messages[index - 1].id : nil
-            delete(uuid, store: store)
+            guard !reviewed || allowsLocalReview else { return .row(id) }
+            delete(uuid, store: store, allowsLocalReview: allowsLocalReview)
             return neighbour.map(QueueFocus.row) ?? .composer
         case .edit:
-            guard queued else { return .row(id) }
-            edit(uuid, store: store)
+            guard queued, !reviewed || allowsLocalReview else { return .row(id) }
+            edit(uuid, store: store, allowsLocalReview: allowsLocalReview)
             return .editor
         case .steer:
-            if queued { steer([uuid], running: running, store: store) }
+            if queued, visible.first(where: { $0.id == uuid })?.localReviewToken == nil {
+                steer([uuid], running: running, store: store)
+            }
             return running ? .row(id) : .composer
         case .leave:
             return .composer
@@ -490,6 +568,7 @@ final class QueueStackState {
 /// dock's card, under the subagents, while they show).
 struct QueueStackView: View {
     @Bindable var state: QueueStackState
+    @Environment(\.presentImages) private var presentImages
     let store: NativeThreadStore
     let running: Bool
     /// The thread has loaded since it came on screen: rows that arrive or leave move.
@@ -498,6 +577,8 @@ struct QueueStackView: View {
     var framed = true
     var focusedRow: FocusState<String?>.Binding
     let focusComposer: () -> Void
+    /// Only the owning Mac may review and retry a held send.
+    var allowsLocalReviewRetry = false
     /// A queue someone else holds (a Project's owner): its rows draw the same, with no control the holder does not offer (no
     /// steer, edit, delete, reorder, row keys or options menu), and `heldReason` is its Paused tooltip.
     var readOnly = false
@@ -507,15 +588,20 @@ struct QueueStackView: View {
         let _ = SHRenderProbe.tick("queue.body")
         let rows = state.rows
         let keys = KeybindingsStore.shared
-        let actions = QueueRowActions(state: state, store: store, running: running, focusComposer: focusComposer)
+        let actions = QueueRowActions(state: state, store: store, running: running,
+                                      allowsLocalReviewControls: allowsLocalReviewRetry, focusComposer: focusComposer)
+        let hasRemoteReview = !allowsLocalReviewRetry && state.hasReviewedQueued
         SHQueueStack(count: state.count,
-                     paused: readOnly ? heldReason : NativeQueueStack.pausedReason(paused: store.queuePaused, notice: store.queueNotice),
+                     paused: readOnly ? heldReason : QueueStackState.pausedReason(paused: store.queuePaused, notice: store.queueNotice,
+                                                                                 hasRemoteReview: hasRemoteReview),
                      collapsed: state.collapsed,
                      scrolls: rows.last?.kind == .more(hidden: 0, expanded: true) && rows.count - 1 > SHQueueMetrics.expandedMaxRows,
                      drop: state.dropSlot, framed: framed, afterGoalCheck: store.hasGoal, showsOptions: !readOnly,
                      onToggle: { withSHAnimation(.disclosure) { state.collapsed.toggle() } }) {
             ForEach(rows) { row in
-                QueueRowView(row: row, hover: state.hover(row.id), focused: focusedRow.wrappedValue == row.id, running: running,
+                let displayRow = rowWithOpenAttachments(row)
+                QueueRowView(row: displayRow, hover: state.hover(row.id), focused: focusedRow.wrappedValue == row.id, running: running,
+                             allowsLocalReviewRetry: allowsLocalReviewRetry,
                              lift: state.dragging == row.id ? state.translation : nil, shift: state.shift(row.id),
                              total: state.queuedCount, steerShortcut: keys.display(.alternateSend),
                              deleteShortcut: keys.display(.deleteQueued), draft: $state.draft, actions: actions, readOnly: readOnly)
@@ -524,14 +610,16 @@ struct QueueStackView: View {
                     // inside the focused view, so they never draw a focus ring of their own. Like
                     // a button, a row takes focus from the keyboard (⇥ with keyboard navigation on).
                     .background {
-                        if row.isMessage && !isEditing(row) && !readOnly {
+                        if row.isMessage && !isEditing(row) && !readOnly
+                            && (row.message?.localReviewToken == nil || allowsLocalReviewRetry) {
                             Color.clear
                                 .focusable(interactions: .activate)
                                 .focusEffectDisabled()
                                 .focused(focusedRow, equals: row.id)
                                 .onKeyPress(phases: .down) { press in
                                     guard let key = QueueRowKey(press, alternateSend: keys.chord(for: .alternateSend)) else { return .ignored }
-                                    move(focus: state.handle(key, on: row.id, running: running, store: store))
+                                    move(focus: state.handle(key, on: row.id, running: running, store: store,
+                                                             allowsLocalReview: allowsLocalReviewRetry))
                                     return .handled
                                 }
                                 .accessibilityHidden(true)
@@ -541,10 +629,13 @@ struct QueueStackView: View {
                     .shTransition(.list, insertion: .bottom, removal: .top)
             }
         } options: {
-            QueueOptions(running: running, hasQueued: state.queuedCount > 0, mode: store.queueMode ?? .all,
+            QueueOptions(running: running,
+                         hasQueued: state.queuedCount > 0 && (allowsLocalReviewRetry || !state.hasReviewedQueued),
+                         hasSteerableQueued: state.hasSteerableQueued,
+                         mode: store.queueMode ?? .all,
                          steerAll: { state.steerAll(running: running, store: store) },
                          setMode: { mode in Task.immediate { await store.setQueueMode(mode) } },
-                         clear: { state.clear(store: store) })
+                         clear: { state.clear(store: store, allowsLocalReview: allowsLocalReviewRetry) })
         }
         // Rows arriving, leaving, moving, and changing kind; a drag's own motion follows the pointer.
         .shAnimation(.list, value: animated ? rows : nil)
@@ -568,6 +659,36 @@ struct QueueStackView: View {
         if case .editing = row.kind { true } else { false }
     }
 
+    private func rowWithOpenAttachments(_ row: QueueRowModel) -> QueueRowModel {
+        guard !readOnly, allowsLocalReviewRetry else { return row }
+        var copy = row
+        copy.attachments = row.attachments.map { attachment in
+            guard attachment.id.hasPrefix("queue-review|") else { return attachment }
+            var opened = attachment
+            opened.open = { openReviewAttachment(attachment.id) }
+            return opened
+        }
+        return copy
+    }
+
+    /// Fetches an exact held attachment through the local thread store, then opens its verified
+    /// bytes in the standard viewer. A refusal leaves the row queued and Retry disabled.
+    private func openReviewAttachment(_ imageID: String) {
+        let parts = imageID.split(separator: "|", omittingEmptySubsequences: false)
+        guard parts.count == 4, let operationID = UUID(uuidString: String(parts[1])), let index = Int(parts[3]), index >= 0,
+              let message = store.queue.first(where: { $0.id == operationID }),
+              let token = message.localReviewToken, token == String(parts[2]), message.images.indices.contains(index) else { return }
+        let metadata = message.images[index]
+        let ref = NativeImageRef(id: imageID, mimeType: metadata.mimeType)
+        Task {
+            guard case .image(let data) = await store.images.image(ref) else { return }
+            state.reviewedLocalAttachment(imageID)
+            let image = ViewerImage(id: imageID, name: metadata.name ?? "Image", data: data, mimeType: metadata.mimeType,
+                                    pixels: ViewerImage.acceptedSize(data))
+            presentImages(ImageViewerState(images: [image], origin: "Held message · Waiting to retry"))
+        }
+    }
+
     private func move(focus: QueueFocus) {
         switch focus {
         case .row(let id): focusedRow.wrappedValue = id
@@ -585,14 +706,16 @@ struct QueueRowActions {
     let state: QueueStackState
     let store: NativeThreadStore
     let running: Bool
+    let allowsLocalReviewControls: Bool
     let focusComposer: () -> Void
 
     func steer(_ id: UUID) { state.steer([id], running: running, store: store) }
+    func retry(_ id: UUID) { state.retryLocalReview(id, store: store) }
     func subagent(_ id: UUID) { Task { await store.runQueuedInSubagent(id) } }
-    func edit(_ id: UUID) { state.edit(id, store: store) }
-    func delete(_ id: UUID) { state.delete(id, store: store) }
+    func edit(_ id: UUID) { state.edit(id, store: store, allowsLocalReview: allowsLocalReviewControls) }
+    func delete(_ id: UUID) { state.delete(id, store: store, allowsLocalReview: allowsLocalReviewControls) }
     func unsteer(_ id: UUID) { state.unsteer(id, store: store) }
-    func move(_ id: UUID, by offset: Int) { state.move(id, by: offset, store: store) }
+    func move(_ id: UUID, by offset: Int) { state.move(id, by: offset, store: store, allowsLocalReview: allowsLocalReviewControls) }
     func undo(_ id: String) { state.undo(id, store: store) }
     /// Closing the editor gives the keyboard back to the composer; blank words keep it open.
     func save() {
@@ -604,8 +727,12 @@ struct QueueRowActions {
         focusComposer()
     }
     func toggleExpanded() { withSHAnimation(.disclosure) { state.toggleExpanded() } }
-    func drag(_ id: String, _ translation: CGFloat) { state.drag(id, by: translation) }
-    func endDrag(_ id: String, _ translation: CGFloat) { state.endDrag(id, at: translation, store: store) }
+    func drag(_ id: String, _ translation: CGFloat) {
+        state.drag(id, by: translation, allowsLocalReview: allowsLocalReviewControls)
+    }
+    func endDrag(_ id: String, _ translation: CGFloat) {
+        state.endDrag(id, at: translation, store: store, allowsLocalReview: allowsLocalReviewControls)
+    }
 }
 
 /// One row of the stack. It compares by what it draws (the actions aside) and reads its own
@@ -615,6 +742,7 @@ struct QueueRowView: View, Equatable {
     let hover: MessageHover
     let focused: Bool
     let running: Bool
+    let allowsLocalReviewRetry: Bool
     /// How far a drag has moved this row.
     let lift: CGFloat?
     /// How far it steps aside for another row's drag.
@@ -631,7 +759,7 @@ struct QueueRowView: View, Equatable {
     static func == (a: Self, b: Self) -> Bool {
         a.row == b.row && a.hover === b.hover && a.focused == b.focused && a.running == b.running
             && a.lift == b.lift && a.shift == b.shift && a.total == b.total && a.steerShortcut == b.steerShortcut && a.deleteShortcut == b.deleteShortcut
-            && a.readOnly == b.readOnly
+            && a.readOnly == b.readOnly && a.allowsLocalReviewRetry == b.allowsLocalReviewRetry
     }
 
     var body: some View {
@@ -660,7 +788,10 @@ struct QueueRowView: View, Equatable {
     }
 
     @ViewBuilder private func message(_ kind: SHQueueRow.Kind) -> some View {
-        let id = readOnly ? nil : row.message?.id
+        let localReview = row.message?.localReviewToken != nil
+        let id = readOnly || (localReview && !allowsLocalReviewRetry) ? nil : row.message?.id
+        let retryOffered = localReview && allowsLocalReviewRetry
+        let retryEnabled = retryOffered && (row.message.map(actions.state.canRetryLocalReview) ?? false)
         // A capture waits as "Capture 0:33" and its note: its block and images are the agent's. Reports wait as their card's title.
         let text = row.message?.queueLine ?? ""
         let steering = kind == .steering
@@ -668,29 +799,42 @@ struct QueueRowView: View, Equatable {
         let editable = row.message?.isEditable == true
         SHQueueRow(text, attachments: row.attachments, kind: kind, hovering: hover.hovering, focused: focused, lifted: lift != nil,
                    actions: SHQueueRowActions(
-                    steer: id.map { id in { actions.steer(id) } },
+                    steer: localReview ? nil : id.map { id in { actions.steer(id) } },
                     steerLabel: running ? "Steer now" : "Send now",
                     steerShortcut: steerShortcut,
                     steerHelp: running ? NativeSendChoice.steerNowHelp : "Send this now",
+                    retry: retryOffered ? id.map { id in { actions.retry(id) } } : nil,
+                    retryEnabled: retryEnabled,
                     // The next message to go wears Steer now at rest while pi works; idle, nothing changes.
                     steerLabelled: running && kind == .queued(number: 1),
                     edit: editable ? id.map { id in { actions.edit(id) } } : nil,
                     delete: id.map { id in { actions.delete(id) } },
                     deleteShortcut: deleteShortcut,
                     back: id.map { id in { actions.unsteer(id) } },
-                    subagent: canRunInSubagent ? id.map { id in { actions.subagent(id) } } : nil),
-                   drag: steering || readOnly ? nil : SHQueueDrag(changed: { actions.drag(row.id, $0) }, ended: { actions.endDrag(row.id, $0) }))
+                    subagent: !localReview && canRunInSubagent ? id.map { id in { actions.subagent(id) } } : nil),
+                   drag: steering || readOnly || (localReview && !allowsLocalReviewRetry)
+                    ? nil : SHQueueDrag(changed: { actions.drag(row.id, $0) }, ended: { actions.endDrag(row.id, $0) }))
             // The lifted row follows the pointer exactly.
             .transaction(value: lift) { if lift != nil { $0.animation = nil } }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(accessibilityLabel(kind, text: text))
+            .accessibilityHint(localReview && !allowsLocalReviewRetry ? "Review this message on its owning Mac." : "")
             .accessibilityActions {
                 if let id {
                     if steering {
                         Button("Back to the queue") { actions.unsteer(id) }
                     } else {
-                        Button(running ? "Steer now" : "Send now") { actions.steer(id) }
-                        if canRunInSubagent { Button("Run in subagent") { actions.subagent(id) } }
+                        if localReview {
+                            if allowsLocalReviewRetry {
+                                Button("Retry", action: { actions.retry(id) }).disabled(!retryEnabled)
+                            }
+                        } else {
+                            Button(running ? "Steer now" : "Send now") { actions.steer(id) }
+                        }
+                        if !localReview && canRunInSubagent { Button("Run in subagent") { actions.subagent(id) } }
+                        ForEach(row.attachments.filter { $0.open != nil }) { attachment in
+                            Button("Open \(attachment.name)") { attachment.open?() }
+                        }
                         if editable { Button("Edit") { actions.edit(id) } }
                         Button("Delete") { actions.delete(id) }
                         Button("Move up") { actions.move(id, by: -1) }
@@ -712,6 +856,7 @@ struct QueueRowView: View, Equatable {
 private struct QueueOptions: View {
     let running: Bool
     let hasQueued: Bool
+    let hasSteerableQueued: Bool
     let mode: NativeQueueMode
     let steerAll: () -> Void
     let setMode: (NativeQueueMode) -> Void
@@ -721,7 +866,7 @@ private struct QueueOptions: View {
         Button(action: steerAll) {
             Label(running ? "Steer all now" : "Send all now", systemImage: running ? "arrow.turn.down.right" : "arrow.up")
         }
-        .disabled(!hasQueued)
+        .disabled(!hasSteerableQueued)
         .help(running ? NativeSendChoice.steerAllNowHelp : "Send these now, in order")
         .accessibilityHint(running ? NativeSendChoice.steerAllNowHelp : "Send these now, in order")
         Divider()

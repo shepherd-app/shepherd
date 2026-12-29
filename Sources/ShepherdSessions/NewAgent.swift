@@ -10,10 +10,14 @@ public struct AgentStartFailure: Error, CustomStringConvertible {
     /// Set only by unattended admission, before any opening could be delivered.
     var automationAdmission: AutomationStartup?
     public let cause: NativeStartCause?
-    public init(message: String, kind: NativeStartProblem.Kind = .refused, cause: NativeStartCause? = nil) {
+    /// This host's own check refused the model that was asked for, before any thread was made (`SessionServer.resolveLaunch`).
+    public let launchProblem: LaunchInventory.Problem?
+    public init(message: String, kind: NativeStartProblem.Kind = .refused, cause: NativeStartCause? = nil,
+                launchProblem: LaunchInventory.Problem? = nil) {
         self.message = message
         self.kind = kind
         self.cause = cause
+        self.launchProblem = launchProblem
     }
     public var description: String { message }
 }
@@ -47,6 +51,14 @@ public struct NewAgentConfig: Sendable {
     /// A default that applies only when the resolved harness accepts inherited effort.
     public var inheritedThinking: ThinkingLevel?
     public var requestedThinking: ThinkingLevel?
+    /// The thread had no level where it came from (a moved thread): it keeps none, and its harness decides, instead of `thinking`.
+    public var leavesThinkingUnset = false
+    /// Only the incoming conversation can prove resume, never the locally added move note.
+    var resumesMovedPi = false
+    /// The install's stamp of the moved conversation, revalidated where it is consumed. Nil unless `resumesMovedPi`.
+    var movedResumeProof: PiResume?
+    /// The authority the move's model check ran under, revalidated at commitment. Nil unless a named model was checked.
+    var movedLaunchKey: LaunchProbes.Key?
     /// Set for a saved engine/picker identity, including a legacy bare Pi row.
     public var launchEngine: AgentEngine?
     /// A stated preference pins only an otherwise unqualified request.
@@ -172,7 +184,7 @@ public struct NewAgentConfig: Sendable {
             paneID: primary.id,
             status: .idle,
             model: model,
-            thinkingLevel: thinking,
+            thinkingLevel: leavesThinkingUnset ? nil : thinking,
             // Provisional: pi's namer replaces it with a real title from the
             // agent's opening prompt, whether that prompt came from the sheet
             // or was typed into the TUI afterwards (⌘N). A design names itself.

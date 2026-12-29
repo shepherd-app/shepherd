@@ -301,6 +301,9 @@ public enum FleetDispatchPresentation {
     static func whyWords(_ record: FleetDispatchRecord, macs: [UUID: String]) -> String {
         let host = hostName(of: record, macs: macs) ?? "that Mac"
         let codes = record.reasonCodes
+        if codes.contains(where: { $0.code == .observedAvailability }) {
+            return "Auto: Observed availability tipped the choice toward \(host)"
+        }
         let ratio = codes.compactMap(\.ratio).first
         if let skip = codes.first(where: { $0.code == .localIneligible })?.skip {
             let why = switch skip {

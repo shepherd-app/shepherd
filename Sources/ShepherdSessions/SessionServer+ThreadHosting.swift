@@ -75,6 +75,7 @@ extension SessionServer {
                                           spaceModel: spaceModel)))
             }
         }
+        fleetThreadHosting = hosting
         onRemoteCreateAgent = { [weak self] request, completion in
             StartTimeline.mark("thread.request")
             Task { @MainActor in
@@ -101,6 +102,8 @@ extension SessionServer {
                 } catch let refusal as RemoteCreateAgentError {
                     // Said to the person as it is, not as a Swift value.
                     completion(.failure(refusal))
+                } catch let refusal as ProjectFileError {
+                    completion(.failure(RemoteCreateAgentError(refusal.description, code: refusal.code)))
                 } catch {
                     completion(.failure(RemoteCreateAgentError(String(describing: error))))
                 }
@@ -145,6 +148,8 @@ extension SessionServer {
                         try await self.moveThreadToCheckout(agentID, path: path, branch: branch)
                     }
                     completion(.success(.ok))
+                } catch let refusal as ProjectFileError {
+                    completion(.failure(RemoteCreateAgentError(refusal.description, code: refusal.code)))
                 } catch { completion(.failure(RemoteCreateAgentError(String(describing: error)))) }
             }
         }
@@ -194,16 +199,38 @@ extension SessionServer {
     /// Starts a thread's pi with the host's launch settings; a failure is logged.
     @MainActor @discardableResult
     func startThreadPi(_ agentID: AgentID, hosting: ThreadHosting, checksResume: Bool = true, model: String? = nil,
-                       interrupted: InterruptedWork? = nil) async -> SessionID? {
-        guard let agent = state.agents.first(where: { $0.id == agentID }), interrupted?.matches(state) != false else { return nil }
+                       interrupted: InterruptedWork? = nil, consultationTicket: UUID? = nil) async -> SessionID? {
+        try? await startBoundThread(agentID, hosting: hosting, checksResume: checksResume, model: model,
+                                   interrupted: interrupted, consultationTicket: consultationTicket)
+    }
+
+    @MainActor @discardableResult
+    func startBoundThread(_ agentID: AgentID, hosting: ThreadHosting, checksResume: Bool = true, model: String? = nil,
+                          interrupted: InterruptedWork? = nil, consultationTicket: UUID? = nil,
+                          key: LaunchProbes.Key? = nil, resume: PiResume? = nil, kestrelResume: KestrelResume? = nil,
+                          strict: Bool = false) async throws -> SessionID? {
+        guard let agent = state.agents.first(where: { $0.id == agentID }), interrupted?.matches(state) != false else { throw CancellationError() }
         var spawn = AgentSpawn(agent: agent, cwd: "", settings: hosting.launch())
         spawn.mcp = hosting.mcp
         spawn.checksResume = checksResume
+        spawn.consultationTicket = consultationTicket
         if let interrupted {
             spawn.interrupted = interrupted
             spawn.stillWanted = { [unowned self] in interrupted.matches(self.state) }
         }
         if let model { spawn.takeModelOverride = { model } }
+        if key != nil || resume != nil || kestrelResume != nil {
+            do {
+                let (prepared, pane) = try LaunchFence.prepared(agent, in: state)
+                spawn.fence = LaunchFence(agent: prepared, pane: pane, key: key, resume: resume, kestrelResume: kestrelResume)
+            } catch {
+                if strict { throw error }
+                await keepRefusedStart(agentID, error: error)
+                return nil
+            }
+        }
+        spawn.seedProof = resume
+        spawn.handOff = strict
         do {
             try await checkRetry(agent, model: model)
             return try await respawnAgent(spawn)?.id
@@ -211,10 +238,13 @@ extension SessionServer {
             return nil
         } catch let failed as PaneBindingFailed {
             killSession(failed.sessionID)
+            if strict { throw failed }
         } catch is CancellationError {
             // A canceled restart neither spawns nor warns.
+            if strict { throw CancellationError() }
         } catch {
             ShepherdLog.warning("start of \(agentID) failed: \(error)")
+            if strict { throw error }
         }
         return nil
     }
@@ -414,6 +444,7 @@ extension SessionServer {
     /// A client's action on one of its threads.
     @MainActor
     func perform(_ action: RemoteAgentAction, on agentID: AgentID, hosting: ThreadHosting) async throws {
+        if !Self.isReadOnlyAgentAction(action) { try await verifyRemoteAssignmentCheck() }
         switch action {
         case .rename(let name): try await renameAgent(agentID, to: name)
         case .reorder(let target): try await reorderAgent(agentID, onto: target)
@@ -529,6 +560,9 @@ extension SessionServer {
             }
             return .panes(panes)
         case .open(_, _, let cwd, _, let command):
+            do { try await verifyRemoteAssignmentCheck() }
+            catch let error as ProjectFileError { return .failed(code: error.code, message: error.description) }
+            catch { return .failed(code: "forbidden", message: "Assignment control not granted.") }
             let terminal = LeafPane(cwd: cwd.map { ($0 as NSString).expandingTildeInPath } ?? thread.cwd)
             // Before the split, or a dead tab stays in the layout; never the home folder instead.
             guard Self.folderExists(terminal.cwd) else {
@@ -546,6 +580,9 @@ extension SessionServer {
                 return .failed(code: "open_failed", message: String(describing: error))
             }
         case .close(_, let id):
+            do { try await verifyRemoteAssignmentCheck() }
+            catch let error as ProjectFileError { return .failed(code: error.code, message: error.description) }
+            catch { return .failed(code: "forbidden", message: "Assignment control not granted.") }
             switch lookup(id, threadCode: "not_closable") {
             case .failure(let refusal): return .failed(code: refusal.code, message: refusal.message)
             case .success(let leaf):

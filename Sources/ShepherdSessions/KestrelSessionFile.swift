@@ -256,11 +256,30 @@ public enum KestrelSessionFile {
         return true
     }
 
+    /// Preflight both paths before removing either. unlink cannot descend into a directory.
+    static func clearMoveFiles(sessionID: String, cwd: String, home: URL) throws {
+        let target = sessionURL(sessionID: sessionID, cwd: cwd, home: home)
+        let failure = Failure("Cannot safely clear the previous Kestrel conversation.")
+        guard SkillsStore.isName(sessionID), PiHome.isInside(PiHome.canonical(target.deletingLastPathComponent().path),
+                                                            PiHome.canonical(home.path)) else { throw failure }
+        var files: [URL] = []
+        for url in [target, transcript(beside: target)] {
+            var info = stat()
+            if lstat(url.path, &info) != 0 {
+                guard errno == ENOENT else { throw failure }
+                continue
+            }
+            guard PiSessionFile.isOwnFile(url) else { throw failure }
+            files.append(url)
+        }
+        for file in files where unlink(file.path) != 0 { throw failure }
+    }
+
     /// A conversation another Mac packed (`pack`), made the session `sessionID` of `cwd` here by Kestrel's own copy, with its
     /// transcript, and `note` (the divider the thread draws) after its last message. A session of that id already there (an
     /// earlier try's) is replaced.
     static func install(_ packed: URL, engine: KestrelEngine, sessionID: String, cwd: String, note: String?, now: Date = Date()) throws {
-        guard let data = FileManager.default.contents(atPath: packed.path), let newline = data.firstIndex(of: UInt8(ascii: "\n")),
+        guard SkillsStore.isName(sessionID), let data = FileManager.default.contents(atPath: packed.path), let newline = data.firstIndex(of: UInt8(ascii: "\n")),
               let header = try? JSONDecoder().decode(PackHeader.self, from: data[..<newline]) else {
             throw Failure("The conversation that arrived isn't a Kestrel conversation.")
         }
@@ -281,8 +300,7 @@ public enum KestrelSessionFile {
             transcript += try JSONSerialization.data(withJSONObject: line, options: [.sortedKeys, .withoutEscapingSlashes]) + Data("\n".utf8)
         }
         try transcript.write(to: Self.transcript(beside: session))
-        let target = sessionURL(sessionID: sessionID, cwd: cwd, home: engine.home)
-        for url in [target, Self.transcript(beside: target)] { try? FileManager.default.removeItem(at: url) }
+        try clearMoveFiles(sessionID: sessionID, cwd: cwd, home: engine.home)
         try copy(engine: engine, file: session, as: sessionID, to: cwd)
     }
 }

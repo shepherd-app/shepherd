@@ -775,7 +775,12 @@ struct RemoteRequestTests {
         .orchestrators(id: 83, request: .start(OrchestratorStart(spaceID: SpaceID(rawValue: "s1"), prompt: "Ship it",
                                                                  images: [NativeImage(mimeType: "image/png", data: Data([1, 2, 3]))],
                                                                  model: "sample/vision", thinking: .low, agentID: AgentID(rawValue: "a9")))),
+        .assignmentGrant(id: 87, request: .init(device: S.op, lead: AgentID(rawValue: "a9"), allowed: true)),
+        .assignmentAccess(id: 88, lead: AgentID(rawValue: "a9")),
         .orchestrators(id: 84, request: .stop(AgentID(rawValue: "a9"))),
+        .assignmentControl(id: 86, request: .init(lead: AgentID(rawValue: "a9"), work: 1, attempt: S.op, dispatch: S.dispatchID, action: .cancel)),
+        .assignmentControl(id: 86, request: .init(lead: AgentID(rawValue: "a9"), work: 1, attempt: S.op, dispatch: S.dispatchID, action: .send)),
+        .assignmentControl(id: 86, request: .init(lead: AgentID(rawValue: "a9"), work: 1, attempt: S.op, dispatch: S.dispatchID, action: .retarget(S.fleetHost))),
         .orchestrators(id: 85, request: .resume(AgentID(rawValue: "a9"))),
         .orchestrators(id: 86, request: .clearPastWork(AgentID(rawValue: "a9"))),
         .nativeThread(id: 80, agentID: S.agent, request: .snapshot(expectedSessionID: "s", beforeEntryID: "m:3", afterRevision: 9)),
@@ -1116,11 +1121,11 @@ struct RemoteReplyTests {
         case .nativeThreadChanged, .nativeThreadDelta, .fleetDigest, .nativeThread, .uploadResult, .creationOptions, .helloOk, .agentResult, .ok, .paneOpened, .error,
              .state, .stateChanged, .stateDelta, .attached, .output, .sessionExited, .dirListing, .models, .spaceAdded,
              .agentCreated, .automationResult, .forgeResult, .instructions, .suggestions, .dictation, .usage, .hostSettings, .hostInventory, .hostUpdate, .skills, .hooks, .projects, .logicalProjects, .projectExecution, .projectExecutionChanged, .design, .designChanged, .designSystemsChanged, .fleetViewChanged,
-             .logicalProjectRuntime, .capabilitiesChanged, .tunnel, .browserClaimed, .browserDrive, .designRelay, .agentNotify, .appRelay, .settingsChanged, .fleetIdentity, .fleetPaired, .fleetResult, .fleetSyncReply, .fleetRepoManifestAck, .fleetSnapshotAck, .fleetDevices, .fleetPressureSample, .fleetCheckReport, .fleetDispatchAccepted, .fleetDispatchState, .fleetPeerCall, .toolFinished, .threadNotice, .agentStartProblem, .automationsChanged, .automationNotify, .designNotesChanged, .designGitChanged, .designImportProgress, .hostConfig, .apps, .appsChanged, .pullRequestLinks, .agentChildrenChanged:
+             .logicalProjectRuntime, .capabilitiesChanged, .tunnel, .browserClaimed, .browserDrive, .designRelay, .agentNotify, .appRelay, .settingsChanged, .fleetIdentity, .fleetPaired, .fleetResult, .fleetSyncReply, .fleetRepoManifestAck, .fleetSnapshotAck, .fleetDevices, .fleetPressureSample, .fleetCheckReport, .fleetDispatchAccepted, .workerView, .fleetDispatchState, .fleetPeerCall, .toolFinished, .threadNotice, .agentStartProblem, .automationsChanged, .automationNotify, .designNotesChanged, .designGitChanged, .designImportProgress, .hostConfig, .apps, .appsChanged, .pullRequestLinks, .agentChildrenChanged:
             return Wire.caseName(reply)
         }
     }
-    static let caseCount = 74
+    static let caseCount = 75
 
     static let samples: [RemoteReply] = [
         .nativeThreadDelta(id: 99, delta: NativeThreadDeltaTests.sample),
@@ -1153,6 +1158,7 @@ struct RemoteReplyTests {
         .fleetPeerCall(id: 151, request: .fleetRoutes(id: 151, report: S.routeReport)),
         .fleetPeerCall(id: 152, request: .fleetDispatchResult(id: 152, dispatchID: S.dispatchID, text: "Fixed.", branchFacts: nil)),
         .fleetDispatchAccepted(id: 16, record: S.dispatchRecord),
+        .workerView(id: 18, view: WorkerView(dispatchID: S.dispatchRecord.id, assistantMessages: 1)),
         .fleetDispatchState(id: 17, record: S.dispatchRecord),
         .fleetDispatchState(id: 25, record: S.dispatchRecordCloning),
         .fleetSyncReply(id: 11, reply: .state(vector: S.fleetVector)),
@@ -1855,8 +1861,10 @@ struct RemoteProtocolConstantTests {
             // Offered whenever the host's fleet service runs, which is every host that started (SessionServer.startFleet).
             RemoteProtocol.fleetCapability, RemoteProtocol.fleetPressureCapability, RemoteProtocol.fleetCheckCapability, RemoteProtocol.fleetDispatchCapability, RemoteProtocol.fleetDispatchCloseCapability, RemoteProtocol.fleetDispatchRenameCapability,
             RemoteProtocol.fleetSyncCapability, RemoteProtocol.fleetSyncCompactCapability, RemoteProtocol.fleetSnapshotCapability, RemoteProtocol.fleetMoveCapability, RemoteProtocol.fleetMoveHarnessCapability, RemoteProtocol.fleetRendezvousCapability, RemoteProtocol.fleetLinkCapability, RemoteProtocol.fleetPairLinkCapability, RemoteProtocol.fleetUpdateCapability,
-            RemoteProtocol.fleetDesignsCapability, RemoteProtocol.fleetDispatchLoopCapability,
-            RemoteProtocol.orchestratorsCapability, RemoteProtocol.orchestratorClearPastWorkCapability,
+            RemoteProtocol.fleetDesignsCapability, RemoteProtocol.fleetDispatchLoopCapability, RemoteProtocol.fleetDispatchOrchestratorCapability,
+            RemoteProtocol.fleetWorkerAffinityCapability, RemoteProtocol.fleetWorkerCapability, RemoteProtocol.workerFactsCapability, RemoteProtocol.workerViewerProbeCapability, RemoteProtocol.orchestratorsCapability, RemoteProtocol.workerViewCapability,
+            RemoteProtocol.orchestratorClearPastWorkCapability,
+            RemoteProtocol.assignmentControlCapability,
             // Offered to every client, a device included.
             RemoteProtocol.fleetViewCapability, RemoteProtocol.fleetFollowCapability, RemoteProtocol.fleetMoveViewCapability, RemoteProtocol.fleetUpdateViewCapability,
             // Offered whenever the host runs, and never to a client device (FleetAccess).

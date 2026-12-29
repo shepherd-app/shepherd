@@ -60,10 +60,14 @@ public struct RemoteCreateAgentRequest: Sendable {
         public var unpushedCommits: Int
         /// The line the conversation keeps where the thread moved (`FleetDispatch.moveNote`).
         public var note: String?
+        /// Report attribution the sender verified against the transcript it shipped; the
+        /// receiver re-proves every entry before keeping any of it. Nil from an older Mac.
+        public var reportAttribution: [FleetReportAttestation]? = nil
 
         public init(transcript: URL?, from: MovedFrom, nameIsFinal: Bool, pushMuted: Bool = false, lastActiveAt: Double? = nil, unpushedCommits: Int = 0,
-                    note: String? = nil) {
+                    note: String? = nil, reportAttribution: [FleetReportAttestation]? = nil) {
             self.note = note
+            self.reportAttribution = reportAttribution
             self.transcript = transcript
             self.from = from
             self.nameIsFinal = nameIsFinal
@@ -101,16 +105,19 @@ public struct RemoteCreateAgentRequest: Sendable {
 /// String-backed failure for remote agent creation — the message crosses the
 /// wire verbatim.
 public struct RemoteCreateAgentError: Error, Sendable {
+    public let code: String?
     public let message: String
     /// Host-only context for the desk. Only the message crosses the wire.
     let cause: NativeStartCause?
 
-    public init(_ message: String) {
+    public init(_ message: String, code: String? = nil) {
+        self.code = code
         self.message = message
         cause = nil
     }
 
     init(_ failure: AgentStartFailure) {
+        code = nil
         message = failure.message
         cause = failure.cause
     }

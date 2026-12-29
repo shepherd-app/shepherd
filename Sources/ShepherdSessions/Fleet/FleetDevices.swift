@@ -7,6 +7,8 @@ struct FleetDeviceRecord: Codable, Equatable, Identifiable, Sendable {
     var deviceID: UUID
     var name: String
     var kind: FleetDeviceKind
+    /// Legacy display fallback is not an authenticated mobile kind. Preserve that across saves.
+    var unverifiedKind: Bool?
     /// SHA-256 of its token; nil once revoked.
     var tokenHash: String?
     /// Epoch milliseconds.
@@ -29,14 +31,16 @@ struct FleetDeviceRecord: Codable, Equatable, Identifiable, Sendable {
         self.lastSeen = lastSeen
     }
 
-    private enum CodingKeys: String, CodingKey { case deviceID, name, kind, tokenHash, pairedAt, revokedAt, lastSeen }
+    private enum CodingKeys: String, CodingKey { case deviceID, name, kind, unverifiedKind, tokenHash, pairedAt, revokedAt, lastSeen }
 
     /// Every field but the id decodes with a default, so older files keep loading.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         deviceID = try c.decode(UUID.self, forKey: .deviceID)
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
-        kind = (try? c.decodeIfPresent(FleetDeviceKind.self, forKey: .kind)) ?? nil ?? .iphone
+        let known = try? c.decode(FleetDeviceKind.self, forKey: .kind)
+        kind = known ?? .iphone
+        unverifiedKind = known == nil ? true : try c.decodeIfPresent(Bool.self, forKey: .unverifiedKind)
         tokenHash = try c.decodeIfPresent(String.self, forKey: .tokenHash)
         pairedAt = try c.decodeIfPresent(Double.self, forKey: .pairedAt) ?? 0
         revokedAt = try c.decodeIfPresent(Double.self, forKey: .revokedAt)

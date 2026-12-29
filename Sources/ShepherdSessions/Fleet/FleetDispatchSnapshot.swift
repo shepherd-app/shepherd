@@ -20,6 +20,8 @@ extension FleetDispatch {
     /// Whether this dispatch carries a snapshot: one sent from a checkout (a thread's, or the space's for a thread the person started), with the
     /// setting on.
     func wantsSnapshot(_ record: FleetDispatchRecord) -> Bool {
+        // Clean worktree. Missing commits travel in a verified repo-only bundle.
+        if record.orchestratorWork != nil { return false }
         // A thread the person started carries the checkout's edits only when it starts in the checkout; on a base or a branch it starts clean.
         // A move always carries the thread's worktree, whatever Settings ▸ Fleet says about uncommitted changes.
         if record.kind == .move { return record.commitSHA != nil && pins[record.id] != nil && indexService != nil }
@@ -39,7 +41,8 @@ extension FleetDispatch {
                 snapshots[id]?.waited = false
                 return done(.success(()))
             }
-            return buildRepositoryOnly(id, root: pin.root, commit: commit, rev: incrementalBundles.contains(id) ? pin.rev : nil, done: done)
+            return buildRepositoryOnly(id, pin: pin, commit: commit, incremental: incrementalBundles.contains(id), expected: record.workerBundle,
+                                       workerRepo: record.orchestratorWork == nil ? nil : record.repoKey, done: done)
         }
         guard let record = outbound[id], let pin = pins[id], let service = indexService, let target = record.targetHostID, let commit = record.commitSHA else {
             return done(.failure(.init(code: FleetDispatchCode.snapshotFailed, message: "There is no checkout to send.", detail: "no checkout")))
@@ -130,6 +133,14 @@ extension FleetDispatch {
             if let bundle = built.bundle { try? FileManager.default.removeItem(at: bundle.url) }
             return done(.failure(.init(code: FleetDispatchCode.invalid, message: "The dispatch ended.")))
         }
+        if let record = outbound[id], record.orchestratorWork != nil {
+            guard built.header.repoOnly, !built.header.repoBundle, let hash = built.header.bundle?.hash,
+                  record.workerBundle == nil || record.workerBundle == hash else {
+                if let file = built.bundle { try? FileManager.default.removeItem(at: file.url) }
+                return done(.failure(.init(code: FleetDispatchCode.snapshotMismatch, message: "Worker bundle changed.")))
+            }
+            outbound[id]?.workerBundle = hash
+        }
         var built = built
         built.madeFor = outbound[id]?.targetHostID
         // A move's conversation goes with the worktree: named in the header, asked for by the receiver first, sent before the files.
@@ -166,6 +177,7 @@ extension FleetDispatch {
     func releaseSnapshot(id: UUID) {
         if let built = snapshots.removeValue(forKey: id), let bundle = built.bundle { try? FileManager.default.removeItem(at: bundle.url) }
         if let transcript = moveTranscripts.removeValue(forKey: id) { try? FileManager.default.removeItem(at: transcript.url) }
+        moveReportAttribution.removeValue(forKey: id)
         transferring.remove(id)
         transferStalls[id] = nil
         repoBundles.remove(id)
@@ -191,12 +203,24 @@ extension FleetDispatch {
     }
 
     /// Makes the transfer that is only the repository (`FleetSnapshotSender.repositoryOnly`), off the queue.
-    private func buildRepositoryOnly(_ id: UUID, root: String, commit: String, rev: String?, done: @escaping (Result<Void, FleetDispatchRefusal>) -> Void) {
+    private func buildRepositoryOnly(_ id: UUID, pin: FleetDispatchGit.Pin, commit: String, incremental: Bool, expected: FleetHash?,
+                                     workerRepo: String?, done: @escaping (Result<Void, FleetDispatchRefusal>) -> Void) {
+        let root = pin.root
         let outgoing = directory.appendingPathComponent("outgoing", isDirectory: true)
         let caps = self.caps
         Task.detached { [weak self] in
             do {
-                let built = try FleetSnapshotSender.repositoryOnly(id: id, root: root, commit: commit, rev: rev, directory: outgoing, warnAbove: caps.warn, refuseAbove: caps.refuse)
+                let built: FleetSnapshotSender.Built
+                if let workerRepo {
+                    guard FleetRepoKeys.key(folder: root) == workerRepo, pin.sha == commit, incremental else {
+                        throw FleetSnapshotSender.Failure.git("Worker repository changed")
+                    }
+                    built = try FleetSnapshotSender.workerRepository(id: id, root: root, commit: commit, expected: expected,
+                        directory: outgoing, warnAbove: caps.warn, refuseAbove: caps.refuse)
+                } else {
+                    built = try FleetSnapshotSender.repositoryOnly(id: id, root: root, commit: commit, rev: incremental ? pin.rev : nil,
+                        directory: outgoing, warnAbove: caps.warn, refuseAbove: caps.refuse)
+                }
                 self?.queue.async { self?.snapshotBuilt(id, built, done: done) }
             } catch let FleetSnapshotSender.Failure.tooLarge(bytes, biggest) {
                 let refusal = FleetDispatchRefusal(code: FleetDispatchCode.snapshotTooLarge,
@@ -217,6 +241,28 @@ extension FleetDispatch {
         if let old = snapshots.removeValue(forKey: id), let bundle = old.bundle { try? FileManager.default.removeItem(at: bundle.url) }
         transferring.remove(id)
         send(id, completion: nil)
+    }
+
+    /// The receiver already holds the header. Rebuild only its pinned, clean commit
+    /// bundle and resume the existing transfer, never another create or a dirty snapshot.
+    func resumeWorkerBundle(_ record: FleetDispatchRecord) {
+        let id = record.id
+        guard let pin = pins[id], pin.sha == record.commitSHA, record.workerBundle != nil,
+              !sending.contains(id), !transferring.contains(id), acceptsWorker(record) else { return }
+        repoBundles.insert(id)
+        incrementalBundles.insert(id)
+        sending.insert(id)
+        buildSnapshot(id) { [weak self] result in
+            guard let self else { return }
+            self.sending.remove(id)
+            guard let current = self.outbound[id], current.state == .preparing else { return }
+            switch result {
+            case .failure(let failure): self.snapshotFailed(id, failure, completion: nil)
+            case .success:
+                guard self.acceptsWorker(current), self.commitLedger(.outbound(id)) else { return }
+                self.transfer(id)
+            }
+        }
     }
 
     private func snapshotLink(id: UUID, target: UUID) -> SnapshotLink? {
@@ -358,7 +404,11 @@ extension FleetDispatch {
             transferStalls[id, default: 0] += 1
             if transferStalls[id, default: 0] <= Self.stallLimit {
                 // The link went, not the dispatch: it waits on that Mac and the next create carries on from what arrived.
-                record.state = .waitingWake
+                if record.orchestratorWork != nil {
+                    record.checkingDelivery = true
+                } else {
+                    record.state = .waitingWake
+                }
                 record.updatedAt = now
                 outbound[id] = record
                 save()
@@ -396,7 +446,7 @@ extension FleetDispatch {
         record.state = .failed
         record.failure = code
         record.failureDetail = detail
-        record.cancelPending = record.targetHostID != nil && record.targetHostID != hostID ? true : nil
+        record.cancelPending = record.targetHostID != nil && record.targetHostID != hostID && record.neverSent != true ? true : nil
         record.updatedAt = now
         outbound[id] = record
         releaseSnapshot(id: id)

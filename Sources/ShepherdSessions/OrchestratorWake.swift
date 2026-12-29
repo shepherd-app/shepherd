@@ -110,12 +110,14 @@ struct OrchestratorWake: Sendable {
     /// even if some of the original rows were replaced while the host was down.
     static func reserve(_ lead: inout OrchestratorLead, reconcile: Bool, newID: UUID) -> Self? {
         guard !lead.stopped else { return nil }
-        if !lead.updates.isEmpty {
+        // Quarantined rows keep their news until validation delivers it.
+        let sendable = lead.updates.indices.filter { lead[lead.updates[$0].work]?.needsOutcomeValidation != true }
+        if !sendable.isEmpty {
             // A verdict that became stale while the receipt was in flight needs a
             // separate warning. Never re-send its unchanged siblings under a new ID.
-            let existing = lead.updates.compactMap(\.deliveryID).first
+            let existing = sendable.compactMap({ lead.updates[$0].deliveryID }).first
             var id = existing ?? newID
-            for i in lead.updates.indices where lead.updates[i].deliveryID == existing {
+            for i in sendable where lead.updates[i].deliveryID == existing {
                 let revision = reviewRevision(lead.updates[i], in: lead)
                 // Before deliveryRevision, the prompt already named the pinned head.
                 // Backfill a still-current label without losing its in-flight receipt.
@@ -129,7 +131,7 @@ struct OrchestratorWake: Sendable {
                     id = newID
                 }
             }
-            let batch = lead.updates.filter { $0.deliveryID == id }
+            let batch = sendable.map({ lead.updates[$0] }).filter { $0.deliveryID == id }
             return Self(operation: id, news: batch, reminders: [], report: OrchestratorText.updates(batch, in: lead),
                         workers: batch.map { lead[$0.work]?.threadID })
         }

@@ -10,6 +10,9 @@ struct FleetMoveSource: Sendable {
     var sessionID: String
     /// The session file, when pi has written one.
     var transcript: URL?
+    /// The support folder's `thread-origins`, when this Mac keeps it: report attribution is
+    /// verified against the transcript off the queue, never on it.
+    var origins: URL?
     /// The folder pi runs in: the thread's worktree, or its subfolder.
     var cwd: String
     /// A Kestrel thread's: where Kestrel keeps its conversation, which the move packs into one file (`KestrelSessionFile.pack`).
@@ -44,7 +47,7 @@ extension FleetDispatch {
 
     /// Whether `agent` has work out on other Macs: its result would come back to a thread that moved away.
     private func hasLiveDispatch(from agent: AgentID) -> Bool {
-        outbound.values.contains { $0.kind == .agentDispatch && $0.parentAgentID == agent && $0.state.isLive }
+        outbound.values.contains { $0.kind == .agentDispatch && $0.parentAgentID == agent && ($0.state.isLive || $0.cancelPending == true) }
     }
 
     private static let hasDispatchesWords = "This thread has work running on other Macs. Wait for it, or stop it, before moving the thread."
@@ -66,6 +69,9 @@ extension FleetDispatch {
     /// Why `agent` can't move, or nil: a project's coordinator or worker, a design's agent and an automation run belong to this Mac.
     static func moveProblem(for agent: Agent, in state: ShepherdState, unattended: Set<AgentID>) -> String? {
         if agent.movedTo != nil { return "This thread already moved to another Mac." }
+        if agent.serviceTier == .fast || agent.dispatchedFrom?.orchestratorWork != nil {
+            return "This thread requires local authorization and cannot move."
+        }
         if state.isProjectWorker(agent.id) || state.isProjectCoordinator(agent) { return "A project's threads stay on the Mac that runs the project." }
         if state.isDesignAgent(agent) { return "A design's agent stays on this Mac." }
         if unattended.contains(agent.id) { return "A loop run stays on this Mac." }
@@ -88,6 +94,9 @@ extension FleetDispatch {
         let state = host.state()
         guard let agent = state.agents.first(where: { $0.id == request.agentID }) else {
             return refuse(FleetDispatchCode.moveRefused, "That thread isn't on this Mac.")
+        }
+        if let from = agent.dispatchedFrom, inbound[from.dispatchID]?.record.orchestratorWork != nil {
+            return reply(.failure(Self.workerOwnershipRefusal))
         }
         if let problem = Self.moveProblem(for: agent, in: state, unattended: host.unattended()) { return refuse(FleetDispatchCode.moveRefused, problem) }
         guard liveMove(of: agent.id) == nil else { return refuse(FleetDispatchCode.moveRefused, "This thread is already moving.") }
@@ -114,8 +123,9 @@ extension FleetDispatch {
         if !agent.runsOnPi, capabilities(of: target.hostID)?.contains(RemoteProtocol.fleetMoveHarnessCapability) != true {
             return refuse(FleetDispatchCode.targetOld, "\(target.name) runs a Shepherd that can't take a \(agent.engine?.rawValue.capitalized ?? "") thread yet. Update it.")
         }
-        // Its pi there would refuse the thread's model. Another harness's models are its own, which that Mac's harness checks as it starts.
-        if agent.runsOnPi, target.lacks(model: agent.model), let model = agent.model {
+        // That Mac says what each of its harnesses can start now, and this thread's model on its own harness isn't there. It asks itself
+        // again before it builds anything (`FleetDispatchHost.admit`); this only spares the thread a stop that would come to nothing.
+        if let model = agent.model?.fleetNonEmpty, target.lacks(model: (agent.engine ?? .pi).rawValue + ":" + model) {
             return refuse(FleetDispatchCode.modelMissing, "\(target.name) has no model \(model): its provider isn't installed or signed in there. The thread stays here.", model)
         }
         // A thread another Mac sent work to follows its sender, which has to know how.
@@ -220,6 +230,9 @@ extension FleetDispatch {
               let space = state.spaces.first(where: { $0.id == agent.spaceID }) else {
             return failMove(id, FleetDispatchCode.moveRefused, "The thread is gone.")
         }
+        guard host.threadFacts(agent.id)?.alive != true else {
+            return failMove(id, FleetDispatchCode.moveRefused, "The thread is still running on this Mac.")
+        }
         info.sessionID = source.sessionID
         let (folder, known, cwd) = (space.path, space.repoKey, (source.cwd as NSString).expandingTildeInPath)
         let prefetching = indexService != nil
@@ -248,7 +261,11 @@ extension FleetDispatch {
             } else if let file = source.transcript {
                 do { copy = try Self.copyTranscript(file, id: id, into: outgoing) } catch { copyFailed = true }
             }
-            let read = MoveRead(pin: pinned, key: key, branch: branch, status: status, unpushed: unpushed, transcript: copy, transcriptFailed: copyFailed)
+            // Matched against the shipped copy, never the mutable original.
+            let attribution = FleetMoveReportAttribution.source(transcript: copy?.url, origins: source.origins,
+                                                                sessionID: source.sessionID)
+            let read = MoveRead(pin: pinned, key: key, branch: branch, status: status, unpushed: unpushed, transcript: copy, transcriptFailed: copyFailed,
+                                reportAttribution: attribution)
             self?.queue.async { self?.moveRead(id, info: info, origin: origin, read) }
         }
     }
@@ -262,6 +279,7 @@ extension FleetDispatch {
         var unpushed: (status: Int32, output: String)?
         var transcript: (ref: FleetBlobRef, url: URL, messages: Int)?
         var transcriptFailed: Bool
+        var reportAttribution: [FleetReportAttestation]?
     }
 
     private func moveRead(_ id: UUID, info: FleetMoveInfo, origin: String?, _ read: MoveRead) {
@@ -293,6 +311,7 @@ extension FleetDispatch {
         outbound[id] = record
         pins[id] = pin
         if let copy = read.transcript { moveTranscripts[id] = (copy.ref, copy.url) }
+        if let attribution = read.reportAttribution { moveReportAttribution[id] = attribution }
         save()
         // A move is placed on the Mac the person named: a refusal ends it, and the thread stays.
         place(id) { [weak self] result in
@@ -343,7 +362,8 @@ extension FleetDispatch {
             thinking: agent.thinkingLevel?.rawValue, serviceTier: agent.serviceTier == .standard ? nil : agent.serviceTier.rawValue,
             pushMuted: agent.pushMuted, dispatchedFrom: agent.dispatchedFrom, startedBy: agent.startedBy, dispatch: liveInboundDispatch(of: agent.id)?.record,
             branch: record.branch, worktreeBase: agent.worktreeBase, lastActiveAt: agent.lastActiveAt, movedAt: now, messages: info.messages ?? 0,
-            uncommittedFiles: info.uncommittedFiles ?? 0, unpushedCommits: info.unpushedCommits ?? 0, engine: agent.runsOnPi ? nil : agent.engine)
+            uncommittedFiles: info.uncommittedFiles ?? 0, unpushedCommits: info.unpushedCommits ?? 0, engine: agent.runsOnPi ? nil : agent.engine,
+            reportAttribution: moveReportAttribution[record.id])
     }
 
     // MARK: Progress and the hand over
@@ -385,7 +405,16 @@ extension FleetDispatch {
         let finish: @Sendable (Result<FleetDispatchRecord, Error>) -> Void = { [weak self] result in
             self?.queue.async { self?.committed(id, result) }
         }
-        Task { do { finish(.success(try await link.fleetDispatchControl(id, .commit))) } catch { finish(.failure(error)) } }
+        Task {
+            do {
+                do { finish(.success(try await link.fleetDispatchControl(id, .commit))) }
+                catch RemoteHostClientError.rejected {
+                    // A launch refusal and a failed ledger write can both say host_not_ready.
+                    // Only the peer's stored outcome proves that it didn't take ownership.
+                    finish(.success(try await link.fleetDispatchControl(id, .status)))
+                }
+            } catch { finish(.failure(error)) }
+        }
     }
 
     func committed(_ id: UUID, _ result: Result<FleetDispatchRecord, Error>) {
@@ -393,6 +422,8 @@ extension FleetDispatch {
         guard var record = outbound[id], record.kind == .move, record.state == .preparing, var info = record.move, info.committed else { return }
         switch result {
         case .success(let theirs):
+            guard theirs.id == id, theirs.kind == .move, theirs.parentHostID == hostID,
+                  theirs.move?.agentID == info.agentID else { return scheduleEvaluation() }
             guard theirs.state == .done, theirs.move?.stage == .moved else {
                 if theirs.state == .failed || theirs.state == .cancelled { return failMove(id, theirs.failure ?? FleetDispatchCode.refused, theirs.failureDetail) }
                 // Still starting there: asked again by the next evaluation.
@@ -408,11 +439,8 @@ extension FleetDispatch {
             releaseSnapshot(id: id)
             save()
             handOffInbound(of: info.agentID, to: record.targetHostID, name: record.targetHostName ?? "")
-        case .failure(let error):
-            // The other Mac answered that it didn't start the thread, or never heard of the move: no copy is live there, so this one is again.
-            if case RemoteHostClientError.rejected(let code, let message) = error, !Self.transportCodes.contains(code) {
-                return failMove(id, code == FleetDispatchProtocol.Code.unknownDispatch ? FleetDispatchCode.peerGone : code, String(message.prefix(200)))
-            }
+        case .failure:
+            // A missing receipt (even unknownDispatch) doesn't release our tombstone.
             scheduleEvaluation()
         }
     }

@@ -101,12 +101,25 @@ struct ThreadComposer: View {
                 StartProblemBanner(banner: banner, perform: restartAgent).equatable()
                     .shTransition(.list, edge: .bottom)
             }
-            if hosts.agent(ref)?.orchestrator?.stopped == true, let client = host?.connectedClient {
+            if let orchestrator = hosts.agent(ref)?.orchestrator, orchestrator.stopped, let host, let client = host.connectedClient {
+                let needsGrant = orchestrator.hasRemoteAssignments
+                let allowed = !needsGrant || host.canControlAssignments(lead: ref.agent)
                 SHBanner(.idle, title: "Work stopped", message: "Resume to pick it back up, or send a new request.", systemImage: "stop.circle", stacked: true) {
                     Button("Resume work") {
-                        AgentActions.run("Couldn’t resume the work", navigator: navigator) { try await client.orchestrators(.resume(ref.agent)) }
+                        AgentActions.run("Couldn’t resume the work", navigator: navigator) {
+                            do {
+                                try await client.orchestrators(.resume(ref.agent))
+                            } catch {
+                                if needsGrant { host.clearAssignmentAccess(lead: ref.agent) }
+                                throw error
+                            }
+                        }
                     }
                     .buttonStyle(.sh(.secondary))
+                    .disabled(!allowed)
+                }
+                .task(id: host.session) {
+                    if needsGrant { _ = await host.refreshAssignmentAccess(lead: ref.agent) }
                 }
                 .shTransition(.list, edge: .bottom)
             }
@@ -181,7 +194,7 @@ struct ThreadComposer: View {
                 let prompt = NativeQuestionPrompt(dialog: dialog)
                 if state.questionHiding.isHidden(key) {
                     // Folded to read the thread; it still holds the composer's place.
-                    SHQuestionCardHiddenLine(question: prompt.question) {
+                    SHQuestionCardHiddenLine(question: prompt.foldedQuestion) {
                         withSHAnimation(.disclosure) { state.questionHiding.show() }
                     }
                     .id(key + ":hidden")

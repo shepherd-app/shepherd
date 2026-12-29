@@ -34,6 +34,15 @@ struct NativeThreadWireTests {
         #expect(unknown.workReportBatch == nil && unknown.blocks.first?.text == "Quiet")
     }
 
+    @Test func heldReviewImageTokenIsOptionalAndRoundTrips() throws {
+        let older = try JSONDecoder().decode(NativeQueuedMessage.self,
+            from: Data(#"{"id":"00000000-0000-0000-0000-000000000001","text":"kept","images":[],"sentAt":1}"#.utf8))
+        #expect(older.localReviewToken == nil)
+        let token = String(repeating: "a", count: 64)
+        let row = NativeQueuedMessage(id: Self.op, text: "held", sentAt: 2, localReviewToken: token)
+        #expect(try JSONDecoder().decode(NativeQueuedMessage.self, from: JSONEncoder().encode(row)) == row)
+    }
+
     @Test func aFleetResultIDRoundTripsOutsideTheMessageText() throws {
         let json = Data(#"{"entryID":"u","role":"user","blocks":[{"kind":"text","text":"Result"}],"truncated":false,"fleetResultID":"\#(Self.op.uuidString)"}"#.utf8)
         let row = try JSONDecoder().decode(NativeThreadMessage.self, from: json)
@@ -55,12 +64,14 @@ struct NativeThreadWireTests {
 
     /// AskPics: a question's pictures ride on its dialog through the wire; a dialog from an older host has none.
     @Test func aQuestionsPicturesRoundTripAndOlderDialogsHaveNone() throws {
-        let dialog = NativeThreadDialog(id: "pics", kind: .input, title: "How should the composer show dictation?",
+        var dialog = NativeThreadDialog(id: "pics", kind: .input, title: "How should the composer show dictation?",
                                         options: ["Words in the box", "Floating pill"], placeholder: "Say anything", pictures: [
                                             NativeQuestionPicture(option: 1, design: "d-1", board: "A.dc.html", imageID: "q:pics|0|" + String(repeating: "a", count: 64),
                                                                   width: 1120, height: 440, byteCount: 52_000),
                                             NativeQuestionPicture(option: 2, design: "d-1", board: "B.dc.html"),
                                         ])
+        dialog.consultation = .init(address: .init(work: 7, questionID: UUID(), attempt: UUID()),
+                                    leadID: .init(), workerID: .init(), workTitle: "Composer", surface: .leadDecision)
         let decoded = try JSONDecoder().decode(NativeThreadDialog.self, from: JSONEncoder().encode(dialog))
         #expect(decoded == dialog)
         #expect(decoded.pictures?[0].image == NativeImageRef(id: "q:pics|0|" + String(repeating: "a", count: 64), mimeType: "image/png",
@@ -68,6 +79,7 @@ struct NativeThreadWireTests {
         #expect(decoded.pictures?[1].image == nil, "still being drawn")
         let older = try JSONDecoder().decode(NativeThreadDialog.self, from: Data(#"{"id":"d","kind":"input","title":"Name?"}"#.utf8))
         #expect(older.pictures == nil)
+        #expect(older.consultation == nil)
         let snapshot = try Self.snapshot(adding: ["dialogs": [try JSONSerialization.jsonObject(with: JSONEncoder().encode(dialog))]])
         #expect(snapshot.dialogs == [dialog])
     }
@@ -192,6 +204,7 @@ struct NativeThreadWireTests {
         .setMode(mode: .oneAtATime),
         .setMode(mode: nil),
         .sendNow(ids: [op]),
+        .retryReviewed(id: op, token: String(repeating: "a", count: 64)),
         .interrupt(ids: [op]),
         .subagent(id: op),
         .interrupt(ids: [op, UUID(uuidString: "00000000-0000-0000-0000-000000000002")!]),

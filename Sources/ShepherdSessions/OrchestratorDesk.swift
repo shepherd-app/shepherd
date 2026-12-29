@@ -133,9 +133,9 @@ final class OrchestratorDesk {
     static let saveAttempts = 10
 
     /// Held while work is on its way; the server lets go of this as it stops.
-    private let server: SessionServer
+    let server: SessionServer
     private let hosting: ThreadHosting
-    let deliveryFence = OrchestratorDeliveryFence()
+    var deliveryFence: OrchestratorDeliveryFence { server.orchestratorDeliveryFence }
     var fallbackCheckpoint: (@MainActor @Sendable (OrchestratorFallbackCheckpoint) async -> Void)?
     var leadSaveCheckpoint: (@MainActor @Sendable (AgentID) async -> Void)?
     /// Test hook between a worker's opening receipt and the durable lead confirmation.
@@ -179,6 +179,7 @@ final class OrchestratorDesk {
     /// Test seam for a harness that replies before delivery has returned to the desk.
     var reviewDelivered: (@MainActor (AgentID) async throws -> Void)?
     private var ticker: Task<Void, Never>?
+    private var workerReads: [UUID: Task<Void, Never>] = [:]
     /// The last change asked for, settled or not.
     private var saving: Task<Void, Never>?
     /// The last word from GitHub, until it is recorded and its thread closed.
@@ -290,13 +291,17 @@ final class OrchestratorDesk {
         }
     }
 
-    private func lead(_ id: AgentID) -> OrchestratorLead? { server.state.agents.first { $0.id == id }?.orchestrator }
+    func lead(_ id: AgentID) -> OrchestratorLead? { server.state.agents.first { $0.id == id }?.orchestrator }
     private func leadID(of thread: AgentID) -> AgentID? { leads.first { $0.orchestrator?.work(of: thread) != nil }?.id }
 
     /// Changes one lead's record and saves it before anything acts on it. One at a time and in the order asked, so what a later change
     /// says is never undone by an earlier one that was slower to save.
     @discardableResult
-    private func change<T: Sendable>(_ id: AgentID, _ body: @escaping @Sendable (inout OrchestratorLead, Date) throws -> T) async throws -> T {
+    func change<T: Sendable>(_ id: AgentID, checking projects: [Space] = [], _ body: @escaping @Sendable (inout OrchestratorLead, Date) throws -> T) async throws -> T {
+        try await change(id, dispatchCall: nil, checking: projects) { lead, now, _ in try body(&lead, now) }
+    }
+
+    private func change<T: Sendable>(_ id: AgentID, dispatchCall: String?, checking projects: [Space] = [], _ body: @escaping @Sendable (inout OrchestratorLead, Date, Range<Int>?) throws -> T) async throws -> T {
         deliveryFence.beginLeadChange(id)
         defer { deliveryFence.endLeadChange(id) }
         let before = saving, now = Date()
@@ -304,7 +309,23 @@ final class OrchestratorDesk {
         let save = Task { @MainActor [server] in
             await before?.value
             await checkpoint?(id)
-            return try await Self.save(id, on: server) { try body(&$0, now) }
+            let lookup: DispatchHistory.LeadLookup?
+            if let dispatchCall, let lead = server.state.agents.first(where: { $0.id == id })?.orchestrator,
+               lead.dispatchWitness != nil || (lead.dispatchReceipts?.count ?? 0) >= DispatchHistory.LeadLookup.inlineLimit {
+                let directory = server.supportDirectory
+                lookup = try await Task.detached {
+                    try DispatchHistory.LeadLookup(lead, owner: id, call: dispatchCall, directory: directory)
+                }.value
+            } else {
+                lookup = nil
+            }
+            return try await Self.save(id, on: server, checking: projects) { lead in
+                if dispatchCall != nil, lookup == nil, lead.dispatchWitness != nil {
+                    throw OrchestratorRefusal("Dispatch history changed. Retry this call.")
+                }
+                let prior = try lookup?.apply(to: &lead)
+                return try body(&lead, now, prior)
+            }
         }
         saving = Task { _ = await save.result }
         return try await save.value
@@ -329,13 +350,16 @@ final class OrchestratorDesk {
 
     /// A save that lost to other writes is made again: what a thread did happens once, so dropping it would leave its work standing
     /// still. `body` runs more than once for one save and must decide the same each time, so it is given the time.
-    private static func save<T: Sendable>(_ id: AgentID, on server: SessionServer, _ body: @escaping @Sendable (inout OrchestratorLead) throws -> T) async throws -> T {
+    private static func save<T: Sendable>(_ id: AgentID, on server: SessionServer, checking projects: [Space] = [], _ body: @escaping @Sendable (inout OrchestratorLead) throws -> T) async throws -> T {
         var attempt = 1
         while true {
             do {
                 return try await server.commitStateOffQueue { state in
                     guard let index = state.agents.firstIndex(where: { $0.id == id }), var lead = state.agents[index].orchestrator else {
                         throw OrchestratorRefusal("This thread is not an Orchestrator.")
+                    }
+                    guard projects.allSatisfy({ state.spaces.contains($0) }) else {
+                        throw OrchestratorRefusal("The project changed during validation.")
                     }
                     let answer = try body(&lead)
                     state.agents[index].orchestrator = lead
@@ -391,6 +415,8 @@ final class OrchestratorDesk {
     func perform(_ request: OrchestratorCall, from id: AgentID) async throws -> String {
         guard let current = lead(id) else { throw OrchestratorRefusal("This thread is not an Orchestrator.") }
         switch request {
+        case .consult, .inbox, .resolve:
+            throw OrchestratorRefusal("Consultations require a live tool connection.")
         case .models(let harness, let offset):
             return try await server.orchestratorModels(from: id, harness: harness, offset: offset ?? 0)
         case .status(let work, let report, let offset):
@@ -410,6 +436,13 @@ final class OrchestratorDesk {
                 return page.render(in: latest)
             }
             guard offset == nil else { throw OrchestratorRefusal("Specify a report for this offset.") }
+            for item in current.work where work == nil || work == item.id {
+                if let remote = item.placement?.remote {
+                    if item.followsRemote || item.needsOutcomeValidation { await workerChanged(id, remote.dispatchID) }
+                    await refreshRemotePull(id, item.id)
+                }
+            }
+            guard let current = lead(id) else { throw OrchestratorRefusal("The lead no longer exists.") }
             if let work {
                 guard let item = current[work] else { throw OrchestratorRefusal("There is no W\(work).") }
                 var firstReport: Int?
@@ -422,7 +455,7 @@ final class OrchestratorDesk {
                 return OrchestratorText.detail(item, in: current, agents: server.state.agents, lastMessage: item.reviews == nil ? item.threadID.flatMap(server.lastAssistantText) : nil, firstReport: firstReport)
             }
             return OrchestratorText.board(current, agents: server.state.agents, spaces: server.state.spaces.filter { !$0.hidden }, home: server.state.agents.first { $0.id == id }?.spaceID)
-        case .dispatch(let drafts):
+        case .dispatch(let drafts, let callID):
             guard !current.stopped else { throw OrchestratorRefusal("The person stopped this work. Wait for them to write to you.") }
             let state = server.state
             guard let sender = state.agents.first(where: { $0.id == id }) else { throw OrchestratorRefusal("The lead is gone.") }
@@ -430,26 +463,92 @@ final class OrchestratorDesk {
             var ready: [(work: OrchestratorWork.Draft, after: [String])] = []
             for draft in drafts {
                 let space = try Self.space(draft.project, home: home, in: state)
+                let host = try await server.workerDestination(draft.host?.trimmingCharacters(in: .whitespacesAndNewlines), parent: id)
+                if draft.speed != nil, host != "local" {
+                    throw OrchestratorRefusal("Service tiers require a local worker. Choose local or omit the speed.")
+                }
                 var model = draft.model
                 if draft.speed == .fast {
                     model = model ?? sender.model.map { (sender.engine ?? .pi).qualified($0) } ?? hosting.defaults().model
                 }
                 ready.append((.init(title: draft.title, brief: draft.brief, kind: draft.kind ?? .change, spaceID: space, model: model,
-                                    thinking: draft.thinking, speed: draft.speed, reviews: draft.reviews, baseBranch: draft.baseBranch), draft.after ?? []))
+                                    thinking: draft.thinking, speed: draft.speed, reviews: draft.reviews, host: host, baseBranch: draft.baseBranch), draft.after ?? []))
             }
             guard !ready.isEmpty else { throw OrchestratorRefusal("Name at least one piece of work.") }
-            // Dry-run even dependency and review accounting before the first confirmation.
-            let pinned = ready.contains { $0.work.speed == .fast }
-            var preview = current
-            if pinned { _ = try preview.dispatch(ready, at: Date()) }
-            for index in ready.indices where ready[index].work.speed == .fast {
+            let initial = ready
+            var knownReplay = false
+            if let callID {
+                let key = OrchestratorLead.receiptKey(callID)
+                if current.dispatchReceipts?[key] != nil {
+                    knownReplay = true
+                } else if current.dispatchWitness != nil || (current.dispatchReceipts?.count ?? 0) >= DispatchHistory.LeadLookup.inlineLimit {
+                    let directory = server.supportDirectory
+                    let lookup = try await Task.detached {
+                        try DispatchHistory.LeadLookup(current, owner: id, call: callID, directory: directory)
+                    }.value
+                    knownReplay = lookup.prior != nil
+                }
+            }
+            // Preflight on a copy so a failed lookup cannot charge a review
+            // round or publish any siblings. Replays don't perform a new lookup.
+            var discovered: [Int: OrchestratorPullRequest] = [:]
+            if !knownReplay {
+                for (draft, _) in initial {
+                    guard let source = draft.reviews, let work = current[source], let remote = work.placement?.remote else { continue }
+                    guard let project = state.spaces.first(where: { $0.id == draft.spaceID }), work.spaceID == project.id,
+                          work.state == .inReview, let repository = work.repository,
+                          let dependency = FleetWorkerDependency(work: source, remote: remote),
+                          await verifiesSource(dependency, owner: id, target: remote.hostID, project: project, repository: repository),
+                          let pr = await server.pullRequestLinks?.workerReview(branch: dependency.branch, cwd: repository.path),
+                          pr.isOpen, pr.ref.kind == .pullRequest, "github.com/" + pr.ref.repo.lowercased() == repository.key,
+                          pr.headRefName == dependency.branch, pr.headRefOid == dependency.head else {
+                        throw OrchestratorRefusal("Cannot verify W\(source)'s result as the open pull request head.")
+                    }
+                    discovered[source] = .init(number: pr.ref.number, url: pr.ref.url, merged: false, head: pr.headRefOid)
+                }
+            }
+            let remoteReviews = discovered
+            var validationPreview = current
+            let validationNumbers = knownReplay ? [] : try validationPreview.dispatchAfterLookup(initial, callID: callID, remoteReviews: remoteReviews, at: Date())
+            // A restored board receipt alone is not evidence of execution.
+            // Validate after edges against the live ledger before saving siblings.
+            let checked = validationNumbers.compactMap { current[$0] == nil ? validationPreview[$0] : nil }.filter { item in
+                item.requestedHost != "local" && (item.reviews != nil || !item.after.isEmpty)
+            }
+            for item in checked {
+                guard let revision = try OrchestratorRevision.required(for: item, in: validationPreview, deferUnfinished: true) else { continue }
+                guard let project = state.spaces.first(where: { $0.id == item.spaceID }) else {
+                    throw OrchestratorRefusal("Missing dependency project.")
+                }
+                if item.reviews != nil {
+                    _ = try await revision.verifyReview(in: project, links: server.pullRequestLinks)
+                } else if let remote = revision.remote {
+                    guard let repository = revision.repository,
+                          let dependency = FleetWorkerDependency(work: revision.source, remote: remote),
+                          await verifiesSource(dependency, owner: id, target: remote.hostID, project: project, repository: repository) else {
+                        throw OrchestratorRefusal("Cannot confirm the original worker result and project.")
+                    }
+                } else {
+                    _ = try await Task.detached {
+                        guard let binding = OrchestratorRepository.verified(project) else {
+                            throw OrchestratorRefusal("Cannot verify the dependency project.")
+                        }
+                        return try revision.pin(in: binding.path, repoKey: binding.key)
+                    }.value
+                }
+            }
+            let projects = state.spaces.filter { space in checked.contains { $0.spaceID == space.id } }
+            // Dry-run dependency and review accounting before the first confirmation. A
+            // replay has already passed this check and must not ask for approval again.
+            let pinned = !knownReplay && ready.contains { $0.work.speed == .fast }
+            for index in ready.indices where !knownReplay && ready[index].work.speed == .fast {
                 guard let model = ready[index].work.model else { throw OrchestratorRefusal("Fast requires a pinned model.") }
                 ready[index].work.model = try await server.spawnModel(model).get()
                 try await server.validateFastSpawn(model: ready[index].work.model)
             }
             let asked = ready
-            preview = current
-            let proposed = pinned ? try preview.dispatch(asked, at: Date()) : []
+            var preview = current
+            let proposed = pinned ? try preview.dispatchAfterLookup(asked, callID: callID, remoteReviews: remoteReviews, at: Date()) : []
             var expectedScopes: [Int: (spaceID: SpaceID, scope: Approval, needsApproval: Bool)] = [:]
             for (offset, number) in proposed.enumerated() {
                 guard let item = preview[number], item.speed == .fast else { continue }
@@ -469,13 +568,19 @@ final class OrchestratorDesk {
                 }
             }
             let checkedScopes = expectedScopes
-            let (made, approved) = try await change(id) { lead, now -> ([OrchestratorWork], [(OrchestratorWork, Approval)]) in
-                guard !lead.stopped else {
-                    throw OrchestratorRefusal("The person stopped this work. Wait for them to write to you.")
+            let (numbers, made, approved) = try await change(id, dispatchCall: callID, checking: projects) { lead, now, prior -> ([Int], [OrchestratorWork], [(OrchestratorWork, Approval)]) in
+                guard !lead.stopped else { throw OrchestratorRefusal("The person stopped this work. Wait for them to write to you.") }
+                guard checked.isEmpty || lead == current else {
+                    throw OrchestratorRefusal("Work changed while validating the dependency. Refresh and retry.")
                 }
                 var next = lead
-                let numbers = try next.dispatch(asked, at: now)
+                let inlineReplay = callID.map { next.dispatchReceipts?[OrchestratorLead.receiptKey($0)] != nil } ?? false
+                let numbers = try next.dispatchAfterLookup(asked, callID: callID, archived: prior, remoteReviews: remoteReviews, at: now)
                 let items = numbers.compactMap { next[$0] }
+                if prior != nil || inlineReplay {
+                    lead = next
+                    return (numbers, items, [])
+                }
                 guard items.count == asked.count else {
                     throw OrchestratorRefusal("Work changed during dispatch. Check status before dispatching again.")
                 }
@@ -490,10 +595,13 @@ final class OrchestratorDesk {
                     }
                 }
                 lead = next
-                return (items, carry)
+                return (numbers, items, carry)
             }
             for (item, scope) in approved {
                 approvals[id, default: [:]][item] = scope
+            }
+            if numbers.count != made.count {
+                return "Already dispatched " + numbers.map { "W\($0)" }.joined(separator: ", ") + ". Older settled work has left the board."
             }
             pump(id)
             return "Dispatched " + made.map { item in
@@ -504,6 +612,9 @@ final class OrchestratorDesk {
         case .send(let work, let text):
             guard !current.stopped else { throw OrchestratorRefusal("The person stopped this work. Wait for them to write to you.") }
             guard let item = current[work] else { throw OrchestratorRefusal("There is no W\(work).") }
+            if let remote = item.placement?.remote {
+                throw OrchestratorRefusal("W\(work) is on \(remote.name). This host cannot send follow-ups to remote workers yet.")
+            }
             guard item.reviewStorageFailed != true else { throw OrchestratorReports.unavailable }
             guard let thread = item.threadID else { throw OrchestratorRefusal("W\(work) has no thread to write to. Dispatch new work instead.") }
             let name = server.state.agents.first { $0.id == id }?.name ?? "Orchestrator"
@@ -541,6 +652,7 @@ final class OrchestratorDesk {
                 throw OrchestratorRefusal("W\(work)'s pull request #\(item.pullRequest?.number ?? 0) is not merged. Merge it, or finish it as stopped or needs_you.")
             }
             try await change(id) { lead, now in try lead.settle(work, state, note: note, at: now) }
+            if let remote = item.placement?.remote, item.followsRemote { await cancelWorker(remote.dispatchID, parent: id) }
             if state != .needsYou, let thread = item.threadID {
                 if state == .stopped { server.stopThread(thread) }
                 await close(thread, of: id)
@@ -612,6 +724,10 @@ final class OrchestratorDesk {
             deliveryFence.resume(id)
             throw error
         }
+        await finishStop(id, threads: threads)
+    }
+
+    func finishStop(_ id: AgentID, threads: [AgentID]) async {
         pumping.remove(id)
         pumpGeneration[id] = nil
         pumpAgain.remove(id)
@@ -619,11 +735,19 @@ final class OrchestratorDesk {
         await server.cancelOrchestratorDeliveries(authorizedBy: id)
         for thread in threads { server.stopThread(thread) }
         server.stopThread(id)
+        for item in lead(id)?.work ?? [] where item.state == .stopped {
+            if let remote = item.placement?.remote { await cancelWorker(remote.dispatchID, parent: id) }
+        }
     }
 
     func resume(_ id: AgentID) async throws {
         let interrupted = try await change(id) { lead, now in lead.resume(at: now) }
         deliveryFence.resume(id)
+        await finishResume(id, interrupted: interrupted)
+    }
+
+    /// Remote Resume persists the decision in the same server-queue turn as authorization.
+    func finishResume(_ id: AgentID, interrupted: [OrchestratorWork]) async {
         pump(id)
         if !interrupted.isEmpty { _ = await deliver(OrchestratorText.resumed(interrupted), to: id) }
     }
@@ -688,13 +812,37 @@ final class OrchestratorDesk {
     private func start(_ item: OrchestratorWork, for id: AgentID, approval: Approval?) async {
         guard let sender = server.state.agents.first(where: { $0.id == id }), let current = sender.orchestrator else { return }
         let space = server.state.spaces.first { $0.id == item.spaceID }
+        let defaults = hosting.defaults()
+        let model = item.model ?? sender.model.map { sender.engine?.qualified($0) ?? $0 } ?? defaults.model
+        let localDetail: String
+        do {
+            switch try await startOnFleet(item, parent: sender, lead: current, space: space, model: model, defaults: defaults) {
+            case .submitted: return
+            case .local(let detail): localDetail = detail
+            }
+        } catch let wait as OrchestratorFlight.Deferred {
+            if item.detail != wait.reason {
+                await note(id) { lead, _ in
+                    guard let index = lead.work.firstIndex(where: { $0.id == item.id && $0.state == .waiting }) else { return }
+                    lead.work[index].detail = wait.reason
+                }
+            }
+            return
+        } catch {
+            let reason = String(describing: error)
+            await note(id) { lead, now in lead.refusePlacement(item.id, reason, at: now) }
+            tell(id)
+            return
+        }
         let thread = AgentID()
         let review = item.reviews.map { _ in ReviewDispatch(thread: thread, token: UUID()) }
         let branch = space.flatMap { GitWorktree.isRepo($0.path) ? "orchestrator/w\(item.id)-\(GitWorktree.generatedBranch())" : nil }
+        let repository = await Task.detached { space.flatMap(OrchestratorRepository.verified) }.value
         let assignment: OrchestratorWork
         do {
-            guard let claimed = try await change(id, { lead, now -> OrchestratorWork? in
+            guard let claimed = try await change(id, checking: [space].compactMap { $0 }, { lead, now -> OrchestratorWork? in
                 guard lead[item.id] == item else { return nil }
+                if item.reviews != nil, item.requestedHost != "local" { _ = try OrchestratorRevision.required(for: item, in: lead) }
                 // Its project is gone: fail inside this same mutation, so no running
                 // assignment is ever persisted on the way to the refusal.
                 guard let spaceName = space?.name else {
@@ -707,7 +855,7 @@ final class OrchestratorDesk {
                     lead.couldNotStart(item.id, thread: thread, "W\(item.id) must start from \(need), but \(spaceName) is not a git checkout.", at: now)
                     return nil
                 }
-                guard lead.claim(item.id, thread: thread, branch: branch, reviewToken: review?.token, at: now) else { return nil }
+                guard lead.claim(item.id, thread: thread, branch: branch, repository: repository, detail: localDetail, reviewToken: review?.token, at: now) else { return nil }
                 return lead[item.id]
             }) else { return }
             assignment = claimed
@@ -720,8 +868,6 @@ final class OrchestratorDesk {
         do {
             guard let space else { throw OrchestratorRefusal("Its project was removed from Shepherd.") }
             guard let create = server.onRemoteCreateAgent else { throw OrchestratorRefusal("This Mac can't start threads right now.") }
-            let defaults = hosting.defaults()
-            let model = item.model ?? sender.model.map { (sender.engine ?? .pi).qualified($0) } ?? defaults.model
             let scope = Approval(item, in: current, cwd: space.path)
             let prompt = OrchestratorText.brief(item, in: current)
             if item.speed == .fast {
@@ -752,6 +898,7 @@ final class OrchestratorDesk {
             request.openingReview = review
             request.startedBy = StartedBy(agentID: id, agentTitle: sender.name, at: Date().timeIntervalSince1970 * 1000, depth: sender.threadDepth + 1,
                                           asksFirst: server.startsAskingThreads(sender, in: server.state))
+            request.startedBy?.orchestratorWork = item.id
             request.worktreeBranch = branch
             if let head = item.reviewingHead {
                 guard branch != nil, GitWorktree.isCommitOID(head), let latest = lead(id), latest.isCurrentReviewer(item) else {
@@ -1720,6 +1867,33 @@ final class OrchestratorDesk {
         return false
     }
 
+    func pollRemotePulls() async {
+        for agent in leads {
+            for item in agent.orchestrator?.work ?? [] where item.placement?.remote != nil {
+                await refreshRemotePull(agent.id, item.id)
+            }
+        }
+    }
+
+    /// Join status, turn-end and periodic reads. Recheck the receipt inside
+    /// the serialized save; a follow-up or Stop can win while gh is running.
+    private func refreshRemotePull(_ id: AgentID, _ work: Int) async {
+        guard let read = server.pullRequestLinks?.workerRead, let current = lead(id), !current.stopped,
+              let item = current[work], let dispatch = item.placement?.remote?.dispatchID,
+              let request = RemoteWorkerPull(item) else { return }
+        if let active = workerReads[dispatch] { return await active.value }
+        let task = Task {
+            defer { workerReads[dispatch] = nil }
+            let seen = request.read(await read(request.command))
+            guard server.orchestratorDesk === self, var preview = lead(id),
+                  preview.observeRemotePull(item, seen, at: Date()) else { return }
+            if (try? await change(id, { lead, now in lead.observeRemotePull(item, seen, at: now) })) == true,
+               seen?.merged == true { pump(id) }
+        }
+        workerReads[dispatch] = task
+        await task.value
+    }
+
     func pullRequestLookupFailed(_ agent: AgentID) {
         guard let id = leadID(of: agent) else { return }
         let previous = noting
@@ -1928,8 +2102,30 @@ final class OrchestratorDesk {
 
     // MARK: Waking the lead
 
+    private var wakingForConsultations: [AgentID: Set<UUID>] = [:]
+
+    /// Same launch as ordinary result delivery, but never inject the question as
+    /// a user message. The server binds the live attempt after registration.
+    func wakeForConsultation(_ id: AgentID, ticket: UUID) {
+        let starting = wakingForConsultations[id] != nil
+        wakingForConsultations[id, default: []].insert(ticket)
+        guard !starting else { return }
+        Task { [weak self] in await self?.drainConsultationWakes(id) }
+    }
+
+    private func drainConsultationWakes(_ id: AgentID) async {
+        defer { wakingForConsultations[id] = nil }
+        // A successful spawn binds all concurrent waiters. A withdrawn ticket
+        // cannot authorize a spawn, but must not swallow another worker's wake.
+        while let ticket = wakingForConsultations[id]?.popFirst() {
+            guard server.orchestratorDesk === self, lead(id)?.stopped == false else { return }
+            guard await server.enqueueValue({ self.server.canWakeForConsultation(id, ticket: ticket) }) else { continue }
+            await server.startThreadPi(id, hosting: hosting, consultationTicket: ticket)
+        }
+    }
+
     /// Tells a resting lead everything new at once. A working one hears when its turn ends, so it is never interrupted by a result.
-    private func tell(_ id: AgentID, reconcile: Bool = false) {
+    func tell(_ id: AgentID, reconcile: Bool = false) {
         let agents = server.state.agents
         guard let agent = agents.first(where: { $0.id == id }), agent.canHearWork,
               let current = agent.orchestrator, !current.stopped else { return }
@@ -1970,6 +2166,9 @@ final class OrchestratorDesk {
                 for thread in threads {
                     group.addTask { await self.server.pullRequestLinks?.automaticRefresh(thread) }
                 }
+            }
+            for item in current.work where item.placement?.remote != nil {
+                await refreshRemotePull(id, item.id)
             }
             await noting?.value
             guard let current = lead(id), !current.stopped, current.updates.isEmpty else { return }
@@ -2241,6 +2440,12 @@ final class OrchestratorDesk {
         for leadAgent in leads {
             guard let current = leadAgent.orchestrator else { continue }
             for item in current.work {
+                if let remote = item.placement?.remote {
+                    if item.followsRemote || item.needsOutcomeValidation || item.state == .stopped || remote.result != nil {
+                        await workerChanged(leadAgent.id, remote.dispatchID)
+                    }
+                    continue
+                }
                 guard let thread = item.threadID else { continue }
                 guard let agent = agents[thread] else {
                     // A live launch still owns the reservation. After restart, a missing worker has no receipt

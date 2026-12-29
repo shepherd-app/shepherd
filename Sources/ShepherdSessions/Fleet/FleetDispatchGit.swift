@@ -25,6 +25,8 @@ enum FleetDispatchGit {
         var unpushed: Bool
         /// What was pinned: "HEAD", or the base or branch a thread the person started begins at (a bundle of its unpushed commits names it).
         var rev: String = "HEAD"
+        /// Private write-ahead intent. Only the exact failed status at the outbound revision can authorize replacement.
+        var workerCommitRetry: FleetDispatchRecord?
     }
 
     enum PinFailure: Error, Equatable {
@@ -164,9 +166,20 @@ enum FleetDispatchGit {
         return (rows.count - untracked, untracked)
     }
 
+    /// A worker receipt attests to the assigned ref only. Ordinary dispatch's
+    /// fallback to another published branch must never supply that proof.
+    static func workerBranchFacts(worktree: String?, branch: String?, start: String?) -> FleetBranchFacts? {
+        guard let worktree, let branch, let start, isCommit(start),
+              let current = run(["symbolic-ref", "--quiet", "HEAD"], in: worktree),
+              current.status == 0, current.output == "refs/heads/" + branch else { return nil }
+        let facts = branchFacts(worktree: worktree, branch: branch, start: start, assignedOnly: true)
+        guard let head = facts.head, isCommit(head) else { return nil }
+        return facts
+    }
+
     /// What the finished thread left on its branch, as the receiving host reads it. Compare with
     /// its merge base against the target, falling back to the pinned start when unavailable.
-    static func branchFacts(worktree: String?, branch: String, start: String?, comparison: String? = nil) -> FleetBranchFacts {
+    static func branchFacts(worktree: String?, branch: String, start: String?, comparison: String? = nil, assignedOnly: Bool = false) -> FleetBranchFacts {
         let changes = worktree.flatMap { uncommittedFiles(worktree: $0) }
         var facts = FleetBranchFacts(branch: branch, uncommittedModified: changes?.modified, uncommittedUntracked: changes?.untracked,
                                      uncommittedCheckFailed: changes == nil ? true : nil)
@@ -174,7 +187,7 @@ enum FleetDispatchGit {
         let assigned = committedBranchFacts(facts, worktree: worktree, start: start, comparison: comparison)
         let prefix = "refs/heads/"
         // Prefer the assigned branch unless it has no commits ahead and no ref on origin.
-        guard assigned.facts.ahead == 0, assigned.onOrigin == false,
+        guard !assignedOnly, assigned.facts.ahead == 0, assigned.onOrigin == false,
               let current = run(["symbolic-ref", "--quiet", "HEAD"], in: worktree), current.status == 0,
               current.output.hasPrefix(prefix), current.output != prefix + branch else { return assigned.facts }
         facts.branch = String(current.output.dropFirst(prefix.count))

@@ -472,7 +472,14 @@ extension SessionServer {
         (try? await launchSnapshot(for: config, engine: nil, provider: nil))?.inventory ?? LaunchInventory(choices: [])
     }
 
-    func launchSnapshot(for config: NewAgentConfig?, engine: AgentEngine?, provider: String?) async throws -> LaunchSource.Snapshot {
+    /// The whole inventory but for `skipping`: harnesses the caller will not have looked at (Fleet's report, which never starts a
+    /// managed harness's first look).
+    func launchInventory(skipping: Set<AgentEngine>) async -> LaunchInventory {
+        (try? await launchSnapshot(for: nil, engine: nil, provider: nil, skipping: skipping))?.inventory ?? LaunchInventory(choices: [])
+    }
+
+    func launchSnapshot(for config: NewAgentConfig?, engine: AgentEngine?, provider: String?,
+                        skipping: Set<AgentEngine> = []) async throws -> LaunchSource.Snapshot {
         await fleetCredentialFence()
         var sources: [LaunchSource] = []
         if engine == nil || engine == .pi {
@@ -486,7 +493,7 @@ extension SessionServer {
             piSource.executable = pi.engine.command.first ?? ""
             sources.append(piSource)
         }
-        for harness in harnesses.values where engine == nil || engine == harness.id {
+        for harness in harnesses.values where (engine == nil || engine == harness.id) && !skipping.contains(harness.id) {
             if engine == nil, let provider, harness.launchProviders?.contains(provider) == false { continue }
             let compatible = config.map(harness.runs) ?? true
             var source = harnessOffer.launchSource(harness.id, compatible: compatible, read: {
@@ -515,6 +522,10 @@ extension SessionServer {
 
     func launchAdmission(_ input: NewAgentConfig, id: AgentID) async throws -> Admission {
         var config = input
+        if config.movedFrom != nil || config.dispatchedFrom != nil {
+            guard config.serviceTier != .fast else { throw AgentStartFailure(message: "Fast requires local approval.") }
+            config.serviceTier = .standard
+        }
         if let id = config.sideChatOf {
             guard let parent = state.agents.first(where: { $0.id == id }) else {
                 throw AgentStartFailure(message: "The side chat’s parent is no longer available.")
@@ -527,37 +538,66 @@ extension SessionServer {
         if let engine, let prefix = parsed?.engine, engine != prefix {
             throw AgentStartFailure(message: LaunchInventory.Problem.conflictingHarness.localizedDescription)
         }
-        let session = config.piSessionID ?? id.rawValue
-        if !session.isEmpty, engine == nil || engine == .pi {
-            let cwd = (config.workingDirectory as NSString).expandingTildeInPath
-            let transcript = await Task.detached { [pi] in
-                PiResume.capture(session: session, cwd: cwd, root: pi.sessionsRoot)
-            }.value
-            if let transcript {
-                if harnessOffer.runtimeStore(for: .pi) != nil, !harnessOffer.isOn(.pi) {
+        if engine == nil || engine == .pi {
+            // A moved thread's resume was proven by its install (`resumesMovedPi`): the file on disk already carries this
+            // Mac's move note, which must never prove a resume itself. The install's proof and the model check's authority
+            // travel with it, revalidated where they are consumed. Otherwise the session on disk must prove it: a thread whose
+            // session is named by its own id carries no separate session id (`Agent.effectivePiSessionID`), so the reserved
+            // agent id is probed like any supplied one.
+            let transcript: PiResume?
+            let installedResume: Bool
+            let movedKey: LaunchProbes.Key?
+            if config.movedFrom != nil {
+                installedResume = config.resumesMovedPi
+                transcript = installedResume ? config.movedResumeProof : nil
+                movedKey = installedResume ? config.movedLaunchKey : nil
+            } else {
+                installedResume = false
+                movedKey = nil
+                let session = config.piSessionID ?? id.rawValue
+                if session.isEmpty {
+                    transcript = nil
+                } else {
+                    let cwd = (config.workingDirectory as NSString).expandingTildeInPath
+                    transcript = await Task.detached { [pi] in
+                        PiResume.capture(session: session, cwd: cwd, root: pi.sessionsRoot)
+                    }.value
+                }
+            }
+            if transcript != nil || installedResume {
+                if !harnessOffer.enabled(.pi) || (harnessOffer.runtimeStore(for: .pi) != nil && !harnessOffer.isOn(.pi)) {
                     throw AgentStartFailure(message: "Install or enable Pi to resume this thread.", kind: .harnessMissing)
                 }
                 config.model = parsed?.model.isEmpty == false ? parsed?.model : nil
-                return Admission(config: config, engine: .pi, key: nil, resume: transcript)
+                return Admission(config: config, engine: .pi, key: movedKey, resume: transcript)
             }
         }
         // A reserved agent ID also keys brand-new sessions. Only a supplied
-        // conversation ID requires history, even with a usable model.
-        if config.piSessionID != nil, engine == nil || engine == .pi {
+        // conversation ID requires history, even with a usable model. A moved thread's
+        // install already proved what arrived: a divider alone starts fresh, never refused.
+        if config.piSessionID != nil, config.movedFrom == nil, engine == nil || engine == .pi {
             throw AgentStartFailure(message: "The original Pi conversation is missing or has no usable history.")
         }
         // A Kestrel fork already has its own history. Other supplied conversations
         // need a usable Pi seed. Both routes still require live launch authority.
         var seedProof: PiResume?
         var native: KestrelResume?
-        if let supplied = config.piSessionID, !supplied.isEmpty, let engine, engine != .pi {
+        // A moved Kestrel thread whose session is named by its own id carries no separate session id: the reserved
+        // agent id addresses its installed conversation for the native check, like a supplied one.
+        var supplied = config.piSessionID
+        if (supplied == nil || supplied?.isEmpty == true), config.movedFrom != nil, engine == .kestrel {
+            supplied = config.reservedAgentID?.rawValue
+        }
+        if let supplied, !supplied.isEmpty, let engine, engine != .pi {
             let cwd = (config.workingDirectory as NSString).expandingTildeInPath
             if engine == .kestrel, let home = kestrelEngine?.home {
                 native = try await Task.detached {
                     try KestrelResume.capture(session: supplied, cwd: cwd, home: home)
                 }.value
             }
-            if native == nil {
+            // Moves never seed from a local file here: a moved thread without installed files starts fresh, like a
+            // divider-only Pi move, instead of reading whatever a previous id left behind.
+            if native == nil, config.movedFrom == nil {
                 seedProof = await Task.detached { [pi] in
                     PiResume.capture(session: supplied, cwd: cwd, root: pi.sessionsRoot)
                 }.value
@@ -612,20 +652,20 @@ extension SessionServer {
             return Admission(config: config, engine: choice.engine, key: key, resume: seedProof, kestrelResume: native)
         } catch let problem as LaunchInventory.Problem {
             if config.isAutomation { throw AgentStartFailure.admission(problem, config: config) }
-            guard let engine = required else { throw AgentStartFailure(message: problem.localizedDescription) }
+            guard let engine = required else { throw AgentStartFailure(message: problem.localizedDescription, launchProblem: problem) }
             let name = harnessName(engine)
             switch problem {
             case .disabled:
-                throw AgentStartFailure(message: "\(name) is off in Settings ▸ \(name). Enable it or choose another harness.")
+                throw AgentStartFailure(message: "\(name) is off in Settings ▸ \(name). Enable it or choose another harness.", launchProblem: problem)
             case .incompatible:
-                throw AgentStartFailure(message: "\(name) can't run this kind of thread. Choose a compatible harness.")
+                throw AgentStartFailure(message: "\(name) can't run this kind of thread. Choose a compatible harness.", launchProblem: problem)
             case .notInstalled, .checking:
                 let reason = (harnesses[engine] as? CodexHarness)?.discovery.snapshot?.reason
                     ?? (harnesses[engine] as? AntigravityHarness)?.discovery.snapshot?.reason
-                if let reason { throw AgentStartFailure(message: reason) }
+                if let reason { throw AgentStartFailure(message: reason, launchProblem: problem) }
             default: break
             }
-            throw AgentStartFailure(message: "\(name): \(problem.localizedDescription)")
+            throw AgentStartFailure(message: "\(name): \(problem.localizedDescription)", launchProblem: problem)
         }
     }
 
@@ -678,7 +718,8 @@ extension LaunchInventory {
         }.prefix(3).map(\.qualified)
         var message = "\(name) doesn’t offer \(requested ?? "the requested model")."
         if !examples.isEmpty { message += " Available IDs include \(examples.joined(separator: ", "))." }
-        return AgentStartFailure(message: message, cause: NativeStartCause(reason: .modelGone, harness: engine.rawValue, model: requested))
+        return AgentStartFailure(message: message, cause: NativeStartCause(reason: .modelGone, harness: engine.rawValue, model: requested),
+                                 launchProblem: .unavailable)
     }
 }
 
@@ -688,7 +729,7 @@ extension SessionServer {
     func refusal(of problem: LaunchInventory.Problem, model: String?) -> AgentStartFailure {
         let request = model.map(AgentEngine.parseLaunch)
         guard let engine = request?.engine, let reason = NativeStartCause.Reason(problem) else {
-            return AgentStartFailure(message: problem.localizedDescription)
+            return AgentStartFailure(message: problem.localizedDescription, launchProblem: problem)
         }
         let name = harnessName(engine)
         let message = switch reason {
@@ -699,7 +740,8 @@ extension SessionServer {
         default: problem.localizedDescription
         }
         return AgentStartFailure(message: message, kind: reason == .notInstalled ? .harnessMissing : .refused,
-                                 cause: NativeStartCause(reason: reason, harness: engine.rawValue, model: request?.model))
+                                 cause: NativeStartCause(reason: reason, harness: engine.rawValue, model: request?.model),
+                                 launchProblem: problem)
     }
 
     /// Retry of a thread whose first message was never read: its harness has to be able to run it now. A probe that can't tell

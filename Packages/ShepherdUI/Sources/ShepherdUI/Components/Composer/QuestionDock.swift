@@ -250,6 +250,7 @@ public struct SHQuestionDock: View {
     let pictures: [Int: SHQuestionPicture]
     let openBoard: ((Int) -> Void)?
     let fullScreen: ((Int) -> Void)?
+    let source: SHQuestionSource?
     let answer: (SHQuestionDockSelection) -> Void
     let skip: (() -> Void)?
     let hide: () -> Void
@@ -262,10 +263,12 @@ public struct SHQuestionDock: View {
                 focus: FocusState<SHQuestionDockField?>.Binding, enabled: Bool = true, answerEnabled: Bool,
                 keys: SHQuestionDockKeys = SHQuestionDockKeys(answer: "↩", hide: "Esc"),
                 pictures: [Int: SHQuestionPicture] = [:], openBoard: ((Int) -> Void)? = nil, fullScreen: ((Int) -> Void)? = nil,
+                source: SHQuestionSource? = nil,
                 answer: @escaping (SHQuestionDockSelection) -> Void, skip: (() -> Void)? = nil, hide: @escaping () -> Void) {
         self.pictures = pictures
         self.openBoard = openBoard
         self.fullScreen = fullScreen
+        self.source = source
         self.content = content
         _selection = selection
         self.focus = focus
@@ -281,6 +284,10 @@ public struct SHQuestionDock: View {
         VStack(alignment: .leading, spacing: 0) {
             SHQuestionHead(count: content.count, question: content.question, hideHelp: "Hide the question (\(keys.hide))",
                            leading: content.hasPictures ? SHQuestionPictureMetrics.macInset : nil, hide: hide)
+            if let source {
+                source.padding(.horizontal, content.hasPictures ? SHQuestionPictureMetrics.macInset : SHQuestionBoardMetrics.headInset.leading)
+                    .padding(.top, SH.Space.xs)
+            }
             if let details = content.details {
                 SHQuestionDetails(details).padding(SHQuestionBoardMetrics.headInset).padding(.top, SH.Space.s)
             }

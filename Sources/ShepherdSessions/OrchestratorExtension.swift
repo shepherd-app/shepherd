@@ -2,7 +2,7 @@ import Foundation
 import ShepherdProtocol
 
 /// Installs the extension an Orchestrator's own thread loads: its tools and its way of working. Nothing else about the thread
-/// differs, and the threads it dispatches to never load it.
+/// differs. An assigned worker loads only its consultation tool.
 public enum OrchestratorExtension {
     public static let environmentKey = "SHEPHERD_ORCHESTRATOR"
     private static let entry = "shepherd-orchestrator.ts", specName = "shepherd-orchestrator.json"
@@ -21,6 +21,7 @@ public enum OrchestratorExtension {
         struct Tool { let name: String, call: String, description: String, parameters: String }
         let instructions: String
         let tools: [Tool]
+        let worker: Tool
     }
 
     /// The one source of the tools and instructions, shared by pi and every other harness.
@@ -29,10 +30,12 @@ public enum OrchestratorExtension {
               let lines = root["instructions"] as? [String], let tools = root["tools"] as? [[String: Any]] else {
             preconditionFailure("Extensions/\(specName) is not readable")
         }
-        return Spec(instructions: lines.joined(separator: "\n"), tools: tools.map { tool in
+        func read(_ tool: [String: Any]) -> Spec.Tool {
             guard let name = tool["name"] as? String, let call = tool["call"] as? String, let description = tool["description"] as? String,
                   let parameters = tool["parameters"] as? [String: Any] else { preconditionFailure("Extensions/\(specName) has an incomplete tool") }
             return .init(name: name, call: call, description: description, parameters: ShepherdTools.jsonText(parameters))
-        })
+        }
+        guard let worker = root["worker"] as? [String: Any] else { preconditionFailure("Missing worker tool") }
+        return Spec(instructions: lines.joined(separator: "\n"), tools: tools.map(read), worker: read(worker))
     }()
 }
