@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import ShepherdCore
 import ShepherdProtocol
 @testable import ShepherdSessions
 
@@ -317,5 +318,139 @@ struct PiSessionPreviewTests {
 
         #expect(preview.messages.map(\.entryID) == (try served(messages, like: preview)).map(\.entryID))
         #expect(preview.messages.contains { $0.entryID == "user:1" })
+    }
+}
+
+/// A move's transcript validation: what the receiver checks before installing the bytes,
+/// and what it reads back after, in scratch fixtures. Preview and copy-transcript suites
+/// cover rendering; this covers only the install boundary.
+struct PiMoveHistoryTests {
+    private static let sessionID = "move-history-session"
+    private static let validPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+
+    private func runMove(_ body: String, sessionID: String = sessionID) throws
+        -> (dir: URL, sourceResumes: Bool, installed: Bool, dest: URL?, reopenResumes: Bool, remove: () -> Void) {
+        let dir = try makeTempDirectory()
+        let cwd = dir.appendingPathComponent("work", isDirectory: true)
+        let root = dir.appendingPathComponent("sessions", isDirectory: true)
+        try FileManager.default.createDirectory(at: cwd, withIntermediateDirectories: true)
+        let source = dir.appendingPathComponent("source.jsonl")
+        let header = #"{"type":"session","version":3,"id":"\#(sessionID)","timestamp":"2026-09-24T00:00:00.000Z","cwd":"/origin"}"#
+        try Data((header + "\n" + body + "\n").utf8).write(to: source)
+        let sourceResumes = PiSessionFile.hasMoveHistory(source, sessionID: sessionID)
+        let installed = PiSessionFile.install(source, sessionID: sessionID, cwd: cwd.path, sessionsRoot: root, note: "Moved to Mac mini")
+        let dest = PiSessionFile.file(sessionID: sessionID, cwd: cwd.path, sessionsRoot: root)
+        let reopenResumes = dest.map { PiSessionFile.hasMoveHistory($0, sessionID: sessionID) } ?? false
+        return (dir, sourceResumes, installed, dest, reopenResumes, { try? FileManager.default.removeItem(at: dir) })
+    }
+
+    /// A turn the host's origins mark as a thread's report: the text it said still proves the
+    /// history across the move, and the report stays attributed to the moved turn.
+    @Test func reportAttributedHistorySurvivesTheMove() throws {
+        let head = "[Shepherd: news of dispatched work.]\n\n", prompt = head + "Fixed the fold.\n"
+        let report = NativeWorkReport(work: 14, title: "Fix folding", status: .finished, body: "Fixed the fold.\n",
+                                      threadID: nil, pullRequestNumber: nil, clippedSummary: nil)
+        let batch = NativeWorkReportBatch(prompt: prompt, reports: [(head.utf8.count, report)])
+        let entry: [String: Any] = ["type": "message", "id": "m", "parentId": NSNull(),
+                                    "message": ["role": "user", "content": prompt, "timestamp": 1001]]
+        let body = String(decoding: try JSONSerialization.data(withJSONObject: entry, options: [.sortedKeys]), as: UTF8.self)
+        let outcome = try runMove(body)
+        defer { outcome.remove() }
+        #expect(outcome.sourceResumes, "report prompt before install")
+        #expect(outcome.installed, "the move keeps it")
+        let dest = try #require(outcome.dest)
+        #expect(outcome.reopenResumes, "report prompt on reopen")
+
+        let origins = outcome.dir.appendingPathComponent("thread-origins", isDirectory: true)
+        let store = ThreadOriginStore(directory: origins)
+        var saved = ThreadOriginStore.Record()
+        saved.workReportBatch = batch
+        store.save(sessionID: Self.sessionID, records: [("user:1001", saved)],
+                   generation: store.loadSession(sessionID: Self.sessionID).generation)
+        store.flush()
+
+        #expect(PiSessionFile.transcript(file: dest, sessionID: Self.sessionID, origins: origins)?
+            .contains("reports: W14 Fix folding") == true, "report attribution survives the move")
+    }
+
+    /// Valid metadata and a recomputed-valid checksum, but the compressed bytes lie: only decoding the pixels rejects it.
+    @Test func corruptPixelsWithValidHeadersCannotProveResume() throws {
+        let png = try #require(Data(base64Encoded: Self.validPNG))
+        #expect(png.count == 68)
+        let corrupt = try #require(Self.pngFlippingFirstIDATByte(png))
+        let body = #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":[{"type":"image","mimeType":"image/png","data":"\#(corrupt.base64EncodedString())"}]}}"#
+        let outcome = try runMove(body)
+        defer { outcome.remove() }
+        #expect(!outcome.sourceResumes, "corrupt pixels before install")
+        let dest = try #require(outcome.dest)
+        #expect(!outcome.reopenResumes, "corrupt pixels on reopen")
+
+        let source = outcome.dir.appendingPathComponent("source.jsonl")
+        let before = try Data(contentsOf: source)
+        #expect(!PiSessionFile.hasMoveHistory(source, sessionID: Self.sessionID))
+        #expect(try Data(contentsOf: source) == before, "validation never writes")
+        #expect(try Data(contentsOf: dest).count > 0, "the bytes are kept; only the resume is refused")
+    }
+
+    /// Same flipped byte, but the stale checksum convicts it before the pixels are even decoded.
+    @Test func corruptChecksumCannotProveResume() throws {
+        let png = try #require(Data(base64Encoded: Self.validPNG))
+        let corrupt = try #require(Self.pngFlippingFirstIDATByte(png, recomputeChecksum: false))
+        let body = #"{"type":"message","id":"m","parentId":null,"message":{"role":"user","content":[{"type":"image","mimeType":"image/png","data":"\#(corrupt.base64EncodedString())"}]}}"#
+        let outcome = try runMove(body)
+        defer { outcome.remove() }
+        #expect(!outcome.sourceResumes, "stale checksum before install")
+        #expect(!outcome.reopenResumes, "stale checksum on reopen")
+    }
+
+    /// A session id that is not the thread's: the import is refused and leaves no sessions behind.
+    @Test func anInvalidImportWritesNothing() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cwd = dir.appendingPathComponent("work", isDirectory: true)
+        let root = dir.appendingPathComponent("sessions", isDirectory: true)
+        try FileManager.default.createDirectory(at: cwd, withIntermediateDirectories: true)
+        let source = dir.appendingPathComponent("source.jsonl")
+        try Data(#"{"type":"session","version":3,"id":"someone-else","timestamp":"2026-09-24T00:00:00.000Z","cwd":"/origin"}"#.utf8).write(to: source)
+
+        #expect(!PiSessionFile.hasMoveHistory(source, sessionID: Self.sessionID), "another session proves nothing")
+        #expect(!PiSessionFile.hasMoveHistory(source, sessionID: "someone-else"), "a header alone is no history")
+        #expect(!PiSessionFile.install(source, sessionID: Self.sessionID, cwd: cwd.path, sessionsRoot: root, note: nil),
+                "invalid import is refused")
+        #expect((try? FileManager.default.contentsOfDirectory(atPath: root.path))?.isEmpty ?? true,
+                "a refused import leaves no sessions behind")
+    }
+
+    /// `png` with the first IDAT data byte (offset 41) flipped and the chunk checksum recomputed: headers and CRC pass,
+    /// the zlib header doesn't decode.
+    private static func pngFlippingFirstIDATByte(_ png: Data, recomputeChecksum: Bool = true) -> Data? {
+        guard png.count > 8, png[0..<8].elementsEqual([137, 80, 78, 71, 13, 10, 26, 10] as [UInt8]) else { return nil }
+        var out = png
+        var at = 8
+        while at + 8 <= out.count {
+            let length = Int(out[at]) << 24 | Int(out[at + 1]) << 16 | Int(out[at + 2]) << 8 | Int(out[at + 3])
+            guard length >= 0, at + 12 + length <= out.count else { return nil }
+            if out[(at + 4)..<(at + 8)].elementsEqual("IDAT".utf8) {
+                guard length >= 1, at + 8 == 41 else { return nil }
+                out[at + 8] ^= 0xFF
+                if recomputeChecksum {
+                    let checksum = Self.crc32(out[(at + 4)..<(at + 8 + length)])
+                    for i in 0..<4 { out[at + 8 + length + i] = UInt8((checksum >> (24 - 8 * i)) & 0xFF) }
+                }
+                return out
+            }
+            at += 12 + length
+        }
+        return nil
+    }
+
+    /// IEEE CRC-32, as PNG chunks carry it.
+    private static func crc32(_ bytes: Data) -> UInt32 {
+        var crc: UInt32 = 0xFFFF_FFFF
+        for byte in bytes {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 { crc = (crc & 1) == 1 ? (crc >> 1) ^ 0xEDB8_8320 : crc >> 1 }
+        }
+        return crc ^ 0xFFFF_FFFF
     }
 }

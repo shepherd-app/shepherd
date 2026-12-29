@@ -1,7 +1,10 @@
+import Compression
 import CryptoKit
 import Foundation
+import ImageIO
 import ShepherdProtocol
 import ShepherdRemote
+import UniformTypeIdentifiers
 
 /// Pi's on-disk session files in Shepherd's own pi home, from Shepherd's side. "Your pi" (the
 /// user's own) is only ever read, to adopt an agent's conversation once (`adopt`).
@@ -366,6 +369,404 @@ public enum PiSessionFile {
             ShepherdLog.info("couldn't install session \(sessionID) in \(directory.path): \(error)")
             return false
         }
+    }
+
+    // MARK: - Move history validation
+
+    /// Whether the session file holds a conversation pi resumes: a header for `sessionID`
+    /// and a branch with something said (text, a valid image, opaque reasoning, a tool call
+    /// or result, or a summary). Reads only; never writes. The receiver checks the bytes
+    /// before installing them, and the installed file after, so a corrupt or empty import
+    /// never counts as a resume. File work: call it off the main actor.
+    static func hasMoveHistory(_ file: URL, sessionID: String) -> Bool {
+        guard let data = try? Data(contentsOf: file), let first = data.firstIndex(of: 10), let last = data.lastIndex(of: 10),
+              let header = try? JSONSerialization.jsonObject(with: data[..<first]) as? [String: Any],
+              header["type"] as? String == "session", header["id"] as? String == sessionID,
+              let body = linkedMoveBody(data[first...last]) else { return false }
+        return moveHistory(body)
+    }
+
+    private static func isMoveMarker(_ row: [String: Any]) -> Bool {
+        row["type"] as? String == "custom_message" && row["customType"] as? String == "shepherd.move"
+    }
+
+    /// Makes implicit legacy linear links and unparented prior `shepherd.move` dividers
+    /// explicit so neither a prior move divider nor a new one hides genuine earlier history.
+    /// Never joins separate non-move roots (an explicit null parent) or rewrites a tree's branches.
+    private static func linkedMoveBody(_ body: Data) -> Data? {
+        let lines = body.split(separator: 10, omittingEmptySubsequences: false).dropFirst().dropLast()
+        var parsed: [(index: Data.Index, row: [String: Any])] = []
+        var usedIDs: Set<String> = []
+        for line in lines {
+            guard let row = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                  row["type"] as? String != "session" else { continue }
+            if let id = row["id"] as? String, !id.isEmpty { usedIDs.insert(id) }
+            parsed.append((line.startIndex, row))
+        }
+        guard !parsed.isEmpty else { return body }
+
+        func freshID() -> String {
+            while true {
+                let candidate = String(UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(8))
+                if usedIDs.insert(candidate).inserted { return candidate }
+            }
+        }
+
+        var updated: [Data.Index: [String: Any]] = [:]
+        var inLegacyPrefix = true
+        var lastID: String?
+        var seenFirst = false
+
+        for (index, original) in parsed {
+            var row = original
+            var modified = false
+            let moveMarker = isMoveMarker(row)
+            let existingID = (row["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let parentValue = row["parentId"]
+
+            if let parentID = parentValue as? String, !parentID.isEmpty {
+                if !(moveMarker && parentID == lastID) { inLegacyPrefix = false }
+                if existingID == nil, moveMarker {
+                    let id = freshID()
+                    row["id"] = id
+                    modified = true
+                    lastID = id
+                } else if let existingID {
+                    lastID = existingID
+                }
+            } else if parentValue is NSNull {
+                if moveMarker, let previous = lastID {
+                    // A prior move divider must never start a detached root that hides earlier history.
+                    let id = existingID ?? freshID()
+                    if existingID == nil { row["id"] = id }
+                    row["parentId"] = previous
+                    modified = true
+                    lastID = id
+                } else if !seenFirst {
+                    if let existingID {
+                        lastID = existingID
+                    } else {
+                        let id = freshID()
+                        row["id"] = id
+                        modified = true
+                        lastID = id
+                    }
+                } else {
+                    // Explicit separate root on a non-move entry: preserve branch isolation.
+                    inLegacyPrefix = false
+                    if let existingID { lastID = existingID }
+                }
+            } else {
+                if moveMarker {
+                    let id = existingID ?? freshID()
+                    if existingID == nil { row["id"] = id }
+                    row["parentId"] = lastID ?? NSNull()
+                    modified = true
+                    lastID = id
+                } else if inLegacyPrefix {
+                    let id = existingID ?? freshID()
+                    if existingID == nil { row["id"] = id }
+                    row["parentId"] = lastID ?? NSNull()
+                    modified = true
+                    lastID = id
+                } else if let existingID {
+                    lastID = existingID
+                }
+            }
+
+            seenFirst = true
+            if modified { updated[index] = row }
+        }
+
+        guard !updated.isEmpty else { return body }
+        var result = Data("\n".utf8)
+        for line in lines {
+            if let row = updated[line.startIndex] {
+                guard let encoded = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys, .withoutEscapingSlashes]) else { return nil }
+                result += encoded
+            } else {
+                result += line
+            }
+            result.append(10)
+        }
+        return result
+    }
+
+    /// Whether the linked body holds a resume on pi's branch: plain text export omits
+    /// images, reasoning and tool traffic, and a display-only move note is not a turn.
+    private static func moveHistory(_ body: Data) -> Bool {
+        let lines = body.split(separator: 10)
+        var rows: [(id: String, row: [String: Any], line: Data.SubSequence)] = []
+        for line in lines {
+            guard let row = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                  row["type"] as? String != "session",
+                  let id = row["id"] as? String, !id.isEmpty else { continue }
+            rows.append((id, row, line))
+        }
+        guard !rows.isEmpty else { return false }
+        // pi's entries form a tree once the conversation has branched; older files carry no
+        // parent links, and then every entry is on the one branch.
+        var branch: [(row: [String: Any], line: Data.SubSequence)] = []
+        if rows.contains(where: { $0.row["parentId"] is String }) {
+            var byID: [String: (row: [String: Any], line: Data.SubSequence)] = [:]
+            for entry in rows { byID[entry.id] = (entry.row, entry.line) }
+            var cursor: String? = rows.last?.id
+            var seen: Set<String> = []
+            while let id = cursor, let entry = byID[id], seen.insert(id).inserted {
+                branch.append(entry)
+                cursor = entry.row["parentId"] as? String
+            }
+            branch = branch.reversed()
+        } else {
+            branch = rows.map { ($0.row, $0.line) }
+        }
+        // A context edit replaces its target's content, or deletes the target when null.
+        var edits: [String: [String: Any]?] = [:]
+        for entry in branch where entry.row["type"] as? String == "context_edit" {
+            guard let target = entry.row["targetId"] as? String, entry.row.keys.contains("replacement") else { continue }
+            edits[target] = entry.row["replacement"] as? [String: Any]
+        }
+        let decoder = JSONDecoder()
+        for entry in branch {
+            guard let id = entry.row["id"] as? String else { continue }
+            if let edit = edits[id] {
+                // A deleted target says nothing.
+                guard let replacement = edit,
+                      let messageDict = entry.row["message"] as? [String: Any],
+                      let messageData = try? JSONSerialization.data(withJSONObject: messageDict),
+                      var message = try? decoder.decode(RPCMessage.self, from: messageData),
+                      ["user", "assistant", "toolResult", "custom"].contains(message.role),
+                      let blocks = replacementBlocks(replacement),
+                      let replacementData = try? JSONSerialization.data(withJSONObject: replacement) else { continue }
+                message.content = blocks
+                if moveMessageResumes(message, rawLine: replacementData[...], isEdited: true) { return true }
+                continue
+            }
+            switch entry.row["type"] as? String {
+            case "message":
+                guard let messageDict = entry.row["message"] as? [String: Any],
+                      let messageData = try? JSONSerialization.data(withJSONObject: messageDict),
+                      let message = try? decoder.decode(RPCMessage.self, from: messageData) else { continue }
+                if moveMessageResumes(message, rawLine: entry.line, isEdited: false) { return true }
+            case "compaction", "branch_summary":
+                if isPresent(entry.row["summary"] as? String) { return true }
+            default:
+                continue
+            }
+        }
+        return false
+    }
+
+    /// An edit's replacement content: a string is one text block, anything else decodes as blocks.
+    private static func replacementBlocks(_ replacement: [String: Any]) -> [RPCContentBlock]? {
+        if let text = replacement["content"] as? String { return [.text(text)] }
+        guard let blocks = replacement["content"] as? [[String: Any]],
+              let data = try? JSONSerialization.data(withJSONObject: blocks),
+              let decoded = try? JSONDecoder().decode([RPCContentBlock].self, from: data) else { return nil }
+        return decoded
+    }
+
+    private static func moveMessageResumes(_ message: RPCMessage, rawLine: Data.SubSequence, isEdited: Bool) -> Bool {
+        func present(_ value: String?) -> Bool { isPresent(value) }
+        switch message.role {
+        case "compactionSummary", "branchSummary": return present(message.summary)
+        case "toolResult": guard present(message.toolName), present(message.toolCallId) else { return false }
+        case "user", "assistant": break
+        default: return false
+        }
+        let hasBlock = message.content.contains { block in
+            switch block {
+            case .text(let text): return present(text)
+            case .thinking(let text):
+                return message.role == "assistant" && present(text) && text != RPCContentBlock.redactedThinkingPlaceholder
+            case .toolCall(let id, let name, let arguments):
+                guard message.role == "assistant", present(id), present(name), case .object? = arguments else { return false }
+                return true
+            case .image(let type, let data, let ref):
+                return isValidHistoryImage(mimeType: type, base64: data, ref: ref)
+            case .unknown: return false
+            }
+        }
+        return hasBlock || (message.role == "assistant" && hasValidOpaqueThinking(in: rawLine, isEdited: isEdited))
+    }
+
+    private static func isPresent(_ value: String?) -> Bool {
+        value?.contains(where: { !$0.isWhitespace }) == true
+    }
+
+    private static let rawThinkingDecoder = JSONDecoder()
+
+    /// Plaintext reasoning field names pi-ai's `openai-completions` stores in `thinkingSignature`
+    /// alongside streamed reasoning deltas; with empty `thinking`, they carry no opaque reasoning.
+    private static let plaintextReasoningSignatureFields: Set<String> = [
+        "reasoning_content",
+        "reasoning",
+        "reasoning_text",
+    ]
+
+    private struct RawContentEnvelope: Decodable {
+        let message: RawMessage?
+        let replacement: RawReplacement?
+
+        struct RawMessage: Decodable {
+            let content: [RawThinkingBlock]?
+            private enum CodingKeys: String, CodingKey { case content }
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                content = try? c.decodeIfPresent([RawThinkingBlock].self, forKey: .content)
+            }
+        }
+
+        struct RawReplacement: Decodable {
+            let content: [RawThinkingBlock]?
+            private enum CodingKeys: String, CodingKey { case content }
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                content = try? c.decodeIfPresent([RawThinkingBlock].self, forKey: .content)
+            }
+        }
+
+        struct RawThinkingBlock: Decodable {
+            let isValidOpaqueThinking: Bool
+
+            private enum CodingKeys: String, CodingKey { case type, thinking, thinkingSignature, redacted }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                guard (try? c.decodeIfPresent(String.self, forKey: .type)) == "thinking" else {
+                    isValidOpaqueThinking = false
+                    return
+                }
+                do {
+                    _ = try c.decodeIfPresent(String.self, forKey: .thinking)
+                    let signature = try c.decodeIfPresent(String.self, forKey: .thinkingSignature)
+                    _ = try c.decodeIfPresent(Bool.self, forKey: .redacted)
+                    isValidOpaqueThinking = signature.map(PiSessionFile.isValidOpaqueThinkingSignature) ?? false
+                } catch {
+                    isValidOpaqueThinking = false
+                }
+            }
+        }
+    }
+
+    private static func hasValidOpaqueThinking(in rawLine: Data.SubSequence?, isEdited: Bool) -> Bool {
+        guard let rawLine,
+              let envelope = try? rawThinkingDecoder.decode(RawContentEnvelope.self, from: rawLine) else { return false }
+        let blocks = isEdited ? envelope.replacement?.content : envelope.message?.content
+        return blocks?.contains(where: \.isValidOpaqueThinking) == true
+    }
+
+    /// Validates opaque/encrypted `thinkingSignature` values per Pi's provider schemas:
+    /// - OpenAI Responses JSON reasoning object with non-empty `encrypted_content`
+    /// - OpenRouter / chat-completions JSON array with a `reasoning.encrypted` item with non-empty `data`
+    /// - Provider opaque tokens (Anthropic `redacted_thinking` / omitted display, Gemini/Bedrock signatures)
+    /// Rejects empty, whitespace, plaintext field-name markers, and malformed/empty JSON structures.
+    private static func isValidOpaqueThinkingSignature(_ signature: String) -> Bool {
+        let trimmed = signature.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if trimmed.hasPrefix("{") {
+            guard let item = try? JSONSerialization.jsonObject(with: Data(trimmed.utf8)) as? [String: Any],
+                  item["type"] as? String == "reasoning",
+                  let encrypted = item["encrypted_content"] as? String else { return false }
+            return encrypted.contains(where: { !$0.isWhitespace })
+        }
+        if trimmed.hasPrefix("[") {
+            guard let details = try? JSONSerialization.jsonObject(with: Data(trimmed.utf8)) as? [[String: Any]] else { return false }
+            return details.contains { detail in
+                guard detail["type"] as? String == "reasoning.encrypted",
+                      let data = detail["data"] as? String else { return false }
+                return data.contains(where: { !$0.isWhitespace })
+            }
+        }
+        guard !trimmed.contains(where: \.isWhitespace),
+              !plaintextReasoningSignatureFields.contains(trimmed),
+              trimmed != "null", trimmed != "true", trimmed != "false",
+              !trimmed.hasPrefix("\""), !trimmed.hasPrefix("}"), !trimmed.hasPrefix("]") else { return false }
+        return true
+    }
+
+    /// Validates an image content block: either a valid `RPCImageRef` (when `base64` is absent), or
+    /// real raster image bytes whose decoded format matches `mimeType` (and any accompanying `ref`).
+    /// Bounded before anything allocates: an over-long payload never decodes.
+    private static func isValidHistoryImage(mimeType: String, base64: String, ref: RPCImageRef?) -> Bool {
+        guard NativeImage.threadMimeTypes.contains(mimeType) else { return false }
+        if base64.isEmpty {
+            guard let ref else { return false }
+            return ThreadImages.named(mimeType: mimeType, ref: ref) != nil
+        }
+        guard base64.utf8.count <= (NativeImage.maxBytes * 4 / 3) + 8,
+              let bytes = Data(base64Encoded: base64), !bytes.isEmpty,
+              let decoded = decodedImageProperties(bytes), decoded.mimeType == mimeType else { return false }
+        if let ref {
+            guard let named = ThreadImages.named(mimeType: mimeType, ref: ref),
+                  named.byteCount == bytes.count,
+                  named.width == decoded.width,
+                  named.height == decoded.height else { return false }
+            let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            guard named.hash == hash else { return false }
+        }
+        return true
+    }
+
+    private static func decodedImageProperties(_ data: Data) -> (mimeType: String, width: Int, height: Int)? {
+        guard data.count <= NativeImage.maxBytes,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetCount(source) > 0,
+              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
+              let detected = CGImageSourceGetType(source) as String?,
+              let mimeType = UTType(detected)?.preferredMIMEType,
+              NativeImage.threadMimeTypes.contains(mimeType),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              NativeImage.fitsPixelBound(width: width, height: height),
+              // ImageIO forgives a bad checksum or zlib header, so PNGs face a strict stream check too: headers and
+              // checksums alone still don't prove the pixels. Bounded by the byte count and pixel dimensions above.
+              mimeType != "image/png" || Self.pngStreamIsIntact(data, width: width, height: height),
+              // Headers alone don't prove an image: the compressed pixels must decode. Bounded above by the byte
+              // count and the pixel dimensions, off the main actor with the rest of install validation.
+              CGImageSourceCreateImageAtIndex(source, 0, nil) != nil else { return nil }
+        return (mimeType, width, height)
+    }
+
+    /// A PNG's compressed stream, strictly: every chunk's checksum verifies, and the IDAT payload inflates under a
+    /// strict decoder into the bounded pixel buffer. Catches corrupt pixels a lenient decoder would still draw.
+    private static func pngStreamIsIntact(_ data: Data, width: Int, height: Int) -> Bool {
+        guard data.count > 8, data[0..<8].elementsEqual([137, 80, 78, 71, 13, 10, 26, 10] as [UInt8]) else { return false }
+        var payload = Data()
+        var at = 8
+        while at + 12 <= data.count {
+            let length = Int(data[at]) << 24 | Int(data[at + 1]) << 16 | Int(data[at + 2]) << 8 | Int(data[at + 3])
+            guard length >= 0, at + 12 + length <= data.count else { return false }
+            guard Self.crc32(data[(at + 4)..<(at + 8 + length)]) == Self.uint32(data, at: at + 8 + length) else { return false }
+            if data[(at + 4)..<(at + 8)].elementsEqual("IDAT".utf8) { payload.append(data[(at + 8)..<(at + 8 + length)]) }
+            if data[(at + 4)..<(at + 8)].elementsEqual("IEND".utf8) { break }
+            at += 12 + length
+        }
+        guard !payload.isEmpty else { return false }
+        // A scanline per row plus filter bytes, at most four bytes a pixel: the strict decode can't outgrow the pixels.
+        let bound = height + width * height * 4 + 64
+        var decoded = Data(count: bound)
+        let inflated = decoded.withUnsafeMutableBytes { dst in
+            payload.withUnsafeBytes { src in
+                compression_decode_buffer(dst.baseAddress!, bound, src.baseAddress!, payload.count, nil, COMPRESSION_ZLIB)
+            }
+        }
+        return inflated > 0
+    }
+
+    /// IEEE CRC-32, as PNG chunks carry it.
+    private static func crc32(_ bytes: Data) -> UInt32 {
+        var crc: UInt32 = 0xFFFF_FFFF
+        for byte in bytes {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 { crc = (crc & 1) == 1 ? (crc >> 1) ^ 0xEDB8_8320 : crc >> 1 }
+        }
+        return crc ^ 0xFFFF_FFFF
+    }
+
+    private static func uint32(_ data: Data, at offset: Int) -> UInt32 {
+        UInt32(data[offset]) << 24 | UInt32(data[offset + 1]) << 16 | UInt32(data[offset + 2]) << 8 | UInt32(data[offset + 3])
     }
 
     /// What was said in a session, oldest first, as "user: …" and "assistant: …" paragraphs: the
