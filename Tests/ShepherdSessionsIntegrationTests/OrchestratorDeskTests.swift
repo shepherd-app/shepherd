@@ -1423,6 +1423,81 @@ struct OrchestratorDeskTests {
         #expect(s.record.updates.allSatisfy { !$0.text.contains("Individual quota reached") })
     }
 
+    @Test func earlyQuotaFallbackProgressSurvivesCreateCallbackReturn() async throws {
+        let fallback = "anthropic/claude-sonnet"
+        let catalog = ModelListing(models: ["stub/model-a", fallback], defaultModel: "stub/model-a")
+        let s = try await Setup(modelCatalog: { catalog })
+        let allowCallback = Gate(), callbackReady = Gate(), callbackReturned = Gate()
+        let atDelivery = OrchestratorStageGate()
+        defer {
+            allowCallback.open()
+            atDelivery.open()
+            s.stop()
+        }
+        let server = s.h.server
+        _ = try await s.desk.perform(.setFallbacks(models: [fallback]), from: s.lead)
+        let create = Unchecked(value: try #require(server.onRemoteCreateAgent))
+        let calls = Locked(0)
+        let created = Locked(AgentID?.none)
+        server.onRemoteCreateAgent = { request, completion in
+            calls.withValue { $0 += 1 }
+            let done = Unchecked(value: completion)
+            create.value(request) { result in
+                if case .success(let thread) = result { created.withValue { $0 = thread } }
+                let answer = Unchecked(value: result)
+                callbackReady.open()
+                Task { @MainActor in
+                    await allowCallback.wait()
+                    done.value(answer.value)
+                    callbackReturned.open()
+                }
+            }
+        }
+        s.desk.fallbackCheckpoint = { stage in
+            if stage == .beforeDelivery(fallback) { await atDelivery.pause() }
+        }
+
+        try await s.dispatch(.init(title: "Quota before create callback", brief: "quota-text"))
+        try await bounded("the created worker's callback to wait") { await callbackReady.wait() }
+        let worker = try #require(created.withValue { $0 })
+        try await s.runs(1)
+        let workerClient = try ExtensionClient(path: s.h.socketPath)
+        defer { workerClient.closeConnection() }
+        try workerClient.send(.helloAgent(agentID: worker))
+        try await s.finishes(1, assistantText: Self.quotaNotice)
+        try await bounded("quota recovery to reach fallback delivery") { await atDelivery.waitUntilEntered() }
+        #expect(s.record[1]?.threadID == worker)
+        #expect(s.record[1]?.model == fallback, "quota recovery already owns the fallback model")
+        #expect(await server.currentThreadModel(worker) == fallback)
+
+        allowCallback.open()
+        try await bounded("the late create callback to return") { await callbackReturned.wait() }
+        #expect(calls.withValue { $0 } == 1)
+        #expect(s.record[1]?.threadID == worker && s.record[1]?.model == fallback,
+                "the create callback preserves same-thread fallback progress")
+        #expect(await server.enqueueValue { @Sendable in server.rpcThread(forAgent: worker)?.stopRequested != true },
+                "the create callback does not stop the worker while its fallback is pending")
+        #expect(server.state.agents.count == 2, "the callback does not create another worker")
+
+        atDelivery.open()
+        let fallbackText = "you now run on \(fallback)"
+        let box = Unchecked(value: workerClient)
+        guard case .message(let deliveryID, let text, _) = try await blocking({
+            try box.value.readReply(timeout: .seconds(10))
+        }) else {
+            Issue.record("the approved fallback continuation was not delivered")
+            return
+        }
+        #expect(text.contains(fallbackText))
+        try workerClient.send(.peerMessageReceived(agentID: worker, deliveryID: deliveryID))
+        try workerClient.send(.setAgentStatus(agentID: worker, status: .working))
+        try await s.settled(1, .working)
+        #expect((try? await blocking({ try box.value.readReply(timeout: .milliseconds(300)) })) == nil,
+                "the progressed opening does not replay the fallback continuation")
+        #expect(s.record[1]?.model == fallback && s.record[1]?.threadID == worker)
+        #expect(calls.withValue { $0 } == 1 && server.state.agents.count == 2)
+    }
+
     @Test func stopEndsWhatRunsAndKeepsWhatWaitsFromStarting() async throws {
         let s = try await Setup()
         defer { s.stop() }
@@ -3549,6 +3624,139 @@ struct OrchestratorDeskTests {
         #expect(s.record[1]?.detail.contains("Delivery is uncertain") == true)
         #expect(s.h.server.state.agents.count == 1, "nothing was created, nothing relaunches")
         #expect(s.record.startable.isEmpty)
+    }
+
+    @Test func exhaustedAdmissionSaveKeepsReceiptSupervisedAndStopReachable() async throws {
+        let s = try await Setup()
+        let allowCallback = Gate(), callbackReady = Gate(), callbackReturned = Gate()
+        let openingReached = Gate(), releaseOpening = Gate(), restored = Gate()
+        let stateDirectory = s.h.stateURL.deletingLastPathComponent()
+        let originalMode = (try FileManager.default.attributesOfItem(atPath: stateDirectory.path)[.posixPermissions] as? NSNumber)?.intValue ?? 0o700
+        func setDirectoryMode(_ mode: Int) throws {
+            try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: stateDirectory.path)
+        }
+        defer {
+            allowCallback.open()
+            releaseOpening.open()
+            try? setDirectoryMode(originalMode)
+            s.stop()
+        }
+        let server = s.h.server
+        let create = Unchecked(value: try #require(server.onRemoteCreateAgent))
+        let calls = Locked(0)
+        let created = Locked(AgentID?.none)
+        server.onRemoteCreateAgent = { request, completion in
+            calls.withValue { $0 += 1 }
+            let done = Unchecked(value: completion)
+            create.value(request) { result in
+                if case .success(let thread) = result { created.withValue { $0 = thread } }
+                let answer = Unchecked(value: result)
+                callbackReady.open()
+                Task { @MainActor in
+                    await allowCallback.wait()
+                    done.value(answer.value)
+                    callbackReturned.open()
+                }
+            }
+        }
+        s.desk.beforeOpeningCommit = { _ in
+            openingReached.open()
+            await releaseOpening.wait()
+        }
+
+        try await s.dispatch(.init(title: "Admission save retry", brief: "stall"))
+        try await bounded("the worker and receipt to be created") { await callbackReady.wait() }
+        let worker = try #require(created.withValue { $0 })
+        try setDirectoryMode(0o500)
+        let checkpoints = Locked(0)
+        let restoreError = Locked(String?.none)
+        s.desk.leadSaveCheckpoint = { _ in
+            let checkpoint = checkpoints.withValue { $0 += 1; return $0 }
+            if checkpoint == 2 {
+                do {
+                    try setDirectoryMode(originalMode)
+                    restored.open()
+                } catch {
+                    restoreError.withValue { $0 = String(describing: error) }
+                }
+            }
+        }
+        allowCallback.open()
+        try await bounded("the create callback to return") { await callbackReturned.wait() }
+        try await bounded("admission retries to exhaust and failure recording to resume writes") { await restored.wait() }
+        try await eventuallyOnMain("uncertain admission to be recorded without failing the live worker") {
+            s.record[1]?.state == .needsYou && s.record[1]?.detail.contains("Delivery is uncertain") == true
+        }
+        try await bounded("the retained startup receipt to reach its opening commit") { await openingReached.wait() }
+        try await eventuallyOnMain("the lead reminder to be queued") { checkpoints.withValue { $0 >= 3 } }
+        #expect(restoreError.withValue { $0 } == nil)
+        #expect(checkpoints.withValue { $0 } == 3,
+                "one exhausted admission save is followed by a warning save and its lead reminder")
+        #expect(s.record[1]?.threadID == worker && s.record[1]?.brief != nil)
+        #expect(await server.enqueueValue { @Sendable in server.rpcThread(forAgent: worker)?.running == true },
+                "the still-running worker remains supervised instead of being marked failed")
+
+        try await s.desk.stop(s.lead)
+        #expect(s.record[1]?.state == .stopped && s.record[1]?.threadID == worker,
+                "Stop reaches the worker whose receipt is being supervised")
+        releaseOpening.open()
+        try await eventually("Stop to end the exact supervised launch") { @Sendable in
+            await server.enqueueValue { @Sendable in server.rpcThread(forAgent: worker)?.running != true }
+        }
+        try await s.desk.resume(s.lead)
+        #expect(calls.withValue { $0 } == 1 && server.state.agents.count == 2,
+                "Stop and Resume do not launch a duplicate worker")
+        #expect(s.record[1]?.threadID == worker)
+    }
+
+    @Test func missingReceiptStopsOnlyTheStillOwnedLaunch() async throws {
+        let gateDirectory = try makeScratchDirectory("orchestrator-no-receipt")
+        let promptGate = gateDirectory.appendingPathComponent("release-opening")
+        let s = try await Setup(environment: ["STUB_PI_PROMPT_GATE": promptGate.path])
+        defer {
+            try? Data().write(to: promptGate)
+            s.stop()
+            try? FileManager.default.removeItem(at: gateDirectory)
+        }
+        let server = s.h.server
+        let create = Unchecked(value: try #require(server.onRemoteCreateAgent))
+        let calls = Locked(0)
+        let created = Locked(AgentID?.none)
+        let discardedReceipt = Locked(false)
+        server.onRemoteCreateAgent = { request, completion in
+            calls.withValue { $0 += 1 }
+            let done = Unchecked(value: completion)
+            create.value(request) { result in
+                let answer = Unchecked(value: result)
+                Task { @MainActor in
+                    if case .success(let thread) = answer.value {
+                        created.withValue { $0 = thread }
+                        discardedReceipt.withValue { $0 = server.takeStartupReceipt(for: thread) != nil }
+                    }
+                    done.value(answer.value)
+                }
+            }
+        }
+
+        try await s.dispatch(.init(title: "Missing real receipt", brief: "stall"))
+        try await eventuallyOnMain("the missing receipt warning to be recorded") {
+            s.record[1]?.state == .needsYou && s.record[1]?.detail.contains("Delivery is uncertain") == true
+        }
+        let worker = try #require(created.withValue { $0 })
+        #expect(discardedReceipt.withValue { $0 }, "the server created the worker and its receipt, then the test removed that receipt")
+        #expect(s.record[1]?.threadID == worker && s.record[1]?.brief != nil)
+        try await eventually("the missing-receipt path to stop the exact owned worker") { @Sendable in
+            await server.enqueueValue { @Sendable in server.rpcThread(forAgent: worker)?.stopRequested == true }
+        }
+        try Data().write(to: promptGate)
+        try await eventually("the exact worker stop to settle") { @Sendable in
+            await server.enqueueValue { @Sendable in server.rpcThread(forAgent: worker)?.running != true }
+        }
+        try await s.desk.stop(s.lead)
+        try await s.desk.resume(s.lead)
+        #expect(calls.withValue { $0 } == 1 && server.state.agents.count == 2,
+                "missing receipt cannot leave an unattended worker or cause a relaunch")
+        #expect(s.record[1]?.threadID == worker)
     }
 
     @Test func fastCompletionAcrossANewDeskEndsTheTurnAndAcksItsStamp() async throws {

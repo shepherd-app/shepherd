@@ -105,6 +105,19 @@ enum OrchestratorFallbackCheckpoint: Equatable, Sendable {
     case beforeDelivery(String)
 }
 
+private enum CreatedLaunchAdmission: Sendable {
+    case admitted(OrchestratorWork)
+    case progressed(OrchestratorWork)
+    case revoked
+}
+
+private enum MissingStartupReceiptResolution: Sendable {
+    case stopOwned
+    case noWorker
+    case progressed
+    case revoked
+}
+
 /// Runs every Orchestrator's work (`Agent.orchestrator`): starts a thread per piece of work, each on its own branch in its own
 /// worktree, tells the lead when one finishes or needs something, moves work off a limited provider, and closes threads GitHub says
 /// are merged. The lead and its workers are ordinary threads, so everything else about them (tools, Stop, limits, recovery after a
@@ -756,41 +769,69 @@ final class OrchestratorDesk {
                 create(request) { done.resume(with: $0.mapError { $0 as Error }) }
             }
             guard created == thread else { throw OrchestratorRefusal("The worker creation callback returned a different thread.") }
-            let admitted: OrchestratorWork?
+            // Receipt ownership transfers before the lead save. If that save exhausts retries, keep
+            // supervising this exact process instead of failing it while its opening may still run.
+            let receipt = server.takeStartupReceipt(for: thread)
+            let admission: CreatedLaunchAdmission
             do {
-                admitted = try await change(id) { lead, _ in
-                    guard !lead.stopped, lead[item.id] == assignment, lead[item.id]?.isPending == true else { return nil }
+                admission = try await change(id) { lead, _ in
+                    guard !lead.stopped, let current = lead[item.id], current.threadID == thread else { return .revoked }
+                    guard current == assignment, current.isPending else { return .progressed(current) }
                     lead.admitted(item.id, thread: thread, model: model)
-                    return lead[item.id]
+                    guard let admitted = lead[item.id] else { return .revoked }
+                    return .admitted(admitted)
                 }
             } catch {
-                await note(id) { lead, now in
-                    guard lead[item.id] == assignment else { return }
-                    lead.couldNotStart(item.id, thread: thread,
-                                       "The worker was created, but launch admission could not be saved. Delivery is uncertain; inspect the worker before retrying.",
-                                       keepThread: true, at: now)
+                let reason = "The worker was created, but launch admission could not be saved. Delivery is uncertain; inspect the worker before retrying."
+                guard let receipt else {
+                    let workerExists = server.state.agents.contains { $0.id == thread }
+                    await reconcileMissingStartupReceipt(itemID: item.id, expected: assignment, thread: thread,
+                                                         lead: id, workerExists: workerExists, reason: reason)
+                    return
                 }
-                tell(id)
+                guard let supervision = await retainCreatedLaunchAfterAdmissionFailure(itemID: item.id, assignment: assignment,
+                                                                                       thread: thread, lead: id, reason: reason) else {
+                    stopCreatedLaunchIfUnowned(thread, by: id)
+                    return
+                }
+                guard supervision.work.threadID == thread, lead(id)?.stopped != true else {
+                    stopCreatedLaunchIfUnowned(thread, by: id)
+                    return
+                }
+                if supervision.warningRecorded { tell(id) }
+                if supervision.observeReceipt {
+                    Task { @MainActor [weak self] in
+                        await self?.observeOpening(item: item, assignment: supervision.work, receipt: receipt,
+                                                   thread: thread, lead: id, model: supervision.work.model ?? model)
+                    }
+                }
                 return
             }
-            guard let admitted else {
-                server.stopThread(thread)
+            let current: OrchestratorWork
+            switch admission {
+            case .admitted(let work): current = work
+            case .progressed:
+                // A same-thread completion or approved fallback already owns the opening. Its observer
+                // must not replay the original receipt and start that completion a second time.
+                return
+            case .revoked:
+                stopCreatedLaunchIfUnowned(thread, by: id)
                 return
             }
-            guard let receipt = server.takeStartupReceipt(for: thread), receipt.agentID == thread else {
+            guard current.threadID == thread else {
+                stopCreatedLaunchIfUnowned(thread, by: id)
+                return
+            }
+            guard let receipt else {
                 let workerExists = server.state.agents.contains { $0.id == thread }
-                await note(id) { lead, now in
-                    guard lead[item.id] == admitted else { return }
-                    lead.couldNotStart(item.id, thread: thread,
-                                       "No first-turn receipt was recorded. Delivery is uncertain; inspect the worker before retrying.",
-                                       keepThread: workerExists, at: now)
-                }
-                tell(id)
+                await reconcileMissingStartupReceipt(itemID: item.id, expected: current, thread: thread,
+                                                     lead: id, workerExists: workerExists,
+                                                     reason: "No first-turn receipt was recorded. Delivery is uncertain; inspect the worker before retrying.")
                 return
             }
             Task { @MainActor [weak self] in
-                await self?.observeOpening(item: item, assignment: admitted, receipt: receipt,
-                                           thread: thread, lead: id, model: model)
+                await self?.observeOpening(item: item, assignment: current, receipt: receipt,
+                                           thread: thread, lead: id, model: current.model ?? model)
             }
         } catch {
             // A checkout the base check refused is the parent's doing, not this work's: hold it and invalidate the
@@ -811,6 +852,80 @@ final class OrchestratorDesk {
                 await note(id) { lead, now in lead.couldNotStart(item.id, thread: thread, reason, at: now) }
             }
             tell(id)
+        }
+    }
+
+    private func stopCreatedLaunchIfUnowned(_ thread: AgentID, by leadID: AgentID) {
+        let stopped = lead(leadID)?.stopped == true
+        let owned = leads.contains { $0.orchestrator?.work(of: thread) != nil }
+        let ownedByLead = lead(leadID)?.work(of: thread) != nil
+        if !owned || (stopped && ownedByLead) { server.stopThread(thread) }
+    }
+
+    /// A failed admission write is an uncertain save, not proof that the worker failed. Keep the opening
+    /// pending and person-visible while the already-captured receipt supervises its eventual outcome.
+    private func retainCreatedLaunchAfterAdmissionFailure(itemID: Int, assignment: OrchestratorWork,
+                                                           thread: AgentID, lead id: AgentID, reason: String) async -> (work: OrchestratorWork, observeReceipt: Bool, warningRecorded: Bool)? {
+        do {
+            return try await change(id) { lead, now in
+                guard !lead.stopped, let current = lead[itemID], current.threadID == thread else { return nil }
+                if current == assignment && current.isPending {
+                    lead.needsPerson(thread, reason, tellLead: true, at: now)
+                    guard let retained = lead[itemID] else { return nil }
+                    return (retained, true, true)
+                }
+                return (current, false, false)
+            }
+        } catch {
+            ShepherdLog.warning("orchestrator \(id): launch admission failed and uncertainty could not be saved: \(error)")
+            guard let currentLead = lead(id), !currentLead.stopped,
+                  let current = currentLead[itemID], current.threadID == thread else { return nil }
+            return (current, current == assignment && current.isPending, false)
+        }
+    }
+
+    /// Without a receipt, fail closed only if the exact pending launch still owns the row. A live worker is
+    /// stopped and left needsYou with its thread attached; a same-thread completion/fallback wins unchanged.
+    private func reconcileMissingStartupReceipt(itemID: Int, expected: OrchestratorWork, thread: AgentID,
+                                                lead id: AgentID, workerExists: Bool, reason: String) async {
+        let resolution: MissingStartupReceiptResolution
+        do {
+            resolution = try await change(id) { lead, now in
+                guard !lead.stopped, let current = lead[itemID], current.threadID == thread else { return .revoked }
+                guard current == expected else { return .progressed }
+                if workerExists {
+                    lead.needsPerson(thread, reason, tellLead: true, at: now)
+                    return .stopOwned
+                }
+                lead.couldNotStart(itemID, thread: thread, reason, at: now)
+                return .noWorker
+            }
+        } catch {
+            ShepherdLog.warning("orchestrator \(id): missing startup receipt could not be recorded: \(error)")
+            guard lead(id)?.stopped != true,
+                  let current = lead(id)?[itemID], current.threadID == thread, current == expected else {
+                stopCreatedLaunchIfUnowned(thread, by: id)
+                return
+            }
+            if workerExists { server.stopThread(thread) }
+            await note(id) { lead, now in
+                guard !lead.stopped, lead[itemID] == expected else { return }
+                if workerExists { lead.needsPerson(thread, reason, tellLead: true, at: now) }
+                else { lead.couldNotStart(itemID, thread: thread, reason, at: now) }
+            }
+            tell(id)
+            return
+        }
+        switch resolution {
+        case .stopOwned:
+            server.stopThread(thread)
+            tell(id)
+        case .noWorker:
+            tell(id)
+        case .progressed:
+            break
+        case .revoked:
+            stopCreatedLaunchIfUnowned(thread, by: id)
         }
     }
 
