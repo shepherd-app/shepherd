@@ -1560,6 +1560,31 @@ public final class RemoteHostClient: @unchecked Sendable {
         }
     }
 
+    /// Host app only. No device can grant itself access.
+    public func setAssignmentControl(device: UUID, lead: AgentID, allowed: Bool) async throws {
+        guard isLocal else { throw RemoteHostClientError.rejected(code: "forbidden", message: "Local app only.") }
+        try require(.assignmentControl, "Assignment grants unavailable on this host.")
+        let grant = AssignmentGrant(device: device, lead: lead, allowed: allowed)
+        try expectOk(await request { .assignmentGrant(id: $0, request: grant) })
+    }
+
+    /// Per connection and lead. Refresh on reconnect or before offering controls; never cache a grant.
+    public func canControlAssignments(lead: AgentID) async -> Bool {
+        guard !isLocal, supports(.assignmentControl) else { return false }
+        do {
+            let reply = try await request { .assignmentAccess(id: $0, lead: lead) }
+            if case .ok = reply { return true }
+        } catch { return false }
+        return false
+    }
+
+    public func controlAssignment(_ control: AssignmentControl) async throws {
+        guard !isLocal else { throw RemoteHostClientError.rejected(code: "forbidden", message: "Device control only.") }
+        try require(.assignmentControl, "Assignment control unavailable on this host.")
+        let reply = try await request { .assignmentControl(id: $0, request: control) }
+        guard case .ok = reply else { throw Self.unexpected(reply, "Unexpected assignment control reply.") }
+    }
+
     /// Starts, stops or resumes an Orchestrator, or clears its settled history; a start answers its thread's id.
     @discardableResult
     public func orchestrators(_ request: OrchestratorRequest) async throws -> AgentID? {

@@ -351,16 +351,20 @@ public struct SHQueueAttachment: Identifiable, Equatable {
     public var name: String
     public var thumbnail: Image?
     public var isElement: Bool
+    /// Opens a held attachment in the local image viewer after its bytes pass verification.
+    public var open: (() -> Void)?
 
-    public init(id: String, name: String, thumbnail: Image? = nil, isElement: Bool = false) {
+    public init(id: String, name: String, thumbnail: Image? = nil, isElement: Bool = false, open: (() -> Void)? = nil) {
         self.id = id
         self.name = name
         self.thumbnail = thumbnail
         self.isElement = isElement
+        self.open = open
     }
 
     public static func == (a: Self, b: Self) -> Bool {
-        a.id == b.id && a.name == b.name && a.isElement == b.isElement && (a.thumbnail == nil) == (b.thumbnail == nil)
+        a.id == b.id && a.name == b.name && a.isElement == b.isElement
+            && (a.thumbnail == nil) == (b.thumbnail == nil) && (a.open == nil) == (b.open == nil)
     }
 }
 
@@ -373,6 +377,9 @@ public struct SHQueueRowActions {
     public var steerShortcut: String?
     /// What the action does, for its tooltip and VoiceOver ("Stop the agent and send this now").
     public var steerHelp: String?
+    /// A local, deliberate retry of a held review row. Kept separate from steer and interrupt.
+    public var retry: (() -> Void)?
+    public var retryEnabled: Bool
     /// Steer now is a labelled button (the glyph and its words) that stays at rest, not an icon on
     /// hover: the first queued row while pi works.
     public var steerLabelled: Bool
@@ -384,6 +391,7 @@ public struct SHQueueRowActions {
     public var back: (() -> Void)?
 
     public init(steer: (() -> Void)? = nil, steerLabel: String = "Steer now", steerShortcut: String? = nil, steerHelp: String? = nil,
+                retry: (() -> Void)? = nil, retryEnabled: Bool = true,
                 steerLabelled: Bool = false, edit: (() -> Void)? = nil, delete: (() -> Void)? = nil, deleteShortcut: String? = nil,
                 back: (() -> Void)? = nil, subagent: (() -> Void)? = nil) {
         self.steer = steer
@@ -391,6 +399,8 @@ public struct SHQueueRowActions {
         self.steerLabel = steerLabel
         self.steerShortcut = steerShortcut
         self.steerHelp = steerHelp
+        self.retry = retry
+        self.retryEnabled = retryEnabled
         self.steerLabelled = steerLabelled
         self.edit = edit
         self.delete = delete
@@ -479,7 +489,7 @@ public struct SHQueueRow: View {
                         if attachment.isElement {
                             SHElementChip(attachment.name, size: .compact)
                         } else {
-                            SHAttachmentChip(attachment.name, thumbnail: attachment.thumbnail, size: .compact)
+                            SHAttachmentChip(attachment.name, thumbnail: attachment.thumbnail, size: .compact, open: attachment.open)
                         }
                     }
                 }
@@ -494,6 +504,12 @@ public struct SHQueueRow: View {
                         }
                     }
                     .shTransition(.content)
+                } else if let retry = actions.retry {
+                    Button(action: retry) { Text("Retry") }
+                        .buttonStyle(SHQueuePillStyle())
+                        .disabled(!actions.retryEnabled)
+                        .shHelp(actions.retryEnabled ? "Retry this reviewed message on this Mac." : "Open each attachment before retrying.")
+                        .accessibilityHint(actions.retryEnabled ? "Sends this reviewed message once." : "Open each attachment before retrying.")
                 } else if actions.steerLabelled, let steer = actions.steer {
                     // Steer now stays put at the slot's trailing edge and Edit and Delete come in before it, in
                     // room that is always reserved: the pointer that aimed at the button never finds another

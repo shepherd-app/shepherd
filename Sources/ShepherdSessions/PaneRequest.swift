@@ -101,16 +101,19 @@ public struct RemoteCreateAgentRequest: Sendable {
 /// String-backed failure for remote agent creation — the message crosses the
 /// wire verbatim.
 public struct RemoteCreateAgentError: Error, Sendable {
+    public let code: String?
     public let message: String
     /// Host-only context for the desk. Only the message crosses the wire.
     let cause: NativeStartCause?
 
-    public init(_ message: String) {
+    public init(_ message: String, code: String? = nil) {
+        self.code = code
         self.message = message
         cause = nil
     }
 
     init(_ failure: AgentStartFailure) {
+        code = nil
         message = failure.message
         cause = failure.cause
     }

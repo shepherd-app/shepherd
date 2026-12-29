@@ -138,6 +138,7 @@ public struct Capability: RawRepresentable, Hashable, Sendable {
     public static let workerViewerProbe = Capability("fleet.dispatch.workerViewer.v1")
     public static let workerFacts = Capability("fleet.dispatch.workerFacts.v1")
     public static let fleetWorker = Capability("fleet.dispatch.worker.v3")
+    public static let assignmentControl = Capability("orchestrators.assignment.control.v1")
     public static let orchestrators = Capability("orchestrators.v2")
     public static let orchestratorClearPastWork = Capability("orchestrators.clearPastWork.v1")
     public static let paneControl = Capability("pane.control.v1")

@@ -71,7 +71,7 @@ struct FleetDispatchTests {
              sendWork: Bool = true, cap: Int = HostSettings.fleetThreadCapDefault, checkout: Bool = true,
              uncommitted: FleetUncommittedChanges = .sendThem, links: SessionServer.FleetLinkOptions? = nil, gate: FleetTestGate? = nil,
              mcp: [String: String] = [:], lacking: Set<String> = [], noXcode: Bool = false, isolatedPi: Bool = false,
-             loopbackOnly: Bool = false, models: [String]? = nil, orchestrators: Bool = false, workerViewer: Bool = false, prepare: (@Sendable (SessionServer) async -> Void)? = nil) async throws {
+             loopbackOnly: Bool = false, models: [String]? = nil, orchestrators: Bool = false, workerViewer: Bool = false, sharedProject: SpaceID? = nil, prepare: (@Sendable (SessionServer) async -> Void)? = nil) async throws {
             self.name = name
             meter = FleetPressureIntegrationTests.Meter(busy: busy)
             settings = Locked(HostSettings(fleetThreadsCanSend: sendWork, fleetThreadCap: cap, fleetUncommitted: uncommitted))
@@ -115,7 +115,12 @@ struct FleetDispatchTests {
                 try git(["clone", "-q", origin.url.path, folder.path], in: scratch)
                 try git(["config", "user.name", "Shepherd Tests"], in: folder)
                 try git(["config", "user.email", "tests@example.com"], in: folder)
-                try await server.addSpace(Space(name: "acme-web", path: folder.path, repoKey: repoKey))
+                if sharedProject != nil {
+                    // Set the project's identity before Fleet scans or syncs either scratch checkout.
+                    // Fetch continues to use the local bare origin.
+                    try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/web.git"], in: folder)
+                }
+                try await server.addSpace(Space(id: sharedProject ?? SpaceID(), name: "acme-web", path: folder.path, repoKey: repoKey))
             }
             // Issuing the test token starts Fleet. A returning peer can deliver work immediately.
             await MainActor.run {
@@ -255,10 +260,11 @@ struct FleetDispatchTests {
                      modelsA: [String]? = nil, modelsB: [String]? = nil, orchestrators: Bool = false) async throws -> (a: Mac, b: Mac, origin: Origin) {
         try StubPi.installAsEngine()
         let origin = try makeOrigin(extra: originExtra)
+        let sharedProject = orchestrators ? SpaceID() : nil
         let a = try await Mac("MacBook Pro", origin: origin, busy: busyA, sendWork: sendWork, cap: cap, uncommitted: uncommittedA, mcp: mcp,
-                              isolatedPi: isolatedPi, loopbackOnly: loopbackOnly, models: modelsA, orchestrators: orchestrators)
+                              isolatedPi: isolatedPi, loopbackOnly: loopbackOnly, models: modelsA, orchestrators: orchestrators, sharedProject: sharedProject)
         let b = try await Mac("Mac mini", origin: try originOfB?(origin) ?? origin, busy: busyB, repoKey: repoKeyB, sendWork: sendWork, checkout: checkoutB,
-                              mcp: mcp, lacking: lackingB, noXcode: noXcodeB, isolatedPi: isolatedPi, loopbackOnly: loopbackOnly, models: modelsB)
+                              mcp: mcp, lacking: lackingB, noXcode: noXcodeB, isolatedPi: isolatedPi, loopbackOnly: loopbackOnly, models: modelsB, sharedProject: sharedProject)
         try await a.pair(with: b)
         try await waitForReports(a, b)
         return (a, b, origin)

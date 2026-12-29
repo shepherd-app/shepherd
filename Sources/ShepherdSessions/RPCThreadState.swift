@@ -169,9 +169,92 @@ final class RPCThreadState {
     /// The messages held until the thread serves (`hold`): a new agent's opening prompt (`sendOpeningPrompt`), and what a
     /// client sent while pi was starting (`holdSend`), with whatever it carries (images, design references' copies, a design
     /// view, page elements), in the order they go to pi once the thread serves.
-    private var openingPrompts: [QueueItem] = []
+    var openingPrompts: [QueueItem] = []
+    /// Per-item live authorization checks for remote sends held while pi starts (`holdSend` / `hold`).
+    /// Re-checked right before releasing to pi so a grant or device revocation drops the held send.
+    private var heldAuthorizations: [UUID: () -> Bool] = [:]
+    /// A remote grant survives pi exiting before serving, but only for the payload it authorized.
+    struct HeldTransportAuthorization {
+        let fingerprint: Data
+        let check: () -> Bool
+    }
+    private var heldTransportAuthorizations: [UUID: HeldTransportAuthorization] = [:]
+    private struct LocalReviewImageCoverage {
+        var totalBytes: Int
+        var ranges: [Range<Int>] = []
+
+        mutating func record(offset: Int, count: Int, totalBytes: Int) {
+            guard totalBytes > 0, offset >= 0, count > 0, offset <= totalBytes, count <= totalBytes - offset else { return }
+            if self.totalBytes != totalBytes {
+                self.totalBytes = totalBytes
+                ranges.removeAll(keepingCapacity: true)
+            }
+            var lower = offset
+            var upper = offset + count
+            var remaining: [Range<Int>] = []
+            for range in ranges {
+                if range.upperBound < lower {
+                    remaining.append(range)
+                } else if upper < range.lowerBound {
+                    remaining.append(range)
+                } else {
+                    lower = min(lower, range.lowerBound)
+                    upper = max(upper, range.upperBound)
+                }
+            }
+            remaining.append(lower..<upper)
+            ranges = remaining.sorted { $0.lowerBound < $1.lowerBound }
+        }
+
+        func coversWholePayload(_ expectedBytes: Int) -> Bool {
+            totalBytes == expectedBytes && ranges.count == 1
+                && ranges[0].lowerBound == 0 && ranges[0].upperBound == expectedBytes
+        }
+    }
+    /// A held attachment counts as inspected only after its complete payload was read locally.
+    /// The token keys this to the exact review payload and naturally expires when it changes.
+    private var inspectedLocalReviewAttachments: [String: [Int: LocalReviewImageCoverage]] = [:]
+    /// Capabilities for queued attachments are local to this exact thread instance.
+    let localReviewImageNamespace = UUID()
+
+    /// A stable, opaque capability for one payload in this thread instance. Recomputed for every
+    /// queue snapshot and every image chunk, so replacing text or image bytes invalidates old IDs.
+    func localReviewImageToken(for item: QueueItem) -> String {
+        var data = Data("\(localReviewImageNamespace.uuidString)|\(piSessionID)|\(item.entry.id.uuidString)|".utf8)
+        data.append(Self.heldSendFingerprint(item))
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    func localReviewAttachmentsInspected(_ item: QueueItem, token: String) -> Bool {
+        token == localReviewImageToken(for: item)
+            && item.entry.images.count == item.images.count
+            && item.images.indices.allSatisfy {
+                inspectedLocalReviewAttachments[token]?[$0]?.coversWholePayload(item.images[$0].data.count) == true
+            }
+    }
+
+    /// Keep replay protection for any operation whose send is still held in this thread. Ordinary
+    /// completed operations remain bounded by `operationTableSize`.
+    func trimOperations(protecting protected: Set<String> = []) {
+        func isHeld(_ key: String) -> Bool {
+            guard let id = UUID(uuidString: key) else { return false }
+            return openingPrompts.contains { $0.entry.id == id }
+                || stagingOpenings.contains { $0.entry.id == id }
+                || items.contains { $0.entry.id == id }
+        }
+        while operations.count > Self.operationTableSize,
+              let index = operations.firstIndex(where: { !protected.contains($0.id) && !isHeld($0.id) }) {
+            operations.remove(at: index)
+        }
+    }
     /// The held messages pi never read (it stopped before the thread served).
     var unreadOpeningPrompts: [QueueItem] { openingPrompts }
+    /// The surviving checks for the unread held sends from remote clients, for the server to keep
+    /// when pi exits (`keptStarts`) and re-check before the next pi reads them.
+    func unreadTransportAuthorizations() -> [UUID: HeldTransportAuthorization] {
+        let ids = Set(openingPrompts.map(\.entry.id))
+        return heldTransportAuthorizations.filter { ids.contains($0.key) }
+    }
     /// The held messages while their recovery checkpoints stage, before `dispatch` or the queue adds their rows: the first
     /// snapshot still shows them (#449).
     private var stagingOpenings: [QueueItem] = []
@@ -868,6 +951,8 @@ final class RPCThreadState {
     /// Another agent's messages that arrived while a stopped turn's end was being recorded. Each runs on its own once it
     /// is, as one arriving a moment later does, and the queue stays paused.
     var aloneAfterCapture: [UUID] = []
+    /// The local review payloads the user explicitly approved for a send held behind turn capture.
+    var sendAfterCaptureReviewFingerprints: [UUID: Data] = [:]
     /// Messages an interrupt (`NativeThreadDelivery.interrupt`) is stopping pi for, first in the
     /// queue and sent the moment pi is idle (`RPCThreadState+Interrupt.swift`).
     var interrupting: [UUID]?
@@ -1629,10 +1714,14 @@ final class RPCThreadState {
     /// (its `hello` listed no `native.queue.v1`); its queued sends go to pi alone.
     /// `isolateSend`: host-managed operation identity must survive even an all-at-once queue.
     /// `holdsSendsWhileStarting`: a person's send from a client while pi starts is held and answered at once (`holdSend`).
+    /// `transportAuthorization`/`remoteHeld`: the grant-level check for a remote client's held send, kept across a
+    /// restart (`heldTransportAuthorizations`) while the thread-bound `inputAuthorization` cannot survive one.
     func handle(_ request: NativeThreadRequest, olderClient: Bool = false, isolateSend: Bool = false, startupDialogs: Bool = true,
                 holdsSendsWhileStarting: Bool = false,
                 recoveryBinding: CheckpointRecoveryBinding? = nil, recoveryAuthorization: @escaping () -> Bool = { true },
                 inputAuthorization: @escaping () -> Bool = { true },
+                transportAuthorization: @escaping () -> Bool = { true }, remoteHeld: Bool = false,
+                localReviewRetry: Bool = false,
                 completion: @escaping (NativeThreadResult) -> Void) {
         if !isServable {
             if !startupDialogs, dialogs.contains(where: { $0.unavailable == nil }) {
@@ -1644,7 +1733,8 @@ final class RPCThreadState {
             case .snapshot(_, nil, _) where startupDialogs && bootstrapFailure == nil && (!dialogs.isEmpty || !questions.isEmpty), .answer:
                 break
             case .send where holdsSendsWhileStarting && inputAuthorization()
-                && holdSend(request, alone: olderClient || isolateSend, completion: completion):
+                && holdSend(request, alone: olderClient || isolateSend, authorization: inputAuthorization,
+                             transportAuthorization: transportAuthorization, remoteHeld: remoteHeld, completion: completion):
                 return
             default:
                 completion(.failure(code: bootstrapFailure == nil ? NativeThreadCode.starting : NativeThreadCode.unavailable,
@@ -1665,7 +1755,8 @@ final class RPCThreadState {
                 }
                 self.handle(request, olderClient: olderClient, isolateSend: isolateSend, startupDialogs: startupDialogs,
                             recoveryBinding: recoveryBinding, recoveryAuthorization: recoveryAuthorization,
-                            inputAuthorization: inputAuthorization, completion: completion)
+                            inputAuthorization: inputAuthorization, transportAuthorization: transportAuthorization,
+                            remoteHeld: remoteHeld, localReviewRetry: localReviewRetry, completion: completion)
             }
             return
         }
@@ -1699,7 +1790,7 @@ final class RPCThreadState {
                 completion(.failure(code: "stale_session", message: "Refresh the thread before acting."))
                 return
             }
-            serveImage(imageID, offset: offset, completion: completion)
+            serveImage(imageID, offset: offset, localReviewRetry: localReviewRetry, completion: completion)
         case .subagentTranscript(let expectedSessionID, let runID, let beforeEntryID):
             guard expectedSessionID == piSessionID else {
                 completion(.failure(code: "stale_session", message: "Refresh the thread before acting."))
@@ -1733,7 +1824,7 @@ final class RPCThreadState {
                 return
             }
             let fingerprint: Data
-            do { fingerprint = try Self.operationFingerprint(request) }
+            do { fingerprint = try Self.operationFingerprint(request, alone: olderClient || isolateSend) }
             catch {
                 completion(.failure(code: "invalid", message: "The request could not be encoded."))
                 return
@@ -1753,9 +1844,10 @@ final class RPCThreadState {
             }
             let operation = Operation(fingerprint: fingerprint)
             operations.append((key, operation))
-            if operations.count > Self.operationTableSize { operations.removeFirst() }
+            trimOperations(protecting: [key])
             perform(request, operationID: operationID, alone: olderClient || isolateSend,
-                    recoveryBinding: recoveryBinding, recoveryAuthorization: recoveryAuthorization, inputAuthorization: inputAuthorization) { [weak self] result in
+                    recoveryBinding: recoveryBinding, recoveryAuthorization: recoveryAuthorization, inputAuthorization: inputAuthorization,
+                    localReviewRetry: localReviewRetry) { [weak self] result in
                 let answer: NativeThreadResult = if let self, self.generation != generation {
                     .failure(code: "stale_session", message: "Refresh the thread before acting.")
                 } else { result }
@@ -1776,15 +1868,19 @@ final class RPCThreadState {
         }
     }
 
-    /// Retain only 32 bytes per operation, not its text and image payloads. Request strings use
-    /// Swift's canonical Unicode equality; the only floating-point request fields also equate ±0.
-    static func operationFingerprint(_ request: NativeThreadRequest) throws -> Data {
-        var normalized = request.withDesignReferences(request.designReferences?.map { reference in
+    /// A waiting send's result is tied to its effective payload, independent of the session and
+    /// generation that changed while pi was starting. Its thread owns the operation table.
+    static func operationFingerprint(_ request: NativeThreadRequest, alone: Bool = false) throws -> Data {
+        let canonical = request.withDesignReferences(request.designReferences?.map { reference in
             var reference = reference
             if reference.width == 0 { reference.width = 0 }
             if reference.height == 0 { reference.height = 0 }
             return reference
         })
+        if case .send = canonical, let item = heldItem(for: canonical, alone: alone) {
+            return heldSendFingerprint(item)
+        }
+        var normalized = canonical
         if case .send(let session, let generation, let operation, let text, let delivery, let images, let context, let references, let elements) = normalized {
             normalized = .send(expectedSessionID: session, generation: generation, operationID: operation, text: text, delivery: delivery,
                                images: images?.map { NativeImage(mimeType: $0.mimeType, data: Data(SHA256.hash(data: $0.data)), name: $0.name) },
@@ -1795,6 +1891,56 @@ final class RPCThreadState {
         let data = try encoder.encode(normalized)
         let text = String(decoding: data, as: UTF8.self).precomposedStringWithCanonicalMapping
         return Data(SHA256.hash(data: Data(text.utf8)))
+    }
+
+    /// Content identity for a held send. Image bytes are represented by their digest, while all
+    /// visible content, attachments, fences and delivery remain in the hash. `goesAlone` is a
+    /// client capability detail, so upgrading clients does not turn a legitimate retry into a conflict.
+    static func heldSendFingerprint(_ item: QueueItem) -> Data {
+        struct Image: Encodable {
+            var mimeType: String
+            var name: String?
+            var digest: Data
+        }
+        struct Payload: Encodable {
+            var id: UUID
+            var text: String
+            var imageMetadata: [NativeQueuedImage]
+            var images: [Image]
+            var elements: [BrowserElement]
+            var delivery: NativeThreadDelivery
+            var context: String?
+            var designPayloads: [UUID]
+            var direct: Bool
+            var fleetResultID: UUID?
+            var imagesWereProvided: Bool
+        }
+        let payload = Payload(id: item.entry.id, text: item.entry.text, imageMetadata: item.entry.images,
+                              images: item.images.map { Image(mimeType: $0.mimeType, name: $0.name, digest: Data(SHA256.hash(data: $0.data))) },
+                              elements: item.entry.elements, delivery: item.sendDelivery ?? .followUp,
+                              context: item.context?.replacingOccurrences(of: #"nonce="[0-9a-fA-F]{12}""#,
+                                                                          with: #"nonce="000000000000""#,
+                                                                          options: .regularExpression),
+                              designPayloads: item.designPayloads,
+                              direct: item.direct, fleetResultID: item.fleetResultID,
+                              imagesWereProvided: item.sendImagesWereProvided ?? !item.images.isEmpty)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let encoded = (try? encoder.encode(payload)) ?? Data()
+        let text = String(decoding: encoded, as: UTF8.self).precomposedStringWithCanonicalMapping
+        return Data(SHA256.hash(data: Data(text.utf8)))
+    }
+
+    /// Records the accepted result when a pre-start send moves into the live thread. Retries
+    /// then replay that result, and a changed payload conflicts, without sending a second time.
+    func registerHeldOperation(_ id: UUID, fingerprint: Data?) {
+        guard let fingerprint else { return }
+        let key = id.uuidString.uppercased()
+        guard !operations.contains(where: { $0.id == key }) else { return }
+        let operation = Operation(fingerprint: fingerprint)
+        operation.result = .accepted(operationID: id)
+        operations.append((key, operation))
+        trimOperations(protecting: [key])
     }
 
     static func dispatchFailure(_ result: Result<RPCResponse, RPCError>) -> NativeThreadResult? {
@@ -1839,7 +1985,8 @@ final class RPCThreadState {
 
     private func perform(_ request: NativeThreadRequest, operationID: UUID, alone: Bool,
                          recoveryBinding: CheckpointRecoveryBinding?, recoveryAuthorization: @escaping () -> Bool,
-                         inputAuthorization: @escaping () -> Bool, completion: @escaping (NativeThreadResult) -> Void) {
+                         inputAuthorization: @escaping () -> Bool, localReviewRetry: Bool,
+                         completion: @escaping (NativeThreadResult) -> Void) {
         let accepted = NativeThreadResult.accepted(operationID: operationID)
         let settle: (Result<RPCResponse, RPCError>) -> Void = { result in
             completion(Self.dispatchFailure(result) ?? accepted)
@@ -1899,9 +2046,10 @@ final class RPCThreadState {
         case .abort:
             // Stopping refuses what pi is waiting on: a question has no Dismiss, and a turn
             // waiting on an answer would not stop.
-            stop(explicit: true) { settle($0) }
+            stop(explicit: true, ifCurrent: inputAuthorization) { settle($0) }
         case .queue(_, _, _, let action):
-            perform(action, operationID: operationID, authorization: inputAuthorization, completion: completion)
+            perform(action, operationID: operationID, authorization: inputAuthorization,
+                    localReviewRetry: localReviewRetry, completion: completion)
         case .setModel(_, _, _, let model):
             guard inputAuthorization() else {
                 completion(.failure(code: "send_cancelled", message: "The work changed before its model could be switched."))
@@ -2134,8 +2282,33 @@ final class RPCThreadState {
     /// file its own copy of the reply names (`ReplyImages`). Server queue in, server
     /// queue out: the decode, the hash and the header read run on a utility queue, and the answer is given only if the session
     /// is still the one asked about.
-    private func serveImage(_ imageID: String, offset: Int, completion: @escaping (NativeThreadResult) -> Void) {
+    private func serveImage(_ imageID: String, offset: Int, localReviewRetry: Bool,
+                            completion: @escaping (NativeThreadResult) -> Void) {
         let notHere = NativeThreadResult.failure(code: NativeImageCode.unknown, message: "That image is not in this thread.")
+        if imageID.hasPrefix("queue-review|") {
+            guard localReviewRetry, offset >= 0 else { completion(notHere); return }
+            let parts = imageID.split(separator: "|", omittingEmptySubsequences: false)
+            guard parts.count == 4, let operationID = UUID(uuidString: String(parts[1])),
+                  parts[2].count == 64, parts[2].allSatisfy(\.isHexDigit),
+                  let index = Int(parts[3]), index >= 0,
+                  let item = items.first(where: { $0.entry.id == operationID && $0.reviewFingerprint != nil }),
+                  String(parts[2]) == localReviewImageToken(for: item), item.images.indices.contains(index) else {
+                completion(notHere)
+                return
+            }
+            let image = item.images[index]
+            guard let chunk = ThreadImages.chunk(imageID, mimeType: image.mimeType, data: image.data, offset: offset) else {
+                completion(notHere)
+                return
+            }
+            let token = String(parts[2])
+            var coverage = inspectedLocalReviewAttachments[token]?[index]
+                ?? LocalReviewImageCoverage(totalBytes: chunk.totalBytes)
+            coverage.record(offset: chunk.offset, count: chunk.data.count, totalBytes: chunk.totalBytes)
+            inspectedLocalReviewAttachments[token, default: [:]][index] = coverage
+            completion(.imageChunk(value: chunk))
+            return
+        }
         // An open question's picture, held here rather than in pi's history.
         if let data = questionPictureData.values.lazy.compactMap({ $0[imageID] }).first {
             completion(ThreadImages.chunk(imageID, mimeType: "image/png", data: data, offset: offset).map { .imageChunk(value: $0) }
@@ -2599,6 +2772,18 @@ final class RPCThreadState {
         onServable?()
     }
 
+    #if DEBUG
+    func pauseServableForTest() {
+        historyPending = true
+        announcedServable = false
+    }
+
+    func resumeServableForTest() {
+        historyPending = false
+        announceIfServable()
+    }
+    #endif
+
     /// A new agent's opening prompt (`OpeningPrompt`), sent the moment the thread serves: in the
     /// same queue turn, before any request is answered, so the first snapshot a client gets shows
     /// it (pending until pi starts it) and none shows the thread without it.
@@ -2634,17 +2819,43 @@ final class RPCThreadState {
     /// Takes over a message the thread's stopped harness never read. Its crash copy, saved while that one started, is the
     /// same message: left there, it would keep this one from going until it was restored, and be restored beside it.
     func takeOver(_ item: QueueItem) {
+        removeOpeningCrashCopy(item)
+        hold(item)
+    }
+
+    func removeOpeningCrashCopy(_ item: QueueItem) {
         if var saved = recoveryAtLaunch {
             saved.pending.removeAll { $0.entry.id == item.entry.id }
             saved.items.removeAll { $0.entry.id == item.entry.id }
             let holdsWork = saved.active || !saved.pending.isEmpty || !saved.items.isEmpty || saved.operationID != nil || saved.question != nil
             recoveryAtLaunch = holdsWork ? saved : nil
         }
-        hold(item)
+    }
+
+    /// Drops every delivery capability for an item moved into local review.
+    func revokeHeldSendAuthorization(_ id: UUID) {
+        heldAuthorizations[id] = nil
+        heldTransportAuthorizations[id] = nil
+        stagingOpenings.removeAll { $0.entry.id == id }
     }
 
     /// Holds `item` until the thread serves (once per id), or sends it now when it does.
-    func hold(_ item: QueueItem) {
+    /// A transferred check is grant-level (it survived a restart already): keep it for the next one too.
+    func hold(_ original: QueueItem, authorization: (() -> Bool)? = nil) {
+        var item = original
+        let fingerprint = Self.heldSendFingerprint(item)
+        if let cached = item.operationFingerprint, cached != fingerprint {
+            item.reviewFingerprint = item.reviewFingerprint ?? fingerprint
+        }
+        item.operationFingerprint = fingerprint
+        registerHeldOperation(item.entry.id, fingerprint: item.operationFingerprint)
+        if item.reviewFingerprint != nil {
+            revokeHeldSendAuthorization(item.entry.id)
+        } else if let authorization {
+            heldAuthorizations[item.entry.id] = authorization
+            heldTransportAuthorizations[item.entry.id] = HeldTransportAuthorization(
+                fingerprint: item.operationFingerprint ?? Self.heldSendFingerprint(item), check: authorization)
+        }
         guard isServable else {
             if !openingPrompts.contains(where: { $0.entry.id == item.entry.id }) { openingPrompts.append(item) }
             commit()
@@ -2657,7 +2868,7 @@ final class RPCThreadState {
     /// its words (design references, a design view, page elements) and the design references' copies it carries. Nil for one
     /// with nothing to send, or images over the limits. `alone`: it goes to pi on its own, as `perform` sends it.
     static func heldItem(for request: NativeThreadRequest, alone: Bool) -> QueueItem? {
-        guard case .send(_, _, let operationID, let text, _, let sent, let designContext, let designReferences, let browserElements) = request else {
+        guard case .send(_, _, let operationID, let text, let delivery, let sent, let designContext, let designReferences, let browserElements) = request else {
             return nil
         }
         let images = sent ?? []
@@ -2668,17 +2879,21 @@ final class RPCThreadState {
                                                     sentAt: Date().timeIntervalSince1970 * 1000, elements: elements.map(\.withoutHTML)),
                          images: images, goesAlone: alone || !references.isEmpty || !elements.isEmpty,
                          context: sendContext(designContext, references: designReferences, elements: elements),
-                         designPayloads: references.compactMap(\.payloadID))
+                         designPayloads: references.compactMap(\.payloadID), sendDelivery: delivery,
+                         sendImagesWereProvided: sent != nil)
     }
 
     /// A client's send while pi starts (`handle(holdsSendsWhileStarting:)`): held with the opening prompt and sent to pi after it,
     /// in order, the moment the thread serves, whatever it carries (`heldItem`). Answered at once, so the composer never waits
     /// for pi. The operation is recorded as accepted, so a client that asks again with the same operation gets the same answer
     /// and nothing goes twice.
-    private func holdSend(_ request: NativeThreadRequest, alone: Bool, completion: @escaping (NativeThreadResult) -> Void) -> Bool {
+    private func holdSend(_ request: NativeThreadRequest, alone: Bool, authorization: @escaping () -> Bool = { true },
+                          transportAuthorization: @escaping () -> Bool = { true }, remoteHeld: Bool = false,
+                          completion: @escaping (NativeThreadResult) -> Void) -> Bool {
         guard case .send(_, _, let operationID, _, _, _, _, _, _) = request, bootstrapFailure == nil, session.isAlive,
-              let item = Self.heldItem(for: request, alone: alone),
-              let fingerprint = try? Self.operationFingerprint(request) else { return false }
+              var item = Self.heldItem(for: request, alone: alone),
+              let fingerprint = try? Self.operationFingerprint(request, alone: alone) else { return false }
+        item.operationFingerprint = fingerprint
         let key = operationID.uuidString.uppercased()
         if let index = operations.firstIndex(where: { $0.id == key }) {
             guard operations[index].operation.fingerprint == fingerprint else {
@@ -2696,8 +2911,13 @@ final class RPCThreadState {
         let operation = Operation(fingerprint: fingerprint)
         operation.result = accepted
         operations.append((key, operation))
-        if operations.count > Self.operationTableSize { operations.removeFirst() }
+        trimOperations(protecting: [key])
         lastInputFromPerson = true
+        heldAuthorizations[operationID] = authorization
+        if remoteHeld {
+            heldTransportAuthorizations[operationID] = HeldTransportAuthorization(fingerprint: fingerprint,
+                                                                                   check: transportAuthorization)
+        }
         openingPrompts.append(item)
         commit()
         bumpRevision()
@@ -2716,9 +2936,11 @@ final class RPCThreadState {
                 return
             }
             // Stop came while this one was on its way: the rest wait in the paused queue, behind it if it went back there.
-            let own = self.items.filter { $0.entry.state == .queued }.firstIndex { $0.entry.id == opening.entry.id }
-            NativeQueueRules.insert(self.stagingOpenings, atQueuedIndex: own.map { $0 + 1 } ?? 0, into: &self.items)
-            self.stagingOpenings = []
+            let staged = self.takeAuthorizedStagedOpenings()
+            if !staged.isEmpty {
+                let own = self.items.filter { $0.entry.state == .queued }.firstIndex { $0.entry.id == opening.entry.id }
+                NativeQueueRules.insert(staged, atQueuedIndex: own.map { $0 + 1 } ?? 0, into: &self.items)
+            }
             self.commit()
         }
     }
@@ -2728,7 +2950,29 @@ final class RPCThreadState {
     /// A held message that pi refused gives back the design references' copies it carried (`onDesignPayloadsWithdrawn`).
     /// Its sender was already told it was taken, so the thread says why it wasn't, with its words.
     private func deliverOpeningPrompt(_ item: QueueItem, attempt: Int = 0, then next: @escaping () -> Void = {}) {
-        let sessionID = session.id, id = item.entry.id, generation = generation
+        let id = item.entry.id
+        if item.reviewFingerprint != nil {
+            heldAuthorizations[id] = nil
+            heldTransportAuthorizations[id] = nil
+            stagingOpenings.removeAll { $0.entry.id == id }
+            holdForLocalReview(item)
+            next()
+            return
+        }
+        let sessionID = session.id, generation = generation
+        let currentFingerprint = Self.heldSendFingerprint(item)
+        if item.operationFingerprint.map({ $0 != currentFingerprint }) == true
+            || heldTransportAuthorizations[id].map({ $0.fingerprint != currentFingerprint }) == true {
+            heldAuthorizations[id] = nil
+            heldTransportAuthorizations[id] = nil
+            var uncertain = item
+            uncertain.operationFingerprint = currentFingerprint
+            uncertain.reviewFingerprint = uncertain.reviewFingerprint ?? currentFingerprint
+            stagingOpenings.removeAll { $0.entry.id == id }
+            holdForLocalReview(uncertain)
+            next()
+            return
+        }
         // Stop cancels pending automation starts and the opening it raced, but a person's later message still goes, as a fresh send does.
         guard !stopRequested || (startup?.openingID != id && !isAutomation(item)) else {
             stagingOpenings.removeAll { $0.entry.id == id }
@@ -2746,11 +2990,22 @@ final class RPCThreadState {
             startup?.refused(id, reason: AutomationDeliveryReview.changed)
             if !item.designPayloads.isEmpty { onDesignPayloadsWithdrawn?(item.designPayloads) }
             commit()
+            return
+        }
+        let authorization = heldAuthorizations[id] ?? { true }
+        guard authorization() else {
+            heldAuthorizations[id] = nil
+            heldTransportAuthorizations[id] = nil
+            stagingOpenings.removeAll { $0.entry.id == id }
+            ShepherdLog.warning("rpc session \(sessionID) dropped held send \(id): authorization revoked")
+            if !item.designPayloads.isEmpty { onDesignPayloadsWithdrawn?(item.designPayloads) }
             next()
             return
         }
         guard NativeImage.fitOneSend(item.images) else {
             startup?.refused(id, reason: "Opening images exceed the size limit.")
+            heldAuthorizations[id] = nil
+            heldTransportAuthorizations[id] = nil
             ShepherdLog.warning("rpc session \(sessionID) refused its opening prompt: its images are over the limits")
             stagingOpenings.removeAll { $0.entry.id == id }
             if !item.designPayloads.isEmpty { onDesignPayloadsWithdrawn?(item.designPayloads) }
@@ -2762,7 +3017,7 @@ final class RPCThreadState {
         sendingOpenings.insert(id)
         send(id: id, text: item.entry.text, delivery: .followUp, images: item.images, alone: item.goesAlone, context: item.context,
              designPayloads: item.designPayloads, elements: item.entry.elements, review: item.review,
-             authorization: queueAuthorization([item])) { [weak self] result in
+             authorization: { [queueCheck = queueAuthorization([item])] in queueCheck() && authorization() }) { [weak self] result in
             // A withdrawn opening no longer owns a retry, even if cancellation
             // synchronously completes a pending checkpoint with false.
             guard self?.sendingOpenings.remove(id) != nil else {
@@ -2774,6 +3029,8 @@ final class RPCThreadState {
                 self.sendOpeningLater(item, attempt: attempt, then: next)
                 return
             }
+            self?.heldAuthorizations[id] = nil
+            self?.heldTransportAuthorizations[id] = nil
             self?.stagingOpenings.removeAll { $0.entry.id == id }
             if case .failure(let code, let message) = result {
                 if code != "outcome_unknown" {
@@ -2814,10 +3071,29 @@ final class RPCThreadState {
     func queueStagedOpenings(notice: String?) {
         awaitingSaveRetry = false
         guard !stagingOpenings.isEmpty else { return }
-        NativeQueueRules.insert(stagingOpenings, atQueuedIndex: 0, into: &items)
-        stagingOpenings = []
+        let authorized = takeAuthorizedStagedOpenings()
+        guard !authorized.isEmpty else { return }
+        NativeQueueRules.insert(authorized, atQueuedIndex: 0, into: &items)
         paused = true
         queueNotice = notice
+    }
+
+    /// The staged held messages still authorized to go, in order, drained from staging. A
+    /// revoked one is dropped (its sender was already told it was taken) and gives back the
+    /// design references' copies it carried.
+    private func takeAuthorizedStagedOpenings() -> [QueueItem] {
+        var authorized: [QueueItem] = []
+        for item in stagingOpenings {
+            let check = heldAuthorizations.removeValue(forKey: item.entry.id)
+            heldTransportAuthorizations[item.entry.id] = nil
+            if check?() == false {
+                if !item.designPayloads.isEmpty { onDesignPayloadsWithdrawn?(item.designPayloads) }
+                continue
+            }
+            authorized.append(item)
+        }
+        stagingOpenings = []
+        return authorized
     }
 
     /// A message held before others were sent goes to pi before them, though its save took longer.

@@ -46,6 +46,13 @@ final class MobileHost: Identifiable {
     /// Retargeting or replacing credentials invalidates Project drafts' cached authority.
     fileprivate(set) var projectBinding = UUID()
     fileprivate(set) var capabilities: Set<String> = []
+    /// Orchestrator leads this device has verified assignment-control access for on the current
+    /// live session. Starts empty (controls disabled until verified) and clears on disconnect,
+    /// reconnect, capability change, or refusal.
+    fileprivate(set) var verifiedAssignmentLeads: Set<AgentID> = []
+    /// Remote-bearing leads already probed in the current session so state pushes only query newly
+    /// remote-bearing leads rather than polling on every status update.
+    @ObservationIgnored fileprivate var checkedAssignmentLeads: Set<AgentID> = []
     /// When this device's connection to it last ended (saved apart from the record).
     fileprivate(set) var lastSeen: Date?
     /// The Mac's fleet host id, as its `helloOk` said, kept across launches (`MobileHosts.fleetIDKey`): how the Fleet screen
@@ -94,6 +101,40 @@ final class MobileHost: Identifiable {
     var connectedClient: RemoteHostClient? { phase == .connected ? client : nil }
 
     func supports(_ capability: String) -> Bool { capabilities.contains(capability) }
+
+    /// True only after this live session verified `assignmentAccess` for `lead`.
+    func canControlAssignments(lead: AgentID) -> Bool {
+        connectedClient != nil && supports(RemoteProtocol.assignmentControlCapability) && verifiedAssignmentLeads.contains(lead)
+    }
+
+    /// Queries the host for `lead`'s live assignment-control grant on this session. Fails closed
+    /// on disconnect, reconnect, error, or missing capability.
+    @discardableResult
+    func refreshAssignmentAccess(lead: AgentID) async -> Bool {
+        guard let session, let client = connectedClient, supports(RemoteProtocol.assignmentControlCapability) else {
+            verifiedAssignmentLeads.remove(lead)
+            return false
+        }
+        let allowed = await client.canControlAssignments(lead: lead)
+        guard self.session == session, self.connectedClient === client,
+              supports(RemoteProtocol.assignmentControlCapability) else {
+            verifiedAssignmentLeads.remove(lead)
+            return false
+        }
+        if allowed { verifiedAssignmentLeads.insert(lead) } else { verifiedAssignmentLeads.remove(lead) }
+        return allowed
+    }
+
+    /// Immediately disables assignment controls locally (e.g., on refusal, disconnect, or capability drop).
+    func clearAssignmentAccess(lead: AgentID? = nil) {
+        if let lead {
+            verifiedAssignmentLeads.remove(lead)
+            checkedAssignmentLeads.remove(lead)
+        } else {
+            if !verifiedAssignmentLeads.isEmpty { verifiedAssignmentLeads.removeAll() }
+            checkedAssignmentLeads.removeAll()
+        }
+    }
 
     /// The agent as lists and its thread show it: a pending rename's name stands in for the host's.
     func agent(_ id: AgentID) -> Agent? {
@@ -149,6 +190,11 @@ final class MobileHost: Identifiable {
         if agentIDs != ids { agentIDs = ids }
         // The host retired them (or never had them): nothing left to hide.
         if !closingAgents.isEmpty, !closingAgents.isSubset(of: ids) { closingAgents.formIntersection(ids) }
+        if !verifiedAssignmentLeads.isEmpty || !checkedAssignmentLeads.isEmpty {
+            let leads = Set(state.agents.compactMap { $0.orchestrator == nil ? nil : $0.id })
+            if !verifiedAssignmentLeads.isSubset(of: leads) { verifiedAssignmentLeads.formIntersection(leads) }
+            checkedAssignmentLeads.formIntersection(leads)
+        }
     }
 
     func setClosing(_ agent: AgentID, _ closing: Bool) {
@@ -715,6 +761,7 @@ final class MobileHosts {
         host.client = nil
         client?.disconnect()
         if host.session != nil { host.session = nil }
+        host.clearAssignmentAccess()
         // A connection ending (it dropped, or the app went to the background) is when the host
         // was last seen.
         if host.phase == .connected {
@@ -775,6 +822,7 @@ final class MobileHosts {
                     if host.stateRevision == revision { host.adopt(state) }
                     self.keep(host, soon: true)
                     if host.capabilities != client.capabilities { host.capabilities = client.capabilities }
+                    host.clearAssignmentAccess()
                     host.session = UUID()
                     host.routeIndex = index
                     host.lastRoute = route
@@ -787,6 +835,7 @@ final class MobileHosts {
                     host.tokenGrace = 0
                     self.onHostConnected?(host)
                     self.follow(host)
+                    self.refreshAssignmentAccess(on: host)
                     // Reached by memory, not by order: the routes before it may answer again (the phone came home).
                     if index == remembered { self.recheckEarlierRoutes(host) }
                 }
@@ -807,14 +856,19 @@ final class MobileHosts {
                 host.stateRevision &+= 1
                 host.adopt(state)
                 self.keep(host, soon: false)
-                if host.phase == .connected { self.onHostStateChanged?(host) }
+                if host.phase == .connected {
+                    self.refreshAssignmentAccess(on: host, onlyUnchecked: true)
+                    self.onHostStateChanged?(host)
+                }
             }
         }
         // A host turning an experiment on or off (the Design tool) says so without reconnecting.
-        client.onCapabilitiesChanged = { [weak host] capabilities in
+        client.onCapabilitiesChanged = { [weak self, weak host] capabilities in
             MainActor.assumeIsolated {
                 guard let host, host.attempt == attempt, host.phase == .connected, host.capabilities != capabilities else { return }
                 host.capabilities = capabilities
+                host.clearAssignmentAccess()
+                self?.refreshAssignmentAccess(on: host)
             }
         }
         client.onSettingsChanged = { [weak self, weak host] page in
@@ -827,6 +881,14 @@ final class MobileHosts {
         client.onNativeThreadChanged = { [weak self, weak host] agentID in
             MainActor.assumeIsolated {
                 guard let self, let host, host.attempt == attempt else { return }
+                if host.phase == .connected, host.supports(RemoteProtocol.assignmentControlCapability),
+                   host.agent(agentID)?.orchestrator?.hasRemoteAssignments == true {
+                    let session = host.session
+                    Task { [weak host] in
+                        guard let host, host.session == session else { return }
+                        _ = await host.refreshAssignmentAccess(lead: agentID)
+                    }
+                }
                 self.onNativeThreadChanged?(host, agentID)
             }
         }
@@ -855,6 +917,29 @@ final class MobileHosts {
             }
         }
         return client
+    }
+
+    /// Verifies assignment-control access on `host` for leads with remote work. Controls stay
+    /// disabled until verification returns `true` for the current session.
+    private func refreshAssignmentAccess(on host: MobileHost, onlyUnchecked: Bool = false) {
+        guard host.phase == .connected, host.supports(RemoteProtocol.assignmentControlCapability) else {
+            host.clearAssignmentAccess()
+            return
+        }
+        let leads = host.state.agents.compactMap { agent -> AgentID? in
+            guard agent.orchestrator?.hasRemoteAssignments == true else { return nil }
+            if onlyUnchecked && host.checkedAssignmentLeads.contains(agent.id) { return nil }
+            return agent.id
+        }
+        guard !leads.isEmpty else { return }
+        host.checkedAssignmentLeads.formUnion(leads)
+        let session = host.session
+        Task { [weak host] in
+            for lead in leads {
+                guard let host, host.session == session else { return }
+                _ = await host.refreshAssignmentAccess(lead: lead)
+            }
+        }
     }
 
     private func failed(_ host: MobileHost, _ failure: RemoteHostFailure, attempt: UUID) {

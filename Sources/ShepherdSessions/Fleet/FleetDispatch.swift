@@ -663,6 +663,7 @@ final class FleetDispatch: @unchecked Sendable {
             case .placing: true
             // Placement committed before sendCreate crossed the wire: nothing was sent.
             case .preparing where record.neverSent == true && record.orchestratorWork == nil: true
+            case .preparing where record.orchestratorWork != nil && record.workerUnsent == true: !tookOver
             // One an older build saved without saying its checkout can't go by itself with its edits.
             case .waitingRoom, .waitingWake, .heldLimit: !tookOver || (wantsSnapshot(record) && pins[id] == nil)
             default: false
@@ -1512,7 +1513,7 @@ final class FleetDispatch: @unchecked Sendable {
         // the target so any post-barrier crash assumes possible delivery.
         if willSend, record.neverSent == true { outbound[id]?.neverSent = nil }
         guard persistPlacement(id, completion: completion) else { sending.remove(id); return }
-        if record.orchestratorWork != nil, !acceptsWorker(record) {
+        if record.orchestratorWork != nil, record.pendingAssignment != nil || !acceptsWorker(record) {
             sending.remove(id)
             cancel(id, workerOwner: record.parentAgentID)
             return completion?(.failure(Self.refusal(FleetDispatchCode.hostNotReady, "Worker admission changed"))) ?? ()
@@ -1562,6 +1563,17 @@ final class FleetDispatch: @unchecked Sendable {
             // A cancel still owed to this Mac, from when the work was sent elsewhere, goes first on the same link: it would stop this try
             // if it came after, and the old record would answer for this one.
             let owed = owedCancels[id]?.contains(target) == true
+            if record.orchestratorWork != nil {
+                // Burn the proof only with a link and immediately before handing off to transport.
+                // A failed local commit cannot have transmitted anything; never invent proof for retries.
+                outbound[id]?.workerUnsent = nil
+                guard !owed, commitLedger(.outbound(id)) else {
+                    outbound[id]?.workerUnsent = record.workerUnsent
+                    sending.remove(id)
+                    cancel(id, workerOwner: record.parentAgentID)
+                    return completion?(.failure(Self.writeRefusal)) ?? ()
+                }
+            }
             if !owed { creating.insert(id) }
             Task { [weak self] in
                 do {
@@ -2079,8 +2091,9 @@ final class FleetDispatch: @unchecked Sendable {
         if record.orchestratorWork != nil, workerOwner == nil || workerOwner != record.parentAgentID { return }
         if record.kind == .move { return cancelMove(id) }
         // A held one with a target may be running there: the answer to its create can have been lost before the restart.
+        let unsent = record.orchestratorWork != nil && record.workerUnsent == true
         let accepted = missed || record.state == .running || record.state == .delivering
-        let sent = record.targetHostID != nil && record.neverSent != true && (accepted || [.preparing, .waitingWake, .heldRestart].contains(record.state))
+        let sent = !unsent && record.targetHostID != nil && record.neverSent != true && (accepted || [.preparing, .waitingWake, .heldRestart].contains(record.state))
         record.checkingDelivery = nil
         if missed { record.failure = nil }
         record.neverSent = nil

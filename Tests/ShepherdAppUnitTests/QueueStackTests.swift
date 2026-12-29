@@ -77,6 +77,34 @@ struct QueueStackTests {
         #expect(rows.map(\.kind) == [.queued(number: 1), .queued(number: 2)])
     }
 
+    @Test func remoteReviewRowsCannotBeEditedMovedDeletedOrClearedOptimistically() {
+        let reviewed = NativeQueuedMessage(id: UUID(), text: "held for local review", sentAt: 0,
+                                           localReviewToken: String(repeating: "a", count: 64))
+        let state = QueueStackState()
+        state.update([Self.a, reviewed])
+        let store = NativeThreadStore()
+
+        state.edit(reviewed.id, store: store)
+        #expect(state.editing == nil)
+        #expect(!state.editLast(store: store))
+        #expect(!state.move(reviewed.id, by: -1, store: store))
+        #expect(state.handle(.delete, on: reviewed.id.uuidString, running: true, store: store) == .row(reviewed.id.uuidString))
+        state.delete(reviewed.id, store: store)
+        state.clear(store: store)
+        state.drag(reviewed.id.uuidString, by: -SHQueueMetrics.rowHeight)
+
+        #expect(state.rows.map(\.id) == [Self.a.id.uuidString, reviewed.id.uuidString])
+        #expect(state.undo.isEmpty)
+        #expect(state.dragging == nil)
+    }
+
+    @Test func aRemotePauseDirectsReviewToTheOwningMac() {
+        #expect(QueueStackState.pausedReason(paused: true, notice: "A message needs review on this Mac.", hasRemoteReview: true)
+                == "Review held messages on the owning Mac.")
+        #expect(QueueStackState.pausedReason(paused: false, notice: nil, hasRemoteReview: true) == nil)
+        #expect(QueueStackState.pausedReason(paused: true, notice: "Queue stopped", hasRemoteReview: false) == "Queue stopped")
+    }
+
     // MARK: Drops
 
     /// Past the middle of a neighbour a dragged message takes its side; short of it, it stays.

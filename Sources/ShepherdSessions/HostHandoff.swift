@@ -76,6 +76,8 @@ public struct HostHandoff: Codable, @unchecked Sendable {
         /// The held set's identity revision. Nil from a build that hands none over: the hold
         /// reads as new, and Retries reviewed before the update read as stale.
         var revision: UUID?
+        /// The thread's owner, when a newer host recorded it; absent in older hand-offs.
+        var agentID: AgentID? = nil
     }
 
     /// A move to another harness that waits for its run's next boundary.
@@ -120,6 +122,18 @@ public struct HostHandoff: Codable, @unchecked Sendable {
         /// A hand-off's answer by its operation, so a replay after the update answers the
         /// same instead of moving or staging again. Nil from a build that hands none over.
         var completedSwitches: [SwitchResult]?
+        /// Held messages sent by remote clients: their checks can't cross, so the next build
+        /// fails them closed. Nil from a build that hands none over.
+        var remoteHeld: Set<UUID>?
+        /// New-format held-send identity, scoped to a thread and payload. The UUID-only marker above
+        /// remains for older builds; an absent value here means the hand-off has no exact provenance.
+        var remoteHeldByThread: Set<RemoteHeldSend>?
+
+        struct RemoteHeldSend: Codable, Hashable {
+            var agentID: AgentID
+            var operationID: UUID
+            var fingerprint: Data
+        }
     }
 
     var version = HostHandoff.version

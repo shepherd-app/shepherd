@@ -398,6 +398,22 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
     /// Sender's W number. Its desk, not Fleet's ordinary parent message, owns the result.
     public var orchestratorWork: Int?
     public var workerDependency: FleetWorkerDependency?
+    /// Sender-only. Absence is never evidence that a create did not leave this Mac.
+    public var assignmentAttempt: UUID?
+    public var workerUnsent: Bool?
+    /// Write-ahead fence for the gap between the sender ledger and the lead's receipt.
+    public struct PendingAssignment: Codable, Hashable, Sendable {
+        public let attempt: UUID
+        public let host: UUID
+        public let send: Bool
+
+        public init(attempt: UUID, host: UUID, send: Bool) {
+            self.attempt = attempt
+            self.host = host
+            self.send = send
+        }
+    }
+    public var pendingAssignment: PendingAssignment?
     /// A create went out but its answer was lost. A substate of preparing so older hosts
     /// also follow the original Mac rather than treating the work as unsent.
     public var checkingDelivery: Bool?
@@ -478,6 +494,7 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case id, kind, parentAgentID, parentHostID, parentHostName, parentTitle, targetHostID, targetHostName, requestedHost, state
         case failure, failureDetail, title, titleGiven, titleRevision, task, repoKey, commitSHA, subdir, branch, model, thinking, reasonCodes, without, remoteAgentID
+        case assignmentAttempt, pendingAssignment, workerUnsent
         case workerRevision, workerStarted, workerBundle, checkingDelivery, activity, lastThreadEventAt, resultText, resultBranchFacts, createdAt, updatedAt, hostRunningDispatches, closeReport, comparisonBranch
         case snapshotBytes, snapshotProgress, snapshotFiles, sendWarning, fileMillis
         case spaceID, origin, clone, start, fixes, move, movedOn, limitProvider, parentDepth, designReferences, orchestratorWork, workerDependency, loopStep, loopReport, cancelPending, neverSent
@@ -538,6 +555,9 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
         limitProvider = try c.decodeIfPresent(String.self, forKey: .limitProvider)
         parentDepth = try? c.decodeIfPresent(Int.self, forKey: .parentDepth)
         workerDependency = try c.decodeIfPresent(FleetWorkerDependency.self, forKey: .workerDependency)
+        pendingAssignment = try c.decodeIfPresent(PendingAssignment.self, forKey: .pendingAssignment)
+        assignmentAttempt = try c.decodeIfPresent(UUID.self, forKey: .assignmentAttempt)
+        workerUnsent = try c.decodeIfPresent(Bool.self, forKey: .workerUnsent)
         orchestratorWork = try c.decodeIfPresent(Int.self, forKey: .orchestratorWork)
         loopStep = try? c.decodeIfPresent(FleetLoopStep.self, forKey: .loopStep)
         loopReport = try? c.decodeIfPresent(LoopStepReport.self, forKey: .loopReport)
@@ -601,6 +621,9 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
         try c.encodeIfPresent(limitProvider, forKey: .limitProvider)
         try c.encodeIfPresent(parentDepth, forKey: .parentDepth)
         try c.encodeIfPresent(workerDependency, forKey: .workerDependency)
+        try c.encodeIfPresent(pendingAssignment, forKey: .pendingAssignment)
+        try c.encodeIfPresent(assignmentAttempt, forKey: .assignmentAttempt)
+        try c.encodeIfPresent(workerUnsent, forKey: .workerUnsent)
         try c.encodeIfPresent(orchestratorWork, forKey: .orchestratorWork)
         try c.encodeIfPresent(loopStep, forKey: .loopStep)
         try c.encodeIfPresent(loopReport, forKey: .loopReport)

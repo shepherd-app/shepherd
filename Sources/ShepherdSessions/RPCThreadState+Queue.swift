@@ -83,6 +83,15 @@ extension RPCThreadState {
             value.workReportBatch = workReportBatch
             return value
         }
+        /// Stable identity for a send accepted before its thread was ready. It follows the item
+        /// across pane binding and hand-off so a retry cannot become a second prompt.
+        var operationFingerprint: Data?
+        /// Legacy hand-offs can lack the sender identity needed to authorize delivery. Their
+        /// original content stays in Up next until a person retries it on this Mac.
+        var reviewFingerprint: Data?
+        var sendDelivery: NativeThreadDelivery?
+        /// Preserve nil versus an explicitly empty image list in the original send request.
+        var sendImagesWereProvided: Bool? = nil
 
         /// What pi is handed for it: the fenced record, then the message.
         var promptText: String { RPCThreadState.prompt(entry.text, context: context) }
@@ -164,7 +173,8 @@ extension RPCThreadState {
     var continuesAfterSettle: Bool {
         // A reply that failed because the user stopped the run (an interrupt, whose queue goes on)
         // is not a failed turn: the agent is not done between it and the message that follows.
-        !dispatches.isEmpty || awaitingSaveRetry || (!paused && (!runFailed || stopRequested) && dialogs.isEmpty && session.isAlive && !items.isEmpty
+        !dispatches.isEmpty || awaitingSaveRetry || (!paused && !items.contains(where: { $0.reviewFingerprint != nil })
+            && (!runFailed || stopRequested) && dialogs.isEmpty && session.isAlive && !items.isEmpty
             && !items.contains { $0.entry.held })
     }
 
@@ -177,8 +187,66 @@ extension RPCThreadState {
 
     var queueValue: NativeQueue {
         let uncertain = items.contains { unknownQueueChildren.contains($0.entry.id) }
-        let notice = uncertain ? "Subagent startup outcome is unknown. Retry Run in subagent, or check the tray before deleting the message." : queueNotice
-        return NativeQueue(items: items.map(\.presented), mode: effectiveMode, paused: (paused || uncertain) && !items.isEmpty, notice: items.isEmpty ? nil : notice)
+        let needsReview = items.contains { $0.reviewFingerprint != nil }
+        let notice: String? = needsReview ? Self.localReviewNotice
+            : uncertain ? "Subagent startup outcome is unknown. Retry Run in subagent, or check the tray before deleting the message." : queueNotice
+        return NativeQueue(items: items.map { item in
+            var entry = item.presented
+            entry.localReviewToken = item.reviewFingerprint == nil ? nil : localReviewImageToken(for: item)
+            return entry
+        }, mode: effectiveMode,
+                           paused: (paused || uncertain || needsReview) && !items.isEmpty, notice: items.isEmpty ? nil : notice)
+    }
+
+    static let localReviewNotice = "A message needs review on this Mac. Check its text and attachments, then Retry it here."
+
+    /// Keeps an unproven send visible in the ordinary queue. It stays paused through startup,
+    /// model changes, new input and recovery until the local user explicitly retries it.
+    @discardableResult
+    func holdForLocalReview(_ source: QueueItem) -> Bool {
+        revokeHeldSendAuthorization(source.entry.id)
+        func reviewed(_ source: QueueItem) -> QueueItem {
+            var item = source
+            item.entry.state = .queued
+            item.entry.held = false
+            item.holdUntil = nil
+            item.sendDelivery = item.sendDelivery ?? .followUp
+            let fingerprint = RPCThreadState.heldSendFingerprint(item)
+            item.operationFingerprint = fingerprint
+            item.reviewFingerprint = item.reviewFingerprint ?? fingerprint
+            return item
+        }
+        if let index = items.firstIndex(where: { $0.entry.id == source.entry.id }) {
+            guard items[index].reviewFingerprint == nil else { return false }
+            let item = reviewed(items[index])
+            items[index] = item
+            paused = true
+            queueNotice = Self.localReviewNotice
+            registerHeldOperation(item.entry.id, fingerprint: item.operationFingerprint)
+            commit()
+            return true
+        }
+        if let index = openingPrompts.firstIndex(where: { $0.entry.id == source.entry.id }) {
+            guard openingPrompts[index].reviewFingerprint == nil else { return false }
+            let item = reviewed(openingPrompts[index])
+            openingPrompts[index] = item
+            registerHeldOperation(item.entry.id, fingerprint: item.operationFingerprint)
+            commit()
+            return true
+        }
+        let item = reviewed(source)
+        registerHeldOperation(item.entry.id, fingerprint: item.operationFingerprint)
+        guard isServable else {
+            // Keep it with the unread startup prompts so Stop and a later Retry retain it.
+            openingPrompts.append(item)
+            commit()
+            return true
+        }
+        items.append(item)
+        paused = true
+        queueNotice = Self.localReviewNotice
+        commit()
+        return true
     }
 
     /// A goal yields to host input, not to an empty queue or a paused one, which cannot go. Keep that intent until
@@ -330,6 +398,7 @@ extension RPCThreadState {
     func send(id: UUID, text: String, delivery: NativeThreadDelivery, images: [NativeImage], alone: Bool = false,
               context: String? = nil, designPayloads: [UUID] = [], elements: [BrowserElement] = [],
               fleetResultID: UUID? = nil, workReportBatch: NativeWorkReportBatch? = nil, fromPerson: Bool = true,
+              explicitPeerSteer: Bool = false,
               authorizationID: UUID? = nil, review: ReviewDispatch? = nil,
               authorization: @escaping @Sendable () -> Bool = { true },
               preparedItem: QueueItem? = nil, completion: @escaping (NativeThreadResult) -> Void) {
@@ -416,8 +485,10 @@ extension RPCThreadState {
         }
         // A thread changing harness takes its next message along, to run there as it would have here.
         let resumesMoved = handOffBegan && !running && (fromPerson || items.isEmpty)
-        // Another agent or automation never jumps ahead of a paused queue the person has waiting.
-        let queuedBehindPause = !fromPerson && paused && !items.isEmpty
+        // An explicit peer steer may run alone on an idle thread, just as it does after
+        // settle capture. It cannot resume the person's queue or bypass a review hold.
+        let runsAlone = explicitPeerSteer && !automationSend && !items.contains { $0.reviewFingerprint != nil }
+        let queuedBehindPause = !fromPerson && paused && !items.isEmpty && !runsAlone
         guard piBusy || handOffBegan || queuedBehindPause else {
             recoveryAttempts = 0
             restartRequestID = nil
@@ -477,7 +548,7 @@ extension RPCThreadState {
                 }
                 self.send(id: id, text: text, delivery: delivery, images: images, alone: alone, context: context,
                           designPayloads: designPayloads, elements: elements, fleetResultID: fleetResultID, workReportBatch: workReportBatch, fromPerson: fromPerson,
-                          authorizationID: authorizationID, review: item.review, authorization: authorized,
+                          explicitPeerSteer: explicitPeerSteer, authorizationID: authorizationID, review: item.review, authorization: authorized,
                           preparedItem: item, completion: completion)
             }
             return
@@ -503,6 +574,7 @@ extension RPCThreadState {
         if settleCapture != nil, !running, dispatches.isEmpty, paused, resumes {
             // A fresh send after Stop still resumes the queue, even while its end is captured.
             sendAfterCapture = [id]
+            sendAfterCaptureReviewFingerprints.removeAll()
             paused = false
             queueNotice = nil
         }
@@ -536,6 +608,9 @@ extension RPCThreadState {
     }
 
     func perform(_ action: NativeQueueAction, operationID: UUID, authorization: @escaping () -> Bool = { true },
+                 localReviewRetry: Bool = false,
+                 reviewedRetrySteer: Bool = false,
+                 reviewedRetryFingerprints: [UUID: Data] = [:],
                  prepared: Bool = false, completion: @escaping (NativeThreadResult) -> Void) {
         func stage(_ items: [QueueItem], mode: NativeQueueMode? = nil) -> Bool {
             guard !prepared else { return false }
@@ -543,12 +618,16 @@ extension RPCThreadState {
                 ?? .init(sessionID: piSessionID ?? "", active: false, items: [], pending: [], paused: paused, mode: effectiveMode)
             candidate.items = items
             candidate.paused = paused || recoveryWaiting || stopRequested || (runFailed && retry == nil)
-                || items.contains(where: { $0.entry.held }) || startingQueueChild != nil || !unknownQueueChildren.isEmpty
+                || items.contains(where: { $0.entry.held || $0.reviewFingerprint != nil })
+                || startingQueueChild != nil || !unknownQueueChildren.isEmpty
             if let mode { candidate.mode = mode }
             prepareRecovery(candidate, operation: operationID, authorization: authorization) { [weak self] saved in
                 guard let self else { return }
                 guard saved else { completion(Self.recoverySaveFailure); return }
-                self.perform(action, operationID: operationID, authorization: authorization, prepared: true, completion: completion)
+                self.perform(action, operationID: operationID, authorization: authorization,
+                             localReviewRetry: localReviewRetry, reviewedRetrySteer: reviewedRetrySteer,
+                             reviewedRetryFingerprints: reviewedRetryFingerprints,
+                             prepared: true, completion: completion)
             }
             return true
         }
@@ -562,6 +641,54 @@ extension RPCThreadState {
             default:
                 completion(.failure(code: "outcome_unknown", message: "Check the subagent tray, then retry Run in subagent or delete the queued message. Its launch outcome is unknown."))
                 return
+            }
+        }
+        let reviewIDs: [UUID] = switch action {
+        case .sendNow(let ids), .steer(let ids), .interrupt(let ids): ids
+        case .retryReviewed(let id, _): [id]
+        case .subagent(let id): [id]
+        case .delete(let id), .edit(let id, _), .move(let id, _), .hold(let id, _), .unsteer(let id): [id]
+        case .clear: items.filter { $0.reviewFingerprint != nil && $0.entry.state == .queued }.map(\.entry.id)
+        default: []
+        }
+        let reviewed = items.filter { reviewIDs.contains($0.entry.id) && $0.reviewFingerprint != nil }
+        if !reviewed.isEmpty {
+            let localReviewAction: Bool = switch action {
+            // This wire action has no review token. A local transport alone cannot approve a
+            // held row; only retryReviewed carries the capability bound to the inspected payload.
+            case .sendNow: false
+            case .retryReviewed: localReviewRetry
+            case .steer: localReviewRetry && reviewedRetrySteer
+            case .delete, .clear, .edit, .move, .hold: localReviewRetry
+            default: false
+            }
+            guard localReviewAction else {
+                completion(.failure(code: "local_review_required",
+                                    message: "Review this message on its owning Mac before sending or removing it."))
+                return
+            }
+            let checksExactReview: Bool
+            if case .sendNow = action { checksExactReview = true }
+            else if case .retryReviewed = action { checksExactReview = true }
+            else { checksExactReview = reviewedRetrySteer }
+            if checksExactReview {
+                if case .retryReviewed(let id, let token) = action {
+                    guard reviewed.count == 1, let item = reviewed.first, item.entry.id == id,
+                          token == localReviewImageToken(for: item),
+                          let index = items.firstIndex(where: { $0.entry.id == id && $0.reviewFingerprint != nil }) else {
+                        completion(.failure(code: "review_stale", message: "This message changed after review. Reopen it on the owning Mac before retrying."))
+                        return
+                    }
+                    items[index].reviewFingerprint = RPCThreadState.heldSendFingerprint(items[index])
+                } else {
+                guard reviewed.allSatisfy({ item in
+                    item.reviewFingerprint == RPCThreadState.heldSendFingerprint(item)
+                        && (!reviewedRetrySteer || reviewedRetryFingerprints[item.entry.id] == item.reviewFingerprint)
+                }) else {
+                    completion(.failure(code: "review_stale", message: "This message changed after review. Reopen it on the owning Mac before retrying."))
+                    return
+                }
+                }
             }
         }
         let accepted = NativeThreadResult.accepted(operationID: operationID)
@@ -637,6 +764,9 @@ extension RPCThreadState {
                     candidate[index].fleetResultID = nil
                     candidate[index].review = nil
                 }
+                if candidate[index].reviewFingerprint != nil, localReviewRetry {
+                    candidate[index].reviewFingerprint = RPCThreadState.heldSendFingerprint(candidate[index])
+                }
             }
             if stage(candidate) { return }
             items = candidate
@@ -666,6 +796,10 @@ extension RPCThreadState {
             // Older handoffs may have kept a closed automation item in Undo.
             let restoring = ids.filter { seen.insert($0).inserted && !isAutomation($0) }
                 .compactMap { id in deleted.first { $0.item.entry.id == id && !isAutomation($0.item) }?.item }
+            guard localReviewRetry || !restoring.contains(where: { $0.reviewFingerprint != nil }) else {
+                completion(.failure(code: "local_review_required", message: "Restore this message on its owning Mac."))
+                return
+            }
             guard !restoring.isEmpty else { completion(missing); return }
             var candidate = items
             NativeQueueRules.insert(restoring.map { var item = $0; item.entry.held = false; item.holdUntil = nil; return item },
@@ -714,6 +848,20 @@ extension RPCThreadState {
                 return
             }
             guard canSteerNow else {
+                if reviewedRetrySteer && !reviewed.isEmpty {
+                    var pending = sendAfterCapture ?? []
+                    for id in ids where !pending.contains(id) { pending.append(id) }
+                    sendAfterCapture = pending
+                    for (id, fingerprint) in reviewedRetryFingerprints {
+                        sendAfterCaptureReviewFingerprints[id] = fingerprint
+                    }
+                    armPushForResume()
+                    paused = false
+                    queueNotice = nil
+                    commit()
+                    completion(accepted)
+                    return
+                }
                 // A prompt of ours is on its way and pi has not started it, or pi compacts or is
                 // being stopped for an interrupt: these go right after what is ahead of them.
                 for (offset, id) in ids.enumerated() { NativeQueueRules.move(id, toQueuedIndex: waitingHeadIndex + offset, in: &items) }
@@ -739,7 +887,30 @@ extension RPCThreadState {
             guard items.contains(where: { $0.entry.id == id && $0.entry.state == .steering }) else { completion(missing); return }
             unsteer(id) { completion($0 ?? accepted) }
         case .sendNow(let ids):
-            sendQueuedNow(ids, operationID: operationID, completion: completion)
+            let approved = Dictionary<UUID, Data>(uniqueKeysWithValues: reviewed.compactMap { item -> (UUID, Data)? in
+                guard let fingerprint = item.reviewFingerprint else { return nil }
+                return (item.entry.id, fingerprint)
+            })
+            sendQueuedNow(ids, operationID: operationID, localReviewRetry: localReviewRetry,
+                          reviewedRetryFingerprints: approved, completion: completion)
+        case .retryReviewed(let id, let token):
+            guard localReviewRetry else {
+                completion(.failure(code: "local_review_required", message: "Review this message on its owning Mac before retrying."))
+                return
+            }
+            guard let item = items.first(where: { $0.entry.id == id && $0.entry.state == .queued && $0.reviewFingerprint != nil }),
+                  token == localReviewImageToken(for: item) else {
+                completion(.failure(code: "review_stale", message: "This message changed after review. Reopen it on the owning Mac before retrying."))
+                return
+            }
+            guard localReviewAttachmentsInspected(item, token: token) else {
+                completion(.failure(code: "review_attachments_required", message: "Open every attachment on this Mac before retrying this message."))
+                return
+            }
+            let fingerprint = RPCThreadState.heldSendFingerprint(item)
+            let approved = [id: fingerprint]
+            sendQueuedNow([id], operationID: operationID, localReviewRetry: true,
+                          reviewedRetryFingerprints: approved, completion: completion)
         case .interrupt(let ids):
             guard !ids.contains(where: { isAutomation($0) }) else {
                 completion(.failure(code: "automation_turn_busy", message: "This loop needs its own turn. Wait for the current turn to finish."))
@@ -762,7 +933,9 @@ extension RPCThreadState {
 
     /// Send now: pi is idle, or settled with its turn's end still being recorded (these go the
     /// moment it is), else a steer.
-    func sendQueuedNow(_ ids: [UUID], operationID: UUID, completion: @escaping (NativeThreadResult) -> Void) {
+    func sendQueuedNow(_ ids: [UUID], operationID: UUID, localReviewRetry: Bool = false,
+                       reviewedRetryFingerprints: [UUID: Data] = [:],
+                       completion: @escaping (NativeThreadResult) -> Void) {
         if handOffBegan, !running {
             guard !ids.contains(where: { isAutomation($0) }) else {
                 completion(.failure(code: "automation_turn_busy", message: "This loop needs its own turn. Wait for the current turn to finish."))
@@ -773,7 +946,9 @@ extension RPCThreadState {
                 return
             }
             resumeForHandOff()
-            return perform(.steer(ids: ids), operationID: operationID, completion: completion)
+            return perform(.steer(ids: ids), operationID: operationID, localReviewRetry: localReviewRetry,
+                           reviewedRetrySteer: localReviewRetry, reviewedRetryFingerprints: reviewedRetryFingerprints,
+                           completion: completion)
         }
         if settleCapture != nil, !running, dispatches.isEmpty {
             let chosen = ids.filter { id in items.contains { $0.entry.id == id && $0.entry.state == .queued } }
@@ -782,6 +957,9 @@ extension RPCThreadState {
                 return
             }
             sendAfterCapture = chosen
+            sendAfterCaptureReviewFingerprints = Dictionary(uniqueKeysWithValues: reviewedRetryFingerprints.compactMap { entry in
+                chosen.contains(entry.key) ? (entry.key, entry.value) : nil
+            })
             armPushForResume()
             paused = false
             queueNotice = nil
@@ -790,7 +968,9 @@ extension RPCThreadState {
             return
         }
         guard !piBusy else {
-            perform(.steer(ids: ids), operationID: operationID, completion: completion)
+            perform(.steer(ids: ids), operationID: operationID, localReviewRetry: localReviewRetry,
+                    reviewedRetrySteer: localReviewRetry, reviewedRetryFingerprints: reviewedRetryFingerprints,
+                    completion: completion)
             return
         }
         sendNow(ids, completion: completion, operationID: operationID)
@@ -894,10 +1074,10 @@ extension RPCThreadState {
             return
         }
         armPushForResume()
-        paused = false
-        queueNotice = nil
         // The chosen items go first, in the order given.
         let rest = items.filter { item in !chosen.contains { $0.entry.id == item.entry.id } }
+        paused = rest.contains(where: { $0.reviewFingerprint != nil })
+        queueNotice = paused ? Self.localReviewNotice : nil
         items = chosen + rest
         NativeQueueRules.normalize(&items)
         deliver(count: NativeQueueRules.batchCount(chosen, mode: .all))
@@ -923,6 +1103,29 @@ extension RPCThreadState {
         guard workAdmission(), !heldForHandOff else { return }
         if discardStaleAuthorizedItems() { commit() }
         guard startingQueueChild == nil, !items.contains(where: { unknownQueueChildren.contains($0.entry.id) }) else { return }
+        if let ids = sendAfterCapture, settleCapture == nil {
+            guard session.isAlive, isServable, dialogs.isEmpty else { return }
+            sendAfterCapture = nil
+            let approvedReviews = sendAfterCaptureReviewFingerprints
+            sendAfterCaptureReviewFingerprints.removeAll()
+            let remaining = ids.filter { id in items.contains { $0.entry.id == id && $0.entry.state == .queued } }
+            let reviewed = items.filter { remaining.contains($0.entry.id) && $0.reviewFingerprint != nil }
+            guard reviewed.allSatisfy({ item in
+                item.reviewFingerprint == RPCThreadState.heldSendFingerprint(item)
+                    && approvedReviews[item.entry.id] == item.reviewFingerprint
+            }) else {
+                paused = true
+                queueNotice = Self.localReviewNotice
+                commit()
+                return
+            }
+            if !remaining.isEmpty {
+                sendQueuedNow(remaining, operationID: UUID(), localReviewRetry: !reviewed.isEmpty,
+                              reviewedRetryFingerprints: approvedReviews) { _ in }
+                return
+            }
+        }
+        guard !items.contains(where: { $0.reviewFingerprint != nil }) else { return }
         releaseLapsedHolds()
         // A thread waiting on background work runs, and still takes what is queued.
         guard !piBusy else { return takeQueuedWhileWaiting() }
@@ -946,14 +1149,6 @@ extension RPCThreadState {
             }
         }
         guard !items.contains(where: { $0.entry.held }) else { return }
-        if let ids = sendAfterCapture {
-            sendAfterCapture = nil
-            let remaining = ids.filter { id in items.contains { $0.entry.id == id && $0.entry.state == .queued } }
-            if !remaining.isEmpty {
-                sendNow(remaining, completion: { _ in }, operationID: UUID())
-                return
-            }
-        }
         let queued = items.filter { $0.entry.state == .queued }
         let count = NativeQueueRules.batchCount(queued, mode: effectiveMode)
         guard count > 0 else { unyieldGoalIfQueueEmpty(); return }
@@ -970,6 +1165,7 @@ extension RPCThreadState {
               !restoringRecovery, !recoveryWaiting, recoveryPending == nil, !recoveryResumePending, retryDispatch == nil,
               steersInFlight == 0, unboundSteers.isEmpty, piSteering.isEmpty, piFollowUp.isEmpty,
               startingQueueChild == nil, unknownQueueChildren.isEmpty, sendingDesignPayloads.isEmpty,
+              !items.contains(where: { $0.reviewFingerprint != nil }),
               expiresAt.isFinite, expiresAt > Date().timeIntervalSince1970 * 1000 else { completion(); return }
         releaseLapsedHolds()
         guard !items.contains(where: { $0.entry.held }) else { completion(); return }
@@ -1671,6 +1867,7 @@ extension RPCThreadState {
         let pending = preparingPrompts
         preparingPrompts.removeAll()
         sendAfterCapture = nil
+        sendAfterCaptureReviewFingerprints.removeAll()
         aloneAfterCapture = []
         if !pending.isEmpty { discardPreparedTurn?() }
         for (id, completion) in pending {
@@ -2034,5 +2231,9 @@ extension RPCThreadState.QueueItem {
         isAutomationDelivery = try c.decodeIfPresent(Bool.self, forKey: .isAutomationDelivery) ?? false
         workReportBatch = try? c.decodeIfPresent(NativeWorkReportBatch.self, forKey: .workReportBatch)
         authorizationIDs = try c.decodeIfPresent([UUID].self, forKey: .authorizationIDs)
+        operationFingerprint = try c.decodeIfPresent(Data.self, forKey: .operationFingerprint)
+        reviewFingerprint = try c.decodeIfPresent(Data.self, forKey: .reviewFingerprint)
+        sendDelivery = try c.decodeIfPresent(NativeThreadDelivery.self, forKey: .sendDelivery)
+        sendImagesWereProvided = try c.decodeIfPresent(Bool.self, forKey: .sendImagesWereProvided)
     }
 }

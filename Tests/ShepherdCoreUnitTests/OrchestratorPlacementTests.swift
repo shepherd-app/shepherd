@@ -6,6 +6,19 @@ struct OrchestratorPlacementTests {
     let now = Date()
     let remote = OrchestratorRemote(dispatchID: UUID(), hostID: UUID(), name: "Studio", repoKey: "example.org/team/web", commit: String(repeating: "a", count: 40))
 
+    @Test func assignmentAttemptsSurviveRestartWithoutGrantingLegacyReceipts() throws {
+        func roundTrip(_ receipt: OrchestratorRemote) throws -> OrchestratorRemote {
+            try JSONDecoder().decode(OrchestratorRemote.self, from: JSONEncoder().encode(receipt))
+        }
+        #expect(try roundTrip(remote) == remote)
+        var held = remote
+        held.assignmentAttempt = UUID()
+        held.previousAttempt = UUID()
+        held.previousWasSend = false
+        held.heldUnsent = true
+        #expect(try roundTrip(held) == held)
+    }
+
     func claimed(repository: OrchestratorRepository? = nil) throws -> OrchestratorLead {
         var lead = OrchestratorLead()
         let number = try lead.add(.init(title: "Ship", brief: "Run", spaceID: SpaceID(), host: "Studio"), at: now)

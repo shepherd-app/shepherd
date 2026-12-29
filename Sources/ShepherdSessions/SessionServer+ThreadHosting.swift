@@ -101,6 +101,8 @@ extension SessionServer {
                 } catch let refusal as RemoteCreateAgentError {
                     // Said to the person as it is, not as a Swift value.
                     completion(.failure(refusal))
+                } catch let refusal as ProjectFileError {
+                    completion(.failure(RemoteCreateAgentError(refusal.description, code: refusal.code)))
                 } catch {
                     completion(.failure(RemoteCreateAgentError(String(describing: error))))
                 }
@@ -145,6 +147,8 @@ extension SessionServer {
                         try await self.moveThreadToCheckout(agentID, path: path, branch: branch)
                     }
                     completion(.success(.ok))
+                } catch let refusal as ProjectFileError {
+                    completion(.failure(RemoteCreateAgentError(refusal.description, code: refusal.code)))
                 } catch { completion(.failure(RemoteCreateAgentError(String(describing: error)))) }
             }
         }
@@ -415,6 +419,7 @@ extension SessionServer {
     /// A client's action on one of its threads.
     @MainActor
     func perform(_ action: RemoteAgentAction, on agentID: AgentID, hosting: ThreadHosting) async throws {
+        if !Self.isReadOnlyAgentAction(action) { try await verifyRemoteAssignmentCheck() }
         switch action {
         case .rename(let name): try await renameAgent(agentID, to: name)
         case .reorder(let target): try await reorderAgent(agentID, onto: target)
@@ -530,6 +535,9 @@ extension SessionServer {
             }
             return .panes(panes)
         case .open(_, _, let cwd, _, let command):
+            do { try await verifyRemoteAssignmentCheck() }
+            catch let error as ProjectFileError { return .failed(code: error.code, message: error.description) }
+            catch { return .failed(code: "forbidden", message: "Assignment control not granted.") }
             let terminal = LeafPane(cwd: cwd.map { ($0 as NSString).expandingTildeInPath } ?? thread.cwd)
             // Before the split, or a dead tab stays in the layout; never the home folder instead.
             guard Self.folderExists(terminal.cwd) else {
@@ -547,6 +555,9 @@ extension SessionServer {
                 return .failed(code: "open_failed", message: String(describing: error))
             }
         case .close(_, let id):
+            do { try await verifyRemoteAssignmentCheck() }
+            catch let error as ProjectFileError { return .failed(code: error.code, message: error.description) }
+            catch { return .failed(code: "forbidden", message: "Assignment control not granted.") }
             switch lookup(id, threadCode: "not_closable") {
             case .failure(let refusal): return .failed(code: refusal.code, message: refusal.message)
             case .success(let leaf):

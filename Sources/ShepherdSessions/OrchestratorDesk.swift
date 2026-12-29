@@ -135,7 +135,7 @@ final class OrchestratorDesk {
     /// Held while work is on its way; the server lets go of this as it stops.
     let server: SessionServer
     private let hosting: ThreadHosting
-    let deliveryFence = OrchestratorDeliveryFence()
+    var deliveryFence: OrchestratorDeliveryFence { server.orchestratorDeliveryFence }
     var fallbackCheckpoint: (@MainActor @Sendable (OrchestratorFallbackCheckpoint) async -> Void)?
     var leadSaveCheckpoint: (@MainActor @Sendable (AgentID) async -> Void)?
     /// Test hook between a worker's opening receipt and the durable lead confirmation.
@@ -724,6 +724,10 @@ final class OrchestratorDesk {
             deliveryFence.resume(id)
             throw error
         }
+        await finishStop(id, threads: threads)
+    }
+
+    func finishStop(_ id: AgentID, threads: [AgentID]) async {
         pumping.remove(id)
         pumpGeneration[id] = nil
         pumpAgain.remove(id)
@@ -739,6 +743,11 @@ final class OrchestratorDesk {
     func resume(_ id: AgentID) async throws {
         let interrupted = try await change(id) { lead, now in lead.resume(at: now) }
         deliveryFence.resume(id)
+        await finishResume(id, interrupted: interrupted)
+    }
+
+    /// Remote Resume persists the decision in the same server-queue turn as authorization.
+    func finishResume(_ id: AgentID, interrupted: [OrchestratorWork]) async {
         pump(id)
         if !interrupted.isEmpty { _ = await deliver(OrchestratorText.resumed(interrupted), to: id) }
     }

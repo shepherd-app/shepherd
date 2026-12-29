@@ -71,6 +71,8 @@ extension FleetDispatch {
         record.parentDepth = parent.threadDepth
         record.orchestratorWork = item.id
         record.workerDependency = dependency
+        record.assignmentAttempt = UUID()
+        record.workerUnsent = true
         let macs = readyMacs(record)
         let provider = Self.launchProvider(model)
         if let provider, pressure.limitRemaining(provider) != nil { throw OrchestratorFlight.Deferred(reason: "Waiting for the \(provider) provider limit to lift") }
@@ -92,8 +94,9 @@ extension FleetDispatch {
         record.reasonCodes = reasons
         record.without = mac.withoutCommands
         orchestratorReservations[record.id] = target
-        return .remote(OrchestratorFlight(record: record, pin: pin, remote: .init(dispatchID: record.id, hostID: target,
-            name: mac.name, repoKey: key, commit: sha)))
+        var remote = OrchestratorRemote(dispatchID: record.id, hostID: target, name: mac.name, repoKey: key, commit: sha)
+        remote.assignmentAttempt = record.assignmentAttempt
+        return .remote(OrchestratorFlight(record: record, pin: pin, remote: remote))
     }
 
     /// Whether the live PR lookup still verifies the pinned review identity: same PR, same head,
@@ -112,6 +115,7 @@ extension FleetDispatch {
         let state = host.state()
         guard let lead = state.agents.first(where: { $0.id == parent })?.orchestrator, let item = lead[number],
               item.followsRemote, item.speed == nil, let receipt = item.placement?.remote, receipt.dispatchID == record.id,
+              receipt.assignmentAttempt == record.assignmentAttempt, receipt.heldUnsent != true,
               receipt.hostID == target, receipt.commit == record.commitSHA, receipt.repoKey == record.repoKey,
               state.spaces.contains(where: { !$0.hidden && $0.id == item.spaceID && $0.repoKey == record.repoKey }),
               let mac = readyMacs(record).first(where: { $0.hostID == target }) else { return false }

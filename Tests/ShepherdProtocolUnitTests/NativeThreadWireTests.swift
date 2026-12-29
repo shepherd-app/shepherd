@@ -34,6 +34,15 @@ struct NativeThreadWireTests {
         #expect(unknown.workReportBatch == nil && unknown.blocks.first?.text == "Quiet")
     }
 
+    @Test func heldReviewImageTokenIsOptionalAndRoundTrips() throws {
+        let older = try JSONDecoder().decode(NativeQueuedMessage.self,
+            from: Data(#"{"id":"00000000-0000-0000-0000-000000000001","text":"kept","images":[],"sentAt":1}"#.utf8))
+        #expect(older.localReviewToken == nil)
+        let token = String(repeating: "a", count: 64)
+        let row = NativeQueuedMessage(id: Self.op, text: "held", sentAt: 2, localReviewToken: token)
+        #expect(try JSONDecoder().decode(NativeQueuedMessage.self, from: JSONEncoder().encode(row)) == row)
+    }
+
     @Test func aFleetResultIDRoundTripsOutsideTheMessageText() throws {
         let json = Data(#"{"entryID":"u","role":"user","blocks":[{"kind":"text","text":"Result"}],"truncated":false,"fleetResultID":"\#(Self.op.uuidString)"}"#.utf8)
         let row = try JSONDecoder().decode(NativeThreadMessage.self, from: json)
@@ -195,6 +204,7 @@ struct NativeThreadWireTests {
         .setMode(mode: .oneAtATime),
         .setMode(mode: nil),
         .sendNow(ids: [op]),
+        .retryReviewed(id: op, token: String(repeating: "a", count: 64)),
         .interrupt(ids: [op]),
         .subagent(id: op),
         .interrupt(ids: [op, UUID(uuidString: "00000000-0000-0000-0000-000000000002")!]),

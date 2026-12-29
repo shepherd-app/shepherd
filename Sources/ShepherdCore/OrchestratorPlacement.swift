@@ -49,6 +49,10 @@ public enum OrchestratorPlacement: Codable, Hashable, Sendable {
 /// interprets a missing record (including a crash between claim and send) as permission to send.
 public struct OrchestratorRemote: Codable, Hashable, Sendable {
     public let dispatchID: UUID
+    public var assignmentAttempt: UUID?
+    public var previousAttempt: UUID?
+    public var previousWasSend: Bool?
+    public var heldUnsent: Bool?
     public let hostID: UUID
     public let name: String
     public let repoKey: String
@@ -106,6 +110,10 @@ extension OrchestratorRemote {
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         dispatchID = try c.decode(UUID.self, forKey: .dispatchID)
+        assignmentAttempt = try c.decodeIfPresent(UUID.self, forKey: .assignmentAttempt)
+        previousAttempt = try c.decodeIfPresent(UUID.self, forKey: .previousAttempt)
+        previousWasSend = try c.decodeIfPresent(Bool.self, forKey: .previousWasSend)
+        heldUnsent = try c.decodeIfPresent(Bool.self, forKey: .heldUnsent)
         hostID = try c.decode(UUID.self, forKey: .hostID)
         name = try c.decode(String.self, forKey: .name)
         repoKey = try c.decode(String.self, forKey: .repoKey)
@@ -124,7 +132,7 @@ extension OrchestratorRemote {
     /// verified identity, never the purported result or a replacement branch.
     public func checkedOutcome(_ record: FleetDispatchRecord, work: OrchestratorWork) -> FleetDispatchRecord {
         guard record.state == .delivering || record.state == .done,
-              record.id == dispatchID, record.orchestratorWork == work.id,
+              record.id == dispatchID, record.assignmentAttempt == assignmentAttempt, record.orchestratorWork == work.id,
               record.targetHostID == hostID, record.repoKey == repoKey, record.commitSHA == commit else { return record }
         if let sequence = record.workerRevision, sequence > 0, sequence <= (revision ?? 0) { return record } // stale
         return complete(record, work: work) ? record : refusedOutcome(record)
@@ -148,7 +156,7 @@ extension OrchestratorRemote {
     /// Already projected work needs an exact replay, not a new completion.
     public func matchesOutcome(_ record: FleetDispatchRecord, work: OrchestratorWork) -> Bool {
         guard record.state == .delivering || record.state == .done, complete(record, work: work),
-              record.id == dispatchID, record.orchestratorWork == work.id, record.targetHostID == hostID,
+              record.id == dispatchID, record.assignmentAttempt == assignmentAttempt, record.orchestratorWork == work.id, record.targetHostID == hostID,
               record.repoKey == repoKey, record.commitSHA == commit, let text = record.resultText else { return false }
         return revision == record.workerRevision && agentID == record.remoteAgentID && branch == record.branch &&
             head == record.resultBranchFacts?.head && result == String(text.suffix(OrchestratorUpdate.textLimit))
@@ -186,6 +194,21 @@ extension OrchestratorWork {
 }
 
 extension OrchestratorLead {
+    /// Live assignments on another Mac. The host also checks pending stops in the sender ledger.
+    public var hasActiveRemoteAssignments: Bool {
+        work.contains { $0.followsRemote }
+    }
+
+    /// True when whole-lead Stop or Resume would affect remote Fleet work.
+    public var hasRemoteAssignments: Bool {
+        hasActiveRemoteAssignments || work.contains {
+            ($0.state == .waiting || $0.state == .stopped)
+                && ($0.placement?.remote != nil || ($0.requestedHost != nil && $0.requestedHost != "local"))
+        }
+    }
+}
+
+extension OrchestratorLead {
     public mutating func claimRemote(_ id: Int, remote: OrchestratorRemote, model: String, thinking: ThinkingLevel, repository: OrchestratorRepository? = nil, at now: Date) -> Bool {
         guard !stopped, let i = work.firstIndex(where: { $0.id == id }), work[i].state == .waiting,
               blocker(of: work[i]) == nil, work[i].placement == nil, work[i].requestedHost != "local" else { return false }
@@ -196,6 +219,19 @@ extension OrchestratorLead {
         work[i].brief = nil
         work[i].set(.waiting, "Preparing dispatch", at: now)
         return true
+    }
+
+    /// A deliberate placement consumes the old attempt, even when sending to the same Mac.
+    public mutating func replaceHeldAssignment(_ id: Int, remote: OrchestratorRemote, at now: Date) {
+        guard let i = work.firstIndex(where: { $0.id == id }) else { return }
+        updates.removeAll { $0.work == id && $0.kind == .needsYou }
+        work[i].placement = .fleet(remote)
+        work[i].requestedHost = remote.hostID.uuidString
+        if remote.heldUnsent == true {
+            work[i].set(.needsYou, "Not sent. Choose Send it to dispatch.", at: now)
+        } else {
+            work[i].set(.waiting, "Preparing dispatch", at: now)
+        }
     }
 
     /// Migrate the projection and any pending report together. Never regenerate consumed news.
@@ -230,7 +266,7 @@ extension OrchestratorLead {
             work[i].set(.waiting, "Checking delivery; no receipt, not resending", at: now)
             return true
         }
-        guard record.id == dispatch, record.orchestratorWork == id, record.targetHostID == remote.hostID,
+        guard record.id == dispatch, record.assignmentAttempt == remote.assignmentAttempt, record.orchestratorWork == id, record.targetHostID == remote.hostID,
               record.repoKey == remote.repoKey, record.commitSHA == remote.commit,
               remote.agentID == nil || remote.agentID == record.remoteAgentID,
               remote.branch == nil || remote.branch == record.branch,
@@ -260,7 +296,8 @@ extension OrchestratorLead {
             tell(id, .failed, reason, at: now)
         case .heldRestart:
             remote.uncertain = true
-            let reason = "Fleet paused this dispatch on restart; verify its status before replacing it."
+            remote.heldUnsent = record.workerUnsent
+            let reason = record.workerUnsent == true ? "Not sent. Choose Send it to dispatch." : "Fleet paused this dispatch on restart; verify its status before replacing it."
             work[i].set(.needsYou, reason, at: now)
             tell(id, .needsYou, reason, at: now)
         default:
