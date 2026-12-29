@@ -1055,9 +1055,10 @@ struct OrchestratorFleetTests {
         // must stay dropped while the kept local send delivers.
         #expect(a.sent().first?.state == .running)
         try await a.local.setAssignmentControl(device: device, lead: owner, allowed: false)
-        func retry(_ session: SessionID) async throws {
+        func retry(_ session: SessionID, reviewing operation: UUID) async throws {
             let identity = await a.server.enqueueValue { @Sendable [server = a.server] in server.heldIdentity(session) }
             let held = try #require(identity)
+            #expect(held.operations == [operation])
             let hosting = ThreadHosting(defaults: {
                 .init(model: Self.model, thinking: .off, serviceTier: .standard,
                       worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
@@ -1070,7 +1071,7 @@ struct OrchestratorFleetTests {
             try await a.server.perform(.restartPi(newConversation: false, model: Self.model, retry: held),
                                        on: owner, hosting: hosting)
         }
-        try await retry(firstSession)
+        try await retry(firstSession, reviewing: localOp)
         var rebound: NativeThreadSnapshot?
         try await Fleet.wait("rebound pi delivers kept local send") {
             do {
@@ -1086,6 +1087,16 @@ struct OrchestratorFleetTests {
         #expect(messages(containing: "g1 local held", in: rebound))
         #expect(!messages(containing: "g1 revoked held", in: rebound))
 
+        // An omitted operation must not return through recovery as a queued
+        // local review row, which would also block the next durable opening.
+        #expect(rebound?.queue?.items.contains { $0.id == revokedOp } != true)
+        let server = a.server
+        #expect(server.queue.sync {
+            let checkpoint = server.handOffCheckpoint(for: owner)
+            return checkpoint?.items.contains { $0.entry.id == revokedOp } != true &&
+                checkpoint?.pending.contains { $0.entry.id == revokedOp } != true
+        })
+
         // Still-authorized control: a held remote send kept across a restart delivers.
         try await a.local.setAssignmentControl(device: device, lead: owner, allowed: true)
         let secondSession = try #require(paneSession())
@@ -1093,10 +1104,10 @@ struct OrchestratorFleetTests {
         let authorizedOp = UUID()
         let heldAuthorized = try await client.nativeThread(agentID: owner, request: .send(
             expectedSessionID: "s", generation: "g", operationID: authorizedOp, text: "g1 authorized held", delivery: .followUp))
-        if case .accepted(let opID) = heldAuthorized { #expect(opID == authorizedOp) } else { Issue.record("Expected held send acceptance") }
+        try #require(heldAuthorized == .accepted(operationID: authorizedOp))
         a.server.killSession(secondSession)
         try await Fleet.wait("stopped pi keeps authorized held send") { a.server.keptOpeningPromptCount(secondSession) == 1 }
-        try await retry(secondSession)
+        try await retry(secondSession, reviewing: authorizedOp)
         var reboundAgain: NativeThreadSnapshot?
         try await Fleet.wait("rebound pi delivers kept authorized send") {
             do {
@@ -1110,6 +1121,7 @@ struct OrchestratorFleetTests {
             return false
         }
         #expect(messages(containing: "g1 authorized held", in: reboundAgain))
+        #expect(!messages(containing: "g1 revoked held", in: reboundAgain))
     }
 
     @Test func anotherPublishedBranchFailsWorkerInsteadOfStrandingTheLead() async throws {

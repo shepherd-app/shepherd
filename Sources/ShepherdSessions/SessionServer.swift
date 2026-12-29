@@ -11716,6 +11716,9 @@ public final class SessionServer: @unchecked Sendable {
                         // Never re-enable an omitted sender if it returns during bootstrap.
                         if let reviewed = thread.startup?.retry?.held.operations, prompt.reviewFingerprint == nil,
                            !reviewed.contains(prompt.entry.id) {
+                            // This skipped prompt bypasses bindHeldSend. Drop its launch
+                            // copy too, or recovery restores it as a local review row.
+                            thread.removeOpeningCrashCopy(prompt)
                             self.clearHeldSendAuthorizations([prompt], agentID: agentID)
                             continue
                         }
