@@ -1,5 +1,6 @@
 import Dispatch
 import Foundation
+import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 
@@ -110,6 +111,7 @@ extension RPCThreadState {
         var review: ReviewDispatch?
         // A staged prompt awaiting authorization has not reached the harness.
         var reviewAdmitted = false
+        var workerOwner: AgentID?
         var images: [NativeImage] = []
         var sentAt: Double = 0
         /// From the queue: its parts, and the items to put back if pi refuses it.
@@ -387,6 +389,7 @@ extension RPCThreadState {
         retainedIDs.append(contentsOf: dispatches.flatMap(\.authorizationIDs))
         retainedIDs.append(contentsOf: preparingAuthorizations.values.flatMap { $0 })
         let retained = Set(retainedIDs)
+        workerInputs = workerInputs.filter { retained.contains($0.key) }
         queuedAuthorizations = queuedAuthorizations.filter { retained.contains($0.key) }
     }
 
@@ -1394,6 +1397,16 @@ extension RPCThreadState {
                               canSend: { !answered && authorization() && (expiresAt.map { $0 > Date().timeIntervalSince1970 * 1000 } ?? true) },
                               admitted: { [weak self] in
                 wasAdmitted = true
+                if let self, let index = self.dispatches.firstIndex(where: { $0.id == id }),
+                   dispatched.items.count <= 1 {
+                    if self.startup?.openingID == id, let opening = self.startup?.workerOpening,
+                       opening.text == prompt {
+                        self.dispatches[index].workerOwner = opening.owner
+                    } else if authorizationIDs.count == 1, let input = self.workerInputs[authorizationIDs[0]],
+                              input.operation == id, input.text == prompt {
+                        self.dispatches[index].workerOwner = input.owner
+                    }
+                }
                 if let review = dispatched.review, let self,
                    let index = self.dispatches.firstIndex(where: { $0.id == id && $0.review == review }) {
                     self.dispatches[index].reviewAdmitted = true
@@ -2044,6 +2057,7 @@ extension RPCThreadState {
         var typed: String?
         var fleetResultID: UUID?
         var workReportBatch: NativeWorkReportBatch?
+        workerReply = nil
         var reviewInput: ReviewDispatch?
         let dispatchIndex = boundDispatch(for: text)
         // Boundary admission requires pi's steering queue to be empty, so this batch precedes
@@ -2066,6 +2080,7 @@ extension RPCThreadState {
             origin = dispatch.parts.map { .queue(parts: $0) }
             operationID = dispatch.id
             // Looser template/skill matches are fine for row attribution, not for privacy.
+            if let owner = dispatch.workerOwner, dispatch.text == text { workerReply = (owner, turnSequence) }
             if dispatch.reviewAdmitted, dispatch.text == text, dispatch.items.count <= 1 {
                 reviewInput = dispatch.review
             } else if let review = dispatch.review { onReviewWithdrawn?(review) }

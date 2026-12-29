@@ -829,6 +829,9 @@ final class RPCThreadState {
     var dispatches: [Dispatch] = []
     /// Runtime-only authorization for queued host deliveries. IDs travel with queue items,
     /// while the closures do not cross a host handoff; a missing closure therefore rejects them.
+    // Host-only provenance. Never recover authority from client operation IDs or transcript prose.
+    var workerInputs: [UUID: (owner: AgentID, operation: UUID, text: String)] = [:]
+    var workerReply: (owner: AgentID, turn: Int)?
     var queuedAuthorizations: [UUID: @Sendable () -> Bool] = [:]
     /// Keeps closures alive while a direct send's recovery checkpoint is being staged, before its token has a QueueItem or Dispatch owner.
     var preparingAuthorizations: [UUID: [UUID]] = [:]
