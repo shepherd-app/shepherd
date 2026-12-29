@@ -1000,7 +1000,7 @@ struct OrchestratorDeskTests {
         let box = Unchecked(value: worker)
         try worker.send(.helloAgent(agentID: workerID))
         let recovery = Task { await s.desk.continueInterrupted(after: 0) }
-        guard case .message(let deliveryID, let text, _) = try await blocking({ try worker.readReply(timeout: .seconds(10)) }) else {
+        guard case .message(let deliveryID, let text, _) = try await blocking({ try box.value.readReply(timeout: .seconds(10)) }) else {
             Issue.record("The restarted worker did not receive its continuation")
             return
         }
