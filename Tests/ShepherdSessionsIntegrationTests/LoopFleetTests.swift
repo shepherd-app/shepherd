@@ -241,4 +241,161 @@ struct LoopFleetTests {
         #expect(failed.failure?.contains("a Shepherd that runs loop steps") == true, "\(failed.failure ?? "")")
         #expect(b.dispatched.isEmpty && b.taken().isEmpty)
     }
+
+    /// A Pause after the schedule claim snapshots its epoch must fence the cycle before it can
+    /// place Suggest on another Mac. Resume drops that claim instead of replaying the Fleet step.
+    @Test func loopUpdatePauseAfterClaimEpochDoesNotDispatchOrReplayFleetStep() async throws {
+        let (a, b, _) = try await D.pair(busyA: 90, busyB: 10)
+        defer { a.stop(); b.stop() }
+        let t0 = ISO8601DateFormatter().date(from: "2026-10-30T08:00:00Z")!
+        let automation = Automation(name: "Checkout latency", prompt: "Make checkout fast.", cwd: a.folder.path,
+                                    trigger: .schedule(AutomationSchedule(rrule: "FREQ=HOURLY;BYMINUTE=0")),
+                                    loop: LoopSpec(goal: "p95 of checkout under 300 ms", placement: .auto))
+        try await a.server.addAutomation(automation)
+        serve(a)
+        await a.server.automationTriggers.setTestClock({ t0 })
+        await a.server.automationTriggers.tick()
+        await a.server.automationTriggers.setTestClock({ t0.addingTimeInterval(3_700) })
+
+        var reaches = 0
+        var releases: [CheckedContinuation<Void, Never>] = []
+        a.server.cycleBeginGate = {
+            reaches += 1
+            await withCheckedContinuation { continuation in releases.append(continuation) }
+        }
+        defer {
+            a.server.cycleBeginGate = nil
+            releases.forEach { $0.resume() }
+        }
+        let tick = Task { await a.server.automationTriggers.tick() }
+        try await D.wait("the claimed start to snapshot its epoch") { !releases.isEmpty }
+
+        guard case .loopResult = try await ask(.updateLoop(id: 1, agentID: AgentID(rawValue: "planner"), automationID: automation.id,
+                                                           name: nil, prompt: nil, cwd: nil, enabled: nil, settings: nil, paused: true),
+                                               socket: a.host.socketPath) else {
+            Issue.record("loop_update Pause was refused")
+            return
+        }
+        #expect(await a.server.automationTriggers.status(of: automation).state == .paused)
+
+        releases.forEach { $0.resume() }
+        releases.removeAll()
+        await tick.value
+        #expect(reaches == 1, "one claimed start reached the post-epoch gate")
+        #expect(try await cycle(automation, on: a) == nil, "Pause refuses cycle creation")
+        #expect(a.server.state.agents.allSatisfy { $0.automationOrigin?.automationID != automation.id })
+        #expect(a.sent().isEmpty && b.dispatched.isEmpty && b.taken().isEmpty,
+                "Pause prevents the loop step from reaching the peer")
+
+        guard case .loopResult = try await ask(.updateLoop(id: 2, agentID: AgentID(rawValue: "planner"), automationID: automation.id,
+                                                           name: nil, prompt: nil, cwd: nil, enabled: nil, settings: nil, paused: false),
+                                               socket: a.host.socketPath) else {
+            Issue.record("loop_update Resume was refused")
+            return
+        }
+        await a.server.automationTriggers.tick()
+        #expect(try await cycle(automation, on: a) == nil, "Resume does not replay the claimed schedule")
+        #expect(a.server.state.agents.allSatisfy { $0.automationOrigin?.automationID != automation.id })
+        #expect(a.sent().isEmpty && b.dispatched.isEmpty && b.taken().isEmpty,
+                "the refused Fleet step never reappears after Resume")
+    }
+
+    /// A reviewed pending event carries its trigger claim through the server callback and Fleet
+    /// placement. Pause/Resume invalidates the old claim; a fresh reviewed event still dispatches.
+    @Test func reviewedPendingClaimEpochFencesPauseAndPreservesFleetPlacement() async throws {
+        let (a, b, _) = try await D.pair(busyA: 90, busyB: 10)
+        defer { a.stop(); b.stop() }
+        let t0 = ISO8601DateFormatter().date(from: "2026-10-30T08:00:00Z")!
+        let automation = Automation(name: "Checkout latency", prompt: "Make checkout fast.", cwd: a.folder.path,
+                                    trigger: .schedule(AutomationSchedule(rrule: "FREQ=HOURLY;BYMINUTE=0")),
+                                    limits: AutomationLimits(maxConcurrent: 0, maxPerDay: 1),
+                                    loop: LoopSpec(goal: "p95 of checkout under 300 ms", placement: .auto))
+        try await a.server.addAutomation(automation)
+        serve(a)
+        await a.server.automationTriggers.setTestClock({ t0 })
+        await a.server.automationTriggers.tick()
+        await a.server.automationTriggers.setTestClock({ t0.addingTimeInterval(3_700) })
+        await a.server.automationTriggers.tick()
+
+        let suggest = try await b.runningThread()
+        guard case .loopResult = try await ask(.loopSuggest(id: 1, agentID: suggest.id, suggestions: [
+            LoopSuggestion(id: "x", title: "Cache tax rates per region"),
+            LoopSuggestion(id: "y", title: "Batch inventory lookups"),
+        ]), socket: b.host.socketPath) else { Issue.record("the Suggest report was refused"); return }
+        try b.report(suggest.id, .working)
+        try b.report(suggest.id, .done)
+        var solutionsThread: Agent?
+        try await D.wait("Solutions to run on the peer", timeout: .seconds(60)) {
+            solutionsThread = b.dispatched.first { $0.automationOrigin?.automationID == automation.id && $0.automationOrigin?.loopStep?.step == .solutions }
+            guard let dispatchID = solutionsThread?.dispatchedFrom?.dispatchID else { return false }
+            return b.taken().first { $0.id == dispatchID }?.state == .running
+        }
+        let solutions = try #require(solutionsThread)
+        let optionsResult = try await ask(.loopOptions(id: 2, agentID: solutions.id, options: [
+            LoopOption(id: "a", suggestionID: "", letter: "", title: "In-memory cache per region", recommended: true),
+            LoopOption(id: "b", suggestionID: "", letter: "", title: "Precompute at deploy"),
+        ]), socket: b.host.socketPath)
+        guard case .loopResult = optionsResult else {
+            if case .error(_, let code, let message) = optionsResult { Issue.record("Solutions report refused (\(code)): \(message)") }
+            else { Issue.record("the Solutions report was refused") }
+            return
+        }
+        try b.report(solutions.id, .working)
+        try b.report(solutions.id, .done)
+        try await D.wait("the first cycle to reach Pick") { try await cycle(automation, on: a)?.phase == .picking }
+        let picking = try #require(try await cycle(automation, on: a))
+        try await a.server.enqueue { @Sendable in
+            try a.server.loopControl(automation.id, cycleID: picking.id, revision: picking.revision,
+                                     .pick(optionID: try #require(picking.options.first?.id), text: nil, by: .person))
+        }
+        try await D.wait("the first cycle to move beyond Pick") { try await cycle(automation, on: a)?.phase == .building }
+
+        // The daily cap leaves this next scheduled event pending for an explicitly reviewed Run.
+        await a.server.automationTriggers.setTestClock({ t0.addingTimeInterval(7_300) })
+        await a.server.automationTriggers.tick()
+        let pending = try #require((await a.server.automationTriggers.status(of: automation)).pending.first)
+        let currentAutomation = try #require(a.server.state.automations.first { $0.id == automation.id })
+        let runs = await a.server.automationRuns(automation.id)
+        let cycles = try await a.server.enqueue { @Sendable in try a.server.loopStore.cycles(automation.id) }
+        let staleScope = try #require(AutomationDeliveryScope(request: .runEvent(eventID: pending.id),
+                                                              automation: currentAutomation, runs: runs, cycles: cycles))
+        let oldCycleCount = cycles.count
+        let peerStepCount = b.dispatched.filter { $0.automationOrigin?.automationID == automation.id }.count
+        var release: CheckedContinuation<Void, Never>?
+        a.server.triggeredStartGate = { await withCheckedContinuation { release = $0 } }
+        let staleStart = Task {
+            try await a.server.automationTriggers.runPending(currentAutomation, eventID: pending.id, scope: staleScope)
+        }
+        try await D.wait("the reviewed claim to reach the launch gate") { release != nil }
+        try await a.server.pauseAutomationTriggers(automation.id)
+        try await a.server.automationTriggers.resume(automation.id)
+        release?.resume()
+        release = nil
+        do {
+            try await staleStart.value
+            Issue.record("Pause/Resume must refuse a reviewed start from the old claim epoch")
+        } catch let failure as AgentStartFailure {
+            #expect(failure.message.contains("stopped"))
+        }
+        a.server.triggeredStartGate = nil
+        #expect((await a.server.automationTriggers.status(of: currentAutomation)).state == .active)
+        #expect((await a.server.automationTriggers.status(of: currentAutomation)).pending.allSatisfy { $0.id != pending.id })
+        #expect(await a.server.automationRuns(automation.id) == runs, "the stale refusal does not record a new run")
+        #expect(try await a.server.enqueue { @Sendable in try a.server.loopStore.cycles(automation.id).count } == oldCycleCount)
+        #expect(b.dispatched.filter { $0.automationOrigin?.automationID == automation.id }.count == peerStepCount)
+
+        // A fresh due event can still be reviewed and placed on the peer with the same scope checks.
+        await a.server.automationTriggers.setTestClock({ t0.addingTimeInterval(10_900) })
+        await a.server.automationTriggers.tick()
+        let fresh = try #require((await a.server.automationTriggers.status(of: currentAutomation)).pending.first)
+        let freshRuns = await a.server.automationRuns(automation.id)
+        let freshCycles = try await a.server.enqueue { @Sendable in try a.server.loopStore.cycles(automation.id) }
+        let freshScope = try #require(AutomationDeliveryScope(request: .runEvent(eventID: fresh.id),
+                                                              automation: currentAutomation, runs: freshRuns, cycles: freshCycles))
+        try await a.server.automationTriggers.runPending(currentAutomation, eventID: fresh.id, scope: freshScope)
+        try await D.wait("the fresh reviewed cycle to reach Fleet") {
+            b.dispatched.filter { $0.automationOrigin?.automationID == automation.id }.count > peerStepCount
+        }
+        #expect(try await a.server.enqueue { @Sendable in try a.server.loopStore.cycles(automation.id).count } == oldCycleCount + 1)
+    }
 }

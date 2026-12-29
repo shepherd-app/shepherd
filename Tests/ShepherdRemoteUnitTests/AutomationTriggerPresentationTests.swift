@@ -137,7 +137,7 @@ struct AutomationTriggerPresentationTests {
                                 unread: true, failure: "Worktree couldn't be made")
         let model = AutomationsModel(hosts: [T.host([automation])], runs: [T.key("a"): [run]])
         let row = try #require(model.detail(T.key("a"), runs: [run], timeZone: T.utc, locale: T.posix)?.runs.first)
-        #expect(row.word == "didn't start" && row.tone == .failed && row.unread)
+        #expect(row.word == "failed" && row.tone == .failed && row.unread)
         #expect(row.trigger == "#3 Crash · issue opened" && row.failure == "Worktree couldn't be made")
         #expect(row.pullRequestURL == URL(string: "https://github.com/o/r/pull/4"))
     }

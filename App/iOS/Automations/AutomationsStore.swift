@@ -252,9 +252,11 @@ final class AutomationsStore {
         let (now, locale, deviceZone) = dates()
         var nextDetails: [AutomationKey: AutomationDetail] = [:]
         var nextDetailInputs: [AutomationKey: DetailInput] = [:]
+        let known = Dictionary(uniqueKeysWithValues: inputs.map { ($0.id, Set($0.state.agents.map(\.id))) })
         for row in next.rows {
             let hostZone = zone(row.key.host)
-            let input = DetailInput(row: row, runs: runs[row.key], status: statuses[row.key],
+            let agents = known[row.key.host] ?? []
+            let input = DetailInput(row: row, runs: runs[row.key]?.map { $0.verifyingThread(agents) }, status: statuses[row.key],
                                     runsProblem: runsProblems[row.key], day: hostZone.calendar.startOfDay(for: now), timeZone: hostZone.timeZone, locale: locale)
             nextDetailInputs[row.key] = input
             if detailInputs[row.key] == input {
@@ -432,16 +434,59 @@ final class AutomationsStore {
         }
     }
 
-    func run(_ key: AutomationKey) { send(key, .run) { [weak self] ok in if ok { self?.reread(key) } } }
+    func visibleLoop(_ key: AutomationKey) -> LoopRecord? {
+        loops[key]?.verifyingThreads(Set(hosts.host(key.host)?.state.agents.map(\.id) ?? []))
+    }
+
+    func review(_ key: AutomationKey, _ request: RemoteAutomationRequest) -> AutomationDeliveryReview? {
+        guard runsProblems[key] == nil else { return nil }
+        return AutomationDeliveryReview(key: key, request: request, automation: saved(key),
+                                        runs: runs[key], record: loops[key])
+    }
+
+    func requestDelivery(_ key: AutomationKey, _ request: RemoteAutomationRequest,
+                         ask: @escaping (AutomationDeliveryReview) -> Void) {
+        guard let original = saved(key), !forgotten.contains(key.host) else { return }
+        if let current = review(key, request), current.required {
+            ask(current)
+            return
+        }
+        Task {
+            if original.isGoalLoop { await loadLoop(key) }
+            guard let client = hosts.host(key.host)?.connectedClient,
+                  let history = try? await readRuns(client, key.automation),
+                  !forgotten.contains(key.host), original == saved(key) else {
+                failure = Failure(message: AutomationDeliveryReview.changed)
+                return
+            }
+            runs[key] = history
+            runsProblems[key] = nil
+            derive()
+            guard let current = review(key, request) else {
+                failure = Failure(message: AutomationDeliveryReview.changed)
+                return
+            }
+            if current.required { ask(current) }
+            else { confirmDelivery(current) }
+        }
+    }
+
+    func confirmDelivery(_ decision: AutomationDeliveryReview) {
+        let key = decision.key
+        guard review(key, decision.request) == decision else {
+            failure = Failure(message: AutomationDeliveryReview.changed)
+            return
+        }
+        if case .retryStep = decision.request {
+            sendLoopControl(key, decision.guardedRequest)
+        } else {
+            send(key, decision.guardedRequest) { [weak self] _ in self?.reread(key) }
+        }
+    }
 
     func pause(_ key: AutomationKey) { send(key, .pause) { [weak self] ok in if ok { self?.reread(key) } } }
 
     func resume(_ key: AutomationKey) { send(key, .resume) { [weak self] ok in if ok { self?.reread(key) } } }
-
-    /// Starts a pending event's run now, past the caps.
-    func runEvent(_ key: AutomationKey, eventID: String) {
-        send(key, .runEvent(eventID: eventID)) { [weak self] ok in if ok { self?.reread(key) } }
-    }
 
     func dismissEvent(_ key: AutomationKey, eventID: String) {
         send(key, .dismissEvent(eventID: eventID)) { [weak self] ok in if ok { self?.reread(key) } }
@@ -637,6 +682,7 @@ final class AutomationsStore {
         do {
             _ = try await loopRequest(client, key.automation, request)
         } catch RemoteHostClientError.rejected(let code, _) where Self.movedCodes.contains(code) {
+            if case .reviewed = request { reread(key) }
             throw LoopControlFailure(message: "The cycle moved on while you looked. It shows where it stands now.", moved: true)
         } catch {
             throw LoopControlFailure(message: AutomationsModel.failureText(request, error), moved: false)

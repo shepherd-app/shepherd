@@ -90,12 +90,49 @@ struct AutomationsPageActionTests {
         }
     }
 
+    @Test func uncertainSidebarAndDetailRequireTheSameCurrentDecision() async throws {
+        let app = try AppHarness()
+        defer { app.stop() }
+        let automation = Automation(name: "Review", prompt: "Review", cwd: app.dir.path, enabled: false)
+        let vm = try await app.start(with: ShepherdState(spaces: [Fixture.space(path: app.dir.path)], automations: [automation]))
+        let key = AutomationKey(host: PageHost.localID, automation: automation.id)
+        let failed = AutomationRun(startedAt: 1, endedAt: 2, result: .failed, agentID: AgentID(),
+                                   startup: .init(phase: .failed, delivery: .uncertain))
+        let later = AutomationRun(startedAt: 3, endedAt: 4, result: .finished)
+        vm.localAutomationRuns[automation.id] = [failed, later]
+        vm.runAutomationNow(automation.id)
+        let review = try #require(vm.automationDeliveryReview)
+        vm.automationDeliveryReview = nil
+        #expect(vm.automationsPage.detail?.uncertainRun?.agent == nil)
+        #expect(vm.automationsPage.detail?.uncertainRun?.failure?.contains("unavailable") == true)
+        vm.runAutomation(key)
+        #expect(vm.automationDeliveryReview == review)
+        vm.localAutomationRuns[automation.id] = [later]
+        vm.confirmDelivery(review)
+        #expect(vm.remoteActionError == AutomationDeliveryReview.changed)
+        #expect(app.server.state.agents.isEmpty)
+    }
+
+    @Test func unconfiguredRunNowDoesNotChooseAProvider() async throws {
+        try StubPi.installAsEngine()
+        let app = try AppHarness()
+        defer { app.stop() }
+        let automation = Automation(name: "No default", prompt: "watch", cwd: app.dir.path, enabled: false)
+        let vm = try await app.start(with: ShepherdState(spaces: [Fixture.space(path: app.dir.path)], automations: [automation]))
+        vm.runAutomation(AutomationKey(host: PageHost.localID, automation: automation.id))
+        try await eventuallyOnMain("the missing model refusal") { vm.remoteActionError != nil }
+        #expect(vm.remoteActionError?.contains(LaunchInventory.Problem.invalidModel.localizedDescription) == true)
+        #expect(app.server.state.agents.isEmpty)
+    }
+
     /// Run Now from the page starts a run on this Mac, its detail lists the run, and opening the
     /// run's thread leaves the page for that thread.
     @Test func runNowStartsARunWhoseThreadOpensFromThePage() async throws {
         try StubPi.installAsEngine()
         let app = try AppHarness()
         defer { app.stop() }
+        // The synthetic catalog alone isn't a user selection.
+        app.settings.defaultModel = "stub/model-a"
         let automation = Automation(name: "watch CI", prompt: "watch the build", cwd: app.dir.path, enabled: false)
         let vm = try await app.start(with: ShepherdState(spaces: [Fixture.space(path: app.dir.path)], automations: [automation]))
         let key = AutomationKey(host: PageHost.localID, automation: automation.id)
@@ -237,6 +274,7 @@ struct AutomationsPageActionTests {
     @Test func aLoopMadeFromABuiltInRunsItsFirstCycle() async throws {
         try StubPi.installAsEngine()
         let app = try AppHarness()
+        app.settings.defaultModel = "stub/model-a"
         defer { app.stop() }
         let vm = try await app.start(with: ShepherdState(spaces: [Fixture.space(path: app.dir.path)]))
         var form = LoopSpecForm()
@@ -259,6 +297,13 @@ struct AutomationsPageActionTests {
         }
         let cycle = try #require(vm.loopRecords[key]?.latest)
         #expect(cycle.steps.first?.step == .suggest)
+        try await eventuallyOnMain("the Suggest step to start or fail") {
+            guard let step = vm.loopRecords[key]?.latest?.steps.first else { return false }
+            return step.state == .failed || step.agentID.map { id in vm.state.agents.contains { $0.id == id } } == true
+        }
+        let step = try #require(vm.loopRecords[key]?.latest?.steps.first)
+        #expect(step.state != .failed, "Suggest startup failed: \(step.failure ?? step.startup?.phase.rawValue ?? "unknown")")
+        guard step.state != .failed else { return }
         try await eventuallyOnMain("the Suggest thread to sit under its loop") {
             vm.sidebarLists.automations.contains { $0.foldedUnder == key && $0.title == "Suggest · Cycle 1" }
         }
