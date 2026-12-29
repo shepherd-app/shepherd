@@ -138,6 +138,26 @@ struct OrchestratorDeskTests {
             try reporters[work]?.send(.setAgentStatus(agentID: id, status: .done))
         }
 
+        /// A later turn needs a fresh queued prompt: `finishes` above is for the opening turn and only reports its status.
+        func finishesNextTurn(_ work: Int, text: String) async throws {
+            try await runs(work)
+            let id = try #require(record[work]?.threadID)
+            let server = h.server
+            let before = try #require(try await server.nativeThread(agentID: id, request: .snapshot()).snapshotValue)
+            let sequence = try #require(await server.currentTurnSequence(id))
+            let operationID = UUID()
+            let response = try await server.nativeThread(agentID: id, request: .send(
+                expectedSessionID: before.piSessionID, generation: before.generation, operationID: operationID,
+                text: text, delivery: .followUp))
+            #expect(response == .accepted(operationID: operationID))
+            try await eventually("W\(work)'s next turn to settle", timeout: .seconds(30)) { @Sendable in
+                guard let current = await server.currentTurnSequence(id), current > sequence,
+                      case .snapshot(let snapshot) = try? await server.nativeThread(agentID: id, request: .snapshot()) else { return false }
+                return !snapshot.running
+            }
+            try status(work, .done)
+        }
+
         func mailStatus(_ status: AgentStatus) async throws {
             try mail.send(.setAgentStatus(agentID: lead, status: status))
             try await eventuallyOnMain("lead status") { self.h.server.state.agents.first { $0.id == self.lead }?.status == status }
@@ -1872,7 +1892,7 @@ struct OrchestratorDeskTests {
         // A restart: in-memory links, failures and poll marks go; the record stays.
         links.forget(worker.id)
         answer = nil
-        try await s.finishes(1)
+        try await s.finishesNextTurn(1, text: "offline-completion-after-link-forget")
         try await s.settled(1, .inReview)
         #expect(s.record[1]?.state == .inReview)
         #expect(s.record[1]?.pullRequest?.head == "abc")
@@ -2340,7 +2360,7 @@ struct OrchestratorDeskTests {
         await links.poll()
         #expect(calls.withValue { $0 } == 1)
 
-        try await s.finishes(1)
+        try await s.finishesNextTurn(1, text: "quota-budget-retry")
         try await eventuallyOnMain("turn's lookup landed") { calls.current == 2 }
 
         try await s.mailStatus(.working)
@@ -2353,7 +2373,7 @@ struct OrchestratorDeskTests {
         // Past the budget every automatic path rests, however it is triggered.
         try await s.mailStatus(.working)
         try await s.mailStatus(.done)
-        try await s.finishes(1)
+        try await s.finishesNextTurn(1, text: "quota-budget-exhausted")
         await links.poll()
         #expect(calls.withValue { $0 } == 4)
 
@@ -2444,6 +2464,12 @@ struct OrchestratorDeskTests {
         }
         let calls = Locked(0)
         let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 81)
+        let completions = Locked<[OrchestratorTurnCompletion]>([])
+        let previousCompletion = s.h.server.onOrchestratorTurnCompleted
+        s.h.server.onOrchestratorTurnCompleted = { id, completion in
+            previousCompletion?(id, completion)
+            if id == worker.id { completions.withValue { $0.append(completion) } }
+        }
         let hosting = PullRequestLinkHosting(closeOnMerge: { false }, lookup: { cwd in
             guard cwd == path else { return nil }
             calls.withValue { $0 += 1 }
@@ -2455,11 +2481,12 @@ struct OrchestratorDeskTests {
         #expect(s.record[1]?.pullRequest == nil && s.record[1]?.state == .inReview)
 
         let before = try #require(s.record[1]?.updatedAt)
-        try await s.finishes(1)
-        // A repeat turn dips through working again first: only the conjunction proves the turn end
-        // — lookup, callback and note — all landed.
-        try await eventuallyOnMain("turn heard") {
-            calls.current == 2 && s.record[1]?.updatedAt != before && s.record[1]?.state == .inReview
+        try await s.finishesNextTurn(1, text: "base-branch-turn")
+        try await eventuallyOnMain("exact worker completion delivered") { completions.current.count == 1 }
+        // A real repeat turn dips through working again first. Check the automatic lookup and exact completion note separately.
+        try await eventuallyOnMain("turn's lookup landed") { calls.current == 2 }
+        try await eventuallyOnMain("turn completion recorded without attaching the base pull request") {
+            s.record[1]?.updatedAt != before && s.record[1]?.state == .inReview
         }
         #expect(calls.withValue { $0 } == 2, "both entries attempted, neither attached")
         #expect(s.record[1]?.pullRequest == nil && s.record[1]?.state == .inReview)
@@ -2744,7 +2771,7 @@ struct OrchestratorDeskTests {
         try await s.finishes(1)
         try await s.settled(1, .inReview)
         answer = nil
-        try await s.finishes(1)
+        try await s.finishesNextTurn(1, text: "stale-closure-refresh")
         try await eventuallyOnMain("completion lookup landed") { calls == 3 }
         try await s.settled(1, .inReview)
         let before = calls
@@ -3033,7 +3060,7 @@ struct OrchestratorDeskTests {
         // A second turn's statuses reach the checkout monitor after the guest joined, so it
         // corrects the guest back to live; once that correction lands, re-planting holds —
         // no status follows to correct it again.
-        try await s.finishes(1)
+        try await s.finishesNextTurn(1, text: "checkout-monitor-refresh")
         try await s.settled(1, .inReview)
         try await eventuallyOnMain("monitor corrected the guest") {
             s.h.server.state.agents.first { $0.id == other }?.checkout?.branch == feature

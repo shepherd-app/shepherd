@@ -117,7 +117,7 @@ private struct TurnTransfer: ViewModifier {
 
     /// A user turn's messages, or a reply's text as its footer's Copy takes it.
     static func text(_ row: NativeThreadRow) -> String {
-        row.isUser ? row.turn.bubbles.map(\.text).joined(separator: "\n\n") : row.presentation?.copyText ?? ""
+        row.isUser ? row.turn.bubbles.map(\.copyText).joined(separator: "\n\n") : row.presentation?.copyText ?? ""
     }
 }
 

@@ -266,7 +266,11 @@ public final class PullRequestLinks {
         if status == .working {
             working.insert(id)
         } else if working.remove(id) != nil, status == .done || status == .idle {
-            Task { await automaticRefresh(id) }
+            let deskOwnsCompletion = server?.orchestratorDesk != nil && workspace?.agents.contains {
+                guard let work = $0.orchestrator?.work(of: id) else { return false }
+                return work.reviews == nil
+            } == true
+            if !deskOwnsCompletion { Task { await automaticRefresh(id) } }
         }
     }
 

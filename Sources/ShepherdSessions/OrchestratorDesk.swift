@@ -133,6 +133,8 @@ final class OrchestratorDesk {
     private var working: Set<AgentID> = []
     /// Duplicate status reports for one exact completion can overlap its async lookups.
     private var handlingCompletions: Set<TurnCompletionKey> = []
+    /// The newest completion accepted per worker. A newer turn can finish while an older completion is suspended.
+    private var latestCompletion: [AgentID: TurnCompletionKey] = [:]
     private var lastSeen: [AgentID: Date] = [:]
     private let startedAt = Date()
     /// Only work captured when this desk took ownership may be continued after a restart.
@@ -215,6 +217,7 @@ final class OrchestratorDesk {
                     let stamp = server.state.agents.first(where: { $0.id == thread })?.completedAt
                     let completion = OrchestratorTurnCompletion(turnSequence: nil, completedAt: stamp,
                                                                 failure: nil, quotaExhaustion: false, assistantText: nil)
+                    latestCompletion[thread] = TurnCompletionKey(agent: thread, sequence: nil, completedAt: stamp)
                     Task { await turnEnded(thread, completion, lead: agent.id, work: item.id) }
                 case .idle: break
                 }
@@ -654,6 +657,22 @@ final class OrchestratorDesk {
         guard lead(agent) == nil, working.contains(agent), let id = leadID(of: agent),
               let item = lead(id)?.work(of: agent) else { return }
         let key = TurnCompletionKey(agent: agent, sequence: completion.turnSequence, completedAt: completion.completedAt)
+        if let previous = latestCompletion[agent] {
+            if let sequence = key.sequence {
+                if let previousSequence = previous.sequence {
+                    guard sequence > previousSequence else { return }
+                } else if let previousStamp = previous.completedAt, let stamp = key.completedAt {
+                    guard stamp >= previousStamp else { return }
+                }
+            } else if previous.sequence != nil {
+                return
+            } else if let previousStamp = previous.completedAt, let stamp = key.completedAt {
+                guard stamp > previousStamp else { return }
+            } else {
+                guard key != previous else { return }
+            }
+        }
+        latestCompletion[agent] = key
         guard handlingCompletions.insert(key).inserted else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -667,10 +686,11 @@ final class OrchestratorDesk {
 
     private func isCurrentCompletion(_ agent: AgentID, _ completion: OrchestratorTurnCompletion,
                                      lead id: AgentID, work workID: Int) async -> Bool {
-        guard server.orchestratorDesk === self else { return false }
+        let key = TurnCompletionKey(agent: agent, sequence: completion.turnSequence, completedAt: completion.completedAt)
+        guard latestCompletion[agent] == key, server.orchestratorDesk === self else { return false }
         if let sequence = completion.turnSequence, await server.currentTurnSequence(agent) != sequence { return false }
         // Recheck desk and assignment after the server-queue await: either can change while it yields.
-        guard server.orchestratorDesk === self, leadID(of: agent) == id,
+        guard latestCompletion[agent] == key, server.orchestratorDesk === self, leadID(of: agent) == id,
               let current = lead(id), !current.stopped,
               let item = current.work(of: agent), item.id == workID else { return false }
         return true
@@ -690,7 +710,7 @@ final class OrchestratorDesk {
                     lead.needsPerson(agent, OrchestratorReports.unavailable.description, tellLead: true, at: now)
                 }
                 guard await isCurrentCompletion(agent, completion, lead: id, work: workID) else { return }
-                tell(id)
+                if lead(id)?.stopped == false { tell(id); pump(id) }
                 return
             }
             // Only the operation-bound file completion can settle a successful review. A settled
@@ -1003,10 +1023,11 @@ final class OrchestratorDesk {
             } catch { return .unavailable }
         }
         func stillWanted() async -> Bool {
+            guard authorization(), server.orchestratorDesk === self else { return false }
+            if let expectedTurnSequence, await server.currentTurnSequence(id) != expectedTurnSequence { return false }
             guard authorization(), server.orchestratorDesk === self,
                   let owner = lead(ownerID), !owner.stopped else { return false }
-            if let expectedTurnSequence, await server.currentTurnSequence(id) != expectedTurnSequence { return false }
-            if let review, lead(ownerID)?.work(of: id)?.expectsReview(review) != true { return false }
+            if let review, owner.work(of: id)?.expectsReview(review) != true { return false }
             guard let wake else { return true }
             guard let agent = server.state.agents.first(where: { $0.id == id }), let current = agent.orchestrator else { return false }
             return agent.canHearWork && wake.matches(current)

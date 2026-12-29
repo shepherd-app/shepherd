@@ -174,6 +174,7 @@ struct ThreadScreen: View {
         // Thread links in its prose and its @ picker resolve on its own host (ThreadLinkA).
         .environment(\.shThreadLinks, threadLinks)
         .environment(\.turnErrorSignIn, signInAgain(agent))
+        .environment(\.workReportPullRequests, workReportPullRequests)
         .background { ThreadLinksSync(host: ref.host, links: threadLinks) }
         // The pictures in its turns, fetched from its host as they come on screen, and the viewer a tap on one opens.
         .modifier(ThreadImagesHost(ref: ref, store: store))
@@ -279,6 +280,17 @@ struct ThreadScreen: View {
     private func signInAgain(_ agent: Agent?) -> (() -> Void)? {
         guard let agent, SettingsStore.of(hosts).settingsHost?.id == ref.host else { return nil }
         return { navigator.open(.settings(SettingsPage.harness(agent.engine ?? .pi).route(host: ref.host))) }
+    }
+
+    /// Opens the pull request a worker's report names, in Issues & PRs where its host has them. It reads the host only as an open card asks.
+    private var workReportPullRequests: WorkReportPullRequests {
+        WorkReportPullRequests(key: ref) { [hosts, navigator, ref] work, number in
+            guard let pull = hosts.agent(ref)?.orchestrator?[work]?.pullRequest, pull.number == number else { return nil }
+            if let item = ForgeItemRef(link: pull.url), hosts.host(ref.host)?.supports(RemoteProtocol.forgeCapability) == true {
+                return { navigator.open(.forge(.pullRequest(host: ref.host, ref: item))) }
+            }
+            return URL(string: pull.url).map { url in { UIApplication.shared.open(url) } }
+        }
     }
 
     /// The bar's buttons ahead of the ••• menu: the side pane's, Stop, and the space's apps. In the bar's trailing group,
@@ -529,6 +541,7 @@ struct ThreadTranscript: View {
                 // redraws only the compaction lines.
                 .environment(\.compactionExpansion, store.compactions)
                 .environment(\.turnErrorExpansion, store.errors)
+                .environment(\.workReportExpansion, store.workReports)
             }
             // The bar is a hard edge: the soft fade left the turns' words legible through the title and its status line as they scrolled
             // under it (the boards' thread starts below its header).
@@ -884,7 +897,11 @@ struct PadTurnContent: View, Equatable {
         var actions = AgentTurnActions()
         guard !projectTranscript else { return actions }
         if store.canRetry(row, running: running) {
-            actions.retry = { [store] in Task { await store.retry(row) } }
+            let composer = ComposerStates.shared.state(for: ref).promptComposer
+            actions.retry = { [store] in Task { await store.retry(row, composer: composer) } }
+        } else if store.canRestorePrompt(row, running: running) {
+            let composer = ComposerStates.shared.state(for: ref).promptComposer
+            actions.restore = { [store] in Task { await store.retry(row, composer: composer, restoreOnly: true) } }
         }
         actions.review = { path in ReviewHooks.open(thread: ref, file: path, navigator: navigator) }
         actions.reviewChanges = { ReviewHooks.open(thread: ref, file: nil, navigator: navigator) }
