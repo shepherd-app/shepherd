@@ -80,7 +80,8 @@ extension SessionServer {
         if agent.engine == .kestrel {
             return FleetMoveSource(sessionID: session, transcript: nil, cwd: cwd, kestrelHome: kestrelEngine?.home)
         }
-        return FleetMoveSource(sessionID: session, transcript: PiSessionFile.file(sessionID: session, cwd: cwd, sessionsRoot: pi.sessionsRoot), cwd: cwd)
+        return FleetMoveSource(sessionID: session, transcript: PiSessionFile.file(sessionID: session, cwd: cwd, sessionsRoot: pi.sessionsRoot),
+                               origins: originStore.directory, cwd: cwd)
     }
 
     /// Stops the pi of a thread that is moving, keeping the thread (`FleetDispatchHost.stopPiForMove`): returns once it has exited, so what it
@@ -195,6 +196,18 @@ extension SessionServer {
         config.movedResumeProof = proof
         config.movedLaunchKey = resumes ? launchKey : nil
         config.leavesThinkingUnset = request.thinking == nil
+        // Only an accepted move may add origins. Wait asynchronously for those writes
+        // before acknowledging the move. Standalone previews use a separate store.
+        func keepAttribution() async {
+            guard let proof, let attribution = moved.reportAttribution, !attribution.isEmpty else { return }
+            let origins = originStore
+            await Task.detached {
+                guard proof.current, let data = try? Data(contentsOf: proof.file), proof.current else { return }
+                FleetMoveReportAttribution.restore(transcript: data, sessionID: sessionID,
+                                                   attestations: attribution, origins: origins)
+                await withCheckedContinuation { done in origins.io.async { done.resume() } }
+            }.value
+        }
         config.reservedAgentID = agentID
         config.initialName = request.name
         config.piSessionID = request.piSessionID
@@ -224,18 +237,23 @@ extension SessionServer {
             } catch {
                 // A historical failure is not evidence that this launch bound a session.
                 await rollbackRevive(agentID, to: tombstone, cwd: reviveCwd, moveID: moved.from.moveID)
-                if state.agents.contains(where: { $0.id == agentID && $0.movedTo == nil && $0.movedFrom?.moveID == moved.from.moveID }) {
-                    return agentID
+                guard state.agents.contains(where: { $0.id == agentID && $0.movedTo == nil && $0.movedFrom?.moveID == moved.from.moveID }) else {
+                    throw error
                 }
-                throw error
             }
+            await keepAttribution()
             return agentID
         }
         do {
-            return try await startNewAgent(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp)
+            let agent = try await startNewAgent(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp)
+            await keepAttribution()
+            return agent
         } catch {
             // The thread exists but its pi didn't start: it is here (it says why and waits for Retry), not a failed move.
-            if state.agents.contains(where: { $0.id == agentID && $0.movedFrom?.moveID == moved.from.moveID }) { return agentID }
+            if state.agents.contains(where: { $0.id == agentID && $0.movedFrom?.moveID == moved.from.moveID }) {
+                await keepAttribution()
+                return agentID
+            }
             throw error
         }
     }

@@ -60,10 +60,14 @@ public struct RemoteCreateAgentRequest: Sendable {
         public var unpushedCommits: Int
         /// The line the conversation keeps where the thread moved (`FleetDispatch.moveNote`).
         public var note: String?
+        /// Report attribution the sender verified against the transcript it shipped; the
+        /// receiver re-proves every entry before keeping any of it. Nil from an older Mac.
+        public var reportAttribution: [FleetReportAttestation]? = nil
 
         public init(transcript: URL?, from: MovedFrom, nameIsFinal: Bool, pushMuted: Bool = false, lastActiveAt: Double? = nil, unpushedCommits: Int = 0,
-                    note: String? = nil) {
+                    note: String? = nil, reportAttribution: [FleetReportAttestation]? = nil) {
             self.note = note
+            self.reportAttribution = reportAttribution
             self.transcript = transcript
             self.from = from
             self.nameIsFinal = nameIsFinal

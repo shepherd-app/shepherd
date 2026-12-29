@@ -177,6 +177,7 @@ extension FleetDispatch {
     func releaseSnapshot(id: UUID) {
         if let built = snapshots.removeValue(forKey: id), let bundle = built.bundle { try? FileManager.default.removeItem(at: bundle.url) }
         if let transcript = moveTranscripts.removeValue(forKey: id) { try? FileManager.default.removeItem(at: transcript.url) }
+        moveReportAttribution.removeValue(forKey: id)
         transferring.remove(id)
         transferStalls[id] = nil
         repoBundles.remove(id)

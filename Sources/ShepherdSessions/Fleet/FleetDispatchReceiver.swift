@@ -219,17 +219,17 @@ extension FleetDispatch {
         if let free = available, free < Self.worktreeDiskFloor {
             return reply(.failure(Self.refusal(FleetDispatchCode.diskLow, nil)))
         }
-        // A model this Mac can't start is refused before anything is found, bound or cloned for it. Only a definitive
-        // answer refuses here; what the check can't tell yet (`.checking`) is asked again when the thread starts.
+        // An unverified model cannot authorize a checkout. Only a new explicit effort
+        // is required here. Moves carry the old level and fit it at launch.
         if !admitted, let asked = Self.earlyAdmissionModel(create) {
             let id = create.dispatchID
             pendingCreates[id] = PendingCreate(create: create, sender: sender, reply: reply)
             let admit = host.admit
             Task.detached { [weak self] in
-                let problem = await admit(asked, nil)
+                let explicit = create.kind != .move && (create.from.agentID != nil || create.kind == .loopStep)
+                let problem = await admit(asked, explicit ? create.thinking : nil)
                 self?.queue.async { [weak self] in
-                    let refusal = problem.flatMap { problem -> FleetDispatchRefusal? in
-                        guard problem != .checking else { return nil }
+                    let refusal = problem.map { problem -> FleetDispatchRefusal in
                         let reason = Self.launchRefusal(problem, model: asked)
                         return .init(code: reason.code, message: reason.detail)
                     }

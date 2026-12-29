@@ -10,6 +10,30 @@ import ShepherdCore
 //  - a restart of the sender before it handed over cancels the move, and one after it repeats the handover until it is answered.
 // The receiving Mac never starts a thread the sender hasn't handed over, so at most one Mac holds the thread live.
 
+/// Presentation-only report attribution a move carries for one history entry: the batch the
+/// sender's origins proved against that entry's text. No operation id crosses: the receiver
+/// re-proves the batch against the installed transcript and keeps a local record with no send.
+public struct FleetReportAttestation: Codable, Hashable, Sendable {
+    public static let limit = 16
+    public static let maxEntryIDBytes = 128
+    public static let maxBatchBytes = 32 * 1024
+
+    /// The history entry id (`RPCThreadState.historyEntryID`), stable across the move.
+    public var entryID: String
+    public var batch: NativeWorkReportBatch
+
+    public var isBounded: Bool {
+        guard !entryID.isEmpty, entryID.utf8.count <= Self.maxEntryIDBytes,
+              let data = try? JSONEncoder().encode(batch) else { return false }
+        return data.count <= Self.maxBatchBytes
+    }
+
+    public init(entryID: String, batch: NativeWorkReportBatch) {
+        self.entryID = entryID
+        self.batch = batch
+    }
+}
+
 /// What `fleetDispatchCreate` carries of a thread that moves (`FleetDispatchCreate.move`): the thread as the receiver makes it, the
 /// same thread with the same id.
 public struct FleetMoveHandoff: Codable, Hashable, Sendable {
@@ -41,11 +65,16 @@ public struct FleetMoveHandoff: Codable, Hashable, Sendable {
     /// The harness the thread runs on (`Agent.engine`), when it isn't pi: it runs on it there too, from its conversation in that
     /// harness's files (`RemoteProtocol.fleetMoveHarnessCapability`). Nil is pi, as every older Mac sends.
     public var engine: AgentEngine? = nil
+    /// Report attribution the sender verified against the transcript it ships. Optional and
+    /// bounded: an older Mac neither sends nor reads it, and a newer one re-proves every
+    /// entry before attributing anything.
+    public var reportAttribution: [FleetReportAttestation]? = nil
 
     public init(agentID: AgentID, sessionID: String, name: String, nameIsFinal: Bool, model: String? = nil, thinking: String? = nil,
                 serviceTier: String? = nil, pushMuted: Bool = false, dispatchedFrom: DispatchedFrom? = nil, startedBy: StartedBy? = nil, dispatch: FleetDispatchRecord? = nil,
                 branch: String? = nil, worktreeBase: String? = nil, lastActiveAt: Double? = nil, movedAt: Double, messages: Int = 0,
-                uncommittedFiles: Int = 0, unpushedCommits: Int = 0, engine: AgentEngine? = nil) {
+                uncommittedFiles: Int = 0, unpushedCommits: Int = 0, engine: AgentEngine? = nil,
+                reportAttribution: [FleetReportAttestation]? = nil) {
         self.engine = engine
         self.agentID = agentID
         self.sessionID = sessionID
@@ -65,11 +94,12 @@ public struct FleetMoveHandoff: Codable, Hashable, Sendable {
         self.messages = messages
         self.uncommittedFiles = uncommittedFiles
         self.unpushedCommits = unpushedCommits
+        self.reportAttribution = reportAttribution
     }
 
     private enum CodingKeys: String, CodingKey {
         case agentID, sessionID, name, nameIsFinal, model, thinking, serviceTier, pushMuted, dispatchedFrom, startedBy, dispatch, branch, worktreeBase
-        case lastActiveAt, movedAt, messages, uncommittedFiles, unpushedCommits, engine
+        case lastActiveAt, movedAt, messages, uncommittedFiles, unpushedCommits, engine, reportAttribution
     }
 
     public init(from decoder: Decoder) throws {
@@ -93,6 +123,15 @@ public struct FleetMoveHandoff: Codable, Hashable, Sendable {
         uncommittedFiles = try c.decodeIfPresent(Int.self, forKey: .uncommittedFiles) ?? 0
         unpushedCommits = try c.decodeIfPresent(Int.self, forKey: .unpushedCommits) ?? 0
         engine = try? c.decodeIfPresent(AgentEngine.self, forKey: .engine)
+        // Optional presentation data must never invalidate an otherwise usable move.
+        if var rows = try? c.nestedUnkeyedContainer(forKey: .reportAttribution) {
+            var accepted: [FleetReportAttestation] = []
+            for _ in 0..<FleetReportAttestation.limit where !rows.isAtEnd {
+                guard let row = try? rows.decode(FleetReportAttestation.self) else { break }
+                if row.isBounded { accepted.append(row) }
+            }
+            reportAttribution = accepted.isEmpty ? nil : accepted
+        }
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -116,6 +155,10 @@ public struct FleetMoveHandoff: Codable, Hashable, Sendable {
         if uncommittedFiles != 0 { try c.encode(uncommittedFiles, forKey: .uncommittedFiles) }
         if unpushedCommits != 0 { try c.encode(unpushedCommits, forKey: .unpushedCommits) }
         if let engine, engine != .pi { try c.encode(engine, forKey: .engine) }
+        if let reportAttribution {
+            let rows = reportAttribution.prefix(FleetReportAttestation.limit).filter(\.isBounded)
+            if !rows.isEmpty { try c.encode(rows, forKey: .reportAttribution) }
+        }
     }
 
     /// Whether the numbers are ones a receiver will work with.

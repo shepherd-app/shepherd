@@ -2181,6 +2181,28 @@ struct FleetDispatchTests {
         #expect(b.server.state.spaces.map(\.repoKey) == spacesBefore, "no space registered for a refused model")
     }
 
+    @Test func unverifiedModelCannotBeginAClone() async throws {
+        let (a, b, origin) = try await Self.pair(repoKeyB: "github.com/acme/other", isolatedPi: true)
+        defer { a.stop(); b.stop() }
+        let sender = try await a.hostID()
+        let client = try await b.connectAsPeer(a)
+        defer { client.disconnect() }
+        await b.server.enqueueValue { @Sendable in b.server.fleet?.dispatch.host.admit = { _, _ in .checking } }
+        let before = b.server.state.spaces.map(\.id)
+        var create = FleetDispatchCreate(dispatchID: UUID(), task: "Review", title: "Review", repoKey: Self.repoKey, commitSHA: origin.sha,
+                                         from: FleetDispatchSender(hostID: sender, hostName: a.name, agentTitle: "Review"))
+        create.model = "stub/model-a"
+        create.repo = FleetRepoSource(origin: origin.url.path)
+        do {
+            _ = try await client.fleetDispatchCreate(create)
+            Issue.record("An unverified launch began a clone")
+        } catch RemoteHostClientError.rejected(let code, _) {
+            #expect(code == FleetDispatchCode.hostNotReady)
+        }
+        #expect(b.taken().isEmpty && b.dispatched.isEmpty)
+        #expect(b.server.state.spaces.map(\.id) == before)
+    }
+
     /// Control: a model the receiving Mac starts passes the early check, and the clone it needs begins.
     @Test func anAvailableModelPassesEarlyAdmissionAndTheCloneBegins() async throws {
         let (a, b, origin) = try await Self.pair(repoKeyB: "github.com/acme/other")

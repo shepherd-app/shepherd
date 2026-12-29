@@ -492,6 +492,8 @@ final class FleetDispatch: @unchecked Sendable {
     var capabilityOverride: ((UUID) -> Set<String>?)?
     /// Sender: the conversation each move sends, copied to a file of its own.
     var moveTranscripts: [UUID: (ref: FleetBlobRef, url: URL)] = [:]
+    /// Sender: the report attestations each move carries, verified against the conversation it sends.
+    var moveReportAttribution: [UUID: [FleetReportAttestation]] = [:]
     /// Receiver: answers waiting for a move's thread to start (`FleetDispatchControl.commit`).
     var commitWaiters: [UUID: [(Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void]] = [:]
     private let reservedCount = FleetCounter()

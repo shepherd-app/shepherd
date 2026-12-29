@@ -768,7 +768,7 @@ public enum PiSessionFile {
     }
 
     /// The user's and the assistant's messages along the branch pi is on, oldest first: their text and time alone.
-    private static func branchMessages(_ data: Data) -> [RPCMessage] {
+    static func branchMessages(_ data: Data) -> [RPCMessage] {
         var entries: [String: [String: Any]] = [:]
         var order: [String] = []
         for line in data.split(separator: UInt8(ascii: "\n")) {
@@ -787,7 +787,11 @@ public enum PiSessionFile {
             branch.append(id)
             cursor = entry["parentId"] as? String
         }
-        if branch.count < order.count, !order.contains(where: { entries[$0]?["parentId"] is String }) { branch = order.reversed() }
+        // Only a linkless legacy file is linear. Separate explicit null roots are separate branches.
+        if branch.count < order.count, !order.contains(where: { entries[$0]?["parentId"] is String }),
+           order.filter({ entries[$0]?["parentId"] is NSNull }).count <= 1 {
+            branch = order.reversed()
+        }
         return branch.reversed().compactMap { id -> RPCMessage? in
             guard let entry = entries[id], entry["type"] as? String == "message",
                   let message = entry["message"] as? [String: Any],

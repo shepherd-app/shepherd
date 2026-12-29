@@ -18,6 +18,9 @@ extension FleetDispatch {
               handoff.dispatchedFrom?.orchestratorWork == nil else {
             return .init(code: FleetDispatchCode.invalid, message: "This thread cannot be moved without local authorization.")
         }
+        if let reason = Self.harnessMoveProblem(handoff.engine ?? .pi) {
+            return .init(code: FleetDispatchCode.moveRefused, message: reason)
+        }
         // One live copy: this Mac refuses a thread it already holds.
         if let existing = host.state().agents.first(where: { $0.id == handoff.agentID }), existing.movedTo == nil {
             return .init(code: FleetDispatchCode.alreadyHere, message: "This Mac already runs that thread.")
@@ -100,7 +103,8 @@ extension FleetDispatch {
                               branch: entry.record.branch, uncommittedFiles: handoff.uncommittedFiles)
         request.moved = RemoteCreateAgentRequest.Moved(
             transcript: entry.transcript.map { blobs.url($0.hash) }, from: moved, nameIsFinal: handoff.nameIsFinal, pushMuted: handoff.pushMuted,
-            lastActiveAt: handoff.lastActiveAt, unpushedCommits: handoff.unpushedCommits, note: Self.moveNote(moved, to: hostName()))
+            lastActiveAt: handoff.lastActiveAt, unpushedCommits: handoff.unpushedCommits, note: Self.moveNote(moved, to: hostName()),
+            reportAttribution: handoff.reportAttribution)
         let create = host.createThread
         Task.detached { [weak self] in
             let outcome = await create(request)
