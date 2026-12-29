@@ -805,6 +805,8 @@ struct AgentRecoveryTests {
         let restarted = try ScratchServer(dir: crashDirectory)
         defer { restarted.stop() }
         let restored = try await resume(pi, on: restarted)
+        _ = try await restored.ready()
+        try await restored.historySettled()
         let paused = try await restored.snapshot { $0.queue?.paused == true && $0.queue?.items.count == 2 }
         let rows = try #require(paused.queue?.items)
         #expect(rows.map(\.text) == ["tools:0 hold-start", "then the docs"])
