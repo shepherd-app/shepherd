@@ -89,7 +89,8 @@ struct OrchestratorReports: Sendable {
     /// so a missing number is never reused for a different operation.
     private static let counterName = "next"
 
-    func append(reviewer: Int, thread: AgentID, target: Int, head: String?, status: OrchestratorUpdate.Kind, body: String) throws {
+    @discardableResult
+    func append(reviewer: Int, thread: AgentID, target: Int, head: String?, status: OrchestratorUpdate.Kind, body: String) throws -> (number: Int, digest: Data) {
         let fd = try openDirectory(create: true)
         defer { close(fd) }
         let entries = try FileManager.default.contentsOfDirectory(atPath: directory.path)
@@ -140,6 +141,7 @@ struct OrchestratorReports: Sendable {
         try file.close()
         guard renameatx_np(fd, temp, fd, name, UInt32(RENAME_EXCL)) == 0 else { throw Self.unavailable }
         renamed = true
+        return (next, Data(SHA256.hash(data: bytes)))
     }
 
     /// The first report number the work row can actually read: the target's view spans every
@@ -168,12 +170,15 @@ struct OrchestratorReports: Sendable {
             }
             throw Self.missingReport
         }
-        guard let first = first(work: work) else { throw Self.unavailable }
-        var next: Int? = first
-        while let number = next {
-            let saved = try page(work: work, number: number, offset: 0)
-            guard saved.report.thread == work.threadID, saved.report.status == .finished else { throw Self.unavailable }
-            next = saved.nextReport
+        // The directory alone cannot tell us that the latest report disappeared.
+        // Numbers can legitimately skip other reviewers' files or interrupted writes.
+        guard let expected = work.reviewEvidence, !expected.isEmpty else { throw Self.unavailable }
+        let names = try files().filter { $0.hasSuffix("-\(work.id).report") }
+        guard names.count == expected.count else { throw Self.unavailable }
+        for (number, digest) in expected {
+            let saved = try page(work: work, number: number, offset: 0, limit: Self.maxBytes)
+            guard saved.report.thread == work.threadID, saved.report.status == .finished,
+                  saved.nextOffset == nil, saved.digest == digest else { throw Self.unavailable }
         }
     }
 
@@ -209,7 +214,8 @@ struct OrchestratorReports: Sendable {
         guard end > 0, let text = String(data: bytes.prefix(end), encoding: .utf8) else { throw OrchestratorRefusal("Invalid review offset.") }
         return Page(report: report, text: text, number: number, count: names.count,
                     nextReport: names.compactMap(Self.number(of:)).first(where: { $0 > number }),
-                    nextOffset: offset + end < report.length ? offset + end : nil)
+                    nextOffset: offset + end < report.length ? offset + end : nil,
+                    digest: limit == Self.maxBytes ? Data(SHA256.hash(data: header.prefix(newline + 1) + bytes)) : nil)
     }
 
     struct Page: Sendable {
@@ -219,6 +225,7 @@ struct OrchestratorReports: Sendable {
         let count: Int
         let nextReport: Int?
         let nextOffset: Int?
+        let digest: Data?
 
         func render(in lead: OrchestratorLead) -> String {
             let current = lead[report.target]?.pullRequest?.head
@@ -394,21 +401,24 @@ extension SessionServer {
         let reports = OrchestratorReports(root: store.url.deletingLastPathComponent(), owner: owner.id, archive: archive)
         pendingReports[thread, default: 0] += 1
         reportFiles.async {
-            let saved: Bool
+            let saved: (number: Int, digest: Data)?
             do {
                 guard let reply, reply.role == "assistant", reply.display != false, reply.stopReason == "stop",
                       !reply.content.contains(where: { if case .toolCall = $0 { true } else { false } }) else {
                     throw OrchestratorReports.unavailable
                 }
                 guard !body.isEmpty else { throw OrchestratorReports.unavailable }
-                try reports.append(reviewer: work.id, thread: thread, target: target, head: work.reviewingHead,
+                saved = try reports.append(reviewer: work.id, thread: thread, target: target, head: work.reviewingHead,
                                    status: .finished, body: body)
-                saved = true
-            } catch { saved = false }
+            } catch { saved = nil }
             self.queue.async {
                 do {
                     try self.updateReview(thread) { lead, index in
-                        if !saved { lead.work[index].reviewStorageFailed = true }
+                        guard lead.work[index].id == work.id, lead.work[index].reviewArchive == archive else { return }
+                        // FIFO callbacks record every file, including earlier passes covered by a newer intent.
+                        if let saved {
+                            lead.work[index].reviewEvidence?[saved.number] = saved.digest
+                        } else { lead.work[index].reviewStorageFailed = true }
                         guard lead.work[index].reviewWrite == intent else { return }
                         lead.work[index].reviewWrite = nil
                         // Never summarize the thread's latest message: it could already be a private turn.

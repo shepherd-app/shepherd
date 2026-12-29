@@ -794,10 +794,12 @@ struct OrchestratorDeskTests {
         #expect(s.record[1]?.verifiedCommit == h2, "ticks keep the recovered head")
     }
 
-    @Test(arguments: ["receipt", "missing", "paste", "wrong", "changed", "early"])
+    @Test(arguments: ["receipt", "missing", "paste", "wrong", "changed", "early",
+                      "merged", "mergedWrongOwner", "mergedNoProof", "mergedWrongPR", "mergedEarly", "mergedClipped"])
     func legacyReportRecoveryLeavesLeadAsleep(proof: String) async throws {
         let s = try await Setup(isolatedPi: true)
         defer { s.stop() }
+        let merged = proof.hasPrefix("merged")
         let server = s.h.server
         let owner = try #require(server.state.agents.first { $0.id == s.lead })
         let thread = AgentID()
@@ -805,15 +807,20 @@ struct OrchestratorDeskTests {
         let tab = Tab(spaceID: owner.spaceID, order: 1, layout: .leaf(pane))
         var worker = Agent(id: thread, name: "Read", spaceID: owner.spaceID, tabID: tab.id, paneID: pane.id)
         worker.startedBy = StartedBy(agentID: owner.id, agentTitle: "lead", at: 1, depth: 1)
-        worker.startedBy?.orchestratorWork = 1
+        worker.startedBy?.orchestratorWork = proof == "mergedWrongOwner" ? 2 : 1
         worker.completedAt = 1000
         try await server.addAgent(worker, withTab: tab)
         var lead = OrchestratorLead()
         let now = Date(timeIntervalSince1970: 1)
-        try lead.add(.init(title: "Read", brief: "Read", kind: .research, spaceID: owner.spaceID), at: now)
+        try lead.add(.init(title: "Read", brief: "Read", kind: merged ? .change : .research, spaceID: owner.spaceID), at: now)
         _ = lead.claim(1, thread: thread, branch: nil, at: now)
         _ = lead.started(1, thread: thread, model: nil)
-        lead.turnEnded(thread, text: "Done", pullRequest: nil, at: now)
+        if merged {
+            _ = lead.pullRequestSeen(thread, .init(number: 12, url: "https://example.com/12", merged: true), at: now)
+        }
+        let beforeCompletion = lead
+        let reply = proof == "mergedClipped" ? String(repeating: "x", count: 7000) : "Done"
+        lead.turnEnded(thread, text: reply, pullRequest: nil, at: now)
         let wake = try #require(OrchestratorWake.reserve(&lead, reconcile: true, newID: UUID()))
         let report = try #require(wake.report)
         wake.acknowledgeNews(in: &lead)
@@ -824,7 +831,7 @@ struct OrchestratorDeskTests {
         let session = owner.effectivePiSessionID, root = server.pi.sessionsRoot
         PiSessionFile.seedIfMissing(sessionID: session, cwd: s.repo.path, sessionsRoot: root)
         let file = try #require(PiSessionFile.file(sessionID: session, cwd: s.repo.path, sessionsRoot: root))
-        let stamp = proof == "early" ? 999 : 1001
+        let stamp = proof == "early" || proof == "mergedEarly" ? 999 : 1001
         let message: [String: Any] = ["role": "user", "timestamp": stamp, "content": report.text + (proof == "changed" ? "!" : "")]
         let row: [String: Any] = ["type": "message", "id": "m1", "parentId": NSNull(), "message": message]
         var data = try Data(contentsOf: file)
@@ -832,22 +839,95 @@ struct OrchestratorDeskTests {
         data.append(try JSONSerialization.data(withJSONObject: row))
         data.append(10)
         try data.write(to: file)
-        if proof != "paste" {
+        if proof != "paste" && proof != "mergedNoProof" {
             try server.originStore.reports(session).record(report.batch, operationID: wake.operation, entryID: "user:\(stamp)")
+        }
+        if merged {
+            lead = beforeCompletion
+            if proof == "mergedWrongPR" {
+                lead.work[0].pullRequest = .init(number: 13, url: "https://example.com/13", merged: true)
+            }
         }
         let saved = lead
         try await s.desk.change(owner.id) { current, _ in current = saved }
+        if merged { try s.restart() }
         await s.desk.tick()
-        #expect(server.queue.sync { server.rpcThread(forAgent: owner.id) == nil })
-        if proof == "receipt" || proof == "missing" {
+        await s.desk.tick()
+        #expect(s.h.server.queue.sync { s.h.server.rpcThread(forAgent: owner.id) == nil })
+        #expect(s.record.updates.isEmpty)
+        if merged {
+            #expect(s.record[1]?.pullRequest?.merged == true)
+            #expect((s.record[1]?.awaitingMergedTurn == true) == (proof != "merged"))
+        }
+        if proof == "receipt" || proof == "missing" || proof == "merged" {
             #expect(s.record[1]?.reportedAt == now)
             #expect(s.record[1]?.reportReceipt == wake.operation)
             #expect(s.thread(1) == nil)
         } else {
             #expect(s.record[1]?.reportedAt == nil)
             #expect(s.thread(1)?.id == thread)
-            #expect(s.record[1]?.retirementIssue != nil)
+            if proof != "mergedWrongOwner" { #expect(s.record[1]?.retirementIssue != nil) }
         }
+    }
+
+    @Test func missingTakeoverReplyCannotAuthorizeRetirement() async throws {
+        let s = try await Setup(isolatedPi: true)
+        defer { s.stop() }
+        try await s.mailStatus(.working)
+        try await s.dispatch(.init(title: "Investigate", brief: "tools:0\nExact result", kind: .research))
+        try await s.runs(1)
+        try await s.settled(1, .working)
+        try await s.updateHost {
+            try await s.finishes(1)
+            try await eventuallyOnMain("turn ended without a desk") { s.thread(1)?.status == .done }
+        }
+        try await s.settled(1, .done)
+        #expect(s.record.updates.first?.kind == .needsYou)
+        #expect(s.record[1]?.retirementIssue != nil)
+        try await s.mailStatus(.done)
+        _ = try await s.news("W1")
+        try await eventuallyOnMain("warning delivered") { s.record.updates.isEmpty }
+        try s.restart()
+        await s.desk.tick()
+        #expect(s.record[1]?.reportReceipt == nil)
+        #expect(s.thread(1) != nil)
+    }
+
+    @Test(arguments: [false, true])
+    func personalReplyNeverEntersResearchArchiveOrStatus(reopened: Bool) async throws {
+        let s = try await Setup(isolatedPi: true)
+        defer { s.stop() }
+        try await s.mailStatus(.working)
+        let brief = "tools:0\nOriginal findings " + String(repeating: "a", count: 7000)
+        try await s.dispatch(.init(title: "Investigate", brief: brief, kind: .research))
+        try await s.finishes(1)
+        try await s.settled(1, .done)
+        let worker = try #require(s.thread(1)?.id)
+        try await eventuallyOnMain("original completion consumed") { s.thread(1)?.completionSeen == true }
+        let original = try #require(s.record[1])
+        let store = OrchestratorReports(root: s.h.dir, owner: s.lead, archive: try #require(original.reviewArchive))
+        try store.verifyRetainedFindings(original)
+        if reopened {
+            // Even a pending assignment cannot authorize a different input on the same thread.
+            try await s.desk.change(s.lead) { lead, now in try lead.resumed(1, at: now) }
+        }
+        let finished = Gate()
+        s.desk.completionProcessed = { if $0 == worker { finished.open() } }
+        try await s.finishesNextTurn(1, text: "tools:0\n" + String(repeating: "personal secret ", count: 600))
+        try await bounded("private completion processed") { await finished.wait() }
+        #expect(s.h.server.lastAssistantText(worker)?.contains("personal secret") == true)
+        if reopened {
+            #expect(s.record[1]?.reportReceipt == nil)
+            #expect(s.record[1]?.retirementIssue != nil)
+        } else {
+            #expect(s.record[1] == original)
+        }
+        #expect(try store.page(work: original, number: 1, offset: 0).count == 1)
+        let status = try await s.desk.perform(.status(work: 1), from: s.lead)
+        #expect(!status.contains("personal secret"))
+        let page = try await s.desk.perform(.status(work: 1, report: 1), from: s.lead)
+        #expect(page.contains("Original findings") && !page.contains("personal secret"))
+        await #expect(throws: OrchestratorRefusal.self) { try await s.desk.perform(.status(work: 1, report: 2), from: s.lead) }
     }
 
     @Test(arguments: [false, true])
@@ -2179,11 +2259,18 @@ struct OrchestratorDeskTests {
 
     /// A completion lookup that fails offline must not carry the previous turn's checks into
     /// review: the completion invalidates them, keeping the head for the recovery to confirm.
-    @Test func offlineCompletionInvalidatesStaleChecksKeepingHead() async throws {
+    @Test(arguments: [false, true])
+    func offlineCompletionInvalidatesStaleChecksKeepingHead(openingPending: Bool) async throws {
         let s = try await Setup()
-        defer { s.stop() }
+        let opening = OrchestratorStageGate()
+        defer { opening.open(); s.stop() }
+        if openingPending { s.desk.beforeOpeningCommit = { _ in await opening.pause() } }
         try await s.dispatch(.init(title: "A", brief: "Say hello"))
         try await s.runs(1)
+        if openingPending {
+            try #require(await opening.waitUntilEntered())
+            #expect(s.record[1]?.state == .waiting)
+        }
         let worker = try #require(s.thread(1))
         let path = try #require(worker.worktreePath)
         let branch = worker.worktreeBranch ?? ""
@@ -2455,6 +2542,10 @@ struct OrchestratorDeskTests {
         defer { deskBeforeRestart.reviewDelivered = nil }
         _ = try await s.desk.perform(.send(work: 2, text: "Verify again stall-review-pass"), from: owner)
         deskBeforeRestart.reviewDelivered = nil
+        let reviewed = try #require(s.record[2])
+        let archive = try #require(reviewed.reviewArchive)
+        #expect(reviewed.reviewEvidence?.count == 3)
+        try OrchestratorReports(root: s.h.dir, owner: owner, archive: archive).verifyRetainedFindings(reviewed)
         #expect(s.record[2]?.state == .done)
         try await s.mailStatus(.done)
         let news = try await s.news("W2")

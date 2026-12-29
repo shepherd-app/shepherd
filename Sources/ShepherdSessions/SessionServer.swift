@@ -9871,6 +9871,9 @@ public final class SessionServer: @unchecked Sendable {
         let automationDelivery = pending.automationDelivery
         let operation = automationDelivery ?? wake?.operation ?? UUID()
         let authorizationID = authorization == nil && wake == nil && automationDelivery == nil ? nil : UUID()
+        if let owner = pending.authorizationLead, let authorizationID {
+            thread.workerInputs[authorizationID] = (owner, operation, pending.text)
+        }
         thread.send(id: operation, text: pending.text, delivery: .followUp, images: [], alone: true, fleetResultID: pending.fleetResultID,
                     workReportBatch: pending.workReportBatch, fromPerson: false, authorizationID: authorizationID,
                     authorization: { [weak self] in
@@ -10152,6 +10155,9 @@ public final class SessionServer: @unchecked Sendable {
                 // A durable wake keeps its own recovery identity; the review token names the captured reply.
                 let operation = automationDelivery ?? review ?? wake?.operation ?? UUID()
                 let authorizationID = authorization == nil ? nil : UUID()
+                if let owner = authorizationLead, let authorizationID {
+                    thread.workerInputs[authorizationID] = (owner, operation, text)
+                }
                 thread.send(id: operation, text: text, delivery: .followUp, images: [], alone: true,
                             fleetResultID: fleetResultID, workReportBatch: batch, fromPerson: false, authorizationID: authorizationID,
                             review: review.map { ReviewDispatch(thread: agentID, token: $0) },

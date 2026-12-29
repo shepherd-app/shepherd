@@ -177,6 +177,7 @@ final class OrchestratorDesk {
     private var pumpAgain: Set<AgentID> = []
     private var closing: Set<AgentID> = []
     private var telling: Set<AgentID> = []
+    var completionProcessed: (@MainActor (AgentID) -> Void)?
     /// Test seam for a harness that replies before delivery has returned to the desk.
     var reviewDelivered: (@MainActor (AgentID) async throws -> Void)?
     private var ticker: Task<Void, Never>?
@@ -256,16 +257,9 @@ final class OrchestratorDesk {
                                 cancelContinuation(thread)
                                 Task { await markContinuationPending(item, thread: thread, lead: agent.id) }
                             }
-                        } else if worker.lastFailure != nil {
-                            cancelContinuation(thread)
-                            Task { await recoverSettled(thread, item: item, worker: worker, lead: agent.id) }
                         } else {
                             cancelContinuation(thread)
-                            let completion = OrchestratorTurnCompletion(turnSequence: nil, completedAt: worker.completedAt,
-                                                                        failure: nil, quotaExhaustion: false, assistantText: nil)
-                            latestCompletion[thread] = OrchestratorTurnCompletionKey(rpcLifetime: nil, sequence: nil,
-                                                                                     completedAt: worker.completedAt)
-                            Task { await turnEnded(thread, completion, lead: agent.id, work: item.id) }
+                            Task { await recoverSettled(thread, item: item, worker: worker, lead: agent.id) }
                         }
                     case .idle:
                         if worker.lastFailure != nil || worker.completedAt.map({ $0 > workUpdatedAt }) == true {
@@ -453,7 +447,10 @@ final class OrchestratorDesk {
                         server.reportFiles.async { done.resume(returning: store.first(work: item)) }
                     }
                 }
-                return OrchestratorText.detail(item, in: current, agents: server.state.agents, lastMessage: item.reviews == nil ? item.threadID.flatMap(server.lastAssistantText) : nil, firstReport: firstReport)
+                // The live conversation can already contain a private follow-up.
+                let report = current.updates.last { $0.work == work && $0.kind == .finished }
+                return OrchestratorText.detail(item, in: current, agents: server.state.agents,
+                                               lastMessage: item.reviews == nil ? report?.text : nil, firstReport: firstReport)
             }
             return OrchestratorText.board(current, agents: server.state.agents, spaces: server.state.spaces.filter { !$0.hidden }, home: server.state.agents.first { $0.id == id }?.spaceID)
         case .dispatch(let drafts, let callID):
@@ -1266,7 +1263,7 @@ final class OrchestratorDesk {
         guard accepted else { return }
         let completion = OrchestratorTurnCompletion(turnSequence: nil, completedAt: stamp,
                                                     failure: nil, quotaExhaustion: false,
-                                                    assistantText: server.lastAssistantText(thread))
+                                                    assistantText: nil)
         guard registerRecoveredCompletion(completion, for: thread) else { return }
         await turnEnded(thread, completion, lead: id, work: item.id)
     }
@@ -1440,6 +1437,7 @@ final class OrchestratorDesk {
             if let previous = self.latestCompletion[agent], !key.follows(previous) { return }
             self.latestCompletion[agent] = key
             self.working.remove(agent)
+            defer { self.completionProcessed?(agent) }
             guard await self.isCurrentCompletion(agent, completion, lead: id, work: item.id) else { return }
             await self.turnEnded(agent, completion, lead: id, work: item.id)
             guard await self.isCurrentCompletion(agent, completion, lead: id, work: item.id) else { return }
@@ -1509,7 +1507,10 @@ final class OrchestratorDesk {
                 lead.turnFailed(agent, reason, at: now)
             }
         } else {
-            let text = completion.assistantText ?? ""
+            let text = completion.assistantText
+            let needsArchive = (text?.count ?? 0) > OrchestratorUpdate.textLimit
+            guard let assignment = lead(id)?.work(of: agent),
+                  assignment.state.isOpen || assignment.awaitingMergedTurn == true else { return }
             // Only the lookup callback distinguishes an authoritative absence from an offline cached result.
             await server.pullRequestLinks?.automaticRefresh(agent)
             guard await isCurrentCompletion(agent, completion, lead: id, work: workID) else { return }
@@ -1518,26 +1519,39 @@ final class OrchestratorDesk {
             let proof = await verifyCommit(agent, lead: id)
             guard await isCurrentCompletion(agent, completion, lead: id, work: workID) else { return }
             let server = self.server
-            await note(id) { lead, now in
-                guard !lead.stopped, lead.work(of: agent)?.id == workID,
-                      completion.matches(server.currentOrchestratorRPCIdentityOnQueue(agent)) else { return }
-                if let item = lead[workID], item.brief != nil,
-                   !lead.started(workID, thread: agent, model: item.model) { return }
-                lead.turnEnded(agent, text: text, pullRequest: nil, at: now)
-                guard !Self.record(proof, for: agent, in: &lead, at: now) else { return }
+            // Return only the assignment that actually accepted this exact completion. A
+            // prior archive on the same thread never authorizes a later personal reply.
+            guard let accepted = try? await changeState(id, { lead, state, now -> OrchestratorWork? in
+                guard !lead.stopped, let item = lead.work(of: agent), item.id == workID,
+                      completion.matches(server.currentOrchestratorRPCIdentityOnQueue(agent)),
+                      let worker = state.agents.first(where: { $0.id == agent }) else { return nil }
+                if completion.rpcLifetime != nil || completion.turnSequence != nil {
+                    guard worker.completedAt == completion.completedAt,
+                          worker.startedBy?.agentID == id, worker.startedBy?.orchestratorWork == workID else { return nil }
+                }
+                if item.brief != nil, !lead.started(workID, thread: agent, model: item.model) { return nil }
+                // A queued or personal input can replace an admitted dispatch on the
+                // same thread. Check before writing even the summary to the lead.
+                let binding = server.rpcThread(forAgent: agent)?.workerReply
+                let authorized = !needsArchive || (binding?.owner == id && binding?.turn == completion.turnSequence)
+                guard lead.turnEnded(agent, text: authorized ? text : nil, pullRequest: nil, at: now),
+                      let accepted = lead[workID] else { return nil }
+                guard !Self.record(proof, for: agent, in: &lead, at: now) else { return accepted }
                 // Fallback details explain why followers hold; with no followers the turn's
                 // own report stays on the row.
-                guard lead.work.contains(where: { $0.after.contains(workID) }) else { return }
+                guard lead.work.contains(where: { $0.after.contains(workID) }) else { return accepted }
                 switch proof {
                 case .empty: Self.setDetail(OrchestratorWork.noCommitsDetail, for: agent, in: &lead)
                 case .mismatched: Self.setDetail(OrchestratorWork.offBranchDetail, for: agent, in: &lead)
                 case .unprovable: Self.setDetail(OrchestratorWork.unprovableDetail, for: agent, in: &lead)
                 case .verified, .none: break
                 }
-            }
+                return accepted
+            }) else { return }
             guard await isCurrentCompletion(agent, completion, lead: id, work: workID) else { return }
-            if text.count > OrchestratorUpdate.textLimit, let work = lead(id)?.work(of: agent),
-               work.reviews == nil, let archive = work.reviewArchive, work.reportDigests != nil {
+            if let text, needsArchive, let work = lead(id)?.work(of: agent),
+               work.reviews == nil, let archive = accepted.reviewArchive, work.reviewArchive == archive,
+               work.reportedAt == accepted.reportedAt, accepted.reportedAt != nil, accepted.reportDigests != nil {
                 let store = OrchestratorReports(root: server.store.url.deletingLastPathComponent(), owner: id, archive: archive)
                 let saved = await withCheckedContinuation { done in
                     server.reportFiles.async {
@@ -2015,12 +2029,23 @@ final class OrchestratorDesk {
     /// Only a host-authenticated report after that worker's last turn can fill the gap.
     private func reconcileRetirement(_ id: AgentID, recover: Bool = false) async {
         guard let current = lead(id), !current.stopped else { return }
-        let legacy = current.retirementCandidates.filter { $0.reportedAt == nil }
+        // Merge can precede the final callback. Only an already delivered, authenticated
+        // report can settle this gap silently. Never synthesize a second wake on restart.
+        let merged = current.work.filter { item in
+            item.awaitingMergedTurn == true && item.state == .merged && item.pullRequest?.merged == true
+                && item.placement == .local && item.reviews == nil && item.threadID != nil
+                && item.brief == nil && item.continuation == nil && !item.reviewProtected
+                && !current.updates.contains { $0.work == item.id }
+        }
+        let legacy = current.retirementCandidates.filter { $0.reportedAt == nil } + merged
         if recover, !legacy.isEmpty, let owner = server.state.agents.first(where: { $0.id == id }) {
             let messages = await server.retirementReports(for: owner)
             for item in legacy {
                 guard let thread = item.threadID,
                       let worker = server.state.agents.first(where: { $0.id == thread }) else { continue }
+                guard worker.startedBy?.agentID == id, worker.startedBy?.orchestratorWork == item.id,
+                      worker.spaceID == item.spaceID, worker.status == .idle || worker.status == .done,
+                      worker.lastFailure == nil else { continue }
                 let end = worker.completedAt
                 let receipt = messages.last(where: { row in
                     guard let end, let time = row.timestamp, time >= end,
@@ -2028,8 +2053,12 @@ final class OrchestratorDesk {
                           item.reportReceipt == nil || item.reportReceipt == operation else { return false }
                     return row.workReports.contains {
                         $0.threadID == thread && $0.work == item.id && $0.status == .finished
-                            && (item.reviews != nil || item.reportDigests != nil
-                                || ($0.clippedSummary == nil && $0.body.count < OrchestratorUpdate.textLimit))
+                            && !$0.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            && (item.awaitingMergedTurn != true || (item.pullRequest?.number == $0.pullRequestNumber
+                                && Date(timeIntervalSince1970: end / 1000) >= item.updatedAt))
+                            // While awaiting the callback, existing digests can only prove prior turns.
+                            && (($0.clippedSummary == nil && $0.body.count < OrchestratorUpdate.textLimit)
+                                || (item.awaitingMergedTurn != true && (item.reviews != nil || item.reportDigests != nil)))
                     }
                 })?.workReportBatch?.id
                 let issue = "Thread kept: Could not verify the lead received the final report."
@@ -2037,8 +2066,10 @@ final class OrchestratorDesk {
                 _ = try? await changeState(id) { lead, state, _ in
                     guard !lead.stopped, let index = lead.work.firstIndex(of: item),
                           state.agents.first(where: { $0.id == id })?.effectivePiSessionID == owner.effectivePiSessionID,
-                          state.agents.first(where: { $0.id == thread })?.completedAt == end else { return }
+                          state.agents.first(where: { $0.id == thread }) == worker,
+                          !lead.updates.contains(where: { $0.work == item.id }) else { return }
                     if let receipt, let end {
+                        lead.work[index].awaitingMergedTurn = nil
                         lead.work[index].reportReceipt = receipt
                         lead.work[index].reportedAt = Date(timeIntervalSince1970: end / 1000)
                         lead.work[index].retirementIssue = nil

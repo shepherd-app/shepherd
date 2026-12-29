@@ -30,6 +30,7 @@ public struct AgentStartupReceipt: Sendable {
 struct AgentStartup: Sendable {
     let opening: OpeningPrompt?
     var review: ReviewDispatch?
+    var workerOwner: AgentID?
     let events: AsyncStream<AgentStartupReceipt.Status>.Continuation
     var timeout: TimeInterval = 60
     var waitsForBinding = false
@@ -67,6 +68,7 @@ extension RPCThreadState {
     final class Startup {
         let retry: AgentStartup.Retry?
         let openingID: UUID?
+        let workerOpening: (owner: AgentID, text: String)?
         private let events: AsyncStream<AgentStartupReceipt.Status>.Continuation
         private let timeout: TimeInterval
         private let withdrawFailedOpening: Bool
@@ -79,6 +81,7 @@ extension RPCThreadState {
         private weak var thread: RPCThreadState?
 
         init(_ launch: AgentStartup, thread: RPCThreadState) {
+            workerOpening = launch.workerOwner.flatMap { owner in launch.opening.map { (owner, $0.text) } }
             retry = launch.retry
             openingID = launch.opening?.operationID ?? launch.retry?.held.operationID
             events = launch.events

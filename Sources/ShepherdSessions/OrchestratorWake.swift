@@ -158,6 +158,11 @@ struct OrchestratorWake: Sendable {
         })
         for update in lead.updates where accepted.contains(update) && update.kind == .finished {
             if let index = lead.work.firstIndex(where: { $0.id == update.work && $0.threadID != nil }) {
+                guard !update.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    lead.work[index].reportDigests = []
+                    lead.work[index].retirementIssue = "Thread kept: Missing final reply."
+                    continue
+                }
                 lead.work[index].reportReceipt = operation
                 // Older pending updates predate the per-work timestamp. Never use the
                 // acknowledgement time, which might cover a subsequent worker turn.
