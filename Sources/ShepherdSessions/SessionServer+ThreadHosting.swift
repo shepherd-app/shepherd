@@ -208,7 +208,7 @@ extension SessionServer {
     func startBoundThread(_ agentID: AgentID, hosting: ThreadHosting, checksResume: Bool = true, model: String? = nil,
                           interrupted: InterruptedWork? = nil, consultationTicket: UUID? = nil,
                           key: LaunchProbes.Key? = nil, resume: PiResume? = nil, kestrelResume: KestrelResume? = nil,
-                          strict: Bool = false) async throws -> SessionID? {
+                          strict: Bool = false, retry: AgentStartup.Retry? = nil) async throws -> SessionID? {
         guard let agent = state.agents.first(where: { $0.id == agentID }), interrupted?.matches(state) != false else { throw CancellationError() }
         var spawn = AgentSpawn(agent: agent, cwd: "", settings: hosting.launch())
         spawn.mcp = hosting.mcp
@@ -232,7 +232,10 @@ extension SessionServer {
         spawn.seedProof = resume
         spawn.handOff = strict
         do {
-            try await checkRetry(agent, model: model)
+            if let retry {
+                let (_, events) = AsyncStream<AgentStartupReceipt.Status>.makeStream(bufferingPolicy: .bufferingNewest(1))
+                spawn.startup = AgentStartup(opening: nil, events: events, waitsForBinding: true, retry: retry)
+            }
             return try await respawnAgent(spawn)?.id
         } catch is CancellationError where interrupted != nil {
             return nil
@@ -481,13 +484,22 @@ extension SessionServer {
             if case .failed(_, let message) = outcome { throw RemoteCreateAgentError(message) }
         case .restartPi(let newConversation, let model, let retry):
             let (_, thread) = try threadPane(of: agentID)
+            var route: AgentStartup.Retry?
             if let session = thread.sessionID {
                 guard await sessionInfo(sessionID: session)?.isAlive != true else { return }
                 // Single-flight: another Retry owns the hold's start; this one is already answered.
-                guard try await authorizeAndBeginRetry(retry, sessionID: session, agentID: agentID, model: model) else { return }
+                let claim = try await authorizeAndBeginRetry(retry, sessionID: session, agentID: agentID, model: model)
+                guard claim.admitted else { return }
+                route = claim.retry
+            } else if retry != nil {
+                throw RemoteCreateAgentError("That Retry is stale. Refresh the thread.")
             }
             await retryUnboundStart(agentID)
-            await startThreadPi(agentID, hosting: hosting, checksResume: !newConversation, model: model)
+            let started = try? await startBoundThread(agentID, hosting: hosting, checksResume: !newConversation,
+                                                      model: route?.model ?? model, retry: route)
+            if started == nil, let route {
+                await releaseRetry(route.held)
+            }
         case .markSeen(let upTo): try await markCompletionSeen(agentID, upTo: upTo)
         case .mutePushes(let muted): try await setPushMuted(agentID, muted: muted)
         case .setGroup(let group): try await setThreadGroup(agentID, group)

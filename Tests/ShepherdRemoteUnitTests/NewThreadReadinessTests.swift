@@ -179,8 +179,9 @@ struct NativeStartCauseTests {
     }
 
     @Test func theCauseRoundTripsAndOneFromANewerHostIsIgnored() throws {
-        let sent = problem(.off)
-        #expect(try JSONDecoder().decode(NativeStartProblem.self, from: JSONEncoder().encode(sent)) == sent)
+        for sent in [problem(.off), problem(.routeMismatch)] {
+            #expect(try JSONDecoder().decode(NativeStartProblem.self, from: JSONEncoder().encode(sent)) == sent)
+        }
         let newer = Data(#"{"kind":"refused","lines":["No."],"cause":{"reason":"moonPhase","harness":"kestrel"},"holdsMessage":true}"#.utf8)
         let read = try JSONDecoder().decode(NativeStartProblem.self, from: newer)
         #expect(read.cause == nil && read.kind == .refused && read.holdsMessage == true)

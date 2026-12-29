@@ -117,8 +117,8 @@ extension RPCThreadState {
             && inFlight.isEmpty && !active && pending == stagedUnread
         // An interrupt stops the turn too, but its messages are meant to go next (`beginInterrupt` unpauses the queue): only
         // Stop's stop pauses it. Otherwise a restart before pi heard the abort brought them back paused, with no notice.
-        return .init(sessionID: piSessionID ?? sessionID, active: active, items: humanItems, pending: pending,
-                     paused: paused || waiting || (stopRequested && interrupting == nil) || (runFailed && retry == nil)
+        return .init(sessionID: acceptsStartupSettings ? (piSessionID ?? sessionID) : sessionID, active: active, items: humanItems, pending: pending,
+                     paused: !unreadOpeningPrompts.isEmpty || paused || waiting || (stopRequested && interrupting == nil) || (runFailed && retry == nil)
                         || humanItems.contains(where: { $0.entry.held }) || startingQueueChild != nil || !unknownQueueChildren.isEmpty
                         || pureStagedOpenings,
                      mode: effectiveMode, attempts: recoveryAttempts, operationID: recoveryDispatchID, token: recoveryToken, fence: recoveryFence,
