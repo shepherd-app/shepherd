@@ -196,8 +196,9 @@ struct AutomationsStoreCheck {
         var revision: UInt64 = 4
         var sent: [(AutomationID, RemoteAutomationRequest)] = []
         var cycleReads = 0
+        var attempts: [LoopStepRecord] = []
         func cycle() -> LoopCycle {
-            LoopCycle(id: cycleID, number: 7, revision: revision, startedAt: t0, phase: .picking,
+            LoopCycle(id: cycleID, number: 7, revision: revision, startedAt: t0, phase: .picking, steps: attempts,
                       suggestions: [LoopSuggestion(id: "tax", title: "Cache tax rates", state: .solved)],
                       options: [LoopOption(id: "a", suggestionID: "tax", letter: "A", title: "Precompute at deploy"),
                                 LoopOption(id: "b", suggestionID: "tax", letter: "B", title: "In-memory cache", recommended: true)])
@@ -250,6 +251,24 @@ struct AutomationsStoreCheck {
         revision = 6
         loopsHost.connectedClient?.onAutomationsChanged?(goal.id, cycleID)
         await eventually("a host's push reads its loop again") { cycleReads > pushed && store.loops[key]?.latest?.revision == 6 }
+        await store.refreshRuns()
+        attempts = [.init(step: .solutions, agentID: AgentID(), state: .failed, startedAt: t0,
+                          startup: .init(phase: .failed, delivery: .uncertain)),
+                    .init(step: .solutions, state: .failed, startedAt: t0 + 1,
+                          startup: .init(phase: .admissionFailed, delivery: .notSent))]
+        await store.loadLoop(key)
+        var choice: AutomationDeliveryReview?
+        store.requestDelivery(key, .run) { choice = $0 }
+        check(choice?.required == true, "an older uncertain step gates Run Now")
+        check(store.visibleLoop(key)?.latest?.steps.first?.agentID == nil, "a missing original has no link")
+        let retry = RemoteAutomationRequest.retryStep(cycleID: cycleID, revision: revision, step: .solutions)
+        store.requestDelivery(key, retry) { choice = $0 }
+        check(choice?.request == retry, "Retry asks separately")
+        revision += 1
+        await store.loadLoop(key)
+        if let choice { store.confirmDelivery(choice) }
+        check(store.failure?.message == AutomationDeliveryReview.changed && !sent.contains { $0.1 == retry },
+              "a moved cycle cannot spend the previous decision")
         print("PASS: AutomationsStore loops: read with no switch, pick fence, stale refetch, push refetch, older host")
     }
 

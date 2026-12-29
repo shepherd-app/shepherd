@@ -1,6 +1,7 @@
 import Foundation
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdRemote
 import ShepherdSessions
 import ShepherdSidebar
 
@@ -64,7 +65,7 @@ extension ShepherdViewModel {
     }
 
     func runPendingAutomationEvent(_ id: AutomationID, eventID: String) {
-        if let key = localAutomationKey(id) { sendToLocalHost(key, .runEvent(eventID: eventID)) }
+        runPendingAutomationEvent(AutomationKey(host: PageHost.localID, automation: id), eventID: eventID)
     }
 
     func dismissAutomationEvent(_ id: AutomationID, eventID: String) {

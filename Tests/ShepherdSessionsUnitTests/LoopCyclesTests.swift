@@ -169,6 +169,27 @@ struct LoopCyclesTests {
         #expect(retried.phase == .suggesting && again == [.startStep(.suggest, suggestionID: nil)])
     }
 
+    @Test func retryKeepsTheOldAdmissionFailureAndFencesLateReceipts() throws {
+        let (start, _) = LoopCycles.start(number: 1, trigger: nil, now: 900)
+        let old = Self.suggester, next = AgentID()
+        let rejected = AutomationStartup(phase: .admissionFailed, delivery: .notSent, recovery: .editModel)
+        let (waiting, _) = try Self.run(start, [
+            .stepStarted(.suggest, agentID: old, suggestionID: nil), .startup(old, rejected, failure: "unavailable"),
+            .retry(.suggest), .stepStarted(.suggest, agentID: next, suggestionID: nil),
+            .startup(next, .init(phase: .pending)), .startup(next, .init(phase: .needsInput)),
+            .startup(old, .init(phase: .active, delivery: .confirmed))
+        ])
+        #expect(waiting.steps.first?.startup == rejected)
+        #expect(waiting.steps.last?.state == .needsYou && waiting.steps.last?.startup?.phase == .needsInput)
+        let (finished, _) = try Self.run(waiting, [
+            .startup(next, .init(phase: .pending)), .startup(next, .init(phase: .active, delivery: .confirmed)),
+            .settled(next)
+        ])
+        #expect(finished.steps.last?.state == .failed)
+        #expect(finished.steps.last?.startup?.phase == .active)
+        #expect(try JSONDecoder().decode(LoopCycle.self, from: JSONEncoder().encode(finished)) == finished)
+    }
+
     @Test func aReportFromAnotherThreadIsRefused() throws {
         let (start, _) = LoopCycles.start(number: 3, trigger: nil, now: 900)
         let (cycle, _) = try Self.run(start, [.stepStarted(.suggest, agentID: Self.suggester, suggestionID: nil)])

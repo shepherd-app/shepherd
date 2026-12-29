@@ -82,6 +82,61 @@ struct ProjectAutomationsTests {
         await refusal("conflict") { try await host.server.putState(snapshot) }
     }
 
+    @Test @MainActor func pauseResumeAfterProjectScheduleClaimRefusesStaleAdmission() async throws {
+        let host = try ScratchServer.fresh()
+        host.server.setProjectsEnabled(true)
+        defer { host.stop() }
+        try await host.server.addSpace(Space(name: "scratch", path: host.dir.path))
+        var savedProject = try project(await host.server.logicalProjects(.create(projectID: ProjectID(), name: "Project", goal: "")))
+        let space = try #require(host.server.state.spaces.first { $0.path == host.dir.path })
+        savedProject = try project(await host.server.logicalProjects(.linkSpace(projectID: savedProject.id,
+                                                                             expectedRevision: savedProject.revision,
+                                                                             spaceID: space.id)))
+        let id = AutomationID()
+        let draft = RemoteAutomationDraft(
+            name: "Project trigger", prompt: "Inspect", cwd: host.dir.path, enabled: true,
+            settings: AutomationSettings(trigger: .schedule(AutomationSchedule(rrule: "FREQ=HOURLY;BYMINUTE=0")),
+                                         workspace: .local))
+        _ = try project(await host.server.logicalProjects(.automation(projectID: savedProject.id,
+                                                                        expectedRevision: savedProject.revision,
+                                                                        automationID: id, action: .create(draft: draft))))
+        let automation = try #require(host.server.state.automations.first { $0.id == id })
+        let admissions = Locked(0)
+        host.server.onProjectAutomationRun = { _, _, _, _, _, completion in
+            admissions.withValue { $0 += 1 }
+            completion(.failure(AgentStartFailure(message: "stale Project run reached admission")))
+        }
+        let hosting = host.server.headlessAutomationHosting(launch: { AgentLaunchSettings() }, defaults: {
+            AutomationHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
+                                       worktreeFetchBeforeCreate: false, projectsEnabled: true)
+        })
+        host.server.serveAutomations(hosting)
+        try await eventually("Project triggers to be enabled") { @Sendable in
+            await host.server.automationTriggers.status(of: automation).state == .active
+        }
+
+        let t0 = ISO8601DateFormatter().date(from: "2026-10-30T08:00:00Z")!
+        await host.server.automationTriggers.setTestClock({ t0 })
+        await host.server.automationTriggers.tick()
+        await host.server.automationTriggers.setTestClock({ t0.addingTimeInterval(3_700) })
+        var release: CheckedContinuation<Void, Never>?
+        host.server.triggeredStartGate = { await withCheckedContinuation { release = $0 } }
+        let tick = Task { await host.server.automationTriggers.tick() }
+        try await eventuallyOnMain("the Project claim to reach the Run gate") { release != nil }
+        try await host.server.pauseAutomationTriggers(id)
+        try await host.server.automationTriggers.resume(id)
+        release?.resume()
+        release = nil
+        await tick.value
+        host.server.triggeredStartGate = nil
+
+        #expect(admissions.current == 0, "the stale claim never reaches Project admission")
+        #expect(host.server.state.projects.first?.tasks.isEmpty == true)
+        #expect((await host.server.automationTriggers.status(of: automation)).state == .active)
+        await host.server.automationTriggers.tick()
+        #expect(admissions.current == 0, "the stopped claim never replays")
+    }
+
     @Test func unconfiguredAdmissionPausingAndRestartNeverLaunchAProjectAutomation() async throws {
         let host = try ScratchServer()
         host.server.setProjectsEnabled(true)

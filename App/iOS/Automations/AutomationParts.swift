@@ -235,7 +235,7 @@ struct AutomationRunLine: View {
             VStack(alignment: .leading, spacing: SH.Space.xxs) {
                 Text(run.started).font(.sh(.ui)).foregroundStyle(sh.textPrimary).lineLimit(1)
                 if let failure = run.failure {
-                    Text(failure).font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(sh.failed).lineLimit(2)
+                    Text(failure).font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(sh.failed).fixedSize(horizontal: false, vertical: true)
                 } else if let duration = run.duration {
                     Text(duration).font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(sh.textSecondary).lineLimit(1)
                 }

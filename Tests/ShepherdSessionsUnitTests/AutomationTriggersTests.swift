@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdRemote
 import ShepherdTestKit
 @testable import ShepherdSessions
 
@@ -26,6 +27,10 @@ struct AutomationTriggersTests {
         /// Seconds that pass before the host says which runs are live.
         var liveDelay: TimeInterval = 0
         var thread: AutomationTriggers.ThreadState = .idle
+        var refusal: String?
+        var editDuringLookup = false
+        var editOnStart = false
+        var attempts = 0
         var failStarts = 0
         var failures: [String] = []
         var notes: [String] = []
@@ -95,10 +100,19 @@ struct AutomationTriggersTests {
                     return w.live[id] ?? []
                 }
             },
-            threadState: { _ in world.with { $0.thread } },
-            start: { automation, events in
+            threadState: { _ in world.with { w in
+                if w.editDuringLookup { w.automations[0].destination = .newThread }
+                return w.thread
+            } },
+            start: { automation, events, _ in
                 try world.with { w in
                     if let hold = w.hold { throw AutomationTriggers.SourceError(hold, permanent: false) }
+                    w.attempts += 1
+                    if w.editOnStart {
+                        w.automations[0].model = "codex:openai/new"
+                        w.editOnStart = false
+                    }
+                    if let refusal = w.refusal { throw AgentStartFailure(message: refusal) }
                     if w.failStarts > 0 {
                         w.failStarts -= 1
                         throw AutomationTriggers.SourceError("worktree failed", permanent: false)
@@ -924,6 +938,68 @@ struct AutomationTriggersTests {
     }
 
     /// A run that can't start is retried once, then recorded as a failed run.
+    @Test func scheduledBootFailureSurvivesRestartAndIgnoresStaleAttempts() async throws {
+        let (root, url) = try Self.scratchTriggerFile()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let world = World()
+        world.now = Self.date("2026-12-07T08:59:00Z")
+        let automation = Self.daily()
+        world.automations = [automation]
+        let engine = await Self.engine(world, url: url)
+        await engine.tick()
+        world.advance(60)
+        await engine.tick()
+        var stale = automation
+        stale.model = "retired:acme/old"
+        await engine.startupFailed(stale)
+        #expect(await engine.status(of: automation).state == .active)
+        await engine.startupFailed(automation)
+        let restarted = await Self.engine(world, url: url)
+        world.advance(86400)
+        await restarted.tick()
+        #expect(await restarted.status(of: automation).state == .paused)
+        #expect(world.started.count == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func editingDuringStartFencesTheRestOfTheBatch(refused: Bool) async {
+        let world = World()
+        world.automations = [Self.loop()]
+        let engine = await Self.engine(world)
+        await engine.tick()
+        world.advance(61)
+        world.items = [1, 2].map { Self.labeled($0, at: world.now.addingTimeInterval(-5)) }
+        world.editOnStart = true
+        if refused { world.refusal = "Old pick no longer available" }
+        await engine.tick()
+        let status = await engine.status(of: world.automations[0])
+        #expect(world.attempts == 1 && status.pending.count == 1)
+        #expect(status.state == .active && status.reason == nil)
+        #expect(world.failures.count == (refused ? 1 : 0))
+        world.refusal = nil
+        world.advance(61)
+        await engine.tick()
+        #expect(world.attempts == 2)
+    }
+
+    @Test func admissionRefusalPausesWithoutRetry() async {
+        let world = World()
+        let automation = Self.loop()
+        world.automations = [automation]
+        let engine = await Self.engine(world)
+        await engine.tick()
+        world.advance(61)
+        world.items = [1, 2].map { Self.labeled($0, at: world.now.addingTimeInterval(-5)) }
+        world.refusal = "Enable the pinned harness"
+        await engine.tick()
+        world.advance(600)
+        await engine.tick()
+        let status = await engine.status(of: automation)
+        #expect(status.state == .paused && status.reason == world.refusal)
+        #expect(world.attempts == 1 && world.failures.count == 1)
+        #expect(status.pending.count == 1)
+    }
+
     @Test func startFailures() async {
         let world = World()
         world.automations = [Self.loop()]
@@ -1006,8 +1082,7 @@ struct AutomationTriggersTests {
         #expect(status.nextRunAt == Self.date("2026-12-08T09:00:00Z").timeIntervalSince1970 && status.runsToday == 1)
     }
 
-    /// Nothing else changes until the next run, so a run whose save failed would start again after a restart.
-    @Test func aScheduledRunWhoseSaveFailedIsSavedOnTheNextTick() async throws {
+    @Test func failedClaimWaitsForDurableStorageBeforeDispatch() async throws {
         let (root, url) = try Self.scratchTriggerFile()
         defer {
             try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
@@ -1024,13 +1099,22 @@ struct AutomationTriggersTests {
         world.advance(60)
         await engine.tick()
         await engine.tick()
-        #expect(world.with { $0.started.count } == 1)
+        #expect(world.with { $0.attempts } == 0)
+        let held = await engine.status(of: automation)
+        #expect(held.state == .paused && held.pending.count == 1 && held.runsToday == 0)
+        let event = try #require(held.pending.first)
+        await #expect(throws: AutomationTriggers.SourceError.self) {
+            try await engine.runPending(automation, eventID: event.id)
+        }
+        #expect(world.attempts == 0)
+        #expect(await engine.status(of: automation).pending == [event])
         let stale = await Self.engine(world, url: url)
         #expect(await stale.status(of: automation).nextRunAt == Self.date("2026-12-07T09:00:00Z").timeIntervalSince1970)
 
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
         world.advance(15)
         await engine.tick()
+        #expect(world.started == [[event]])
         let restarted = await Self.engine(world, url: url)
         await restarted.tick()
         #expect(world.with { $0.started.count } == 1)
@@ -1190,6 +1274,24 @@ struct AutomationTriggersTests {
 
     /// A thread destination gets every waiting firing in one message, waits while the thread
     /// works, and pauses when the thread is gone.
+    @Test func staleGoneCannotPauseReplacement() async {
+        let world = World()
+        var automation = Self.loop()
+        automation.destination = .thread(AgentID())
+        world.automations = [automation]
+        let engine = await Self.engine(world)
+        await engine.tick()
+        world.advance(61)
+        world.thread = .gone
+        world.editDuringLookup = true
+        world.items = [Self.labeled(1, at: world.now.addingTimeInterval(-5))]
+        await engine.tick()
+        #expect(world.started.isEmpty && world.notes.isEmpty)
+        #expect(await engine.status(of: world.automations[0]).state != .paused)
+        await engine.tick()
+        #expect(world.started.count == 1)
+    }
+
     @Test func threadDestination() async {
         let world = World()
         var automation = Self.loop()
@@ -1467,5 +1569,77 @@ struct AutomationTriggersTests {
         #expect(world.with { $0.loopNotes.filter { $0.hasPrefix("digest") } } == ["digest: Today's digest"])
         await Self.reading(390, world, engine)
         #expect(world.with { $0.digests.count } == 1)
+    }
+
+    @Test func reviewedRunPendingRestoresEventWhenDeliveryGuardChanges() async throws {
+        let world = World()
+        let automation = Self.loop()
+        world.automations = [automation]
+        let engine = await Self.engine(world)
+        let host = AutomationTriggers.Host(
+            automations: { world.with { $0.automations } },
+            liveRuns: { id in world.with { $0.live[id] ?? [] } },
+            threadState: { _ in .idle },
+            start: { _, _, _ in },
+            recordFailure: { _, event, message in world.with { $0.failures.append("\(event?.id ?? "-"): \(message)") } },
+            notify: { title, _ in world.with { $0.notes.append(title) } },
+            holdReason: { _ in world.with { $0.hold } }
+        )
+        var guarded = host
+        guarded.validateDelivery = { _ in }
+        guarded.reviewedStart = { _, _, _, _ in
+            throw AgentStartFailure(message: AutomationDeliveryReview.changed)
+        }
+        await engine.install(guarded)
+
+        await engine.tick()
+        world.advance(61)
+        world.items = [Self.labeled(1, at: world.now.addingTimeInterval(-5))]
+        world.hold = "Paused temporarily"
+        await engine.tick()
+        world.hold = nil
+        let pending = try #require(await engine.status(of: automation).pending.first)
+        let scope = try #require(AutomationDeliveryScope(request: .runEvent(eventID: pending.id),
+                                                         automation: automation, runs: [], cycles: []))
+        await #expect(throws: AgentStartFailure.self) {
+            try await engine.runPending(automation, eventID: pending.id, scope: scope)
+        }
+        let status = await engine.status(of: automation)
+        #expect(status.pending.map(\.id) == [pending.id], "stale review rejection must not consume the pending event")
+        #expect(status.runsToday == 0)
+        #expect(world.with { $0.failures.isEmpty }, "stale review rejection must not record a spurious failed run")
+    }
+
+    @Test func multiGroupBatchStopsWhenHoldAppearsAfterFirstStart() async throws {
+        let world = World()
+        var automation = Self.loop()
+        automation.limits = AutomationLimits(maxConcurrent: 2, maxPerDay: 5)
+        world.automations = [automation]
+        let engine = await Self.engine(world)
+        let host = AutomationTriggers.Host(
+            automations: { world.with { $0.automations } },
+            liveRuns: { id in world.with { $0.live[id] ?? [] } },
+            threadState: { _ in .idle },
+            start: { automation, events, _ in
+                world.with { w in
+                    w.started.append(events)
+                    w.live[automation.id, default: []].append(events.first?.id)
+                    w.hold = "Run history unreadable"
+                }
+            },
+            recordFailure: { _, event, message in world.with { $0.failures.append("\(event?.id ?? "-"): \(message)") } },
+            notify: { title, _ in world.with { $0.notes.append(title) } },
+            holdReason: { _ in world.with { $0.hold } }
+        )
+        await engine.install(host)
+
+        await engine.tick()
+        world.advance(61)
+        world.items = [1, 2].map { Self.labeled($0, at: world.now.addingTimeInterval(-5)) }
+        await engine.tick()
+        #expect(world.with { $0.started.count } == 1, "second group must not claim after holdReason appears")
+        let status = await engine.status(of: automation)
+        #expect(status.pending.count == 1)
+        #expect(status.state == .paused && status.reason == "Run history unreadable")
     }
 }

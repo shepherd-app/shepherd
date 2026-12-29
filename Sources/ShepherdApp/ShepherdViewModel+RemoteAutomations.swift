@@ -51,7 +51,9 @@ extension ShepherdViewModel {
             } catch {
                 remoteActionError = AutomationsModel.failureText(request, error)
             }
-            guard request.needsTriggers || request == .run else { return }
+            let startsRun = if case .reviewed(let scope) = request { scope.request == .run } else { request == .run }
+            if startsRun, isGoalLoop(key) { await loadLoop(key) }
+            guard request.needsTriggers || startsRun else { return }
             if case .setAllPaused = request {
                 await refreshRemoteAutomationTriggers(host: key.host)
             } else {

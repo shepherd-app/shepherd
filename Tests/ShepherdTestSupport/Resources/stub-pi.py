@@ -682,8 +682,10 @@ def script_turn(prompt, script):
             emit({"type": "extension_ui_request", "id": "uuid-script", "method": "select", **item["ask"]})
             STATE["messageCount"] = len(MESSAGES)
             return
-        if "text" in item:
-            message = {"role": "assistant", "content": [{"type": "text", "text": item["text"]}], "stopReason": "stop", "timestamp": now_ms()}
+        if "text" in item or "turnError" in item:
+            message = {"role": "assistant", "content": [{"type": "text", "text": item.get("text", "")}], "stopReason": "stop", "timestamp": now_ms()}
+            if "turnError" in item:
+                message.update(stopReason="error", errorMessage=item["turnError"])
             emit({"type": "message_start", "message": dict(message, content=[])})
             message_end(message)
             new.append(message)
@@ -1722,7 +1724,7 @@ def startup():
     if isinstance(config.get("children"), dict):
         threading.Thread(target=hold_children_connection, args=(config["children"],), daemon=True).start()
     delay = os.environ.get("STUB_PI_STARTUP_DELAY") or config.get("delay")
-    gate = os.environ.get("STUB_PI_STARTUP_GATE") or config.get("gate")
+    startup_gate_path = os.environ.get("STUB_PI_STARTUP_GATE") or config.get("gate")
     code = os.environ.get("STUB_PI_STARTUP_EXIT") or config.get("exit")
     new_session = os.environ.get("STUB_PI_STARTUP_NEW_SESSION") or config.get("newSession")
     message = os.environ.get("STUB_PI_STARTUP_STDERR") or config.get("stderr") or "stub-pi: failed to start"
@@ -1731,14 +1733,14 @@ def startup():
               "options": ["Yes", "No"]})
     if delay:
         time.sleep(float(delay))
-    if gate and os.environ.get("STUB_PI_STARTUP_BUSY"):
+    if startup_gate_path and os.environ.get("STUB_PI_STARTUP_BUSY"):
         deadline = time.monotonic() + 60.0
-        while time.monotonic() < deadline and not os.path.exists(gate):
+        while time.monotonic() < deadline and not os.path.exists(startup_gate_path):
             spun = time.monotonic() + 0.02
             while time.monotonic() < spun:
                 pass
-    elif gate:
-        wait_for_file(gate, timeout=60.0)
+    elif startup_gate_path:
+        wait_for_file(startup_gate_path, timeout=60.0)
     if new_session:
         args = sys.argv[1:]
         session_id = args[args.index("--session-id") + 1] if "--session-id" in args[:-1] else "stub-session"
@@ -1873,8 +1875,8 @@ for raw in sys.stdin.buffer:
                  "fence": os.environ.get("STUB_PI_RESTART_FENCE", "b" * 64), "leafID": "stub-leaf"}}
         if reason := os.environ.get("STUB_PI_RESTART_REFUSAL"):
             state = {"version": 1, "refusal": reason}
-        if restart_gate := os.environ.get("STUB_PI_RESTART_CHECK_GATE"):
-            def delayed_restart_check(command=cmd, data=state, filename=restart_gate):
+        if restart_gate_path := os.environ.get("STUB_PI_RESTART_CHECK_GATE"):
+            def delayed_restart_check(command=cmd, data=state, filename=restart_gate_path):
                 wait_for_file(filename)
                 respond(command, "get_restart_recovery", data=data)
             threading.Thread(target=delayed_restart_check, daemon=True).start()
@@ -1979,11 +1981,11 @@ for raw in sys.stdin.buffer:
                 levels = table.get(STATE["model"]["id"], table.get("*", []))
             else:
                 levels = [level for level in spec.split(",") if level]
-            levels_gate = os.environ.get("STUB_PI_THINKING_LEVELS_GATE")
+            thinking_levels_gate_path = os.environ.get("STUB_PI_THINKING_LEVELS_GATE")
             gated_model = os.environ.get("STUB_PI_THINKING_LEVELS_GATE_MODEL")
-            if levels_gate and not thinking_levels_gate_used and (not gated_model or STATE["model"]["id"] == gated_model):
+            if thinking_levels_gate_path and not thinking_levels_gate_used and (not gated_model or STATE["model"]["id"] == gated_model):
                 thinking_levels_gate_used = True
-                threading.Thread(target=delayed_thinking_levels_reply, args=(cmd, levels, levels_gate), daemon=True).start()
+                threading.Thread(target=delayed_thinking_levels_reply, args=(cmd, levels, thinking_levels_gate_path), daemon=True).start()
             else:
                 respond(cmd, t, data={"levels": levels})
     elif t == "set_thinking_level":
