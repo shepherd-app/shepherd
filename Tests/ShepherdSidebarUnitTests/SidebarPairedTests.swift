@@ -405,6 +405,27 @@ struct SidebarPairedTests {
         return [lead] + children
     }
 
+    @Test func acknowledgedWorkersFoldOnlyWhileEligibleAndUnblocked() throws {
+        var agents = try branch([.done])
+        agents[1].startedBy?.orchestratorWork = 1
+        agents[1].completedAt = 1000
+        func visible() -> [String] {
+            SidebarDerivation.lists(.init(local: ShepherdState(agents: agents)))
+                .presented(selected: nil, shortcuts: false).orchestrators.map(\.title)
+        }
+        #expect(visible() == ["lead", "done"])
+        agents[0].orchestrator?.work[0].reportReceipt = UUID()
+        agents[0].orchestrator?.work[0].reportedAt = Date(timeIntervalSince1970: 1)
+        #expect(visible() == ["lead"])
+        agents[1].completedAt = 2000
+        #expect(visible() == ["lead", "done"])
+        agents[1].completedAt = 1000
+        agents[0].orchestrator?.work[0].retirementIssue = "Thread kept: unknown files"
+        #expect(visible() == ["lead", "done"])
+        agents[1].startedBy?.orchestratorWork = nil
+        #expect(visible() == ["lead", "done"])
+    }
+
     @Test func managedWorkersStayReachableUntilTheHostRetiresThem() throws {
         var agents = try branch([.merged])
         agents[1].startedBy?.orchestratorWork = 1
