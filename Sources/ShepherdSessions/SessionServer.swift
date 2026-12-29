@@ -1434,7 +1434,87 @@ public final class SessionServer: @unchecked Sendable {
         var retrying = false
         /// The owning thread survives pane rebinding and hand-off. nil only in old hand-offs.
         var agentID: AgentID?
+
+        func imageID(_ operation: UUID, _ index: Int) -> String {
+            "held|\(revision.uuidString)|\(operation.uuidString)|\(index)"
+        }
+
+        func image(_ id: String) -> (item: RPCThreadState.QueueItem, image: NativeImage)? {
+            for item in openingPrompts {
+                for index in item.images.indices where imageID(item.entry.id, index) == id {
+                    return (item, item.images[index])
+                }
+            }
+            return nil
+        }
+
+        func previewRow(_ item: RPCThreadState.QueueItem) -> NativeThreadMessage {
+            var row = NativeThreadMessage.pendingSend(operationID: item.entry.id, text: item.entry.text,
+                                                      images: 0, timestamp: item.entry.sentAt)
+            row.blocks += item.images.enumerated().map { index, image in
+                guard ThreadImages.reviewable(image) else { return NativeThreadBlock(kind: .unsupportedImage, text: "[Image]") }
+                return NativeThreadBlock(kind: .unsupportedImage, text: "[Image]", imageID: imageID(item.entry.id, index),
+                                         mimeType: image.mimeType, byteCount: image.data.count)
+            }
+            return row
+        }
+
+        /// Use the same review capacity for a file preview, a bare card and Retry.
+        /// Measure the wire envelope with the longest request id. An encoded row's
+        /// trailing LF pays for its array comma (one spare byte for the first row).
+        func review(_ items: [RPCThreadState.QueueItem], problem: NativeStartProblem, conversation: String)
+            -> (card: NativeThreadSnapshot, omitted: Int) {
+            var card = SessionServer.startProblemSnapshot(problem, piSessionID: conversation)
+            card.clipped = true
+            card.clips = NativeThreadClips(history: true)
+            var available = NDJSON.maxPayloadBytes - Self.frameBytes(card)
+            var sizes: [Int] = []
+            for item in items {
+                guard item.entry.text.utf8.count <= available else { break }
+                let row = previewRow(item)
+                guard let size = try? NDJSON.encode(row).count, size <= available else { break }
+                card.provisional.append(row)
+                sizes.append(size)
+                available -= size
+            }
+            if sizes.count < items.count {
+                card.startProblem?.lines.append("Some held messages do not fit in this review. Retry cannot send them.")
+                card.clips?.live = items.count
+                var excess = Self.frameBytes(card) - NDJSON.maxPayloadBytes
+                while excess > 0, let size = sizes.popLast() {
+                    card.provisional.removeLast()
+                    excess -= size
+                }
+                card.clips?.live = items.count - sizes.count
+            }
+            return (card, items.count - sizes.count)
+        }
+
+        static func frameBytes(_ snapshot: NativeThreadSnapshot) -> Int {
+            let reply = RemoteReply.nativeThread(id: Int.min, result: .snapshot(value: snapshot))
+            return (try? NDJSON.encode(reply).count - 1) ?? Int.max
+        }
     }
+
+    /// Server queue, at delivery time. A preview never consumes a sender's grant or
+    /// substitutes for the separate local queue review after a handoff.
+    private func previewableStart(_ identity: HeldOpening, agentID: AgentID, conversation: String,
+                                  authorized: () -> Bool, visible: () -> Bool) -> KeptStart? {
+        guard authorized(), visible(), currentHold(identity, agent: agentID),
+              let agent = store.state.agents.first(where: { $0.id == agentID }),
+              agent.effectivePiSessionID == conversation, agent.movedTo == nil,
+              let kept = keptStarts[identity.sessionID], kept.agentID == nil || kept.agentID == agentID,
+              !kept.retrying, kept.problem != nil else { return nil }
+        return kept
+    }
+
+    private func canPreview(_ item: RPCThreadState.QueueItem, agentID: AgentID) -> Bool {
+        guard item.reviewFingerprint == nil else { return false }
+        let key = WaitingForPiSendKey(agentID: agentID, operationID: item.entry.id)
+        guard let grant = waitingForPiAuthorizations[key] else { return true }
+        return grant.check() && grant.fingerprint == RPCThreadState.heldSendFingerprint(item)
+    }
+
     /// `generation` of the snapshot a kept start answers with.
     static let startProblemGeneration = HeldOpening.cardGeneration
     /// RPC sessions whose thread serves but that no agent's pane is bound to yet
@@ -4055,6 +4135,7 @@ public final class SessionServer: @unchecked Sendable {
         readsGoalReady: Bool = true,
         expectedTurnSequence: Int? = nil,
         readOnlyAssignment: Bool = false,
+        heldPreviewVisible: @escaping () -> Bool = { true },
         transportAuthorization: @escaping () -> Bool = { true },
         remoteHeld: Bool = false,
         localReviewRetry: Bool = false,
@@ -4121,6 +4202,17 @@ public final class SessionServer: @unchecked Sendable {
             unavailable("The agent has no thread.")
             return
         }
+        // Resolve held references before demand-start or ordinary transcript image handling.
+        if case .image(let expected, let id, let offset) = request, id.hasPrefix("held|") {
+            guard let sessionID = leaf.sessionID, let identity = heldIdentity(sessionID),
+                  let current = previewableStart(identity, agentID: agentID, conversation: expected,
+                                                 authorized: authorized, visible: heldPreviewVisible),
+                  let (item, image) = current.image(id), canPreview(item, agentID: agentID), ThreadImages.reviewable(image),
+                  let chunk = ThreadImages.chunk(id, mimeType: image.mimeType, data: image.data, offset: offset) else {
+                return completion(.result(.failure(code: NativeImageCode.unknown, message: "Refresh the thread to view this attachment.")))
+            }
+            return completion(.result(.imageChunk(value: chunk)))
+        }
         // A stale preview must never start an idle agent.
         if case .questionPreview = request, leaf.sessionID.flatMap({ sessions[$0] })?.isAlive != true {
             unavailable("The question is no longer open.")
@@ -4150,6 +4242,7 @@ public final class SessionServer: @unchecked Sendable {
             if !kept.retrying, var problem = kept.problem {
                 // The card reviews what Retry would send: its identity goes back with the Retry.
                 problem.heldOpening = heldIdentity(sessionID)
+                let identity = problem.heldOpening
                 // A message to a thread that resumes on one starts it again, and waits for it as one sent to a
                 // thread not yet started does.
                 if problem.resumesOnSend == true, onNativeThreadDemand != nil, agent.movedTo == nil,
@@ -4163,13 +4256,50 @@ public final class SessionServer: @unchecked Sendable {
                     hopToMain { [weak self] in self?.onNativeThreadDemand?(agentID) }
                     completion(.result(result))
                 } else if case .snapshot = request {
+                    // File previews finish asynchronously. Resolve the hold and both
+                    // parties' authority again before adding any unsent content.
+                    let present: (NativeOutcome) -> Void = { [weak self] outcome in
+                        guard let identity, case .result(.snapshot(var snapshot)) = outcome else { return completion(outcome) }
+                        guard let self, let current = self.previewableStart(identity, agentID: agentID,
+                            conversation: snapshot.piSessionID, authorized: authorized, visible: heldPreviewVisible) else {
+                            return completion(.failure(code: "stale_session", message: "Refresh the thread before acting."))
+                        }
+                        let items = current.openingPrompts.filter { self.canPreview($0, agentID: agentID) }
+                        guard items.map(\.entry.id) == identity.operations else {
+                            return completion(.failure(code: "stale_session", message: "Refresh the thread to review the held messages."))
+                        }
+                        let operations = Set(items.map(\.entry.id))
+                        guard !snapshot.messages.contains(where: { $0.operationID.map(operations.contains) == true }) else {
+                            return completion(.failure(code: "stale_session", message: "The conversation already contains this input."))
+                        }
+                        var displayed = problem
+                        if items.isEmpty { displayed.heldOpening = nil }
+                        if items.count < current.openingPrompts.count {
+                            displayed.lines.append("Some held messages are unavailable. Refresh the thread and review them before Retry.")
+                        }
+                        snapshot.startProblem = displayed
+                        let review = current.review(items, problem: displayed, conversation: snapshot.piSessionID)
+                        let entries = Set(review.card.provisional.map(\.entryID))
+                        snapshot.provisional.removeAll { $0.operationID.map(operations.contains) == true || entries.contains($0.entryID) }
+                        snapshot.provisional += review.card.provisional
+                        if review.omitted > 0 {
+                            snapshot.clipped = true
+                            var clips = snapshot.clips ?? NativeThreadClips()
+                            clips.live += review.omitted
+                            snapshot.clips = clips
+                            snapshot.startProblem = review.card.startProblem
+                        }
+                        // Prefer complete held rows to saved history when only one fits.
+                        if KeptStart.frameBytes(snapshot) > NDJSON.maxPayloadBytes { snapshot = review.card }
+                        completion(.result(.snapshot(value: snapshot)))
+                    }
                     if previews {
                         // A viewer that reads session files gets the conversation under the problem, so a
                         // fresh store does not draw an empty thread.
                         servePreviewSnapshot(agent: agent, cwd: leaf.cwd, startProblem: problem, findsLevel: previewLevel,
-                                               completion: completion)
+                                               completion: present)
                     } else {
-                        completion(.result(.snapshot(value: Self.startProblemSnapshot(problem, piSessionID: agent.effectivePiSessionID))))
+                        present(.result(.snapshot(value: Self.startProblemSnapshot(problem, piSessionID: agent.effectivePiSessionID))))
                     }
                 } else {
                     unavailable(problem.kind == .stopped ? "The agent stopped. Retry to start it again." : "The agent stopped before it started.")
@@ -7799,6 +7929,10 @@ public final class SessionServer: @unchecked Sendable {
                              stalls: client.clientCapabilities.contains(RemoteProtocol.nativeThreadStalledCapability),
                              readsGoalReady: client.clientCapabilities.contains(RemoteProtocol.nativeGoalReadyCapability),
                              readOnlyAssignment: isReadOnlyAssignmentThread(agentID, for: client),
+                             heldPreviewVisible: { [weak self, weak client] in
+                                 guard let self, let client else { return false }
+                                 return self.remoteState(self.store.state, for: client).agents.contains { $0.id == agentID }
+                             },
                              transportAuthorization: { [weak self, weak client] in
                                  guard let self, let client else { return false }
                                  guard client.authenticated && self.clients[client.fd] === client else { return false }
@@ -11440,6 +11574,13 @@ public final class SessionServer: @unchecked Sendable {
                     self.keptStarts[sessionID]?.openingPrompts.append(contentsOf: kept.openingPrompts)
                 } else if let thread = self.sessions[sessionID]?.thread {
                     for prompt in kept.openingPrompts {
+                        // A host-requested stop can transfer just the surviving grants.
+                        // Never re-enable an omitted sender if it returns during bootstrap.
+                        if let reviewed = thread.startup?.retry?.held.operations, prompt.reviewFingerprint == nil,
+                           !reviewed.contains(prompt.entry.id) {
+                            self.clearHeldSendAuthorizations([prompt], agentID: agentID)
+                            continue
+                        }
                         self.bindHeldSend(prompt, agentID: agentID, to: thread)
                     }
                 } else if !kept.openingPrompts.isEmpty {
@@ -13738,9 +13879,14 @@ public final class SessionServer: @unchecked Sendable {
     /// Server queue: the reviewed identity of what `sessionID` holds, for Retry to carry back.
     func heldIdentity(_ session: SessionID) -> HeldOpening? {
         guard let kept = keptStarts[session], let item = kept.openingPrompts.first else { return nil }
-        return HeldOpening(sessionID: session, operationID: item.entry.id, revision: kept.revision,
-                           operations: kept.openingPrompts.map(\.entry.id),
-                           imageCounts: kept.openingPrompts.map { $0.images.count })
+        // The revision fences the stored input. The operation list also fences what
+        // the person can see now, since a sender grant can change without a write.
+        let owner = kept.agentID ?? agentID(forSession: session)
+        let visible = kept.openingPrompts.filter { item in
+            owner.map { canPreview(item, agentID: $0) } ?? false
+        }
+        return HeldOpening(sessionID: session, operationID: visible.first?.entry.id ?? item.entry.id, revision: kept.revision,
+                           operations: visible.map(\.entry.id), imageCounts: visible.map { $0.images.count })
     }
 
     /// Server queue: Retry validated this hold and its replacement isn't bound yet.
@@ -13809,7 +13955,8 @@ public final class SessionServer: @unchecked Sendable {
     /// A cancelled or superseded launch can return without binding or recording a failure.
     func releaseRetry(_ held: HeldOpening) async {
         await enqueueValue {
-            guard self.heldIdentity(held.sessionID) == held, self.isRetrying(held.sessionID),
+            // A grant change cancels the launch but must not leave the same hold stuck starting.
+            guard self.keptStarts[held.sessionID]?.revision == held.revision, self.isRetrying(held.sessionID),
                   let agent = self.agentID(forSession: held.sessionID) else { return }
             self.keptStarts[held.sessionID]?.retrying = false
             self.announceStartPhase(.cantStart, agentID: agent)
@@ -13818,7 +13965,7 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     /// Server queue: what a restart may do with the held set.
-    enum RetryVerdict { case proceed, stale, unreviewed, unreviewable, choiceChanged }
+    enum RetryVerdict { case proceed, stale, unreviewed, unreviewable, unreadableAttachment, incompleteReview, choiceChanged }
 
     /// Server queue: the verdict behind `authorizeRetry` and `authorizeAndBeginRetry`.
     func retryVerdict(_ retry: HeldOpening?, sessionID: SessionID, agentID: AgentID, model: String? = nil) -> RetryVerdict {
@@ -13829,12 +13976,27 @@ public final class SessionServer: @unchecked Sendable {
             guard !movingThreads.contains(agentID),
                   self.agentID(forSession: sessionID) == agentID,
                   kept.problem != nil, !kept.retrying,
-                  kept.openingPrompts.count == 1 else { return .unreviewed }
+                  kept.openingPrompts.count == 1, let only = kept.openingPrompts.first,
+                  waitingForPiAuthorizations[WaitingForPiSendKey(agentID: agentID, operationID: only.entry.id)] == nil
+            else { return .unreviewed }
         }
         // A held set carrying what no review can show (page elements) is refused with
         // the reason and the remedy, even with the reviewed identity. What the hold can't
         // be sent on decides before which engine would send it.
         if kept.openingPrompts.contains(where: { !$0.entry.elements.isEmpty }) { return .unreviewable }
+        // Local-review rows can only enter the paused queue. A failed-start
+        // card needs every other row visible and all its attachments readable.
+        let items = kept.openingPrompts.filter { $0.reviewFingerprint == nil }
+        if items.contains(where: { !NativeImage.fitOneSend($0.images) || !$0.images.allSatisfy(ThreadImages.reviewable) }) {
+            return .unreadableAttachment
+        }
+        if var problem = kept.problem, let agent = store.state.agents.first(where: { $0.id == agentID }) {
+            guard items.allSatisfy({ canPreview($0, agentID: agentID) }) else { return .unreviewed }
+            problem.heldOpening = heldIdentity(sessionID)
+            if kept.review(items, problem: problem, conversation: agent.effectivePiSessionID).omitted > 0 {
+                return .incompleteReview
+            }
+        }
         if let staged = stagedModelPick(for: agentID, heldSession: sessionID, revision: kept.revision) {
             let overrideModel = model.map { AgentEngine.parse($0).model }
             guard (store.state.agents.first(where: { $0.id == agentID })?.engine ?? .pi) == staged.target,
@@ -13853,6 +14015,10 @@ public final class SessionServer: @unchecked Sendable {
             throw RemoteCreateAgentError("Retry from the thread's card so the held message is reviewed first.")
         case .unreviewable:
             throw RemoteCreateAgentError("Retry can't send the held message: it carries page elements no review can show. Delete this thread and send it again.")
+        case .unreadableAttachment:
+            throw RemoteCreateAgentError(ThreadImages.unreadableNotice)
+        case .incompleteReview:
+            throw RemoteCreateAgentError("Retry cannot send messages that do not fit in the review. Send them again in smaller parts.")
         case .choiceChanged:
             throw RemoteCreateAgentError("The thread's model changed. Review the thread and Retry again.")
         }
@@ -13878,7 +14044,8 @@ public final class SessionServer: @unchecked Sendable {
             guard self.agentID(forSession: sid) == previous.agentID,
                   let kept = self.keptStarts[sid], kept.problem != nil, !kept.retrying else { return nil }
             let held = self.heldIdentity(sid)
-            guard held?.operationID == previous.openingID, kept.openingPrompts.count <= 1 else { return nil }
+            guard held?.operationID == previous.openingID, kept.openingPrompts.count <= 1,
+                  self.retryVerdict(held, sessionID: sid, agentID: previous.agentID) == .proceed else { return nil }
             guard let agent = self.store.state.agents.first(where: { $0.id == previous.agentID }) else { return nil }
             // Claim atomically on the server queue so concurrent retries cannot double-spawn.
             self.keptStarts[sid]?.retrying = true
@@ -14689,7 +14856,7 @@ public final class SessionServer: @unchecked Sendable {
                 server.projectRuntimeReady(agentID: server.agentID(forSession: sid))
                 server.executionReady(agentID: server.agentID(forSession: sid))
             }
-            thread.onStartupMismatch = { [weak serverWeak] in serverWeak?.startRecords[sid]?.requestStop(.routeMismatch) }
+            thread.onStartupMismatch = { [weak serverWeak] stop in serverWeak?.startRecords[sid]?.requestStop(stop) }
             thread.onStartupExpired = { [weak serverWeak] in serverWeak?.startRecords[sid]?.requestStop(.timedOut) }
             thread.onStartupEnded = { [weak serverWeak, weak thread] _ in
                 // One that never served is told by its exit, with why. One that did is up, whatever became of its message.

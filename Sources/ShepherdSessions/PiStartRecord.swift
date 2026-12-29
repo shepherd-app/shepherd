@@ -18,6 +18,7 @@ struct PiStartRecord {
         /// It wasn't ready, or didn't take its thread's first message, in time.
         case timedOut
         case routeMismatch
+        case reviewFailed(String)
     }
 
     /// The pi session this pi was launched to resume; nil for a fresh one, or when the user chose
@@ -92,6 +93,7 @@ struct PiStartRecord {
         // Said for a client that reads no `cause`.
         case .byPerson: NativeStartProblem(kind: .refused, lines: ["Stopped before it started."])
         case .timedOut: NativeStartProblem(kind: .refused, lines: ["It took too long to start, so Shepherd stopped it."])
+        case .reviewFailed(let reason): NativeStartProblem(kind: .refused, lines: [reason])
         case .routeMismatch: NativeStartProblem(kind: .refused, lines: [AgentStartup.routeMismatch])
         case nil where ready:
             NativeStartProblem(kind: .stopped, exitCode: exitCode, signal: signal, lines: lastWords(before: exit))
