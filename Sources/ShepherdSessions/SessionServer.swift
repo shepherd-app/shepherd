@@ -8688,7 +8688,8 @@ public final class SessionServer: @unchecked Sendable {
             if case .consult(let question, let details, let options, let pictures) = request,
                let origin = store.state.agents.first(where: { $0.id == agent })?.dispatchedFrom {
                 let prompt = WorkerConsultation.Prompt(question: question, details: details, options: options ?? [], pictures: pictures ?? [])
-                let reject = ExtensionReply.error(id: id, code: "consultation_unavailable", message: "No supported consultation or answer viewer is available. Ask the person here. No permission was granted.")
+                let blocker = ConsultationPolicy.coordinationBlocker(question)
+                let reject = ExtensionReply.error(id: id, code: "consultation_unavailable", message: blocker ?? "No supported consultation or answer viewer is available. Ask the person here. No permission was granted.")
                 guard !drainingForUpdate, let engine = fleet?.dispatch,
                       let intent = FleetDispatch.ConsultationIntent(prompt),
                       let lead = origin.agentID,
@@ -8696,7 +8697,9 @@ public final class SessionServer: @unchecked Sendable {
                 engine.beginConsultation(agent, intent: intent, caller: client.workerViewer, request: id) { [weak self, weak client] text in
                     guard let self, let client, self.clients[client.fd] === client else { return }
                     if let text { self.reply(.orchestrator(id: id, text: text), to: client) }
-                    else if case .fact = intent {
+                    else if let blocker {
+                        self.reply(.error(id: id, code: "assignment_unavailable", message: blocker), to: client)
+                    } else if case .fact = intent {
                         self.reply(.error(id: id, code: "needs_person", message: "The original lead cannot verify this assignment fact. Ask the person here. No permission was granted."), to: client)
                     } else { self.reply(reject, to: client) }
                 }

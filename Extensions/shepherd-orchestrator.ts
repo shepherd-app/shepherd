@@ -35,7 +35,7 @@ export default function orchestrator(pi: ExtensionAPI) {
       error ? reject(error) : resolve(text);
     };
     const unknown = why => new Error(why + (worker
-      ? sent ? " Consultation outcome unknown. Do not repeat it or infer permission. Ask the person if blocked." : " Consultation not sent."
+      ? sent ? " Consultation outcome unknown. Do not repeat it or infer permission. Report internal coordination blockers to the lead in your result. Only ask the person for genuine decisions." : " Consultation not sent."
       : " It may still have been done: read orchestrator_status before you repeat it."));
     const abort = () => finish(unknown("Cancelled."));
     const fast = call.dispatch?.work?.filter(item => item.speed === "fast").length ?? 0;

@@ -294,11 +294,14 @@ public struct FleetFactRequest: Codable, Hashable, Sendable {
     public let pin: FleetWorkerCall
     public let address: WorkerConsultation.Address
     public let intent: Intent
+    /// Older workers cannot decode the noReview answer. Only send it on opt-in.
+    public let acceptsNoReview: Bool?
 
     public init(pin: FleetWorkerCall, address: WorkerConsultation.Address, intent: Intent) {
         self.pin = pin
         self.address = address
         self.intent = intent
+        acceptsNoReview = intent == .review ? true : nil
     }
 
     public var fits: Bool {
@@ -309,6 +312,7 @@ public struct FleetFactRequest: Codable, Hashable, Sendable {
         case viewerReady
         case pinnedBase
         case review(Int)
+        case noReview
         case scope(OrchestratorWork.Kind)
         case contention(Int)
         case needsPerson
@@ -327,6 +331,7 @@ public struct FleetFactRequest: Codable, Hashable, Sendable {
             guard address == request.address else { return false }
             switch (request.intent, answer) {
             case (_, .needsPerson), (.viewer, .viewerReady), (.base, .pinnedBase), (.scope, .scope): return true
+            case (.review, .noReview): return request.acceptsNoReview == true
             case (.review, .review(let target)): return target > 0 && target < address.work
             case (.contention, .contention(let count)): return count >= 0
             default: return false

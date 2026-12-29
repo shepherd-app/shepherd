@@ -60,7 +60,12 @@ struct ConsultationPolicyTests {
             let prompt = WorkerConsultation.Prompt(question: key, details: details, options: [], pictures: [])
             switch ConsultationPolicy.route(prompt, worker: worker, lead: lead, item: item, state: state) {
             case .fact(let value): return value
-            case .human: return nil
+            case .blocked(let message):
+                #expect(message.contains("lead") && !message.contains("Untrusted"))
+                return nil
+            case .human:
+                #expect(!["review.target", "tests.scope", "build.contention"].contains(key))
+                return nil
             case .routine: Issue.record("Sent project data to a model"); return nil
             }
         }
@@ -84,11 +89,39 @@ struct ConsultationPolicyTests {
         #expect(fact("review.target") == nil)
     }
 
+    @Test(arguments: [OrchestratorWork.Kind.change, .research, .review])
+    func repeatedCoordinationStaysOffTheDock(_ kind: OrchestratorWork.Kind) throws {
+        let now = Date(), project = Space(name: "Project", path: "/scratch")
+        let worker = Agent(name: "Worker", spaceID: project.id, tabID: TabID(), worktreeBranch: "topic")
+        let state = ShepherdState(spaces: [project], agents: [worker])
+        var lead = OrchestratorLead()
+        let id = try lead.add(.init(title: "Review W1", brief: "Review W1", kind: kind, spaceID: project.id), at: now)
+        _ = lead.claim(id, thread: worker.id, branch: "topic", at: now)
+        _ = lead.started(id, thread: worker.id, model: nil)
+        let item = try #require(lead[id])
+        for key in ["review.target", "tests.scope", "build.contention", "review.target"] {
+            let prompt = WorkerConsultation.Prompt(question: key, details: nil, options: [], pictures: [])
+            let route = ConsultationPolicy.route(prompt, worker: worker, lead: lead, item: item, state: state)
+            if key == "review.target" && kind == .review {
+                guard case .blocked(let message) = route else { Issue.record("Missing review must block internally"); return }
+                #expect(message.contains("review target") && message.contains("lead"))
+            } else {
+                guard case .fact(let text) = route else { Issue.record("Expected direct answer for \(key)"); return }
+                if key == "review.target" {
+                    #expect(text.contains("No review target applies") && text.contains("Continue"))
+                    #expect(ConsultationPolicy.assignmentFact(.review, lead: lead, item: item) == .noReview)
+                }
+            }
+        }
+        #expect(try base(worker, lead, state) == nil)
+    }
+
     private func base(_ worker: Agent, _ lead: OrchestratorLead, _ state: ShepherdState) throws -> String? {
         let work = try #require(lead.work(of: worker.id))
         let prompt = WorkerConsultation.Prompt(question: "work.base", details: nil, options: [], pictures: [])
         switch ConsultationPolicy.route(prompt, worker: worker, lead: lead, item: work, state: state) {
         case .fact(let answer): return answer
+        case .blocked: Issue.record("Ambiguous bases need a person"); return nil
         case .human(let card, _):
             #expect(card.question.contains("W\(work.id)"))
             return nil

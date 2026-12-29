@@ -177,9 +177,10 @@ struct OrchestratorFleetTests {
             nonisolated(unsafe) let tool = try ExtensionClient(path: b.host.socketPath)
             defer { tool.closeConnection() }
             let ask = OrchestratorCall.consult(question: "review.target", details: nil, options: nil, pictures: nil)
-            func expectNeedsPerson(_ reqID: Int, _ reason: String) async throws {
+            func expectInternalBlocker(_ reqID: Int, _ reason: String) async throws {
                 try tool.send(.orchestrator(id: reqID, agent: thread.id, request: ask))
-                guard case .error(reqID, "needs_person", _) = try await tool.reply() else {
+                guard case .error(reqID, "assignment_unavailable", let message) = try await tool.reply(),
+                      message.contains("review target"), message.contains("lead") else {
                     Issue.record("\(reason) received guidance")
                     return
                 }
@@ -204,28 +205,28 @@ struct OrchestratorFleetTests {
             // Fresh open status checks: closed, merged, moved head, lookup error, wrong PR/branch all fail closed
             // even while the cached board still records the original open PR and head.
             lookupState = .closed
-            try await expectNeedsPerson(701, "Closed PR")
+            try await expectInternalBlocker(701, "Closed PR")
             lookupState = .merged
-            try await expectNeedsPerson(702, "Merged PR")
+            try await expectInternalBlocker(702, "Merged PR")
             lookupState = .open
             answer = unpublished
-            try await expectNeedsPerson(703, "Moved PR head on forge")
+            try await expectInternalBlocker(703, "Moved PR head on forge")
             answer = origin.sha
             lookupFails = true
-            try await expectNeedsPerson(704, "Failed PR lookup")
+            try await expectInternalBlocker(704, "Failed PR lookup")
             lookupFails = false
             lookupRef = otherRef
-            try await expectNeedsPerson(705, "Redirected PR ref at same head")
+            try await expectInternalBlocker(705, "Redirected PR ref at same head")
             lookupRef = ref
             lookupBranch = "other-branch"
-            try await expectNeedsPerson(706, "Changed PR branch at same head")
+            try await expectInternalBlocker(706, "Changed PR branch at same head")
             lookupBranch = branch
             // Replacing the producer's PR identity with another PR at the exact same commit SHA fails closed before lookup.
             try await desk.change(id) { lead, now in
                 lead.pullRequestSeen(worker, .init(number: 8, url: otherRef.url, merged: false, head: origin.sha), at: now)
             }
             let beforeReplaced = lookupCount
-            try await expectNeedsPerson(707, "Replaced source PR identity at same commit")
+            try await expectInternalBlocker(707, "Replaced source PR identity at same commit")
             #expect(lookupCount == beforeReplaced)
             // Restore original PR, then mutate source PR identity while the fresh lookup is in flight.
             try await desk.change(id) { lead, now in
@@ -243,7 +244,7 @@ struct OrchestratorFleetTests {
             }
             holdLookup?.resume()
             holdLookup = nil
-            guard case .error(708, "needs_person", _) = try await inFlight.value else {
+            guard case .error(708, "assignment_unavailable", _) = try await inFlight.value else {
                 Issue.record("In-flight source PR swap received guidance")
                 return
             }
@@ -251,7 +252,7 @@ struct OrchestratorFleetTests {
             try await desk.change(id) { lead, now in
                 lead.pullRequestSeen(worker, .init(number: 7, url: ref.url, merged: false, head: unpublished), at: now)
             }
-            try await expectNeedsPerson(709, "Stale review")
+            try await expectInternalBlocker(709, "Stale review")
         }
         let key = try #require(a.space.repoKey)
         for bad in ["missing", "bad..name", "HEAD", branch + "^"] {
@@ -1446,21 +1447,21 @@ struct OrchestratorFleetTests {
                 #expect(text.contains("assigned review target is W1") && text.contains("without editing"))
                 remoteReviewState = .closed
                 try tool.send(.orchestrator(id: 751, agent: consumer.id, request: ask))
-                guard case .error(751, "needs_person", _) = try await tool.reply() else {
+                guard case .error(751, "assignment_unavailable", _) = try await tool.reply() else {
                     Issue.record("Closed remote PR received guidance")
                     return
                 }
                 remoteReviewState = .open
                 remoteReviewHead = origin.sha
                 try tool.send(.orchestrator(id: 752, agent: consumer.id, request: ask))
-                guard case .error(752, "needs_person", _) = try await tool.reply() else {
+                guard case .error(752, "assignment_unavailable", _) = try await tool.reply() else {
                     Issue.record("Moved remote PR head received guidance")
                     return
                 }
                 remoteReviewHead = sha
                 remoteReviewFails = true
                 try tool.send(.orchestrator(id: 753, agent: consumer.id, request: ask))
-                guard case .error(753, "needs_person", _) = try await tool.reply() else {
+                guard case .error(753, "assignment_unavailable", _) = try await tool.reply() else {
                     Issue.record("Failed remote PR lookup received guidance")
                     return
                 }
@@ -1957,7 +1958,8 @@ struct OrchestratorFleetTests {
         try ask("work.base", expected: sha)
         try ask("tests.scope", expected: "Research assignment")
         try ask("build.contention", expected: "desk: 0")
-        try ask("review.target", expected: "needs_person")
+        try ask("review.target", expected: "No review target applies")
+        try ask("review.target", expected: "Continue your assigned work")
         try ask("tests.scope", details: "accessToken=synthetic", expected: "consultation_unavailable")
         #expect(b.taken().first?.workerRevision == record.workerRevision)
         #expect(a.server.queue.sync { a.server.fleet?.dispatch.workerTickets.isEmpty == true })
@@ -1968,11 +1970,11 @@ struct OrchestratorFleetTests {
         let forged = FleetFactRequest(pin: pin, address: .init(work: 1, questionID: UUID(), attempt: UUID()), intent: .scope)
         #expect((try? await member.fleetFact(forged)) == nil)
         b.server.queue.sync { b.server.fleet?.dispatch.capabilityOverride = { _ in [RemoteProtocol.fleetWorkerCapability] } }
-        try ask("tests.scope", expected: "needs_person")
+        try ask("tests.scope", expected: "assignment_unavailable")
         b.server.queue.sync { b.server.fleet?.dispatch.capabilityOverride = nil }
         let peer = try await b.hostID()
         _ = try await a.local.fleetAction(.remove(hostID: peer))
-        try ask("tests.scope", expected: "needs_person")
+        try ask("tests.scope", expected: "assignment_unavailable")
     }
 
     @Test(arguments: ["accept", "revoke", "lostAck", "cancel", "paired"])

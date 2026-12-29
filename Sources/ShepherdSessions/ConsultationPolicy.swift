@@ -8,8 +8,21 @@ enum ConsultationPolicy {
 
     enum Route {
         case fact(String)
+        case blocked(String)
         case routine(Routine)
         case human(WorkerConsultation.Prompt, revision: Bool = false)
+    }
+
+    /// These keys concern the desk's work allocation, never a person’s decision.
+    static func coordinationBlocker(_ question: String) -> String? {
+        let subject: String
+        switch question {
+        case "review.target": subject = "review target"
+        case "tests.scope": subject = "test scope"
+        case "build.contention": subject = "build activity"
+        default: return nil
+        }
+        return "Cannot verify the \(subject). Report this blocker to the lead in your result. Do not guess, retry or ask the person. No permission was granted."
     }
 
     /// Resolve assignment facts in the same queue turn as admission. No model chooses
@@ -17,6 +30,15 @@ enum ConsultationPolicy {
     /// unchecked refs or repository content into an answer.
     static func route(_ request: WorkerConsultation.Prompt, worker: Agent, lead: OrchestratorLead,
                       item: OrchestratorWork, state: ShepherdState) -> Route {
+        if let blocker = coordinationBlocker(request.question),
+           let intent = FleetFactRequest.Intent(rawValue: request.question) {
+            guard request.details == nil, request.options.isEmpty, request.pictures.isEmpty else { return .blocked(blocker) }
+            if intent == .review, item.kind == .review {
+                guard reviewSource(worker, item: item, lead: lead, state: state) != nil else { return .blocked(blocker) }
+            }
+            guard let text = guidance(assignmentFact(intent, lead: lead, item: item), commit: nil) else { return .blocked(blocker) }
+            return .fact(text)
+        }
         guard request.details == nil, request.options.isEmpty, request.pictures.isEmpty else { return .human(request) }
         if let routine = Routine(request: request) { return .routine(routine) }
         func ask(_ question: String) -> Route {
@@ -28,12 +50,6 @@ enum ConsultationPolicy {
                 return ask("Which branch should W\(item.id) compare against? The project and checkout records don’t establish a single base.")
             }
             return .fact("Recorded " + base + " This does not verify a commit.")
-        case "review.target", "tests.scope", "build.contention":
-            if let intent = FleetFactRequest.Intent(rawValue: request.question),
-               let text = guidance(assignmentFact(intent, lead: lead, item: item), commit: nil) {
-                return .fact(text)
-            }
-            return ask("Which work item should this review cover?")
         case "work.revision":
             return .human(.init(question: "Which exact revision should this worker check?",
                                 details: "Enter a full 40- or 64-character hexadecimal commit ID. The host has not verified this revision.",
@@ -44,40 +60,47 @@ enum ConsultationPolicy {
         }
     }
 
+    private static func matches(_ work: OrchestratorWork, _ agent: Agent, in space: Space) -> Bool {
+        guard work.spaceID == space.id, agent.spaceID == space.id, work.threadID == agent.id,
+              work.placement?.remote == nil, agent.movedTo == nil,
+              let branch = work.branch, !branch.isEmpty, agent.worktreeBranch == branch,
+              agent.checkout.map({ $0.branch == branch }) ?? true else { return false }
+        guard let repo = work.repository else { return true }
+        return repo.key == space.repoKey && repo.path == (space.path as NSString).expandingTildeInPath
+    }
+
+    private static func reviewSource(_ worker: Agent, item: OrchestratorWork, lead: OrchestratorLead,
+                                     state: ShepherdState) -> (OrchestratorWork, Agent)? {
+        guard item.kind == .review, let id = item.reviews, id > 0, id < item.id,
+              lead.isCurrentReviewer(item), let target = lead[id], target.kind == .change,
+              let space = state.spaces.first(where: { $0.id == item.spaceID }),
+              matches(item, worker, in: space), target.repository == item.repository,
+              let producer = state.agents.first(where: { $0.id == target.threadID }),
+              matches(target, producer, in: space) else { return nil }
+        if let head = item.reviewingHead {
+            guard validCommit(head), worker.worktreeBase == head, worker.worktreeBaseCommit == head,
+                  let pinned = item.pinnedReview, let current = target.pullRequest,
+                  FleetDispatch.reviewIdentityHolds(current: current, pinned: pinned),
+                  pinned.baseRefName == nil || pinned.baseRefName == current.baseRefName else { return nil }
+        } else {
+            guard item.pinnedReview == nil, target.pullRequest == nil,
+                  worker.worktreeBase == target.branch else { return nil }
+        }
+        return (target, producer)
+    }
+
     /// A review starts *at* the submitted change. Only the producer's records
     /// can say what to compare it with. Never read an assignment's prose.
     private static func comparisonBase(worker: Agent, lead: OrchestratorLead, item: OrchestratorWork,
                                        state: ShepherdState) -> String? {
         guard let space = state.spaces.first(where: { $0.id == item.spaceID }) else { return nil }
-        func matches(_ work: OrchestratorWork, _ agent: Agent) -> Bool {
-            guard work.spaceID == space.id, agent.spaceID == space.id, work.threadID == agent.id,
-                  work.placement?.remote == nil, agent.movedTo == nil,
-                  let branch = work.branch, !branch.isEmpty, agent.worktreeBranch == branch,
-                  agent.checkout.map({ $0.branch == branch }) ?? true else { return false }
-            guard let repo = work.repository else { return true }
-            return repo.key == space.repoKey && repo.path == (space.path as NSString).expandingTildeInPath
-        }
-        guard matches(item, worker) else { return nil }
         let change: OrchestratorWork
         let checkout: Agent
-        if let id = item.reviews {
-            guard item.kind == .review, id > 0, id < item.id, lead.isCurrentReviewer(item),
-                  let target = lead[id], target.kind == .change, target.repository == item.repository,
-                  let producer = state.agents.first(where: { $0.id == target.threadID }),
-                  matches(target, producer) else { return nil }
-            if let head = item.reviewingHead {
-                guard validCommit(head), worker.worktreeBase == head, worker.worktreeBaseCommit == head,
-                      let pinned = item.pinnedReview, let current = target.pullRequest,
-                      FleetDispatch.reviewIdentityHolds(current: current, pinned: pinned),
-                      pinned.baseRefName == nil || pinned.baseRefName == current.baseRefName else { return nil }
-            } else {
-                guard item.pinnedReview == nil, target.pullRequest == nil,
-                      worker.worktreeBase == target.branch else { return nil }
-            }
-            change = target
-            checkout = producer
+        if item.reviews != nil {
+            guard let source = reviewSource(worker, item: item, lead: lead, state: state) else { return nil }
+            (change, checkout) = source
         } else {
-            guard item.kind != .review else { return nil }
+            guard item.kind != .review, matches(item, worker, in: space) else { return nil }
             change = item
             checkout = worker
         }
@@ -145,7 +168,8 @@ enum ConsultationPolicy {
             guard let commit = item.placement?.remote?.commit, validCommit(commit) else { return .needsPerson }
             return .pinnedBase
         case .review:
-            guard item.kind == .review, let number = item.reviews, number > 0, number < item.id,
+            guard item.kind == .review else { return .noReview }
+            guard let number = item.reviews, number > 0, number < item.id,
                   let target = lead[number], target.spaceID == item.spaceID, target.state == .inReview else { return .needsPerson }
             return .review(number)
         case .scope: return .scope(item.kind)
@@ -164,6 +188,8 @@ enum ConsultationPolicy {
         case .pinnedBase:
             guard let commit, validCommit(commit) else { return nil }
             return "Recorded Fleet starting commit: \(commit). This does not verify the current checkout or a review head."
+        case .noReview:
+            return "No review target applies. Continue your assigned work."
         case .review(let number):
             return "The assigned review target is W\(number). Review without editing. No commit is verified by this answer."
         case .scope(let kind):
