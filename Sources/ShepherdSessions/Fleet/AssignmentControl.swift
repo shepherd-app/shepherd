@@ -10,14 +10,28 @@ private struct AssignmentClientBox: @unchecked Sendable {
 extension SessionServer {
     /// Server-queue check carried through async remote handlers so a grant or device revocation
     /// between `authorize` and the final server-queue commit aborts the mutation atomically.
-    @TaskLocal static var remoteAssignmentCheck: (@Sendable () throws -> Void)?
+    struct AssignmentContext: Sendable {
+        let check: @Sendable () throws -> Void
+    }
 
-    /// The headless host drains main via dispatchMain(). Bind task locals inside a Swift
-    /// task, never directly on a dispatch worker. Start inline to preserve callback order.
+    // Nightly crashed in swift_task_localValuePushImpl binding an optional function,
+    // even inside a Swift task. Bind only concrete remote contexts, never a nil check.
+    @TaskLocal static var assignmentContext: AssignmentContext?
+    static var remoteAssignmentCheck: (@Sendable () throws -> Void)? { assignmentContext?.check }
+
+    static func withRemoteAssignmentCheck<T>(
+        _ check: (@Sendable () throws -> Void)?, operation: () async -> T
+    ) async -> T {
+        guard let check else { return await operation() }
+        return await $assignmentContext.withValue(AssignmentContext(check: check)) { await operation() }
+    }
+
     func hopToMain(assignmentCheck: (@Sendable () throws -> Void)?, _ body: @escaping () -> Void) {
+        guard let assignmentCheck else { return hopToMain(body) }
         DispatchQueue.main.async {
+            // Start inline to preserve callback order on the main queue.
             Task.immediate { @MainActor in
-                Self.$remoteAssignmentCheck.withValue(assignmentCheck, operation: body)
+                Self.$assignmentContext.withValue(AssignmentContext(check: assignmentCheck), operation: body)
             }
         }
     }

@@ -363,6 +363,16 @@ struct ThreadHostingTests {
         try await eventuallyOnMain("the next turn") { h.server.state.agents.first { $0.id == finished }?.status == .working }
         try reporter.send(.setAgentStatus(agentID: finished, status: .done))
         try await eventuallyOnMain("the next completion in the Mac's Done") { done(&macSidebar, macState.current) == [finished] }
+
+        // Switching away on the host Mac sends markSeen over the local socket.
+        try await eventuallyOnMain("the phone to see the new completion") { done(&phoneSidebar, phoneState.current) == [finished] }
+        macSidebar.select(FleetRef(host: hostID, agent: finished))
+        let localMarks = macSidebar.select(FleetRef(host: hostID, agent: other))
+        #expect(localMarks.count == 1)
+        for (ref, stamp) in localMarks { try await mac.agentAction(agentID: ref.agent, action: .markSeen(upTo: stamp)) }
+        try await eventuallyOnMain("the phone's Done to drop it") { done(&phoneSidebar, phoneState.current).isEmpty }
+        try await mac.agentAction(agentID: other, action: .rename(name: "Still connected"))
+        #expect(h.server.state.agents.first { $0.id == other }?.name == "Still connected")
     }
 
     /// These peer requests probe Pi's current account. A different host
