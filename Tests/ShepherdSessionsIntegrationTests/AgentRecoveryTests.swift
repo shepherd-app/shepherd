@@ -222,12 +222,12 @@ struct AgentRecoveryTests {
             #expect(latest.queue?.items.map(\.id) == [operation])
             #expect(latest.queue?.items.first?.workReports == [report])
             #expect(try await restored.thread { wake.survived(in: $0) })
-            // Even a byte-identical human edit strips the worker proof despite keeping the operation ID.
-            #expect(try await restored.queue(.edit(id: operation, text: body), from: latest).failureCode == nil)
-            let edited = try await restored.snapshot { $0.queue?.items.first?.workReportBatch == nil }
-            #expect(edited.queue?.items.map(\.id) == [operation])
-            #expect(try await restored.thread { !wake.survived(in: $0) })
-            #expect(try await restored.queue(.delete(id: operation), from: edited).failureCode == nil)
+            // Report cards are read-only: an edit can't turn worker words into human input or transfer their proof.
+            #expect(try await restored.queue(.edit(id: operation, text: body), from: latest).failureCode == "read_only")
+            let unchanged = try await restored.snapshot { $0.queue?.items.first?.workReportBatch == report.batch }
+            #expect(unchanged.queue?.items.map(\.id) == [operation])
+            #expect(try await restored.thread { wake.survived(in: $0) })
+            #expect(try await restored.queue(.delete(id: operation), from: unchanged).failureCode == nil)
             if !evicted {
                 #expect(try await restored.thread { $0.origins["user:1000"]?.operationID == operation })
                 // Same bare ID still suffices for an ordinary continuation, not a report.

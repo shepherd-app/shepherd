@@ -9398,7 +9398,7 @@ public final class SessionServer: @unchecked Sendable {
                 }
                 thread.lastInputFromPerson = false
                 // A durable wake keeps its own recovery identity; the review token names the captured reply.
-                let authorizationID = authorization == nil && wake == nil && review == nil ? nil : UUID()
+                let authorizationID = authorization == nil ? nil : UUID()
                 let wakeAuth = wakeAuthorization(wake, for: agentID)
                 let operation = automationDelivery ?? review ?? wake?.operation ?? UUID()
                 thread.send(id: operation, text: text, delivery: .followUp, images: [], alone: true,
