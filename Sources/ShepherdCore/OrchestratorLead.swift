@@ -159,6 +159,12 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
                 next.work[consumer].reviewingHead = pr.head
             }
             let item = next.work[consumer]
+            // Local-only work uses the desk's checkout and review admission rules.
+            // Never let a remote source fall through to a local branch of the same name.
+            if item.requestedHost == "local",
+               (item.after + [item.reviews].compactMap { $0 }).allSatisfy({ next[$0]?.placement?.remote == nil && next[$0]?.requestedHost == "local" }) {
+                continue
+            }
             if let target = item.reviews {
                 guard let producer = next[target], producer.repository != nil,
                       let pr = item.reviewingPullRequest, !pr.merged, pr.number > 0, !pr.url.isEmpty,
@@ -695,7 +701,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         updates.removeAll()
         var threads: [AgentID] = []
         for index in work.indices where work[index].canStop
-            || (work[index].state == .needsYou && work[index].brief != nil) || work[index].reviewSending != nil {
+            || (work[index].state == .needsYou && work[index].threadID != nil && work[index].brief != nil) || work[index].reviewSending != nil {
             work[index].reviewSending = nil
             work[index].reviewOperations = nil
             // One still being made has nothing to stop: `started` refuses it, and a resume starts it afresh.
@@ -713,7 +719,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     /// Stop All parked it before it started: Resume puts it back in line. Work a stop interrupted keeps its thread and is
     /// returned instead, for the lead to take up again.
     func requeuesOnResume(_ item: OrchestratorWork) -> Bool {
-        item.state == .stopped && item.detail == Self.stoppedByPerson && item.threadID == nil && item.brief != nil
+        item.state == .stopped && item.detail == Self.stoppedByPerson && item.threadID == nil && item.placement?.remote == nil && item.brief != nil
     }
 
     /// The person lets it go on. Work that never started is back in line; work a stop interrupted is returned, for the lead to take
@@ -753,7 +759,10 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     private mutating func trim() {
         let pending = Set(updates.map(\.work))
         // Quarantined merges stay on the board: dropping one would silently unblock its dependents.
-        let settled = work.filter { !$0.state.isOpen && $0.threadID == nil && !pending.contains($0.id) && !$0.needsOutcomeValidation }
+        let settled = work.filter {
+            !$0.state.isOpen && $0.threadID == nil && !$0.needsOutcomeValidation
+                && ($0.placement?.remote == nil || !pending.contains($0.id))
+        }
         guard settled.count > Self.settledLimit else { return }
         let old = Set(settled.prefix(settled.count - Self.settledLimit).map(\.id))
         work.removeAll { old.contains($0.id) }

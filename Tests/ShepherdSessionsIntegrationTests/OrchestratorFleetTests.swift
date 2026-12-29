@@ -24,6 +24,17 @@ struct OrchestratorFleetTests {
         return (parent, try #require(mac.server.orchestratorDesk))
     }
 
+    /// The stub has no extension loop. Acknowledge the actual offer on the
+    /// lead's socket so the host can persist its receipt before a later dispatch.
+    private func receiveNews(_ parent: Fleet.Parent) async throws -> String {
+        while true {
+            if case .message(let delivery, let text, _) = try await parent.read() {
+                try parent.extension.send(.peerMessageReceived(agentID: parent.agent.id, deliveryID: delivery))
+                return text
+            }
+        }
+    }
+
     @Test func automaticWorkerCarriesUnpushedCommitAndOnlyTheDeskWakesItsLead() async throws {
         let (a, b, origin) = try await Fleet.pair(busyA: 90, busyB: 10, isolatedPi: true, loopbackOnly: true,
                                                  modelsA: [Self.model], modelsB: [Self.model])
@@ -64,8 +75,8 @@ struct OrchestratorFleetTests {
             }
             return b.taken().first?.state == .done
         }
-        let message = try #require(await parent.nextMessage())
-        #expect(message.text.contains("W1") && message.text.contains("finished a turn"))
+        let message = try await receiveNews(parent)
+        #expect(message.contains("W1") && message.contains("finished a turn"))
         try await Fleet.wait("acknowledgement") { work()?.state == .done && a.sent().first?.state == .done }
         await desk.workerChanged(id, receipt.dispatchID)
         let repeated = await parent.nextMessage(timeout: .milliseconds(200))
@@ -120,6 +131,7 @@ struct OrchestratorFleetTests {
         try await desk.change(id) { lead, now in
             let source = try lead.add(.init(title: "Source", brief: "Change", spaceID: space), at: now)
             _ = lead.claim(source, thread: worker, branch: branch, repository: binding, at: now)
+            lead.commitVerified(worker, commit: unpublished)
             lead.turnEnded(worker, text: "Committed", pullRequest: .init(number: 7, url: ref.url, merged: false, head: origin.sha), at: now)
             lead.updates.removeAll()
         }
@@ -162,6 +174,14 @@ struct OrchestratorFleetTests {
                     return
                 }
             }
+            // A checks refresh on the same PR must leave the pinned guidance usable.
+            try await desk.change(id) { lead, now in
+                var refreshed = pinnedPR
+                refreshed.checks = .passed
+                lead.pullRequestSeen(worker, refreshed, at: now)
+            }
+            #expect(desk.lead(id)?[1]?.pullRequest?.checks == .passed)
+            #expect(desk.lead(id)?.pendingReviewer(for: 1)?.id == 2)
             let beforeFresh = lookupCount
             try tool.send(.orchestrator(id: 700, agent: thread.id, request: ask))
             guard case .orchestrator(700, let text) = try await tool.reply() else {
@@ -418,6 +438,9 @@ struct OrchestratorFleetTests {
             #expect(!accepts(dependency, owner))
             engine.peers = members
         }
+        let news = try await receiveNews(parent)
+        #expect(news.contains("W1"))
+        try await Fleet.wait("result news acknowledged") { desk.lead(owner)?.updates.isEmpty == true }
         var remoteReviewState: PullRequestState = .open
         var remoteReviewHead = origin.sha
         var remoteReviewFails = false
@@ -433,8 +456,6 @@ struct OrchestratorFleetTests {
                 return .init(ref: ref, state: remoteReviewState, headRefName: dependency.branch, headRefOid: remoteReviewHead)
             }
             _ = a.server.servePullRequestLinks(hosting)
-            // The result's news acknowledgement lands asynchronously; gate it before the baseline so the refusal comparison is exact.
-            try await Fleet.wait("result news acknowledged") { desk.lead(owner)?.updates.isEmpty == true }
             let before = desk.lead(owner)
             await #expect(throws: OrchestratorRefusal.self) {
                 try await desk.perform(.dispatch(work: [.init(title: "Stale PR", brief: "stall", reviews: 1)]), from: owner)
@@ -447,8 +468,6 @@ struct OrchestratorFleetTests {
             a.server.queue.sync {
                 a.server.fleet?.dispatch.capabilityOverride = { _ in [RemoteProtocol.fleetDispatchOrchestratorCapability] }
             }
-            // The result's news acknowledgement lands asynchronously; gate it before the baseline so the refusal comparison is exact.
-            try await Fleet.wait("result news acknowledged") { desk.lead(owner)?.updates.isEmpty == true }
             let before = desk.lead(owner)
             await #expect(throws: OrchestratorRefusal.self) {
                 try await desk.perform(.dispatch(work: [.init(title: "Sibling", brief: "stall"),
@@ -640,8 +659,8 @@ struct OrchestratorFleetTests {
             engine.outbound[legacy.id] = try JSONDecoder().decode(FleetDispatchRecord.self, from: JSONEncoder().encode(legacy))
         }
         await desk.workerChanged(owner, remote.dispatchID)
-        let message = try #require(await parent.nextMessage())
-        #expect(message.text.contains("failed") && !message.text.contains("unverified success"))
+        let message = try await receiveNews(parent)
+        #expect(message.contains("failed") && !message.contains("unverified success"))
         #expect(desk.lead(owner)?[1]?.state == .failed && desk.lead(owner)?[1]?.placement?.remote?.branch == nil)
         let retired = try #require(a.sent().first)
         #expect(retired.state == .failed && retired.resultText == nil && retired.branch == nil)
@@ -689,8 +708,8 @@ struct OrchestratorFleetTests {
         let accepted = await a.server.queue.run { a.server.fleet?.dispatch.changed(success, from: remote.hostID) }
         #expect(accepted == true)
         await desk.workerChanged(owner, remote.dispatchID)
-        let message = try #require(await parent.nextMessage())
-        #expect(message.text.contains("v5 verified") && !message.text.contains("conflict"))
+        let message = try await receiveNews(parent)
+        #expect(message.contains("v5 verified") && !message.contains("conflict"))
         try await Fleet.wait("v5 consumed") { a.sent().first?.state == .done && desk.lead(owner)?.updates.isEmpty == true }
         // A lost acknowledgement leaves the receiver retrying the same delivering
         // revision after the sender consumed it. Only that exact receipt can converge.
@@ -739,8 +758,8 @@ struct OrchestratorFleetTests {
         desk.tell(owner)
         await desk.workerChanged(owner, remote.dispatchID)
         desk.tell(owner)
-        let failure = try #require(await parent.nextMessage())
-        #expect(failure.text.contains("failed") && !failure.text.contains("v5 verified"))
+        let failure = try await receiveNews(parent)
+        #expect(failure.contains("failed") && !failure.contains("v5 verified"))
         #expect(a.sent().first?.state == .failed && desk.lead(owner)?[1]?.state == .failed)
         let rejected = try #require(desk.lead(owner)?[1])
         #expect(RemoteWorkerPull(rejected) == nil && rejected.pullRequest == nil)
@@ -788,8 +807,8 @@ struct OrchestratorFleetTests {
         await desk.workerChanged(owner, remote.dispatchID)
         #expect(desk.lead(owner)?[1]?.needsOutcomeValidation == false)
         // No manual tell: workerChanged itself reports the validated outcome...
-        let message = try #require(await parent.nextMessage(timeout: .seconds(10)))
-        #expect(message.text.contains("v5 verified"))
+        let message = try await receiveNews(parent)
+        #expect(message.contains("v5 verified"))
         // ...and starts the dependent it unblocked.
         try? await Fleet.wait("dependent placed", timeout: .seconds(15)) { desk.lead(owner)?[2]?.placement?.remote != nil }
         let followup = try #require(desk.lead(owner)?[2])
@@ -1271,8 +1290,8 @@ struct OrchestratorFleetTests {
         // B still advertises the key but its checkout doesn't have that identity.
         let (parent, desk) = try await lead(on: a)
         _ = try await desk.perform(.dispatch(work: [.init(title: "Read", brief: "stall", host: b.name)]), from: parent.agent.id)
-        let message = try #require(await parent.nextMessage())
-        #expect(message.text.contains("W1") && message.text.contains("failed"))
+        let message = try await receiveNews(parent)
+        #expect(message.contains("W1") && message.contains("failed"))
         #expect(a.sent().first?.targetHostName == b.name)
         #expect(b.dispatched.isEmpty && a.server.state.agents.count == 1)
     }

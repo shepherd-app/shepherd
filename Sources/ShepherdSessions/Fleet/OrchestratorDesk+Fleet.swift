@@ -9,6 +9,13 @@ extension OrchestratorDesk {
     }
     func startOnFleet(_ item: OrchestratorWork, parent: Agent, lead: OrchestratorLead, space: Space?,
                       model: String?, defaults: ThreadHosting.Defaults) async throws -> FleetStart {
+        if item.requestedHost == "local" || item.requestedHost == nil || item.placement == .local {
+            let sources = item.after + [item.reviews].compactMap { $0 }
+            guard !sources.contains(where: { lead[$0]?.placement?.remote != nil && lead[$0]?.state.isOpen == true }) else {
+                throw OrchestratorRefusal("Remote dependencies must run on their original Mac.")
+            }
+            return .local()
+        }
         let revision = try OrchestratorRevision.required(for: item, in: lead)
         let dependency: FleetWorkerDependency?
         if let revision, let remote = revision.remote {
@@ -23,7 +30,7 @@ extension OrchestratorDesk {
         if let revision, item.reviews != nil {
             reviewPin = try await revision.verifyReview(in: space, links: server.pullRequestLinks)
         } else { reviewPin = nil }
-        guard let requested = item.requestedHost, requested != "local", item.placement != .local else { return .local() }
+        guard let requested = item.requestedHost else { return .local() }
         guard item.speed == nil else {
             throw OrchestratorRefusal("Service tiers require a local worker. Choose local or omit the speed.")
         }
@@ -47,7 +54,7 @@ extension OrchestratorDesk {
                 }
                 return nil
             }
-            let base = GitWorktree.resolveBase(repo: path, mode: defaults.worktreeBaseMode,
+            let base = item.baseBranch ?? GitWorktree.resolveBase(repo: path, mode: defaults.worktreeBaseMode,
                 fetchFirst: defaults.worktreeFetchBeforeCreate, projectBase: space.worktreeBase).startPoint ?? "HEAD"
             guard !base.hasPrefix("-"), case .success(let pin) = FleetDispatchGit.pin(cwd: path, rev: base), pin.subdir == nil else { return nil }
             return pin

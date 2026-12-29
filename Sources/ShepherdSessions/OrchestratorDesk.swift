@@ -513,7 +513,7 @@ final class OrchestratorDesk {
             // A restored board receipt alone is not evidence of execution.
             // Validate after edges against the live ledger before saving siblings.
             let checked = validationNumbers.compactMap { current[$0] == nil ? validationPreview[$0] : nil }.filter { item in
-                item.reviews != nil || !item.after.isEmpty
+                item.requestedHost != "local" && (item.reviews != nil || !item.after.isEmpty)
             }
             for item in checked {
                 guard let revision = try OrchestratorRevision.required(for: item, in: validationPreview, deferUnfinished: true) else { continue }
@@ -833,7 +833,7 @@ final class OrchestratorDesk {
         do {
             guard let claimed = try await change(id, checking: [space].compactMap { $0 }, { lead, now -> OrchestratorWork? in
                 guard lead[item.id] == item else { return nil }
-                if item.reviews != nil { _ = try OrchestratorRevision.required(for: item, in: lead) }
+                if item.reviews != nil, item.requestedHost != "local" { _ = try OrchestratorRevision.required(for: item, in: lead) }
                 // Its project is gone: fail inside this same mutation, so no running
                 // assignment is ever persisted on the way to the refusal.
                 guard let spaceName = space?.name else {
