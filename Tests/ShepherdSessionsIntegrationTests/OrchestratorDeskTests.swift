@@ -1003,7 +1003,9 @@ struct OrchestratorDeskTests {
         }
         try await s.updateHost(tookOver: false) {
             let id = try #require(s.thread(1)?.id)
-            _ = try await s.h.server.nativeThread(agentID: id, request: .abort)
+            let running = try #require(try await s.h.server.nativeThread(agentID: id, request: .snapshot()).snapshotValue)
+            _ = try await s.h.server.nativeThread(agentID: id, request: .abort(
+                expectedSessionID: running.piSessionID, generation: running.generation, operationID: UUID()))
             try await eventuallyOnMain("the worker turn to end while no desk is installed") {
                 s.h.server.queue.sync { s.h.server.rpcThread(forAgent: id)?.running == false }
             }
