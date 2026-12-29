@@ -125,6 +125,7 @@ public struct NativeStartCause: Codable, Hashable, Sendable {
         case unreadable
         /// The person stopped it while it was starting.
         case stoppedByPerson
+        case routeMismatch
     }
 
     public var reason: Reason

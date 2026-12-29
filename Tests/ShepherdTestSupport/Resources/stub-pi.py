@@ -176,6 +176,7 @@ or $STUB_PI_THINKING_LEVELS: a comma list for every model, or a JSON object from
 its list ("*" for the rest); "unsupported" answers as a pi without the command.
 $STUB_PI_THINKING_LEVELS_GATE holds the first levels reply while later RPCs keep running; once
 the gate file appears the reply is sent and `<gate>.replied` is written in the cwd.
+$STUB_PI_STATE_MODEL replaces the entire get_state model object, including omitted fields.
 $STUB_PI_STATE_THINKING_LEVELS (a JSON list) embeds levels in get_state.
 A prompt carrying images also logs {"type": "stub-images", "count": N}.
 
@@ -378,7 +379,7 @@ STATE = {
     "model": dict({"id": "claude-sonnet-4-20250514", "name": "Claude Sonnet 4", "provider": "anthropic",
                    "api": "anthropic-messages", "reasoning": True, "input": ["text", "image"],
                    "contextWindow": 200000, "maxTokens": 16384}, **json.loads(os.environ.get("STUB_PI_MODEL") or "{}")),
-    "thinkingLevel": "medium",
+    "thinkingLevel": os.environ.get("STUB_PI_REPORTED_THINKING", "medium") or None,
     "isStreaming": False,
     "isCompacting": False,
     "steeringMode": "all",
@@ -1811,6 +1812,8 @@ for raw in sys.stdin.buffer:
             pending_count = len(steering) + len(follow_up)
         recovery = {} if os.environ.get("STUB_PI_RECOVERY_UNSUPPORTED") else {"checkpointRecovery": recovery_checkpoint(streaming)}
         state = dict(STATE, isStreaming=streaming, pendingMessageCount=pending_count, **recovery)
+        if "STUB_PI_STATE_MODEL" in os.environ:
+            state["model"] = json.loads(os.environ["STUB_PI_STATE_MODEL"])
         embedded_levels = os.environ.get("STUB_PI_STATE_THINKING_LEVELS")
         if embedded_levels is not None:
             state["thinkingLevels"] = json.loads(embedded_levels)
