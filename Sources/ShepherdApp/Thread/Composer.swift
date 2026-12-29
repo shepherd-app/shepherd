@@ -514,6 +514,7 @@ struct Composer: View, Equatable {
                     if queueStack.isVisible && !joinsQueue {
                         QueueStackView(state: queueStack, store: store, running: running, animated: !catchingUp, framed: !showsTray,
                                        focusedRow: $focusedRow, focusComposer: { composing = true },
+                                       allowsLocalReviewRetry: allowsLocalFiles,
                                        readOnly: projectUpNext != nil, heldReason: projectUpNext?.paused)
                     }
                 }
@@ -950,6 +951,7 @@ struct Composer: View, Equatable {
             if joinsQueue {
                 QueueStackView(state: queueStack, store: store, running: running, animated: !catchingUp, framed: false,
                                focusedRow: $focusedRow, focusComposer: { composing = true },
+                               allowsLocalReviewRetry: allowsLocalFiles,
                                readOnly: projectUpNext != nil, heldReason: projectUpNext?.paused)
             }
         } top: {
@@ -1091,7 +1093,8 @@ struct Composer: View, Equatable {
                     return .handled
                 }
                 // ↑ in an empty composer edits the last queued message.
-                guard store.draft.isEmpty, menu == nil, projectUpNext == nil, queueStack.editLast(store: store) else { return .ignored }
+                guard store.draft.isEmpty, menu == nil, projectUpNext == nil,
+                      queueStack.editLast(store: store, allowsLocalReview: allowsLocalFiles) else { return .ignored }
                 return .handled
             }
             .onComposerKey(.downArrow) {

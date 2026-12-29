@@ -26,18 +26,19 @@ final class QueueThread {
     private(set) var threadScroll: NSScrollView?
 
     init(queue: [NativeQueuedMessage] = [], draft: String = "", messages: Int = 40, size: CGSize = CGSize(width: 900, height: 700),
-         interrupts: Bool = false, running: Bool = true) {
+         interrupts: Bool = false, running: Bool = true, allowsLocalFiles: Bool = false,
+         queuedImageBytes: [UUID: [Data]] = [:]) {
         self.size = size
         var snapshot = ComposerThread.snapshot(messages: messages, commands: [])
         snapshot.running = running
         snapshot.supportedActions.append("sendImages")
         if interrupts { snapshot.supportedActions.append("interrupt") }
-        host = QueueFixture(snapshot)
+        host = QueueFixture(snapshot, queuedImageBytes: queuedImageBytes)
         host.change(queue)
         store.draft = draft
         window = OffscreenWindow(size: size, dark: false)
         window.show(ThreadView(store: store, active: true, isFocused: false, request: { [host] in host.answer($0) },
-                               commandKey: Self.key, listModels: { .empty }, queueState: state)
+                               commandKey: Self.key, listModels: { .empty }, queueState: state, allowsLocalFiles: allowsLocalFiles)
             .environment(\.threadCommands, commands)
             .environment(\._accessibilityReduceMotion, true))
     }

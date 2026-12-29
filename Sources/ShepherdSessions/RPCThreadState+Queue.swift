@@ -689,6 +689,11 @@ extension RPCThreadState {
             unsteer(id) { completion($0 ?? accepted) }
         case .sendNow(let ids):
             sendQueuedNow(ids, operationID: operationID, completion: completion)
+        case .retryReviewed:
+            // Client-only preview: W480's server integration verifies the token and retries.
+            // Until it lands, refuse rather than send an unverified held payload.
+            completion(.failure(code: "unsupported", message: "Held review retry is not available on this host yet."))
+            return
         case .interrupt(let ids):
             guard !ids.contains(where: { isAutomation($0) }) else {
                 completion(.failure(code: "automation_turn_busy", message: "This loop needs its own turn. Wait for the current turn to finish."))

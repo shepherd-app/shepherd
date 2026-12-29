@@ -3166,6 +3166,14 @@ public final class NativeThreadStore {
         await queueAction(.sendNow(ids: ids)) { items in items.removeAll { ids.contains($0.id) } }
     }
 
+    /// Retries one held review row only when the supplied token still identifies its current
+    /// payload. The host checks it again at delivery; a new operation id keeps each deliberate
+    /// Retry independently idempotent.
+    public func retryReviewedQueuedNow(_ id: UUID, token: String) async {
+        guard queue.first(where: { $0.id == id })?.localReviewToken == token else { return }
+        await queueAction(.retryReviewed(id: id, token: token)) { items in items.removeAll { $0.id == id } }
+    }
+
     /// Keep the row until the host confirms that the independent child has started.
     public func runQueuedInSubagent(_ id: UUID) async {
         guard supportsQueueSubagent else { return }
