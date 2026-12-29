@@ -753,13 +753,14 @@ public enum GitWorktree {
         private let tip: String
         private let lifetime: ClosedRange<Date>?
         private let outputs: WorkerOutputs?
+        private let buildRoot: String
 
-        private static func inventory(_ path: String, lifetime: ClosedRange<Date>?) throws -> WorkerOutputs? {
+        private static func inventory(_ path: String, lifetime: ClosedRange<Date>?, buildRoot: String) throws -> WorkerOutputs? {
             let ignored = try run(["-C", path, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"])
             guard !ignored.isEmpty else { return nil }
             guard let lifetime else { throw Failure(message: "Checkout changed or contains ignored files.") }
             let tracked = try run(["-C", path, "ls-files", "--cached", "-z"])
-            return try WorkerOutputs(path: path, ignored: ignored, tracked: Set(tracked.split(separator: "\0").map(String.init)), lifetime: lifetime)
+            return try WorkerOutputs(path: path, ignored: ignored, tracked: Set(tracked.split(separator: "\0").map(String.init)), lifetime: lifetime, buildRoot: buildRoot)
         }
 
         /// A newly created checkout can have exactly the same branch, HEAD and bytes.
@@ -853,7 +854,8 @@ public enum GitWorktree {
                 throw Failure(message: "Checkout replaced after the worker finished.")
             }
             lifetime = policy == .orchestrator ? createdBefore.map { registration[0].created...$0 } : nil
-            outputs = try Self.inventory(path, lifetime: lifetime)
+            buildRoot = PiHome.canonical(path)
+            outputs = try Self.inventory(path, lifetime: lifetime, buildRoot: buildRoot)
             tip = try run(["-C", path, "rev-parse", "HEAD"]).trimmingCharacters(in: .newlines)
             fingerprint = try deletionFingerprint(worktree: path, originalPath: path)
             try validate()
@@ -890,7 +892,7 @@ public enum GitWorktree {
             // can discard ignored files even without --force.
             guard try run(["-C", path, "status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=none"]).isEmpty,
                   try deletionFingerprint(worktree: path, originalPath: self.path) == fingerprint,
-                  try Self.inventory(path, lifetime: lifetime) == outputs,
+                  try Self.inventory(path, lifetime: lifetime, buildRoot: buildRoot) == outputs,
                   try Self.registration(at: path, registered: self.path, metadata: metadata) == registration else {
                 throw Failure(message: "Checkout changed or contains ignored files.")
             }

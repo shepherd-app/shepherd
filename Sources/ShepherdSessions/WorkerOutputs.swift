@@ -8,7 +8,7 @@ struct WorkerOutputs: Equatable, Sendable {
     let directories: [String]
     private let digest: Data
 
-    init(path: String, ignored: String, tracked: Set<String>, lifetime: ClosedRange<Date>) throws {
+    init(path: String, ignored: String, tracked: Set<String>, lifetime: ClosedRange<Date>, buildRoot: String? = nil) throws {
         let refused = GitWorktree.Failure(message: "Checkout changed or contains ignored files.")
         let root = URL(fileURLWithPath: path)
         let fm = FileManager.default
@@ -110,11 +110,12 @@ struct WorkerOutputs: Equatable, Sendable {
                 defer { buildFinished = nil }
                 guard try fm.destinationOfSymbolicLink(atPath: url.appendingPathComponent("debug").path) == "out/Products/Debug",
                       let pif = try JSONSerialization.jsonObject(with: contents(directory + "/manifest.pif")) as? [[String: Any]],
-                      let workspace = pif.first?["contents"] as? [String: Any],
-                      let physical = realpath(package.path, nil) else { throw refused }
-                defer { free(physical) }
-                guard workspace["path"] as? String == String(cString: physical) else { throw refused }
-                try Self.verifyBuild(url: url, package: String(cString: physical) + "/", tracked: tracked, prefix: prefix, inspect: { name in
+                      let workspace = pif.first?["contents"] as? [String: Any] else { throw refused }
+                // Build records keep the original path across the exclusive move
+                // to Trash staging. Use it only for matching, never for file I/O.
+                let recordedPackage = (buildRoot ?? PiHome.canonical(path)) + "/" + prefix
+                guard workspace["path"] as? String == String(recordedPackage.dropLast()) else { throw refused }
+                try Self.verifyBuild(url: url, package: recordedPackage, tracked: tracked, prefix: prefix, inspect: { name in
                     try inspect(directory + "/" + name, directory: true)
                 }, read: { try contents(directory + "/" + $0) })
             case ".swiftpm":

@@ -5,6 +5,65 @@ import ShepherdTestSupport
 
 @Suite(.integrationTimeLimit)
 struct WorkerRetirementRaceTests {
+    @Test(arguments: ["clean", "link", "unknown"])
+    func nestedBuildRetiresWithItsOriginalRegistration(kind: String) async throws {
+        let fm = FileManager.default
+        let repo = try makeScratchRepo(files: [
+            ".gitignore": ".build/\n",
+            "Nested/Package.swift": """
+            // swift-tools-version: 6.0
+            import PackageDescription
+            let package = Package(name: "Probe", targets: [.executableTarget(name: "Probe")])
+            """,
+            "Nested/Sources/main.swift": "print(1)"
+        ])
+        defer { try? fm.removeItem(at: repo) }
+        let root = try makeScratchDirectory("worker-build-retirement")
+        defer { try? fm.removeItem(at: root) }
+        let path = root.appendingPathComponent("worker")
+        let saved = root.appendingPathComponent("saved")
+        try git(["worktree", "add", "-b", "worker", path.path], in: repo)
+        let identity = try GitWorktree.AutomaticClose.creationIdentity(repo: repo.path, path: path.path, branch: "worker")
+        let build = Process()
+        build.executableURL = URL(fileURLWithPath: "/usr/bin/swift")
+        build.arguments = ["build"]
+        build.currentDirectoryURL = path.appendingPathComponent("Nested")
+        try build.run()
+        build.waitUntilExit()
+        try #require(build.terminationStatus == 0)
+        let proof = try GitWorktree.AutomaticClose(repo: repo.path, path: path.path, branch: "worker", pushedHead: "",
+                                                  policy: .orchestrator, createdBefore: Date(), workerIdentity: identity)
+        let trash: ChangesService.Trash = { try FileManager.default.moveItem(at: $0, to: saved) }
+        let target = root.appendingPathComponent("private.txt")
+        try "keep".write(to: target, atomically: true, encoding: .utf8)
+        let unexpected = path.appendingPathComponent("Nested/.build/out/Products/Debug/extra")
+        // Insert after the final in-place check. The staged check must put
+        // the checkout back, preserving the new entry and any external target.
+        if kind != "clean" {
+            let link = kind == "link"
+            let visits = Locked(0)
+            await #expect(throws: GitWorktree.Failure.self) {
+                try await proof.remove(trash: trash) {
+                    if visits.withValue({ $0 += 1; return $0 == 2 }) {
+                        if link { try FileManager.default.createSymbolicLink(at: unexpected, withDestinationURL: target) }
+                        else { try "keep".write(to: unexpected, atomically: true, encoding: .utf8) }
+                    }
+                }
+            }
+            #expect(try GitWorktree.identity(at: path.path).branch == "worker")
+            #expect(try String(contentsOf: target, encoding: .utf8) == "keep")
+            if link { #expect(try fm.destinationOfSymbolicLink(atPath: unexpected.path) == target.path) }
+            else { #expect(try String(contentsOf: unexpected, encoding: .utf8) == "keep") }
+            return
+        }
+        let kept = try await proof.remove(trash: trash) {}
+        #expect(kept == "worker" && !fm.fileExists(atPath: path.path))
+        #expect(fm.fileExists(atPath: saved.appendingPathComponent("registration/HEAD").path))
+        let output = saved.appendingPathComponent("checkout/Nested/.build")
+        #expect(fm.fileExists(atPath: output.appendingPathComponent("out/Products/Debug/Probe").path))
+        #expect(try fm.destinationOfSymbolicLink(atPath: output.appendingPathComponent("debug").path) == "out/Products/Debug")
+    }
+
     @Test(arguments: ["legacy", "replaced", "late", "afterLastCheck", "rollback", "newTip", "sameTip", "otherCheckout", "success"])
     func checkoutAndRefOwnership(kind: String) async throws {
         let repo = try makeScratchRepo(files: ["README": "initial", ".gitignore": "private.txt\n"])
