@@ -4,13 +4,61 @@ import ShepherdProtocol
 
 /// Evidence captured with one exact `.done` status on the server queue. The assistant text itself never leaves the
 /// thread state; only the classification needed by Orchestrator work and the completion identity are carried onward.
+struct OrchestratorRPCIdentity: Equatable, Sendable {
+    let lifetime: String
+    let turnSequence: Int
+    let completedAt: Double?
+    let running: Bool
+
+    func namesSameTurn(as other: Self) -> Bool {
+        lifetime == other.lifetime && turnSequence == other.turnSequence && completedAt == other.completedAt
+    }
+}
+
+struct OrchestratorTurnCompletionKey: Hashable, Sendable {
+    let rpcLifetime: String?
+    let sequence: Int?
+    let completedAt: Double?
+
+    func follows(_ previous: Self) -> Bool {
+        guard rpcLifetime == previous.rpcLifetime else { return rpcLifetime != nil }
+        if let sequence {
+            if let previousSequence = previous.sequence { return sequence > previousSequence }
+            if let previousStamp = previous.completedAt, let stamp = completedAt { return stamp >= previousStamp }
+            return true
+        }
+        guard previous.sequence == nil else { return false }
+        if let previousStamp = previous.completedAt, let stamp = completedAt { return stamp > previousStamp }
+        return self != previous
+    }
+}
+
 struct OrchestratorTurnCompletion: Sendable {
+    let rpcLifetime: String?
     let turnSequence: Int?
     let completedAt: Double?
     let failure: TurnFailure?
     let quotaExhaustion: Bool
     /// Exact successful reply from this settled turn. Omitted for failures and quota notices.
     let assistantText: String?
+
+    init(rpcLifetime: String? = nil, turnSequence: Int?, completedAt: Double?, failure: TurnFailure?,
+         quotaExhaustion: Bool, assistantText: String?) {
+        self.rpcLifetime = rpcLifetime
+        self.turnSequence = turnSequence
+        self.completedAt = completedAt
+        self.failure = failure
+        self.quotaExhaustion = quotaExhaustion
+        self.assistantText = assistantText
+    }
+
+    func matches(_ live: OrchestratorRPCIdentity?) -> Bool {
+        if let rpcLifetime {
+            guard let live, live.lifetime == rpcLifetime else { return false }
+        }
+        if let turnSequence, live?.turnSequence != turnSequence { return false }
+        return true
+    }
 }
 
 // An Orchestrator is an ordinary thread whose record says so (`Agent.orchestrator`). What it dispatches is `OrchestratorDesk`'s.
@@ -81,13 +129,27 @@ extension SessionServer {
         await enqueueValue { self.rpcThread(forAgent: agentID)?.turnSequence }
     }
 
+    func currentOrchestratorRPCIdentity(_ agentID: AgentID) async -> OrchestratorRPCIdentity? {
+        await enqueueValue { self.currentOrchestratorRPCIdentityOnQueue(agentID) }
+    }
+
+    /// Server-queue identity for an exact completion or a safe continuation fence.
+    func currentOrchestratorRPCIdentityOnQueue(_ agentID: AgentID) -> OrchestratorRPCIdentity? {
+        guard let thread = rpcThread(forAgent: agentID) else { return nil }
+        let completedAt = store.state.agents.first { $0.id == agentID }?.completedAt
+        return OrchestratorRPCIdentity(lifetime: thread.generation, turnSequence: thread.turnSequence,
+                                       completedAt: completedAt, running: thread.running)
+    }
+
     /// The live setting, after the thread has accepted a model change. Pi keeps it on its RPC
     /// thread; other harnesses also persist it to the agent record from `onSettingChanged`.
     func currentThreadModel(_ agentID: AgentID) async -> String? {
-        await enqueueValue { self.currentThreadModelOnQueue(agentID) }
+        await enqueueValue {
+            self.currentThreadModelOnQueue(agentID)
+        }
     }
 
-    /// Server-queue form for authorization that runs at peer receipt or actual dispatch.
+    /// Server queue: model evidence for a delivery or fallback guard that must run beside dispatch admission.
     func currentThreadModelOnQueue(_ agentID: AgentID) -> String? {
         guard let agent = store.state.agents.first(where: { $0.id == agentID }) else { return nil }
         let model = agent.runsOnPi ? rpcThread(forAgent: agentID)?.model : agent.model
@@ -114,7 +176,6 @@ extension SessionServer {
         if let expectedTurnSequence, await currentTurnSequence(agentID) != expectedTurnSequence {
             throw OrchestratorRefusal("The work changed before its model could be switched.")
         }
-        guard authorization() else { throw OrchestratorRefusal("The work changed before its model could be switched.") }
         // Orchestrator models use the offered catalog (bare means Pi), whereas a native bare pick stays on the thread's harness.
         let picked = AgentEngine.parse(model)
         if case .failure(_, let message) = try await nativeThreadAuthorized(agentID: agentID, request: .setModel(

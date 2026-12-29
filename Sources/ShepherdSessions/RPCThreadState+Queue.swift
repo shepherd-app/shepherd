@@ -246,13 +246,17 @@ extension RPCThreadState {
     }
 
     private func discardStaleAuthorizedItems() -> Bool {
-        let stale = Set(items.filter { item in
+        let stale = items.filter { item in
             guard let ids = item.authorizationIDs, !ids.isEmpty else { return false }
             return !queueAuthorization([item])()
-        }.map(\.entry.id))
-        guard !stale.isEmpty else { return false }
-        items.removeAll { stale.contains($0.entry.id) }
-        deleted.removeAll { stale.contains($0.item.entry.id) }
+        }
+        let staleIDs = Set(stale.map(\.entry.id))
+        guard !staleIDs.isEmpty else { return false }
+        items.removeAll { staleIDs.contains($0.entry.id) }
+        deleted.removeAll { staleIDs.contains($0.item.entry.id) }
+        for item in stale where isAutomation(item) {
+            onAutomationDeliveryFailed?(item.entry.id, "delivery_changed", AutomationDeliveryReview.changed)
+        }
         pruneQueuedAuthorizations()
         parentInputWithdrawn()
         return true
@@ -384,9 +388,8 @@ extension RPCThreadState {
             }
             dispatch(id: id, text: text, context: context, images: images, parts: nil, items: [], designPayloads: designPayloads,
                      elements: elements, fleetResultID: fleetResultID, isAutomationDelivery: automationSend,
-                     workReportBatch: workReportBatch,
-                     authorizationIDs: authorizationID.map { [$0] } ?? [], review: review, authorization: authorized,
-                     completion: completion)
+                     workReportBatch: workReportBatch, authorizationIDs: authorizationID.map { [$0] } ?? [],
+                     review: review, authorization: authorized, completion: completion)
             return
         }
         var item = preparedItem ?? QueueItem(
@@ -1003,9 +1006,10 @@ extension RPCThreadState {
     /// treats it as a plain prompt. A fenced design record (`context`) goes ahead of the text.
     func dispatch(id: UUID, text: String, context: String? = nil, images: [NativeImage], parts: [NativeQueuePart]?, items batch: [QueueItem],
                   designPayloads: [UUID] = [], elements: [BrowserElement] = [], delivery: RPCStreamingBehavior = .followUp, expiresAt: Double? = nil,
-                  fleetResultID: UUID? = nil, isAutomationDelivery: Bool = false, workReportBatch: NativeWorkReportBatch? = nil,
-                  authorizationIDs: [UUID] = [], review: ReviewDispatch? = nil,
-                  authorization: @escaping @Sendable () -> Bool = { true }, preparedAt: Double? = nil,
+                  fleetResultID: UUID? = nil, isAutomationDelivery: Bool = false,
+                  workReportBatch: NativeWorkReportBatch? = nil, authorizationIDs: [UUID] = [],
+                  review: ReviewDispatch? = nil, authorization: @escaping @Sendable () -> Bool = { true },
+                  preparedAt: Double? = nil,
                   completion: @escaping (NativeThreadResult) -> Void) {
         let boundaryExpired = NativeThreadResult.failure(code: "boundary_expired", message: "Queue delivery timed out before the next turn. Resume the queue to try again.")
         guard expiresAt.map({ $0.isFinite && $0 > Date().timeIntervalSince1970 * 1000 }) ?? true else {
@@ -1056,9 +1060,8 @@ extension RPCThreadState {
                 self.dispatch(id: id, text: text, context: context, images: images, parts: parts, items: batch,
                               designPayloads: designPayloads, elements: elements, delivery: delivery, expiresAt: expiresAt,
                               fleetResultID: fleetResultID, isAutomationDelivery: automationSend,
-                              workReportBatch: workReportBatch,
-                              authorizationIDs: authorizationIDs, review: review, authorization: authorization,
-                              preparedAt: sentAt, completion: completion)
+                              workReportBatch: workReportBatch, authorizationIDs: authorizationIDs,
+                              review: review, authorization: authorization, preparedAt: sentAt, completion: completion)
             }
             return
         }

@@ -332,7 +332,9 @@ extension SessionServer {
               let lead = owner.orchestrator, let work = lead.work(of: thread), let target = work.reviews,
               !lead.stopped, work.expectsReview(operation) else { return }
         // Partial or aborted output isn't a finding. Leave failure handling to the desk.
-        let failed = ["error", "aborted", "length"].contains(reply?.stopReason ?? "")
+        let body = reply?.texts.joined(separator: "\n") ?? ""
+        let quotaOnly = reply?.stopReason == "stop" && ProviderLimit.isQuotaExhaustion(body)
+        let failed = quotaOnly || ["error", "aborted", "length"].contains(reply?.stopReason ?? "")
         let archive = work.reviewArchive ?? lead[target]?.reviewArchive ?? UUID()
         // Commit the intent before handing bytes to the file queue. The newest token
         // covers every earlier outstanding write (FIFO); only its own rename may clear it.
@@ -358,7 +360,6 @@ extension SessionServer {
         pendingReports[thread, default: 0] += 1
         reportFiles.async {
             let saved: Bool
-            let body = reply?.texts.joined(separator: "\n") ?? ""
             do {
                 guard let reply, reply.role == "assistant", reply.display != false, reply.stopReason == "stop",
                       !reply.content.contains(where: { if case .toolCall = $0 { true } else { false } }) else {
