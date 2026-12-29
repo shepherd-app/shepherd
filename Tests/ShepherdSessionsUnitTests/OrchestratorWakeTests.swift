@@ -24,6 +24,7 @@ import ShepherdCore
         let other = AgentID()
         try lead.add(.init(title: "B", brief: "Make", spaceID: space), at: now)
         _ = lead.claim(2, thread: other, branch: "b", at: now)
+        _ = lead.started(2, thread: other, model: nil)
         lead.turnFailed(other, "Failed", at: now)
         var restored = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
         let replay = try #require(OrchestratorWake.reserve(&restored, reconcile: true, newID: UUID()))

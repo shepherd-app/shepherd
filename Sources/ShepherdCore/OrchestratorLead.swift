@@ -140,7 +140,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
 
     /// Waiting work that nothing holds back, in the order it was asked for. There is no limit on how much runs at once.
     public var startable: [OrchestratorWork] {
-        stopped ? [] : work.filter { $0.state == .waiting && blocker(of: $0) == nil }
+        stopped ? [] : work.filter { $0.state == .waiting && $0.threadID == nil && blocker(of: $0) == nil }
     }
 
     /// The first thing `item` waits for, in words, or nil. Work it follows need not be merged, but a turn that ended on
@@ -188,7 +188,8 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     /// Asked again as its thread is about to be made: false when it must not start after all. The thread is recorded before it
     /// exists, so nothing it does can come first; the brief stays until it does.
     public mutating func claim(_ id: Int, thread: AgentID, branch: String?, reviewToken: UUID? = nil, at now: Date) -> Bool {
-        guard !stopped, let index = index(id), work[index].state == .waiting, blocker(of: work[index]) == nil else { return false }
+        guard !stopped, let index = index(id), work[index].state == .waiting, work[index].threadID == nil,
+              blocker(of: work[index]) == nil else { return false }
         // The host replays this mutation before committing. Reuse the first reviewer's
         // already allocated identity so the archive is stable across replay and new heads.
         if let target = work[index].reviews, let parent = self.index(target) {
@@ -199,32 +200,70 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         }
         work[index].threadID = thread
         work[index].branch = branch
-        work[index].set(.working, "", at: now)
+        work[index].set(.waiting, "Starting thread", at: now)
         return true
     }
 
-    /// Its thread exists and has the brief. False when it was stopped meanwhile: that thread must go.
+    /// The launch admitted this model for the reserved thread. The brief still waits for a confirmed turn.
+    public mutating func admitted(_ id: Int, thread: AgentID, model: String?) {
+        guard let index = index(id), work[index].threadID == thread, work[index].isPending, let model else { return }
+        work[index].model = model
+    }
+
+    /// Only a matching first turn consumes the brief. A fast completion must not be reopened.
     public mutating func started(_ id: Int, thread: AgentID, model: String?) -> Bool {
         guard let index = index(id), work[index].threadID == thread else { return false }
+        if work[index].state == .waiting || work[index].state == .needsYou {
+            work[index].set(.working, "", at: work[index].updatedAt)
+            updates.removeAll { $0.work == id }
+        }
         if let model { work[index].model = model }
         work[index].brief = nil
         return true
     }
 
-    public mutating func couldNotStart(_ id: Int, thread: AgentID, _ reason: String, at now: Date) {
-        guard let index = index(id), work[index].threadID == thread else { return }
-        work[index].threadID = nil
+    /// A command may finish without any model turn or transcript to read.
+    public mutating func handled(_ thread: AgentID, model: String?, at now: Date) {
+        guard let index = work.firstIndex(where: { $0.threadID == thread }),
+              [.waiting, .needsYou].contains(work[index].state) else { return }
+        work[index].model = model ?? work[index].model
+        work[index].brief = nil
+        work[index].set(.done, OrchestratorUpdate.commandHandled, at: now)
+        tell(work[index].id, .finished, OrchestratorUpdate.commandHandled, at: now)
+    }
+
+    public mutating func couldNotStart(_ id: Int, thread: AgentID, _ reason: String, keepThread: Bool = false, at now: Date) {
+        guard let index = index(id), work[index].threadID == thread,
+              [.waiting, .working, .needsYou].contains(work[index].state) else { return }
         work[index].reviewOperations = nil
-        work[index].branch = nil
+        work[index].reviewSending = nil
+        if keepThread {
+            // The thread owns any unread opening. A retained failure must never
+            // look like a provisioning claim to a later tick or another host.
+            work[index].brief = nil
+        } else {
+            work[index].threadID = nil
+            work[index].branch = nil
+        }
         work[index].set(.failed, reason, at: now)
         tell(id, .failed, reason, at: now)
     }
 
-    /// A new message went to its thread: it is being worked on again.
+    /// A delivered follow-up is not evidence of a running turn.
+    public mutating func pending(_ thread: AgentID, _ detail: String, at now: Date) {
+        guard !stopped, let index = work.firstIndex(where: { $0.threadID == thread }),
+              work[index].state != .merged else { return }
+        if work[index].state == .failed { work[index].brief = nil } // Legacy retained failures.
+        work[index].set(.waiting, detail, at: now)
+        updates.removeAll { $0.work == work[index].id }
+    }
+
+    /// Confirmed turn activity.
     public mutating func resumed(_ id: Int, at now: Date) throws(OrchestratorRefusal) {
         guard let index = index(id) else { throw OrchestratorRefusal("There is no W\(id).") }
         guard work[index].threadID != nil else { throw OrchestratorRefusal("W\(id) has no thread to write to\(work[index].state == .waiting ? " yet." : ": it was closed. Start new work instead.")") }
         invalidateReview(of: id)
+        work[index].brief = nil
         work[index].set(.working, "", at: now)
         updates.removeAll { $0.work == id }
     }
@@ -294,7 +333,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         if let pullRequest { pullRequestSeen(thread, pullRequest, at: now) }
         guard let index = work.firstIndex(where: { $0.threadID == thread }) else { return }
         // A person writing in the thread of work that is already settled changes nothing here.
-        guard work[index].state == .working || work[index].state == .needsYou else { return }
+        guard [.working, .needsYou, .waiting].contains(work[index].state) else { return }
         let change = work[index].kind == .change
         work[index].reviewOperations = nil
         work[index].set(change ? .inReview : .done, OrchestratorWork.firstLine(text), at: now)
@@ -337,7 +376,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
 
     /// Only the person can move it on (a question in its thread, or a limit with no approved model left).
     public mutating func needsPerson(_ thread: AgentID, _ reason: String, tellLead: Bool, at now: Date) {
-        guard let index = work.firstIndex(where: { $0.threadID == thread }), work[index].state == .working || work[index].state == .failed else { return }
+        guard let index = work.firstIndex(where: { $0.threadID == thread }), [.working, .waiting, .failed].contains(work[index].state) else { return }
         work[index].set(.needsYou, OrchestratorWork.firstLine(reason), at: now)
         if tellLead { tell(work[index].id, .needsYou, reason, at: now) }
     }
@@ -346,8 +385,9 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     public mutating func workingAgain(_ thread: AgentID, at now: Date) {
         guard let index = work.firstIndex(where: { $0.threadID == thread }),
               work[index].reviews == nil || work[index].reviewOperations?.isEmpty == false,
-              [.needsYou, .failed, .inReview].contains(work[index].state) else { return }
+              [.waiting, .needsYou, .failed, .inReview].contains(work[index].state) else { return }
         invalidateReview(of: work[index].id)
+        work[index].brief = nil
         work[index].set(.working, "", at: now)
     }
 
@@ -469,15 +509,19 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     }
 
     /// Stops everything: waiting work never starts. Returns the threads to stop.
-    public mutating func stop(at now: Date) -> [AgentID] {
+    public mutating func stop(bound: Set<AgentID> = [], at now: Date) -> [AgentID] {
         stopped = true
         updates.removeAll()
         var threads: [AgentID] = []
-        for index in work.indices where [.waiting, .working].contains(work[index].state) || work[index].reviewSending != nil {
+        for index in work.indices where [.waiting, .working].contains(work[index].state)
+            || (work[index].state == .needsYou && work[index].brief != nil) || work[index].reviewSending != nil {
             work[index].reviewSending = nil
             work[index].reviewOperations = nil
             // One still being made has nothing to stop: `started` refuses it, and a resume starts it afresh.
-            if work[index].brief != nil { work[index].threadID = nil } else if let thread = work[index].threadID { threads.append(thread) }
+            if let thread = work[index].threadID {
+                if work[index].brief != nil && !bound.contains(thread) { work[index].threadID = nil }
+                else { threads.append(thread) }
+            }
             work[index].set(.stopped, Self.stoppedByPerson, at: now)
         }
         return threads
@@ -564,6 +608,7 @@ public struct OrchestratorUpdate: Codable, Hashable, Sendable {
     public enum Kind: String, Codable, Sendable { case finished, failed, needsYou, quiet }
     /// The end of a long message is what says how it went.
     public static let textLimit = 6000
+    public static let commandHandled = "Opening command completed without starting a model turn."
 
     public var work: Int
     public var kind: Kind
@@ -636,6 +681,8 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     public var kind: Kind
     public var spaceID: SpaceID
     public private(set) var state: State = .waiting
+    /// Compatible with old readers: a reserved thread distinguishes starting from queued.
+    public var isPending: Bool { state == .waiting && threadID != nil }
     /// One line on where it is, or how it ended. Empty when the state says it all.
     public var detail = ""
     /// The thread doing it; nil before it starts and after it is closed.

@@ -105,6 +105,19 @@ enum OrchestratorFallbackCheckpoint: Equatable, Sendable {
     case beforeDelivery(String)
 }
 
+private enum CreatedLaunchAdmission: Sendable {
+    case admitted(OrchestratorWork)
+    case progressed(OrchestratorWork)
+    case revoked
+}
+
+private enum MissingStartupReceiptResolution: Sendable {
+    case stopOwned
+    case noWorker
+    case progressed
+    case revoked
+}
+
 /// Runs every Orchestrator's work (`Agent.orchestrator`): starts a thread per piece of work, each on its own branch in its own
 /// worktree, tells the lead when one finishes or needs something, moves work off a limited provider, and closes threads GitHub says
 /// are merged. The lead and its workers are ordinary threads, so everything else about them (tools, Stop, limits, recovery after a
@@ -125,6 +138,12 @@ final class OrchestratorDesk {
     let deliveryFence = OrchestratorDeliveryFence()
     var fallbackCheckpoint: (@MainActor @Sendable (OrchestratorFallbackCheckpoint) async -> Void)?
     var leadSaveCheckpoint: (@MainActor @Sendable (AgentID) async -> Void)?
+    /// Test hook between a worker's opening receipt and the durable lead confirmation.
+    var beforeOpeningCommit: (@MainActor (AgentID) async -> Void)?
+    /// Test hook after Stop closes delivery authority and before its state commit.
+    var beforeStopCommit: (@MainActor () async -> Void)?
+    /// Threads whose turn was seen running in this host's run: only the end of one of those is news.
+    private var working: Set<AgentID> = []
     /// The newest completion accepted per worker. A newer turn can finish while an older completion is suspended.
     private var latestCompletion: [AgentID: OrchestratorTurnCompletionKey] = [:]
     private var lastSeen: [AgentID: Date] = [:]
@@ -154,6 +173,7 @@ final class OrchestratorDesk {
     }
     private var approvals: [AgentID: [OrchestratorWork: Approval]] = [:]
     private var pumping: Set<AgentID> = []
+    private var pumpGeneration: [AgentID: UUID] = [:]
     private var pumpAgain: Set<AgentID> = []
     private var telling: Set<AgentID> = []
     /// Test seam for a harness that replies before delivery has returned to the desk.
@@ -188,6 +208,12 @@ final class OrchestratorDesk {
             completed?(id, completion)
             MainActor.assumeIsolated { self?.turnCompleted(id, completion) }
         }
+        let exited = server.onSessionExited
+        server.onSessionExited = { [weak self] session, result in
+            exited?(session, result)
+            guard result.keepsAgent, result.startProblem != nil else { return }
+            MainActor.assumeIsolated { self?.workerExited(session) }
+        }
         if tookOver { takeOver() }
         ticker = Task { [weak self] in
             while !Task.isCancelled {
@@ -203,24 +229,67 @@ final class OrchestratorDesk {
     /// builds changed over, or while the last one was asking GitHub about it, is heard now: nothing else would ever report it.
     private func takeOver() {
         for agent in leads {
-            for item in agent.orchestrator?.work ?? [] where item.state == .working && item.brief == nil {
-                guard let thread = item.threadID, let status = server.state.agents.first(where: { $0.id == thread })?.status else { continue }
-                switch status {
-                case .working, .blocked: cancelContinuation(thread)
-                case .done:
-                    cancelContinuation(thread)
-                    let stamp = server.state.agents.first(where: { $0.id == thread })?.completedAt
-                    let completion = OrchestratorTurnCompletion(turnSequence: nil, completedAt: stamp,
-                                                                failure: nil, quotaExhaustion: false, assistantText: nil)
-                    latestCompletion[thread] = OrchestratorTurnCompletionKey(rpcLifetime: nil, sequence: nil, completedAt: stamp)
-                    Task { await turnEnded(thread, completion, lead: agent.id, work: item.id) }
-                case .idle: break
+            for item in agent.orchestrator?.work ?? [] {
+                guard let thread = item.threadID,
+                      let worker = server.state.agents.first(where: { $0.id == thread }) else { continue }
+                if item.brief != nil {
+                    guard item.state == .working || item.isPending || item.state == .needsYou else { continue }
+                    switch worker.status {
+                    case .working, .blocked: working.insert(thread)
+                    case .done, .idle:
+                        Task { await recoverSettled(thread, item: item, worker: worker, lead: agent.id) }
+                    }
+                } else if item.state == .working {
+                    let workUpdatedAt = item.updatedAt.timeIntervalSince1970 * 1000
+                    let completionIsStale = worker.lastFailure == nil
+                        && worker.completedAt.map { $0 <= workUpdatedAt } == true
+                    switch worker.status {
+                    case .working, .blocked:
+                        cancelContinuation(thread)
+                        working.insert(thread)
+                        continued.insert(thread)
+                    case .done:
+                        if completionIsStale {
+                            if interrupted[thread] == nil && item.continuation == nil {
+                                cancelContinuation(thread)
+                                Task { await markContinuationPending(item, thread: thread, lead: agent.id) }
+                            }
+                        } else if worker.lastFailure != nil {
+                            cancelContinuation(thread)
+                            Task { await recoverSettled(thread, item: item, worker: worker, lead: agent.id) }
+                        } else {
+                            cancelContinuation(thread)
+                            let completion = OrchestratorTurnCompletion(turnSequence: nil, completedAt: worker.completedAt,
+                                                                        failure: nil, quotaExhaustion: false, assistantText: nil)
+                            latestCompletion[thread] = OrchestratorTurnCompletionKey(rpcLifetime: nil, sequence: nil,
+                                                                                     completedAt: worker.completedAt)
+                            Task { await turnEnded(thread, completion, lead: agent.id, work: item.id) }
+                        }
+                    case .idle:
+                        if worker.lastFailure != nil || worker.completedAt.map({ $0 > workUpdatedAt }) == true {
+                            Task { await recoverSettled(thread, item: item, worker: worker, lead: agent.id) }
+                        } else if interrupted[thread] == nil && item.continuation == nil {
+                            Task { await markContinuationPending(item, thread: thread, lead: agent.id) }
+                        }
+                    }
                 }
             }
         }
     }
 
     private var leads: [Agent] { server.state.agents.filter { $0.orchestrator != nil } }
+
+    private func markContinuationPending(_ item: OrchestratorWork, thread: AgentID, lead id: AgentID) async {
+        do {
+            try await change(id) { lead, now in
+                guard !lead.stopped, lead[item.id] == item else { return }
+                lead.pending(thread, "Waiting for the continuation", at: now)
+            }
+        } catch {
+            ShepherdLog.warning("orchestrator \(id): interrupted continuation could not be saved: \(error)")
+        }
+    }
+
     private func lead(_ id: AgentID) -> OrchestratorLead? { server.state.agents.first { $0.id == id }?.orchestrator }
     private func leadID(of thread: AgentID) -> AgentID? { leads.first { $0.orchestrator?.work(of: thread) != nil }?.id }
 
@@ -236,6 +305,23 @@ final class OrchestratorDesk {
             await before?.value
             await checkpoint?(id)
             return try await Self.save(id, on: server) { try body(&$0, now) }
+        }
+        saving = Task { _ = await save.result }
+        return try await save.value
+    }
+
+    /// A state-aware change lets first-turn and restart recovery compare the worker evidence in the same commit as the lead row.
+    @discardableResult
+    private func changeState<T: Sendable>(_ id: AgentID,
+                                          _ body: @escaping @Sendable (inout OrchestratorLead, inout ShepherdState, Date) throws -> T) async throws -> T {
+        deliveryFence.beginLeadChange(id)
+        defer { deliveryFence.endLeadChange(id) }
+        let before = saving, now = Date()
+        let checkpoint = leadSaveCheckpoint
+        let save = Task { @MainActor [server] in
+            await before?.value
+            await checkpoint?(id)
+            return try await Self.saveState(id, on: server) { lead, state in try body(&lead, &state, now) }
         }
         saving = Task { _ = await save.result }
         return try await save.value
@@ -263,9 +349,41 @@ final class OrchestratorDesk {
         }
     }
 
+    private static func saveState<T: Sendable>(_ id: AgentID, on server: SessionServer,
+                                                _ body: @escaping @Sendable (inout OrchestratorLead, inout ShepherdState) throws -> T) async throws -> T {
+        var attempt = 1
+        while true {
+            do {
+                return try await server.commitStateOffQueue { state in
+                    guard let index = state.agents.firstIndex(where: { $0.id == id }), var lead = state.agents[index].orchestrator else {
+                        throw OrchestratorRefusal("This thread is not an Orchestrator.")
+                    }
+                    let answer = try body(&lead, &state)
+                    state.agents[index].orchestrator = lead
+                    return answer
+                }
+            } catch SessionServerError.persistFailed(let reason) {
+                guard attempt < saveAttempts else { throw SessionServerError.persistFailed(reason) }
+                try await Task.sleep(for: .milliseconds(100 * attempt))
+                attempt += 1
+            }
+        }
+    }
+
     /// `change` for something that happened rather than something asked for: a lead deleted meanwhile is no failure.
     private func note(_ id: AgentID, _ body: @escaping @Sendable (inout OrchestratorLead, Date) -> Void) async {
         do { try await change(id) { body(&$0, $1) } } catch { ShepherdLog.warning("orchestrator \(id): \(error)") }
+    }
+
+    /// Testable serialization point for state changes that must follow earlier desk writes.
+    func enqueueSave(_ operation: @escaping @MainActor () async throws -> Void) -> Task<Void, any Error> {
+        let before = saving
+        let save = Task { @MainActor in
+            await before?.value
+            try await operation()
+        }
+        saving = Task { _ = await save.result }
+        return save
     }
 
     // MARK: The lead's tools
@@ -408,7 +526,12 @@ final class OrchestratorDesk {
             case .unavailable:
                 throw OrchestratorRefusal("W\(work)'s thread could not be started, so it did not get this. Try again in a moment, or dispatch new work from its branch.")
             }
-            if reservation == nil { try await change(id) { lead, now in try lead.resumed(work, at: now) } }
+            if reservation == nil {
+                try await change(id) { lead, now in
+                    guard lead[work] == item else { return }
+                    lead.pending(thread, "Waiting for the continuation", at: now)
+                }
+            }
             lastSeen[thread] = Date()
             return "Sent to W\(work)."
         case .finish(let work, let outcome, let note):
@@ -478,13 +601,20 @@ final class OrchestratorDesk {
 
     func stop(_ id: AgentID) async throws {
         deliveryFence.stop(id)
+        if let hook = beforeStopCommit { await hook() }
         let threads: [AgentID]
         do {
-            threads = try await change(id) { lead, now in lead.stop(at: now) }
+            threads = try await changeState(id) { lead, state, now in
+                let bound = Set(lead.work.compactMap(\.threadID).filter { thread in state.agents.contains { $0.id == thread } })
+                return lead.stop(bound: bound, at: now)
+            }
         } catch {
             deliveryFence.resume(id)
             throw error
         }
+        pumping.remove(id)
+        pumpGeneration[id] = nil
+        pumpAgain.remove(id)
         approvals[id] = nil
         await server.cancelOrchestratorDeliveries(authorizedBy: id)
         for thread in threads { server.stopThread(thread) }
@@ -521,9 +651,13 @@ final class OrchestratorDesk {
     /// Starts what may start. One pass at a time per lead; a request during one runs another after it.
     func pump(_ id: AgentID) {
         guard pumping.insert(id).inserted else { pumpAgain.insert(id); return }
+        let generation = UUID()
+        pumpGeneration[id] = generation
         Task {
             await startWork(id)
+            guard pumpGeneration[id] == generation else { return }
             pumping.remove(id)
+            pumpGeneration[id] = nil
             if pumpAgain.remove(id) != nil { pump(id) }
         }
     }
@@ -557,28 +691,26 @@ final class OrchestratorDesk {
         let thread = AgentID()
         let review = item.reviews.map { _ in ReviewDispatch(thread: thread, token: UUID()) }
         let branch = space.flatMap { GitWorktree.isRepo($0.path) ? "orchestrator/w\(item.id)-\(GitWorktree.generatedBranch())" : nil }
+        let assignment: OrchestratorWork
         do {
-            guard try await change(id, { lead, now in
-                guard lead[item.id] == item else { return false }
+            guard let claimed = try await change(id, { lead, now -> OrchestratorWork? in
+                guard lead[item.id] == item else { return nil }
                 // Its project is gone: fail inside this same mutation, so no running
                 // assignment is ever persisted on the way to the refusal.
                 guard let spaceName = space?.name else {
-                    guard lead.claim(item.id, thread: thread, branch: nil, reviewToken: review?.token, at: now) else { return false }
+                    guard lead.claim(item.id, thread: thread, branch: nil, reviewToken: review?.token, at: now) else { return nil }
                     lead.couldNotStart(item.id, thread: thread, "Its project was removed from Shepherd.", at: now)
-                    return false
+                    return nil
                 }
-                // No git checkout to start a constrained base from: claim and refuse atomically
-                // instead of starting silently in the project's live files. Decided here, on the
-                // fresh record, so a parent that just merged still starts — and anything undecided
-                // never launches. The recorded update goes out on the next trigger; telling now
-                // would start the lead's harness mid-pump and race sibling launches.
                 if branch == nil, let need = lead.base(of: item) ?? lead.requiredCommit(of: item) {
-                    guard lead.claim(item.id, thread: thread, branch: nil, reviewToken: review?.token, at: now) else { return false }
+                    guard lead.claim(item.id, thread: thread, branch: nil, reviewToken: review?.token, at: now) else { return nil }
                     lead.couldNotStart(item.id, thread: thread, "W\(item.id) must start from \(need), but \(spaceName) is not a git checkout.", at: now)
-                    return false
+                    return nil
                 }
-                return lead.claim(item.id, thread: thread, branch: branch, reviewToken: review?.token, at: now)
+                guard lead.claim(item.id, thread: thread, branch: branch, reviewToken: review?.token, at: now) else { return nil }
+                return lead[item.id]
             }) else { return }
+            assignment = claimed
         } catch {
             // Still waiting, so the next tick tries again.
             ShepherdLog.warning("orchestrator \(id): W\(item.id) could not be claimed: \(error)")
@@ -613,6 +745,10 @@ final class OrchestratorDesk {
             request.serviceTier = item.speed
             request.name = item.title
             request.agentID = thread
+            request.orchestratorCreationAuthorization = { state in
+                guard let lead = state.agents.first(where: { $0.id == id })?.orchestrator else { return false }
+                return !lead.stopped && lead[assignment.id] == assignment
+            }
             request.openingReview = review
             request.startedBy = StartedBy(agentID: id, agentTitle: sender.name, at: Date().timeIntervalSince1970 * 1000, depth: sender.threadDepth + 1,
                                           asksFirst: server.startsAskingThreads(sender, in: server.state))
@@ -629,13 +765,73 @@ final class OrchestratorDesk {
                 request.worktreeBase = current.base(of: item)
                 request.requiredBaseCommit = current.requiredCommit(of: item)
             }
-            _ = try await withCheckedThrowingContinuation { (done: CheckedContinuation<AgentID, Error>) in
+            let created = try await withCheckedThrowingContinuation { (done: CheckedContinuation<AgentID, Error>) in
                 create(request) { done.resume(with: $0.mapError { $0 as Error }) }
             }
-            if (try? await change(id, { lead, _ in lead.started(item.id, thread: thread, model: model) })) != true {
-                // The assignment disappeared during launch. Stop, but without a live
-                // assignment we cannot prove the checkout safe for automatic deletion.
-                server.stopThread(thread)
+            guard created == thread else { throw OrchestratorRefusal("The worker creation callback returned a different thread.") }
+            // Receipt ownership transfers before the lead save. If that save exhausts retries, keep
+            // supervising this exact process instead of failing it while its opening may still run.
+            let receipt = server.takeStartupReceipt(for: thread)
+            let admission: CreatedLaunchAdmission
+            do {
+                admission = try await change(id) { lead, _ in
+                    guard !lead.stopped, let current = lead[item.id], current.threadID == thread else { return .revoked }
+                    guard current == assignment, current.isPending else { return .progressed(current) }
+                    lead.admitted(item.id, thread: thread, model: model)
+                    guard let admitted = lead[item.id] else { return .revoked }
+                    return .admitted(admitted)
+                }
+            } catch {
+                let reason = "The worker was created, but launch admission could not be saved. Delivery is uncertain; inspect the worker before retrying."
+                guard let receipt else {
+                    let workerExists = server.state.agents.contains { $0.id == thread }
+                    await reconcileMissingStartupReceipt(itemID: item.id, expected: assignment, thread: thread,
+                                                         lead: id, workerExists: workerExists, reason: reason)
+                    return
+                }
+                guard let supervision = await retainCreatedLaunchAfterAdmissionFailure(itemID: item.id, assignment: assignment,
+                                                                                       thread: thread, lead: id, reason: reason) else {
+                    stopCreatedLaunchIfUnowned(thread, by: id)
+                    return
+                }
+                guard supervision.work.threadID == thread, lead(id)?.stopped != true else {
+                    stopCreatedLaunchIfUnowned(thread, by: id)
+                    return
+                }
+                if supervision.warningRecorded { tell(id) }
+                if supervision.observeReceipt {
+                    Task { @MainActor [weak self] in
+                        await self?.observeOpening(item: item, assignment: supervision.work, receipt: receipt,
+                                                   thread: thread, lead: id, model: supervision.work.model ?? model)
+                    }
+                }
+                return
+            }
+            let current: OrchestratorWork
+            switch admission {
+            case .admitted(let work): current = work
+            case .progressed:
+                // A same-thread completion or approved fallback already owns the opening. Its observer
+                // must not replay the original receipt and start that completion a second time.
+                return
+            case .revoked:
+                stopCreatedLaunchIfUnowned(thread, by: id)
+                return
+            }
+            guard current.threadID == thread else {
+                stopCreatedLaunchIfUnowned(thread, by: id)
+                return
+            }
+            guard let receipt else {
+                let workerExists = server.state.agents.contains { $0.id == thread }
+                await reconcileMissingStartupReceipt(itemID: item.id, expected: current, thread: thread,
+                                                     lead: id, workerExists: workerExists,
+                                                     reason: "No first-turn receipt was recorded. Delivery is uncertain; inspect the worker before retrying.")
+                return
+            }
+            Task { @MainActor [weak self] in
+                await self?.observeOpening(item: item, assignment: current, receipt: receipt,
+                                           thread: thread, lead: id, model: current.model ?? model)
             }
         } catch {
             // A checkout the base check refused is the parent's doing, not this work's: hold it and invalidate the
@@ -659,6 +855,292 @@ final class OrchestratorDesk {
         }
     }
 
+    private func stopCreatedLaunchIfUnowned(_ thread: AgentID, by leadID: AgentID) {
+        let stopped = lead(leadID)?.stopped == true
+        let owned = leads.contains { $0.orchestrator?.work(of: thread) != nil }
+        let ownedByLead = lead(leadID)?.work(of: thread) != nil
+        if !owned || (stopped && ownedByLead) { server.stopThread(thread) }
+    }
+
+    /// A failed admission write is an uncertain save, not proof that the worker failed. Keep the opening
+    /// pending and person-visible while the already-captured receipt supervises its eventual outcome.
+    private func retainCreatedLaunchAfterAdmissionFailure(itemID: Int, assignment: OrchestratorWork,
+                                                           thread: AgentID, lead id: AgentID, reason: String) async -> (work: OrchestratorWork, observeReceipt: Bool, warningRecorded: Bool)? {
+        do {
+            return try await change(id) { lead, now in
+                guard !lead.stopped, let current = lead[itemID], current.threadID == thread else { return nil }
+                if current == assignment && current.isPending {
+                    lead.needsPerson(thread, reason, tellLead: true, at: now)
+                    guard let retained = lead[itemID] else { return nil }
+                    return (retained, true, true)
+                }
+                return (current, false, false)
+            }
+        } catch {
+            ShepherdLog.warning("orchestrator \(id): launch admission failed and uncertainty could not be saved: \(error)")
+            guard let currentLead = lead(id), !currentLead.stopped,
+                  let current = currentLead[itemID], current.threadID == thread else { return nil }
+            return (current, current == assignment && current.isPending, false)
+        }
+    }
+
+    /// Without a receipt, fail closed only if the exact pending launch still owns the row. A live worker is
+    /// stopped and left needsYou with its thread attached; a same-thread completion/fallback wins unchanged.
+    private func reconcileMissingStartupReceipt(itemID: Int, expected: OrchestratorWork, thread: AgentID,
+                                                lead id: AgentID, workerExists: Bool, reason: String) async {
+        let resolution: MissingStartupReceiptResolution
+        do {
+            resolution = try await change(id) { lead, now in
+                guard !lead.stopped, let current = lead[itemID], current.threadID == thread else { return .revoked }
+                guard current == expected else { return .progressed }
+                if workerExists {
+                    lead.needsPerson(thread, reason, tellLead: true, at: now)
+                    return .stopOwned
+                }
+                lead.couldNotStart(itemID, thread: thread, reason, at: now)
+                return .noWorker
+            }
+        } catch {
+            ShepherdLog.warning("orchestrator \(id): missing startup receipt could not be recorded: \(error)")
+            guard lead(id)?.stopped != true,
+                  let current = lead(id)?[itemID], current.threadID == thread, current == expected else {
+                stopCreatedLaunchIfUnowned(thread, by: id)
+                return
+            }
+            if workerExists { server.stopThread(thread) }
+            await note(id) { lead, now in
+                guard !lead.stopped, lead[itemID] == expected else { return }
+                if workerExists { lead.needsPerson(thread, reason, tellLead: true, at: now) }
+                else { lead.couldNotStart(itemID, thread: thread, reason, at: now) }
+            }
+            tell(id)
+            return
+        }
+        switch resolution {
+        case .stopOwned:
+            server.stopThread(thread)
+            tell(id)
+        case .noWorker:
+            tell(id)
+        case .progressed:
+            break
+        case .revoked:
+            stopCreatedLaunchIfUnowned(thread, by: id)
+        }
+    }
+
+    /// Creation returns when the pane is bound. The buffered startup receipt, not that callback or a status label,
+    /// proves whether this opening started a turn.
+    private func observeOpening(item: OrchestratorWork, assignment: OrchestratorWork, receipt: AgentStartupReceipt,
+                                thread: AgentID, lead id: AgentID, model: String?) async {
+        var outcome: AgentStartupReceipt.Status?
+        for await status in receipt.updates {
+            switch status {
+            case .working, .handled, .failed, .cancelled: outcome = status
+            case .pending, .needsInput, .ready: continue
+            }
+        }
+        guard let outcome else {
+            await failOpening(item: assignment, thread: thread, session: receipt.sessionID, lead: id,
+                              reason: "The worker did not confirm its opening. Delivery is uncertain; inspect the worker before retrying.")
+            return
+        }
+        switch outcome {
+        case .working:
+            if let hook = beforeOpeningCommit { await hook(thread) }
+            let confirmedModel = ProviderLimit.confirmedModel(await server.currentThreadModel(thread), requested: model)
+            guard await confirmOpening(item: item, thread: thread, session: receipt.sessionID, lead: id, model: confirmedModel) else {
+                if let worker = server.state.agents.first(where: { $0.id == thread }),
+                   worker.lastFailure != nil || worker.completedAt != nil {
+                    await recoverSettled(thread, item: assignment, worker: worker, lead: id)
+                } else if lead(id)?.work(of: thread)?.threadID == thread {
+                    await failOpening(item: assignment, thread: thread, session: receipt.sessionID, lead: id,
+                                      reason: "The worker's opening could not be confirmed. Delivery is uncertain; inspect the worker before retrying.")
+                }
+                // A newer exact assignment may already own this worker (for example, a fast provider-limit
+                // completion moved it to an approved model). Stop only when no row still owns the thread.
+                if lead(id)?.work(of: thread)?.threadID != thread { server.stopThread(thread) }
+                return
+            }
+        case .handled:
+            let confirmedModel = ProviderLimit.confirmedModel(await server.currentThreadModel(thread), requested: model)
+            do {
+                let handled = try await changeState(id) { lead, state, now in
+                    guard !lead.stopped, lead[item.id] == assignment,
+                          Self.boundSession(thread, in: state) == receipt.sessionID else { return false }
+                    lead.handled(thread, model: confirmedModel, at: now)
+                    return true
+                }
+                if handled { tell(id) }
+            } catch { ShepherdLog.warning("orchestrator \(id): handled opening could not be saved: \(error)") }
+            return
+        case .failed(let reason):
+            if let worker = server.state.agents.first(where: { $0.id == thread }),
+               worker.lastFailure != nil || worker.completedAt != nil {
+                await recoverSettled(thread, item: assignment, worker: worker, lead: id)
+            } else {
+                let detail = reason.localizedCaseInsensitiveContains("retry")
+                    ? reason : "\(reason) Inspect the worker before retrying."
+                await failOpening(item: assignment, thread: thread, session: receipt.sessionID, lead: id, reason: detail)
+            }
+            return
+        case .cancelled:
+            await failOpening(item: assignment, thread: thread, session: receipt.sessionID, lead: id,
+                              reason: "The worker stopped before confirming its opening. Delivery is uncertain; inspect the worker before retrying.")
+            return
+        case .pending, .needsInput, .ready: return
+        }
+    }
+
+    private func failOpening(item: OrchestratorWork, thread: AgentID, session: SessionID, lead id: AgentID, reason: String) async {
+        do {
+            let changed = try await changeState(id) { lead, state, now in
+                guard !lead.stopped, lead[item.id] == item,
+                      Self.boundSession(thread, in: state) == session else { return false }
+                lead.couldNotStart(item.id, thread: thread, reason, keepThread: true, at: now)
+                return true
+            }
+            if changed { tell(id) }
+        } catch { ShepherdLog.warning("orchestrator \(id): opening failure could not be saved: \(error)") }
+    }
+
+    /// A first-turn receipt can race a durable completion or failure. Confirm only while the same reserved worker
+    /// still owns the row and no settled outcome has already superseded its opening.
+    private func confirmOpening(item: OrchestratorWork, thread: AgentID, session: SessionID,
+                                lead id: AgentID, model: String?) async -> Bool {
+        do {
+            return try await changeState(id) { lead, state, _ in
+                guard let work = lead[item.id], work.threadID == thread,
+                      [.waiting, .needsYou, .working].contains(work.state),
+                      let worker = state.agents.first(where: { $0.id == thread }),
+                      worker.lastFailure == nil, worker.completedAt == nil,
+                      Self.boundSession(thread, in: state) == session else { return false }
+                return lead.started(item.id, thread: thread, model: model)
+            }
+        } catch {
+            ShepherdLog.warning("orchestrator \(id): opening confirmation could not be saved: \(error)")
+            return false
+        }
+    }
+
+    /// Reconcile a settled worker from durable state. `lastFailure` is authoritative even when a completion stamp also exists.
+    private func recoverSettled(_ thread: AgentID, item: OrchestratorWork, worker: Agent, lead id: AgentID) async {
+        if worker.lastFailure == nil && worker.completedAt == nil {
+            let server = self.server
+            let running = await server.enqueueValue { @Sendable in server.rpcThread(forAgent: thread)?.running == true }
+            guard !running else {
+                working.insert(thread)
+                continued.insert(thread)
+                return
+            }
+        }
+        let session = Self.boundSession(thread, in: server.state)
+        if let reason = worker.lastFailure {
+            let completedAt = worker.completedAt
+            let status = worker.status
+            let accepted: Bool
+            do {
+                accepted = try await changeState(id) { lead, state, now in
+                    guard !lead.stopped, lead[item.id] == item,
+                          let current = state.agents.first(where: { $0.id == thread }),
+                          current.lastFailure == reason, current.completedAt == completedAt,
+                          current.status == status, current.status == .done || current.status == .idle,
+                          Self.boundSession(thread, in: state) == session else { return false }
+                    if item.brief != nil {
+                        if ProviderLimit.isLimit(reason) {
+                            guard lead.started(item.id, thread: thread, model: item.model) else { return false }
+                        } else if completedAt == nil {
+                            lead.couldNotStart(item.id, thread: thread,
+                                               "\(reason) Delivery is uncertain. Inspect the worker thread before retrying.",
+                                               keepThread: true, at: now)
+                        } else {
+                            guard lead.started(item.id, thread: thread, model: item.model) else { return false }
+                        }
+                    }
+                    if ProviderLimit.isLimit(reason) {
+                        return true
+                    }
+                    if completedAt == nil, item.brief != nil { return true }
+                    lead.turnFailed(thread, reason, at: now)
+                    return true
+                }
+            } catch {
+                ShepherdLog.warning("orchestrator \(id): settled failure could not be saved: \(error)")
+                return
+            }
+            guard accepted else { return }
+            if ProviderLimit.isLimit(reason) {
+                let completion = OrchestratorTurnCompletion(turnSequence: nil, completedAt: completedAt,
+                                                            failure: TurnFailure(message: reason), quotaExhaustion: false,
+                                                            assistantText: nil)
+                guard registerRecoveredCompletion(completion, for: thread) else { return }
+                _ = await moveOffLimit(thread, completion, lead: id, work: item.id)
+            } else {
+                tell(id)
+                pump(id)
+            }
+            return
+        }
+
+        guard let stamp = worker.completedAt else {
+            let now = Date()
+            do {
+                let refused = try await changeState(id) { lead, state, _ in
+                    guard !lead.stopped, lead[item.id] == item,
+                          let current = state.agents.first(where: { $0.id == thread }),
+                          current.lastFailure == nil, current.completedAt == nil,
+                          current.status == .done || current.status == .idle,
+                          Self.boundSession(thread, in: state) == session else { return false }
+                    lead.couldNotStart(item.id, thread: thread,
+                                       "No first-turn receipt was recorded. Delivery is uncertain; inspect the worker thread before retrying.",
+                                       keepThread: true, at: now)
+                    return true
+                }
+                if refused { tell(id) }
+            } catch { ShepherdLog.warning("orchestrator \(id): uncertain opening could not be saved: \(error)") }
+            return
+        }
+        let accepted: Bool
+        do {
+            accepted = try await changeState(id) { lead, state, _ in
+                guard !lead.stopped, lead[item.id] == item,
+                      let current = state.agents.first(where: { $0.id == thread }),
+                      current.lastFailure == nil, current.completedAt == stamp,
+                      current.status == .done || current.status == .idle,
+                      Self.boundSession(thread, in: state) == session else { return false }
+                guard lead.started(item.id, thread: thread, model: item.model) else { return false }
+                return true
+            }
+        } catch {
+            ShepherdLog.warning("orchestrator \(id): settled completion could not be saved: \(error)")
+            return
+        }
+        guard accepted else { return }
+        let completion = OrchestratorTurnCompletion(turnSequence: nil, completedAt: stamp,
+                                                    failure: nil, quotaExhaustion: false,
+                                                    assistantText: server.lastAssistantText(thread))
+        guard registerRecoveredCompletion(completion, for: thread) else { return }
+        await turnEnded(thread, completion, lead: id, work: item.id)
+    }
+
+    /// A completion recovered from durable thread state has no live turn sequence, but still needs
+    /// an identity before the ordinary completion path can apply it. Never replace sequenced or
+    /// newer evidence already observed by this desk.
+    private func registerRecoveredCompletion(_ completion: OrchestratorTurnCompletion, for agent: AgentID) -> Bool {
+        let key = OrchestratorTurnCompletionKey(rpcLifetime: completion.rpcLifetime,
+                                                sequence: completion.turnSequence, completedAt: completion.completedAt)
+        if let previous = latestCompletion[agent] {
+            guard key.follows(previous) else { return false }
+        }
+        latestCompletion[agent] = key
+        return true
+    }
+
+    nonisolated private static func boundSession(_ thread: AgentID, in state: ShepherdState) -> SessionID? {
+        guard let agent = state.agents.first(where: { $0.id == thread }), let pane = agent.paneID else { return nil }
+        return state.tabs.first { $0.id == agent.tabID }?.layout.leaf(withID: pane)?.sessionID
+    }
+
     /// After a checkout failed to start, the after-parents whose branch no longer has their verified commit. Each
     /// carries the evidence it was checked against, so fresher evidence recorded meanwhile is never invalidated.
     private func staleEvidence(_ item: OrchestratorWork, for id: AgentID) async -> [(work: Int, thread: AgentID, required: String)]? {
@@ -678,6 +1160,40 @@ final class OrchestratorDesk {
 
     // MARK: What threads do
 
+    /// A harness start failure belongs to the pane that owned the exiting session, never a later replacement.
+    private func workerExited(_ session: SessionID) {
+        let state = server.state
+        guard let thread = state.tabs.lazy.compactMap({ tab in
+            tab.layout.leaves.first(where: { $0.sessionID == session })?.agentID
+        }).first,
+        Self.boundSession(thread, in: state) == session else { return }
+        let hadRunningTurn = working.remove(thread) != nil
+        guard let worker = state.agents.first(where: { $0.id == thread }),
+              let id = leadID(of: thread), let item = lead(id)?.work(of: thread),
+              hadRunningTurn || item.brief != nil else { return }
+        let completedAtBeforeExit = worker.completedAt
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let changed = try await self.changeState(id) { lead, state, now in
+                    // The ordered `.working` save may have committed after the exit callback captured the row.
+                    guard !lead.stopped, let currentWork = lead[item.id],
+                          currentWork.threadID == thread, currentWork.createdAt == item.createdAt,
+                          currentWork.spaceID == item.spaceID, currentWork.branch == item.branch,
+                          currentWork == item || (item.state == .waiting && currentWork.state == .working),
+                          Self.boundSession(thread, in: state) == session,
+                          let current = state.agents.first(where: { $0.id == thread }),
+                          current.completedAt == completedAtBeforeExit else { return false }
+                    lead.couldNotStart(item.id, thread: thread,
+                                       "Worker stopped before reporting completion. Inspect the worker thread before retrying.",
+                                       keepThread: true, at: now)
+                    return true
+                }
+                if changed { self.tell(id) }
+            } catch { ShepherdLog.warning("orchestrator \(id): stopped worker could not be saved: \(error)") }
+        }
+    }
+
     private func statusChanged(_ agent: AgentID, _ status: AgentStatus, _ failure: TurnFailure?) {
         lastSeen[agent] = Date()
         if lead(agent) != nil {
@@ -688,18 +1204,26 @@ final class OrchestratorDesk {
         switch status {
         case .working:
             cancelContinuation(agent)
-            guard let state = lead(id)?.work(of: agent)?.state, state != .working else { return }
+            working.insert(agent)
+            continued.insert(agent)
+            guard let work = lead(id)?.work(of: agent), work.brief == nil, work.state != .working else { return }
             Task { await note(id) { lead, now in lead.workingAgain(agent, at: now) } }
         case .blocked:
             cancelContinuation(agent)
             Task {
                 let proof = await verifyCommit(agent, lead: id)
                 // The person answers in that thread; the lead can't, so it isn't woken for it.
-                await note(id) { lead, now in
-                    lead.needsPerson(agent, "Asked you a question in its thread", tellLead: false, at: now)
-                    _ = Self.record(proof, for: agent, in: &lead, at: now)
-                }
-                if case .verified = proof { pump(id) }
+                do {
+                    let changed = try await changeState(id) { lead, state, now in
+                        guard !lead.stopped,
+                              state.agents.first(where: { $0.id == agent })?.status == .blocked,
+                              lead.work(of: agent) != nil else { return false }
+                        lead.needsPerson(agent, "Asked you a question in its thread", tellLead: false, at: now)
+                        _ = Self.record(proof, for: agent, in: &lead, at: now)
+                        return true
+                    }
+                    if changed, case .verified = proof { pump(id) }
+                } catch { ShepherdLog.warning("orchestrator \(id): blocked worker status could not be saved: \(error)") }
             }
         case .done:
             // The matching OrchestratorTurnCompletion arrives beside this status callback, already tied to the exact
@@ -761,12 +1285,13 @@ final class OrchestratorDesk {
         guard lead(agent) == nil, let id = leadID(of: agent),
               let item = lead(id)?.work(of: agent) else { return }
         Task { @MainActor [weak self] in
-            guard let self else { return }
-            guard completion.matches(await self.server.currentOrchestratorRPCIdentity(agent)) else { return }
+            guard let self,
+                  completion.matches(await self.server.currentOrchestratorRPCIdentity(agent)) else { return }
             let key = OrchestratorTurnCompletionKey(rpcLifetime: completion.rpcLifetime,
                                                     sequence: completion.turnSequence, completedAt: completion.completedAt)
             if let previous = self.latestCompletion[agent], !key.follows(previous) { return }
             self.latestCompletion[agent] = key
+            self.working.remove(agent)
             guard await self.isCurrentCompletion(agent, completion, lead: id, work: item.id) else { return }
             await self.turnEnded(agent, completion, lead: id, work: item.id)
             guard await self.isCurrentCompletion(agent, completion, lead: id, work: item.id) else { return }
@@ -831,6 +1356,8 @@ final class OrchestratorDesk {
             await note(id) { lead, now in
                 guard !lead.stopped, lead.work(of: agent)?.id == workID,
                       completion.matches(server.currentOrchestratorRPCIdentityOnQueue(agent)) else { return }
+                if let item = lead[workID], item.brief != nil,
+                   !lead.started(workID, thread: agent, model: item.model) { return }
                 lead.turnFailed(agent, reason, at: now)
             }
         } else {
@@ -846,6 +1373,8 @@ final class OrchestratorDesk {
             await note(id) { lead, now in
                 guard !lead.stopped, lead.work(of: agent)?.id == workID,
                       completion.matches(server.currentOrchestratorRPCIdentityOnQueue(agent)) else { return }
+                if let item = lead[workID], item.brief != nil,
+                   !lead.started(workID, thread: agent, model: item.model) { return }
                 lead.turnEnded(agent, text: text, pullRequest: nil, at: now)
                 guard !Self.record(proof, for: agent, in: &lead, at: now) else { return }
                 // Fallback details explain why followers hold; with no followers the turn's
@@ -873,21 +1402,78 @@ final class OrchestratorDesk {
         try? await server.markCompletionSeen(agent, upTo: stamp)
     }
 
+    /// A queued fallback can lose its approval or thread identity after peer receipt. Record the refusal only while
+    /// the exact pending assignment still owns the work; Stop, Resume, and a newer assignment therefore win.
+    private func fallbackAuthorizationWasRejected(_ id: AgentID, agent: AgentID, assignment: OrchestratorWork, model: String,
+                                                  originalModel: String?, confirmedSession: SessionID,
+                                                  expectedTurn: OrchestratorRPCIdentity?, reason: String) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let server = self.server
+            let live = await server.enqueueValue { @Sendable in
+                (server.rpcThread(forAgent: agent)?.session.id, server.currentThreadModelOnQueue(agent))
+            }
+            let revoked = self.lead(id)?.fallbackModels.contains(model) != true
+            let turn = await server.currentOrchestratorRPCIdentity(agent)
+            let turnMatches = expectedTurn.map { turn?.namesSameTurn(as: $0) == true } ?? false
+            if revoked, live.0 == confirmedSession, live.1 == model,
+               let originalModel, let expectedTurn, let turn, turnMatches {
+                let rollbackAuthorization: @Sendable () -> Bool = {
+                    guard let current = server.state.agents.first(where: { $0.id == id })?.orchestrator,
+                          !current.stopped, current[assignment.id] == assignment,
+                          !current.fallbackModels.contains(model),
+                          server.rpcThread(forAgent: agent)?.session.id == confirmedSession,
+                          server.currentThreadModelOnQueue(agent) == model,
+                          server.currentOrchestratorRPCIdentityOnQueue(agent)?.namesSameTurn(as: expectedTurn) == true else {
+                        return false
+                    }
+                    return true
+                }
+                do {
+                    try await server.setThreadModel(agent, to: originalModel, expectedTurnSequence: turn.turnSequence,
+                                                    authorization: rollbackAuthorization)
+                } catch {
+                    ShepherdLog.warning("orchestrator \(id): revoked fallback could not be restored to \(originalModel): \(error)")
+                }
+            }
+            let current = await server.enqueueValue { @Sendable in
+                (server.rpcThread(forAgent: agent)?.session.id, server.currentThreadModelOnQueue(agent))
+            }
+            do {
+                let changed = try await self.change(id) { lead, now in
+                    guard !lead.stopped, lead[assignment.id] == assignment else { return false }
+                    if live.0 != confirmedSession || live.1 != model ||
+                        (revoked && current.0 == confirmedSession && current.1 == originalModel),
+                       let index = lead.work.firstIndex(where: { $0 == assignment }) {
+                        lead.work[index].model = originalModel
+                    }
+                    let detail = lead.fallbackModels.contains(model)
+                        ? "The fallback thread changed before its continuation could start. Check the worker before resuming it."
+                        : "The approved fallback was revoked before its continuation could start. Approve another fallback or continue after the limit resets."
+                    lead.needsPerson(agent, "\(detail) \(reason)", tellLead: true, at: now)
+                    return true
+                }
+                if changed { self.tell(id) }
+            } catch { ShepherdLog.warning("orchestrator \(id): rejected fallback could not be saved: \(error)") }
+        }
+    }
+
     /// Goes on with the first model the person approved from another provider. With none, the work waits for them.
     private func moveOffLimit(_ agent: AgentID, _ completion: OrchestratorTurnCompletion,
                               lead id: AgentID, work workID: Int) async -> Bool {
         guard await isCurrentCompletion(agent, completion, lead: id, work: workID),
               let item = lead(id)?.work(of: agent),
               let permit = deliveryFence.permit(for: id) else { return false }
+        let server = self.server
         let authorization = deliveryFence.authorization(for: permit)
         var turnFence = await server.currentOrchestratorRPCIdentity(agent)
         guard completion.matches(turnFence) else { return false }
-
         func stillWanted() async -> Bool {
             guard server.orchestratorDesk === self, authorization() else { return false }
             if let turnFence {
-                guard let live = await server.currentOrchestratorRPCIdentity(agent),
-                      live.namesSameTurn(as: turnFence) else { return false }
+                guard let live = await server.currentOrchestratorRPCIdentity(agent), live.namesSameTurn(as: turnFence) else {
+                    return false
+                }
             } else if let sequence = completion.turnSequence, await server.currentTurnSequence(agent) != sequence {
                 return false
             }
@@ -897,15 +1483,17 @@ final class OrchestratorDesk {
             return true
         }
 
-        func needsPerson(_ message: String) async -> Bool {
+        func needsPerson(_ message: String, exactAssignment: OrchestratorWork? = nil) async -> Bool {
             guard await stillWanted() else { return false }
             let server = self.server
             let expectedTurn = turnFence
             await note(id) { lead, now in
                 let live = server.currentOrchestratorRPCIdentityOnQueue(agent)
                 let matchesTurn = expectedTurn.map { live?.namesSameTurn(as: $0) == true } ?? completion.matches(live)
-                guard authorization(), !lead.stopped, lead.work(of: agent)?.id == workID,
-                      matchesTurn else { return }
+                guard !lead.stopped, let work = lead.work(of: agent), work.id == workID,
+                      exactAssignment.map({ work == $0 }) ?? true,
+                      authorization(), matchesTurn else { return }
+                if work.brief != nil { _ = lead.started(workID, thread: agent, model: work.model) }
                 lead.needsPerson(agent, message, tellLead: true, at: now)
             }
             guard await stillWanted() else { return false }
@@ -913,16 +1501,17 @@ final class OrchestratorDesk {
             return true
         }
 
-        func reconcileActualModel(_ model: String, replacing expectedModel: String?) async {
-            await note(id) { lead, date in
-                guard let index = lead.work.firstIndex(where: {
-                    $0.id == workID && $0.threadID == agent && $0.model == expectedModel
-                }) else { return }
-                lead.work[index].model = model
-                if lead.work[index].state != .stopped {
-                    lead.work[index].detail = "Moved to \(model): the other provider's limit was reached"
-                    lead.work[index].updatedAt = date
+        func recordPendingFallback(_ model: String, from expected: OrchestratorWork) async -> OrchestratorWork? {
+            do {
+                return try await change(id) { lead, now -> OrchestratorWork? in
+                    guard !lead.stopped, lead[workID] == expected,
+                          lead.started(workID, thread: agent, model: model) else { return nil }
+                    lead.pending(agent, "Moved to \(model); waiting for the continuation", at: now)
+                    return lead[workID]
                 }
+            } catch {
+                ShepherdLog.warning("orchestrator \(id): fallback assignment could not be saved: \(error)")
+                return nil
             }
         }
 
@@ -930,10 +1519,10 @@ final class OrchestratorDesk {
         if item.speed == .fast || server.state.agents.first(where: { $0.id == agent })?.serviceTier == .fast {
             return await needsPerson("Fast cannot move to another model automatically. Wait for the limit to reset or dispatch new work.")
         }
-        let originalEngine = server.state.agents.first { $0.id == agent }?.engine ?? .pi
         let currentModel = server.state.agents.first { $0.id == agent }.flatMap { thread in
             thread.model.flatMap { $0.isEmpty ? nil : (thread.engine ?? .pi).qualified($0) }
         } ?? item.model
+        let originalEngine = server.state.agents.first { $0.id == agent }?.engine ?? .pi
         let approvedAtDiscovery = lead(id)?.fallbackModels ?? []
         var discoveredApprovals = approvedAtDiscovery
         var available = await availableFallbackModels(for: discoveredApprovals)
@@ -949,9 +1538,9 @@ final class OrchestratorDesk {
                 guard await stillWanted() else { return false }
                 continue
             }
-            let modelNow = liveWork.model ?? server.state.agents.first { $0.id == agent }.flatMap { thread in
+            let modelNow = server.state.agents.first { $0.id == agent }.flatMap { thread in
                 thread.model.flatMap { $0.isEmpty ? nil : (thread.engine ?? .pi).qualified($0) }
-            } ?? item.model ?? currentModel
+            } ?? liveWork.model ?? item.model ?? currentModel
             let next = ProviderLimit.fallbacks(from: liveLead.fallbackModels, off: modelNow, available: available)
                 .first(where: { !attempted.contains($0) })
             guard let next else {
@@ -986,17 +1575,12 @@ final class OrchestratorDesk {
                 guard await stillWanted() else { return false }
                 continue
             }
-            let expectedAssignment = refreshedWork.model
             do {
-                try await server.setThreadModel(agent, to: next, expectedTurnSequence: turnFence?.turnSequence ?? completion.turnSequence,
+                try await server.setThreadModel(agent, to: next,
+                                                expectedTurnSequence: turnFence?.turnSequence ?? completion.turnSequence,
                                                 authorization: deliveryFence.authorization(for: switchPermit))
-                // The switch already happened. Reconcile it before any later await, even when Stop
-                // or a newer worker turn landed while the harness was switching.
                 let actual = await server.currentThreadModel(agent)
-                if actual == nil || actual == next {
-                    await reconcileActualModel(actual ?? next, replacing: expectedAssignment)
-                }
-                guard lead(id)?.work(of: agent)?.model == next else { return false }
+                guard actual == next else { return await needsPerson("The fallback model could not be confirmed on the worker thread.") }
                 guard let postSwitch = await server.currentOrchestratorRPCIdentity(agent) else { return false }
                 if let turnFence {
                     guard postSwitch.completedAt == turnFence.completedAt else { return false }
@@ -1007,39 +1591,130 @@ final class OrchestratorDesk {
                     }
                 }
                 turnFence = postSwitch
-                guard await stillWanted() else { return false }
+                guard let pendingAssignment = await recordPendingFallback(next, from: refreshedWork) else { return false }
+                let confirmedSession = await server.enqueueValue { @Sendable in server.rpcThread(forAgent: agent)?.session.id }
+                guard let confirmedSession else {
+                    return await needsPerson("Moved to \(next), but the worker session could not be confirmed.", exactAssignment: pendingAssignment)
+                }
+                let deliveryTurn = turnFence
+                let fallbackAuthorization: @Sendable () -> Bool = { [weak self] in
+                    guard let liveLead = server.state.agents.first(where: { $0.id == id })?.orchestrator,
+                          !liveLead.stopped, liveLead[workID] == pendingAssignment,
+                          pendingAssignment.threadID == agent, pendingAssignment.isPending,
+                          pendingAssignment.brief == nil, pendingAssignment.model == next,
+                          server.rpcThread(forAgent: agent)?.session.id == confirmedSession,
+                          server.currentThreadModelOnQueue(agent) == next,
+                          deliveryTurn.map({ server.currentOrchestratorRPCIdentityOnQueue(agent)?.namesSameTurn(as: $0) == true })
+                            ?? completion.matches(server.currentOrchestratorRPCIdentityOnQueue(agent)) else {
+                        Task { @MainActor [weak self] in
+                            self?.fallbackAuthorizationWasRejected(id, agent: agent, assignment: pendingAssignment,
+                                                                   model: next, originalModel: modelNow,
+                                                                   confirmedSession: confirmedSession,
+                                                                   expectedTurn: deliveryTurn,
+                                                                   reason: "The worker session or model changed.")
+                        }
+                        return false
+                    }
+                    guard liveLead.fallbackModels.contains(next) else {
+                        Task { @MainActor [weak self] in
+                            self?.fallbackAuthorizationWasRejected(id, agent: agent, assignment: pendingAssignment,
+                                                                   model: next, originalModel: modelNow,
+                                                                   confirmedSession: confirmedSession,
+                                                                   expectedTurn: deliveryTurn,
+                                                                   reason: "Approve a fallback before the worker continues.")
+                        }
+                        return false
+                    }
+                    return true
+                }
+                func pendingStillWanted() async -> Bool {
+                    guard authorization(), server.orchestratorDesk === self,
+                          let liveLead = lead(id), !liveLead.stopped,
+                          liveLead[workID] == pendingAssignment else { return false }
+                    guard await server.enqueueValue({ @Sendable in fallbackAuthorization() }) else { return false }
+                    let turnStillCurrent = await server.enqueueValue { @Sendable in
+                        deliveryTurn.map { server.currentOrchestratorRPCIdentityOnQueue(agent)?.namesSameTurn(as: $0) == true }
+                            ?? completion.matches(server.currentOrchestratorRPCIdentityOnQueue(agent))
+                    }
+                    if !turnStillCurrent {
+                        fallbackAuthorizationWasRejected(id, agent: agent, assignment: pendingAssignment, model: next,
+                                                         originalModel: modelNow, confirmedSession: confirmedSession,
+                                                         expectedTurn: deliveryTurn,
+                                                         reason: "A newer worker turn changed the fallback assignment.")
+                        return false
+                    }
+                    return true
+                }
+                guard await pendingStillWanted() else { return false }
                 await fallbackCheckpoint?(.switched(next))
-                guard await stillWanted() else { return false }
+                guard await pendingStillWanted() else { return false }
                 await fallbackCheckpoint?(.beforeDelivery(next))
-                guard await stillWanted() else { return false }
+                guard await pendingStillWanted() else { return false }
                 let delivered = await deliver(OrchestratorText.moved(to: next), to: agent,
-                                              expectedTurnSequence: turnFence?.turnSequence ?? completion.turnSequence).delivered
-                guard await stillWanted() else { return false }
-                if !delivered { return await needsPerson("Moved to \(next), but the continuation could not be delivered. Check the thread before resuming the work.") }
+                                              expectedTurnSequence: deliveryTurn?.turnSequence ?? completion.turnSequence,
+                                              additionalAuthorization: fallbackAuthorization).delivered
+                if !delivered {
+                    guard await pendingStillWanted() else { return false }
+                    let liveSession = await server.enqueueValue { @Sendable in server.rpcThread(forAgent: agent)?.session.id }
+                    let liveModel = await server.currentThreadModel(agent)
+                    if liveSession != confirmedSession || liveModel != next {
+                        let restored: OrchestratorWork?
+                        do {
+                            restored = try await change(id) { lead, now -> OrchestratorWork? in
+                                guard !lead.stopped, lead[workID] == pendingAssignment,
+                                      let index = lead.work.firstIndex(where: { $0.id == workID }) else { return nil }
+                                lead.work[index].model = item.model
+                                lead.work[index].detail = "Fallback continuation refused because the worker session or model changed."
+                                lead.work[index].updatedAt = now
+                                return lead.work[index]
+                            }
+                        } catch {
+                            ShepherdLog.warning("orchestrator \(id): fallback drift could not be saved: \(error)")
+                            restored = nil
+                        }
+                        guard let restored else { return false }
+                        return await needsPerson("Fallback continuation refused because the worker session or model changed.",
+                                                 exactAssignment: restored)
+                    }
+                    let reason = lead(id)?.fallbackModels.contains(next) == true
+                        ? "Fallback delivery failed. Check the worker thread before resuming the work."
+                        : "The approved fallback was revoked before its continuation could start. Approve another fallback or continue after the limit resets."
+                    return await needsPerson(reason, exactAssignment: pendingAssignment)
+                }
                 return true
             } catch {
                 ShepherdLog.warning("orchestrator \(id): \(agent) could not move to \(next): \(error)")
-                let actual = await server.currentThreadModel(agent)
-                if actual == next {
-                    await reconcileActualModel(next, replacing: expectedAssignment)
+                await fallbackCheckpoint?(.candidateFailed(next))
+                let afterFailure = await server.enqueueValue { @Sendable in
+                    let thread = server.rpcThread(forAgent: agent)
+                    return (server.currentOrchestratorRPCIdentityOnQueue(agent), thread?.running == true, thread != nil,
+                            server.currentThreadModelOnQueue(agent))
                 }
-                let priorFence = turnFence
-                let assignmentStillMatches = lead(id)?.work(of: agent)?.model == expectedAssignment
-                let restoredEngine = server.state.agents.first { $0.id == agent }?.engine ?? .pi
-                if let priorFence, let restored = await server.currentOrchestratorRPCIdentity(agent),
+                let completionKey = OrchestratorTurnCompletionKey(rpcLifetime: completion.rpcLifetime,
+                                                                  sequence: completion.turnSequence,
+                                                                  completedAt: completion.completedAt)
+                let completionCurrent = latestCompletion[agent] == completionKey
+                let permitCurrent = authorization()
+                let deskCurrent = server.orchestratorDesk === self
+                let currentLead = lead(id)
+                let assignmentCurrent = currentLead?.stopped == false && currentLead?.work(of: agent) == refreshedWork
+                if let priorFence = turnFence, let restored = afterFailure.0,
                    restored.lifetime != priorFence.lifetime,
                    restored.completedAt == priorFence.completedAt, !restored.running,
-                   restored.turnSequence == priorFence.turnSequence || restored.turnSequence == 0,
-                   assignmentStillMatches, actual != next, restoredEngine == originalEngine {
-                    // A rejected destination may have restarted the original engine. Rebase only
-                    // on its same completed turn, with no active or newly completed worker turn.
+                   (restored.turnSequence == priorFence.turnSequence || restored.turnSequence == 0),
+                   assignmentCurrent, afterFailure.3 != next,
+                   (server.state.agents.first { $0.id == agent }?.engine ?? .pi) == originalEngine {
                     turnFence = restored
                 }
-                await fallbackCheckpoint?(.candidateFailed(next))
-                guard await stillWanted() else { return false }
-                discoveredApprovals = lead(id)?.fallbackModels ?? []
-                available = await availableFallbackModels(for: discoveredApprovals)
-                guard await stillWanted() else { return false }
+                guard completionCurrent, permitCurrent, deskCurrent, assignmentCurrent, !afterFailure.1 else { return false }
+                if afterFailure.2 && afterFailure.3 == modelNow {
+                    turnFence = afterFailure.0
+                    discoveredApprovals = lead(id)?.fallbackModels ?? []
+                    available = await availableFallbackModels(for: discoveredApprovals)
+                    guard await stillWanted() else { return false }
+                    continue
+                }
+                return await needsPerson(OrchestratorText.limitUnmoved, exactAssignment: refreshedWork)
             }
         }
         return false
@@ -1184,13 +1859,15 @@ final class OrchestratorDesk {
 
     /// Writes to a thread, starting its agent first when none runs: after a restart a resting thread has none until someone opens it.
     private func deliver(_ text: String, to id: AgentID, wake: OrchestratorWake? = nil, review: UUID? = nil,
-                         expectedTurnSequence: Int? = nil) async -> DeliveryResult {
+                         expectedTurnSequence: Int? = nil,
+                         additionalAuthorization: (@Sendable () -> Bool)? = nil) async -> DeliveryResult {
         // Provider fallback and restart continuations are also dispatched review work.
         if review == nil, wake == nil, let owner = leadID(of: id), lead(owner)?.work(of: id)?.reviews != nil {
             let token = UUID()
             do {
                 try await change(owner) { lead, _ in try lead.reserveReviewSend(id, token: token) }
-                let sent = await deliver(text, to: id, review: token, expectedTurnSequence: expectedTurnSequence)
+                let sent = await deliver(text, to: id, review: token, expectedTurnSequence: expectedTurnSequence,
+                                         additionalAuthorization: additionalAuthorization)
                 try await change(owner) { lead, now in lead.resolveReviewSend(id, token: token, accepted: sent.delivered, at: now) }
                 return sent
             } catch { return .unavailable }
@@ -1213,14 +1890,21 @@ final class OrchestratorDesk {
             guard let agent = server.state.agents.first(where: { $0.id == id }), let current = agent.orchestrator else { return false }
             return agent.canHearWork && wake.matches(current)
         }
+        func additionalAuthorizationHolds() async -> Bool {
+            guard let additionalAuthorization else { return true }
+            return await server.enqueueValue { @Sendable in additionalAuthorization() }
+        }
         guard await stillWanted(), let agent = server.state.agents.first(where: { $0.id == id }) else { return .unavailable }
         let work = leadID(of: id).flatMap { lead($0)?.work(of: id) }
         if let refusal = SpawnSpeed.deliveryRefusal(to: agent, requested: work?.speed, model: work?.model) {
             return .refused(refusal)
         }
-        let authorizeDispatch: @Sendable () -> Bool = { authorization() && dispatchAuthorization() }
+        let authorizeDispatch: @Sendable () -> Bool = {
+            authorization() && dispatchAuthorization() && (additionalAuthorization?() ?? true)
+        }
         if await server.pushMessage(toAgent: id, text: text, wake: wake, review: review,
                                     authorizedBy: ownerID, authorization: authorizeDispatch) { return .sent }
+        guard await additionalAuthorizationHolds() else { return .unavailable }
         let session = server.state.tabs.first { $0.id == agent.tabID }?.layout.leaf(withID: agent.paneID ?? PaneID())?.sessionID
         let runs = if let session { await server.sessionInfo(sessionID: session)?.isAlive == true } else { false }
         guard await stillWanted() else { return .unavailable }
@@ -1236,6 +1920,7 @@ final class OrchestratorDesk {
             }
             if await server.pushMessage(toAgent: id, text: text, wake: wake, review: review,
                                         authorizedBy: ownerID, authorization: authorizeDispatch) { return .sent }
+            guard await additionalAuthorizationHolds() else { return .unavailable }
             try? await Task.sleep(for: .milliseconds(500))
         }
         return .unavailable
@@ -1558,15 +2243,53 @@ final class OrchestratorDesk {
             for item in current.work {
                 guard let thread = item.threadID else { continue }
                 guard let agent = agents[thread] else {
-                    // Being made now, or the host went before it was: then it goes back in line.
-                    if item.brief != nil, item.state == .working {
+                    // A live launch still owns the reservation. After restart, a missing worker has no receipt
+                    // proving the brief ran, so keep the checkout reference and ask before anyone retries it.
+                    if item.brief != nil, item.state == .working || item.isPending {
                         guard !pumping.contains(leadAgent.id) else { continue }
-                        await note(leadAgent.id) { lead, now in
-                            guard let index = lead.work.firstIndex(where: { $0.threadID == thread }), lead.work[index].brief != nil else { return }
-                            lead.work[index].wait(at: now)
+                        do {
+                            let changed = try await changeState(leadAgent.id) { lead, _, now in
+                                guard lead[item.id] == item else { return false }
+                                lead.couldNotStart(item.id, thread: thread,
+                                                   "No worker or first-turn receipt was found after restart. Delivery is uncertain; preserve the checkout and inspect before retrying.",
+                                                   keepThread: true, at: now)
+                                return true
+                            }
+                            if changed { tell(leadAgent.id) }
+                        } catch {
+                            ShepherdLog.warning("orchestrator \(leadAgent.id): missing opening could not be saved: \(error)")
                         }
                     } else {
                         await note(leadAgent.id) { lead, now in lead.threadGone(thread, at: now) }
+                    }
+                    continue
+                }
+                if item.brief != nil, item.state == .working || item.isPending || item.state == .needsYou {
+                    if agent.lastFailure != nil || agent.completedAt != nil {
+                        await recoverSettled(thread, item: item, worker: agent, lead: leadAgent.id)
+                        continue
+                    }
+                    if agent.status == .working || agent.status == .blocked {
+                        if item.state == .working { working.insert(thread) }
+                        continue
+                    }
+                    guard !current.stopped, !pumping.contains(leadAgent.id) else { continue }
+                    let now = Date()
+                    await note(leadAgent.id) { lead, _ in
+                        guard lead[item.id] == item else { return }
+                        lead.couldNotStart(item.id, thread: thread,
+                                           "No first-turn receipt was recorded. Delivery is uncertain; inspect the worker thread before retrying.",
+                                           keepThread: true, at: now)
+                    }
+                    tell(leadAgent.id)
+                    continue
+                }
+                if item.state == .working, item.brief == nil, agent.status == .idle || agent.status == .done {
+                    let workUpdatedAt = item.updatedAt.timeIntervalSince1970 * 1000
+                    if agent.lastFailure != nil || agent.completedAt.map({ $0 > workUpdatedAt }) == true {
+                        await recoverSettled(thread, item: item, worker: agent, lead: leadAgent.id)
+                    } else if interrupted[thread] == nil && item.continuation == nil {
+                        await markContinuationPending(item, thread: thread, lead: leadAgent.id)
                     }
                     continue
                 }
@@ -1590,6 +2313,19 @@ final class OrchestratorDesk {
 
 /// A provider's limit, from the words of a failed turn.
 enum ProviderLimit {
+    /// Pi and some adapters report only the model ID, while a dispatched assignment retains `provider/id`. Keep the
+    /// provider from that assignment when the live ID confirms it; otherwise use the live model as authoritative.
+    static func confirmedModel(_ live: String?, requested: String?) -> String? {
+        guard let live, !live.isEmpty else { return requested.map(canonical) }
+        guard let requested, !requested.isEmpty else { return canonical(live) }
+        let actual = AgentEngine.parse(live)
+        let assigned = AgentEngine.parse(requested)
+        let assignedID = assigned.model.split(separator: "/").last.map(String.init)
+        let sameModel = actual.model == assigned.model
+            || (!actual.model.contains("/") && assignedID == actual.model)
+        return actual.engine == assigned.engine && sameModel ? canonical(requested) : canonical(live)
+    }
+
     static func isLimit(_ message: String) -> Bool {
         message.range(of: #"rate.?limit|usage.?limit|quota|too many requests|\b429\b|resource.?exhausted|out of (usage )?credits"#,
                       options: [.regularExpression, .caseInsensitive]) != nil

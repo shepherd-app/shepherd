@@ -574,8 +574,10 @@ struct HostHandoffTests {
                 #expect(!snapshot.messages.contains { message in
                     message.blocks.contains { $0.text.contains(text) }
                 })
-                #expect(snapshot.queue?.items.contains { $0.id == messageID } == false,
-                        "checkpointed authorization IDs have no runtime authority after handoff")
+                #expect(snapshot.queue?.items.contains { $0.id == messageID } == true,
+                        "uncertain authorization stays queued for a person to inspect")
+                #expect(snapshot.queue?.paused == true)
+                #expect(snapshot.queue?.notice?.localizedCaseInsensitiveContains("authorization") == true)
             }
         }
     }

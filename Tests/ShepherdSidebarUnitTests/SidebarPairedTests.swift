@@ -236,6 +236,8 @@ struct SidebarPairedTests {
             let claimed = record.claim(index + 1, thread: thread, branch: "b", at: now)
             #expect(claimed)
         }
+        // A question the person owes has a confirmed turn behind it; an unconfirmed startup card dies with its launch.
+        _ = record.started(1, thread: threads[0], model: nil)
         record.needsPerson(threads[0], "Which address?", tellLead: false, at: now)
         record.turnEnded(threads[1], text: "Nothing to commit", pullRequest: nil, at: now)
         #expect(SidebarDerivation.summary(record, agents: []) == ["1 needs you", "1 no PR", "1 working"])

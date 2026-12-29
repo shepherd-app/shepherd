@@ -2129,7 +2129,8 @@ for raw in sys.stdin.buffer:
             sys.stderr.write("stub-pi: dying\n")
             sys.stderr.flush()
             sys.exit(3)
-        if "refuse" in message or os.path.exists("prompt-error"):
+        # A bare word: failure news quotes the stub's own "refused by the stub" and must not be refused itself.
+        if re.search(r"\brefuse\b", message) or os.path.exists("prompt-error"):
             error = "refused by the stub"
             if os.path.exists("prompt-error"):
                 with open("prompt-error") as f: error = f.read()
@@ -2210,10 +2211,8 @@ for raw in sys.stdin.buffer:
             RUN["thread"] = threading.Thread(target=agent_run, args=((message, cmd.get("images") or [], now_ms()),), daemon=True)
             RUN["thread"].start()
             continue
-        # An Orchestrator's worker gets its brief with how to finish under it.
-        if message.startswith("stall\n"):
-            message = "stall"
-        if message in ("toolcall", "stall") or "stall-review-pass" in message:
+        # Preserve the full opening for receipt checks while recognizing reviewer stall briefs.
+        if message in ("toolcall", "stall") or message.startswith("stall\n") or "stall-review-pass" in message:
             RUN["active"] = True
             respond(cmd, t)
             RUN["thread"] = threading.Thread(target=toolcall_turn if message == "toolcall" else stall_turn, args=(message,), daemon=True)

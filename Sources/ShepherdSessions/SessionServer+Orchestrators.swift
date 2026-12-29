@@ -145,11 +145,16 @@ extension SessionServer {
     /// thread; other harnesses also persist it to the agent record from `onSettingChanged`.
     func currentThreadModel(_ agentID: AgentID) async -> String? {
         await enqueueValue {
-            guard let agent = self.store.state.agents.first(where: { $0.id == agentID }) else { return nil }
-            let model = agent.runsOnPi ? self.rpcThread(forAgent: agentID)?.model : agent.model
-            guard let model, !model.isEmpty else { return nil }
-            return (agent.engine ?? .pi).qualified(model)
+            self.currentThreadModelOnQueue(agentID)
         }
+    }
+
+    /// Server queue: model evidence for a delivery or fallback guard that must run beside dispatch admission.
+    func currentThreadModelOnQueue(_ agentID: AgentID) -> String? {
+        guard let agent = store.state.agents.first(where: { $0.id == agentID }) else { return nil }
+        let model = agent.runsOnPi ? rpcThread(forAgent: agentID)?.model : agent.model
+        guard let model, !model.isEmpty else { return nil }
+        return (agent.engine ?? .pi).qualified(model)
     }
 
     /// Server-queue form for a state mutation that must fence its effect in the same queue turn.
@@ -171,7 +176,6 @@ extension SessionServer {
         if let expectedTurnSequence, await currentTurnSequence(agentID) != expectedTurnSequence {
             throw OrchestratorRefusal("The work changed before its model could be switched.")
         }
-        guard authorization() else { throw OrchestratorRefusal("The work changed before its model could be switched.") }
         // Orchestrator models use the offered catalog (bare means Pi), whereas a native bare pick stays on the thread's harness.
         let picked = AgentEngine.parse(model)
         if case .failure(_, let message) = try await nativeThreadAuthorized(agentID: agentID, request: .setModel(

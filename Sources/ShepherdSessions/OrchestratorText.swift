@@ -21,7 +21,7 @@ enum OrchestratorText {
 
     static func line(_ item: OrchestratorWork, in lead: OrchestratorLead, agents: [Agent]) -> String {
         let stage = lead.reviewStage(for: item.id, agents: agents)
-        var parts = ["W\(item.id) \(item.title)", stage?.rawValue ?? word(item.state)]
+        var parts = ["W\(item.id) \(item.title)", stage?.rawValue ?? (item.isPending ? "pending" : word(item.state))]
         if let mark = item.reviewMark { parts.append("Lead: \(mark.action.rawValue): \(mark.evidence)") }
         if let head = item.pullRequest?.head { parts.append("head \(head)") }
         if let pull = item.pullRequest { parts.append("checks: \(pull.checks?.rawValue ?? "unknown")") }
@@ -143,6 +143,7 @@ enum OrchestratorText {
             let number = update.kind == .finished ? pullNumber : nil
             let pull = number.map { " (PR #\($0))" } ?? ""
             let head = switch update.kind {
+            case .finished where update.text == OrchestratorUpdate.commandHandled: "W\(update.work) “\(title)” completed:"
             case .finished: "W\(update.work) “\(title)” finished a turn\(pull):"
             case .failed: "W\(update.work) “\(title)” failed:"
             case .needsYou: "W\(update.work) “\(title)” needs the person:"

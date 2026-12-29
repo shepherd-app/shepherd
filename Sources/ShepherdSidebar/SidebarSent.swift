@@ -179,6 +179,10 @@ extension SidebarDerivation {
             let count = lead.work.count { $0.state == state }
             return count > 0 ? "\(count) \(word)" : nil
         }
+        func count(_ word: String, where matches: (OrchestratorWork) -> Bool) -> String? {
+            let count = lead.work.count(where: matches)
+            return count > 0 ? "\(count) \(word)" : nil
+        }
         let personal = [part(.needsYou, "needs you")].compactMap { $0 }
         if lead.stopped { return ["Stopped"] + personal }
         let stages = lead.work.compactMap { lead.reviewStage(for: $0.id, agents: agents) }
@@ -191,7 +195,10 @@ extension SidebarDerivation {
             let word = stage == .noPullRequest ? "no PR" : stage == .closed ? "PR closed" : stage.title.lowercased()
             parts.append("\(count) \(word)")
         }
-        parts += [part(.working, "working"), part(.waiting, "waiting"), part(.merged, "merged")].compactMap { $0 }
+        // A claimed thread is underway, not queued: pending launches read as working.
+        parts += [count("working") { $0.state == .working || $0.isPending },
+                  count("waiting") { $0.state == .waiting && !$0.isPending },
+                  part(.merged, "merged")].compactMap { $0 }
         return parts
     }
 

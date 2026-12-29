@@ -417,6 +417,42 @@ struct ThreadHostingTests {
         #expect(!h.server.state.agents.contains { $0.id == worker.id })
     }
 
+    @Test func agentSpawnReportsOpeningFailureToParent() async throws {
+        try StubPi.installAsEngine()
+        let dir = try makeScratchDirectory("peer")
+        let pi = PiSetup(engine: PiSetup.app.engine, home: dir.appendingPathComponent("pi"), userHome: dir.path)
+        let h = try ScratchServer(dir: dir, pi: pi)
+        defer { h.stop() }
+        h.server.serveStubThreads()
+        let space = Space(name: "scratch", path: dir.path)
+        try await h.server.addSpace(space)
+        let pane = LeafPane(cwd: space.path)
+        let tab = ShepherdCore.Tab(spaceID: space.id, order: 0, layout: .leaf(pane))
+        let lead = Agent(name: "lead", spaceID: space.id, tabID: tab.id, paneID: pane.id)
+        try await h.server.addAgent(lead, withTab: tab)
+        let caller = try ExtensionClient(path: h.socketPath)
+        defer { caller.closeConnection() }
+        try caller.send(.helloAgent(agentID: lead.id))
+        try caller.send(.spawnAgent(id: 1, agentID: lead.id, cwd: space.path, prompt: "refuse"))
+        guard case .agents(1, let rows, _) = try await caller.reply(), let row = rows.first else {
+            Issue.record("missing spawn result"); return
+        }
+        guard case .message(_, let text, _) = try await caller.reply() else { Issue.record("no failure notice"); return }
+        #expect(text.contains(row.id.rawValue) && text.contains("before retrying"))
+        // Refusal is not process death. Never relaunch a live session or resend its opening.
+        let child = try #require(h.server.state.agents.first { $0.id == row.id })
+        let sid = try #require(h.server.state.tabs.first { $0.id == child.tabID }?.layout.firstLeaf.sessionID)
+        #expect(await h.server.sessionInfo(sessionID: sid)?.isAlive == true)
+        #expect(StubPi.launches().filter { $0.env["SHEPHERD_AGENT_ID"] == row.id.rawValue }.count == 1)
+
+        try caller.send(.spawnAgent(id: 2, agentID: lead.id, cwd: space.path, prompt: "/session-name info done"))
+        guard case .agents(2, let commands, _) = try await caller.reply(), let command = commands.first else {
+            Issue.record("missing command result"); return
+        }
+        guard case .message(_, let notice, _) = try await caller.reply() else { Issue.record("no completion notice"); return }
+        #expect(notice.contains(command.id.rawValue) && notice.contains("without starting a model turn"))
+    }
+
     @Test func helperFastIsBoundToTheLiveParentAndCurrentDefaults() async throws {
         let (h, _, _) = try host()
         defer { h.stop() }
@@ -575,7 +611,8 @@ struct ThreadHostingTests {
             _ = try await desk.perform(.dispatch(work: [work]), from: lead.id)
             try await eventuallyOnMain("the Kestrel worker launch") {
                 let item = h.server.state.agents.first { $0.id == lead.id }?.orchestrator?.work.last
-                return item?.brief == nil && (try? String(contentsOf: args, encoding: .utf8))?.contains("gpt-fixture") == true
+                // Fixture harnesses never run a turn, so the claim never confirms: the launch is the process itself.
+                return item?.threadID != nil && (try? String(contentsOf: args, encoding: .utf8))?.contains("gpt-fixture") == true
             }
             let request = try #require(requests.last)
             #expect(request.serviceTier == work.speed)
@@ -656,7 +693,9 @@ struct ThreadHostingTests {
             _ = try await desk.perform(.dispatch(work: [work]), from: lead.id)
             try await eventuallyOnMain("the worker's first launch") {
                 let item = h.server.state.agents.first { $0.id == lead.id }?.orchestrator?.work.last
-                return item?.brief == nil && (try? String(contentsOf: launched, encoding: .utf8))?.contains("SHEPHERD_AGENT_ID=") == true
+                // The process file can appear before its create callback returns and records the admitted model.
+                return item?.threadID != nil && item?.model == model
+                    && (try? String(contentsOf: launched, encoding: .utf8))?.contains("SHEPHERD_AGENT_ID=") == true
             }
             let request = try #require(requests.last)
             #expect(request.serviceTier == work.speed)
@@ -880,7 +919,8 @@ struct ThreadHostingTests {
         _ = try await desk.perform(.dispatch(work: [fastChange]), from: leadID)
         try await eventuallyOnMain("the Fast worker launches with the single approval") {
             let item = h.server.state.agents.first { $0.id == leadID }?.orchestrator?[3]
-            return item?.brief == nil && (try? String(contentsOf: launched, encoding: .utf8))?.contains("SHEPHERD_AGENT_ID=") == true
+            // Fixture harnesses never run a turn, so the claim never confirms: the launch is the process itself.
+            return item?.threadID != nil && (try? String(contentsOf: launched, encoding: .utf8))?.contains("SHEPHERD_AGENT_ID=") == true
         }
         let env = try String(contentsOf: launched, encoding: .utf8)
         #expect(env.contains("SHEPHERD_CODEX_SERVICE_TIER=fast\n"))
@@ -1915,6 +1955,25 @@ struct ThreadHostingTests {
             await server.enqueueValue { @Sendable in server.localFocusedPane } == nil
         }
         #expect(await focused().isEmpty)
+    }
+
+    @Test func pendingStartupReceiptsSurviveManyUnrelatedLaunches() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let space = Space(name: "Shop", path: h.dir.path)
+        try await h.server.addSpace(space)
+        var ids: [AgentID] = []
+        for _ in 0..<70 {
+            let id = AgentID()
+            let pane = LeafPane(cwd: h.dir.path, agentID: id)
+            let tab = Tab(spaceID: space.id, order: 0, layout: .leaf(pane))
+            try await h.server.addAgent(Agent(id: id, name: "w", spaceID: space.id, tabID: tab.id, paneID: pane.id), withTab: tab)
+            ids.append(id)
+            h.server.stashStartupReceipt(AgentStartupReceipt(agentID: id, sessionID: SessionID(), openingID: nil,
+                                                             updates: AsyncStream { _ in }, isRetry: false))
+        }
+        let first = try #require(h.server.takeStartupReceipt(for: ids[0]), "the first launch's receipt survives 69 unrelated launches")
+        #expect(first.agentID == ids[0])
     }
 }
 

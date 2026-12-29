@@ -366,6 +366,33 @@ import Testing
         #expect(lead.startable.map(\.id) == [1])
     }
 
+    @Test func claimedWorkRoundTripsAsPendingAndCannotBeDispatchedTwice() throws {
+        var lead = OrchestratorLead()
+        try lead.add(draft(), at: now)
+        let thread = AgentID()
+        let claimed = lead.claim(1, thread: thread, branch: "a", at: now)
+        #expect(claimed)
+        var restored = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        #expect(restored == lead)
+        #expect(restored[1]?.isPending == true && restored.startable.isEmpty)
+        let duplicate = restored.claim(1, thread: AgentID(), branch: "b", at: now)
+        #expect(!duplicate)
+        restored.needsPerson(thread, "Approve startup", tellLead: true, at: now)
+        #expect(restored.updates.map(\.kind) == [.needsYou])
+        restored.pending(thread, "Waiting", at: now)
+        #expect(restored.updates.isEmpty && restored[1]?.isPending == true)
+        restored.couldNotStart(1, thread: thread, "Failed", keepThread: true, at: now)
+        #expect(restored[1]?.threadID == thread && restored[1]?.state == .failed)
+        #expect(restored[1]?.brief == nil)
+        #expect(restored.updates.map(\.kind) == [.failed])
+        restored.work[0].brief = "Legacy retained brief"
+        var direct = restored
+        direct.workingAgain(thread, at: now)
+        #expect(direct[1]?.state == .working && direct[1]?.brief == nil)
+        restored.pending(thread, "Waiting for follow-up", at: now)
+        #expect(restored[1]?.isPending == true && restored[1]?.brief == nil)
+    }
+
     @Test func aTurnThatEndsBeforeItsStartIsRecordedStillCounts() throws {
         var lead = OrchestratorLead()
         try lead.add(draft(), at: now)
@@ -405,6 +432,7 @@ import Testing
         let research = try lead.add(draft("Look into it", kind: .research), at: now)
         let thread = AgentID()
         _ = lead.claim(research, thread: thread, branch: "research", at: now)
+        _ = lead.started(research, thread: thread, model: nil)
         let seen = lead.pullRequestSeen(thread, .init(number: 4, url: "u", merged: true), at: now)
         #expect(!seen)
         #expect(lead[research]?.pullRequest == nil && lead[research]?.state == .working)
@@ -418,6 +446,7 @@ import Testing
         let review = try lead2.add(draft("Review", reviews: 1), at: now)
         let reader = AgentID()
         _ = lead2.claim(review, thread: reader, branch: "review", at: now)
+        _ = lead2.started(review, thread: reader, model: nil)
         let read = lead2.pullRequestSeen(reader, .init(number: 4, url: "u", merged: true), at: now)
         #expect(!read)
         #expect(lead2[review]?.pullRequest == nil && lead2[review]?.state == .working)

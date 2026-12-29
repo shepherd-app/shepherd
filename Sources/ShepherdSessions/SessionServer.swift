@@ -9387,7 +9387,9 @@ public final class SessionServer: @unchecked Sendable {
                     return
                 }
                 // Reviews need RPC acceptance with the reserved operation, not a socket write.
-                if review == nil, let client = clients.values.first(where: { $0.agentID == agentID }) {
+                if review == nil, let client = clients.values.first(where: {
+                    $0.agentID == agentID && connection($0, speaksFor: agentID)
+                }) {
                     nextPeerDeliveryID += 1
                     let id = nextPeerDeliveryID
                     guard peerDeliveries.values.reduce(0, { $0 + $1.text.utf8.count }) + text.utf8.count <= 2 * NDJSON.maxPayloadBytes else {
@@ -11355,7 +11357,16 @@ public final class SessionServer: @unchecked Sendable {
     /// observers from seeing an orphan tab and gives the GUI one canonical
     /// snapshot to adopt instead of racing two mutation broadcasts.
     public func addAgent(_ agent: Agent, withTab tab: ShepherdCore.Tab) async throws {
+        try await addAgent(agent, withTab: tab, authorized: { _ in true })
+    }
+
+    /// Adds a top-level agent only while the request's host-local authority still holds in this state commit.
+    func addAgent(_ agent: Agent, withTab tab: ShepherdCore.Tab,
+                  authorized: @escaping @Sendable (ShepherdState) -> Bool) async throws {
         try await mutateStateOffQueue { state in
+            guard authorized(state) else {
+                throw AgentStartFailure(message: "The Orchestrator assignment changed before its worker was created.")
+            }
             try self.validateProjectAgentCreation(agent)
             try self.validateExecutionAgentCreation(agent, tab: tab)
             guard !state.agents.contains(where: { $0.id == agent.id }) else {
@@ -13287,6 +13298,8 @@ public final class SessionServer: @unchecked Sendable {
 
     /// Held across process shutdown, conversation copy and the atomic workspace update.
     private var movingThreads: Set<AgentID> = []
+    /// Opening receipts stashed until their creator resumes after the worker reaches a stable state.
+    var startupReceipts: [(AgentID, AgentStartupReceipt)] = []
     /// Server queue: bumped on Stop, Pause or Delete so in-flight automation starts fail closed.
     var automationStopGeneration: [AutomationID: UInt64] = [:]
     /// Main actor: overlapping Stops, Deletes, or Pauses by automation, before their generation

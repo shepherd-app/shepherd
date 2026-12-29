@@ -79,7 +79,15 @@ extension SessionServer {
             StartTimeline.mark("thread.request")
             Task { @MainActor in
                 guard let self else { return completion(.failure(RemoteCreateAgentError("host is shutting down"))) }
-                do { completion(.success(try await self.startRequestedAgent(request, hosting: hosting))) }
+                do {
+                    if let moved = request.moved {
+                        completion(.success(try await self.adoptMovedThread(request, moved, hosting: hosting)))
+                    } else {
+                        let receipt = try await self.startHostedThread(request, hosting: hosting, source: .client)
+                        self.stashStartupReceipt(receipt)
+                        completion(.success(receipt.agentID))
+                    }
+                }
                 catch let failure as AgentStartFailure { completion(.failure(RemoteCreateAgentError(failure))) }
                 catch { completion(.failure(RemoteCreateAgentError(String(describing: error)))) }
             }
@@ -109,7 +117,13 @@ extension SessionServer {
         // An agent's agent_* tools: its peers are this host's threads.
         serveAgentPeers(AgentPeerHosting(
             defaults: hosting.defaults,
-            startAgent: { [unowned self] request in try await startRequestedAgent(request, hosting: hosting) },
+            startAgent: { [unowned self] request in
+                let receipt = try await startHostedThread(request, hosting: hosting, source: .peer)
+                if let parent = request.startedBy?.agentID {
+                    observePeerStartup(receipt, parent: parent, hosting: hosting)
+                }
+                return receipt.agentID
+            },
             deleteAgent: { [unowned self] id, done in
                 Task { @MainActor in
                     do { try await deleteAgent(id); done(nil) } catch { done(error) }
@@ -251,6 +265,31 @@ extension SessionServer {
     @MainActor
     func startRequestedAgent(_ request: RemoteCreateAgentRequest, hosting: ThreadHosting) async throws -> AgentID {
         if let moved = request.moved { return try await adoptMovedThread(request, moved, hosting: hosting) }
+        return try await startHostedThread(request, hosting: hosting, source: .client).agentID
+    }
+
+    enum ThreadSource { case client, peer, worker }
+
+    @MainActor
+    func stashStartupReceipt(_ receipt: AgentStartupReceipt) {
+        startupReceipts.append((receipt.agentID, receipt))
+        if startupReceipts.count > 64 {
+            // Never evict a pending receipt under unrelated launches: only receipts for deleted agents go.
+            let live = Set(state.agents.map(\.id))
+            startupReceipts.removeAll { !live.contains($0.0) }
+        }
+        if startupReceipts.count > 1024 { startupReceipts.removeFirst(startupReceipts.count - 1024) }
+    }
+
+    @MainActor
+    func takeStartupReceipt(for agentID: AgentID) -> AgentStartupReceipt? {
+        guard let index = startupReceipts.firstIndex(where: { $0.0 == agentID }) else { return nil }
+        return startupReceipts.remove(at: index).1
+    }
+
+    /// The receipt-returning creation all hosted threads share. `source` names the caller for launch routing.
+    @MainActor
+    func startHostedThread(_ request: RemoteCreateAgentRequest, hosting: ThreadHosting, source: ThreadSource) async throws -> AgentStartupReceipt {
         let defaults = hosting.defaults()
         var spaceID = request.spaceID, cwd = request.cwd
         var makeCheckout: (@Sendable () async throws -> (display: String, startCommit: String?))?
@@ -368,8 +407,8 @@ extension SessionServer {
                 }
             }
         }
-        return try await startNewAgent(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp,
-                                       prepare: prepare)
+        return try await startNewAgentWithReceipt(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp,
+                                                 prepare: prepare, authorized: request.orchestratorCreationAuthorization)
     }
 
     /// A client's action on one of its threads.

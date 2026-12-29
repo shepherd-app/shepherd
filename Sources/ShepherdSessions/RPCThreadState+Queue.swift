@@ -279,23 +279,30 @@ extension RPCThreadState {
 
     private func discardStaleAuthorizedItems() -> Bool {
         var authorizationUncertain = false
-        let stale = Set(items.filter { item in
+        let staleItems = items.filter { item in
+            // Stop withdraws queued automation below and records it as stopped. Do not report
+            // the same row as a stale authorization first, which would turn Stop into failure.
+            if stopRequested && isAutomation(item) { return false }
             let ids = item.authorizationIDs ?? []
             guard item.review != nil || !ids.isEmpty else { return false }
             let missing = ids.contains { queuedAuthorizations[$0] == nil }
             let revoked = ids.contains { queuedAuthorizations[$0].map { $0() != true } == true }
-            if missing, !revoked {
+            if missing, !revoked, !item.isAutomationDelivery {
                 authorizationUncertain = true
                 return false
             }
             return !queueAuthorization([item])()
-        }.map(\.entry.id))
+        }
+        let stale = Set(staleItems.map(\.entry.id))
         guard !stale.isEmpty || authorizationUncertain else { return false }
         items.removeAll { stale.contains($0.entry.id) }
         deleted.removeAll { stale.contains($0.item.entry.id) }
         if authorizationUncertain {
             paused = true
             queueNotice = "A queued input lost its authorization after restart. Check the conversation before sending it."
+        }
+        for item in staleItems where isAutomation(item) {
+            onAutomationDeliveryFailed?(item.entry.id, "delivery_changed", AutomationDeliveryReview.changed)
         }
         pruneQueuedAuthorizations()
         parentInputWithdrawn()
