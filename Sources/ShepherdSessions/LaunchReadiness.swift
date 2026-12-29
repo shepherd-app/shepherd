@@ -334,7 +334,7 @@ struct LaunchSource: Sendable {
                     // In particular, agy only reports the current model's levels.
                     levels = nil
                 }
-                return .init(engine: engine, model: id, levels: levels)
+                return .init(engine: engine, model: id, levels: levels, name: listing.name(of: id))
             }
             return rows.isEmpty ? .failure(.noModels) : .success(rows)
         } catch let problem as Problem {

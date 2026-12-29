@@ -73,6 +73,15 @@ test('a call reaches the host in the shape it decodes', async t => {
   ]);
 });
 
+test('model discovery sends only the optional harness and offset', async t => {
+  const { calls, tools } = await launch(t, '1');
+  const models = tools.get('orchestrator_models');
+  await models.execute('c1', {});
+  const query = { harness: 'antigravity', offset: 50 };
+  await models.execute('c2', query);
+  assert.deepEqual(calls.map(call => call.request), [{ models: {} }, { models: query }]);
+});
+
 test('review decisions carry the observed head and evidence', async t => {
   const { calls, tools } = await launch(t, '1');
   const review = { work: 2, head: 'abc', action: 'readyToMerge', evidence: 'Unit suite passed', proof: 'local' };

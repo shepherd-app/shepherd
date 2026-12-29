@@ -262,6 +262,8 @@ final class OrchestratorDesk {
     func perform(_ request: OrchestratorCall, from id: AgentID) async throws -> String {
         guard let current = lead(id) else { throw OrchestratorRefusal("This thread is not an Orchestrator.") }
         switch request {
+        case .models(let harness, let offset):
+            return try await server.orchestratorModels(from: id, harness: harness, offset: offset ?? 0)
         case .status(let work, let report, let offset):
             if let report {
                 guard let work, let item = current[work], let archive = item.reviewArchive,
