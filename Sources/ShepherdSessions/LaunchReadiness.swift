@@ -614,19 +614,10 @@ extension SessionServer {
             let resolution: LaunchInventory.Resolution
             let snapshot: LaunchSource.Snapshot
             if legacy {
-                // Old clients sent provider-less IDs. Match the whole ID, not a substring
-                // or a provider's default. An incomplete probe cannot prove uniqueness.
-                snapshot = try await launchSnapshot(for: config, engine: required, provider: nil)
-                let inventory = snapshot.inventory
-                if let required, let problem = inventory.problems[required] { throw problem }
-                if inventory.problems.values.contains(.checking) { throw LaunchInventory.Problem.checking }
-                let candidates = Set(inventory.choices.map(\.model).filter {
-                    $0.split(separator: "/", maxSplits: 1).last.map(String.init) == bare
-                })
-                guard candidates.count <= 1 else { throw LaunchInventory.Problem.ambiguous }
-                guard let model = candidates.first else { throw LaunchInventory.Problem.unavailable }
-                resolution = try inventory.resolve(model, engine: engine, thinking: config.requestedThinking,
-                                                   preference: config.launchPreference, parent: config.launchParent)
+                let model: String
+                (model, snapshot) = try await legacyLaunchModel(bare, engine: required, config: config)
+                resolution = try snapshot.inventory.resolve(model, engine: engine, thinking: config.requestedThinking,
+                                                            preference: config.launchPreference, parent: config.launchParent)
             } else {
                 (resolution, snapshot) = try await resolvedSnapshot(config.model, engine: engine, thinking: config.requestedThinking,
                                                                     preference: config.launchPreference, parent: config.launchParent,
@@ -744,22 +735,43 @@ extension SessionServer {
                                  launchProblem: problem)
     }
 
+    private func legacyLaunchModel(_ bare: String, engine required: AgentEngine?,
+                                   config: NewAgentConfig) async throws -> (String, LaunchSource.Snapshot) {
+        // Old clients sent provider-less IDs. Match the whole ID, not a substring
+        // or a provider's default. An incomplete probe cannot prove uniqueness.
+        let snapshot = try await launchSnapshot(for: config, engine: required, provider: nil)
+        let inventory = snapshot.inventory
+        if let required, let problem = inventory.problems[required] { throw problem }
+        if inventory.problems.values.contains(.checking) { throw LaunchInventory.Problem.checking }
+        let candidates = Set(inventory.choices.map(\.model).filter {
+            $0.split(separator: "/", maxSplits: 1).last.map(String.init) == bare
+        })
+        guard candidates.count <= 1 else { throw LaunchInventory.Problem.ambiguous }
+        guard let model = candidates.first else { throw LaunchInventory.Problem.unavailable }
+        return (model, snapshot)
+    }
+
     /// The inventory can reject a route up front. Missing level metadata still
     /// requires the actual child to confirm the selected level before dispatch.
     @MainActor
-    func checkRetry(_ agent: Agent, model: String) async throws {
+    func checkRetry(_ agent: Agent, model: String) async throws -> String {
         let engine = agent.engine ?? .pi
         do {
-            let route = try await resolveLaunch(model, engine: engine, for: Self.config(of: agent))
+            let route: LaunchInventory.Resolution
+            if model.contains("/") {
+                route = try await resolveLaunch(model, engine: engine, for: Self.config(of: agent))
+            } else {
+                let (full, snapshot) = try await legacyLaunchModel(model, engine: engine, config: Self.config(of: agent))
+                route = try snapshot.inventory.resolve(full, engine: engine)
+            }
             if let level = agent.thinkingLevel, let levels = route.choice.levels, !levels.contains(level) {
                 throw LaunchInventory.Problem.unsupportedThinking
             }
+            return route.choice.model
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            let failure = refusal(of: error as? LaunchInventory.Problem ?? .checking, model: engine.rawValue + ":" + model)
-            await keepRefusedStart(agent.id, error: failure)
-            throw failure
+            throw refusal(of: error as? LaunchInventory.Problem ?? .checking, model: engine.rawValue + ":" + model)
         }
     }
 

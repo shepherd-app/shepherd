@@ -235,7 +235,6 @@ extension SessionServer {
             if let retry {
                 let (_, events) = AsyncStream<AgentStartupReceipt.Status>.makeStream(bufferingPolicy: .bufferingNewest(1))
                 spawn.startup = AgentStartup(opening: nil, events: events, waitsForBinding: true, retry: retry)
-                if let model = retry.model { try await checkRetry(agent, model: model) }
             }
             return try await respawnAgent(spawn)?.id
         } catch is CancellationError where interrupted != nil {

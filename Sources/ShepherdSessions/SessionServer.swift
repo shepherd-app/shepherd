@@ -13778,13 +13778,22 @@ public final class SessionServer: @unchecked Sendable {
             guard !kept.retrying else { return (verdict, false, nil) }
             var route: AgentStartup.Retry?
             if let held = self.heldIdentity(sessionID) {
-                guard let agent = self.store.state.agents.first(where: { $0.id == agentID }),
-                      let picked = model ?? agent.model,
-                      let parsed = try? LaunchInventory.request(picked, engine: agent.engine ?? .pi),
-                      picked == parsed.model || picked == (agent.engine ?? .pi).rawValue + ":" + parsed.model else {
-                    return (.choiceChanged, false, nil)
+                guard let agent = self.store.state.agents.first(where: { $0.id == agentID }) else {
+                    return (.stale, false, nil)
                 }
-                route = .init(held: held, agent: agent, model: parsed.model)
+                let picked = model ?? agent.model
+                let parsed = picked.map(AgentEngine.parseLaunch)
+                let engine = agent.engine ?? .pi
+                guard parsed?.engine == nil || parsed?.engine == engine else { return (.choiceChanged, false, nil) }
+                // A missing provider is valid only for the saved legacy ID. Never
+                // widen a qualified route to a suffix match supplied by a client.
+                if let name = parsed?.model {
+                    guard (try? LaunchInventory.request(picked, engine: engine)) != nil ||
+                            (name == agent.model && !name.isEmpty && !name.contains("/") && !name.contains(":")) else {
+                        return (.choiceChanged, false, nil)
+                    }
+                } else if engine != .pi { return (.choiceChanged, false, nil) }
+                route = .init(held: held, agent: agent, model: parsed?.model)
             }
             self.keptStarts[sessionID]?.retrying = true
             self.startProblemCleared(kept, sessionID: sessionID)
@@ -14848,7 +14857,7 @@ public final class SessionServer: @unchecked Sendable {
             }
             thread.onLevelsChanged = { [weak serverWeak, weak thread] model, levels in
                 guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid),
-                      server.rpcThread(forAgent: agentID) === thread, thread.model == model,
+                      server.rpcThread(forAgent: agentID) === thread, thread.model == model, thread.acceptsStartupSettings,
                       let agent = server.store.state.agents.first(where: { $0.id == agentID }),
                       agent.model == model, let level = agent.thinkingLevel, !levels.contains(level.rawValue) else { return }
                 server.rememberHarnessSetting(agentID: agentID, model: nil, thinking: .replace(nil))

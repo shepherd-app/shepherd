@@ -45,14 +45,18 @@ struct AgentStartup: Sendable {
         let agent: Agent
         let model: String?
 
+        var resumedSession: String?
+        var resumedThinking: String?
+
         func matches(model: String?, thinking: String?, session: String?) -> Bool {
-            // A resumed receipt may pin only a transcript, with no model selected.
+            if let resumedSession, session != resumedSession { return false }
             if let expected = self.model {
                 guard model == expected else { return false }
             } else {
-                guard session == agent.effectivePiSessionID else { return false }
+                guard resumedSession != nil, model?.isEmpty == false else { return false }
             }
-            return agent.thinkingLevel == nil || thinking == agent.thinkingLevel?.rawValue
+            let level = agent.thinkingLevel?.rawValue ?? resumedThinking
+            return level == nil || thinking == level
         }
     }
 }

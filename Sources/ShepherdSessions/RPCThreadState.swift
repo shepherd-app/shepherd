@@ -275,6 +275,8 @@ final class RPCThreadState {
     var drainSaveRefusals = 0
     /// Requests get a snapshot rather than `native_starting`.
     private var startupTerminated = false
+    // A rejected child can still answer level discovery while it exits.
+    var acceptsStartupSettings: Bool { !startupTerminated && (startup?.retry == nil || announcedServable) }
     private var bootComplete: Bool { !startupTerminated && !awaitingStartupBinding && hasBooted }
     var isServable: Bool {
         bootComplete && (announcedServable || startup?.retry?.matches(model: model, thinking: thinking, session: piSessionID) != false)

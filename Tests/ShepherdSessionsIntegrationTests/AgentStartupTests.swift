@@ -541,6 +541,110 @@ struct AgentStartupTests {
         #expect(pi.stdin("prompt").filter { $0["message"] as? String == "tools:0 held" }.count == 1)
     }
 
+    @Test(arguments: ["legacy", "resume", "resumeWithModel"]) @MainActor
+    func retryRestoresLegacyRoute(_ source: String) async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await host.server.addSpace(space)
+        let id = AgentID()
+        let resume = source != "legacy"
+        if resume {
+            let root = host.server.pi.sessionsRoot
+            try #require(PiSessionFile.seedIfMissing(sessionID: id.rawValue, cwd: space.path, sessionsRoot: root))
+            let file = try #require(PiSessionFile.file(sessionID: id.rawValue, cwd: space.path, sessionsRoot: root))
+            var history = try Data(contentsOf: file) + Data("{\"type\":\"thinking_level_change\",\"thinkingLevel\":\"low\"}\n".utf8)
+            if source == "resumeWithModel" {
+                history.append(Data("{\"type\":\"model_change\",\"provider\":\"stub\",\"modelId\":\"model-a\"}\n".utf8))
+            }
+            try history.write(to: file)
+        }
+        let log = host.dir.appendingPathComponent("retry.log")
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_EXIT": "1", "STUB_PI_LOG": log.path,
+                                   "STUB_PI_SESSION_ID": id.rawValue, "STUB_PI_REPORTED_THINKING": "low"]
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: space.path, reservedAgentID: id,
+                                    model: resume ? nil : "model-a", thinking: .low, initialPrompt: "tools:0 retained")
+        let receipt = try await host.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
+        let first = try await problem(host, id)
+        let agent = try #require(host.server.state.agents.first)
+        #expect(agent.model == config.model)
+        let pi = PiAgent(host: host, agent: agent, sessionID: receipt.sessionID, log: log)
+        launch.childEnvironment["STUB_PI_STARTUP_EXIT"] = nil
+        launch.childEnvironment["STUB_PI_MODEL"] = #"{"provider":"other","id":"model-a"}"#
+        if source == "resume" { launch.childEnvironment["STUB_PI_SESSION_ID"] = "another" }
+        let wrong = launch
+        try await host.server.perform(.restartPi(newConversation: false, retry: first.heldOpening),
+                                      on: id, hosting: hosting { wrong })
+        let rejected = try await problem(host, id)
+        #expect(rejected.cause?.reason == .routeMismatch)
+        #expect(rejected.heldOpening?.operationID == receipt.openingID)
+        #expect(!pi.stdin("prompt").contains { $0["message"] as? String == config.initialPrompt })
+        launch.childEnvironment["STUB_PI_SESSION_ID"] = id.rawValue
+        launch.childEnvironment["STUB_PI_MODEL"] = #"{"provider":"stub","id":"model-a"}"#
+        let matching = launch
+        try await host.server.perform(.restartPi(newConversation: false, retry: rejected.heldOpening),
+                                      on: id, hosting: hosting { matching })
+        try await eventuallyOnMain("matching route") {
+            pi.stdin("prompt").contains { $0["message"] as? String == config.initialPrompt }
+        }
+        #expect(pi.stdin("prompt").filter { $0["message"] as? String == config.initialPrompt }.count == 1)
+    }
+
+    @Test(arguments: [ThinkingLevel.low, .off]) @MainActor
+    func rejectedRetryPreservesEffort(_ level: ThinkingLevel) async throws {
+        let host = try isolatedHost()
+        var restarted: ScratchServer?
+        defer { (restarted ?? host).stop() }
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await host.server.addSpace(space)
+        let log = host.dir.appendingPathComponent("retry.log")
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_EXIT": "1"]
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: space.path, model: "pi:stub/model-a",
+                                    thinking: level, initialPrompt: "tools:0 retained")
+        let receipt = try await host.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
+        let id = receipt.agentID
+        var failed = try await problem(host, id)
+        host.server.harnesses = [.kestrel: StubbedHarness(id: .kestrel)]
+        host.server.setHarnesses(["kestrel": true])
+        let pick = try await host.server.nativeThread(agentID: id, request: .setModel(expectedSessionID: "",
+            generation: "", operationID: UUID(), model: "kestrel:fixture/fixture"))
+        guard case .accepted = pick else { Issue.record("pick refused"); return }
+        let agent = try #require(host.server.state.agents.first)
+        #expect(agent.thinkingLevel == level)
+        let pi = PiAgent(host: host, agent: agent, sessionID: receipt.sessionID, log: log)
+        for attempt in 1...3 {
+            let gate = host.dir.appendingPathComponent("release-\(attempt)")
+            host.server.harnesses = [.kestrel: StubbedHarness(id: .kestrel, environment: [
+                "STUB_PI_LOG": log.path, "STUB_PI_STARTUP_GATE": gate.lastPathComponent,
+                "STUB_PI_MODEL": #"{"provider":"fixture","id":"fixture"}"#,
+                "STUB_PI_STATE_THINKING_LEVELS": attempt == 1 ? #"["high"]"# : #"["off","low","high"]"#,
+                "STUB_PI_REPORTED_THINKING": attempt == 3 ? level.rawValue : "high"])]
+            try await host.server.perform(.restartPi(newConversation: false, retry: failed.heldOpening),
+                                          on: id, hosting: hosting { .init() })
+            try Data().write(to: gate)
+            try await eventuallyOnMain("retry settles") { host.server.state.agents.first?.startPhase != .starting }
+            #expect(host.server.state.agents.first?.thinkingLevel == level)
+            if attempt < 3 {
+                #expect(try host.persisted().agents.first?.thinkingLevel == level)
+                guard host.server.state.agents.first?.startPhase == .cantStart else {
+                    Issue.record("incompatible retry served"); return
+                }
+                failed = try await problem(host, id)
+                #expect(failed.cause?.reason == .routeMismatch && failed.heldOpening?.operationID == receipt.openingID)
+                #expect(!pi.stdin("prompt").contains { $0["message"] as? String == config.initialPrompt })
+            }
+        }
+        try await eventuallyOnMain("matching effort") {
+            pi.stdin("prompt").contains { $0["message"] as? String == config.initialPrompt }
+        }
+        #expect(pi.stdin("prompt").filter { $0["message"] as? String == config.initialPrompt }.count == 1)
+        host.stop(keepFiles: true)
+        restarted = try ScratchServer(dir: host.dir, pi: host.server.pi)
+        #expect(restarted?.server.state.agents.first?.thinkingLevel == level)
+    }
+
     @Test @MainActor func retryChecksTheHarnessBeforeItStarts() async throws {
         let host = try isolatedHost()
         defer { host.stop() }
