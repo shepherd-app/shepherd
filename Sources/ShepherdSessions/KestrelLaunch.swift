@@ -133,8 +133,7 @@ public enum KestrelLaunch {
         }
         let label = String(id[..<slash])
         guard let provider = providers[label] ?? (endpointProviders.contains(label) ? label : nil) else {
-            throw Unsupported(description: "Kestrel can't use \(label) models yet. Pick an Anthropic, OpenAI, DeepSeek, Kimi or OpenCode Go model, "
-                                + "or pick a Pi model.")
+            throw Unsupported(description: "Kestrel can't use \(label) models yet. Check the provider in Settings ▸ Kestrel.")
         }
         return Model(provider: provider, label: label, id: String(id[id.index(after: slash)...]))
     }

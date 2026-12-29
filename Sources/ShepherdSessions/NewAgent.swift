@@ -7,6 +7,8 @@ public struct AgentStartFailure: Error, CustomStringConvertible {
     public let message: String
     /// What a thread that keeps its place with this shows (`SessionServer.keepRefusedStart`).
     public let kind: NativeStartProblem.Kind
+    /// Set only by unattended admission, before any opening could be delivered.
+    var automationAdmission: AutomationStartup?
     public let cause: NativeStartCause?
     public init(message: String, kind: NativeStartProblem.Kind = .refused, cause: NativeStartCause? = nil) {
         self.message = message
@@ -32,6 +34,12 @@ public struct NewAgentConfig: Sendable {
     public var spaceID: SpaceID
     public var workingDirectory: String
     public var reservedAgentID: AgentID?
+    /// Host-only comparison, never a provider or permission selection.
+    var deliveryScope: AutomationDeliveryScope?
+    /// Post-commit Goal loop step delivery guard carried through delayed step startup.
+    var stepDeliveryGuard: StepDeliveryGuard?
+    /// Server-queue Stop/delete generation fence captured before async automation startup.
+    var automationStopFence: AutomationStopFence?
     public var coordinatorFor: ProjectID?
     public var model: String?
     /// A caller's fallback (also used for previews), not evidence of an explicit pick.
@@ -46,6 +54,7 @@ public struct NewAgentConfig: Sendable {
     /// A known parent's engine breaks ties; it never pins an account.
     public var launchParent: AgentEngine?
     public var initialPrompt: String?
+    var openingReview: ReviewDispatch?
     /// Go to pi with the opening prompt (the New thread page's attachments).
     public var initialImages: [NativeImage] = []
     /// Design references send their opening message after the session starts.

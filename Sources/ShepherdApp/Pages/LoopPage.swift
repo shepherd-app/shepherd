@@ -28,6 +28,7 @@ struct LoopPageActions {
     var send: (RemoteAutomationRequest) -> Void = { _ in }
     /// Show older entries: the journal's next page.
     var olderEntries: () -> Void = {}
+    var harnessSettings: (AgentEngine) -> Void = { _ in }
 }
 
 /// A Goal loop's page (LoopCycle, LoopJournal): its name and the Cycle, Journal and Runs tabs,
@@ -189,6 +190,23 @@ struct LoopPage: View {
             .padding(.top, LoopPageMetrics.sectionGap)
             .padding(.bottom, SH.Space.l)
             LoopCycleSteps(model.steps.map { LoopStripStep($0) }) { index in act(model.steps[index], cycle: cycle) }
+            if model.canEdit {
+                ForEach(model.steps) { step in
+                    if step.retryAfterConfirmation {
+                        Button("Retry \(step.title)…") {
+                            actions.send(.retryStep(cycleID: cycle.id, revision: cycle.revision, step: step.step))
+                        }
+                        .id("\(cycle.id):\(cycle.revision):\(step.step.rawValue)")
+                        .buttonStyle(.shLink(color: Color.sh.textSecondary, font: .sh(.ui, weight: .regular)))
+                    }
+                    if let engine = step.startupIssue?.settingsEngine {
+                        Button("\(step.title): \(HarnessModelPicker.name(of: engine)) settings") {
+                            actions.harnessSettings(engine)
+                        }
+                        .buttonStyle(.shLink(color: Color.sh.textSecondary, font: .sh(.ui, weight: .regular)))
+                    }
+                }
+            }
             if !model.suggestions.isEmpty {
                 HStack(alignment: .firstTextBaseline, spacing: SH.Space.m) {
                     Text("Suggestions").font(.shSans(SHLoopMetrics.titleSize, .semibold)).foregroundStyle(Color.sh.textPrimary)
@@ -367,6 +385,15 @@ struct LoopPage: View {
             VStack(alignment: .leading, spacing: 0) {
                 if let note = runs?.runsNote {
                     Text(note).font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textTertiary)
+                }
+                ForEach(model.deliveryHistory) { attempt in
+                    SHBanner(.failed, title: attempt.title, message: attempt.message) {
+                        Button("Open original thread") {
+                            if let agent = attempt.agent { actions.openThread(agent) }
+                        }
+                        .disabled(attempt.agent == nil)
+                        .buttonStyle(.shLink(color: Color.sh.textSecondary, font: .sh(.ui, weight: .regular)))
+                    }
                 }
                 ForEach(runs?.runs ?? []) { run in
                     SHAutomationInboxRun(run.trigger ?? "Run now", started: run.started, word: run.word, state: run.state,
