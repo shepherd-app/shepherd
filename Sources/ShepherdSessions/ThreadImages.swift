@@ -106,6 +106,13 @@ enum ThreadImages {
         return (meta, data)
     }
 
+    /// A held attachment must be reviewable by the same reader that serves its bytes.
+    static func reviewable(_ image: NativeImage) -> Bool {
+        inspect(image.data)?.mimeType == image.mimeType
+    }
+
+    static let unreadableNotice = "A held image cannot be reviewed. Send the message again with a readable, smaller image."
+
     /// The same for bytes nothing labels (a file): their type is what their own header says, and must be one the thread offers.
     static func inspect(_ data: Data) -> Meta? {
         guard data.count <= NativeImage.maxBytes,
