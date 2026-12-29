@@ -1175,6 +1175,9 @@ struct FleetLedgerTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let fleet = engine(dir)
         var worker = record()
+        worker.model = "pi:stub/model-a"
+        worker.thinking = "off"
+        worker.branch = "fleet/work"
         worker.parentAgentID = AgentID()
         worker.orchestratorWork = 1
         worker.workerRevision = 1
@@ -1206,6 +1209,9 @@ struct FleetLedgerTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let fleet = engine(dir)
         var worker = record(.loopStep)
+        worker.model = "pi:stub/model-a"
+        worker.thinking = "off"
+        worker.branch = "fleet/work"
         worker.parentAgentID = AgentID()
         worker.orchestratorWork = 4
         worker.loopStep = FleetLoopStep(automationID: AutomationID(rawValue: "loop"), cycleID: UUID(),

@@ -810,7 +810,8 @@ struct FleetDispatchTests {
 
     static func heldStart(task: String = "flaky-hold") async throws -> HeldStart {
         let gate = try makeScratchDirectory("gate").appendingPathComponent("go")
-        let (a, b, _) = try await pair(originExtra: ["stub-pi-startup.json": #"{"gate":"\#(gate.path)}""#])
+        let startup = try JSONEncoder().encode(["gate": gate.path])
+        let (a, b, _) = try await pair(originExtra: ["stub-pi-startup.json": String(decoding: startup, as: UTF8.self)], isolatedPi: true)
         let parent = try await a.parent()
         try parent.hello()
         let info = try parent.info(try await parent.dispatch(task, host: "Mac mini"))

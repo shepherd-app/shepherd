@@ -718,7 +718,8 @@ extension LaunchInventory {
         }.prefix(3).map(\.qualified)
         var message = "\(name) doesn’t offer \(requested ?? "the requested model")."
         if !examples.isEmpty { message += " Available IDs include \(examples.joined(separator: ", "))." }
-        return AgentStartFailure(message: message, cause: NativeStartCause(reason: .modelGone, harness: engine.rawValue, model: requested))
+        return AgentStartFailure(message: message, cause: NativeStartCause(reason: .modelGone, harness: engine.rawValue, model: requested),
+                                 launchProblem: .unavailable)
     }
 }
 
