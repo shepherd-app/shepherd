@@ -30,14 +30,16 @@ enum FleetMoveReportAttribution {
 
     /// The attestations the source transcript earns: one per origin record whose batch the
     /// transcript's own text still proves, keyed by the entry id the receiver will number it.
+    /// Only user rows earn attribution; anything else the origins name is left behind.
     static func attestations(transcript: Data, sessionID: String, origins: ThreadOriginStore) -> [FleetReportAttestation] {
-        let rows = Dictionary(uniqueKeysWithValues: RPCThreadState.shownHistory(PiSessionFile.branchMessages(transcript)))
+        let rows = Dictionary(RPCThreadState.shownHistory(PiSessionFile.branchMessages(transcript)),
+                              uniquingKeysWith: { first, _ in first })
         var earned: [FleetReportAttestation] = []
         for entry in origins.loadSession(sessionID: sessionID).entries {
             guard let batch = entry.record.workReportBatch,
                   entry.id.count <= maxEntryIDLength,
                   let encoded = try? JSONEncoder().encode(batch), encoded.count <= maxBatchPromptBytes,
-                  let message = rows[entry.id],
+                  let message = rows[entry.id], message.role == "user",
                   proves(batch, textOf: message) else { continue }
             earned.append(FleetReportAttestation(entryID: entry.id, batch: batch))
             if earned.count == maxAttestations { break }
@@ -51,12 +53,13 @@ enum FleetMoveReportAttribution {
     static func restore(transcript: Data, sessionID: String, attestations: [FleetReportAttestation]?,
                         origins: ThreadOriginStore) {
         guard let attestations, !attestations.isEmpty, !transcript.isEmpty else { return }
-        let rows = Dictionary(uniqueKeysWithValues: RPCThreadState.shownHistory(PiSessionFile.branchMessages(transcript)))
+        let rows = Dictionary(RPCThreadState.shownHistory(PiSessionFile.branchMessages(transcript)),
+                              uniquingKeysWith: { first, _ in first })
         var verified: [(id: String, batch: NativeWorkReportBatch)] = []
         for attestation in attestations.prefix(maxAttestations) {
             guard attestation.entryID.count <= maxEntryIDLength,
                   let encoded = try? JSONEncoder().encode(attestation.batch), encoded.count <= maxBatchPromptBytes,
-                  let message = rows[attestation.entryID],
+                  let message = rows[attestation.entryID], message.role == "user",
                   proves(attestation.batch, textOf: message) else { continue }
             verified.append((attestation.entryID, attestation.batch))
         }

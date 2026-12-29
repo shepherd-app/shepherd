@@ -251,7 +251,8 @@ extension FleetDispatch {
             } else if let file = source.transcript {
                 do { copy = try Self.copyTranscript(file, id: id, into: outgoing) } catch { copyFailed = true }
             }
-            let attribution = FleetMoveReportAttribution.source(transcript: source.transcript, origins: source.origins,
+            // Matched against the shipped copy, never the mutable original.
+            let attribution = FleetMoveReportAttribution.source(transcript: copy?.url, origins: source.origins,
                                                                 sessionID: source.sessionID)
             let read = MoveRead(pin: pinned, key: key, branch: branch, status: status, unpushed: unpushed, transcript: copy, transcriptFailed: copyFailed,
                                 reportAttribution: attribution)

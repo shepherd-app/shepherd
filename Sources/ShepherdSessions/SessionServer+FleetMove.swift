@@ -111,19 +111,22 @@ extension SessionServer {
             return PiSessionFile.install(source, sessionID: sessionID, cwd: cwd, sessionsRoot: root, note: note)
         }.value
         guard installed else { throw RemoteCreateAgentError("This Mac couldn't keep the conversation.") }
-        // Attribution the sender verified, re-proved against the installed bytes: a local
-        // origin record with no operation id, or nothing when nothing verifies. Only after
-        // a kept conversation, never on a refused move.
-        if let attribution = moved.reportAttribution, !attribution.isEmpty,
-           let installedFile = PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root),
-           let installedData = try? Data(contentsOf: installedFile) {
+        // Attribution the sender verified, kept only once the thread is here: a local
+        // origin record with no operation id, re-proved against the installed bytes, or
+        // nothing when nothing verifies. A refused adoption writes nothing.
+        func keepAttribution() {
+            guard let attribution = moved.reportAttribution, !attribution.isEmpty,
+                  let installedFile = PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root),
+                  let installedData = try? Data(contentsOf: installedFile) else { return }
             FleetMoveReportAttribution.restore(transcript: installedData, sessionID: sessionID,
                                                attestations: attribution, origins: originStore)
+            originStore.flush()
         }
         let defaults = hosting.defaults()
         if existing != nil {
             try await reviveMovedThread(agentID, request: request, moved: moved, space: space, cwd: cwd, branch: branch)
             await startThreadPi(agentID, hosting: hosting)
+            keepAttribution()
             return agentID
         }
         var config = NewAgentConfig(spaceID: space.id, workingDirectory: cwd, model: request.model ?? defaults.model,
@@ -141,10 +144,15 @@ extension SessionServer {
         config.pushMuted = moved.pushMuted
         config.lastActiveAt = moved.lastActiveAt
         do {
-            return try await startNewAgent(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp)
+            let agent = try await startNewAgent(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp)
+            keepAttribution()
+            return agent
         } catch {
             // The thread exists but its pi didn't start: it is here (it says why and waits for Retry), not a failed move.
-            if state.agents.contains(where: { $0.id == agentID && $0.movedFrom?.moveID == moved.from.moveID }) { return agentID }
+            if state.agents.contains(where: { $0.id == agentID && $0.movedFrom?.moveID == moved.from.moveID }) {
+                keepAttribution()
+                return agentID
+            }
             throw error
         }
     }

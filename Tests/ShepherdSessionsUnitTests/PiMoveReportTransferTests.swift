@@ -136,6 +136,123 @@ struct PiMoveReportTransferTests {
         #expect(roundTripped.reportAttribution == carrying.reportAttribution, "newer peers keep the metadata")
     }
 
+    @Test func onlyUserRowsEarnAttribution() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let reply = "Two thirds of it is fixtures rebuilt per file."
+        let header = #"{"type":"session","version":3,"id":"\#(Self.sessionID)","timestamp":"2026-09-24T00:00:00.000Z","cwd":"/origin"}"#
+        let user: [String: Any] = ["type": "message", "id": "m1", "parentId": NSNull(),
+                                    "message": ["role": "user", "content": "go", "timestamp": 1001]]
+        let assistant: [String: Any] = ["type": "message", "id": "m2", "parentId": "m1",
+                                        "message": ["role": "assistant", "content": reply, "timestamp": 1002]]
+        var text = header + "\n"
+        for line in [user, assistant] {
+            text += String(decoding: try JSONSerialization.data(withJSONObject: line, options: [.sortedKeys]), as: UTF8.self) + "\n"
+        }
+        let source = dir.appendingPathComponent("source.jsonl")
+        try Data(text.utf8).write(to: source)
+
+        let origins = dir.appendingPathComponent("source-origins", isDirectory: true)
+        let store = ThreadOriginStore(directory: origins)
+        var saved = ThreadOriginStore.Record()
+        saved.workReportBatch = Self.batch(prompt: reply)
+        store.save(sessionID: Self.sessionID, records: [("assistant:1002", saved)],
+                   generation: store.loadSession(sessionID: Self.sessionID).generation)
+        store.flush()
+
+        #expect(FleetMoveReportAttribution.source(transcript: source, origins: origins, sessionID: Self.sessionID) == nil,
+                "an assistant row earns nothing, even proved")
+
+        let freshOrigins = dir.appendingPathComponent("fresh-origins", isDirectory: true)
+        try FileManager.default.createDirectory(at: freshOrigins, withIntermediateDirectories: true)
+        let fresh = ThreadOriginStore(directory: freshOrigins)
+        FleetMoveReportAttribution.restore(transcript: try Data(contentsOf: source), sessionID: Self.sessionID,
+                                           attestations: [FleetReportAttestation(entryID: "assistant:1002",
+                                                                                 batch: Self.batch(prompt: reply))],
+                                           origins: fresh)
+        fresh.flush()
+        #expect((try? FileManager.default.contentsOfDirectory(atPath: freshOrigins.path))?.isEmpty == true,
+                "a non-user attestation writes nothing")
+    }
+
+    @Test func duplicateAttestationsRestoreOnce() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let prompt = Self.prompt()
+        let source = try Self.sourceFile(in: dir, prompt: prompt)
+        let attested = try #require(FleetMoveReportAttribution.source(
+            transcript: source, origins: Self.seedSourceOrigins(in: dir, prompt: prompt), sessionID: Self.sessionID))
+        #expect(attested.count == 1)
+
+        let freshOrigins = dir.appendingPathComponent("fresh-origins", isDirectory: true)
+        try FileManager.default.createDirectory(at: freshOrigins, withIntermediateDirectories: true)
+        let store = ThreadOriginStore(directory: freshOrigins)
+        FleetMoveReportAttribution.restore(transcript: try Data(contentsOf: source), sessionID: Self.sessionID,
+                                           attestations: attested + attested, origins: store)
+        store.flush()
+        let entries = store.loadSession(sessionID: Self.sessionID).entries
+        #expect(entries.count == 1 && entries.first?.id == "user:1001", "one entry kept once")
+        #expect(entries.first?.record.workReportBatch != nil)
+    }
+
+    @Test func existingOperationReceiptIsPreserved() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let prompt = Self.prompt()
+        let source = try Self.sourceFile(in: dir, prompt: prompt)
+        let attested = try #require(FleetMoveReportAttribution.source(
+            transcript: source, origins: Self.seedSourceOrigins(in: dir, prompt: prompt), sessionID: Self.sessionID))
+
+        let freshOrigins = dir.appendingPathComponent("fresh-origins", isDirectory: true)
+        let store = ThreadOriginStore(directory: freshOrigins)
+        let kept = UUID(), other = UUID()
+        var mine = ThreadOriginStore.Record()
+        mine.operationID = kept
+        var unrelated = ThreadOriginStore.Record()
+        unrelated.operationID = other
+        store.save(sessionID: Self.sessionID, records: [("user:1001", mine), ("user:1002", unrelated)],
+                   generation: store.loadSession(sessionID: Self.sessionID).generation)
+        store.flush()
+
+        FleetMoveReportAttribution.restore(transcript: try Data(contentsOf: source), sessionID: Self.sessionID,
+                                           attestations: attested, origins: store)
+        store.flush()
+        let entries = Dictionary(uniqueKeysWithValues: store.loadSession(sessionID: Self.sessionID).entries.map { ($0.id, $0.record) })
+        #expect(entries["user:1001"]?.operationID == kept, "the live send id is untouched")
+        #expect(entries["user:1001"]?.workReportBatch != nil, "the proved batch is added beside it")
+        #expect(entries["user:1002"]?.operationID == other && entries["user:1002"]?.workReportBatch == nil,
+                "unrelated receipts are unchanged")
+    }
+
+    @Test func attributionMatchesShippedCopyNotMutableOriginal() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let prompt = Self.prompt()
+        let source = try Self.sourceFile(in: dir, prompt: prompt)
+        let outgoing = dir.appendingPathComponent("outgoing", isDirectory: true)
+        let copy = try FleetDispatch.copyTranscript(source, id: UUID(), into: outgoing)
+        // The original moves on after the copy shipped: the copy is what the receiver gets.
+        let extra: [String: Any] = ["type": "message", "id": "m3", "parentId": "m2",
+                                     "message": ["role": "user", "content": "and another thing", "timestamp": 1003]]
+        let handle = try FileHandle(forWritingTo: source)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: JSONSerialization.data(withJSONObject: extra, options: [.sortedKeys]) + Data("\n".utf8))
+        try handle.close()
+
+        let origins = try Self.seedSourceOrigins(in: dir, prompt: prompt)
+        let attested = FleetMoveReportAttribution.source(transcript: copy.url, origins: origins, sessionID: Self.sessionID) ?? []
+        #expect(attested.map(\.entryID) == ["user:1001"], "the shipped copy alone is matched")
+
+        let freshOrigins = dir.appendingPathComponent("fresh-origins", isDirectory: true)
+        try FileManager.default.createDirectory(at: freshOrigins, withIntermediateDirectories: true)
+        let store = ThreadOriginStore(directory: freshOrigins)
+        FleetMoveReportAttribution.restore(transcript: try Data(contentsOf: copy.url), sessionID: Self.sessionID,
+                                           attestations: attested, origins: store)
+        store.flush()
+        #expect(PiSessionFile.transcript(file: copy.url, sessionID: Self.sessionID, origins: freshOrigins)?
+            .contains("reports: W14 Fix folding") == true, "the shipped copy re-proves")
+    }
+
     @Test func rejectedInstallWritesNeitherSessionNorAttribution() throws {
         let dir = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
