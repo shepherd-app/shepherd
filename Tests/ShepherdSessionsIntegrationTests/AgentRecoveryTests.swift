@@ -818,7 +818,17 @@ struct AgentRecoveryTests {
         let first = try #require(try await restored.waitForStdin("prompt")["message"] as? String)
         let parsed = try #require(BrowserElementFence.parse(first))
         #expect(parsed.elements == [element] && parsed.text == "tools:0 hold-start")
-        let second = try await restored.waitForStdin("prompt", count: 2)
+        let second: [String: Any]
+        do {
+            second = try await restored.waitForStdin("prompt", count: 2)
+        } catch {
+            let state = try await restored.thread { thread in
+                (thread.running, thread.paused, thread.stopRequested,
+                 thread.items.map(\.entry.text), thread.dispatches.map(\.id))
+            }
+            Issue.record("Second dispatch state: running=\(state.0), paused=\(state.1), stopped=\(state.2), queued=\(state.3), dispatches=\(state.4), stdin=\(restored.stdin("prompt").count)")
+            throw error
+        }
         #expect(second["message"] as? String == "then the docs")
     }
 
