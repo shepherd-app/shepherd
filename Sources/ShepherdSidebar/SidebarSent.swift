@@ -92,9 +92,16 @@ extension SidebarDerivation {
             if let sender = senderLead(info.sender, child: agent.id, host: host, source) {
                 let lead = sender.lead
                 if let work = lead.work(of: agent.id) {
-                    // Managed workers retire on the host. A retained worker needs to stay reachable
-                    // directly under the lead. Older unbound children still use the legacy disclosure.
-                    info.settled = started.orchestratorWork == nil && !work.state.isOpen && lead.finishedThreads.contains(agent.id)
+                    // A receipt lets the row fold while the host finishes retirement.
+                    // A newer turn, dependency or failed preflight keeps it in the active branch.
+                    let eligible: Bool
+                    if let assignment = started.orchestratorWork {
+                        eligible = assignment == work.id && lead.retirableThreads.contains(agent.id)
+                            && (agent.completedAt ?? .infinity) <= (work.reportedAt?.timeIntervalSince1970 ?? 0) * 1000
+                    } else {
+                        eligible = lead.finishedThreads.contains(agent.id)
+                    }
+                    info.settled = eligible && work.retirementIssue == nil && !work.state.isOpen
                         && (agent.status == .idle || agent.status == .done)
                         && agent.waitingOn == nil && agent.waitingReason == nil && agent.keptQuestion == nil
                         && agent.goalWaitingOn == nil && agent.lastFailure == nil && agent.harnessStopped != true
