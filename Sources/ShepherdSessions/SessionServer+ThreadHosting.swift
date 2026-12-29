@@ -80,6 +80,7 @@ extension SessionServer {
             Task { @MainActor in
                 guard let self else { return completion(.failure(RemoteCreateAgentError("host is shutting down"))) }
                 do { completion(.success(try await self.startRequestedAgent(request, hosting: hosting))) }
+                catch let failure as AgentStartFailure { completion(.failure(RemoteCreateAgentError(failure))) }
                 catch { completion(.failure(RemoteCreateAgentError(String(describing: error)))) }
             }
         }
