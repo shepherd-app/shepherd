@@ -671,8 +671,16 @@ struct OrchestratorFleetTests {
         try await a.local.setAssignmentControl(device: device, lead: owner, allowed: true)
         #expect(await client.canControlAssignments(lead: owner))
         _ = try await a.local.hostSettings(.change(.orchestratorsEnabled(false)))
+        // Settings replies and the phone's capability announcements travel on separate connections.
+        try await Fleet.wait("phone to observe the experiment change") {
+            client.supports(.orchestrators) == false && client.supports(.assignmentControl) == false
+        }
         #expect(await client.canControlAssignments(lead: owner) == false)
         _ = try await a.local.hostSettings(.change(.orchestratorsEnabled(true)))
+        // Settings replies and the phone's capability announcements travel on separate connections.
+        try await Fleet.wait("phone to observe the experiment change") {
+            client.supports(.orchestrators) == true && client.supports(.assignmentControl) == true
+        }
         #expect(await client.canControlAssignments(lead: owner) == false)
         do {
             _ = try await client.orchestrators(.stop(owner))
