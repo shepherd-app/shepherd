@@ -776,8 +776,7 @@ struct AgentRecoveryTests {
         h.stop(keepFiles: true)
         let restarted = try ScratchServer(dir: crashDirectory)
         defer { restarted.stop() }
-        let startGate = crashDirectory.appendingPathComponent("start")
-        let restored = try await resume(pi, on: restarted, env: ["STUB_PI_GATE_START": startGate.path])
+        let restored = try await resume(pi, on: restarted)
         let paused = try await restored.snapshot { $0.queue?.paused == true }
         #expect(paused.queue?.items.first?.text == "tools:0 hold-start")
         #expect(restored.stdin("prompt").isEmpty)
@@ -805,7 +804,8 @@ struct AgentRecoveryTests {
         h.stop(keepFiles: true)
         let restarted = try ScratchServer(dir: crashDirectory)
         defer { restarted.stop() }
-        let restored = try await resume(pi, on: restarted)
+        let startGate = crashDirectory.appendingPathComponent("start")
+        let restored = try await resume(pi, on: restarted, env: ["STUB_PI_GATE_START": startGate.path])
         _ = try await restored.ready()
         try await restored.historySettled()
         let paused = try await restored.snapshot { $0.queue?.paused == true && $0.queue?.items.count == 2 }
