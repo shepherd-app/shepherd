@@ -2679,7 +2679,11 @@ final class RPCThreadState {
                     }
                 }
             }
-            if let m = data["model"], let provider = m["provider"]?.stringValue, let id = m["id"]?.stringValue {
+            // Retry needs both fields even when the transcript names no model.
+            // Check before joining them because the model ID itself can contain slashes.
+            if let m = data["model"], let provider = m["provider"]?.stringValue, let id = m["id"]?.stringValue,
+               self.startup?.retry == nil || (!provider.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                                              !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
                 self.model = "\(provider)/\(id)"
                 // A harness that says what its model takes is believed; pi's are read from the shared table.
                 if case .array(let offered)? = m["serviceTiers"] {

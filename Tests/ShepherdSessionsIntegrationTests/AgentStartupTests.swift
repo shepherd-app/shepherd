@@ -543,6 +543,20 @@ struct AgentStartupTests {
 
     @Test(arguments: ["legacy", "resume", "resumeWithModel"]) @MainActor
     func retryRestoresLegacyRoute(_ source: String) async throws {
+        try await checkResumedRetry(source: source)
+    }
+
+    @Test(arguments: [
+        #"{"id":"vendor/model-a"}"#, #"{"provider":"stub"}"#,
+        #"{"provider":"","id":"vendor/model-a"}"#, #"{"provider":"stub","id":""}"#,
+        #"{"provider":"  ","id":"vendor/model-a"}"#, #"{"provider":"stub","id":"  "}"#,
+        #"{"provider":"","id":""}"#
+    ]) @MainActor
+    func retryRejectsIncompleteModel(_ report: String) async throws {
+        try await checkResumedRetry(source: "resume", invalidModel: report)
+    }
+
+    @MainActor private func checkResumedRetry(source: String, invalidModel: String? = nil) async throws {
         let host = try isolatedHost()
         defer { host.stop() }
         let space = Space(name: "scratch", path: host.dir.path)
@@ -572,16 +586,25 @@ struct AgentStartupTests {
         let pi = PiAgent(host: host, agent: agent, sessionID: receipt.sessionID, log: log)
         launch.childEnvironment["STUB_PI_STARTUP_EXIT"] = nil
         launch.childEnvironment["STUB_PI_MODEL"] = #"{"provider":"other","id":"model-a"}"#
-        if source == "resume" { launch.childEnvironment["STUB_PI_SESSION_ID"] = "another" }
+        if let invalidModel {
+            launch.childEnvironment["STUB_PI_STATE_MODEL"] = invalidModel
+        } else if source == "resume" {
+            launch.childEnvironment["STUB_PI_SESSION_ID"] = "another"
+        }
         let wrong = launch
         try await host.server.perform(.restartPi(newConversation: false, retry: first.heldOpening),
                                       on: id, hosting: hosting { wrong })
+        try await eventuallyOnMain("retry settles") { host.server.state.agents.first?.startPhase != .starting }
+        try #require(host.server.state.agents.first?.startPhase == .cantStart)
         let rejected = try await problem(host, id)
         #expect(rejected.cause?.reason == .routeMismatch)
         #expect(rejected.heldOpening?.operationID == receipt.openingID)
         #expect(!pi.stdin("prompt").contains { $0["message"] as? String == config.initialPrompt })
         launch.childEnvironment["STUB_PI_SESSION_ID"] = id.rawValue
         launch.childEnvironment["STUB_PI_MODEL"] = #"{"provider":"stub","id":"model-a"}"#
+        if invalidModel != nil {
+            launch.childEnvironment["STUB_PI_STATE_MODEL"] = #"{"provider":"stub","id":"vendor/model-a"}"#
+        }
         let matching = launch
         try await host.server.perform(.restartPi(newConversation: false, retry: rejected.heldOpening),
                                       on: id, hosting: hosting { matching })
