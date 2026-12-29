@@ -162,6 +162,8 @@ enum OrchestratorText {
         "[Shepherd] The provider you ran on reached its limit, so you now run on \(model). Your last turn failed there; go on with your task from where it stopped."
     }
 
+    static let limitUnmoved = "Its provider's quota was reached, and no approved fallback model could be started."
+
     /// To a worker whose turn a restart cut short. What its last command did is unknown, so it looks before it repeats anything.
     static let interrupted = "[Shepherd] Shepherd restarted while you were working, so your last command may not have finished. Check where things stand (git status, your branch and its pull request), then go on with your task."
 

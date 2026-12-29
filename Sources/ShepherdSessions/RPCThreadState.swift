@@ -685,6 +685,11 @@ final class RPCThreadState {
     var workAdmission: () -> Bool = { true }
     var items: [QueueItem] = []
     var dispatches: [Dispatch] = []
+    /// Runtime-only authorization for queued host deliveries. IDs travel with queue items,
+    /// while the closures do not cross a host handoff; a missing closure therefore rejects them.
+    var queuedAuthorizations: [UUID: @Sendable () -> Bool] = [:]
+    /// Keeps closures alive while a direct send's recovery checkpoint is being staged, before its token has a QueueItem or Dispatch owner.
+    var preparingAuthorizations: [UUID: [UUID]] = [:]
     /// A Retry on its way (`RPCThreadState+Retry.swift`): its dispatch, until the run it starts
     /// does (or pi says it started none).
     /// Starting or clearing one moves the thread's served running state, so it restarts the run-versus-status count like `running` does.
@@ -735,6 +740,11 @@ final class RPCThreadState {
     /// snapshots of the working tree (`ChangesService`). Called on the session queue.
     var onTurnEvent: ((TurnEvent) -> Void)?
     private(set) var lastTurnAssistant: NativeThreadMessage?
+    /// The just-settled turn's own last assistant words, read only on the session queue. Callers should capture a
+    /// classification with the corresponding done event instead of retaining this text for a later lookup.
+    var settledAssistantText: String? {
+        lastTurnAssistant?.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n")
+    }
     /// Only the final successful assistant reply supplied by this run's agent_end, never history.
     private(set) var pushFinalText: String?
     var projectResultDeliveryID: UUID?
@@ -1783,6 +1793,10 @@ final class RPCThreadState {
         case .queue(_, _, _, let action):
             perform(action, operationID: operationID, authorization: inputAuthorization, completion: completion)
         case .setModel(_, _, _, let model):
+            guard inputAuthorization() else {
+                completion(.failure(code: "send_cancelled", message: "The work changed before its model could be switched."))
+                return
+            }
             // "provider/id"; ids may themselves contain "/" so split on the first one only.
             guard let slash = model.firstIndex(of: "/"), slash > model.startIndex, model.index(after: slash) < model.endIndex else {
                 completion(.failure(code: "invalid", message: "Model must be provider/id."))
@@ -2523,7 +2537,8 @@ final class RPCThreadState {
         pushRunArmed = true
         pushAwaitingStart = !running
         send(id: id, text: item.entry.text, delivery: .followUp, images: item.images, alone: item.goesAlone, context: item.context,
-             designPayloads: item.designPayloads, elements: item.entry.elements) { [weak self] result in
+             designPayloads: item.designPayloads, elements: item.entry.elements,
+             authorization: queueAuthorization([item])) { [weak self] result in
             if case .failure("persist_failed", _) = result, let self, self.generation == generation, self.session.isAlive {
                 self.sendOpeningLater(item, attempt: attempt, then: next)
                 return
@@ -4156,6 +4171,7 @@ final class RPCThreadState {
     /// assigned, a live row by the first commit after its value changed.
     func commit() {
         guard recoveryAllowsPublishing() else { return }
+        pruneQueuedAuthorizations()
         var hasher = Hasher()
         hasher.combine(history.count)
         hasher.combine(historyVersion)
