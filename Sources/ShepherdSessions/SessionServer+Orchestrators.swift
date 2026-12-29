@@ -116,6 +116,41 @@ extension SessionServer {
 
     var drainsForUpdate: Bool { queue.sync { drainingForUpdate } }
 
+    /// A history lookup must never attach a session. Read the whole saved branch off
+    /// the server queue so even receipts outside the most recent page can be proven.
+    @MainActor
+    func retirementReports(for agent: Agent) async -> [NativeThreadMessage] {
+        let session = agent.effectivePiSessionID
+        if let loaded: [NativeThreadMessage] = await enqueueValue({
+            guard let thread = self.rpcThread(forAgent: agent.id), thread.piSessionID == session,
+                  !thread.historyUnread else { return nil }
+            return thread.history.filter { $0.workReportBatch != nil }
+                + thread.live.compactMap { $0.value.workReportBatch == nil ? nil : $0.value }
+        }) { return loaded }
+        guard let tab = state.tabs.first(where: { $0.id == agent.tabID }),
+              let pane = agent.paneID, let leaf = tab.layout.leaf(withID: pane) else { return [] }
+        let cwd = (leaf.cwd as NSString).expandingTildeInPath
+        let root = pi.sessionsRoot, origins = originStore
+        let harness = agent.engine.flatMap { harnesses[$0] }
+        return await Task.detached(priority: .utility) {
+            let file = if let harness { harness.transcript(sessionID: session, cwd: cwd) }
+                else { PiSessionFile.file(sessionID: session, cwd: cwd, sessionsRoot: root) }
+            guard let file, let data = FileManager.default.contents(atPath: file.path) else { return [NativeThreadMessage]() }
+            let messages = harness == nil ? PiSessionFile.branchMessages(data) : KestrelSessionFile.messages(data)
+            let records = Dictionary(origins.loadSession(sessionID: session).entries.map { ($0.id, $0.record) },
+                                     uniquingKeysWith: { $1 })
+            var rows = RPCThreadState.shownHistory(messages).compactMap { id, message -> NativeThreadMessage? in
+                guard message.role == "user" else { return nil }
+                var row = NativeThreadMessage(entryID: id, role: "user", blocks: message.texts.map { .init(kind: .text, text: $0) })
+                row.timestamp = message.timestamp
+                row.restoreDelivery(operation: records[id]?.operationID, batch: records[id]?.workReportBatch)
+                return row
+            }
+            origins.reports(session).restore(in: &rows)
+            return rows.filter { $0.workReportBatch != nil }
+        }.value
+    }
+
     /// The thread's last message, as its own words.
     func lastAssistantText(_ agentID: AgentID) -> String? {
         queue.sync {

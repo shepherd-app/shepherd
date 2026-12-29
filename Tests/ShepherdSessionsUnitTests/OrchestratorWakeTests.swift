@@ -17,6 +17,35 @@ import ShepherdCore
         return lead
     }
 
+    @Test func legacyPendingReportUsesOriginalTimeOnlyOnExactAcknowledgement() throws {
+        var lead = try fixture()
+        lead.work[0].reportedAt = nil
+        let wake = try #require(OrchestratorWake.reserve(&lead, reconcile: true, newID: UUID()))
+        lead.pullRequestSeen(worker, .init(number: 1, url: "a", merged: true, head: "abc"), at: now.addingTimeInterval(50))
+        wake.acknowledgeNews(in: &lead)
+        #expect(lead[1]?.reportedAt == now)
+        #expect(lead[1]?.reportReceipt == wake.operation)
+        lead.work[0].reportedAt = nil
+        #expect(lead.retirableThreads.isEmpty)
+    }
+
+    @Test func longChangesKeepProofOfTheMiddleAcrossRestart() throws {
+        func finished(_ middle: String) throws -> OrchestratorLead {
+            var lead = OrchestratorLead()
+            try lead.add(.init(title: "A", brief: "Make", spaceID: space), at: now)
+            _ = lead.claim(1, thread: worker, branch: "a", at: now)
+            _ = lead.started(1, thread: worker, model: nil)
+            let reply = "Summary\n" + middle + String(repeating: "x", count: OrchestratorUpdate.textLimit)
+            lead.turnEnded(worker, text: reply, pullRequest: nil, at: now)
+            return try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        }
+        let first = try finished("A"), second = try finished("B")
+        #expect(first.updates == second.updates)
+        #expect(first[1]?.reviewArchive != nil)
+        #expect(first[1]?.reportDigests?.count == 1)
+        #expect(first[1]?.reportDigests != second[1]?.reportDigests)
+    }
+
     @Test func retirementNeedsAnExactReceiptAndReleasedDependencies() throws {
         var lead = try fixture()
         let wake = try #require(OrchestratorWake.reserve(&lead, reconcile: true, newID: UUID()))
