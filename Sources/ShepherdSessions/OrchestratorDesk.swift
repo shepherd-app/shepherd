@@ -131,6 +131,8 @@ final class OrchestratorDesk {
     private let startedAt = Date()
     /// Told to go on after this host's start. Once each.
     private var continued: Set<AgentID> = []
+    private var interrupted: [AgentID: InterruptedWork] = [:]
+    private var continuing: Set<AgentID> = []
     /// Threads whose pull request was refreshed while reconciling unverified work. Once per host run each.
     private var refreshedPRs: Set<AgentID> = []
     /// Only for the first pump of a newly accepted batch. Never a property of persisted work.
@@ -1311,6 +1313,156 @@ final class OrchestratorDesk {
                 }
             }
         }
+    }
+
+    private func continueWorker(_ worker: AgentID) async {
+        guard var attempt = interrupted[worker], let permit = deliveryFence.permit(for: attempt.leadID) else { return }
+        let fenceAuthorization = deliveryFence.authorization(for: permit)
+        func wanted(_ candidate: InterruptedWork) -> Bool {
+            fenceAuthorization() && server.orchestratorDesk === self && candidate.matches(server.state)
+        }
+        guard wanted(attempt) else { cancelContinuation(worker); return }
+        guard let agent = server.state.agents.first(where: { $0.id == worker }) else { cancelContinuation(worker); return }
+        if let refusal = SpawnSpeed.deliveryRefusal(to: agent, requested: attempt.item.speed, model: attempt.item.model) {
+            await note(attempt.leadID) { lead, now in
+                lead.needsPerson(worker, refusal, tellLead: true, at: now)
+            }
+            cancelContinuation(worker)
+            return
+        }
+        let live = if let session = attempt.session { await server.sessionInfo(sessionID: session)?.isAlive == true } else { false }
+        let saved = await server.enqueueValue { [server] in server.handOffCheckpoint(for: worker) }
+        guard wanted(attempt) else { cancelContinuation(worker); return }
+        let expectedSession = attempt.session
+        let currentGeneration = await server.enqueueValue { [server] () -> String? in
+            guard let expectedSession, let thread = server.rpcThread(forAgent: worker),
+                  thread.session.id == expectedSession, thread.session.isAlive else { return nil }
+            return thread.generation
+        }
+        guard wanted(attempt) else { cancelContinuation(worker); return }
+        if let currentGeneration {
+            attempt.generation = currentGeneration
+            interrupted[worker] = attempt
+        }
+        let checkpoint = saved?.sessionID == attempt.conversation ? saved : nil
+        if let wake = OrchestratorWake.continuation(attempt),
+           await server.enqueueValue({ [server] in
+               guard wake.receiptCurrent(on: server, for: worker), let thread = server.rpcThread(forAgent: worker) else { return false }
+               return wake.survived(in: thread)
+           }) {
+            cancelContinuation(worker)
+            return
+        }
+        let queuedContinuation = attempt.item.continuation.map { continuation in
+            checkpoint?.items.contains { $0.entry.id == continuation.operation } == true
+        } ?? false
+        // A paused queue with no consumed receipt is uncertain, even if it contains this operation ID.
+        // Keep the queue intact and ask the person before any continuation can be sent.
+        if checkpoint?.paused == true || (checkpoint?.attempts ?? 0) >= AgentRecoveryStore.attemptLimit
+            || checkpoint?.pending.isEmpty == false || checkpoint?.operationID != nil
+            || (checkpoint?.items.isEmpty == false && !queuedContinuation) {
+            let original = attempt
+            await note(attempt.leadID) { lead, now in
+                guard original.matches(lead) else { return }
+                lead.needsPerson(worker, "Recovery paused. Check the worker’s last actions and queue before sending a message to continue.",
+                                 tellLead: true, at: now)
+            }
+            cancelContinuation(worker)
+            return
+        }
+        // An unpaused queue already owns this operation. It is not transcript delivery evidence,
+        // but it still must not be replayed as a second continuation.
+        if queuedContinuation { cancelContinuation(worker); return }
+        if attempt.item.continuation == nil {
+            let original = attempt, operation = UUID()
+            guard let reserved = try? await change(attempt.leadID, { lead, _ in
+                original.reserve(in: &lead, operation: operation)
+            }) else {
+                if !wanted(attempt) { cancelContinuation(worker) }
+                return
+            }
+            attempt.item = reserved
+            guard wanted(attempt) else { cancelContinuation(worker); return }
+            interrupted[worker] = attempt
+        }
+
+        if !live {
+            // A dead session can leave a stale generation; only this fenced start may replace it.
+            attempt.generation = nil
+            interrupted[worker] = attempt
+            guard let session = await server.startThreadPi(worker, hosting: hosting, interrupted: attempt) else {
+                if !wanted(attempt) { cancelContinuation(worker) }
+                return
+            }
+            attempt.session = session
+            guard wanted(attempt) else { cancelContinuation(worker); return }
+            interrupted[worker] = attempt
+        }
+        let deadline = ContinuousClock.now + .seconds(25)
+        repeat {
+            guard wanted(attempt) else { cancelContinuation(worker); return }
+            let expectedSession = attempt.session
+            let currentGeneration = await server.enqueueValue { [server] () -> String? in
+                guard let thread = server.rpcThread(forAgent: worker), thread.session.id == expectedSession else { return nil }
+                return thread.generation
+            }
+            if let currentGeneration {
+                if attempt.generation != currentGeneration {
+                    attempt.generation = currentGeneration
+                    interrupted[worker] = attempt
+                }
+            } else {
+                guard wanted(attempt) else { cancelContinuation(worker); return }
+                return
+            }
+            guard wanted(attempt), let wake = OrchestratorWake.continuation(attempt) else {
+                cancelContinuation(worker)
+                return
+            }
+            let reviewToken = attempt.item.reviews.map { _ in UUID() }
+            if let reviewToken {
+                do {
+                    try await change(attempt.leadID) { lead, _ in
+                        try lead.reserveReviewSend(worker, token: reviewToken)
+                    }
+                } catch {
+                    return
+                }
+            }
+            let dispatchAttempt = attempt
+            let server = self.server
+            let dispatchAuthorization: @Sendable () -> Bool = { [server, fence = deliveryFence] in
+                guard fence.allows(permit), dispatchAttempt.matches(server.state),
+                      let thread = server.rpcThread(forAgent: worker),
+                      thread.session.id == dispatchAttempt.session,
+                      thread.generation == dispatchAttempt.generation,
+                      thread.piSessionID == dispatchAttempt.conversation,
+                      thread.isServable, !thread.historyUnread, !thread.paused,
+                      !thread.stopRequested, !thread.handOffBegan, !thread.inputOutcomeUnknown else { return false }
+                if let reviewToken, !server.state.agents.contains(where: {
+                    $0.orchestrator?.work(of: worker)?.expectsReview(reviewToken) == true
+                }) { return false }
+                return true
+            }
+            let accepted = await server.pushMessage(toAgent: worker, text: OrchestratorText.interrupted, wake: wake,
+                                                    review: reviewToken, authorizedBy: attempt.leadID,
+                                                    authorization: dispatchAuthorization)
+            if let reviewToken {
+                if accepted { try? await reviewDelivered?(worker) }
+                try? await change(attempt.leadID) { lead, now in
+                    lead.resolveReviewSend(worker, token: reviewToken, accepted: accepted, at: now)
+                }
+            }
+            if accepted {
+                cancelContinuation(worker)
+                return
+            }
+            // A live worker can retry on its next idle event. Give a newly started extension time to connect.
+            guard !Task.isCancelled else { return }
+            guard wanted(attempt) else { cancelContinuation(worker); return }
+            guard !live else { return }
+            try? await Task.sleep(for: .milliseconds(500))
+        } while ContinuousClock.now < deadline
     }
 
     /// Work resting without a verified commit reconciles from safe evidence: a recorded pull-request head the
