@@ -2687,7 +2687,8 @@ final class RPCThreadState {
     /// Its sender was already told it was taken, so the thread says why it wasn't, with its words.
     private func deliverOpeningPrompt(_ item: QueueItem, attempt: Int = 0, then next: @escaping () -> Void = {}) {
         let sessionID = session.id, id = item.entry.id, generation = generation
-        guard !stopRequested else {
+        // Stop cancels pending automation starts and the opening it raced, but a person's later message still goes, as a fresh send does.
+        guard !stopRequested || (startup?.openingID != id && !isAutomation(item)) else {
             stagingOpenings.removeAll { $0.entry.id == id }
             if startup?.openingID == id { startup?.finish(.cancelled) }
             else if !isAutomation(item) {
