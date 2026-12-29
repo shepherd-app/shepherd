@@ -240,7 +240,7 @@ extension NativeStartProblem {
         }
         switch kind {
         case .folderMissing: return canLocateFolder ? [.locateFolder] : []
-        case .resumedAsNew: return [.startNewConversation, .retry]
+        case .resumedAsNew where heldOpening == nil: return [.startNewConversation, .retry]
         default: return [.retry]
         }
     }
