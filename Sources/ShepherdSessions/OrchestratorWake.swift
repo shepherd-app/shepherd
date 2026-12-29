@@ -118,6 +118,11 @@ struct OrchestratorWake: Sendable {
         return true
     }
 
+    /// Receipt admission can have a different fence from a fresh continuation send after a worker starts.
+    func receiptCurrent(on server: SessionServer, for id: AgentID) -> Bool {
+        current(on: server, for: id)
+    }
+
     func allowed(on server: SessionServer, for id: AgentID) -> Bool {
         guard current(on: server, for: id), let thread = server.rpcThread(forAgent: id) else { return false }
         return !thread.historyUnread && !thread.paused && !thread.stopRequested && !thread.inputOutcomeUnknown && thread.canRecoverCheckpoint()

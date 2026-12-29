@@ -4,6 +4,74 @@ import ShepherdCore
 
 @Suite("Orchestrator fallbacks")
 struct OrchestratorFallbacksTests {
+    @Test func deliveryAuthorizationCannotBeReopenedByResume() throws {
+        let fence = OrchestratorDeliveryFence()
+        let lead = AgentID()
+        let first = try #require(fence.permit(for: lead))
+        let oldAuthorization = fence.authorization(for: first)
+        #expect(oldAuthorization())
+
+        fence.stop(lead)
+        #expect(!oldAuthorization())
+        #expect(fence.permit(for: lead) == nil)
+
+        fence.resume(lead)
+        #expect(!oldAuthorization(), "Stop → Resume must not revive an earlier queued send")
+        let resumed = try #require(fence.permit(for: lead))
+        #expect(fence.authorization(for: resumed)())
+    }
+
+    @Test func modelSwitchAuthorizationStaysClosedAcrossLeadChangesAndStopResume() throws {
+        let fence = OrchestratorDeliveryFence()
+        let lead = AgentID()
+        let approved = ["muse:meta/muse-spark-1.3"]
+        let first = try #require(fence.switchPermit(for: lead, workID: 4, model: approved[0], approved: approved))
+        let authorization = fence.authorization(for: first)
+        #expect(authorization())
+
+        fence.beginLeadChange(lead)
+        #expect(!authorization())
+        #expect(fence.switchPermit(for: lead, workID: 4, model: approved[0], approved: approved) == nil)
+        fence.endLeadChange(lead)
+        #expect(!authorization(), "a candidate from before a committed lead change stays stale")
+
+        let current = try #require(fence.switchPermit(for: lead, workID: 4, model: approved[0], approved: approved))
+        let currentAuthorization = fence.authorization(for: current)
+        fence.stop(lead)
+        fence.resume(lead)
+        #expect(!currentAuthorization(), "Stop → Resume cannot revive an in-flight switch")
+    }
+
+    @Test func completionSequenceIsScopedToTheLiveRPCLifetime() {
+        let previous = OrchestratorTurnCompletionKey(rpcLifetime: "old", sequence: 12, completedAt: 40)
+        let restarted = OrchestratorTurnCompletionKey(rpcLifetime: "new", sequence: 1, completedAt: 40)
+        #expect(restarted.follows(previous), "the first lower sequence in a replacement RPC lifetime is new")
+        #expect(!OrchestratorTurnCompletionKey(rpcLifetime: "new", sequence: 1, completedAt: 40).follows(restarted),
+                "an identical completion within one RPC lifetime remains a duplicate")
+
+        let stale = OrchestratorTurnCompletion(rpcLifetime: "old", turnSequence: 12, completedAt: 40,
+                                               failure: nil, quotaExhaustion: true, assistantText: nil)
+        let live = OrchestratorRPCIdentity(lifetime: "new", turnSequence: 1, completedAt: 40, running: false)
+        #expect(!stale.matches(live), "a delayed callback from the retired RPC cannot act on the replacement")
+        let current = OrchestratorTurnCompletion(rpcLifetime: "new", turnSequence: 1, completedAt: 40,
+                                                 failure: nil, quotaExhaustion: false, assistantText: "done")
+        #expect(current.matches(live))
+    }
+
+    @Test func quotaTextMustEndInARealNoticeAndUpgradeAloneDoesNotCount() {
+        let notice = "Individual quota reached.\nPlease upgrade your subscription to increase your limits.\nResets in 2 hours."
+        #expect(ProviderLimit.isQuotaExhaustion(notice))
+        #expect(ProviderLimit.isQuotaExhaustion(notice), "identical notices on separate settled turns remain real notices")
+
+        #expect(!ProviderLimit.isQuotaExhaustion("Please upgrade your subscription to increase your limits."))
+        #expect(!ProviderLimit.isQuotaExhaustion("Individual quota reached. I retried and the PR is up."))
+        #expect(!ProviderLimit.isQuotaExhaustion("I fixed handling of too many requests and added tests."))
+        #expect(!ProviderLimit.isQuotaExhaustion("The request hit a quota limit, then succeeded."))
+        #expect(!ProviderLimit.isQuotaExhaustion("```text\nIndividual quota reached.\n```\nFinished the task."))
+        #expect(ProviderLimit.isQuotaExhaustion("429 resource_exhausted"))
+        #expect(ProviderLimit.isLimit("out of usage credits"))
+    }
+
     @Test func providerExtractsUnderlyingProviderAcrossEveryHarness() {
         #expect(ProviderLimit.provider("anthropic/claude-sonnet") == "anthropic")
         #expect(ProviderLimit.provider("pi:anthropic/claude-sonnet") == "anthropic")

@@ -76,6 +76,7 @@
   The cwd file `prompt-error` refuses ordinary prompts with its text until removed.
   "provider-error" a turn whose reply fails ("529 overloaded"), once the file `fail-turn`
            appears in the cwd
+  "recovered-quota-prose" a successful report whose first sentence quotes a quota notice before continuing
   "empty-reply" a turn whose reply has no text and no tool call, failed as pi fails it (the
            empty-completion error) and auto-retried up to 3 times 300 ms apart, each attempt as
            empty as the last; `abort_retry` during the wait cancels the retry and the turn fails
@@ -1068,7 +1069,7 @@ def user_message(text, images, timestamp):
     return {"role": "user", "content": content, "timestamp": timestamp}
 
 
-def gate(name):
+def wait_for_gate(name):
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline and not os.path.exists(name) and not RUN["abort"].is_set():
         time.sleep(0.02)
@@ -1099,7 +1100,7 @@ def native_queue_boundary():
     if config.get("abortAfterAck"):
         RUN["abort"].set()
     if config.get("gate"):
-        gate(config["gate"])
+        wait_for_gate(config["gate"])
     return RUN["abort"].is_set()
 
 
@@ -1122,7 +1123,7 @@ def agent_run(first):
 
     emit({"type": "agent_start"})
     if "hold-start" in first[0]:
-        gate("start")
+        wait_for_gate("start")
     emit({"type": "turn_start"})
     deliver(first)
     pending = take(steering)
@@ -1134,7 +1135,7 @@ def agent_run(first):
             for item in pending:
                 if os.path.exists("hold-steer-start"):
                     # Dequeued, but the host has not seen message_start yet.
-                    gate("release-steer-start")
+                    wait_for_gate("release-steer-start")
                 deliver(item)
                 done = 0
             pending = []
@@ -1157,7 +1158,7 @@ def agent_run(first):
                     "stopReason": "toolUse", "timestamp": now_ms()}
                 say(ask)
                 emit({"type": "tool_execution_start", "toolCallId": call, "toolName": "bash", "args": {"command": f"step {k}"}})
-                gate(f"tool-{k}")
+                wait_for_gate(f"tool-{k}")
                 failed = RUN["abort"].is_set()
                 output = "Command aborted" if failed else f"step {k} done\n"
                 emit({"type": "tool_execution_end", "toolCallId": call, "toolName": "bash",
@@ -1190,6 +1191,10 @@ def agent_run(first):
                     if RUN["abort"].is_set():
                         continue
                 answer = f"Reply to {text}"
+                if text.startswith("quota-text"):
+                    answer = "Individual quota reached.\nPlease upgrade your subscription to increase your limits.\nResets in 1 hour."
+                if text.startswith("recovered-quota-prose"):
+                    answer = "Individual quota reached. I retried and the PR is up."
                 if (long := re.search(r"long:(\d+)", text)):
                     # A long answer: that many paragraphs, then a code block.
                     answer += "".join(f"\n\nParagraph {i} of a long answer, written to wrap onto a second line or two inside the thread's column." for i in range(int(long.group(1))))
@@ -1225,12 +1230,12 @@ def agent_run(first):
     if not aborted and "compact-hold" in text_of(new[0]):
         emit({"type": "compaction_start", "reason": "threshold"})
         COMPACTING.set()
-        gate("compact-done")
+        wait_for_gate("compact-done")
         COMPACTING.clear()
         emit({"type": "compaction_end", "reason": "threshold", "aborted": RUN["abort"].is_set(), "willRetry": False,
               "errorMessage": None if RUN["abort"].is_set() else "Compaction failed: stub"})
     if not aborted and "hold-settle" in text_of(new[0]):
-        gate("settle")
+        wait_for_gate("settle")
     STATE["messageCount"] = len(MESSAGES)
     if messages_file:
         with open(messages_file, "w") as f:
@@ -1280,12 +1285,12 @@ def toolcall_turn(prompt):
     for fragment in ['{"pa', 'th":"src/']:
         update({"type": "toolcall_delta", "contentIndex": 1, "delta": fragment})
     parsed = {"path": "src/"}
-    gate("continue-1")
+    wait_for_gate("continue-1")
     if not RUN["abort"].is_set():
         for fragment in ['big.txt","con', 'tent":"line one\\nline ']:
             update({"type": "toolcall_delta", "contentIndex": 1, "delta": fragment})
         parsed = {"path": "src/big.txt", "content": "line one\nline "}
-        gate("continue-2")
+        wait_for_gate("continue-2")
     reply = {"role": "assistant", "content": [{"type": "text", "text": words}], "timestamp": now_ms()}
     new = [user]
     if RUN["abort"].is_set():
@@ -1303,7 +1308,7 @@ def toolcall_turn(prompt):
         ask = dict(reply, content=reply["content"] + [made], stopReason="toolUse")
         message_end(ask)
         emit({"type": "tool_execution_start", "toolCallId": call["id"], "toolName": "write", "args": complete})
-        gate("continue-3")
+        wait_for_gate("continue-3")
         output = "Successfully wrote to src/big.txt"
         emit({"type": "tool_execution_end", "toolCallId": call["id"], "toolName": "write",
               "result": {"content": [{"type": "text", "text": output}]}, "isError": False})
@@ -2185,7 +2190,7 @@ for raw in sys.stdin.buffer:
             respond(cmd, t)
             ui("notify", message="Continue requires message-free checkpoint recovery support.", notifyType="warning")
             continue
-        if re.search(r"tools:\d+", message):
+        if re.search(r"tools:\d+", message) or message.startswith(("quota-text", "recovered-quota-prose")):
             RUN["active"] = True
             respond(cmd, t)
             RUN["thread"] = threading.Thread(target=agent_run, args=((message, cmd.get("images") or [], now_ms()),), daemon=True)
@@ -2285,7 +2290,7 @@ for raw in sys.stdin.buffer:
             if "escaped-abort-hold" in message:
                 RUN.update(active=True, thread=turn_thread)
             turn_thread.start()
-        elif message == "provider-error":
+        elif message.startswith("provider-error"):
             turn_aborted = False
             turn_thread = threading.Thread(target=failed_turn, args=(message,), daemon=True)
             turn_thread.start()

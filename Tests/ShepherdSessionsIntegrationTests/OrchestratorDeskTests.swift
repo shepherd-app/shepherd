@@ -5,11 +5,34 @@ import ShepherdProtocol
 @testable import ShepherdSessions
 import ShepherdTestSupport
 
+private final class OrchestratorStageGate: @unchecked Sendable {
+    private let entered = Gate()
+    private let opened = Gate()
+
+    func pause() async {
+        entered.open()
+        await opened.wait()
+    }
+
+    func waitUntilEntered() async -> Bool {
+        do {
+            try await bounded("fallback checkpoint", timeout: .seconds(20)) { await self.entered.wait() }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    func open() { opened.open() }
+}
+
 /// An Orchestrator's work on real threads, a stub pi and a scratch repository: started at once on branches of their own, told
 /// back to the lead, closed by a merge, moved off a limited provider, and stopped.
 @Suite("Orchestrator desk", .mainActorExclusive)
 @MainActor
 struct OrchestratorDeskTests {
+    private static let quotaNotice = "Individual quota reached.\nPlease upgrade your subscription to increase your limits.\nResets in 1 hour."
+
     @MainActor final class Setup {
         let h: ScratchServer
         let root: URL
@@ -124,14 +147,56 @@ struct OrchestratorDeskTests {
             try reporters[work]?.send(.setAgentStatus(agentID: id, status: .done))
         }
 
+        /// For a scratch prompt with a specific terminal reply, wait for that exact text before reporting `.done`.
+        /// Orchestrator opening prompts carry extra instructions after the brief, so these cases must not settle on a prior reply.
+        func finishes(_ work: Int, assistantText: String) async throws {
+            try await runs(work)
+            let id = try #require(record[work]?.threadID)
+            let server = h.server
+            try await eventually("W\(work)'s exact assistant reply", timeout: .seconds(30)) { @Sendable in
+                guard case .snapshot(let snapshot) = try? await server.nativeThread(agentID: id, request: .snapshot()),
+                      !snapshot.running,
+                      let message = snapshot.messages.last(where: { $0.role == "assistant" }) else { return false }
+                return message.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n") == assistantText
+            }
+            try reporters[work]?.send(.setAgentStatus(agentID: id, status: .done))
+        }
+
+        /// A later turn needs a fresh queued prompt: `finishes` above is for the opening turn and only reports its status.
+        func finishesNextTurn(_ work: Int, text: String) async throws {
+            try await runs(work)
+            let id = try #require(record[work]?.threadID)
+            let server = h.server
+            let before = try #require(try await server.nativeThread(agentID: id, request: .snapshot()).snapshotValue)
+            let sequence = try #require(await server.currentTurnSequence(id))
+            let operationID = UUID()
+            let response = try await server.nativeThread(agentID: id, request: .send(
+                expectedSessionID: before.piSessionID, generation: before.generation, operationID: operationID,
+                text: text, delivery: .followUp))
+            #expect(response == .accepted(operationID: operationID))
+            try await eventually("W\(work)'s next turn to settle", timeout: .seconds(30)) { @Sendable in
+                guard let current = await server.currentTurnSequence(id), current > sequence,
+                      case .snapshot(let snapshot) = try? await server.nativeThread(agentID: id, request: .snapshot()) else { return false }
+                return !snapshot.running
+            }
+            try status(work, .done)
+        }
+
         func mailStatus(_ status: AgentStatus) async throws {
             try mail.send(.setAgentStatus(agentID: lead, status: status))
             try await eventuallyOnMain("lead status") { self.h.server.state.agents.first { $0.id == self.lead }?.status == status }
         }
 
+        func status(_ work: Int, _ status: AgentStatus) throws {
+            guard let id = record[work]?.threadID, let reporter = reporters[work] else {
+                throw OrchestratorRefusal("W\(work) has no status reporter.")
+            }
+            try reporter.send(.setAgentStatus(agentID: id, status: status))
+        }
+
         func stop(keepFiles: Bool = false) {
             stopServer(keepFiles: keepFiles)
-            try? FileManager.default.removeItem(at: root)
+            if !keepFiles { try? FileManager.default.removeItem(at: root) }
         }
 
         /// Stop connections and the server but keep the repo: a restarted server under test
@@ -670,6 +735,298 @@ struct OrchestratorDeskTests {
         await #expect(throws: OrchestratorRefusal.self) { try await s.desk.perform(.setFallbacks(models: ["made/up"]), from: s.lead) }
     }
 
+    @Test func repeatedIdenticalQuotaNoticesMoveThroughTheRealDeskAndNeverEnterLeadUpdates() async throws {
+        let catalog = ModelListing(models: ["stub/model-a", "anthropic/claude-sonnet", "meta/muse-spark-1.3"], defaultModel: "stub/model-a")
+        let s = try await Setup(modelCatalog: { catalog })
+        defer { s.stop() }
+        _ = try await s.desk.perform(.setFallbacks(models: ["anthropic/claude-sonnet", "meta/muse-spark-1.3"]), from: s.lead)
+        try await s.dispatch(.init(title: "First repeated limit", brief: "quota-text"),
+                             .init(title: "Second repeated limit", brief: "quota-text"))
+        for work in 1...2 {
+            try await s.finishes(work, assistantText: Self.quotaNotice)
+            try await eventuallyOnMain("W\(work) to reconcile its actual switch despite failed delivery") {
+                s.record[work]?.model == "anthropic/claude-sonnet" && s.record[work]?.state == .needsYou
+            }
+        }
+        #expect(s.record.work.map(\.state) == [.needsYou, .needsYou])
+        #expect(s.record.updates.allSatisfy { !$0.text.contains("Individual quota reached") })
+        #expect(s.record.updates.allSatisfy { !$0.text.contains("Resets in 1 hour") })
+    }
+
+    @Test func thrownFallbackFailureLeavesOnlySanitizedLimitTextForTheLead() async throws {
+        let catalog = ModelListing(models: ["stub/model-a", "nope/model"], defaultModel: "stub/model-a")
+        let s = try await Setup(modelCatalog: { catalog })
+        defer { s.stop() }
+        let completions = Locked<[OrchestratorTurnCompletion]>([])
+        let previousCompletion = s.h.server.onOrchestratorTurnCompleted
+        s.h.server.onOrchestratorTurnCompleted = { id, completion in
+            previousCompletion?(id, completion)
+            completions.withValue { $0.append(completion) }
+        }
+        _ = try await s.desk.perform(.setFallbacks(models: ["nope/model"]), from: s.lead)
+        try await s.dispatch(.init(title: "Rejected fallback", brief: "quota-text"))
+        try await s.finishes(1, assistantText: Self.quotaNotice)
+        try await eventuallyOnMain("the exact completion to reach the desk") { completions.current.count == 1 }
+        #expect(completions.current.last?.assistantText == nil, "quota wording is not retained for lead reports")
+        #expect(completions.current.last?.quotaExhaustion == true)
+        #expect(completions.current.last?.failure == nil)
+        try await s.settled(1, .needsYou)
+        #expect(s.record[1]?.model == "stub/model-a")
+        #expect(s.record[1]?.detail == "Its provider's quota was reached, and no approved fallback model could be started.")
+        #expect(s.record.updates.allSatisfy { !$0.text.contains("Individual quota reached") })
+        #expect(s.record.updates.allSatisfy { !$0.text.contains("Resets in 1 hour") })
+    }
+
+    @Test func recoveredQuotaProseIsReportedAsSuccessfulWork() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Recovered", brief: "recovered-quota-prose", kind: .research))
+        try await s.finishes(1, assistantText: "Individual quota reached. I retried and the PR is up.")
+        try await s.settled(1, .done)
+        #expect(s.record[1]?.detail == "Individual quota reached. I retried and the PR is up.")
+        #expect(s.record.updates.first?.text.contains("I retried and the PR is up") == true)
+    }
+
+    @Test func unrelatedTurnFailureDoesNotUseQuotaFallback() async throws {
+        let catalog = ModelListing(models: ["stub/model-a", "anthropic/claude-sonnet"], defaultModel: "stub/model-a")
+        let s = try await Setup(modelCatalog: { catalog })
+        defer { s.stop() }
+        _ = try await s.desk.perform(.setFallbacks(models: ["anthropic/claude-sonnet"]), from: s.lead)
+        try await s.dispatch(.init(title: "Unrelated failure", brief: "provider-error"))
+        try await s.runs(1)
+        let worker = try #require(s.thread(1)?.worktreePath)
+        try FileManager.default.createFile(atPath: URL(fileURLWithPath: worker).appendingPathComponent("fail-turn").path, contents: nil)
+        try await s.finishes(1)
+        try await s.settled(1, .failed)
+        #expect(s.record[1]?.model == "stub/model-a")
+        #expect(s.record[1]?.detail == "529 overloaded")
+    }
+
+    @Test func aNewTurnThatStartsAndSettlesDuringFallbackDiscoveryFencesTheOlderCompletion() async throws {
+        let catalog = ModelListing(models: ["stub/model-a", "anthropic/claude-sonnet"], defaultModel: "stub/model-a")
+        let s = try await Setup(modelCatalog: { catalog })
+        defer { s.stop() }
+        _ = try await s.desk.perform(.setFallbacks(models: ["anthropic/claude-sonnet"]), from: s.lead)
+        let gate = OrchestratorStageGate()
+        defer { gate.open() }
+        s.desk.fallbackCheckpoint = { stage in
+            if stage == .discovered { await gate.pause() }
+        }
+        try await s.dispatch(.init(title: "Discovery race", brief: "quota-text"))
+        try await s.finishes(1, assistantText: Self.quotaNotice)
+        #expect(await gate.waitUntilEntered())
+        let worker = try #require(s.thread(1)?.id)
+        let completions = Locked<[OrchestratorTurnCompletion]>([])
+        let previousCompletion = s.h.server.onOrchestratorTurnCompleted
+        s.h.server.onOrchestratorTurnCompleted = { id, completion in
+            previousCompletion?(id, completion)
+            if id == worker { completions.withValue { $0.append(completion) } }
+        }
+        let oldSequence = try #require(await s.h.server.currentTurnSequence(worker))
+        let snapshot = try #require(try await s.h.server.nativeThread(agentID: worker, request: .snapshot()).snapshotValue)
+        let newerID = UUID()
+        let newer = try await s.h.server.nativeThread(agentID: worker, request: .send(
+            expectedSessionID: snapshot.piSessionID, generation: snapshot.generation, operationID: newerID,
+            text: "tools:0 newer-turn-settles", delivery: .followUp))
+        #expect(newer == .accepted(operationID: newerID))
+        try await eventuallyOnMain("the newer turn to settle during discovery", timeout: .seconds(30)) {
+            s.h.server.queue.sync {
+                guard let thread = s.h.server.rpcThread(forAgent: worker) else { return false }
+                return thread.turnSequence > oldSequence && !thread.running
+            }
+        }
+        try s.status(1, .done)
+        do {
+            try await eventuallyOnMain("the newer turn's exact completion to arrive") {
+                completions.current.contains { $0.turnSequence != oldSequence && $0.assistantText == "Reply to tools:0 newer-turn-settles" }
+            }
+        } catch {
+            let latest = try? await s.h.server.nativeThread(agentID: worker, request: .snapshot()).snapshotValue
+            let text = latest?.messages.last(where: { $0.role == "assistant" })?.blocks.map(\.text).joined(separator: "\n") ?? "nil"
+            let latestSequence = await s.h.server.currentTurnSequence(worker)
+            Issue.record("New completion callback state: sequence=\(String(describing: latestSequence)), assistant=\(text), callbacks=\(String(describing: completions.current.map { ($0.turnSequence, $0.assistantText, $0.quotaExhaustion) }))")
+            gate.open()
+            throw error
+        }
+        gate.open()
+        do {
+            try await eventuallyOnMain("the newer completion to become the report") {
+                s.record[1]?.detail == "Reply to tools:0 newer-turn-settles"
+            }
+        } catch {
+            Issue.record("New completion reached callback but desk work is \(String(describing: s.record[1])); statuses=\(String(describing: completions.current.map { ($0.turnSequence, $0.assistantText, $0.quotaExhaustion, $0.failure?.message) }))")
+            throw error
+        }
+        #expect(s.record[1]?.model == "stub/model-a", "the stale quota completion cannot switch models")
+        #expect(s.record[1]?.state == .inReview)
+    }
+
+    @Test func stopAfterSwitchKeepsTheReconciledModelAndBlocksContinuation() async throws {
+        let catalog = ModelListing(models: ["stub/model-a", "anthropic/claude-sonnet"], defaultModel: "stub/model-a")
+        let s = try await Setup(modelCatalog: { catalog })
+        defer { s.stop() }
+        _ = try await s.desk.perform(.setFallbacks(models: ["anthropic/claude-sonnet"]), from: s.lead)
+        let gate = OrchestratorStageGate()
+        defer { gate.open() }
+        s.desk.fallbackCheckpoint = { stage in
+            if stage == .switched("anthropic/claude-sonnet") { await gate.pause() }
+        }
+        try await s.dispatch(.init(title: "Stop after switch", brief: "quota-text"))
+        try await s.finishes(1, assistantText: Self.quotaNotice)
+        #expect(await gate.waitUntilEntered())
+        let worker = try #require(s.record[1]?.threadID)
+        try await s.h.server.stopOrchestrator(s.lead)
+        #expect(s.record[1]?.state == .stopped)
+        #expect(s.record[1]?.model == "anthropic/claude-sonnet")
+        gate.open()
+        try await eventuallyOnMain("the stopped turn handler to return") {
+            s.h.server.queue.sync { s.h.server.rpcThread(forAgent: worker)?.running == false }
+        }
+        let snapshot = try #require(try await s.h.server.nativeThread(agentID: worker, request: .snapshot()).snapshotValue)
+        #expect(!snapshot.messages.contains(where: { message in message.blocks.contains(where: { $0.text.contains("you now run on anthropic/claude-sonnet") }) }))
+        #expect(s.record[1]?.state == .stopped && s.record[1]?.model == "anthropic/claude-sonnet")
+    }
+
+    @Test func stopAtFallbackSuspensionBoundariesPreventsStaleEffects() async throws {
+        let scenarios: [(OrchestratorFallbackCheckpoint, [String], String)] = [
+            (.discovered, ["anthropic/claude-sonnet"], "stub/model-a"),
+            (.beforeSwitch("anthropic/claude-sonnet"), ["anthropic/claude-sonnet"], "stub/model-a"),
+            (.candidateFailed("nope/model"), ["nope/model", "anthropic/claude-sonnet"], "stub/model-a"),
+            (.beforeDelivery("anthropic/claude-sonnet"), ["anthropic/claude-sonnet"], "anthropic/claude-sonnet")
+        ]
+        let catalog = ModelListing(models: ["stub/model-a", "nope/model", "anthropic/claude-sonnet"], defaultModel: "stub/model-a")
+
+        for (checkpoint, fallbacks, expectedModel) in scenarios {
+            do {
+                let s = try await Setup(modelCatalog: { catalog })
+                defer { s.stop() }
+                _ = try await s.desk.perform(.setFallbacks(models: fallbacks), from: s.lead)
+                let gate = OrchestratorStageGate()
+                defer { gate.open() }
+                s.desk.fallbackCheckpoint = { stage in
+                    if stage == checkpoint { await gate.pause() }
+                }
+                try await s.dispatch(.init(title: "Stop at \(checkpoint)", brief: "quota-text"))
+                try await s.finishes(1, assistantText: Self.quotaNotice)
+                #expect(await gate.waitUntilEntered(), "fallback reached \(checkpoint)")
+
+                try await s.h.server.stopOrchestrator(s.lead)
+                gate.open()
+                try await eventuallyOnMain("the stopped fallback handler to leave \(checkpoint)") {
+                    s.record[1]?.state == .stopped
+                }
+                #expect(s.record[1]?.model == expectedModel,
+                        "at \(checkpoint), only a completed model switch is reconciled (got \(s.record[1]?.model ?? "nil"))")
+                let worker = try #require(s.record[1]?.threadID)
+                let snapshot = try #require(try await s.h.server.nativeThread(agentID: worker, request: .snapshot()).snapshotValue)
+                #expect(!snapshot.messages.contains(where: { message in message.blocks.contains(where: { $0.text.contains("you now run on anthropic/claude-sonnet") }) }))
+            }
+        }
+    }
+
+    @Test func removedFallbackAfterARejectedCandidateIsNotAttempted() async throws {
+        let catalog = ModelListing(models: ["stub/model-a", "nope/model", "anthropic/claude-sonnet"], defaultModel: "stub/model-a")
+        let s = try await Setup(modelCatalog: { catalog })
+        defer { s.stop() }
+        _ = try await s.desk.perform(.setFallbacks(models: ["nope/model", "anthropic/claude-sonnet"]), from: s.lead)
+        let gate = OrchestratorStageGate()
+        defer { gate.open() }
+        s.desk.fallbackCheckpoint = { stage in
+            if stage == .candidateFailed("nope/model") { await gate.pause() }
+        }
+        try await s.dispatch(.init(title: "Changed fallback", brief: "quota-text"))
+        try await s.finishes(1, assistantText: Self.quotaNotice)
+        #expect(await gate.waitUntilEntered())
+        _ = try await s.desk.perform(.setFallbacks(models: []), from: s.lead)
+        gate.open()
+        try await s.settled(1, .needsYou)
+        #expect(s.record[1]?.model == "stub/model-a")
+        #expect(s.record[1]?.detail == "Its provider's quota was reached, and no approved fallback model could be started.")
+        #expect(s.record.updates.allSatisfy { !$0.text.contains("Individual quota reached") })
+    }
+
+    @Test func fallbackApprovedDuringDiscoveryIsIncludedAfterLiveRediscovery() async throws {
+        let catalog = ModelListing(models: ["stub/model-a", "anthropic/claude-sonnet"], defaultModel: "stub/model-a")
+        let s = try await Setup(modelCatalog: { catalog })
+        defer { s.stop() }
+        let gate = OrchestratorStageGate()
+        defer { gate.open() }
+        s.desk.fallbackCheckpoint = { stage in
+            if stage == .discovered { await gate.pause() }
+        }
+        try await s.dispatch(.init(title: "Live approval", brief: "quota-text"))
+        try await s.finishes(1, assistantText: Self.quotaNotice)
+        #expect(await gate.waitUntilEntered())
+        _ = try await s.desk.perform(.setFallbacks(models: ["anthropic/claude-sonnet"]), from: s.lead)
+        gate.open()
+        try await eventuallyOnMain("the newly approved model to be attempted") {
+            s.record[1]?.model == "anthropic/claude-sonnet" && s.record[1]?.state == .needsYou
+        }
+        #expect(s.record.updates.allSatisfy { !$0.text.contains("Individual quota reached") })
+    }
+
+    @Test func unrelatedLeadSaveDoesNotStrandQuotaFallbackOnTransientSwitchPermitDenial() async throws {
+        let catalog = ModelListing(models: ["stub/model-a", "anthropic/claude-sonnet"], defaultModel: "stub/model-a")
+        let s = try await Setup(modelCatalog: { catalog })
+        defer { s.stop() }
+        _ = try await s.desk.perform(.setFallbacks(models: ["anthropic/claude-sonnet"]), from: s.lead)
+        let beforeSwitch = OrchestratorStageGate()
+        let permitDenied = OrchestratorStageGate()
+        let pendingSave = OrchestratorStageGate()
+        defer { beforeSwitch.open(); permitDenied.open(); pendingSave.open() }
+        let blockNextSave = Locked(true)
+        s.desk.fallbackCheckpoint = { stage in
+            if stage == .beforeSwitch("anthropic/claude-sonnet") { await beforeSwitch.pause() }
+            if stage == .waitingForLeadSave("anthropic/claude-sonnet") { await permitDenied.pause() }
+        }
+        try await s.dispatch(.init(title: "Quota beside another save", brief: "quota-text"))
+        try await s.finishes(1, assistantText: Self.quotaNotice)
+        #expect(await beforeSwitch.waitUntilEntered())
+
+        s.desk.leadSaveCheckpoint = { _ in
+            let shouldPause = blockNextSave.withValue { shouldPause -> Bool in
+                guard shouldPause else { return false }
+                shouldPause = false
+                return true
+            }
+            if shouldPause { await pendingSave.pause() }
+        }
+        let unrelated = Task { try await s.dispatch(.init(title: "Independent work", brief: "stall")) }
+        #expect(await pendingSave.waitUntilEntered(), "an unrelated dispatch is holding a lead save")
+        beforeSwitch.open()
+        #expect(await permitDenied.waitUntilEntered(), "the fallback sees the transient switch-permit denial")
+        #expect(s.record[1]?.state == .working && s.record[1]?.model == "stub/model-a")
+        permitDenied.open()
+        pendingSave.open()
+        _ = try await unrelated.value
+        try await eventuallyOnMain("quota work to retry the switch after the lead save settles", timeout: .seconds(40)) {
+            s.record[1]?.model == "anthropic/claude-sonnet"
+        }
+        #expect(s.record[1]?.state != .needsYou || s.record[1]?.detail != OrchestratorText.limitUnmoved)
+    }
+
+    @Test func modelSwitchRechecksAuthorizationAtTheServerQueue() async throws {
+        let catalog = ModelListing(models: ["stub/model-a", "anthropic/claude-sonnet"], defaultModel: "stub/model-a")
+        let s = try await Setup(modelCatalog: { catalog })
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Authorized switch", brief: "stall"))
+        try await s.runs(1)
+        let worker = try #require(s.record[1]?.threadID)
+        let server = s.h.server
+        try await eventually("the worker RPC session to be ready") { @Sendable in
+            (try? await server.nativeThread(agentID: worker, request: .snapshot()).snapshotValue) != nil
+        }
+        let calls = Locked(0)
+        do {
+            try await s.h.server.setThreadModel(worker, to: "anthropic/claude-sonnet", authorization: {
+                calls.withValue { $0 += 1; return $0 == 1 }
+            })
+            Issue.record("the server accepted a switch after its permit expired")
+        } catch {}
+        #expect(calls.current >= 2, "authorization is checked after the snapshot and at the server queue")
+        #expect(s.thread(1)?.model == "stub/model-a")
+    }
+
     @Test func aLimitMovesWorkToTheApprovedModelAndItGoesOn() async throws {
         let catalog = ModelListing(models: ["stub/model-a", "stub/model-b", "anthropic/claude-sonnet"], defaultModel: "stub/model-a")
         let s = try await Setup(modelCatalog: { catalog })
@@ -718,6 +1075,19 @@ struct OrchestratorDeskTests {
                 }
             }
             return SessionCommand(argv: ["/usr/bin/env", "python3", StubPi.path], env: env)
+        }
+    }
+
+    private struct FailingStartHarness: AgentHarness {
+        let id: AgentEngine
+        let name: String
+        let note = "Scratch harness that exits before serving"
+        let listed: [String]
+
+        func models() -> ModelListing { ModelListing(models: listed, defaultModel: listed.first) }
+        func runs(_ config: NewAgentConfig) -> Bool { true }
+        func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
+            SessionCommand(argv: ["/usr/bin/false"], env: [:])
         }
     }
 
@@ -824,8 +1194,20 @@ struct OrchestratorDeskTests {
         try await eventuallyOnMain("W1 to move from Pi to Muse", timeout: .seconds(40)) {
             s.record[1]?.model == "muse:meta/muse-spark-1.3" && s.thread(1)?.engine == .muse
         }
-        try await eventuallyOnMain("Muse to receive continuation prompt", timeout: .seconds(30)) {
-            ((try? String(contentsOf: museLog, encoding: .utf8)) ?? "").contains("you now run on muse:meta/muse-spark-1.3")
+        do {
+            try await eventuallyOnMain("Muse to receive continuation prompt", timeout: .seconds(30)) {
+                ((try? String(contentsOf: museLog, encoding: .utf8)) ?? "").contains("you now run on muse:meta/muse-spark-1.3")
+            }
+        } catch {
+            let worker = s.record[1]?.threadID
+            let live = worker.map { id in
+                s.h.server.queue.sync {
+                    guard let thread = s.h.server.rpcThread(forAgent: id) else { return "thread missing" }
+                    return "servable=\(thread.isServable), running=\(thread.running), sequence=\(thread.turnSequence)"
+                }
+            } ?? "no assignment"
+            Issue.record("W1 after cross-harness switch: \(String(describing: s.record[1])); \(live); Muse stdin=\((try? String(contentsOf: museLog, encoding: .utf8)) ?? "<empty>")")
+            throw error
         }
 
         // 2. Disable Muse so its saved fallback is now unavailable -> skips same provider AND unavailable Muse, switches to Antigravity (google).
@@ -851,6 +1233,70 @@ struct OrchestratorDeskTests {
         }
     }
 
+    @Test func failedCrossHarnessFallbackRestoresAndTriesNextApprovedModel() async throws {
+        let piModel = "anthropic/claude-opus-4-5"
+        let catalog = ModelListing(models: [piModel], defaultModel: piModel)
+        let s = try await Setup(modelCatalog: { catalog }, isolatedPi: true)
+        defer { s.stop() }
+        let antigravityLog = s.root.appendingPathComponent("agy-after-failure.log")
+        try configureMultiHarnesses(on: s, antigravityLog: antigravityLog)
+        s.h.server.harnesses[.muse] = FailingStartHarness(
+            id: .muse, name: "Muse", listed: ["meta/muse-spark-1.3"])
+        s.h.server.setHarnesses(["pi": true, "muse": true, "antigravity": true,
+                                 "kestrel": false, "claude": false, "codex": false])
+        _ = try await s.desk.perform(.setFallbacks(models: [
+            "muse:meta/muse-spark-1.3", "antigravity:google/gemini-4-neon-high",
+        ]), from: s.lead)
+
+        let failed = OrchestratorStageGate()
+        defer { failed.open() }
+        let stages = Locked<[OrchestratorFallbackCheckpoint]>([])
+        s.desk.fallbackCheckpoint = { stage in
+            stages.withValue { $0.append(stage) }
+            if stage == .candidateFailed("muse:meta/muse-spark-1.3") { await failed.pause() }
+        }
+        try await s.dispatch(.init(title: "Restore after failed fallback", brief: "quota-text", model: piModel))
+        try await s.runs(1)
+        let worker = try #require(s.record[1]?.threadID)
+        let oldGeneration = try #require(s.h.server.queue.sync { s.h.server.rpcThread(forAgent: worker)?.generation })
+        try await s.finishes(1, assistantText: Self.quotaNotice)
+        #expect(await failed.waitUntilEntered(), "the first fallback fails after the original engine restarts")
+
+        // Remove the failed candidate while the fallback is suspended. The next attempt must use
+        // the live approval set and rediscovered availability after the restore.
+        _ = try await s.desk.perform(.setFallbacks(models: ["antigravity:google/gemini-4-neon-high"]), from: s.lead)
+        failed.open()
+        do {
+            try await eventuallyOnMain("the remaining approved fallback to start", timeout: .seconds(60)) {
+                s.record[1]?.model == "antigravity:google/gemini-4-neon-high" && s.thread(1)?.engine == .antigravity
+            }
+        } catch {
+            let live = await s.h.server.currentOrchestratorRPCIdentity(worker)
+            let actualModel = await s.h.server.currentThreadModel(worker)
+            Issue.record("fallback stayed on \(s.record[1]?.model ?? "nil"); actual=\(actualModel ?? "nil"); state=\(String(describing: s.record[1]?.state)); detail=\(s.record[1]?.detail ?? ""); live=\(String(describing: live)); stages=\(stages.current)")
+            throw error
+        }
+        try await eventually("the replacement RPC to receive the fallback continuation", timeout: .seconds(20)) { @Sendable in
+            guard case .snapshot(let snapshot) = try? await s.h.server.nativeThread(agentID: worker, request: .snapshot()),
+                  !snapshot.running else { return false }
+            return snapshot.messages.contains { message in
+                message.role == "user" && message.blocks.contains {
+                    $0.text.contains("you now run on antigravity:google/gemini-4-neon-high")
+                }
+            }
+        }
+        try await s.settled(1, .inReview)
+        let newGeneration = try #require(s.h.server.queue.sync { s.h.server.rpcThread(forAgent: worker)?.generation })
+        #expect(newGeneration != oldGeneration, "a cross-harness switch starts a distinct RPC lifetime")
+        #expect(stages.current.contains(.candidateFailed("muse:meta/muse-spark-1.3")))
+        #expect(stages.current.contains(.beforeSwitch("antigravity:google/gemini-4-neon-high")))
+        #expect(stages.current.contains(.switched("antigravity:google/gemini-4-neon-high")))
+
+        // The first completion on the replacement RPC lifetime is handled as its own turn.
+        #expect(s.record[1]?.detail != Self.quotaNotice, "the replacement lifetime's completion replaces the quota result")
+        #expect(s.record.updates.allSatisfy { !$0.text.contains("Individual quota reached") })
+    }
+
     @Test func stopEndsWhatRunsAndKeepsWhatWaitsFromStarting() async throws {
         let s = try await Setup()
         defer { s.stop() }
@@ -867,6 +1313,107 @@ struct OrchestratorDeskTests {
         try await s.h.server.resumeOrchestrator(s.lead)
         #expect(try await s.news("resumed").contains("W1 Runs"), "the lead takes up what was interrupted")
         #expect(s.record[2]?.state == .waiting, "what never started is back in line behind it")
+    }
+
+    @Test func stopResumeAndFreshInputCannotReleaseAnOrchestratorMessageQueuedWhileBusy() async throws {
+        let catalog = ModelListing(models: ["meta/muse-spark-1.3"], defaultModel: "meta/muse-spark-1.3")
+        let s = try await Setup(modelCatalog: { catalog }, isolatedPi: true)
+        defer { s.stop() }
+        try configureMultiHarnesses(on: s)
+        s.h.server.setHarnesses(["pi": false, "muse": true, "antigravity": false, "kestrel": false, "claude": false, "codex": false])
+        try await s.dispatch(.init(title: "Busy queue", brief: "wait", model: "muse:meta/muse-spark-1.3"))
+        try await s.runs(1)
+        let worker = try #require(s.thread(1)?.id)
+        let server = s.h.server
+        try await eventually("the worker RPC session to be ready") { @Sendable in
+            (try? await server.nativeThread(agentID: worker, request: .snapshot()).snapshotValue) != nil
+        }
+        let before = try #require(try await s.h.server.nativeThread(agentID: worker, request: .snapshot()).snapshotValue)
+        let stallID = UUID()
+        let started = try await s.h.server.nativeThread(agentID: worker, request: .send(
+            expectedSessionID: before.piSessionID, generation: before.generation, operationID: stallID,
+            text: "stall", delivery: .followUp))
+        #expect(started == .accepted(operationID: stallID))
+        try await eventuallyOnMain("the worker run to be busy") {
+            s.h.server.queue.sync { s.h.server.rpcThread(forAgent: worker)?.running == true }
+        }
+
+        let permit = try #require(s.desk.deliveryFence.permit(for: s.lead))
+        let staleText = "stale orchestrator continuation"
+        #expect(await s.h.server.pushMessage(toAgent: worker, text: staleText, wake: nil, authorizedBy: s.lead,
+                                               authorization: s.desk.deliveryFence.authorization(for: permit)))
+        try await eventually("the continuation to wait in the actual busy queue") { @Sendable in
+            guard case .snapshot(let snapshot) = try? await server.nativeThread(agentID: worker, request: .snapshot()) else { return false }
+            return snapshot.queue?.items.contains { $0.text == staleText } == true
+        }
+
+        try await s.h.server.stopOrchestrator(s.lead)
+        try await s.h.server.resumeOrchestrator(s.lead)
+        try await eventuallyOnMain("Stop to settle the busy worker") {
+            s.h.server.queue.sync { s.h.server.rpcThread(forAgent: worker)?.running == false }
+        }
+        let afterStop = try #require(try await s.h.server.nativeThread(agentID: worker, request: .snapshot()).snapshotValue)
+        _ = try await s.h.server.nativeThread(agentID: worker, request: .send(
+            expectedSessionID: afterStop.piSessionID, generation: afterStop.generation, operationID: UUID(),
+            text: "fresh-after-resume", delivery: .followUp))
+        try await eventually("the fresh turn to finish and discard stale queued authority", timeout: .seconds(30)) { @Sendable in
+            guard case .snapshot(let snapshot) = try? await server.nativeThread(agentID: worker, request: .snapshot()) else { return false }
+            return !snapshot.running && snapshot.messages.contains(where: { message in message.blocks.contains(where: { $0.text.contains("fresh-after-resume") }) })
+                && snapshot.queue?.items.contains { $0.text == staleText } == false
+        }
+        let final = try #require(try await s.h.server.nativeThread(agentID: worker, request: .snapshot()).snapshotValue)
+        #expect(!final.messages.contains(where: { message in message.blocks.contains(where: { $0.text.contains(staleText) }) }))
+    }
+
+    @Test func revokedPeerAuthorizationIsCheckedAfterReceiptAndBeforeBusyQueueConsumption() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h)
+        let server = h.server
+        let agentID = pi.agent.id
+        _ = try await pi.ready()
+        let receiver = try ExtensionClient(path: h.socketPath)
+        defer { receiver.closeConnection() }
+        try receiver.send(.helloAgent(agentID: pi.agent.id))
+
+        #expect(await h.server.pushMessage(toAgent: pi.agent.id, text: "register peer receiver"))
+        guard case .message(let registrationID, "register peer receiver", .task) = try receiver.readReply() else {
+            Issue.record("The extension did not register")
+            return
+        }
+        try receiver.send(.peerMessageReceived(agentID: pi.agent.id, deliveryID: registrationID))
+        _ = try await pi.snapshot("the registration prompt to settle") { @Sendable in
+            !$0.running && $0.messages.contains(where: { message in message.blocks.contains(where: { $0.text == "register peer receiver" }) })
+        }
+
+        let before = try await pi.snapshot()
+        let runID = UUID()
+        #expect(try await pi.send("tools:0 hold-settle", operationID: runID, from: before) == .accepted(operationID: runID))
+        _ = try await pi.snapshot("the first turn to hold before settle") { @Sendable in
+            $0.running && $0.provisional.contains { $0.role == "assistant" && $0.status == "stop" }
+        }
+
+        let approved = Locked(true)
+        let staleText = "revoked peer continuation"
+        #expect(await server.pushMessage(toAgent: agentID, text: staleText, wake: nil, authorizedBy: AgentID(), authorization: {
+            approved.current
+        }))
+        guard case .message(let deliveryID, let text, .task) = try receiver.readReply() else {
+            Issue.record("The continuation did not reach the peer")
+            return
+        }
+        #expect(text == staleText)
+        try receiver.send(.peerMessageReceived(agentID: pi.agent.id, deliveryID: deliveryID))
+        _ = try await pi.snapshot("the received continuation to enter the busy queue") { @Sendable in
+            $0.queue?.items.contains { $0.text == staleText } == true
+        }
+
+        approved.withValue { $0 = false }
+        pi.releaseSettle()
+        let final = try await pi.snapshot("the revoked continuation to leave the queue without dispatch") { @Sendable in
+            !$0.running && $0.queue?.items.contains { $0.text == staleText } != true
+        }
+        #expect(!final.messages.contains(where: { message in message.blocks.contains(where: { $0.text.contains(staleText) }) }))
     }
 
     @Test func clearPastWorkDropsOnlySettledUnreferencedRows() async throws {
@@ -1005,6 +1552,8 @@ struct OrchestratorDeskTests {
         // The turn ends: the desk captures this completion, then a newer turn lands across its awaits.
         h.server.onAgentStatus?(worker.agent.id, .working, nil)
         h.server.onAgentStatus?(worker.agent.id, .done, nil)
+        h.server.onOrchestratorTurnCompleted?(worker.agent.id,
+            OrchestratorTurnCompletion(turnSequence: nil, completedAt: 1000, failure: nil, quotaExhaustion: false, assistantText: ""))
         var newer = h.server.state
         let at = try #require(newer.agents.firstIndex { $0.id == worker.agent.id })
         newer.agents[at].completedAt = 2000
@@ -1076,6 +1625,56 @@ struct OrchestratorDeskTests {
         try await server.stopOrchestrator(lead)
         try await eventuallyOnMain("its turn to end", timeout: .seconds(30)) { running() == false }
         #expect(s.record.stopped)
+    }
+
+    @Test func stopThenResumeCancelsDeliveryAlreadyAtPromptPreflight() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        await s.h.server.startThreadPi(s.lead, hosting: s.hosting)
+        let server = s.h.server, lead = s.lead
+        var ready: NativeThreadSnapshot?
+        for _ in 0..<100 where ready == nil {
+            if case .snapshot(let now)? = try? await server.nativeThread(agentID: lead, request: .snapshot()) { ready = now }
+            else { try await Task.sleep(for: .milliseconds(100)) }
+        }
+        _ = try #require(ready, "the Orchestrator could not be read")
+
+        let permit = try #require(s.desk.deliveryFence.permit(for: lead))
+        let authorization = s.desk.deliveryFence.authorization(for: permit)
+        let queued = await server.pushMessage(toAgent: lead, text: "must stay stopped", wake: nil,
+                                              authorizedBy: lead, authorization: authorization)
+        #expect(queued)
+        let mail = Unchecked(value: s.mail)
+        guard case .message(let deliveryID, let text, .task) = try await blocking({
+            try mail.value.readReply(timeout: .seconds(30))
+        }) else {
+            Issue.record("missing queued Orchestrator delivery")
+            return
+        }
+        #expect(text == "must stay stopped")
+
+        let preparing = Locked<(() -> Void)?>(nil)
+        try await server.enqueue { @Sendable in
+            server.rpcThread(forAgent: lead)?.beforePrompt = { send in preparing.withValue { $0 = send } }
+        }
+        try s.mail.send(.peerMessageReceived(agentID: lead, deliveryID: deliveryID))
+        try await eventuallyOnMain("delivery to reach prompt preflight") { preparing.current != nil }
+
+        s.desk.deliveryFence.stop(lead)
+        await server.cancelOrchestratorDeliveries(authorizedBy: lead)
+        s.desk.deliveryFence.resume(lead)
+        #expect(!authorization())
+        let afterResume = await server.pushMessage(toAgent: lead, text: "must stay stopped", wake: nil,
+                                                   authorizedBy: lead, authorization: authorization)
+        #expect(!afterResume)
+        try await server.enqueue { @Sendable in preparing.current?() }
+
+        try await eventuallyOnMain("cancelled delivery to leave no prompt") {
+            server.queue.sync {
+                guard let thread = server.rpcThread(forAgent: lead) else { return false }
+                return thread.dispatches.isEmpty && !thread.live.contains { $0.value.blocks.contains { $0.text == "must stay stopped" } }
+            }
+        }
     }
 
     @Test func reconcileOnlyUncoveredWorkAcrossTicksAndHandoff() async throws {
@@ -1408,6 +2007,48 @@ struct OrchestratorDeskTests {
         #expect(try reports.page(work: settled, number: 2, offset: 0).text == "second finding")
         try await change { $0.updates.removeAll() }
         #expect(try record().finishedThreads.contains(reader))
+    }
+
+    @Test func quotaOnlyReviewerReplyIsSanitizedAndNeverArchivedAsFindings() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Target", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+
+        try await s.dispatch(.init(title: "Quota limited review", brief: "quota-text", reviews: 1))
+        try await s.finishes(2, assistantText: Self.quotaNotice)
+        try await s.settled(2, .needsYou)
+        let item = try #require(s.record[2])
+        #expect(item.reviewOperations?.isEmpty == true)
+        #expect(item.reviewStorageFailed != true, "a provider limit is not an archive failure")
+        #expect(item.detail == OrchestratorText.limitUnmoved)
+        #expect(s.record.updates.allSatisfy { !$0.text.contains("Individual quota reached") })
+
+        let archive = try #require(item.reviewArchive)
+        let reports = OrchestratorReports(root: s.h.dir, owner: s.lead, archive: archive)
+        #expect(!FileManager.default.fileExists(atPath: reports.directory.path),
+                "quota prose must be classified before the archive creates report files")
+    }
+
+    @Test func reviewerArchiveKeepsRecoveredQuotaProseBoundToItsOperation() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Target", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+
+        let recovered = "Individual quota reached. I retried and the PR is up."
+        try await s.dispatch(.init(title: "Recovered review", brief: "recovered-quota-prose", reviews: 1))
+        try await s.finishes(2, assistantText: recovered)
+        try await s.settled(2, .done)
+        let item = try #require(s.record[2])
+        #expect((item.reviewOperations ?? []).isEmpty && item.reviewSending == nil)
+        #expect(item.reviewStorageFailed != true)
+        let archive = try #require(item.reviewArchive)
+        let reports = OrchestratorReports(root: s.h.dir, owner: s.lead, archive: archive)
+        let page = try reports.page(work: item, number: 1, offset: 0)
+        #expect(page.count == 1 && page.text == recovered)
     }
 
     @Test func reviewReportsOutliveDeliveryDeletionAndRestart() async throws {
@@ -1831,7 +2472,7 @@ struct OrchestratorDeskTests {
         // A restart: in-memory links, failures and poll marks go; the record stays.
         links.forget(worker.id)
         answer = nil
-        try await s.finishes(1)
+        try await s.finishesNextTurn(1, text: "offline-completion-after-link-forget")
         try await s.settled(1, .inReview)
         #expect(s.record[1]?.state == .inReview)
         #expect(s.record[1]?.pullRequest?.head == "abc")
@@ -2415,7 +3056,7 @@ struct OrchestratorDeskTests {
         await links.poll()
         #expect(calls.withValue { $0 } == 1)
 
-        try await s.finishes(1)
+        try await s.finishesNextTurn(1, text: "quota-budget-retry")
         try await eventuallyOnMain("turn's lookup landed") { calls.current == 2 }
 
         try await s.mailStatus(.working)
@@ -2428,7 +3069,7 @@ struct OrchestratorDeskTests {
         // Past the budget every automatic path rests, however it is triggered.
         try await s.mailStatus(.working)
         try await s.mailStatus(.done)
-        try await s.finishes(1)
+        try await s.finishesNextTurn(1, text: "quota-budget-exhausted")
         await links.poll()
         #expect(calls.withValue { $0 } == 4)
 
@@ -2519,6 +3160,12 @@ struct OrchestratorDeskTests {
         }
         let calls = Locked(0)
         let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 81)
+        let completions = Locked<[OrchestratorTurnCompletion]>([])
+        let previousCompletion = s.h.server.onOrchestratorTurnCompleted
+        s.h.server.onOrchestratorTurnCompleted = { id, completion in
+            previousCompletion?(id, completion)
+            if id == worker.id { completions.withValue { $0.append(completion) } }
+        }
         let hosting = PullRequestLinkHosting(closeOnMerge: { false }, lookup: { cwd in
             guard cwd == path else { return nil }
             calls.withValue { $0 += 1 }
@@ -2530,11 +3177,12 @@ struct OrchestratorDeskTests {
         #expect(s.record[1]?.pullRequest == nil && s.record[1]?.state == .inReview)
 
         let before = try #require(s.record[1]?.updatedAt)
-        try await s.finishes(1)
-        // A repeat turn dips through working again first: only the conjunction proves the turn end
-        // — lookup, callback and note — all landed.
-        try await eventuallyOnMain("turn heard") {
-            calls.current == 2 && s.record[1]?.updatedAt != before && s.record[1]?.state == .inReview
+        try await s.finishesNextTurn(1, text: "base-branch-turn")
+        try await eventuallyOnMain("exact worker completion delivered") { completions.current.count == 1 }
+        // A real repeat turn dips through working again first. Check the automatic lookup and exact completion note separately.
+        try await eventuallyOnMain("turn's lookup landed") { calls.current == 2 }
+        try await eventuallyOnMain("turn completion recorded without attaching the base pull request") {
+            s.record[1]?.updatedAt != before && s.record[1]?.state == .inReview
         }
         #expect(calls.withValue { $0 } == 2, "both entries attempted, neither attached")
         #expect(s.record[1]?.pullRequest == nil && s.record[1]?.state == .inReview)
@@ -2819,7 +3467,7 @@ struct OrchestratorDeskTests {
         try await s.finishes(1)
         try await s.settled(1, .inReview)
         answer = nil
-        try await s.finishes(1)
+        try await s.finishesNextTurn(1, text: "stale-closure-refresh")
         try await eventuallyOnMain("completion lookup landed") { calls == 3 }
         try await s.settled(1, .inReview)
         let before = calls
@@ -3108,7 +3756,7 @@ struct OrchestratorDeskTests {
         // A second turn's statuses reach the checkout monitor after the guest joined, so it
         // corrects the guest back to live; once that correction lands, re-planting holds —
         // no status follows to correct it again.
-        try await s.finishes(1)
+        try await s.finishesNextTurn(1, text: "checkout-monitor-refresh")
         try await s.settled(1, .inReview)
         try await eventuallyOnMain("monitor corrected the guest") {
             s.h.server.state.agents.first { $0.id == other }?.checkout?.branch == feature
