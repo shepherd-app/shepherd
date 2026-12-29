@@ -168,22 +168,61 @@ struct FleetSnapshotSender {
         return parts
     }
 
+    /// Give git bundle a detached HEAD without changing the checkout, index or refs.
+    /// The private git directory shares only Git's common storage with the checkout.
+    static func workerRepository(id: UUID, root: String, commit: String, expected: FleetHash?, directory: URL,
+                                 warnAbove: UInt64, refuseAbove: UInt64) throws -> Built {
+        guard FleetDispatchGit.isCommit(commit),
+              let common = FleetDispatchGit.run(["rev-parse", "--path-format=absolute", "--git-common-dir"], in: root),
+              common.status == 0, common.output.hasPrefix("/") else { throw Failure.git("Worker repository changed") }
+        let scratch = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        try (common.output + "\n").write(to: scratch.appendingPathComponent("commondir"), atomically: false, encoding: .utf8)
+        try (commit + "\n").write(to: scratch.appendingPathComponent("HEAD"), atomically: false, encoding: .utf8)
+        let environment = ["GIT_DIR": scratch.path, "GIT_NO_REPLACE_OBJECTS": "1"]
+        let file = directory.appendingPathComponent("\(id.uuidString.lowercased()).bundle")
+        func verified(_ url: URL) -> Bool {
+            guard let heads = FleetDispatchGit.run(["bundle", "list-heads", url.path], in: root) else { return false }
+            return heads.status == 0 && heads.output == commit + " HEAD"
+        }
+        // The receiver may already hold this digest. Prefer the original bytes even
+        // if remotes or pack layout changed since the header was accepted.
+        if let expected, FleetSnapshotBlobs.hash(of: file) == expected, verified(file) {
+            let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            guard let size else { throw Failure.git("Worker bundle size") }
+            return try repositorySnapshot(id: id, root: root, commit: commit, whole: false,
+                bundle: (FleetBlobRef(hash: expected, size: UInt64(size)), file), warnAbove: warnAbove, refuseAbove: refuseAbove)
+        }
+        let bundle = try makeBundle(id: id, root: root, directory: scratch, wholeRepository: false, environment: environment)
+        guard verified(bundle.1), expected == nil || expected == bundle.0.hash else { throw Failure.git("Worker bundle changed") }
+        let built = try repositorySnapshot(id: id, root: root, commit: commit, whole: false,
+            bundle: (bundle.0, file), warnAbove: warnAbove, refuseAbove: refuseAbove)
+        guard rename(bundle.1.path, file.path) == 0 else { throw Failure.git("Worker bundle replacement") }
+        return built
+    }
+
     /// The repository and nothing else, for a dispatch that carries no edits (Settings ▸ Fleet ▸ Uncommitted changes leaves them behind) to a
     /// Mac that has no checkout and couldn't clone one: a bundle of every ref, under the cap. It needs no index.
     static func repositoryOnly(id: UUID, root: String, commit: String, rev: String? = nil, directory: URL, warnAbove: UInt64 = FleetSnapshotCap.warnAbove,
                                refuseAbove: UInt64 = FleetSnapshotCap.refuseAbove) throws -> Built {
-        let zero = FleetHash(a: 0, b: 0, c: 0, d: 0)
         // With `rev`: only what no remote ref holds up to it (a Mac that has the repository lacks just that); without: every ref.
         let bundle = try makeBundle(id: id, root: root, directory: directory, wholeRepository: rev == nil, rev: rev ?? "HEAD")
+        return try repositorySnapshot(id: id, root: root, commit: commit, whole: rev == nil, bundle: bundle, warnAbove: warnAbove, refuseAbove: refuseAbove)
+    }
+
+    private static func repositorySnapshot(id: UUID, root: String, commit: String, whole: Bool, bundle: (FleetBlobRef, URL),
+                                           warnAbove: UInt64, refuseAbove: UInt64) throws -> Built {
+        let zero = FleetHash(a: 0, b: 0, c: 0, d: 0)
         let verdict = FleetSnapshotCap.verdict(bytes: bundle.0.size, warnAbove: warnAbove, refuseAbove: refuseAbove)
         if verdict == .refuse { throw Failure.tooLarge(bytes: bundle.0.size, biggest: ["the repository's history:\(bundle.0.size)"]) }
         let header = FleetSnapshotHeader(commit: commit, rootHash: zero, digest: zero, files: 0, directories: 0, deletions: 0, parts: 0, fileCount: 0,
-                                         bytes: bundle.0.size, bundle: bundle.0, repoBundle: rev == nil, repoOnly: true)
+                                         bytes: bundle.0.size, bundle: bundle.0, repoBundle: whole, repoOnly: true)
         return Built(id: id, plan: .empty(commit: commit), header: header, parts: [], root: root, bundle: bundle, warning: verdict == .warn, git: ["bundle"])
     }
 
     /// `git bundle` of what no remote ref holds (or, for `wholeRepository`, of every ref), written under the fleet's own directory.
-    private static func makeBundle(id: UUID, root: String, directory: URL, wholeRepository: Bool, rev: String = "HEAD") throws -> (FleetBlobRef, URL) {
+    private static func makeBundle(id: UUID, root: String, directory: URL, wholeRepository: Bool, rev: String = "HEAD", environment: [String: String] = [:]) throws -> (FleetBlobRef, URL) {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let url = directory.appendingPathComponent("\(id.uuidString.lowercased()).bundle")
         try? FileManager.default.removeItem(at: url)
@@ -193,7 +232,7 @@ struct FleetSnapshotSender {
         let bases: [[String]] = wholeRepository ? [["--all"]] : [[rev, "--not", "--remotes"], [rev, "--not", "--remotes=*/HEAD"], [rev]]
         var made: (status: Int32, output: String)?
         for base in bases {
-            made = FleetDispatchGit.run(["bundle", "create", url.path] + base, in: root, timeout: wholeRepository ? 3_600 : 300)
+            made = FleetDispatchGit.run(["bundle", "create", url.path] + base, in: root, timeout: wholeRepository ? 3_600 : 300, environment: environment)
             if made?.status == 0 { break }
             try? FileManager.default.removeItem(at: url)
         }

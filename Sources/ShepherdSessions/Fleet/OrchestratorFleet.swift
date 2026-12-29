@@ -5,6 +5,11 @@ import ShepherdProtocol
 /// No transport of its own. Select against Fleet's live view on the server queue, reserve the
 /// winner across the desk's durable save, then submit exactly that pin to the Fleet ledger.
 struct OrchestratorFlight: Sendable {
+    enum Plan: Sendable {
+        case local(detail: String)
+        case remote(OrchestratorFlight)
+    }
+
     struct Deferred: Error { let reason: String }
     var record: FleetDispatchRecord
     var pin: FleetDispatchGit.Pin?
@@ -48,7 +53,7 @@ extension FleetDispatch {
     }
 
     func planWorker(_ item: OrchestratorWork, parent: Agent, project: Space, pin: FleetDispatchGit.Pin?, dependency: FleetWorkerDependency?,
-                    model: String, thinking: ThinkingLevel, task: String, named: UUID?) throws -> OrchestratorFlight? {
+                    model: String, thinking: ThinkingLevel, task: String, named: UUID?) throws -> OrchestratorFlight.Plan {
         try checkOrchestrator(parent.id)
         guard let key = project.repoKey, !key.isEmpty, task.utf8.count <= FleetDispatchProtocol.maxTaskBytes else {
             throw OrchestratorRefusal("The project has no Fleet identity or the brief is too long.")
@@ -70,21 +75,25 @@ extension FleetDispatch {
         let provider = Self.launchProvider(model)
         if let provider, pressure.limitRemaining(provider) != nil { throw OrchestratorFlight.Deferred(reason: "Waiting for the \(provider) provider limit to lift") }
         let outcome = FleetPlacement.place(host: named?.uuidString, macs: macs, needsXcode: needsXcode(record),
-            provider: provider, model: model, batteryCountsHalf: host.settings()?.fleetBatteryCountsHalf ?? true)
+            provider: provider, model: model, batteryCountsHalf: host.settings()?.fleetBatteryCountsHalf ?? true,
+            observed: named == nil ? (workerHistory(), clock()) : nil)
         if outcome == .waitForRoom { throw OrchestratorFlight.Deferred(reason: "Waiting for capacity on an eligible Mac") }
         guard case .place(let target, let reasons) = outcome, let mac = macs.first(where: { $0.hostID == target }),
               named == nil || named == target else {
             throw OrchestratorRefusal("No ready Mac for \(model) with this repository and fresh capacity information.")
         }
-        if target == hostID { return nil }
+        if target == hostID {
+            let tipped = reasons.contains { $0.code == .observedAvailability }
+            return .local(detail: tipped ? "Auto: Observed availability tipped the choice toward this Mac" : "")
+        }
         record.requestedHost = target.uuidString
         record.targetHostID = target
         record.targetHostName = mac.name
         record.reasonCodes = reasons
         record.without = mac.withoutCommands
         orchestratorReservations[record.id] = target
-        return OrchestratorFlight(record: record, pin: pin, remote: .init(dispatchID: record.id, hostID: target,
-            name: mac.name, repoKey: key, commit: sha))
+        return .remote(OrchestratorFlight(record: record, pin: pin, remote: .init(dispatchID: record.id, hostID: target,
+            name: mac.name, repoKey: key, commit: sha)))
     }
 
     /// Whether the live PR lookup still verifies the pinned review identity: same PR, same head,
@@ -102,7 +111,7 @@ extension FleetDispatch {
               let model = record.model, target != hostID, (try? checkOrchestrator(parent)) != nil else { return false }
         let state = host.state()
         guard let lead = state.agents.first(where: { $0.id == parent })?.orchestrator, let item = lead[number],
-              item.followsRemote, let receipt = item.placement?.remote, receipt.dispatchID == record.id,
+              item.followsRemote, item.speed == nil, let receipt = item.placement?.remote, receipt.dispatchID == record.id,
               receipt.hostID == target, receipt.commit == record.commitSHA, receipt.repoKey == record.repoKey,
               state.spaces.contains(where: { !$0.hidden && $0.id == item.spaceID && $0.repoKey == record.repoKey }),
               let mac = readyMacs(record).first(where: { $0.hostID == target }) else { return false }
@@ -128,25 +137,34 @@ extension FleetDispatch {
         return mac.problems(needsXcode: needsXcode(record), provider: provider).isEmpty && provider.flatMap(pressure.limitRemaining) == nil
     }
 
-    func submitWorker(_ flight: OrchestratorFlight) {
+    func submitWorker(_ flight: OrchestratorFlight) throws {
         let record = flight.record, id = record.id
-        guard let owner = record.parentAgentID, orchestratorReservations.removeValue(forKey: id) == record.targetHostID, outbound[id] == nil else { return }
+        guard record.parentAgentID != nil, orchestratorReservations.removeValue(forKey: id) == record.targetHostID, outbound[id] == nil else { return }
         outbound[id] = record
         pins[id] = flight.pin
-        guard commitLedger() else {
+        let reason = "Could not save the Fleet dispatch. Nothing was sent."
+        guard commitLedger(.outbound(id)) else {
             outbound[id]?.state = .failed
             outbound[id]?.failure = FleetDispatchCode.snapshotFailed
-            outbound[id]?.failureDetail = "Could not save the Fleet dispatch. Nothing was sent."
+            outbound[id]?.failureDetail = reason
             pins[id] = nil
-            save()
-            onWorker?(owner, id)
+            // Only a published failure can be read by onWorker. Otherwise
+            // return the definitive pre-send refusal to the claiming desk.
+            guard commitLedger(.outbound(id)) else { throw OrchestratorRefusal(reason) }
             return
         }
         send(id, completion: nil)
+        // The initial worker create has no snapshot. Its write barrier runs
+        // inline on this queue; transport answers always return asynchronously.
+        // A synchronous failure with only the preparing receipt published is
+        // therefore a definite non-send, not a lost acknowledgement.
+        if outbound[id]?.state == .failed, self.record(id)?.state == .preparing {
+            throw OrchestratorRefusal(reason)
+        }
     }
 
     /// Project state changes immediately; byte progress is read on demand and at each desk tick.
-    func notifyWorkers() {
+    func notifyWorkers(in outbound: [UUID: FleetDispatchRecord]) {
         guard let onWorker else { return }
         for id in workerNotifications.keys where outbound[id] == nil { workerNotifications[id] = nil }
         for record in outbound.values where record.orchestratorWork != nil {

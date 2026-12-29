@@ -84,6 +84,8 @@ final class FleetService: @unchecked Sendable {
     /// Tests: this host acts as one from before links ran both ways: it neither takes calls over a connection a peer opened nor
     /// reports or learns routes, and says so in neither its hello nor its offer.
     var predatesLinks = false
+    private var availability: FleetAvailability
+    private var senderWatch: FleetSenderWatch?
     private var stopWatching: (@Sendable () -> Void)?
     private var lastReport: FleetRouteReport?
 
@@ -195,6 +197,7 @@ final class FleetService: @unchecked Sendable {
         self.clock = clock
         identity = try FleetIdentity.loadOrCreate(in: directory, now: clock())
         peers = try FleetPeers.load(from: directory)
+        availability = FleetAvailability(directory: directory, paired: Set(peers.members.map(\.hostID)), now: clock())
         devices = try FleetDevices.load(from: directory)
         discovery = advertises ? FleetDiscovery() : nil
         let pressure = pressure ?? FleetPressure(queue: queue, clock: clock)
@@ -209,6 +212,11 @@ final class FleetService: @unchecked Sendable {
         index.onChange = { [weak self] in self?.onChange?() }
         self.pressure.linkConnected = { [weak self] in self?.links.values.contains { $0.phase == .connected } == true }
         self.pressure.pushTargets = { [weak self] in self?.links.values.compactMap { $0.phase == .connected ? $0.active : nil } ?? [] }
+        dispatch.workerHistory = { [weak self] in
+            guard let self else { return .init() }
+            self.availability.expire(at: self.clock())
+            return self.availability.history
+        }
         dispatch.indexService = index
         index.onSpaces = { [weak dispatch] spaces in dispatch?.refreshSpares(spaces) }
                 dispatch.hostName = { [weak self] in self?.name ?? "" }
@@ -501,6 +509,9 @@ final class FleetService: @unchecked Sendable {
         }
         switch request {
         case .fleetIdentify(let id):
+            if let peer = caller.peerHostID, currentInbound[peer] == caller.connection, links[peer]?.activeInbound == true {
+                availability.link(peer, up: true, at: clock())
+            }
             reply(.fleetIdentity(id: id, hostID: identity.hostID, name: name, build: build, fleetEnabled: true))
         case .fleetPair(let id, let code, let from):
             guard !caller.authenticated else { return reply(Self.refusal(id, FleetProtocol.Code.forbidden, "Pair before saying hello.")) }
@@ -954,6 +965,7 @@ final class FleetService: @unchecked Sendable {
             }
         }
         stopLink(hostID, closing: !flood, cancelling: !flood)
+        availability.forget(hostID, at: clock())
         pressure.forget(hostID)
         pressure.refresh()
         index.forget(peer: hostID)
@@ -1094,6 +1106,10 @@ final class FleetService: @unchecked Sendable {
                 return reply(Self.refusal(id, denial.code, denial.message))
             }
             dispatch.cancel(dispatchID)
+            if let current = dispatch.outbound[dispatchID], dispatch.localStopPending(current) {
+                let refusal = FleetDispatch.stopPendingRefusal
+                return reply(Self.refusal(id, refusal.code, refusal.message))
+            }
             reply(.fleetResult(id: id, result: FleetResult(snapshot: snapshot(), dispatch: dispatch.record(dispatchID)?.summary)))
         }
     }
@@ -1379,6 +1395,11 @@ final class FleetService: @unchecked Sendable {
         let moved = chosen !== previous
         if moved || link.phase != phase {
             link.phase = phase
+            // A redial is not recovery. Only a working channel, losing the last
+            // channel (including inbound), or exhausting the routes changes the observation.
+            if moved || phase == .offline {
+                availability.link(link.hostID, up: chosen != nil, at: clock())
+            }
             if previous != nil, moved {
                 syncEngine.linkDown(peer: link.hostID)
                 index.linkDown(peer: link.hostID)
@@ -1502,7 +1523,7 @@ final class FleetService: @unchecked Sendable {
             let recheck = await queue.run { self.record(for: link)?.routes.first != held.route }
             let moved: Dialed? = await withTaskGroup(of: Dialed?.self) { group in
                 group.addTask { for await _ in held.dropped { break }; return nil }
-                group.addTask { await Self.keepAlive(held.client); return nil }
+                group.addTask { await self.keepAlive(held.client, link: link); return nil }
                 if recheck { group.addTask { await self.earlierRoute(link, than: held.route, token: token) } }
                 // The first to finish ends the others; a move that finished with it still counts.
                 var moved: Dialed?
@@ -1570,11 +1591,15 @@ final class FleetService: @unchecked Sendable {
     }
 
     /// Returns when the peer stops answering.
-    private static func keepAlive(_ client: RemoteHostClient) async {
+    private func keepAlive(_ client: RemoteHostClient, link: Link) async {
         while !Task.isCancelled {
-            try? await Task.sleep(for: keepAliveInterval)
+            try? await Task.sleep(for: Self.keepAliveInterval)
             guard !Task.isCancelled else { return }
             do { _ = try await client.fleetIdentify() } catch { return }
+            await queue.run {
+                guard self.links[link.hostID] === link, link.active === client else { return }
+                self.availability.link(link.hostID, up: true, at: self.clock())
+            }
         }
     }
 
@@ -1731,6 +1756,17 @@ final class FleetService: @unchecked Sendable {
 
     private func startWatchingNetwork() {
         guard stopWatching == nil else { return }
+        if network.systemAvailability {
+            senderWatch = FleetSenderWatch(queue: queue, path: { [weak self] online in
+                guard let self, self.senderWatch != nil else { return }
+                self.availability.path(online, at: self.clock())
+            }, sleep: { [weak self] asleep in
+                guard let self, self.senderWatch != nil else { return }
+                self.availability.sleep(asleep, at: self.clock())
+            })
+        } else {
+            availability.path(true, at: clock())
+        }
         let settle = networkSettle
         stopWatching = network.watch { [weak self] in
             // Interfaces change in bursts: what the burst settles on is what is reported.
@@ -1740,6 +1776,9 @@ final class FleetService: @unchecked Sendable {
     }
 
     private func stopWatchingNetwork() {
+        senderWatch = nil
+        availability.path(false, at: clock())
+        availability.save(at: clock(), force: true)
         stopWatching?()
         stopWatching = nil
     }

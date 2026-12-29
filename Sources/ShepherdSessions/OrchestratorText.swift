@@ -20,6 +20,7 @@ enum OrchestratorText {
     }
 
     static func line(_ item: OrchestratorWork, in lead: OrchestratorLead, agents: [Agent]) -> String {
+        if item.needsOutcomeValidation { return "W\(item.id) \(item.title) | verifying stored Fleet result" }
         let stage = lead.reviewStage(for: item.id, agents: agents)
         var parts = ["W\(item.id) \(item.title)", stage?.rawValue ?? word(item.state)]
         if let mark = item.reviewMark { parts.append("Lead: \(mark.action.rawValue): \(mark.evidence)") }
@@ -34,7 +35,14 @@ enum OrchestratorText {
         if let remote = item.placement?.remote { parts.append(remote.name) }
         else if item.placement == .local { parts.append("local") }
         if let blocker = item.state == .waiting ? lead.blocker(of: item) : nil { parts.append(blocker) } else if !item.detail.isEmpty { parts.append(item.detail) }
-        if let pull = item.pullRequest { parts.append("PR #\(pull.number)") }
+        if let pull = item.pullRequest {
+            parts.append("PR #\(pull.number)")
+            if item.placement?.remote != nil {
+                parts.append("GitHub: \(pull.merged ? "merged" : pull.availability?.rawValue ?? "unknown"), checks: \(pull.checks?.rawValue ?? "unknown")")
+            }
+        } else if item.placement?.remote != nil, item.state == .inReview {
+            parts.append("GitHub: no verified PR, checks: unknown")
+        }
         if let speed = item.speed { parts.append("requested speed: \(speed.rawValue)") }
         if let revision = reviewRevision(item, in: lead) { parts.append(revision) }
         return parts.joined(separator: " | ")
@@ -54,6 +62,7 @@ enum OrchestratorText {
 
     static func detail(_ item: OrchestratorWork, in lead: OrchestratorLead, agents: [Agent], lastMessage: String?) -> String {
         var lines = [line(item, in: lead, agents: agents)]
+        if item.needsOutcomeValidation { return lines[0] }
         let lastMessage = lastMessage ?? item.placement?.remote?.result
         if let remote = item.placement?.remote {
             lines.append("Fleet: \(remote.dispatchID) on \(remote.hostID), base \(remote.commit)")

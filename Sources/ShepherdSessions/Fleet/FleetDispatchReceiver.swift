@@ -19,6 +19,7 @@ extension FleetDispatch {
         guard create.from.hostID == sender else {
             return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "A dispatch can only come from the Mac that sends it.")))
         }
+        guard inboundReadable else { return reply(.failure(Self.writeRefusal)) }
         var create = create
         if let dependency = create.workerDependency {
             guard create.orchestratorWork != nil, create.kind == .agentDispatch, create.commitSHA == nil,
@@ -41,24 +42,132 @@ extension FleetDispatch {
                       known.record.task == create.task else {
                     return reply(.failure(Self.refusal(FleetDispatchCode.invalid, "Worker identity changed.")))
                 }
-                guard commitLedger() else { return reply(.failure(Self.workerWriteRefusal)) }
-                // Ordinary Fleet retries may reuse a cancelled ID. A worker's Stop is final.
-                if known.cancelledBySender { return reply(.success(known.record)) }
+            }
+            // A worker with a stop still draining refuses a repeated create before any
+            // write: committing here could publish its aborted launch or admit a new snapshot.
+            if known.record.orchestratorWork != nil, known.workerStop != nil {
+                return reply(.failure(Self.workerStopPending))
+            }
+            guard commitLedger(.inbound(create.dispatchID)), let receipt = savedInbound[create.dispatchID]?.record else {
+                return reply(.failure(Self.writeRefusal))
+            }
+            // Ordinary Fleet retries may reuse a cancelled ID. A worker's Stop or in-flight retirement is final.
+            if known.record.orchestratorWork != nil, known.cancelledBySender || retiringWorkerIDs.contains(create.dispatchID) {
+                return reply(.success(receipt))
             }
             // The sender let that try go and sends the work here again: it starts over. Git work still going for the old one would
             // act on the new one, so this waits for it to end.
             if known.cancelledBySender {
+                guard retiredIndexReadable else { return reply(.failure(Self.writeRefusal)) }
                 guard working[create.dispatchID] == nil else { return reply(.success(fullAnswer(create, from: sender))) }
                 inbound[create.dispatchID] = nil
+                return admitCreate(create, from: sender, previous: nil, reply: reply)
             } else if known.record.state == .failed, [FleetDispatchCode.cloneFailed, FleetDispatchCode.commitUnreachable].contains(known.record.failure ?? ""),
                create.snapshot.map({ $0.repoBundle || $0.repoOnly || (known.record.failure == FleetDispatchCode.commitUnreachable && $0.bundle != nil) }) == true {
+                guard retiredIndexReadable else { return reply(.failure(Self.writeRefusal)) }
                 // A clone that failed asked for the repository itself, and a commit origin didn't serve asked for that commit: this
-                // create carries it (the repository, or a snapshot with a bundle of the commits), and replaces the failed attempt.
-                inbound[create.dispatchID] = nil
+                // create carries it. Keep a worker receipt until the replacement passes validation.
+                if known.record.orchestratorWork == nil { inbound[create.dispatchID] = nil }
+                return admitCreate(create, from: sender, previous: known.record.orchestratorWork == nil ? nil : known, reply: reply)
             } else {
-                return reply(.success(known.record))
+                return reply(.success(receipt))
             }
         }
+        guard retiredIndexReadable else { return reply(.failure(Self.writeRefusal)) }
+        let id = create.dispatchID
+        if pendingCreates[id] != nil {
+            pendingCreates[id]?.queuedCreates.append((create, sender, reply))
+            return
+        }
+        if let witness = retiredWitness {
+            pendingCreates[id] = PendingCreate(create: create, sender: sender, reply: reply)
+            let directory = directory
+            let hook = beforeHistoryStep
+            historyQueue.async { [weak self] in
+                hook?("lookup")
+                let fence: Result<Bool, Error> = Result {
+                    let index = try DispatchHistory(in: directory, create: false)
+                    guard try index.lookup(witness.uuidString) != nil else { throw DispatchHistory.unavailable }
+                    return try index.lookup(id.uuidString) != nil
+                }
+                self?.queue.async { [weak self] in
+                    self?.finishPendingCreate(id, fence: fence)
+                }
+            }
+            return
+        }
+        admitCreate(create, from: sender, previous: nil, reply: reply)
+    }
+
+    private func finishPendingCreate(_ id: UUID, fence: Result<Bool, Error>) {
+        guard let pending = pendingCreates.removeValue(forKey: id) else { return }
+        let drain: () -> Void = {
+            for queued in pending.queuedCreates {
+                self.receiveCreate(queued.create, from: queued.sender, reply: queued.reply)
+            }
+            for queued in pending.queuedControls {
+                self.control(id, queued.control, from: queued.sender, reply: queued.reply)
+            }
+        }
+        guard !stopped else {
+            pending.reply(.failure(Self.workerWriteRefusal))
+            for cancelReply in pending.cancelReplies { cancelReply(.failure(Self.workerWriteRefusal)) }
+            drain()
+            return
+        }
+        switch fence {
+        case .failure:
+            retiredIndexReadable = false
+            pending.reply(.failure(Self.workerWriteRefusal))
+            for cancelReply in pending.cancelReplies { cancelReply(.failure(Self.workerWriteRefusal)) }
+            drain()
+        case .success(true):
+            pending.reply(.failure(Self.workerOwnershipRefusal))
+            for cancelReply in pending.cancelReplies {
+                cancelReply(.failure(.init(code: FleetDispatchProtocol.Code.unknownDispatch, message: "That Mac has no such dispatch.")))
+            }
+            drain()
+        case .success(false):
+            if pending.cancelled {
+                let create = pending.create
+                var record = FleetDispatchRecord(
+                    id: create.dispatchID, kind: create.kind, parentAgentID: create.from.agentID, parentHostID: pending.sender,
+                    parentHostName: create.from.hostName, parentTitle: create.from.agentTitle, targetHostID: hostID,
+                    targetHostName: hostName(), state: .cancelled, title: Self.title(create.title, task: create.task),
+                    task: create.task, repoKey: create.repoKey, commitSHA: create.commitSHA, subdir: create.subdir,
+                    branch: nil, model: create.model, thinking: create.thinking, start: create.start,
+                    move: create.move.map { FleetMoveInfo(agentID: $0.agentID, stage: .conversation, sessionID: $0.sessionID,
+                                                          messages: $0.messages, uncommittedFiles: $0.uncommittedFiles,
+                                                          unpushedCommits: $0.unpushedCommits) }, createdAt: now)
+                record.updatedAt = record.createdAt
+                record.parentDepth = create.from.depth
+                record.comparisonBranch = create.comparisonBranch
+                record.designReferences = create.designReferences
+                record.loopStep = create.loopStep
+                record.orchestratorWork = create.orchestratorWork
+                var entry = Inbound(record: record, expectsResult: false, acceptedAt: now)
+                entry.cancelledBySender = true
+                inbound[id] = entry
+                guard commitLedger(.inbound(id)), let cancelled = savedInbound[id]?.record else {
+                    inbound[id] = nil
+                    if record.orchestratorWork != nil { workerReceipts[id] = nil }
+                    pending.reply(.failure(Self.writeRefusal))
+                    for cancelReply in pending.cancelReplies { cancelReply(.failure(Self.writeRefusal)) }
+                    drain()
+                    return
+                }
+                pending.reply(.success(cancelled))
+                for cancelReply in pending.cancelReplies { cancelReply(.success(cancelled)) }
+                drain()
+                return
+            }
+            admitCreate(pending.create, from: pending.sender, previous: nil, reply: pending.reply)
+            drain()
+        }
+    }
+
+    private func admitCreate(_ create: FleetDispatchCreate, from sender: UUID, previous: Inbound?,
+                             reply: @escaping (Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void) {
         guard create.kind == .move || (!create.task.isEmpty && create.task.utf8.count <= FleetDispatchProtocol.maxTaskBytes) else {
             return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "The task is empty or too long.")))
         }
@@ -102,11 +211,9 @@ extension FleetDispatch {
         }
         var space = matches.first
         // No space here is that repository: a checkout this Mac already has binds to it (slice 4f), else it is cloned.
-        if space == nil, let found = finder.locate(create.repoKey) {
-            space = bindCheckout(found.path, create)
-        }
+        let found = space == nil ? finder.locate(create.repoKey) : nil
         // A sender that names no origin (an older build) can't be cloned from: refused as before, with the Mac's name.
-        if space == nil, create.repo == nil {
+        if space == nil, found == nil, create.repo == nil {
             return reply(.failure(Self.refusal(FleetDispatchCode.repoMissing, hostName())))
         }
         var record = FleetDispatchRecord(
@@ -141,10 +248,6 @@ extension FleetDispatch {
             // The pieces come over the link next (`fleetSnapshotPart`, `fleetBlobPush`); the worktree is built when they are all here.
             let snap = SnapshotIn(header: header, space: space, requestedBranch: create.branch)
             snap.repo = create.repo
-            if let space {
-                let (id, title, repo, requested, claims) = (record.id, record.title, space.path, create.branch, claimedBranches)
-                snap.branch = Task.detached { claims.claim { FleetDispatchGit.branchName(title: title, requested: requested, dispatchID: id, repo: repo, claimed: $0, exact: exact) } }
-            }
             snapshotsIn[record.id] = snap
             inbound[record.id] = Inbound(record: record, acceptedAt: now, handoff: create.move, transcript: header.transcript)
         } else {
@@ -154,12 +257,29 @@ extension FleetDispatch {
             inbound[record.id]?.spaceID = space?.id
             inbound[record.id]?.workerProjectPath = space?.path
         }
-        guard commitLedger() || record.orchestratorWork == nil else {
+        guard commitLedger(.inbound(record.id)) else {
             dropSnapshot(record.id)
             inbound[record.id] = previous
-            return reply(.failure(Self.workerWriteRefusal))
+            if record.orchestratorWork != nil { workerReceipts[record.id] = previous?.record }
+            return reply(.failure(Self.writeRefusal))
         }
-        reply(.success(inbound[record.id]?.record ?? record))
+        if let found {
+            space = bindCheckout(found.path, create)
+            if space != nil {
+                snapshotsIn[record.id]?.space = space
+                inbound[record.id]?.record.clone = nil
+                save()
+            } else if create.repo == nil {
+                failInbound(record.id, FleetDispatchCode.repoMissing, hostName())
+                return reply(.failure(Self.refusal(FleetDispatchCode.repoMissing, hostName())))
+            }
+        }
+        if let snap = snapshotsIn[record.id], let space {
+            let (id, title, repo, requested, claims) = (record.id, record.title, space.path, create.branch, claimedBranches)
+            snap.branch = Task.detached { claims.claim { FleetDispatchGit.branchName(title: title, requested: requested, dispatchID: id, repo: repo, claimed: $0, exact: exact) } }
+        }
+        guard let receipt = savedInbound[record.id] else { return reply(.failure(Self.writeRefusal)) }
+        reply(.success(receipt.record))
         if let space {
             if create.snapshot == nil { prepare(record.id, space: space, requestedBranch: create.branch) }
         } else { acquireRepo(record.id, create) }
@@ -247,7 +367,7 @@ extension FleetDispatch {
             }
             defer { self.claimedBranches.release(branch) }
             // Written before the worktree exists, so a retry agrees on the name.
-            self.queue.async { self.named(id, branch: branch) }
+            guard await self.queue.run({ self.named(id, branch: branch) }) else { return }
             // The snapshot's worktree is built and checked against the sender's digest here; nothing starts in it before that.
             var built: FleetSnapshotApply.Applied?
             if let snapshot = carried, let manifest = snapshot.manifest {
@@ -276,27 +396,37 @@ extension FleetDispatch {
             let candidates = FleetDispatchGit.buildOutputNames.filter {
                 !FileManager.default.fileExists(atPath: URL(fileURLWithPath: path).appendingPathComponent($0).path)
             }
-            let request = await self.queue.run {
+            var request = await self.queue.run {
                 self.inbound[id]?.cleanupCandidates = candidates
                 return self.threadRequest(for: record, branch: branch, space: space, worktree: built?.path, startPoint: startPoint)
             }
             // Stopped while the worktree was being built: no thread starts, and the worktree goes.
-            if let built, await self.queue.run({ self.inbound[id]?.record.state != .preparing }) {
-                FleetSnapshotApply.discard(repo: repo, worktree: built.path, branch: branch, ref: built.madeRef ? id : nil)
+            guard await self.queue.run({ self.readyToLaunch(id, space: space) }) else {
+                if let built { FleetSnapshotApply.discard(repo: repo, worktree: built.path, branch: branch, ref: built.madeRef ? id : nil) }
                 return
             }
             if let dependency = record.workerDependency, !dependency.verified(in: repo) {
                 self.queue.async { self.failInbound(id, FleetDispatchCode.invalid, "Worker branch changed or result unavailable") }
                 return
             }
-            if record.orchestratorWork != nil, await self.queue.run({ !self.readyToLaunchWorker(id, space: space) }) { return }
+            if record.orchestratorWork != nil {
+                guard let reserved = await self.queue.run({ self.reserveWorker(id, space: space) }) else { return }
+                request.agentID = reserved
+            }
+            let reserved = request.agentID
             var outcome = await self.host.createThread(request)
             // Design pieces go with the task as its first message, from this Mac's copy of the fleet's designs, once pi serves.
             if case .success(let agent) = outcome, !record.designReferences.isEmpty {
                 do {
                     try await self.host.sendDesignReferences(agent, Self.prompt(for: record, branch: branch), record.designReferences)
                 } catch {
-                    await self.queue.run { self.host.terminateThread(agent) }
+                    await self.queue.run {
+                        if record.orchestratorWork == nil {
+                            let before = self.inbound[id]
+                            if !self.noteCreatedThread(id, agent), let before { self.inbound[id] = before }
+                        }
+                        self.host.terminateThread(agent)
+                    }
                     let reason = (error as? LocalizedError)?.errorDescription ?? "\(error)"
                     outcome = .failure(RemoteCreateAgentError("The thread started, but its design pieces didn't go: \(reason)"))
                 }
@@ -304,7 +434,10 @@ extension FleetDispatch {
             if let built, case .failure = outcome {
                 FleetSnapshotApply.discard(repo: repo, worktree: built.path, branch: branch, ref: built.madeRef ? id : nil)
             }
-            self.queue.async { self.prepared(id, outcome) }
+            self.queue.async {
+                if let reserved, !self.workerCreated(id, reserved: reserved, outcome: outcome) { return }
+                self.prepared(id, outcome)
+            }
         }
     }
 
@@ -316,10 +449,14 @@ extension FleetDispatch {
         save()
     }
 
-    private func named(_ id: UUID, branch: String) {
-        guard inbound[id]?.record.state == .preparing else { return }
+    private func named(_ id: UUID, branch: String) -> Bool {
+        guard inbound[id]?.record.state == .preparing else { return false }
         inbound[id]?.record.branch = branch
-        save()
+        guard commitLedger(.inbound(id)) else {
+            failInbound(id, Self.writeRefusal.code, Self.writeRefusal.message)
+            return false
+        }
+        return true
     }
 
     private func threadRequest(for record: FleetDispatchRecord, branch: String, space: Space, worktree: String? = nil, startPoint: String? = nil) -> RemoteCreateAgentRequest {
@@ -359,12 +496,18 @@ extension FleetDispatch {
             + "You start on \(branch); commit and push (git push -u origin \(branch)) unless the task names another branch." + tail
     }
 
-    private func prepared(_ id: UUID, _ outcome: Result<AgentID, RemoteCreateAgentError>) {
+    func prepared(_ id: UUID, _ outcome: Result<AgentID, RemoteCreateAgentError>) {
         snapshotsIn[id] = nil
         var settledAgent: AgentID?
         guard var entry = inbound[id], entry.record.state == .preparing else {
-            // Cancelled while it was being made: the thread that came out of it is stopped.
-            if case .success(let agent) = outcome { host.terminateThread(agent) }
+            // Cancelled while it was being made: the thread that came out of it is stopped. Name it on the
+            // receipt with its launch markers, so a local Stop proves its exit instead of assuming the signal
+            // landed, or stalling for markers that never come.
+            if case .success(let agent) = outcome {
+                // Already adopted (named and signalled) by the stop: do not signal it again.
+                if inbound[id]?.record.remoteAgentID != agent { host.terminateThread(agent) }
+                if inbound[id]?.record.orchestratorWork == nil { _ = noteCreatedThread(id, agent) }
+            }
             return
         }
         switch outcome {
@@ -390,14 +533,18 @@ extension FleetDispatch {
         entry.record.updatedAt = now
         entry.unsent = true
         inbound[id] = entry
-        save()
+        // Only the inbound receipt gates a worker launch: an unrelated outbound write
+        // failure must not cause the running receipt to be abandoned.
+        if !commitLedger(.inbound(id)), entry.workerLaunch != nil {
+            return requestWorkerStop(id, reason: .launchFailed)
+        }
         pushPending()
         if let settledAgent { agentStatusChanged(settledAgent, .done) }
     }
 
     func failInbound(_ id: UUID, _ code: String, _ detail: String?) {
         dropSnapshot(id)
-        guard var entry = inbound[id], entry.record.state == .preparing else { return }
+        guard var entry = inbound[id], entry.workerStop == nil, entry.record.state == .preparing else { return }
         entry.record.clone = nil
         entry.record.state = .failed
         entry.record.failure = code
@@ -418,11 +565,56 @@ extension FleetDispatch {
     /// `fleetDispatchControl` from `sender`, which must be the Mac that sent the dispatch.
     func control(_ id: UUID, _ control: FleetDispatchControl, from sender: UUID,
                  reply: @escaping (Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void) {
-        guard var entry = inbound[id], entry.record.parentHostID == sender else {
+        if let pending = pendingCreates[id] {
+            guard pending.sender == sender else {
+                return reply(.failure(.init(code: FleetDispatchProtocol.Code.unknownDispatch, message: "That Mac has no such dispatch.")))
+            }
+            if control == .cancel {
+                pendingCreates[id]?.cancelled = true
+                pendingCreates[id]?.cancelReplies.append(reply)
+            } else {
+                pendingCreates[id]?.queuedControls.append((control, sender, reply))
+            }
+            return
+        }
+        // Polls never force a write. They see only the last published state,
+        // even while a newer worker revision is waiting for disk recovery.
+        guard var entry = savedInbound[id], entry.record.parentHostID == sender else {
+            if savedInbound[id] == nil, !inboundReadable || !retiredIndexReadable {
+                return reply(.failure(Self.writeRefusal))
+            }
             return reply(.failure(.init(code: FleetDispatchProtocol.Code.unknownDispatch, message: "That Mac has no such dispatch.")))
+        }
+        if control != .status {
+            guard let current = inbound[id], current.record.parentHostID == sender else {
+                return reply(.failure(Self.writeRefusal))
+            }
+            if control != .cancel, current.record != entry.record { return reply(.failure(Self.writeRefusal)) }
+            entry = current
         }
         if entry.record.orchestratorWork != nil, control != .status, control != .cancel {
             return reply(.failure(Self.workerOwnershipRefusal))
+        }
+        // A worker that crossed the durable launch barrier needs a verified stop before
+        // cancellation can settle. A worker with no reservation still follows ordinary Stop.
+        if entry.record.orchestratorWork != nil, entry.workerLaunch != nil || entry.workerStop != nil ||
+            control != .cancel || !entry.record.state.isLive {
+            guard entry.record.targetHostID == hostID, entry.record.parentAgentID != nil else {
+                return reply(.failure(Self.workerOwnershipRefusal))
+            }
+            if control == .cancel, entry.workerStop != nil || entry.record.state.isLive ||
+                (entry.record.state != .cancelled && entry.workerLaunch?.marker != nil) {
+                return requestWorkerStop(id, reason: .cancel, reply: reply)
+            }
+            // A stop waiting for disk or process exit must never be reported as live.
+            guard entry.workerStop == nil, inbound[id]?.workerStop == nil else {
+                return reply(.failure(Self.workerStopPending))
+            }
+            if control == .cancel {
+                inbound[id]?.cancelledBySender = true
+                inbound[id]?.unsent = false
+                return replyAfterCommit(id, reply: reply)
+            }
         }
         switch control {
         case .worker, .workerFact:
@@ -459,8 +651,7 @@ extension FleetDispatch {
                     current.record.updatedAt = self.now
                     current.unsent = true
                     self.inbound[id] = current
-                    self.save()
-                    reply(.success(current.record))
+                    self.replyAfterCommit(id, reply: reply)
                     self.pushPending()
                 }
             }
@@ -470,12 +661,11 @@ extension FleetDispatch {
                 entry.cancelledBySender = true
                 entry.unsent = false
                 inbound[id] = entry
-                save()
-                return reply(.success(entry.record))
+                return replyAfterCommit(id, reply: reply)
             }
             // A move whose thread is starting is the sender's to finish: it handed over, so a cancel can only be a stale one.
-            if entry.record.kind == .move, entry.record.move?.stage == .starting { return reply(.success(entry.record)) }
-            if entry.record.kind == .move { discardStaged(entry) }
+            if entry.record.kind == .move, entry.record.move?.stage == .starting { return replyAfterCommit(id, reply: reply) }
+            let previous = entry
             entry.record.state = .cancelled
             entry.record.updatedAt = now
             entry.expectsResult = false
@@ -483,12 +673,17 @@ extension FleetDispatch {
             entry.cancelledBySender = true
             entry.record.clone = nil
             inbound[id] = entry
+            guard commitLedger(.inbound(id)), let receipt = savedInbound[id] else {
+                inbound[id] = previous
+                if previous.record.orchestratorWork != nil { workerReceipts[id] = previous.record }
+                return reply(.failure(Self.writeRefusal))
+            }
+            if previous.record.kind == .move { discardStaged(previous) }
             dropSnapshot(id)
             // A clone that is running ends and takes its folder with it (`cloneEnded`).
             clones[id]?.cancel()
             if let agent = entry.record.remoteAgentID { host.terminateThread(agent) }
-            save()
-            reply(.success(entry.record))
+            reply(.success(receipt.record))
         case .message(let text, let delivery):
             if entry.record.state == .preparing { return reply(.failure(.init(code: "starting", message: "The dispatch is still being prepared."))) }
             guard !closingThreads.contains(id), entry.record.closeReport == nil,
@@ -520,15 +715,13 @@ extension FleetDispatch {
                     entry.record.updatedAt = self.now
                     entry.unsent = true
                     let settled = current?.completedAt != nil && current?.completedAt != before.completedAt
-                    if let problem = current?.stopProblem, !settled {
-                        self.failStoppedRun(id, entry, problem: problem)
-                        // A running acknowledgement reopens the sender's old result. Its existing
-                        // status read then picks up the failure, even if the push arrived first.
-                        return reply(.success(entry.record))
-                    }
                     self.inbound[id] = entry
-                    self.save()
-                    reply(.success(entry.record))
+                    // Publish the running acknowledgement before a very short
+                    // follow-up can replace it with its terminal receipt.
+                    self.replyAfterCommit(id, reply: reply)
+                    if let problem = current?.stopProblem, !settled {
+                        return self.failStoppedRun(id, entry, problem: problem)
+                    }
                     self.pushPending()
                     if let current, settled && (current.status == .done || current.stopProblem != nil) {
                         self.finishRun(id, entry, facts: current)
@@ -536,6 +729,11 @@ extension FleetDispatch {
                 }
             }
         }
+    }
+
+    private func replyAfterCommit(_ id: UUID, reply: (Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void) {
+        guard commitLedger(.inbound(id)), let receipt = savedInbound[id] else { return reply(.failure(Self.writeRefusal)) }
+        reply(.success(receipt.record))
     }
 
     private func closeInbound(_ id: UUID, _ entry: Inbound, reply: @escaping (Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void) {
@@ -579,8 +777,7 @@ extension FleetDispatch {
                     current.record.closeReport = report
                     current.record.remoteAgentID = nil
                     self.inbound[id] = current
-                    self.save()
-                    reply(.success(current.record))
+                    self.replyAfterCommit(id, reply: reply)
                 }
             }
         }
@@ -610,7 +807,7 @@ extension FleetDispatch {
     /// with nothing queued has a result to send back.
     func agentStatusChanged(_ agentID: AgentID, _ status: AgentStatus) {
         moveAgentStatusChanged(agentID, status)
-        guard let (id, found) = inbound.first(where: { $0.value.record.remoteAgentID == agentID && $0.value.record.state == .running }) else { return }
+        guard let (id, found) = inbound.first(where: { $0.value.workerStop == nil && $0.value.record.remoteAgentID == agentID && $0.value.record.state == .running }) else { return }
         var entry = found
         if status == .done, entry.expectsResult, entry.startedWorking {
             return finishRun(id, entry, facts: host.threadFacts(agentID))
@@ -631,7 +828,7 @@ extension FleetDispatch {
     /// and again for a thread (`only`) that serves after that, since its last message can't be read before.
     func takeUpEndedRuns(of only: AgentID? = nil) {
         guard !stopped else { return }
-        for (id, found) in inbound where found.record.state == .running && found.record.kind != .move && found.record.movedOn == nil
+        for (id, found) in inbound where found.workerStop == nil && found.record.state == .running && found.record.kind != .move && found.record.movedOn == nil
             && (only == nil || found.record.remoteAgentID == only) {
             guard let agent = found.record.remoteAgentID, liveMove(of: agent) == nil, let facts = host.threadFacts(agent) else { continue }
             var entry = found
@@ -694,7 +891,7 @@ extension FleetDispatch {
 
     /// Unexpected exit is not idle work: the retained thread needs attention on its receiving Mac.
     func agentStopped(_ agent: AgentID, problem: NativeStartProblem, title: String) {
-        guard let (id, found) = inbound.first(where: { $0.value.record.remoteAgentID == agent && $0.value.record.state == .running && $0.value.expectsResult }) else { return }
+        guard let (id, found) = inbound.first(where: { $0.value.workerStop == nil && $0.value.record.remoteAgentID == agent && $0.value.record.state == .running && $0.value.expectsResult }) else { return }
         failStoppedRun(id, found, problem: problem, title: title)
     }
 
@@ -728,6 +925,10 @@ extension FleetDispatch {
     func agentRemoved(_ agentID: AgentID) {
         moveAgentRemoved(agentID)
         guard let (id, found) = inbound.first(where: { $0.value.record.remoteAgentID == agentID && $0.value.record.state.isLive }) else { return }
+        if found.workerLaunch != nil {
+            if found.workerStop == nil { requestWorkerStop(id, reason: .interrupted) }
+            return
+        }
         var entry = found
         entry.record.state = .cancelled
         entry.record.updatedAt = now
@@ -744,8 +945,12 @@ extension FleetDispatch {
     /// now goes when the link is back (`linkChanged`).
     func pushPending() {
         guard !stopped else { return }
-        for (id, entry) in inbound where entry.unsent || entry.record.state == .delivering {
-            guard !pushing.contains(id) else { continue }
+        // Retry dirty receipts once per pass, not one full write per dispatch.
+        if inbound.contains(where: { id, entry in
+            entry.workerStop == nil && (entry.unsent || entry.record.state == .delivering) && savedInbound[id] != entry
+        }) { save() }
+        for (id, entry) in inbound where entry.workerStop == nil && (entry.unsent || entry.record.state == .delivering) {
+            guard !pushing.contains(id), savedInbound[id] == entry else { continue }
             let sender = entry.record.parentHostID
             let record = entry.record
             let finish: @Sendable (Bool) -> Void = { [weak self] delivered in
@@ -754,7 +959,7 @@ extension FleetDispatch {
                     self.pushing.remove(id)
                     guard delivered, var current = self.inbound[id] else { return self.scheduleEvaluation() }
                     // An acknowledgment covers the record we sent, not a later update with the same timestamp.
-                    if current.record == record {
+                    if current.workerStop == nil, current.record == record {
                         // The result frame carries no title. Follow it with the renamed record.
                         current.unsent = record.state == .delivering && record.titleRevision != nil
                         if record.state == .delivering {

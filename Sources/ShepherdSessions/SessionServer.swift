@@ -2598,6 +2598,13 @@ public final class SessionServer: @unchecked Sendable {
                         guard let self, let handler = self.onRemoteCreateAgent else {
                             return continuation.resume(returning: .failure(RemoteCreateAgentError("This Mac can't start threads right now.")))
                         }
+                        if let from = request.dispatchedFrom, from.orchestratorWork != nil {
+                            guard let entry = self.fleet?.dispatch.inbound[from.dispatchID],
+                                  entry.workerLaunch?.agent == request.agentID, entry.workerStop == nil,
+                                  entry.record.state == .preparing else {
+                                return continuation.resume(returning: .failure(RemoteCreateAgentError("Worker launch was withdrawn.")))
+                            }
+                        }
                         self.hopToMain { handler(request) { continuation.resume(returning: $0) } }
                     } ?? continuation.resume(returning: .failure(RemoteCreateAgentError("host is shutting down")))
                 }
@@ -2608,6 +2615,15 @@ public final class SessionServer: @unchecked Sendable {
             },
             stopThread: { [weak self] agentID in self?.rpcThread(forAgent: agentID)?.stop { _ in } },
             terminateThread: { [weak self] agentID in self?.terminateFleetThread(agentID) },
+            localStopMarkers: { [weak self] record in
+                guard let self, let agent = self.localDispatchOwner(record) else { return nil }
+                return self.threadProcessMarkers[agent]
+            },
+            confirmLocalExit: { [weak self] record, markers, done in
+                guard let self else { return done(false) }
+                self.confirmLocalFleetExit(record, markers: markers, done: done)
+            },
+            stopWorker: { [weak self] launch in self?.stopFleetWorker(launch) ?? Task { false } },
             closeThread: { [weak self] agent, dispatch in
                 guard let self else { throw FleetDispatchRefusal(code: "unreachable", message: "The receiving host is shutting down.") }
                 let (sessions, sweep) = try await self.deleteAgent(agent, closingDispatch: dispatch)
@@ -2652,7 +2668,8 @@ public final class SessionServer: @unchecked Sendable {
                 return FleetThreadFacts(status: agent.status, waitingOn: agent.waitingOn, lastThreadEventAt: thread?.lastTurnEventAt,
                                         completedAt: agent.completedAt, worktree: agent.worktreePath, failure: thread?.turnFailure,
                                         stopProblem: sessionID.flatMap { self.keptStarts[$0]?.problem } ?? self.unboundStarts[agentID], served: thread?.isServable == true,
-                                        waitingOnHelpers: self.isWaitingOnHelpers(agentID))
+                                        waitingOnHelpers: self.isWaitingOnHelpers(agentID),
+                                        alive: sessionID.flatMap { self.sessions[$0]?.isAlive } == true)
             },
             threadResult: { [weak self] agentID in
                 guard let thread = self?.rpcThread(forAgent: agentID) else { return nil }
@@ -13128,6 +13145,37 @@ public final class SessionServer: @unchecked Sendable {
         return true
     }
 
+    /// A worker stop proves the reserved launch's sessions and marked descendants are gone.
+    /// Any ownership mismatch or incomplete process sweep keeps the receipt pending.
+    private func stopFleetWorker(_ launch: FleetDispatch.WorkerLaunch) -> Task<Bool, Never> {
+        guard let marker = launch.marker?.uuidString else { return Task { false } }
+        let ids = launchEnvironments.compactMap { $0.value.marker == marker ? $0.key : nil }
+        for id in ids where sessions[id]?.isAlive == true {
+            guard case .rpc(let rpc, _)? = sessions[id], rpc.launchAgentID == launch.agent else {
+                return Task { false }
+            }
+            startRecords[id]?.requestStop()
+            clearAgentRecovery(sessionID: id)
+            sessions[id]?.thread?.pushRunArmed = false
+            sessions[id]?.signalProcessGroup(SIGKILL)
+        }
+        let sweep = ThreadProcessSweep(markers: [marker], earliestBirth: launch.earliestBirth)
+        return Task.detached { [weak self] in
+            guard let self else { return false }
+            let deadline = ContinuousClock.now + .seconds(4)
+            while await self.enqueueValue({ self.sessionsWithMarker(marker) }) {
+                guard ContinuousClock.now < deadline else { return false }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            return await sweep.run().complete
+        }
+    }
+
+    /// Whether any session recorded with this launch marker is still alive.
+    private func sessionsWithMarker(_ marker: String) -> Bool {
+        launchEnvironments.contains { $0.value.marker == marker && sessions[$0.key]?.isAlive == true }
+    }
+
     /// Cancel stops pi and its owned descendants, not a person's terminals in the same tab.
     private func terminateFleetThread(_ id: AgentID) {
         guard store.state.agents.contains(where: { $0.id == id && $0.dispatchedFrom != nil && $0.movedTo == nil }) else { return }
@@ -13156,6 +13204,38 @@ public final class SessionServer: @unchecked Sendable {
             ShepherdLog.info("rpc session \(sessionID) stop requested; its agent stays")
             self.sessions[sessionID]?.thread?.pushRunArmed = false
             session.kill()
+        }
+    }
+
+    private func localDispatchOwner(_ record: FleetDispatchRecord) -> AgentID? {
+        guard let id = record.remoteAgentID, record.orchestratorWork == nil,
+              let agent = store.state.agents.first(where: { $0.id == id }), agent.movedTo == nil,
+              let origin = agent.dispatchedFrom, origin.dispatchID == record.id,
+              origin.hostID == record.parentHostID, origin.agentID == record.parentAgentID,
+              origin.at == record.createdAt else { return nil }
+        return id
+    }
+
+    private func localFleetSessionsExited(_ record: FleetDispatchRecord, markers: Set<String>) -> Bool {
+        guard let agent = localDispatchOwner(record), !markers.isEmpty,
+              (threadProcessMarkers[agent] ?? []).isSubset(of: markers) else { return false }
+        return !sessions.values.contains {
+            guard case .rpc(let rpc, _) = $0 else { return false }
+            return rpc.launchAgentID == agent && rpc.isAlive
+        }
+    }
+
+    /// Read-only: a recovered marker is evidence for inspection, never permission to signal.
+    private func confirmLocalFleetExit(_ record: FleetDispatchRecord, markers: Set<String>,
+                                       done: @escaping @Sendable (Bool) -> Void) {
+        guard localFleetSessionsExited(record, markers: markers) else { return done(false) }
+        guard let earliest = UInt64(exactly: (record.createdAt / 1000).rounded(.down)) else { return done(false) }
+        let sweep = ThreadProcessSweep(markers: markers, earliestBirth: earliest)
+        Task.detached { [weak self] in
+            let empty = sweep.confirmsExit()
+            self?.queue.async { [weak self] in
+                done(empty && self?.localFleetSessionsExited(record, markers: markers) == true)
+            }
         }
     }
 
@@ -13215,10 +13295,16 @@ public final class SessionServer: @unchecked Sendable {
             } else {
                 writeServiceTierFile(forLaunch: params)
                 do {
-                let marker = params.env?["SHEPHERD_AGENT_ID"].map { raw in
+                let marker = try params.env?["SHEPHERD_AGENT_ID"].map { raw in
                     let agent = AgentID(rawValue: raw)
                     // A delayed sweep keeps its old markers, never the replacement pi's.
-                    let marker = UUID().uuidString
+                    let token = UUID()
+                    let owner = store.state.agents.first(where: { $0.id == agent })
+                    if owner?.dispatchedFrom?.orchestratorWork != nil || fleet?.dispatch.launchingWorkers.contains(agent) == true {
+                        guard let fleet, let owner, let origin = owner.dispatchedFrom else { throw FleetDispatch.workerOwnershipRefusal }
+                        try fleet.dispatch.authorizeWorkerSpawn(owner, origin: origin, marker: token)
+                    }
+                    let marker = token.uuidString
                     threadProcessMarkers[agent, default: []].insert(marker)
                     return marker
                 }

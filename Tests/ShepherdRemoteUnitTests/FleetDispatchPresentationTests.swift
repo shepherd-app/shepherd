@@ -25,6 +25,13 @@ struct FleetDispatchPresentationTests {
         FleetDispatchPresentation.cards(records, in: FleetCardContext(snapshot: P.snapshot(), locale: P.en, calendar: P.utc))
     }
 
+    @Test func availabilityReasonSurvivesRoundTripWithoutClaimingMostRoom() throws {
+        let record = Self.record(.running, reasons: [.init(.localIneligible, skip: "cpu"), .init(.observedAvailability)])
+        let read = try JSONDecoder().decode(FleetDispatchRecord.self, from: JSONEncoder().encode(record))
+        let detail = try #require(Self.cards([read]).first).detail
+        #expect(detail.contains("Observed availability") && !detail.contains("most room"))
+    }
+
     // MARK: Cards
 
     @Test func aRunningDispatchIsARowWithWhereWhyOpenAndStop() throws {

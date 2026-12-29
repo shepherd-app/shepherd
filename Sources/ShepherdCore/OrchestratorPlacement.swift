@@ -58,10 +58,37 @@ public struct OrchestratorRemote: Codable, Hashable, Sendable {
     /// Receiver-observed branch tip, distinct from the immutable dispatch base.
     public var head: String?
     public var result: String?
+    /// A legacy verification flag didn't check launch identity. Only a receipt
+    /// validated against the claimed model and effort can supply this proof.
+    /// Absent or empty identity is never proof: agreement on nothing proves nothing.
+    public struct Launch: Codable, Hashable, Sendable {
+        enum CodingKeys: String, CodingKey { case model, thinking }
+
+        let model: String
+        let thinking: String
+
+        init?(_ work: OrchestratorWork) {
+            guard let model = work.model, !model.isEmpty,
+                  let thinking = work.thinking?.rawValue, !thinking.isEmpty else { return nil }
+            self.model = model
+            self.thinking = thinking
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            let model = try c.decode(String.self, forKey: .model)
+            let thinking = try c.decode(String.self, forKey: .thinking)
+            guard !model.isEmpty, !thinking.isEmpty else {
+                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Empty launch identity."))
+            }
+            self.model = model
+            self.thinking = thinking
+        }
+    }
+    public var verifiedLaunch: Launch?
     public var revision: UInt64?
     /// Distinguishes interrupted delivery from a user-set needsYou outcome.
     public var uncertain: Bool?
-    /// Last-known hint only. Retrieve the live dialog from the owning host before offering an answer.
     public var waitingForAnswer: Bool?
 
     public init(dispatchID: UUID, hostID: UUID, name: String, repoKey: String, commit: String) {
@@ -74,24 +101,60 @@ public struct OrchestratorRemote: Codable, Hashable, Sendable {
 }
 
 extension OrchestratorRemote {
+    /// A launch proof that is missing, null, or empty fails closed into quarantine.
+    /// Legacy rows predate the proof; corrupt ones must never crash the decode.
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        dispatchID = try c.decode(UUID.self, forKey: .dispatchID)
+        hostID = try c.decode(UUID.self, forKey: .hostID)
+        name = try c.decode(String.self, forKey: .name)
+        repoKey = try c.decode(String.self, forKey: .repoKey)
+        commit = try c.decode(String.self, forKey: .commit)
+        agentID = try c.decodeIfPresent(AgentID.self, forKey: .agentID)
+        branch = try c.decodeIfPresent(String.self, forKey: .branch)
+        head = try c.decodeIfPresent(String.self, forKey: .head)
+        result = try c.decodeIfPresent(String.self, forKey: .result)
+        verifiedLaunch = (try? c.decodeIfPresent(Launch.self, forKey: .verifiedLaunch)).flatMap { $0 }
+        revision = try c.decodeIfPresent(UInt64.self, forKey: .revision)
+        uncertain = try c.decodeIfPresent(Bool.self, forKey: .uncertain)
+    }
+
     /// Restart reads the sender ledger directly, without the live wire validator.
     /// Only downgrade a terminal result for this exact assignment. Keep earlier
     /// verified identity, never the purported result or a replacement branch.
-    public func checkedOutcome(_ record: FleetDispatchRecord, work: Int) -> FleetDispatchRecord {
+    public func checkedOutcome(_ record: FleetDispatchRecord, work: OrchestratorWork) -> FleetDispatchRecord {
         guard record.state == .delivering || record.state == .done,
-              record.id == dispatchID, record.orchestratorWork == work,
+              record.id == dispatchID, record.orchestratorWork == work.id,
               record.targetHostID == hostID, record.repoKey == repoKey, record.commitSHA == commit else { return record }
-        if let sequence = record.workerRevision, sequence > 0, sequence < (revision ?? 0) { return record } // stale
-        if record.kind == .agentDispatch, record.movedOn == nil,
+        if let sequence = record.workerRevision, sequence > 0, sequence <= (revision ?? 0) { return record } // stale
+        return complete(record, work: work) ? record : refusedOutcome(record)
+    }
+
+    private func complete(_ record: FleetDispatchRecord, work: OrchestratorWork) -> Bool {
+        guard let launch = OrchestratorRemote.Launch(work) else { return false }
+        if record.model == launch.model, record.thinking == launch.thinking,
+           record.kind == .agentDispatch, record.movedOn == nil,
            record.failure == nil, record.failureDetail == nil,
-           record.workerStarted == true, (record.workerRevision ?? 0) > (revision ?? 0),
+           record.workerStarted == true, (record.workerRevision ?? 0) > 0,
            let agent = record.remoteAgentID, agentID == nil || agentID == agent,
            let assigned = record.branch, !assigned.isEmpty, branch == nil || branch == assigned,
            let facts = record.resultBranchFacts, facts.branch == assigned, record.resultText != nil,
            facts.head.map({ ($0.count == 40 || $0.count == 64) && $0.allSatisfy { $0.isASCII && $0.isHexDigit } }) ?? true {
-            return record
+            return true
         }
+        return false
+    }
 
+    /// Already projected work needs an exact replay, not a new completion.
+    public func matchesOutcome(_ record: FleetDispatchRecord, work: OrchestratorWork) -> Bool {
+        guard record.state == .delivering || record.state == .done, complete(record, work: work),
+              record.id == dispatchID, record.orchestratorWork == work.id, record.targetHostID == hostID,
+              record.repoKey == repoKey, record.commitSHA == commit, let text = record.resultText else { return false }
+        return revision == record.workerRevision && agentID == record.remoteAgentID && branch == record.branch &&
+            head == record.resultBranchFacts?.head && result == String(text.suffix(OrchestratorUpdate.textLimit))
+    }
+
+    public func refusedOutcome(_ record: FleetDispatchRecord) -> FleetDispatchRecord {
         var failed = record
         failed.state = .failed
         failed.failure = FleetDispatchCode.turnFailed
@@ -106,10 +169,20 @@ extension OrchestratorRemote {
 }
 
 extension OrchestratorWork {
-    public var followsRemote: Bool {
+    public var needsOutcomeValidation: Bool {
         guard let remote = placement?.remote else { return false }
-        return state == .waiting || state == .working || (state == .needsYou && remote.uncertain == true)
+        if let launch = OrchestratorRemote.Launch(self), remote.verifiedLaunch == launch { return false }
+        // A merge settled before launch validation, or after the launch changed, is still
+        // an unverified outcome: it authorizes neither dependents nor PR reporting.
+        return state == .inReview || ((state == .done || state == .merged) && remote.result != nil)
     }
+
+    /// A lost receipt can leave a worker executing even while its row asks for help.
+    var canStop: Bool {
+        state == .waiting || state == .working || (state == .needsYou && placement?.remote?.uncertain == true)
+    }
+
+    public var followsRemote: Bool { placement?.remote != nil && canStop }
 }
 
 extension OrchestratorLead {
@@ -125,17 +198,36 @@ extension OrchestratorLead {
         return true
     }
 
+    /// Migrate the projection and any pending report together. Never regenerate consumed news.
+    public mutating func validateOutcome(_ item: OrchestratorWork, record: FleetDispatchRecord?, at now: Date) {
+        guard let i = work.firstIndex(where: { $0.id == item.id }), work[i].needsOutcomeValidation,
+              work[i].placement == item.placement, work[i].model == item.model, work[i].thinking == item.thinking,
+              var remote = item.placement?.remote else { return }
+        let pending = updates.firstIndex { $0.work == item.id && $0.kind == .finished }
+        if let record, remote.matchesOutcome(record, work: item) {
+            remote.verifiedLaunch = .init(work[i])
+            if let pending, let text = remote.result { updates[pending].text = text }
+        } else {
+            remote.result = nil
+            remote.head = nil
+            work[i].pullRequest = nil
+            let reason = "Fleet could not verify the stored worker outcome."
+            work[i].set(.failed, reason, at: now)
+            work[i].reminded = pending == nil
+            if pending != nil { tell(item.id, .failed, reason, at: now) }
+        }
+        work[i].placement = .fleet(remote)
+    }
+
     /// State, receipt and lead news commit together. A replay after a save or restart cannot recreate
     /// an update even when the lead already consumed it. Remote branch names are not local Git refs.
     @discardableResult
     public mutating func observeRemote(_ id: Int, dispatch: UUID, record: FleetDispatchRecord?, at now: Date) -> Bool {
         guard !stopped, let i = work.firstIndex(where: { $0.id == id }), work[i].followsRemote,
               var remote = work[i].placement?.remote, remote.dispatchID == dispatch else { return false }
-        remote.waitingForAnswer = nil
-        guard let record = record.map({ remote.checkedOutcome($0, work: id) }) else {
+        guard let record = record.map({ remote.checkedOutcome($0, work: work[i]) }) else {
             if remote.uncertain == true { return false }
             work[i].set(.waiting, "Checking delivery; no receipt, not resending", at: now)
-            work[i].placement = .fleet(remote)
             return true
         }
         guard record.id == dispatch, record.orchestratorWork == id, record.targetHostID == remote.hostID,
@@ -144,11 +236,13 @@ extension OrchestratorLead {
               remote.branch == nil || remote.branch == record.branch,
               record.resultBranchFacts == nil || record.resultBranchFacts?.branch == record.branch,
               (record.workerRevision ?? 0) >= (remote.revision ?? 0) else { return false }
+        if [.delivering, .done].contains(record.state), record.workerRevision == remote.revision { return false }
         if remote.uncertain == true {
             guard [.running, .delivering, .done, .failed, .cancelled].contains(record.state) else { return false }
             updates.removeAll { $0.work == id && $0.kind == .needsYou }
             remote.uncertain = nil
         }
+        remote.waitingForAnswer = nil
         remote.revision = record.workerRevision
         remote.agentID = record.remoteAgentID ?? remote.agentID
         remote.branch = record.branch ?? remote.branch
@@ -156,6 +250,7 @@ extension OrchestratorLead {
         case .delivering, .done:
             guard let text = record.resultText else { return false }
             remote.head = record.resultBranchFacts?.head
+            remote.verifiedLaunch = .init(work[i])
             remote.result = String(text.suffix(OrchestratorUpdate.textLimit))
             work[i].set(work[i].kind == .change ? .inReview : .done, OrchestratorWork.firstLine(text), at: now)
             tell(id, .finished, text, at: now)
@@ -170,8 +265,8 @@ extension OrchestratorLead {
             tell(id, .needsYou, reason, at: now)
         default:
             let executing = record.state == .running && record.workerStarted == true && remote.agentID != nil
-            var detail = record.checkingDelivery == true ? "Checking" : record.state == .running && !executing ? "Preparing thread" : record.state.rawValue
             if executing, record.deliveryActivity == "consulting" { remote.waitingForAnswer = true }
+            var detail = record.checkingDelivery == true ? "Checking" : record.state == .running && !executing ? "Preparing thread" : record.state.rawValue
             if let activity = record.deliveryActivity { detail += ": " + OrchestratorWork.firstLine(activity) }
             if let bytes = record.snapshotBytes, let sent = record.snapshotProgress { detail += " (\(sent)/\(bytes) bytes)" }
             work[i].set(executing ? .working : .waiting, detail, at: now)

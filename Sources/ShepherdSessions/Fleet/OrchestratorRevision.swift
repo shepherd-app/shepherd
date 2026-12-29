@@ -26,6 +26,10 @@ struct OrchestratorRevision: Equatable, Sendable {
         var revision: Self?
         for id in sources.sorted() {
             guard let work = lead[id] else { throw OrchestratorRefusal("Missing prerequisite W\(id).") }
+            if work.needsOutcomeValidation {
+                if deferUnfinished { continue }
+                throw OrchestratorRefusal("W\(id) is verifying its stored Fleet result. Wait for it before depending on it.")
+            }
             if item.reviews != id {
                 if work.state == .merged || work.state == .done { continue }
                 if deferUnfinished, work.state == .waiting || work.state == .working { continue }
@@ -42,7 +46,7 @@ struct OrchestratorRevision: Equatable, Sendable {
                 let current = work.placement?.remote == nil ? work.pullRequest : item.remoteReview
                 guard let head = item.reviewingHead, GitWorktree.isCommitOID(head),
                       let pinned, !pinned.merged, pinned.number > 0, !pinned.url.isEmpty, pinned.head == head,
-                      current == pinned,
+                      let current, FleetDispatch.reviewIdentityHolds(current: current, pinned: pinned),
                       work.placement?.remote == nil || work.placement?.remote?.head == head else {
                     throw OrchestratorRefusal("W\(id) needs a current, verified pull request head.")
                 }

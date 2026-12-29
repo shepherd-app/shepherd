@@ -351,6 +351,8 @@ public enum RemoteProtocol {
     public static let fleetWorkerAffinityCapability = Capability.fleetWorkerAffinity.rawValue
     public static let fleetDispatchOrchestratorCapability = Capability.fleetDispatchOrchestrator.rawValue
     public static let fleetDispatchLoopCapability = Capability.fleetDispatchLoop.rawValue
+    public static let fleetWorkerAffinityCapability = Capability.fleetWorkerAffinity.rawValue
+    public static let fleetDispatchOrchestratorCapability = Capability.fleetDispatchOrchestrator.rawValue
     /// Macs in a fleet push what they hold of each repository to each other as manifests (`fleetRepoManifest`,
     /// `FleetSnapshotWire.swift`). Offered with `fleet.v1`, so to members only.
     public static let fleetSnapshotCapability = Capability.fleetSnapshot.rawValue
