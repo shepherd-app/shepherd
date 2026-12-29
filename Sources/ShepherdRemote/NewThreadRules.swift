@@ -356,6 +356,10 @@ public struct NewThreadCreation: Equatable, Sendable {
     public var serviceTier: ServiceTier? = nil
     /// The person picked `thinking`; otherwise it is a default the host fits to the model.
     public var thinkingPicked = false
+    /// Local draft choices that may be delivered separately from the opening message.
+    public var designReferences: [DesignReference] = []
+    public var orchestrator = false
+    public var worktreeBranchExists = false
 
     public init(spaceID: SpaceID, cwd: String?, model: String?, thinking: ThinkingLevel?, initialPrompt: String?,
                 worktreeBranch: String?, worktreeBase: String?, worktreeFetchFirst: Bool?,

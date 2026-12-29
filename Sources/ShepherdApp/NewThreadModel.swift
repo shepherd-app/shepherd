@@ -780,12 +780,21 @@ final class NewThreadState {
 
     /// One draft's creation id and generated branch across taps: retrying the same draft
     /// reuses both, so a lost reply lands on the first attempt's thread instead of duplicating it.
-    private func creationAttempt(host: UUID, spaceID: SpaceID, cwd: String?, model: String?, thinking: ThinkingLevel?,
-                                 prompt: String?, worktree: Bool, explicitBranch: String? = nil, worktreeBase: String? = nil,
-                                 images: [NativeImage], tier: ServiceTier?, thinkingPicked: Bool,
-                                 generateBranch: () -> String) -> (branch: String?, id: AgentID, taps: Int) {
+    func creationAttempt(host: UUID, spaceID: SpaceID, cwd: String?, model: String?, thinking: ThinkingLevel?,
+                         prompt: String?, worktree: Bool, selectedBranch: NewThreadBranch? = nil, worktreeBase: String? = nil,
+                         references: [NativeAttachedReference] = [], orchestrator: Bool = false,
+                         images: [NativeImage], tier: ServiceTier?, thinkingPicked: Bool,
+                         generateBranch: () -> String) -> (branch: String?, branchExists: Bool, id: AgentID) {
+        let (explicitBranch, branchExists): (String?, Bool) = switch selectedBranch {
+        case .existing(let name): (name, true)
+        case .named(let name): (name, false)
+        case nil: (nil, false)
+        }
         var key = NewThreadCreation(spaceID: spaceID, cwd: cwd, model: model, thinking: thinking, initialPrompt: prompt,
                                     worktreeBranch: explicitBranch, worktreeBase: worktreeBase, worktreeFetchFirst: nil)
+        key.designReferences = references.map(\.reference)
+        key.orchestrator = orchestrator
+        key.worktreeBranchExists = branchExists
         key.serviceTier = tier
         key.thinkingPicked = thinkingPicked
         let branch: String?
@@ -801,8 +810,7 @@ final class NewThreadState {
             }
         } else { branch = nil }
         key.worktreeBranch = branch
-        let (id, taps) = attemptIDs.id(for: key, images: images, host: host)
-        return (branch, id, taps)
+        return (branch, branchExists, attemptIDs.id(for: key, images: images, host: host).0)
     }
 
     /// Send: creates the agent with the prompt as its opening message, in a new worktree when
@@ -932,13 +940,10 @@ final class NewThreadState {
                     // Design pieces go in the message the thread starts with, which the host sends once
                     // pi serves (`deliverOpeningDesignReferences`); the prompt waits for it, with the images.
                     let withPieces = !submittedReferences.isEmpty
-                    let explicitBranch: String? = switch submittedBranch {
-                    case .existing(let name), .named(let name): name
-                    case nil: nil
-                    }
                     let attempt = creationAttempt(host: Self.localAttemptHost, spaceID: spaceID, cwd: directory, model: launchModel,
                                                   thinking: level, prompt: text, worktree: useWorktree,
-                                                  explicitBranch: explicitBranch, worktreeBase: submittedBase,
+                                                  selectedBranch: submittedBranch, worktreeBase: submittedBase,
+                                                  references: submittedReferences, orchestrator: asOrchestrator,
                                                   images: images, tier: tier, thinkingPicked: thinkingPicked,
                                                   generateBranch: GitWorktree.generatedBranch)
                     localThreadID = attempt.id
@@ -957,7 +962,7 @@ final class NewThreadState {
                     config.orchestrator = asOrchestrator
                     if useWorktree {
                         // The host makes the checkout (a fetch, then git worktree add) once the thread shows.
-                        if case .existing = submittedBranch { config.worktreeBranchExists = true }
+                        config.worktreeBranchExists = attempt.branchExists
                         config.worktreeBranch = attempt.branch
                         config.worktreeBase = submittedBase
                     }

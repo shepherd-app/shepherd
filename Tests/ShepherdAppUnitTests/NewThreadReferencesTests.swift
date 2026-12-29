@@ -25,6 +25,32 @@ struct NewThreadReferencesTests {
         #expect(refusal.map { $0.hasPrefix(NewThreadPlaces.referencesNote) } ?? true)
     }
 
+    @Test func creationIdentityIncludesPiecesModeAndCheckoutChoice() {
+        let draft = NewThreadState(), host = UUID(), space = SpaceID()
+        var generated = 0
+        func attempt(_ references: [NativeAttachedReference], lead: Bool = false, branch: NewThreadBranch? = nil) -> AgentID {
+            draft.creationAttempt(host: host, spaceID: space, cwd: nil, model: nil, thinking: nil, prompt: "go",
+                                  worktree: true, selectedBranch: branch, references: references, orchestrator: lead,
+                                  images: [], tier: nil, thinkingPicked: false) {
+                generated += 1
+                return "branch-\(generated)"
+            }.id
+        }
+        let plain = attempt([])
+        let piece = Self.piece("A.dc.html", label: "Funnel")
+        let design = attempt([piece])
+        #expect(design != plain)
+        #expect(attempt([piece]) == design)
+        #expect(generated == 2)
+        let edited = [Self.piece("A.dc.html", label: "Funnel", revision: 4)]
+        let revised = attempt(edited, branch: .named("topic"))
+        #expect(attempt([piece], branch: .named("topic")) != revised)
+        let existing = attempt([piece], branch: .existing("topic"))
+        #expect(attempt([piece], branch: .named("topic")) != existing)
+        let normal = attempt([], branch: .named("topic"))
+        #expect(attempt([], lead: true, branch: .named("topic")) != normal)
+    }
+
     @Test func aThreadStartedFromDesignsAloneIsNamedForTheFirstPiece() {
         let board = Self.piece("A.dc.html", label: "Checkout funnel dashboard › A · Funnel first")
         let element = Self.piece("A.dc.html", label: "Checkout funnel dashboard › A · Funnel first › card “Checkout funnel”")
