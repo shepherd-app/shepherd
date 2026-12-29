@@ -1136,9 +1136,9 @@ struct OrchestratorFleetTests {
         #expect(a.sent().isEmpty && b.taken().isEmpty)
     }
 
-    @Test(arguments: ["after", "review", "moved", "old"])
+    @Test(arguments: ["after", "review", "moved", "old", "restart"])
     func remoteResultStaysOnItsOriginalMac(_ mode: String) async throws {
-        let (a, b, origin) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model], orchestrators: mode == "review")
+        let (a, b, origin) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model], orchestrators: mode == "review" || mode == "restart")
         defer { a.stop(); b.stop() }
         for mac in [a, b] { try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/web.git"], in: mac.folder) }
         let (parent, desk) = try await lead(on: a)
@@ -1280,15 +1280,73 @@ struct OrchestratorFleetTests {
             #expect(try Fleet.head(a.folder) == origin.sha)
             return
         }
-        // Background observation can still be acknowledging the result; the dispatch refuses if the lead changes under it, so retry as it asks.
-        var attempts = 0
-        while true {
-            do {
-                _ = try await desk.perform(.dispatch(work: [.init(title: "Verify", brief: "stall", kind: .research,
-                    after: mode == "review" ? nil : ["W1"], reviews: mode == "review" ? 1 : nil)]), from: owner)
-                break
-            } catch let refusal as OrchestratorRefusal where refusal.description.contains("Refresh and retry") && attempts < 4 {
-                attempts += 1
+        if mode == "restart" {
+            let (phone, client) = try await FleetDeviceViewTests.phone(port: a.port, local: a.local)
+            defer { phone.stop() }
+            try await a.local.setAssignmentControl(device: phone.intro.deviceID, lead: owner, allowed: true)
+            let project = a.space, agent = parent.agent
+            let request = try await a.server.queue.runThrowing {
+                let engine = try #require(a.server.fleet?.dispatch)
+                let index = try #require(a.server.store.state.agents.firstIndex { $0.id == owner })
+                var lead = try #require(a.server.store.state.agents[index].orchestrator)
+                let work = try lead.add(.init(title: "Verify", brief: "stall", kind: .research,
+                                             spaceID: project.id, after: [1]), at: Date())
+                let item = try #require(lead[work])
+                guard case .remote(let flight) = try engine.planWorker(item, parent: agent, project: project, pin: nil,
+                        dependency: dependency, model: Self.model, thinking: .off, task: "stall", named: remote.hostID) else {
+                    throw OrchestratorRefusal("Expected remote dependency")
+                }
+                let repository = try #require(lead[1]?.repository)
+                let claimed = lead.claimRemote(work, remote: flight.remote, model: Self.model, thinking: .off,
+                                               repository: repository, at: Date())
+                try #require(claimed)
+                try a.server.mutateState { $0.agents[index].orchestrator = lead }
+                let id = flight.record.id
+                engine.orchestratorReservations[id] = nil
+                engine.outbound[id] = flight.record
+                try #require(engine.commitLedger(.outbound(id)))
+                engine.load()
+                try #require(engine.outbound[id]?.state == .heldRestart && engine.pins[id] == nil)
+                return AssignmentControl(lead: owner, work: work, attempt: try #require(flight.record.assignmentAttempt),
+                                         dispatch: id, action: .send)
+            }
+            await desk.workerChanged(owner, request.dispatch)
+            var move = request
+            move.action = .retarget(UUID())
+            await #expect(throws: (any Error).self) { try await client.controlAssignment(move) }
+            let source = try #require(a.sent().first { $0.id == dependency.dispatchID })
+            for stale in ["revision", "owner", "target", "uncertain"] {
+                await a.server.queue.run {
+                    let engine = a.server.fleet?.dispatch
+                    engine?.outbound[source.id] = source
+                    switch stale {
+                    case "revision": engine?.outbound[source.id]?.workerRevision = dependency.revision + 1
+                    case "owner": engine?.outbound[source.id]?.parentAgentID = AgentID()
+                    case "target": engine?.outbound[source.id]?.targetHostID = UUID()
+                    default: engine?.outbound[request.dispatch]?.checkingDelivery = true
+                    }
+                }
+                await #expect(throws: (any Error).self) { try await client.controlAssignment(request) }
+                #expect(a.sent().first { $0.id == request.dispatch }?.assignmentAttempt == request.attempt)
+                #expect(b.dispatched.count == 1)
+            }
+            await a.server.queue.run {
+                a.server.fleet?.dispatch.outbound[source.id] = source
+                a.server.fleet?.dispatch.outbound[request.dispatch]?.checkingDelivery = nil
+            }
+            try await client.controlAssignment(request)
+            try await client.controlAssignment(request)
+        } else {
+            // Background observation can still be acknowledging the result; the dispatch refuses if the lead changes under it, so retry as it asks.
+            var attempts = 0
+            while true {
+                do {
+                    _ = try await desk.perform(.dispatch(work: [.init(title: "Verify", brief: "stall", kind: .research,
+                        after: mode == "review" ? nil : ["W1"], reviews: mode == "review" ? 1 : nil)]), from: owner)
+                    break
+                } catch let refusal as OrchestratorRefusal where refusal.description.contains("Refresh and retry") && attempts < 4 {
+                    attempts += 1
+                }
             }
         }
         try await Fleet.wait("dependent worker") {
@@ -1867,7 +1925,7 @@ struct OrchestratorFleetTests {
         try ask("tests.scope", expected: "needs_person")
     }
 
-    @Test(arguments: ["accept", "revoke", "lostAck", "cancel"])
+    @Test(arguments: ["accept", "revoke", "lostAck", "cancel", "paired"])
     func workerViewOnlyRoutesTheCurrentQuestionOfOwnedWork(_ mode: String) async throws {
         try StubPi.installAsEngine()
         let origin = try Fleet.makeOrigin()
@@ -2071,11 +2129,31 @@ struct OrchestratorFleetTests {
             await refusedLocally(answer(replacement.address), on: a.local)
             return
         }
-        do {
-            let result = try await a.local.workerView(answer(replacement.address))
-            #expect(mode == "accept" && result.accepted)
-        } catch RemoteHostClientError.outcomeUnknown {
-            #expect(mode == "lostAck")
+        if mode == "paired" {
+            let (phone, initial) = try await FleetDeviceViewTests.phone(port: a.port, local: a.local)
+            defer { phone.stop() }
+            initial.disconnect()
+            let viewer = RemoteHostClient()
+            defer { viewer.disconnect() }
+            _ = try await viewer.connect(host: "127.0.0.1", port: a.port, token: phone.token, clientName: "Viewer",
+                                         capabilities: RemoteProtocol.clientCapabilities + [RemoteProtocol.workerViewCapability])
+            let first = try #require(try await viewer.workerView(read).question)
+            await refusedLocally(answer(first.address), on: viewer)
+            try await a.local.setAssignmentControl(device: phone.intro.deviceID, lead: id, allowed: true)
+            let ticket = try #require(try await viewer.workerView(read).question)
+            try await a.local.setAssignmentControl(device: phone.intro.deviceID, lead: id, allowed: false)
+            await refusedLocally(answer(ticket.address), on: viewer)
+            let visible = try #require(try await viewer.workerView(read).question)
+            try await a.local.setAssignmentControl(device: phone.intro.deviceID, lead: id, allowed: true)
+            #expect(try await viewer.workerView(answer(visible.address)).accepted)
+            await refusedLocally(answer(visible.address), on: viewer)
+        } else {
+            do {
+                let result = try await a.local.workerView(answer(replacement.address))
+                #expect(mode == "accept" && result.accepted)
+            } catch RemoteHostClientError.outcomeUnknown {
+                #expect(mode == "lostAck")
+            }
         }
         guard case .orchestrator(901, let text) = try tool.readReply() else { Issue.record("No typed tool response"); return }
         #expect(text.contains("option 1") && text.contains("Not permission"))

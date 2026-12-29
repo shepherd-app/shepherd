@@ -231,9 +231,17 @@ extension SessionServer {
               record.workerRevision == nil, record.workerStarted != true, record.cancelPending != true,
               [.heldRestart, .waitingWake, .waitingRoom, .heldLimit].contains(record.state),
               !engine.sending.contains(id), !engine.creating.contains(id), !engine.placing.contains(id),
-              !engine.transferring.contains(id), engine.pins[id]?.sha == remote.commit,
+              !engine.transferring.contains(id), record.pendingAssignment == nil,
               store.state.spaces.contains(where: { $0.id == item.spaceID && !$0.hidden && !$0.holdsThreads && $0.repoKey == remote.repoKey })
         else { throw invalid }
+        if record.workerDependency != nil {
+            // The unpushed revision belongs to the producer's Mac. Never retarget it or
+            // consume the attempt before checking the current lead and producer receipts.
+            guard request.action == .send, record.state == .heldRestart, engine.pins[id] == nil,
+                  engine.acceptsWorker(record, resumingHeld: true) else { throw invalid }
+        } else {
+            guard engine.pins[id]?.sha == remote.commit else { throw invalid }
+        }
         try engine.checkOrchestrator(request.lead)
         let target: UUID
         switch request.action {

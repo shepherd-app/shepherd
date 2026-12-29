@@ -109,13 +109,13 @@ extension FleetDispatch {
             && !pinned.merged && !current.merged && pinned.availability != .closed && current.availability != .closed
     }
 
-    func acceptsWorker(_ record: FleetDispatchRecord) -> Bool {
+    func acceptsWorker(_ record: FleetDispatchRecord, resumingHeld: Bool = false) -> Bool {
         guard let parent = record.parentAgentID, let number = record.orchestratorWork, let target = record.targetHostID,
               let model = record.model, target != hostID, (try? checkOrchestrator(parent)) != nil else { return false }
         let state = host.state()
         guard let lead = state.agents.first(where: { $0.id == parent })?.orchestrator, let item = lead[number],
               item.followsRemote, item.speed == nil, let receipt = item.placement?.remote, receipt.dispatchID == record.id,
-              receipt.assignmentAttempt == record.assignmentAttempt, receipt.heldUnsent != true,
+              receipt.assignmentAttempt == record.assignmentAttempt, resumingHeld || receipt.heldUnsent != true,
               receipt.hostID == target, receipt.commit == record.commitSHA, receipt.repoKey == record.repoKey,
               state.spaces.contains(where: { !$0.hidden && $0.id == item.spaceID && $0.repoKey == record.repoKey }),
               let mac = readyMacs(record).first(where: { $0.hostID == target }) else { return false }
