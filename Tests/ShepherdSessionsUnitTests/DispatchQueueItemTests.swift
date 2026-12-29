@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import ShepherdCore
 import ShepherdProtocol
 @testable import ShepherdSessions
 

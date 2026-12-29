@@ -86,6 +86,8 @@ public struct AgentSpawn {
     public var reserveCheckout: ((String) throws -> (() -> Void))?
     /// Read last, just before pi spawns: false when the pane no longer wants it.
     public var stillWanted: () -> Bool = { true }
+    /// A worker continuation must keep its assignment through process creation and pane binding.
+    var interrupted: InterruptedWork?
     /// The start a hand-off makes on the thread's new harness (`SessionServer+HarnessSwitch`): the only one while it moves.
     var handOff = false
     var startup: AgentStartup?
@@ -157,6 +159,8 @@ extension SessionServer {
         let started: SessionInfo?
         do {
             started = try await spawnAgent(spawn)
+        } catch is CancellationError where spawn.interrupted != nil {
+            return nil
         } catch let refused as AgentSpawnRefused {
             throw refused
         } catch {
@@ -166,7 +170,10 @@ extension SessionServer {
         }
         guard let info = started else { return nil }
         do {
-            try await updatePaneSession(tabID: tab.id, paneID: paneID, sessionID: info.id)
+            try await updatePaneSession(tabID: tab.id, paneID: paneID, sessionID: info.id, interrupted: spawn.interrupted)
+        } catch is CancellationError where spawn.interrupted != nil {
+            killSession(info.id)
+            return nil
         } catch {
             // The caller stops this engine: the thread says why it has none.
             if !spawn.handOff { await keepRefusedStart(agentID, error: error) }
@@ -280,7 +287,7 @@ extension SessionServer {
         return try await createSession(
             params: CreateSessionParams(cwd: cwd, command: command.argv, cols: spawn.cols, rows: spawn.rows,
                                         env: environment, runtime: .rpc),
-            resuming: resuming, startup: spawn.startup, fence: spawn.fence)
+            resuming: resuming, startup: spawn.startup, fence: spawn.fence, interrupted: spawn.interrupted)
     }
 
     /// What an agent's pi is launched with for MCP (`AgentSpawn.mcp`), shared with its folder's parent space, scoped to
@@ -455,7 +462,8 @@ extension SessionServer {
         defer { releaseCheckout?() }
         let info = try await createSession(
             params: CreateSessionParams(cwd: cwd, command: started.argv, cols: spawn.cols, rows: spawn.rows,
-                                        env: started.env.isEmpty ? nil : started.env, runtime: .rpc), startup: spawn.startup, fence: spawn.fence)
+                                        env: started.env.isEmpty ? nil : started.env, runtime: .rpc), startup: spawn.startup,
+            fence: spawn.fence, interrupted: spawn.interrupted)
         if !unusable.isEmpty {
             await enqueueValue { [unusable] in
                 for line in unusable { self.rpcSession(info.id)?.1.recordHostNotice(line, level: .info) }

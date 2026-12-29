@@ -2,6 +2,95 @@ import Foundation
 import ShepherdCore
 import ShepherdProtocol
 
+/// A continuation belongs to the host that captured this assignment. Every async boundary
+/// rechecks its work row, pane, conversation, and live RPC generation before sending.
+struct InterruptedWork: Sendable {
+    let leadID: AgentID
+    let worker: AgentID
+    let pane: PaneID
+    let conversation: String
+    let cancellation = Progress(totalUnitCount: 1)
+    var item: OrchestratorWork
+    var session: SessionID?
+    var generation: String?
+
+    init?(leadID: AgentID, item: OrchestratorWork, state: ShepherdState) {
+        guard let worker = item.threadID, let agent = state.agents.first(where: { $0.id == worker }),
+              let pane = agent.paneID else { return nil }
+        self.leadID = leadID
+        self.worker = worker
+        self.item = item
+        self.pane = pane
+        conversation = item.continuation?.conversation ?? agent.effectivePiSessionID
+        session = state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: pane)?.sessionID
+        guard matches(state) else { return nil }
+    }
+
+    func matches(_ lead: OrchestratorLead) -> Bool {
+        let samePR: Bool
+        switch (item.pullRequest, lead[item.id]?.pullRequest) {
+        case (nil, nil): samePR = true
+        case let (.some(expected), .some(current)):
+            samePR = expected.number == current.number && expected.url == current.url
+        default: samePR = false
+        }
+        let currentHead = lead[item.id]?.pullRequest?.head
+        let headMatches = item.pullRequest?.head == currentHead
+            || (item.pullRequest?.head == nil && currentHead != nil && samePR)
+        guard !cancellation.isCancelled, !lead.stopped, let current = lead[item.id],
+              current.state == .working, current.brief == nil, current.threadID == worker,
+              current.createdAt == item.createdAt, current.updatedAt == item.updatedAt,
+              current.continuation == item.continuation, current.spaceID == item.spaceID,
+              current.branch == item.branch, current.reviews == item.reviews,
+              current.reviewingHead == item.reviewingHead,
+              samePR, headMatches,
+              current.pullRequest?.availability != .closed else { return false }
+        return current.reviews == nil || (current.reviewingHead != nil && lead.isCurrentReviewer(current))
+    }
+
+    func matches(_ state: ShepherdState) -> Bool {
+        guard matchesAssignment(state),
+              state.agents.first(where: { $0.id == worker })?.canHearWork == true else { return false }
+        return true
+    }
+
+    private func matchesAssignment(_ state: ShepherdState) -> Bool {
+        guard let lead = state.agents.first(where: { $0.id == leadID })?.orchestrator, matches(lead),
+              let agent = state.agents.first(where: { $0.id == worker }),
+              agent.paneID == pane, agent.spaceID == item.spaceID, agent.effectivePiSessionID == conversation,
+              let leaf = state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: pane) else { return false }
+        return leaf.agentID == worker && leaf.sessionID == session
+    }
+
+    func reserve(in lead: inout OrchestratorLead, operation: UUID) -> OrchestratorWork? {
+        guard matches(lead), let index = lead.work.firstIndex(where: { $0.id == item.id }) else { return nil }
+        if item.continuation == nil {
+            lead.work[index].continuation = .init(operation: operation, conversation: conversation)
+        }
+        return lead.work[index]
+    }
+
+    /// A continuation can only enter an idle, readable worker on the exact process generation
+    /// captured by this attempt. The caller's own recovery preparation is allowed after admission.
+    func authorized(on server: SessionServer, for id: AgentID) -> Bool {
+        guard worker == id, !server.drainingForUpdate, matches(server.store.state),
+              let thread = server.rpcThread(forAgent: id), thread.session.id == session, thread.session.isAlive,
+              thread.generation == generation, thread.piSessionID == conversation, thread.isServable,
+              !thread.historyUnread, !thread.paused, !thread.stopRequested,
+              !thread.handOffBegan, !thread.inputOutcomeUnknown, !thread.running else { return false }
+        return true
+    }
+
+    /// Receipt inspection remains valid after the worker starts consuming a previously sent
+    /// continuation. Sending still goes through `authorized`, which requires an idle worker.
+    func receiptCurrent(on server: SessionServer, for id: AgentID) -> Bool {
+        guard worker == id, matchesAssignment(server.store.state),
+              let thread = server.rpcThread(forAgent: id), thread.session.id == session, thread.session.isAlive,
+              thread.generation == generation, thread.piSessionID == conversation, thread.isServable else { return false }
+        return true
+    }
+}
+
 /// A delivery receipt must match what we actually offered. Recheck on the server queue even on
 /// the last connection retry: a user turn, held prompt, Stop or newer news takes precedence.
 struct OrchestratorWake: Sendable {
@@ -10,6 +99,12 @@ struct OrchestratorWake: Sendable {
     let reminders: [OrchestratorWork]
     let report: (text: String, batch: NativeWorkReportBatch)?
     private let workers: [AgentID?]
+    private(set) var interrupted: InterruptedWork? = nil
+
+    static func continuation(_ attempt: InterruptedWork) -> Self? {
+        guard let reservation = attempt.item.continuation else { return nil }
+        return Self(operation: reservation.operation, news: [], reminders: [], report: nil, workers: [], interrupted: attempt)
+    }
 
     /// Stamp a batch before offering it. Later updates never join an already offered operation,
     /// even if some of the original rows were replaced while the host was down.
@@ -63,7 +158,7 @@ struct OrchestratorWake: Sendable {
     }
 
     func matches(_ lead: OrchestratorLead) -> Bool {
-        guard !lead.stopped else { return false }
+        guard interrupted == nil, !lead.stopped else { return false }
         if !news.isEmpty {
             return news.allSatisfy(lead.updates.contains) && workers == news.map({ lead[$0.work]?.threadID })
                 && news.allSatisfy { $0.deliveryRevision == Self.reviewRevision($0, in: lead) }
@@ -72,8 +167,8 @@ struct OrchestratorWake: Sendable {
         return reminders.allSatisfy(eligible.contains)
     }
 
-    /// Only a consumed live user row or validated history projection proves a worker
-    /// return was read. Raw origins can outlive a replaced row; pending rows are not receipts.
+    /// A consumed user row, validated history projection, or still-executable durable queue row
+    /// proves delivery. Rows with missing or revoked runtime authority are not receipts.
     func survived(in thread: RPCThreadState) -> Bool {
         guard !thread.historyUnread else { return false }
         if let report {
@@ -102,17 +197,33 @@ struct OrchestratorWake: Sendable {
                 guard row.operationID == operation, row.role == "user" else { return false }
                 return proves(row.workReportBatch, text: row.blocks.filter { $0.kind == .text }.map(\.text).joined())
             }
-            return thread.items.contains { $0.entry.id == operation && proves($0.workReportBatch, text: $0.entry.text) }
-                || thread.live.contains { $0.kind == .user && matches($0.value) }
+            let queued = thread.items.contains { item in
+                item.entry.id == operation && item.entry.state == .queued
+                    && !item.isAutomationDelivery && item.review == nil
+                    && proves(item.workReportBatch, text: item.entry.text)
+                    && thread.queueAuthorization([item])()
+            }
+            return queued || thread.live.contains { $0.kind == .user && matches($0.value) }
                 || thread.history.contains(where: matches)
         }
-        // A continuation has no worker envelope; only it may use an origin ID alone.
-        return thread.items.contains { $0.entry.id == operation } || thread.operationsByEntry.values.contains(operation)
+        if interrupted != nil {
+            // Queue presence can be paused and unsent. The caller inspects its checkpoint separately;
+            // only the operation map, durable origin, or transcript proves this continuation landed.
+            return thread.operationsByEntry.values.contains(operation)
+                || thread.origins.values.contains { $0.operationID == operation }
+                || thread.history.contains { $0.operationID == operation }
+        }
+        return thread.items.contains { item in
+            item.entry.id == operation && item.entry.state == .queued
+                && !item.isAutomationDelivery && item.review == nil
+                && thread.queueAuthorization([item])()
+        } || thread.operationsByEntry.values.contains(operation)
             || thread.origins.values.contains { $0.operationID == operation }
             || thread.history.contains { $0.operationID == operation }
     }
 
     func current(on server: SessionServer, for id: AgentID) -> Bool {
+        if let interrupted { return interrupted.authorized(on: server, for: id) }
         guard !server.drainingForUpdate, let agent = server.store.state.agents.first(where: { $0.id == id }),
               agent.canHearWork, let lead = agent.orchestrator, matches(lead) else { return false }
         return true
@@ -120,10 +231,15 @@ struct OrchestratorWake: Sendable {
 
     /// Receipt admission can have a different fence from a fresh continuation send after a worker starts.
     func receiptCurrent(on server: SessionServer, for id: AgentID) -> Bool {
-        current(on: server, for: id)
+        if let interrupted { return interrupted.receiptCurrent(on: server, for: id) }
+        return current(on: server, for: id)
     }
 
     func allowed(on server: SessionServer, for id: AgentID) -> Bool {
+        if let interrupted {
+            guard interrupted.authorized(on: server, for: id), let thread = server.rpcThread(forAgent: id) else { return false }
+            return thread.canRecoverCheckpoint()
+        }
         guard current(on: server, for: id), let thread = server.rpcThread(forAgent: id) else { return false }
         return !thread.historyUnread && !thread.paused && !thread.stopRequested && !thread.inputOutcomeUnknown && thread.canRecoverCheckpoint()
     }
