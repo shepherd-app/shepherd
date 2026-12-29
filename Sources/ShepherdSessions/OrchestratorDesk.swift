@@ -858,6 +858,7 @@ final class OrchestratorDesk {
                 let completion = OrchestratorTurnCompletion(turnSequence: nil, completedAt: completedAt,
                                                             failure: TurnFailure(message: reason), quotaExhaustion: false,
                                                             assistantText: nil)
+                guard registerRecoveredCompletion(completion, for: thread) else { return }
                 _ = await moveOffLimit(thread, completion, lead: id, work: item.id)
             } else {
                 tell(id)
@@ -903,7 +904,25 @@ final class OrchestratorDesk {
         let completion = OrchestratorTurnCompletion(turnSequence: nil, completedAt: stamp,
                                                     failure: nil, quotaExhaustion: false,
                                                     assistantText: server.lastAssistantText(thread))
+        guard registerRecoveredCompletion(completion, for: thread) else { return }
         await turnEnded(thread, completion, lead: id, work: item.id)
+    }
+
+    /// A completion recovered from durable thread state has no live turn sequence, but still needs
+    /// an identity before the ordinary completion path can apply it. Never replace sequenced or
+    /// newer evidence already observed by this desk.
+    private func registerRecoveredCompletion(_ completion: OrchestratorTurnCompletion, for agent: AgentID) -> Bool {
+        let key = TurnCompletionKey(agent: agent, sequence: completion.turnSequence, completedAt: completion.completedAt)
+        if let previous = latestCompletion[agent] {
+            guard previous.sequence == nil else { return false }
+            switch (previous.completedAt, key.completedAt) {
+            case let (old?, new?): guard new > old else { return false }
+            case (nil, .some): break
+            default: return false
+            }
+        }
+        latestCompletion[agent] = key
+        return true
     }
 
     nonisolated private static func boundSession(_ thread: AgentID, in state: ShepherdState) -> SessionID? {
@@ -919,11 +938,12 @@ final class OrchestratorDesk {
         guard let thread = state.tabs.lazy.compactMap({ tab in
             tab.layout.leaves.first(where: { $0.sessionID == session })?.agentID
         }).first,
-        Self.boundSession(thread, in: state) == session,
-        let worker = state.agents.first(where: { $0.id == thread }),
-        worker.completedAt == nil, worker.lastFailure == nil,
-        let id = leadID(of: thread), let item = lead(id)?.work(of: thread),
-        working.remove(thread) != nil else { return }
+        Self.boundSession(thread, in: state) == session else { return }
+        let hadRunningTurn = working.remove(thread) != nil
+        guard let worker = state.agents.first(where: { $0.id == thread }),
+              let id = leadID(of: thread), let item = lead(id)?.work(of: thread),
+              hadRunningTurn || item.brief != nil else { return }
+        let completedAtBeforeExit = worker.completedAt
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
@@ -931,7 +951,7 @@ final class OrchestratorDesk {
                     guard !lead.stopped, lead[item.id] == item,
                           Self.boundSession(thread, in: state) == session,
                           let current = state.agents.first(where: { $0.id == thread }),
-                          current.completedAt == nil, current.lastFailure == nil else { return false }
+                          current.completedAt == completedAtBeforeExit else { return false }
                     lead.couldNotStart(item.id, thread: thread,
                                        "Worker stopped before reporting completion. Inspect the worker thread before retrying.",
                                        keepThread: true, at: now)
@@ -951,6 +971,7 @@ final class OrchestratorDesk {
         guard let id = leadID(of: agent) else { return }
         switch status {
         case .working:
+            working.insert(agent)
             continued.insert(agent)
             guard let work = lead(id)?.work(of: agent), work.brief == nil, work.state != .working else { return }
             Task { await note(id) { lead, now in lead.workingAgain(agent, at: now) } }
@@ -992,6 +1013,7 @@ final class OrchestratorDesk {
             }
         }
         latestCompletion[agent] = key
+        working.remove(agent)
         Task { @MainActor [weak self] in
             guard let self else { return }
             guard await self.isCurrentCompletion(agent, completion, lead: id, work: item.id) else { return }
@@ -1136,10 +1158,11 @@ final class OrchestratorDesk {
         func needsPerson(_ message: String, exactAssignment: OrchestratorWork? = nil) async -> Bool {
             guard await stillWanted() else { return false }
             let server = self.server
+            let currentSequenceFence = sequenceFence
             await note(id) { lead, now in
                 guard !lead.stopped, let work = lead.work(of: agent), work.id == workID,
                       exactAssignment.map({ work == $0 }) ?? true,
-                      completion.turnSequence.map({ server.currentTurnSequenceOnQueue(agent) == $0 }) ?? true else { return }
+                      currentSequenceFence.map({ server.currentTurnSequenceOnQueue(agent) == $0 }) ?? true else { return }
                 if work.brief != nil { _ = lead.started(workID, thread: agent, model: work.model) }
                 lead.needsPerson(agent, message, tellLead: true, at: now)
             }
@@ -1296,7 +1319,22 @@ final class OrchestratorDesk {
             } catch {
                 ShepherdLog.warning("orchestrator \(id): \(agent) could not move to \(next): \(error)")
                 await fallbackCheckpoint?(.candidateFailed(next))
-                guard await stillWanted() else { return false }
+                let afterFailure = await server.enqueueValue { @Sendable in
+                    let thread = server.rpcThread(forAgent: agent)
+                    return (thread?.turnSequence, thread?.running == true, thread != nil,
+                            server.currentThreadModelOnQueue(agent))
+                }
+                let completionKey = TurnCompletionKey(agent: agent, sequence: completion.turnSequence,
+                                                      completedAt: completion.completedAt)
+                let completionCurrent = latestCompletion[agent] == completionKey
+                let permitCurrent = authorization()
+                let deskCurrent = server.orchestratorDesk === self
+                let currentLead = lead(id)
+                let assignmentCurrent = currentLead?.stopped == false && currentLead?.work(of: agent) == refreshedWork
+                guard completionCurrent, permitCurrent, deskCurrent, assignmentCurrent, !afterFailure.1 else { return false }
+                sequenceFence = afterFailure.0
+                if afterFailure.2 && afterFailure.3 == modelNow { continue }
+                return await needsPerson(OrchestratorText.limitUnmoved, exactAssignment: refreshedWork)
             }
         }
         return false

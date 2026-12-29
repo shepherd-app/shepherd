@@ -2097,7 +2097,7 @@ struct OrchestratorDeskTests {
         }
         try #require(sent == true)
         try await bounded("stub process exit") { await exited.wait() }
-        #expect(s.record[1]?.isPending == true)
+        #expect(s.record[1]?.state == .working, "the held desk save keeps the lead row unchanged")
         if end == .replaced {
             await server.startThreadPi(agent.id, hosting: s.hosting, checksResume: false)
             let replacement = try #require(server.state.tabs.first { $0.id == agent.tabID }?.layout.firstLeaf.sessionID)
@@ -2109,7 +2109,7 @@ struct OrchestratorDeskTests {
         try await s.desk.enqueueSave {}.value
         switch end {
         case .stopped:
-            #expect(s.record[1]?.state == .failed)
+            try await s.settled(1, .failed)
             #expect(try await s.news("W1").contains("stopped before reporting completion"))
         case .replaced:
             try await s.settled(1, .working)
@@ -2237,7 +2237,7 @@ struct OrchestratorDeskTests {
         #expect(try await s.news("W1").contains("needs the person"))
         let afterSession = try #require(s.h.server.state.tabs.first { $0.id == agent.tabID }?.layout.firstLeaf.sessionID)
         #expect(afterSession != beforeSession, "failed harness switch must have rolled back onto a new session")
-        #expect(s.record[1]?.model == "pi:stub/model-a")
+        #expect(s.record[1]?.model == "stub/model-a")
         #expect(s.thread(1)?.engine == nil)
         let server = s.h.server
         let liveModel = await server.enqueueValue { @Sendable in server.rpcThread(forAgent: agent.id)?.model }
@@ -2490,9 +2490,9 @@ struct OrchestratorDeskTests {
         }
         _ = try await s.desk.perform(.dispatch(work: (1...5).map { .init(title: "Piece \($0)", brief: "stall") }), from: s.lead)
         try await eventuallyOnMain("four launches to reach creation", timeout: .seconds(30)) { entered.withValue { $0 } == 4 }
-        try await eventuallyOnMain("W5 to wait for a slot", timeout: .seconds(30)) { s.record[5]?.isPending == true }
-        let w5 = try #require(s.record[5]?.threadID)
-        reserved.withValue { $0.append(w5) }
+        try await eventuallyOnMain("W5 to wait for a slot", timeout: .seconds(30)) {
+            s.record[5]?.state == .waiting && s.record[5]?.threadID == nil
+        }
         try await s.desk.stop(s.lead)
         #expect(s.record[5]?.threadID == nil, "Stop during the slot wait releases the uncreated thread")
         gate.open()

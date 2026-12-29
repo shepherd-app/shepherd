@@ -9410,7 +9410,7 @@ public final class SessionServer: @unchecked Sendable {
                                     $0.orchestrator?.work(of: agentID)?.expectsReview(review) == true
                                 }) { return false }
                                 if let automationDelivery {
-                                    guard let self, self.permitsAutomationDelivery(automationDelivery, agentID: agentID) else { return false }
+                                    guard self.permitsAutomationDelivery(automationDelivery, agentID: agentID) else { return false }
                                 }
                                 return wakeAuth()
                             }) { result in
