@@ -1068,7 +1068,6 @@ def user_message(text, images, timestamp):
 
 
 def gate(name):
-    name = os.environ.get("STUB_PI_GATE_" + name.upper().replace("-", "_"), name)
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline and not os.path.exists(name) and not RUN["abort"].is_set():
         time.sleep(0.02)

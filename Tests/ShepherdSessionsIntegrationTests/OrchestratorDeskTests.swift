@@ -1001,18 +1001,27 @@ struct OrchestratorDeskTests {
                   let tab = s.h.server.state.tabs.first(where: { $0.id == agent.tabID }) else { return false }
             return tab.layout.leaf(withID: pane)?.sessionID != nil
         }
+        let workerID = try #require(s.thread(1)?.id)
+        try await eventuallyOnMain("the old worker turn to be active before the desk disappears") {
+            s.h.server.queue.sync {
+                guard let thread = s.h.server.rpcThread(forAgent: workerID) else { return false }
+                return thread.session.isAlive && thread.running && thread.piSessionID?.isEmpty == false
+            }
+        }
         try await s.updateHost(tookOver: false) {
-            let id = try #require(s.thread(1)?.id)
-            let running = try #require(try await s.h.server.nativeThread(agentID: id, request: .snapshot()).snapshotValue)
-            _ = try await s.h.server.nativeThread(agentID: id, request: .abort(
-                expectedSessionID: running.piSessionID, generation: running.generation, operationID: UUID()))
+            let (conversation, generation) = try #require(s.h.server.queue.sync {
+                guard let thread = s.h.server.rpcThread(forAgent: workerID),
+                      let conversation = thread.piSessionID, !conversation.isEmpty else { return nil }
+                return (conversation, thread.generation)
+            })
+            _ = try await s.h.server.nativeThread(agentID: workerID, request: .abort(
+                expectedSessionID: conversation, generation: generation, operationID: UUID()))
             try await eventuallyOnMain("the worker turn to end while no desk is installed") {
-                s.h.server.queue.sync { s.h.server.rpcThread(forAgent: id)?.running == false }
+                s.h.server.queue.sync { s.h.server.rpcThread(forAgent: workerID)?.running == false }
             }
         }
         let worker = try ExtensionClient(path: s.h.socketPath)
         defer { worker.closeConnection() }
-        let workerID = try #require(s.thread(1)?.id)
         let box = Unchecked(value: worker)
         try worker.send(.helloAgent(agentID: workerID))
         try worker.send(.setAgentStatus(agentID: workerID, status: .idle))
