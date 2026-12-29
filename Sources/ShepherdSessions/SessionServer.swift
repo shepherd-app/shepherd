@@ -5471,7 +5471,7 @@ public final class SessionServer: @unchecked Sendable {
             let assignmentCheck = makeRemoteAssignmentCheck(for: request, client: client)
             Task { [weak self] in
                 guard let self else { return }
-                let reply: RemoteReply = await Self.$remoteAssignmentCheck.withValue(assignmentCheck) {
+                let reply: RemoteReply = await Self.withRemoteAssignmentCheck(assignmentCheck) {
                     do {
                         try await self.setAgentWorktree(agentID, branch: branch, base: base)
                         return .agentResult(id: id, result: .ok)
@@ -6053,7 +6053,7 @@ public final class SessionServer: @unchecked Sendable {
             let assignmentCheck = action == .remove ? makeRemoteAssignmentCheck(for: request, client: client) : nil
             Task { [weak self] in
                 guard let self else { return }
-                let reply: RemoteReply = await Self.$remoteAssignmentCheck.withValue(assignmentCheck) {
+                let reply: RemoteReply = await Self.withRemoteAssignmentCheck(assignmentCheck) {
                     do {
                         try await self.performSpaceLifecycle(action, on: spaceID)
                         return .ok(id: id)
@@ -7418,7 +7418,7 @@ public final class SessionServer: @unchecked Sendable {
         let assignmentCheck = makeRemoteAssignmentCheck(for: .nativeThread(id: id, agentID: agentID, request: request), client: client)
         Task.detached { [weak self] in
             guard let self else { return }
-            let reply: RemoteReply = await Self.$remoteAssignmentCheck.withValue(assignmentCheck) {
+            let reply: RemoteReply = await Self.withRemoteAssignmentCheck(assignmentCheck) {
                 do {
                     if let assignmentCheck { try await self.enqueue { try assignmentCheck() } }
                     return .nativeThread(id: id, result: try await self.nativeThread(agentID: agentID, request: request,
