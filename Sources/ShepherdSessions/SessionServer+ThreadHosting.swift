@@ -300,10 +300,13 @@ extension SessionServer {
             startupModel = defaults.model
         }
         var config = NewAgentConfig(spaceID: spaceID, workingDirectory: cwd ?? space.path,
-                                    model: startupModel, thinking: request.thinking ?? defaults.thinking,
+                                    model: startupModel,
+                                    thinking: request.thinking,
+                                    inheritedThinking: defaults.thinking,
                                     initialPrompt: request.initialPrompt, initialImages: request.initialImages,
                                     serviceTier: request.serviceTier)
         config.requestedThinking = request.thinkingPicked ? request.thinking : nil
+        config.openingReview = request.openingReview
         config.initialName = request.name
         config.piSessionID = request.piSessionID
         config.reservedAgentID = request.agentID
@@ -426,11 +429,12 @@ extension SessionServer {
             let outcome = await handleTerminalRequest(.open(agentID: agentID, axis: .vertical, cwd: target, relativeTo: nil, command: command),
                                                       hosting: hosting)
             if case .failed(_, let message) = outcome { throw RemoteCreateAgentError(message) }
-        case .restartPi(let newConversation, let model):
+        case .restartPi(let newConversation, let model, let retry):
             let (_, thread) = try threadPane(of: agentID)
             if let session = thread.sessionID {
                 guard await sessionInfo(sessionID: session)?.isAlive != true else { return }
-                await retryStart(sessionID: session)
+                // Single-flight: another Retry owns the hold's start; this one is already answered.
+                guard try await authorizeAndBeginRetry(retry, sessionID: session, agentID: agentID, model: model) else { return }
             }
             await retryUnboundStart(agentID)
             await startThreadPi(agentID, hosting: hosting, checksResume: !newConversation, model: model)

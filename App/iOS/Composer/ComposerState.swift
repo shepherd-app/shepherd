@@ -98,6 +98,12 @@ final class ComposerState {
         saveImagePresence()
     }
 
+    /// Where a failed reply's prompt goes back (`NativeThreadStore.retry`).
+    var promptComposer: NativeThreadStore.PromptComposer {
+        .init(isEmpty: { [weak self] in self.map { !$0.forgotten && $0.attachments.isEmpty && $0.pendingImports == 0 } ?? false },
+              attach: { [weak self] images in Task { await self?.restore(images) } })
+    }
+
     /// Whether a refused send can come back now: nothing typed, attached or still being added.
     func canRestore(into store: NativeThreadStore) -> Bool {
         !store.hasDraft && attachments.isEmpty && pendingImports == 0
@@ -195,7 +201,7 @@ final class ComposerState {
 
     @discardableResult
     func beginQueueEdit(_ message: NativeQueuedMessage, presentation: ComposerPresentation) -> Bool {
-        guard !forgotten, queueEditor == nil else { return false }
+        guard !forgotten, queueEditor == nil, message.isEditable else { return false }
         queueEditor = presentation
         presentation.editText = NativeCaptureCard.queueEditText(message.text)
         presentation.editing = message

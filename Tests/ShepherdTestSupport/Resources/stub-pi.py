@@ -174,6 +174,9 @@ the agent's tier file holds at its start and before each prompt, as the extensio
 get_available_thinking_levels answers pi's reasoning set (off, minimal, low, medium, high),
 or $STUB_PI_THINKING_LEVELS: a comma list for every model, or a JSON object from model id to
 its list ("*" for the rest); "unsupported" answers as a pi without the command.
+$STUB_PI_THINKING_LEVELS_GATE holds the first levels reply while later RPCs keep running; once
+the gate file appears the reply is sent and `<gate>.replied` is written in the cwd.
+$STUB_PI_STATE_THINKING_LEVELS (a JSON list) embeds levels in get_state.
 A prompt carrying images also logs {"type": "stub-images", "count": N}.
 
 $STUB_PI_HISTORY_BYTES seeds that many bytes of prior history (see below).
@@ -356,6 +359,16 @@ def respond(cmd, command, success=True, data=None, error=None):
     if error is not None:
         r["error"] = error
     emit(r)
+
+
+def delayed_thinking_levels_reply(cmd, levels, gate):
+    wait_for_file(gate, timeout=60.0)
+    if os.environ.get("STUB_PI_LEVELS_FAILURE"):
+        respond(cmd, "get_available_thinking_levels", success=False, error="offline")
+    else:
+        respond(cmd, "get_available_thinking_levels", data={"levels": levels})
+    with open(gate + ".replied", "w") as marker:
+        marker.write("sent\n")
 
 
 STATE = {
@@ -1054,7 +1067,7 @@ def user_message(text, images, timestamp):
     return {"role": "user", "content": content, "timestamp": timestamp}
 
 
-def gate(name):
+def wait_for_gate(name):
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline and not os.path.exists(name) and not RUN["abort"].is_set():
         time.sleep(0.02)
@@ -1085,7 +1098,7 @@ def native_queue_boundary():
     if config.get("abortAfterAck"):
         RUN["abort"].set()
     if config.get("gate"):
-        gate(config["gate"])
+        wait_for_gate(config["gate"])
     return RUN["abort"].is_set()
 
 
@@ -1108,7 +1121,7 @@ def agent_run(first):
 
     emit({"type": "agent_start"})
     if "hold-start" in first[0]:
-        gate("start")
+        wait_for_gate("start")
     emit({"type": "turn_start"})
     deliver(first)
     pending = take(steering)
@@ -1120,7 +1133,7 @@ def agent_run(first):
             for item in pending:
                 if os.path.exists("hold-steer-start"):
                     # Dequeued, but the host has not seen message_start yet.
-                    gate("release-steer-start")
+                    wait_for_gate("release-steer-start")
                 deliver(item)
                 done = 0
             pending = []
@@ -1143,7 +1156,7 @@ def agent_run(first):
                     "stopReason": "toolUse", "timestamp": now_ms()}
                 say(ask)
                 emit({"type": "tool_execution_start", "toolCallId": call, "toolName": "bash", "args": {"command": f"step {k}"}})
-                gate(f"tool-{k}")
+                wait_for_gate(f"tool-{k}")
                 failed = RUN["abort"].is_set()
                 output = "Command aborted" if failed else f"step {k} done\n"
                 emit({"type": "tool_execution_end", "toolCallId": call, "toolName": "bash",
@@ -1215,12 +1228,12 @@ def agent_run(first):
     if not aborted and "compact-hold" in text_of(new[0]):
         emit({"type": "compaction_start", "reason": "threshold"})
         COMPACTING.set()
-        gate("compact-done")
+        wait_for_gate("compact-done")
         COMPACTING.clear()
         emit({"type": "compaction_end", "reason": "threshold", "aborted": RUN["abort"].is_set(), "willRetry": False,
               "errorMessage": None if RUN["abort"].is_set() else "Compaction failed: stub"})
     if not aborted and "hold-settle" in text_of(new[0]):
-        gate("settle")
+        wait_for_gate("settle")
     STATE["messageCount"] = len(MESSAGES)
     if messages_file:
         with open(messages_file, "w") as f:
@@ -1270,12 +1283,12 @@ def toolcall_turn(prompt):
     for fragment in ['{"pa', 'th":"src/']:
         update({"type": "toolcall_delta", "contentIndex": 1, "delta": fragment})
     parsed = {"path": "src/"}
-    gate("continue-1")
+    wait_for_gate("continue-1")
     if not RUN["abort"].is_set():
         for fragment in ['big.txt","con', 'tent":"line one\\nline ']:
             update({"type": "toolcall_delta", "contentIndex": 1, "delta": fragment})
         parsed = {"path": "src/big.txt", "content": "line one\nline "}
-        gate("continue-2")
+        wait_for_gate("continue-2")
     reply = {"role": "assistant", "content": [{"type": "text", "text": words}], "timestamp": now_ms()}
     new = [user]
     if RUN["abort"].is_set():
@@ -1293,7 +1306,7 @@ def toolcall_turn(prompt):
         ask = dict(reply, content=reply["content"] + [made], stopReason="toolUse")
         message_end(ask)
         emit({"type": "tool_execution_start", "toolCallId": call["id"], "toolName": "write", "args": complete})
-        gate("continue-3")
+        wait_for_gate("continue-3")
         output = "Successfully wrote to src/big.txt"
         emit({"type": "tool_execution_end", "toolCallId": call["id"], "toolName": "write",
               "result": {"content": [{"type": "text", "text": output}]}, "isError": False})
@@ -1771,6 +1784,7 @@ fail_switched_history = False
 
 skill_refresh_reply_lost = False
 skill_commands_failed = False
+thinking_levels_gate_used = False
 history_gate_watching = False
 for raw in sys.stdin.buffer:
     line = raw.rstrip(b"\n").rstrip(b"\r")
@@ -1793,7 +1807,13 @@ for raw in sys.stdin.buffer:
         with QUEUE_LOCK:
             pending_count = len(steering) + len(follow_up)
         recovery = {} if os.environ.get("STUB_PI_RECOVERY_UNSUPPORTED") else {"checkpointRecovery": recovery_checkpoint(streaming)}
-        respond(cmd, t, data=dict(STATE, isStreaming=streaming, pendingMessageCount=pending_count, **recovery))
+        state = dict(STATE, isStreaming=streaming, pendingMessageCount=pending_count, **recovery)
+        embedded_levels = os.environ.get("STUB_PI_STATE_THINKING_LEVELS")
+        if embedded_levels is not None:
+            state["thinkingLevels"] = json.loads(embedded_levels)
+        if os.environ.get("STUB_PI_LEVELS_PENDING"):
+            state["thinkingLevelsPending"] = True
+        respond(cmd, t, data=state)
         if held_history_request is not None:
             respond(held_history_request, "get_messages", data={"messages": stale_history})
             held_history_request = None
@@ -1853,8 +1873,8 @@ for raw in sys.stdin.buffer:
                  "fence": os.environ.get("STUB_PI_RESTART_FENCE", "b" * 64), "leafID": "stub-leaf"}}
         if reason := os.environ.get("STUB_PI_RESTART_REFUSAL"):
             state = {"version": 1, "refusal": reason}
-        if gate := os.environ.get("STUB_PI_RESTART_CHECK_GATE"):
-            def delayed_restart_check(command=cmd, data=state, filename=gate):
+        if restart_gate := os.environ.get("STUB_PI_RESTART_CHECK_GATE"):
+            def delayed_restart_check(command=cmd, data=state, filename=restart_gate):
                 wait_for_file(filename)
                 respond(command, "get_restart_recovery", data=data)
             threading.Thread(target=delayed_restart_check, daemon=True).start()
@@ -1959,7 +1979,13 @@ for raw in sys.stdin.buffer:
                 levels = table.get(STATE["model"]["id"], table.get("*", []))
             else:
                 levels = [level for level in spec.split(",") if level]
-            respond(cmd, t, data={"levels": levels})
+            levels_gate = os.environ.get("STUB_PI_THINKING_LEVELS_GATE")
+            gated_model = os.environ.get("STUB_PI_THINKING_LEVELS_GATE_MODEL")
+            if levels_gate and not thinking_levels_gate_used and (not gated_model or STATE["model"]["id"] == gated_model):
+                thinking_levels_gate_used = True
+                threading.Thread(target=delayed_thinking_levels_reply, args=(cmd, levels, levels_gate), daemon=True).start()
+            else:
+                respond(cmd, t, data={"levels": levels})
     elif t == "set_thinking_level":
         STATE["thinkingLevel"] = cmd.get("level")
         if os.path.exists("ignore-thinking-response-once"):
@@ -2169,8 +2195,8 @@ for raw in sys.stdin.buffer:
             RUN["thread"] = threading.Thread(target=agent_run, args=((message, cmd.get("images") or [], now_ms()),), daemon=True)
             RUN["thread"].start()
             continue
-        # Match the brief, but echo the full opening so the host can identify its delivery.
-        if message in ("toolcall", "stall") or message.startswith("stall\n"):
+        # Preserve the full opening for receipt checks while recognizing reviewer stall briefs.
+        if message in ("toolcall", "stall") or message.startswith("stall\n") or "stall-review-pass" in message:
             RUN["active"] = True
             respond(cmd, t)
             RUN["thread"] = threading.Thread(target=toolcall_turn if message == "toolcall" else stall_turn, args=(message,), daemon=True)

@@ -251,11 +251,17 @@ final class RPCThreadState {
         if !parked { parkEndedAt = awakeNow() }
         commit()
     }
-    private(set) var model: String?
+    private(set) var model: String? {
+        didSet {
+            if model != oldValue { thinkingLevels = nil }
+        }
+    }
     private(set) var thinking: String?
     /// The levels pi offers `model` (`get_available_thinking_levels`); nil until pi answers, or
     /// from a pi without the command.
     private(set) var thinkingLevels: [String]?
+    // Pending Muse discovery hides the control but cannot invalidate a saved choice.
+    private var thinkingLevelsPending = false
     /// The agent's service tier as the host keeps it (`Agent.serviceTier`): the server sets it
     /// whenever its state changes, and the snapshot shows it beside `serviceTiers`.
     var serviceTier: ServiceTier = .standard {
@@ -782,13 +788,34 @@ final class RPCThreadState {
     var beforePrompt: ((@escaping () -> Void) -> Void)?
     var captureSettledTurn: ((@escaping () -> Void) -> Void)?
     var onUserMessageConsumed: ((UUID?, String) -> Void)?
+    // Some adapters send an empty agent_end; pi can omit an oversized one. Hold only
+    // the reviewer's last visible reply until the boundary, never the transcript.
+    var collectingReview: ((ReviewDispatch) -> Bool)?
+    var onReviewWithdrawn: ((ReviewDispatch) -> Void)?
+    var onFinalReply: ((ReviewDispatch, RPCMessage?, Bool) -> Void)?
+    private var reviewPass = ReviewPass()
     var onActualTurnSettled: (() -> Void)?
     /// The engine started a run (true) or settled (false). pi's status extension reports the same over the socket;
     /// an engine with no extensions (Kestrel) has only this.
     var onRunState: ((Bool) -> Void)?
-    /// The engine took a new model or a new thinking level: the one it now runs with. Not for a replayed operation,
-    /// which changes nothing.
-    var onSettingChanged: ((_ model: String?, _ thinking: String?) -> Void)?
+    /// A missing legacy update preserves the preference. An authoritative nil clears it.
+    enum ThinkingUpdate: Equatable {
+        case unchanged
+        case replace(ThinkingLevel?)
+
+        static func reported(_ value: String?, levels: [String]?) -> Self {
+            guard let levels else {
+                // Older engines may omit both the level and the list.
+                guard let value, let level = ThinkingLevel(rawValue: value) else { return .unchanged }
+                return .replace(level)
+            }
+            guard let value, levels.contains(value) else { return .replace(nil) }
+            return .replace(ThinkingLevel(rawValue: value))
+        }
+    }
+    var onSettingChanged: ((_ model: String?, _ thinking: ThinkingUpdate) -> Void)?
+    /// A late list can invalidate a saved level, but never select a model or a default.
+    var onLevelsChanged: ((_ model: String, _ levels: [String]) -> Void)?
     /// Unlike startup idle or agent_end, pi has actually settled this turn.
     private(set) var actualTurnSettled = false
     private(set) var turnSequence = 0
@@ -1086,6 +1113,23 @@ final class RPCThreadState {
 
     // MARK: - Events (session queue)
 
+    func reviewPassContinued() {
+        guard reviewPass.candidate?.stopReason == "stop" else { return }
+        finishReviewPass(final: false)
+    }
+
+    func bindReview(_ dispatch: ReviewDispatch?) {
+        if let previous = reviewPass.dispatch, previous != dispatch { onReviewWithdrawn?(previous) }
+        reviewPass = ReviewPass(dispatch: dispatch.flatMap { collectingReview?($0) == true ? $0 : nil })
+    }
+
+    private func finishReviewPass(final: Bool = true) {
+        guard let dispatch = reviewPass.dispatch else { return }
+        let reply = reviewPass.candidate
+        reviewPass = ReviewPass(dispatch: final ? nil : dispatch)
+        onFinalReply?(dispatch, reply, final)
+    }
+
     func handle(_ event: RPCEvent) {
         lastEventAt = .now
         lastEventAwake = awakeNow()
@@ -1106,6 +1150,8 @@ final class RPCThreadState {
         case .backgroundWait(let work):
             backgroundSince = work == nil ? nil : backgroundWork == nil ? Date().timeIntervalSince1970 * 1000 : backgroundSince
             backgroundWork = work.map { String($0.prefix(Self.backgroundWorkLimit)) }
+            // The adapter has finished a pass even when only the host has queued input.
+            if backgroundWork != nil, reviewPass.candidate?.stopReason == "stop" { finishReviewPass() }
             takeQueuedWhileWaiting()
         case .backgroundTasks(let tasks):
             // The newest matter most: one still running is never the one left out for one that ended.
@@ -1126,6 +1172,7 @@ final class RPCThreadState {
             diagnosticTimings.removeAll(keepingCapacity: true)
             beginDiagnostic("agent.turn", operation: "agent.turn")
             lastTurnAssistant = nil
+            reviewPass.candidate = nil
             pushFinalText = nil
             lastTurnResult = nil
             lastTurnResultDeliveryID = nil
@@ -1151,7 +1198,10 @@ final class RPCThreadState {
             } else if goalYieldsToMove {
                 yieldGoalToQueue()
             }
-        case .agentEnd(let messages, _):
+        case .agentEnd(let messages, let willRetry):
+            // The run-wide messages may belong to earlier (including private) turns.
+            if !willRetry { finishReviewPass() }
+            reviewPass.candidate = nil
             pushFinalText = nil
             if let final = messages.last(where: { $0.role == "assistant" }),
                final.stopReason == "stop", final.content.allSatisfy({
@@ -1169,6 +1219,7 @@ final class RPCThreadState {
             refreshState()
             refreshStats(verifiesHistory: true)
         case .agentSettled:
+            finishReviewPass()
             // A stalled run pi ended without a failed reply still failed.
             if let stallMessage, !runFailed { runFailed = true; runError = stallMessage }
             stallMessage = nil
@@ -1307,6 +1358,7 @@ final class RPCThreadState {
             upsertAssistant(ended, ended: true)
             requestDone(ended)
             lastTurnAssistant = live.last(where: { $0.value.role == "assistant" })?.value
+            reviewPass.observe(ended)
             captureResult(ended)
             currentAssistant = nil
             // A reply pi stopped, or that failed, runs none of its calls: those still being
@@ -1412,6 +1464,8 @@ final class RPCThreadState {
         case .autoRetryEnd(let success):
             retry = nil
             if success, request == nil { beginHarnessStep() }
+        case .queuedTurnCompleted:
+            finishReviewPass()
         case .turnStart:
             beginDiagnostic("model.response", operation: "model.response")
             if request == nil { beginHarnessStep() }
@@ -1750,14 +1804,28 @@ final class RPCThreadState {
         }
         // A client reconciles its picked value on the first pull after acceptance. Publish pi's
         // effective settings first, including a thinking level clamped to what the model supports.
+        let settingGeneration = generation
         func settleSetting(_ result: Result<RPCResponse, RPCError>) {
-            guard Self.dispatchFailure(result) == nil else { settle(result); return }
+            guard Self.dispatchFailure(result) == nil, generation == settingGeneration else { settle(result); return }
+            let sequence = stateRefreshSequence &+ 1
             refreshState { [weak self] read in
-                // What the engine says it now runs with; when it can't be read back, what it accepted.
-                let read = (try? read.get())?.success == true
-                if case .setModel(_, _, _, let model) = request { self?.onSettingChanged?(read ? self?.model : model, nil) }
-                if case .setThinking(_, _, _, let level) = request { self?.onSettingChanged?(nil, read ? self?.thinking : level) }
-                settle(result)
+                defer { settle(result) }
+                guard let self, self.generation == settingGeneration, self.stateRefreshSequence == sequence else { return }
+                let success = (try? read.get())?.success == true
+                if case .setModel(_, _, _, let model) = request {
+                    // A successful read carries the new model and its effective level together.
+                    // Never reuse the previous model's level when the read fails.
+                    if success, let current = self.model {
+                        let update: ThinkingUpdate = self.thinkingLevelsPending ? .unchanged : .reported(self.thinking, levels: self.thinkingLevels)
+                        self.onSettingChanged?(current, update)
+                    } else {
+                        self.onSettingChanged?(model, .replace(nil))
+                    }
+                }
+                if case .setThinking(_, _, _, let level) = request {
+                    let value = success ? self.thinking : level
+                    self.onSettingChanged?(nil, .reported(value, levels: success ? self.thinkingLevels : nil))
+                }
             }
         }
         switch request {
@@ -2297,25 +2365,53 @@ final class RPCThreadState {
 
     // MARK: - Refresh
 
+    private var stateRefreshSequence: UInt64 = 0
+
+    static func thinkingLevelsForActiveModel(_ levels: [String], reportedFor model: String,
+                                             activeModel: String?) -> [String]? {
+        guard activeModel == model else { return nil }
+        return levels
+    }
+
     func refreshState(timeout: TimeInterval = 10, acceptLateResponse: Bool = false,
                       done: ((Result<RPCResponse, RPCError>) -> Void)? = nil) {
-        // The levels follow the model, so they are asked with the state. pi answers stdin in
-        // order, so they land just before it and ride its commit: no revision of their own.
+        // Pi answers requests in order, so its levels arrive just before state. Adapters may
+        // answer after state; in either case, bind the result to this refresh's active model.
+        stateRefreshSequence &+= 1
+        let refreshSequence = stateRefreshSequence
         let generation = generation
+        var stateArrived = false
+        var stateModel: String?
+        var stateReportedLevels = false
+        var earlyLevels: [String]?
         let receiveLevels: (Result<RPCResponse, RPCError>) -> Void = { [weak self] result in
-            guard let self, (!acceptLateResponse || self.generation == generation),
-                  case .success(let response) = result, let levels = response.thinkingLevels,
-                  levels != self.thinkingLevels else { return }
-            self.thinkingLevels = levels
+            guard let self, self.generation == generation, self.stateRefreshSequence == refreshSequence,
+                  case .success(let response) = result, let levels = response.thinkingLevels else { return }
+            guard stateArrived else {
+                earlyLevels = levels
+                return
+            }
+            guard !stateReportedLevels, let model = stateModel,
+                  let current = Self.thinkingLevelsForActiveModel(levels, reportedFor: model, activeModel: self.model) else { return }
+            // Even an unchanged empty list can be the final answer after a pending placeholder.
+            self.thinkingLevelsPending = false
+            self.onLevelsChanged?(model, current)
+            guard current != self.thinkingLevels || self.thinking.map({ !current.contains($0) }) == true else { return }
+            self.thinkingLevels = current
+            if let thinking = self.thinking, !current.contains(thinking) {
+                self.thinking = nil
+            }
+            self.commit()
         }
         session.request(.getAvailableThinkingLevels, timeout: timeout,
-                        onLateResponse: acceptLateResponse ? { receiveLevels(.success($0)) } : nil, completion: receiveLevels)
+                        onLateResponse: acceptLateResponse ? { receiveLevels(.success($0)) } : nil,
+                        completion: receiveLevels)
         let receive: (Result<RPCResponse, RPCError>) -> Void = { [weak self] result in
             var waitsForOrigins = false
             defer {
                 if !waitsForOrigins { done?(result); self?.refreshSkillsIfIdle() }
             }
-            guard let self, (!acceptLateResponse || self.generation == generation),
+            guard let self, self.generation == generation, self.stateRefreshSequence == refreshSequence,
                   case .success(let response) = result, response.success, let data = response.data else { return }
             if let id = data["sessionId"]?.stringValue, id != self.piSessionID {
                 let switched = self.piSessionID != nil
@@ -2363,10 +2459,32 @@ final class RPCThreadState {
                 self.model = nil
                 self.serviceTiers = []
             }
+            let activeModel = self.model
+            stateArrived = true
+            stateModel = activeModel
+            let reported = data["thinkingLevels"]?.arrayValue
+            let pending = reported?.isEmpty == true && data["thinkingLevelsPending"]?.boolValue == true
+            stateReportedLevels = reported != nil && !pending
+            self.thinkingLevelsPending = pending && earlyLevels == nil
+            if activeModel != nil, let reported {
+                self.thinkingLevels = stateReportedLevels ? reported.compactMap(\.stringValue) : earlyLevels ?? []
+            } else if activeModel == nil {
+                self.thinkingLevels = nil
+            } else if let activeModel, let levels = earlyLevels,
+                      let current = Self.thinkingLevelsForActiveModel(levels, reportedFor: activeModel,
+                                                                      activeModel: self.model) {
+                self.thinkingLevels = current
+            }
             self.checkpointRecovery = data["checkpointRecovery"].flatMap { value in
                 (try? JSONEncoder().encode(value)).flatMap { try? JSONDecoder().decode(NativeCheckpointRecovery.self, from: $0) }
             }
             self.thinking = data["thinkingLevel"]?.stringValue
+            // A resumed Muse session can resolve discovery before state, or
+            // include its cached list directly. Apply the same check as a late reply.
+            if let activeModel, let levels = self.thinkingLevels, reported != nil, !self.thinkingLevelsPending {
+                if let level = self.thinking, !levels.contains(level) { self.thinking = nil }
+                self.onLevelsChanged?(activeModel, levels)
+            }
             self.autoCompaction = data["autoCompactionEnabled"]?.boolValue
             self.updateContext()
             if let streaming = data["isStreaming"]?.boolValue, streaming != self.running {
@@ -2415,15 +2533,18 @@ final class RPCThreadState {
     /// A new agent's opening prompt (`OpeningPrompt`), sent the moment the thread serves: in the
     /// same queue turn, before any request is answered, so the first snapshot a client gets shows
     /// it (pending until pi starts it) and none shows the thread without it.
-    func sendOpeningPrompt(_ text: String, images: [NativeImage] = [], id: UUID) {
+    func sendOpeningPrompt(_ text: String, images: [NativeImage] = [], id: UUID, review: ReviewDispatch? = nil) {
         hold(QueueItem(entry: NativeQueuedMessage(id: id, text: text, images: images.map { NativeQueuedImage(mimeType: $0.mimeType, name: $0.name) },
-                                                  sentAt: Date().timeIntervalSince1970 * 1000), images: images))
+                                                  sentAt: Date().timeIntervalSince1970 * 1000), images: images, goesAlone: review != nil, review: review))
     }
 
     /// A Goal loop's step stopped before its thread serves: there is no turn to abort, and its opening prompt (`id`) must
     /// not go. What a person sent meanwhile stays.
     func withdrawOpeningPrompt(id: UUID) {
         if startup?.openingID == id { startup?.finish(.cancelled) }
+        for item in openingPrompts where item.entry.id == id {
+            if let review = item.review { onReviewWithdrawn?(review) }
+        }
         openingPrompts.removeAll { $0.entry.id == id }
         commit()
     }
@@ -2537,7 +2658,7 @@ final class RPCThreadState {
         pushRunArmed = true
         pushAwaitingStart = !running
         send(id: id, text: item.entry.text, delivery: .followUp, images: item.images, alone: item.goesAlone, context: item.context,
-             designPayloads: item.designPayloads, elements: item.entry.elements,
+             designPayloads: item.designPayloads, elements: item.entry.elements, review: item.review,
              authorization: queueAuthorization([item])) { [weak self] result in
             if case .failure("persist_failed", _) = result, let self, self.generation == generation, self.session.isAlive {
                 self.sendOpeningLater(item, attempt: attempt, then: next)
@@ -2547,6 +2668,8 @@ final class RPCThreadState {
             if case .failure(let code, let message) = result {
                 if code != "outcome_unknown" {
                     self?.startup?.refused(id, reason: message.isEmpty ? code : message)
+                    // An unknown outcome may still land (or transfer to a retry): keep its binding.
+                    if let review = item.review { self?.onReviewWithdrawn?(review) }
                 }
                 ShepherdLog.warning("rpc session \(sessionID) refused its opening prompt: \(code) \(message)")
                 let words = item.entry.text.isEmpty ? "" : "\n\nYour message: \(item.entry.text)"
@@ -4809,6 +4932,8 @@ extension RPCThreadState {
         var movesTo: String?
         var turnSequence: Int?
         var actualTurnSettled: Bool?
+        var reviewCandidate: RPCMessage?
+        var reviewDispatch: ReviewDispatch?
         /// The suggested prompt, and the turn it was asked for: the next build shows it and asks for no other.
         var suggestedPrompt: String?
         var suggestedTurn: Int?
@@ -4920,6 +5045,8 @@ extension RPCThreadState {
         out.movesTo = movesTo
         out.turnSequence = turnSequence
         out.actualTurnSettled = actualTurnSettled
+        out.reviewCandidate = reviewPass.candidate
+        out.reviewDispatch = reviewPass.dispatch
         out.suggestedPrompt = suggestedPrompt
         // An answer still on its way ends with this build: the next asks again.
         out.suggestedTurn = suggestionAsk == nil ? suggestedTurn : nil
@@ -5010,6 +5137,8 @@ extension RPCThreadState {
         runningCommands = saved.runningCommands ?? []
         turnSequence = saved.turnSequence ?? 0
         actualTurnSettled = saved.actualTurnSettled ?? false
+        reviewPass = ReviewPass(dispatch: saved.reviewDispatch)
+        if let candidate = saved.reviewCandidate { reviewPass.observe(candidate) }
         suggestedPrompt = saved.suggestedPrompt
         suggestedTurn = saved.suggestedTurn ?? 0
         doneHeld = saved.doneHeld ?? false

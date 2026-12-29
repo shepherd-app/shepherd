@@ -78,6 +78,20 @@ struct MuseHarnessTests {
         #expect(AgentEngine.parse("muse:meta/fixture-large").engine == .muse)
     }
 
+    @Test func modelListKeepsUnknownEffortDistinctFromPlainAndOff() {
+        let listing = MuseHarness.listing([
+            ["modelId": "future", "variants": ["ultra"]],
+            ["modelId": "missing"],
+            ["modelId": "plain", "variants": [String]()],
+            ["modelId": "mixed", "variants": ["high", "ultra"]],
+            ["modelId": "optional", "variants": ["none", "high", "ultra"]],
+        ])
+        #expect(listing.models == ["meta/future", "meta/missing", "meta/plain", "meta/mixed", "meta/optional"])
+        #expect(listing.thinkingLevels == ["meta/future": [], "meta/missing": [], "meta/plain": [],
+                                          "meta/mixed": ["high"], "meta/optional": ["off", "high"]])
+        #expect(listing.withoutThinking == ["meta/plain"])
+    }
+
     @Test func modelListNamesModelsByTheirDisplayLabels() {
         let listing = MuseHarness.listing([
             ["modelId": "fixture-large", "displayLabel": "Fixture Large"],

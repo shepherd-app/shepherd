@@ -385,7 +385,7 @@ struct MuseHarness: AgentHarness {
     }
 
     static func listing(_ rows: [[String: Any]]) -> ModelListing {
-        var models = [String](), levels = [String: [String]](), contexts = [String: String](), preferred: String?
+        var models = [String](), plain = [String](), levels = [String: [String]](), contexts = [String: String](), preferred: String?
         var named: [(id: String, name: String?)] = []
         for row in rows {
             guard let model = row["modelId"] as? String, validID(model) else { continue }
@@ -394,13 +394,13 @@ struct MuseHarness: AgentHarness {
             models.append(id)
             named.append((id, row["displayLabel"] as? String))
             if row["isDefault"] as? Bool == true { preferred = id }
-            if let variants = row["variants"] as? [String] {
-                levels[id] = variants.map { $0 == "none" ? "off" : $0 }.filter { ThinkingLevel(rawValue: $0) != nil }
-            }
+            let variants = row["variants"] as? [String]
+            if variants?.isEmpty == true { plain.append(id) }
+            levels[id] = (variants ?? []).map { $0 == "none" ? "off" : $0 }.filter { ThinkingLevel(rawValue: $0) != nil }
             if let limit = row["contextLimit"] as? Int, limit >= 1000 { contexts[id] = "\(limit / 1000)K" }
         }
         return ModelListing(models: models, defaultModel: preferred ?? models.first,
-                            withoutThinking: models.filter { levels[$0]?.isEmpty == true },
+                            withoutThinking: plain,
                             thinkingLevels: levels.isEmpty ? nil : levels, contexts: contexts.isEmpty ? nil : contexts,
                             names: ModelListing.names(named))
     }

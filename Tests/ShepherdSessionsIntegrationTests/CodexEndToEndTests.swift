@@ -179,6 +179,36 @@ private actor MCPRefreshAcceptanceGate {
 
 @Suite("A Codex thread from start to finish", .integrationTimeLimit)
 struct CodexEndToEndTests {
+    @Test func switchingToLowOnlyClearsHighThroughRestartAndNextTurn() async throws {
+        var h = try await CodexHost.launch()
+        defer { h.stop() }
+        try Data().write(to: h.codex.folder.appendingPathComponent("low-only"))
+        var config = h.config()
+        config.requestedThinking = .high
+        let thread = try await h.start(config)
+        let id = thread.agent.id
+        let ready = try await thread.ready()
+        #expect(ready.thinking == "high" && thread.agent.thinkingLevel == .high)
+        let switched = try await thread.pi.request(.setModel(expectedSessionID: ready.piSessionID, generation: ready.generation,
+                                                              operationID: UUID(), model: "openai/gpt-low"))
+        #expect(switched.failureCode == nil)
+        let low = try await thread.snapshot("low-only selection") { $0.model == "openai/gpt-low" && $0.thinkingLevels == ["low"] }
+        #expect(low.thinking == nil)
+        let saved = try #require(h.server.state.agents.first { $0.id == id })
+        #expect(saved.model == low.model && saved.thinkingLevel == nil)
+        try h.restart()
+        let restored = try #require(h.server.state.agents.first { $0.id == id })
+        #expect(restored.model == low.model && restored.thinkingLevel == nil)
+        _ = try await h.server.respawnAgent(AgentSpawn(agent: restored, cwd: h.project.path, settings: AgentLaunchSettings()))
+        let resumed = try h.thread(id)
+        let next = try await resumed.ready()
+        #expect(next.model == low.model && next.thinking == nil)
+        _ = try await resumed.turn("after restart", reply: "Reply to after restart", from: next)
+        let turn = try #require(h.codex.requests("turn/start").last)
+        #expect(turn["effort"] == nil)
+        #expect(h.server.state.agents.first { $0.id == id }?.thinkingLevel == nil)
+    }
+
     @Test func anApprovedSpaceMCPServerRefreshesOnTheSameThreadAfterItsCurrentTurn() async throws {
         let h = try await CodexHost.launch()
         defer { h.stop() }

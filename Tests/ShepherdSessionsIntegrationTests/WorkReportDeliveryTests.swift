@@ -2,11 +2,24 @@ import Foundation
 import Testing
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdRemote
 import ShepherdTestSupport
 @testable import ShepherdSessions
 
 @Suite("Worker returns", .integrationTimeLimit)
 struct WorkReportDeliveryTests {
+    /// Waits for `count` prompts, recording what pi had seen and what the host held when it stalls.
+    private func waitForPrompts(_ pi: PiAgent, count: Int) async throws {
+        do {
+            _ = try await pi.waitForStdin("prompt", count: count)
+        } catch {
+            let seen = pi.stdin("prompt").count
+            let held = (try? await pi.thread { $0.items.map { "\($0.entry.text.prefix(24)):\($0.entry.state)" } }) ?? ["unreadable"]
+            Issue.record("stalled waiting for prompt \(count) (pi saw \(seen)); host items: \(held.joined(separator: " | "))")
+            throw error
+        }
+    }
+
     @Test(arguments: [false, true])
     func unsteerPreservesReportOccurrenceAcrossHumanPaste(returnReport: Bool) async throws {
         let host = try ScratchServer.fresh()
@@ -24,8 +37,12 @@ struct WorkReportDeliveryTests {
         let between = UUID(), paste = UUID()
         #expect(try await pi.queue(.steer(ids: [worker]), from: running).failureCode == nil)
         _ = try await pi.waitForStdin("prompt", count: 2)
-        _ = try await pi.send(middle, delivery: .steer, operationID: between, from: running)
-        _ = try await pi.send(text, delivery: .steer, operationID: paste, from: running)
+        let middleSent = try await pi.send(middle, delivery: .steer, operationID: between, from: running)
+        try #require(middleSent == .accepted(operationID: between))
+        let pasteSent = try await pi.send(text, delivery: .steer, operationID: paste, from: running)
+        try #require(pasteSent == .accepted(operationID: paste))
+        // Both steers have reached pi: matching never sees a send still on its way.
+        try await waitForPrompts(pi, count: 4)
         // If pi has dequeued the report but not yet announced it, the suffix belongs to the person.
         let suffix = try await pi.thread { RPCThreadState.QueueRestoration($0).match([middle, text]).compactMap(\.owned) }
         #expect(suffix == [between, paste])
@@ -61,8 +78,12 @@ struct WorkReportDeliveryTests {
         let image = NativeImage(mimeType: "image/png", data: Data([1, 2, 3]), name: "human.png")
         #expect(try await pi.queue(.steer(ids: [worker]), from: running).failureCode == nil)
         _ = try await pi.waitForStdin("prompt", count: 2)
-        _ = try await pi.send(middle, delivery: .steer, operationID: between, from: running)
-        _ = try await pi.send(text, delivery: .steer, images: [image], operationID: paste, from: running)
+        let middleSent = try await pi.send(middle, delivery: .steer, operationID: between, from: running)
+        try #require(middleSent == .accepted(operationID: between))
+        let pasteSent = try await pi.send(text, delivery: .steer, images: [image], operationID: paste, from: running)
+        try #require(pasteSent == .accepted(operationID: paste))
+        // Both steers have reached pi before the hold and the tool's release.
+        try await waitForPrompts(pi, count: 4)
 
         try Data().write(to: host.dir.appendingPathComponent("hold-steer-start"))
         let release = host.dir.appendingPathComponent("release-steer-start")
@@ -116,14 +137,58 @@ struct WorkReportDeliveryTests {
         let pair = try await pi.snapshot { $0.queue?.items.count == 2 }
         #expect(pair.queue?.items.last?.workReports.isEmpty == true)
         _ = try await pi.queue(.delete(id: try #require(pair.queue?.items.last?.id)), from: pair)
-        for words in [text, "edited", text] {
-            #expect(try await pi.queue(.edit(id: id, text: words), from: running).failureCode == nil)
+        for words in [text, "edited"] {
+            #expect(try await pi.queue(.edit(id: id, text: words), from: running).failureCode == "read_only")
         }
-        #expect(try await pi.snapshot().queue?.items.first?.workReportBatch == nil)
+        let kept = try await pi.snapshot().queue?.items.first
+        #expect(kept?.text == text && kept?.workReportBatch == batch)
         pi.release(1)
         pi.release(2)
         let settled = try await pi.snapshot { !$0.running && $0.messages.contains { $0.blocks.first?.text == text } }
-        #expect(settled.messages.flatMap(\.workReports).isEmpty)
+        #expect(settled.messages.flatMap(\.workReports) == batch.reports(in: text))
+    }
+
+    /// From the host's own projection to the drawn turns: reports steered in mid-run stay in the reply that read them, before and
+    /// after the history is read again.
+    @Test func aSteeredReturnStaysInTheTurnThatReadIt() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let pi = try await PiAgent.launch(on: host, engine: .kestrel)
+        _ = try await pi.send("tools:2 build", from: try await pi.ready())
+        let running = try await pi.snapshot { s in s.running && s.provisional.contains { $0.toolCallID != nil && $0.status == "running" } }
+        let worker = AgentID(), now = Date()
+        var lead = OrchestratorLead()
+        let work = try lead.add(.init(title: "Finding", brief: "read", spaceID: SpaceID()), at: now)
+        _ = lead.claim(work, thread: worker, branch: nil, at: now)
+        lead.quiet(worker, minutes: 20, at: now)
+        let (text, batch) = OrchestratorText.updates(lead.updates, in: lead)
+        #expect(await host.server.pushMessage(toAgent: pi.agent.id, text: text, workReportBatch: batch))
+        let queued = try await pi.snapshot { $0.queue?.items.count == 1 }
+        #expect(try await pi.queue(.steer(ids: [try #require(queued.queue?.items.first?.id)]), from: running).failureCode == nil)
+        _ = try await pi.waitForStdin("prompt", count: 2)
+        pi.finishTool(1)
+        pi.finishTool(2)
+        let done = try await pi.snapshot("the steer to land") { !$0.running && $0.messages.contains { $0.workReportBatch != nil } }
+
+        func check(_ messages: [NativeThreadMessage], _ when: Comment) throws {
+            #expect(messages.first { $0.workReportBatch != nil }?.origin == .steered, when)
+            let turns = nativeTurns(messages)
+            // The stub opens with an exchange of its own; then the prompt, and one reply holding the reports.
+            #expect(turns.map(\.isUser) == [true, false, true, false], when)
+            let drawn = nativeTurnPresentation(try #require(turns.last).messages, live: false).items.contains {
+                if case .workReports(_, let reports, _) = $0 { reports == batch.reports(in: text) } else { false }
+            }
+            #expect(drawn, when)
+        }
+        try check(done.messages, "as it settled")
+        host.server.originStore.flush()
+        var reread = done.messages
+        for index in reread.indices {
+            reread[index].origin = nil
+            reread[index].workReportBatch = nil
+        }
+        host.server.originStore.reports(done.piSessionID).restore(in: &reread)
+        try check(reread, "from its receipt")
     }
 
     @Test func onlyThePersonsPasteReachesTheQueueChildDispatcher() throws {

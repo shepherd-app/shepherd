@@ -50,6 +50,8 @@ public struct NativeQueueStackRow: Equatable, Identifiable, Sendable {
     public var held: Bool
     /// Waiting human input that may move to a subagent (trusted worker reports stay in this thread).
     public var canRunInSubagent = false
+    /// Its words can be edited (`NativeQueuedMessage.isEditable`).
+    public var editable = false
 
     public var isQueued: Bool {
         if case .queued = kind { return true }
@@ -69,13 +71,13 @@ public enum NativeQueueStack {
     /// dropped).
     public static func rows(_ queue: [NativeQueuedMessage], undo: [NativeQueueUndo] = []) -> [NativeQueueStackRow] {
         func row(_ message: NativeQueuedMessage, _ kind: NativeQueueStackRow.Kind) -> NativeQueueStackRow {
-            NativeQueueStackRow(id: message.id.uuidString, kind: kind, message: message.id, text: message.text,
+            NativeQueueStackRow(id: message.id.uuidString, kind: kind, message: message.id, text: message.queueLine,
                                 images: message.images.map { $0.name ?? "Image" }, held: message.held,
-                                canRunInSubagent: message.canRunInSubagent)
+                                canRunInSubagent: message.canRunInSubagent, editable: message.isEditable)
         }
         func placeholder(_ undo: NativeQueueUndo) -> NativeQueueStackRow {
             NativeQueueStackRow(id: undo.id, kind: undo.cleared ? .cleared(count: undo.messages.count) : .deleted,
-                                message: nil, text: undo.cleared ? "" : undo.messages.first?.text ?? "", images: [], held: false)
+                                message: nil, text: undo.cleared ? "" : undo.messages.first?.queueLine ?? "", images: [], held: false)
         }
         var rows = queue.filter { $0.state == .steering }.map { row($0, .steering) }
         let present = Set(queue.map(\.id))
@@ -407,7 +409,10 @@ public enum NativeModelChoices {
     /// `current` model the ones pi reports for it (`currentLevels`, the snapshot's), when it does.
     public static func thinkingLines(_ listing: ModelListing, hostTakesAllLevels: Bool, current: String? = nil,
                                      currentLevels: [String]? = nil) -> [String: String] {
-        var lines = thinkingLevels(listing, hostTakesAllLevels: hostTakesAllLevels).mapValues(NativeThinkingLevel.line)
+        let plain = Set(listing.withoutThinking ?? [])
+        var lines = thinkingLevels(listing, hostTakesAllLevels: hostTakesAllLevels)
+            .filter { !$0.value.isEmpty || plain.contains($0.key) }
+            .mapValues(NativeThinkingLevel.line)
         if let current, let currentLevels, !currentLevels.isEmpty { lines[current] = NativeThinkingLevel.line(currentLevels) }
         return lines
     }
@@ -454,6 +459,13 @@ public struct NativeThinkingLevel: Equatable, Identifiable, Sendable {
         return ids.map { id in all.first { $0.id == id } ?? NativeThinkingLevel(id: id, title: title(id)) }
     }
 
+    /// A live adapter can narrow its catalog, never expand it. In particular an
+    /// older adapter's global list cannot reinstate Off or an unfamiliar effort.
+    public static func live(_ reported: [NativeThinkingLevel], engine: AgentEngine, catalog: [String]?) -> [NativeThinkingLevel] {
+        guard engine == .claude || engine == .muse || engine == .codex else { return reported }
+        return reported.filter { ThinkingLevel(rawValue: $0.id) != nil && (catalog?.contains($0.id) ?? true) }
+    }
+
     /// "Medium" for "medium", "Extra high" for "xhigh"; an unknown level as pi spelled it,
     /// capitalized.
     public static func title(_ level: String) -> String {
@@ -479,10 +491,12 @@ public struct NativeThinkingLevel: Equatable, Identifiable, Sendable {
     /// (DESIGN › Composer). A catalog still loading, an older host's, or one that does not know
     /// the model keeps it.
     public static func offered(thinking: String?, supportedActions: Set<String>, model: String?, listing: ModelListing?,
-                               levels: [NativeThinkingLevel] = fallback) -> Bool {
-        guard thinking != nil, supportedActions.contains("setThinking"), reasons(levels) else { return false }
+                               levels: [NativeThinkingLevel] = fallback, reported: Bool = false) -> Bool {
+        // A model may default its effort without selecting a level. Only a
+        // real live list, never the legacy fallback, can enable that first pick.
+        guard thinking != nil || reported, supportedActions.contains("setThinking"), reasons(levels) else { return false }
         guard let model, let listing else { return true }
-        return listing.takesThinking(model)
+        return !listing.offeredThinkingLevels(model).isEmpty
     }
 }
 

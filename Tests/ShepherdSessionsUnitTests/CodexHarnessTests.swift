@@ -192,4 +192,17 @@ struct CodexHarnessTests {
         #expect(listing.withoutImages == ["openai/gpt-b"])
         #expect(listing.names == ["openai/gpt-a": "A", "openai/gpt-b": "GPT B"])
     }
+
+    @Test func modelsKeepUnknownEffortDistinctFromPlain() {
+        let listing = CodexHarness.listing([
+            ["model": "future", "supportedReasoningEfforts": [["reasoningEffort": "ultra"]]],
+            ["model": "missing"],
+            ["model": "plain", "supportedReasoningEfforts": [[String: Any]]()],
+            ["model": "mixed", "supportedReasoningEfforts": [["reasoningEffort": "ultra"], ["reasoningEffort": "high"]]],
+        ])
+        #expect(listing.models == ["openai/future", "openai/missing", "openai/plain", "openai/mixed"])
+        #expect(listing.thinkingLevels == ["openai/future": [], "openai/missing": [], "openai/plain": [],
+                                          "openai/mixed": ["high"]])
+        #expect(listing.withoutThinking == ["openai/plain"])
+    }
 }
